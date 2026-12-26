@@ -21463,7 +21463,23 @@ in ClickHouse as before.
      its chunks without the copied vectors; the mixed-version gate checks that N stores
      the vector in both tables while N-1 serves and in the copy alone once it stops.
 
-882. **A Go module the tier moved past without building** (no migration): N's
+882. **An assistant answer's record and its labels** (`loom.answer_feedback`, migration
+     `442_answer_feedback.sql`; `feedback_store.ANSWER_FEEDBACK_MIGRATION`): N-1's erasure
+     saga has no step for the table, so N writes no row while any live replica has a
+     schema version below 442, or no heartbeat has been read. Until then an answer streams
+     with no record (its completion's `feedback_recorded` false, counted in
+     `loom.answer.record_failures`), and `assistant.feedback.submit` answers 503 `OVERLOADED`
+     (`reason: "rollout_incomplete"`, `retry_after_s` 30) before it reads the run. N-1
+     answers the operation as unknown (404), and a label on a run N-1 answered answers
+     404, since that run has no record. N-1 neither reads nor erases the rows, so before a
+     rollback delete them, and again once every N process has exited
+     ([assistant](assistant.md#rolling-upgrades)). `tests/unit/test_answer_record.py` and
+     `tests/unit/test_answer_feedback_ops.py` check the gate. The mixed-version gate runs
+     N's offline assistant: while N-1 serves it checks N's unrecorded answer, N's 503 and
+     N-1's 404; once N-1 stops, N's next answer recorded and labelled and N's 404 for the
+     run it left unrecorded; beside an N-1 with the table, an answer recorded at once.
+
+883. **A Go module the tier moved past without building** (no migration): N's
      `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
      every such file of it when the window changed its own `go.mod` or `go.sum`, a
      `go.work` or `go.work.sum` in its directory or above it, or, below a `go.work` the
@@ -21471,7 +21487,7 @@ in ClickHouse as before.
      value `unbuilt:` and the run's base), before it moves `scip_commit_go`, and a later
      run from that base that builds the module ends the mark, also for a file whose change
      was reverted, which no apply names, unless the file's fast-tier row holds bytes the
-     run's target lacks: the mark then becomes the target's revision mark (rule 883), one
+     run's target lacks: the mark then becomes the target's revision mark (rule 884), one
      an unbuilt mark may have replaced. N-1 reads
      the mark as in force, as it reads any non-empty one, and empties it when it applies
      the file. A base build older than rule 150 neither reads nor empties any mark, and
@@ -21502,7 +21518,7 @@ in ClickHouse as before.
      lacks or the batch's read of the builds' manifests passed 100,000 names before that
      build's. It takes and
      gives up the namespace's
-     file-rows fence (rule 883) before its first read, then inside the fence reads the rows
+     file-rows fence (rule 884) before its first read, then inside the fence reads the rows
      stamped since and writes the
      watermark, stamped two seconds before the second it took the fence in again. N-1's
      apply worker writes no mark, takes no fence and stamps the watermark when it writes
@@ -21541,7 +21557,7 @@ in ClickHouse as before.
      module it would run from a commit, or does not run: unless a run of the pass builds
      the module in full, the pass marks each file of the module with compiler rows
      (`scip_stale:go:<path>`, value `unbuilt:` and an empty base) before its move, keeps
-     a mark that stands there other than a revision mark (rule 883), which the move can
+     a mark that stands there other than a revision mark (rule 884), which the move can
      end, ends none of the module's marks after the move, and leaves the module owed in
      full past it. N also keeps each other entry another pass wrote there after its read:
      a module it does not name stays owed from that entry's base past its move unless a
@@ -21647,7 +21663,7 @@ in ClickHouse as before.
      N-1 alone, until a window N runs that changes the file or that config, or N's next
      full run. The mixed-version gate does not check this rule.
 
-883. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
+884. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
      compiler delta of any tier but the JVM's marks each file it applied whose fast-tier
      row, no newer than the tier's watermark, was indexed at a commit the delta's commit
      does not contain, with a blob other than the file's there, by the entry's mirror
@@ -21662,7 +21678,7 @@ in ClickHouse as before.
      commit, where N-1 reads the rows by their age. An apply that finds the row covered ends
      the mark, and so does a later N move that finds the row holding the bytes of the mark's
      commit; a Go module that does not build replaces the mark with its unbuilt one (rule
-     882), and so does an uploaded Go batch for a file of a module whose `go.mod` or
+     883), and so does an uploaded Go batch for a file of a module whose `go.mod` or
      `go.sum` changed, or in the directory of a `go.work` or `go.work.sum` that did or below
      it, or in that of any `go.work` of the batch's commit where any `go.mod` or `go.sum`
      changed, and a batch past an unbuilt window for a file it marks. N's fast tier stamps every live file row, and inserts it, inside the namespace's
@@ -21988,6 +22004,14 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   stopped, the add passes the gate and the probe refuses its placeholder credential with
   a 422 `CREDENTIAL_REFUSED` (`recording_scope_waits_for_the_fleet`, rule 620; skipped
   where the base build has the migration);
+- while a base build without the answer feedback table serves, this build's offline
+  assistant answers with no record (its completion's `feedback_recorded` false), this
+  build answers `assistant.feedback.submit` with a 503 `OVERLOADED` `rollout_incomplete`
+  and a 30-second retry, and the base build answers it as 404; once the base build has
+  stopped, this build records its next answer and takes its asker's label, and answers a
+  label on the run it left unrecorded as 404 `RESOURCE_NOT_FOUND`; beside a base build
+  with the table, it records an answer at once (`answer_feedback_waits_for_the_fleet`,
+  rule 882);
 - while a base build without the access lists gate serves, this build answers
   `ops.capabilities` with `access_lists: pending`, refuses
   `knowledge.source.worker_assign` and its preview with `access: mirrored` with a 503
