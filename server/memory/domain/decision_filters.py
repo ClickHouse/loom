@@ -85,28 +85,27 @@ def edge_rows_sql(origin: str, params: dict[str, Any], *, names: str) -> str:
     return " AND ".join(where)
 
 
-def edge_keys_sql(origin: str, params: dict[str, Any], *, names: str) -> str:
-    """The namespace, identity and key of the decisions with an edge `edge_rows_sql`
-    keeps: a semi-join's subquery. An edge is stored under its decision row's own
-    namespace."""
-    return (
-        "SELECT namespace, agent, user_id, session_id, memory_key"
-        " FROM loom.decision_sources FINAL"
-        f" WHERE {edge_rows_sql(origin, params, names=names)}"
-    )
-
-
 def origin_sql(origin: str, label: LabelScope, params: dict[str, Any], *, alias: str = "") -> str:
     """The predicate over a table of memory rows (`alias.` on each column; "" for none)
-    that keeps the rows of `origin`: for a mined origin, the row's namespace, identity and
-    key are among the edges' of that origin (`edge_keys_sql`), for `RECORDED` among none
-    of them. The edges are those of the names `label` reads (`label_scope.key_sql`, bound
-    under `dfk_` names). Reads the statement's `org`."""
+    that keeps the rows of `origin`: a semi-join of the row's namespace, identity and key
+    on the edges `edge_rows_sql` keeps of the names `label` reads (`label_scope.key_sql`,
+    bound under `dfk_` names), among them for a mined origin, among none of them for
+    `RECORDED`. An edge is stored under its decision row's own namespace. Reads the
+    statement's `org`.
+
+    `identity()` keeps the edges out of the primary key analysis: ClickHouse prepares a
+    subquery's set for the index at a cost that grows faster than the set
+    (`server.memory.store.sql.INDEX_SET_CAP`), and an origin's edges can be most of a
+    namespace's decisions. Over 100,000 edges a count by origin filtered unpruned in about
+    60 ms and 15 MiB, where the index set took 0.3 to 1 s and 60 to 180 MiB."""
     col = f"{alias}." if alias else ""
-    identity = f"({col}namespace, {col}agent, {col}user_id, {col}session_id, {col}memory_key)"
+    key = f"({col}namespace, {col}agent, {col}user_id, {col}session_id, {col}memory_key)"
     op = "NOT IN" if origin == RECORDED else "IN"
-    names = label_scope.key_sql(label, params, prefix="dfk")
-    return f"{identity} {op} ({edge_keys_sql(origin, params, names=names)})"
+    edges = edge_rows_sql(origin, params, names=label_scope.key_sql(label, params, prefix="dfk"))
+    return (
+        f"identity({key}) {op} (SELECT namespace, agent, user_id, session_id, memory_key"
+        f" FROM loom.decision_sources FINAL WHERE {edges})"
+    )
 
 
 def kept_sql(
@@ -151,7 +150,6 @@ __all__ = [
     "RECORDED",
     "DecisionFilter",
     "PersonForm",
-    "edge_keys_sql",
     "edge_rows_sql",
     "filter_of",
     "filter_sql",

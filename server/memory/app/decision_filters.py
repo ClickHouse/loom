@@ -14,23 +14,20 @@ narrowed to `decision` and says so in `applied`, and one with another type is re
 from __future__ import annotations
 
 import asyncio
+from typing import Final
 
 from server.core.errors import ValidationError
 from server.core.read_envelope import Applied
 from server.knowledge.domain.date_range import date_range
-from server.memory.api.models_decision_filters import (
-    DECISION_FILTER_FIELDS,
-    PERSON_FILTER_FIELDS,
-    DecisionFilterFields,
-)
+from server.memory.api.models_decision_filters import DECISION_FILTER_FIELDS, DecisionFilterFields
 from server.memory.app import person_identity
 from server.memory.domain.decision_filters import DecisionFilter, filter_of, person_form
 from server.memory.domain.decision_people import key_tags
 from server.memory.domain.decision_schema import MAKER_TAG, OWNER_TAG
 from server.memory.domain.person_identity import PersonIdentity
 
-# The people tag prefix each person filter matches.
-_FILTER_TAGS = {"owner": OWNER_TAG, "decision_maker": MAKER_TAG}
+# The filters that name a person, each with the people tag prefix it matches.
+_PERSON_FILTERS: Final = {"owner": OWNER_TAG, "decision_maker": MAKER_TAG}
 
 
 def asked(input: DecisionFilterFields) -> bool:
@@ -60,7 +57,7 @@ def decisions_only(input: DecisionFilterFields, memory_type: str | None) -> Appl
 def check_people(input: DecisionFilterFields) -> None:
     """ValidationError `person_filter_format` for a person filter whose value is neither a
     person address nor an email, naming both forms; nothing is read."""
-    for name in PERSON_FILTER_FIELDS:
+    for name in _PERSON_FILTERS:
         value = getattr(input, name)
         if value is not None and person_form(value) is None:
             raise ValidationError(
@@ -81,11 +78,9 @@ async def resolve_filters(org: str, input: DecisionFilterFields) -> DecisionFilt
     looked up: an empty page would read as a person who owns nothing."""
     check_people(input)
     window = date_range(input.since, input.until)
-    sent = [(name, v) for name in PERSON_FILTER_FIELDS if (v := getattr(input, name)) is not None]
+    sent = [(tag, v) for name, tag in _PERSON_FILTERS.items() if (v := getattr(input, name))]
     keys = await asyncio.gather(*(_person_keys(org, value) for _, value in sent))
-    groups = [
-        key_tags(found, (_FILTER_TAGS[name],)) for (name, _), found in zip(sent, keys, strict=True)
-    ]
+    groups = [key_tags(found, (tag,)) for (tag, _), found in zip(sent, keys, strict=True)]
     return filter_of(groups, input.origin or "", window)
 
 

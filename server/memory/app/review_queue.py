@@ -159,11 +159,12 @@ class _Grants(NamedTuple):
 
 
 class _Facts(NamedTuple):
-    """The facts of the document a mined row cites, for the participant match, whether the
-    caller may read the document its edge quotes, and the facts the row's quote, item and
-    check flags show: that document's, none of one the caller may not read."""
+    """The facts of the document a mined row's edge quotes, else of the one it cites, for
+    the participant match, whether the caller may read the document its edge quotes, and
+    the facts the row's quote, item and check flags show: that document's, none of one the
+    caller may not read."""
 
-    cited: ItemFacts | None
+    judged: ItemFacts | None
     readable: bool
     shown: ItemFacts | None
 
@@ -179,7 +180,7 @@ class _Context(NamedTuple):
     maps: Mapping[_DocRevision, TurnMap]
     texts: Mapping[_DocRevision, str]
     marked: bool  # the marked_wrong view: the outcome is the head's statement
-    facts: Mapping[str, _Facts]  # memory_id -> the facts of the document the row cites
+    facts: Mapping[str, _Facts]  # memory_id -> the facts of the documents the row names
     trust: Mapping[str, TrustFields]  # memory_id -> the row's trust fields
     guidance: Mapping[str, UseGuidance]  # memory_id -> its use guidance, where decided
     addresses: Mapping[str, PeopleAddresses]  # memory_id -> its persons' addresses
@@ -326,13 +327,19 @@ async def _waiting_rows(
             None,
         )
         row = _fold(head, read) if edge is not None else None
-        if row is None or row.confirmation.state in _CHECKED:
+        if edge is None or row is None or row.confirmation.state in _CHECKED:
             continue
         if input.needs_evidence not in (None, row.confirmation.needs_evidence):
             continue
-        row.origin, row.page_time, row.edge = k.origin, k.item_time, edge
+        # The page lists the row by that edge; it is served and judged as the edge that
+        # speaks for it, as every read of the decision and decision.review take it.
+        speaking = own_edge(k.memory_id, key_edges) or edge
+        row.edge, row.origin, row.page_time = speaking, speaking.origin, k.item_time
         kept.append(row)
-    return await _served(input, caller, aliases, kept, docs, parts, grants, quoted=docs)
+    # The speaking edge may quote a document the page's edge does not name.
+    edges_read = [r.edge for r in kept if r.edge is not None]
+    quoted = await speaking_documents(org, edges_read, cited, docs, {ns}, for_emails=True)
+    return await _served(input, caller, aliases, kept, quoted, parts, grants)
 
 
 def _purge_pending(edges: Sequence[LineageEdge]) -> bool:
@@ -398,8 +405,8 @@ async def _marked_rows(
     shown = [r for r in kept if input.origin in (None, r.origin)]
     # The newest-said edge speaks, and may quote a document the citation does not name.
     speaking = [r.edge for r in shown if r.edge is not None]
-    quoted = await speaking_documents(org, speaking, cited, docs, {ns})
-    return await _served(input, caller, aliases, shown, docs, parts, grants, quoted=quoted)
+    quoted = await speaking_documents(org, speaking, cited, docs, {ns}, for_emails=True)
+    return await _served(input, caller, aliases, shown, quoted, parts, grants)
 
 
 def _mined_key(namespace: str, memory_key: str) -> MemoryKey:
@@ -499,25 +506,23 @@ async def _served(
     docs: CitedDocs,
     parts: Mapping[_Writer, _Parts],
     grants: _Grants | None,
-    *,
-    quoted: CitedDocs,
 ) -> list[QueueRow]:
     """The rows `kept` as served, after one round of reads side by side: the turns around
     their quotes in the namespaces the caller reads, the addresses of the persons of the
     rows that serve them, and their use guidance's inputs within what the request's budget
-    leaves, at most GUIDANCE_TIMEOUT_S. `docs` holds the cited documents, `quoted` those
-    too and the documents the rows' edges quote."""
+    leaves, at most GUIDANCE_TIMEOUT_S. `docs` holds the documents the rows cite and those
+    their edges quote."""
     wanted: dict[str, set[tuple[str, int]]] = {}
     for r in kept:
         e = r.edge
-        if e is not None and e.quotes and not r.high and e.doc_namespace in quoted.readable:
+        if e is not None and e.quotes and not r.high and e.doc_namespace in docs.readable:
             wanted.setdefault(e.doc_namespace, set()).add((e.source_uri, e.doc_revision))
     facts: dict[str, _Facts] = {}
     trusted: dict[str, TrustFields] = {}
     people: dict[str, People] = {}
     for r in kept:
         mid = str(r.head.memory_id)
-        facts[mid] = _facts_of(r, docs, quoted)
+        facts[mid] = _facts_of(r, docs)
         trusted[mid] = _trust(r, facts[mid].shown)
         if not r.high and (part := parts.get(_writer(r.head))) is not None:
             people[mid] = part.people
@@ -544,15 +549,15 @@ async def _served(
     return [_queue_row(r, ctx, include_quotes=input.include_quotes) for r in kept]
 
 
-def _facts_of(r: _Kept, docs: CitedDocs, quoted: CitedDocs) -> _Facts:
-    """The facts of the document a mined row cites, read in `docs`, as decision.review
-    matches a participant on them, and of the document its edge quotes, read in `quoted`,
-    when the caller may read it. A row with no edge shows its cited document's."""
-    cited = cited_facts(r.edge, r.cite, docs.facts) if is_mined(r.head) else None
+def _facts_of(r: _Kept, docs: CitedDocs) -> _Facts:
+    """The facts of the document a mined row's edge quotes, else of the one it cites, as
+    decision.review matches a participant on them, and those the row shows: of the
+    document its edge quotes when the caller may read it, of its cited one with no edge."""
+    judged = cited_facts(r.edge, r.cite, docs.facts) if is_mined(r.head) else None
     if r.edge is None:
-        return _Facts(cited, True, cited)
-    readable = r.edge.doc_namespace in quoted.readable
-    return _Facts(cited, readable, quoted.facts.get(r.edge.address) if readable else None)
+        return _Facts(judged, True, judged)
+    readable = r.edge.doc_namespace in docs.readable
+    return _Facts(judged, readable, docs.facts.get(r.edge.address) if readable else None)
 
 
 def _trust(r: _Kept, shown: ItemFacts | None) -> TrustFields:
@@ -583,8 +588,7 @@ def _queue_row(r: _Kept, ctx: _Context, *, include_quotes: bool) -> QueueRow:
     elif ctx.marked:
         parts = parts._replace(outcome=_statement(head.value))
     mid = str(head.memory_id)
-    cited = ctx.facts[mid]
-    facts, readable, shown = cited.cited, cited.readable, cited.shown
+    facts, readable, shown = ctx.facts[mid]
     quote, more = (None, []) if edge is None else _quotes(edge, shown, readable, ctx, high=high)
     row = QueueRow(
         origin=cast(Origin, r.origin),

@@ -195,6 +195,10 @@ UNTRUSTED_TEXT_FIELDS: Final = (
     "context_after",
     "speaker",
     "speakers",
+    # a decision's maker and owner as its record states them, which every read that
+    # serves a decision row of any type carries (`DecisionTrustOptional`)
+    "decision_maker",
+    "owner",
     "facets",
     # what a typed record write folded onto the record it superseded: the field names, and
     # each changed field's value in both records (`MemoryRecordWriteOutput.fold`)
@@ -244,8 +248,12 @@ UNTRUSTED_ANY_CLASS_FIELDS: Final = frozenset({"via_path", "entity_via", "facet_
 # (`AssistantCitation` under `citations`, `citation_fields.display_fields`): its title, for
 # a decision its source's title, the start of its text, for a decision the statement its
 # row holds (`decision_statement.memory_value`), a discussion's topic, its tags and its
-# locator (`origin`), the citation naming no class of the item (no other answer holds those
-# fields, nor the decision fields above, on a record under `citations` or `decision`:
+# locator (`origin`), the citation naming no class of the item; the decision maker and
+# owner a pack's guidance entry of a decision line (`ContextUseGuidance` under
+# `use_guidance`) and a conflict row (`conflicts.list`, under `rows`) name, read off the
+# decision's record, neither naming the class of its decision, and alike on a review
+# queue's row, which shares the key (no other answer holds those fields, nor the decision
+# fields above, on a record under `citations`, `decision` or `use_guidance`:
 # `ANY_CLASS_UNDER_HELD_BY` in `tests/unit/test_untrusted_fence.py`); and what a mined
 # decision's quotes show of the meeting, chat or document it was mined from (its words,
 # speaker and title, the turns around it, the item's title and topic: `QuoteOut`,
@@ -258,10 +266,10 @@ UNTRUSTED_ANY_CLASS_FIELDS: Final = frozenset({"via_path", "entity_via", "facet_
 # graph degree (`_NamespaceTopEntity.entity` under `top_entities`, a record there, where
 # the taxonomy's are names): names the entity graph and the rows hold as their memories
 # wrote them, with no class, as `entity_via` is; and the names and identity attributes of
-# the entity record a fetch serves (`EntityOut.names`, `.attributes` under `entity_record`,
-# a key no other answer holds, where an ontology entry's `entity` spec lists field names a
-# register takes back), which its catalogue or identity stream read from an upstream,
-# whatever class the answer names.
+# the entity record a fetch serves (`EntityOut.names`, `.attributes` under
+# `entity_record`, a key no other answer holds, where an ontology entry's `entity` spec
+# lists field names a register takes back), which its catalogue or identity stream read
+# from an upstream, whatever class the answer names.
 # Not every `display_name`: a person's or a source's is Loom's.
 UNTRUSTED_ANY_CLASS_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "identity": frozenset({"display_name", "members_used"}),
@@ -282,6 +290,8 @@ UNTRUSTED_ANY_CLASS_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     ),
     "rests_on": frozenset({"scenario", "successor_scenario"}),
     "citations": frozenset({"title", "snippet", "topic", "tags", "origin"}),
+    "use_guidance": frozenset({"decision_maker", "owner"}),
+    "rows": frozenset({"decision_maker", "owner"}),
     "quote": frozenset({"text", "speaker", "source_title", "turn_before", "turn_after"}),
     "more_quotes": frozenset({"text", "speaker"}),
     "item": frozenset({"title", "topic"}),
@@ -326,15 +336,7 @@ UNTRUSTED_EXACT_FIELDS: Final = frozenset(
 # (`SpeakerQuotingDecision`, `SpeakerNamingDecision`) serve less of it, under entries of
 # their own.
 _DECISION_TEXT: Final = frozenset(
-    {
-        "scenario",
-        "reasoning",
-        "outcome",
-        "alternatives",
-        "realized_outcome",
-        "decision_maker",
-        "owner",
-    }
+    {"scenario", "reasoning", "outcome", "alternatives", "realized_outcome"}
 )
 # The fields fenced only on a record held under one key: the display name and email of a
 # meeting's or chat's participant, which its upstream or the uploader sets, an email being
@@ -404,9 +406,6 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
         {
             "scenario",
             "outcome",
-            # and the people a review queue's row names (`QueueRow`)
-            "decision_maker",
-            "owner",
             "excerpt",
             "group",
             "source_ref",
@@ -451,8 +450,7 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     # the agent stands (`ProcedureLocateOutput.rendered`), the step list
     # (`ProcedureReviseOutput.steps`, `ProcedureForkOutput.steps`), the steps no run took
     # or its runs fail on and the transitions its runs fail on, each written with the ids
-    # of its two nodes (`ProcedureEvolveOutput`); and a copied decision's maker and owner
-    # a read of its row serves (`DecisionTrustOptional`)
+    # of its two nodes (`ProcedureEvolveOutput`)
     "": frozenset(
         {
             "answer",
@@ -465,8 +463,6 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
             "dead_end_steps",
             "fail_prone_steps",
             "fail_prone_transitions",
-            "decision_maker",
-            "owner",
         }
     ),
     # a merge's summary, written by a model over its members' text

@@ -1,7 +1,7 @@
 """Every statement on `loom.decision_sources`, the lineage edges of the extractor's
 decisions (docs/architecture/decision-lineage.md), but one: the semi-join a decision
 filter adds to a memory read's statement (`server/memory/domain/decision_filters.py`,
-`edge_keys_sql`), whose condition on the edges `keys_of_origin` here shares.
+`origin_sql`), whose condition on the edges `keys_of_origin` here shares.
 
 No writer rewrites a stored edge from its own copy: `set_edge_state` and `rewrite_edges`
 land only while the edge's head is still at the version its caller read, at that version

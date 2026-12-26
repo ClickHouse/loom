@@ -310,7 +310,10 @@ filters (`server/memory/domain/decision_filters.py`):
 - **`origin`** keeps decisions whose `live` or `kept` lineage edges hold that origin: a semi-join of the row's
   namespace, identity and key on `loom.decision_sources`, the extractor's rows of the namespaces the read reads.
   `recorded` keeps decisions with no such edge: those `decision.record` wrote, and mined ones whose sources are all
-  gone. No origin tag is written: a tags-only write is a new memory version of every decision it tags.
+  gone. No origin tag is written: a tags-only write is a new memory version of every decision it tags. The row's key
+  is held in `identity()`, so the edges filter the rows without going to the primary index: ClickHouse prepares a
+  subquery's set for the index at a cost that grows faster than the set, and an origin's edges can be most of a
+  namespace's decisions.
 - **`since` and `until`** bound when a decision was said: its `valid_at`, else when it was written. `until` before
   `since` is refused (`DATE_RANGE_EMPTY`).
 
@@ -322,8 +325,10 @@ kept by `recorded` and serves the origin of a retired edge.
 are not cached under `origin`, since an edge changes state with no memory write. A filter sent with no `memory_type`
 narrows the list to decisions and names it in `applied` (`field` `memory_type`, `served` `decision`, `reason`
 `decision_filters`); one sent beside another type is refused with `reason` `decision_filters_need_decisions`. A list
-at another time refuses the filters, which read today's edges and rows. A `known_version` poll under `origin` reads
-the page, as it does under `applies="ended"`: the namespace version does not move when an edge does.
+at another time refuses the filters, which read today's edges and rows. A `known_version` poll under `origin` or a
+person filter reads the page, as it does under `applies="ended"`: the namespace version does not move when an edge
+does, nor when a person's keys do, which their records and grants in other namespaces and their account hold. The
+counts under a person filter stay cached, since their key holds the keys the person resolved to.
 
 `decision.precedents` hands the window to its memory search as `since` and `until`, and the people and the origin to the
 search's statements as an internal field that is never a field of `memory.search`: the fact leg, the lexical legs, the
@@ -331,9 +336,8 @@ anchor pool, the key-match arm and the digest descent each apply them with the h
 decisions that pass. The heads the search found are then judged once more by the whole filter, since a leg that reads
 other tables may add a row the filter did not reach: the people tags and the window on the heads as read, which under
 the Postgres authority come from Postgres, and the origin from the edges of the extractor's heads, one statement per
-namespace
-(`decision_sources.keys_of_origin`). Edges live in ClickHouse under both authorities, so neither check waits on the
-memory projection.
+namespace (`decision_sources.keys_of_origin`). Edges live in ClickHouse under both authorities, so neither check waits
+on the memory projection.
 
 A server a release behind ignores the filters: `decision.precedents` answers with every decision and `memory.list`
 with every row its other filters keep, and each names the filters in `ignored_args`; the SDKs raise their not-applied

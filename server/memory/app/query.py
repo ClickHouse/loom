@@ -376,6 +376,17 @@ def _moves_with_time(input: MemoryListInput, decision_filter: DecisionFilter | N
     )
 
 
+def _version_misses(input: MemoryListInput, decision_filter: DecisionFilter | None) -> bool:
+    """Whether a list's answer can change while the namespace version stands still, so a
+    `known_version` poll reads the page: its rows move with no write (`_moves_with_time`),
+    or a person filter's keys do, which the person's records and grants in other
+    namespaces and their account give. The counts stay cached under a person filter:
+    their key holds the keys the person resolved to."""
+    return _moves_with_time(input, decision_filter) or (
+        decision_filter is not None and bool(decision_filter.tag_groups)
+    )
+
+
 async def _handle_memory_list(
     input: MemoryListInput,
     decision_filter: DecisionFilter | None,
@@ -433,7 +444,7 @@ async def _handle_memory_list(
     known = input.known_version
     if (
         known is not None
-        and not _moves_with_time(input, decision_filter)
+        and not _version_misses(input, decision_filter)
         and namespace_version
         and str(known) == namespace_version
     ):
@@ -772,6 +783,50 @@ async def _served_by_authority(
     )
 
 
+def _score_filters(
+    where: list[str],
+    params: dict[str, Any],
+    input: MemoryListInput,
+    tag_filter: TagFilter | None,
+    served: ServedFlags,
+    ids: MemoryIdFilter,
+    decision_filter: DecisionFilter | None,
+    label: label_scope.LabelScope,
+) -> None:
+    """Adds to `where` the predicates of a score-sorted list past its scope and writer,
+    their values bound in `params`: the statuses `served` leaves out, the input's filters,
+    and `decision_filter` over the names of `label`."""
+    import server.memory.store as memory_repo
+
+    if not served["include_duplicates"]:
+        where.append("status != 'duplicate'")
+    if not served["include_superseded"]:
+        where.append("status != 'superseded'")
+    if not served["include_proposed"]:
+        where.append("status != 'proposed'")
+    if input.memory_type:
+        where.append("memory_type = {mt:String}")
+        params["mt"] = input.memory_type
+    if input.prefix:
+        where.append("startsWith(memory_key, {p:String})")
+        params["p"] = input.prefix
+    if tag_filter is not None:
+        where.append(tag_where(tag_filter, params))
+    if input.contains:
+        where.append(memory_repo.CONTAINS_PREDICATE)
+        params["contains"] = input.contains
+    if input.pinned_only:
+        where.append("pinned = 1")
+    if input.conflicted_only:
+        where.append("status = 'conflicted'")
+    if input.undecided_only:
+        # Unaliased: the usage fold's join adds only `usage_*` columns.
+        where.append(memory_stage.UNDECIDED_SQL)
+    memory_repo.memory_id_where(where, params, **ids)
+    if decision_filter is not None:
+        where.extend(filter_sql(decision_filter, label, params))
+
+
 async def _list_by_score(
     input: MemoryListInput,
     tag_filter: TagFilter | None,
@@ -784,8 +839,6 @@ async def _list_by_score(
     """sort_by="score": the most helpful first (`usage_score.helped_sql`), then the newest,
     with the optional per-memory_type `quotas` cap, of the rows that pass `decision_filter`;
     tags match in any case."""
-    import server.memory.store as memory_repo
-
     params: dict[str, Any] = {
         "org": input.org,
         "ns": input.namespace,
@@ -819,33 +872,7 @@ async def _list_by_score(
         *writer,
         *sessions,
     ]
-    if not served["include_duplicates"]:
-        where.append("status != 'duplicate'")
-    if not served["include_superseded"]:
-        where.append("status != 'superseded'")
-    if not served["include_proposed"]:
-        where.append("status != 'proposed'")
-    if input.memory_type:
-        where.append("memory_type = {mt:String}")
-        params["mt"] = input.memory_type
-    if input.prefix:
-        where.append("startsWith(memory_key, {p:String})")
-        params["p"] = input.prefix
-    if tag_filter is not None:
-        where.append(tag_where(tag_filter, params))
-    if input.contains:
-        where.append(memory_repo.CONTAINS_PREDICATE)
-        params["contains"] = input.contains
-    if input.pinned_only:
-        where.append("pinned = 1")
-    if input.conflicted_only:
-        where.append("status = 'conflicted'")
-    if input.undecided_only:
-        # Unaliased: the usage fold's join adds only `usage_*` columns.
-        where.append(memory_stage.UNDECIDED_SQL)
-    memory_repo.memory_id_where(where, params, **ids)
-    if decision_filter is not None:
-        where.extend(filter_sql(decision_filter, label, params))
+    _score_filters(where, params, input, tag_filter, served, ids, decision_filter, label)
     # Wider pool so per-type quota trimming has rows to choose from.
     if input.quotas:
         params["lim"] = sum(input.quotas.values()) * 4 + 1

@@ -674,7 +674,9 @@ class _ReviewReads(NamedTuple):
     records: store.RecordsRead
     edges: list[LineageEdge]  # every edge of a mined decision's key, any state
     cite: tuple[str, list[str]] | None  # its citation: (doc_namespace, candidate uris)
-    document: ItemFacts | None  # the cited document's facts, for the participant match
+    # the facts of the document the speaking edge quotes, else of the cited one, for the
+    # participant match
+    document: ItemFacts | None
     aliases: list[str]  # the caller's lower-cased spellings
     may_write: bool | None  # the caller's write grant on the namespace; None: unread
     may_admin: bool | None  # the caller's admin grant on the namespace; None: unread
@@ -844,8 +846,10 @@ async def _review(input: DecisionReviewInput, row: MemoryRow, actor: str) -> Dec
 async def _review_reads(row: MemoryRow) -> _ReviewReads:
     """The head, the records, the edges of a mined decision's key, the cited document's
     facts, the caller's spellings and whether they may write and administer the decision's
-    namespace, side by side, each read where the decision's last write went. A document in
-    a namespace the caller cannot read is read for its participant emails only. A grant
+    namespace, side by side, each read where the decision's last write went; then, when
+    the edge that speaks for the decision quotes another document, that one's facts: the
+    caller's part is judged on the document the decision's origin comes from. A document
+    in a namespace the caller cannot read is read for its participant emails only. A grant
     that could not be read is no grant, and marks only a refusal it decided as the
     server's (`_note_unread_grant`)."""
     org, ns, mid = row.org, row.namespace, str(row.memory_id)
@@ -861,9 +865,14 @@ async def _review_reads(row: MemoryRow) -> _ReviewReads:
             caller_aliases(org, deciding_actor()),
             asyncio.gather(row_reach(org, ns, Role.WRITER), row_reach(org, ns, Role.ADMIN)),
         )
-    key_edges = edges.get(key, [])
-    by_address = {(cite[0], uri): f for uri, f in docs.items()} if cite else {}
-    document = cited_facts(own_edge(mid, key_edges), cite, by_address)
+        key_edges = edges.get(key, [])
+        edge = own_edge(mid, key_edges)
+        by_address = {(cite[0], uri): f for uri, f in docs.items()} if cite else {}
+        if edge is not None and edge.address not in by_address:
+            quoted_ns, uri = edge.address
+            found = await discussion_reads.item_facts(org, quoted_ns, [uri])
+            by_address |= {(quoted_ns, u): f for u, f in found.items()}
+    document = cited_facts(edge, cite, by_address)
     return _ReviewReads(head, read, key_edges, cite, document, spellings, may_write, may_admin)
 
 
