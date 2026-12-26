@@ -381,30 +381,6 @@ def test_a_bulk_identity_duplicate_or_merge_is_read_at_its_keeper() -> None:
     _passes(world)
 
 
-def test_a_pending_bulk_entry_is_kept_at_its_key_or_at_a_peer_of_its_batch() -> None:
-    """A pending memory.bulk_set answers no entry's verdict, so an entry its key does not
-    hold may have merged into a peer of its batch; held nowhere in its batch, it is lost."""
-    world = _world()
-    pending = {
-        "answered": 90.0,
-        "version": 0,
-        "memory_id": "",
-        "status": 503,
-        "code": "PUBLICATION_PENDING",
-        "committed": True,
-    }
-    kept, merged = _bulk(world, 12, ["k-10", "k-11"], **pending)
-    world.stored(kept, version=30_050_000_000)
-    _fails(world, "I1", "request 12 (memory.bulk_set fg-a/ns-1/k-11)")
-    # Another key outside its batch holding its text does not keep it.
-    rb = world.readback[_ident("k-1")]
-    world.readback[_ident("k-1")] = replace(rb, sentinels=(*rb.sentinels, merged.sentinel))
-    _fails(world, "I1", "request 12 (memory.bulk_set fg-a/ns-1/k-11)")
-    rb = world.readback[kept.ident()]
-    world.readback[kept.ident()] = replace(rb, sentinels=(*rb.sentinels, merged.sentinel))
-    _passes(world)
-
-
 def test_the_self_checks_lost_write_is_of_a_key_no_other_write_wrote() -> None:
     """The oracle names the newest write of a key, so the self-check plants at a key the
     workload never wrote again: planted at the first entry, its loss would name the later

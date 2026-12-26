@@ -839,7 +839,7 @@ class HostedRunner(Runner):
     async def wait_released(self, delay_s: float) -> None:
         """The held requests went upstream under the stale term; the oracle judges what they
         changed, since the sidecar relays TLS it cannot read."""
-        await asyncio.sleep(delay_s + 5)
+        await asyncio.sleep(delay_s + UPSTREAM_S)
         held = self._counts(self.lease_store, "delayed", self.holder) - self.delayed
         self.fact("released", held)
 

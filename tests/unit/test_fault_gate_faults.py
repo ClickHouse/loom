@@ -88,12 +88,15 @@ def test_a_replica_short_of_the_only_entry_of_a_log_is_behind() -> None:
 
 
 class _Logs(ClickHouseDeployment):
-    """Two replicas whose system.replicas rows are `logs`."""
+    """Two replicas whose system.replicas rows are `logs`; a replica missing from it does
+    not answer."""
 
     def __init__(self, logs: dict[int, list[tuple[Any, ...]]]) -> None:  # no container
         self.rows = logs
 
     def ch_query(self, replica: int, sql: str, **params: Any) -> list[tuple[Any, ...]]:
+        if replica not in self.rows:
+            raise ConnectionRefusedError(f"replica {replica} does not answer")
         return self.rows[replica]
 
 
@@ -103,3 +106,12 @@ def test_caught_up_and_owed_read_both_replicas_logs() -> None:
     assert replicas.owed(()) == 1
     replicas.rows = _logs((0, 0))
     assert replicas.caught_up(1) and replicas.owed(()) == 0
+
+
+def test_a_replica_is_judged_on_its_own_rows_while_the_other_does_not_answer() -> None:
+    """The other replica's pointers only add context, so its wait, not this replica's,
+    fails while it does not answer."""
+    replicas = _Logs({1: [("memory", 0, 8, 7)]})
+    assert replicas.caught_up(1) and not replicas.caught_up(2)
+    replicas.rows = {1: [("memory", 1, 8, 7)]}
+    assert not replicas.caught_up(1)

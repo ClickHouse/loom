@@ -100,13 +100,12 @@ def behind(logs: Mapping[int, Sequence[tuple[Any, ...]]], replica: int) -> int:
     for other, rows in logs.items():
         if other != replica:
             for table, _, pointer, _ in rows:
-                passed[table] = max(passed[table], int(pointer))
-    count = 0
-    for table, busy, pointer, newest in logs[replica]:
-        entries = int(newest) > 0 or passed[table] > 0
-        if busy or (entries and int(pointer) <= int(newest)):
-            count += 1
-    return count
+                passed[table] = max(passed[table], pointer)
+    return sum(
+        1
+        for table, busy, pointer, newest in logs[replica]
+        if busy or ((newest > 0 or passed[table] > 0) and pointer <= newest)
+    )
 
 
 def free_port() -> int:
@@ -608,17 +607,19 @@ class ReplicatedDeployment(Deployment):
     def start_replica(self, replica: int) -> None:
         self.compose("start", f"ch-{replica}")
 
-    def replica_logs(self) -> dict[int, list[tuple[Any, ...]]]:
-        """Each replica's `_LOGS` rows."""
-        return {replica: self.ch_query(replica, _LOGS) for replica in (1, 2)}
-
     def caught_up(self, replica: int) -> bool:
-        """Whether `replica` serves and holds every entry of its tables' logs, judged from
-        both replicas' rows (`behind`)."""
+        """Whether `replica` serves and holds every entry of its tables' logs (`behind`).
+        The other replica's pointers only tell whether a log's entry 0 exists: one not
+        answering counts as at 0, since its own wait judges it."""
         try:
-            logs = self.replica_logs()
+            logs = {replica: self.ch_query(replica, _LOGS)}
         except Exception:  # noqa: BLE001 — a replica not answering yet has not caught up
             return False
+        other = 3 - replica
+        try:
+            logs[other] = self.ch_query(other, _LOGS)
+        except Exception:  # noqa: BLE001 — its pointers are context; its own wait judges it
+            pass
         return behind(logs, replica) == 0
 
     def leakage_env(self) -> dict[str, str]:
@@ -684,7 +685,7 @@ class ClickHouseDeployment(ReplicatedDeployment):
     def owed(self, orgs: tuple[str, ...]) -> int:
         """With one store nothing is owed between stores: the replicas' backlog, so every
         replica shows each row."""
-        logs = self.replica_logs()
+        logs = {replica: self.ch_query(replica, _LOGS) for replica in (1, 2)}
         return sum(behind(logs, replica) for replica in (1, 2))
 
     # -- setup ------------------------------------------------------------------------------
