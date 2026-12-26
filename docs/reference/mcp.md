@@ -703,6 +703,17 @@ names what was not searched,
 the sections left out
 ([a pack of reviewed rows only](../features/unified-search.md#a-pack-of-reviewed-rows-only)).
 
+`entity_type` keeps only the memory rows naming an entity of that accepted type or a
+subtype. The text names what was not searched,
+`Not searched (entity_type filters memories only): knowledge, profile, conversations, tracker`,
+and adds a line for each namespace the type was checked on ranked results in
+(`entity_type account checked on ranked results alone in ops, so fewer results may show.`)
+or not searched in (`entity_type account is not an accepted entity type in ops; ops not searched.`), and
+one when hits could not be type-checked
+([memories of one entity type](../features/unified-search.md#memories-of-one-entity-type)).
+`coding`, `atomic`, `context` alone and a union with `coding` or `atomic` do not list it;
+a call that sends it is served.
+
 The text prints the other definitions of a disputed definition under it, each as an
 item with its own writer and a lead that prefers none, and the first such item names
 `memory.definitions.disputes`, the read that lists every definition of the name. When
@@ -910,6 +921,7 @@ every other field the other roster's `loom_search` lists. Both route writes by r
 | `explain`             | hidden | Every section unwithheld, with each memory hit's ranking terms.                                   |
 | `live_deadline_ms`    | hidden | Milliseconds `live` may take.                                                                     |
 | `reviewed_only`       | hidden | Only memory a person other than its writer verified.                                              |
+| `entity_type`         | hidden | Only memory naming an entity of this type or a subtype.                                           |
 | `include_scoped`      | hidden | Also memories kept for one session, branch or person.                                             |
 | `include_superseded`  | hidden | Also memories a later write replaced, each labelled as replaced.                                  |
 | `include_turns`       | hidden | Every cited turn of a meeting or chat document hit.                                               |
