@@ -640,11 +640,15 @@ async def holds_derived(org: str, preview_id: str, namespaces: Sequence[str]) ->
         )
 
 
-async def holds_per_item(org: str, preview_id: str, namespaces: Sequence[str]) -> bool:
+async def holds_per_item(
+    org: str, preview_id: str, namespaces: Sequence[str], mirrors: Sequence[str]
+) -> bool:
     """Whether the preview record holds a per-item derived row, in any state, in any of
-    `namespaces`, or a copy of the person's behind a mirror line (`MIRROR_STATE`), which a
-    build before PERSON_PER_ITEM_MIGRATION never erases: two statements at most. Decision
-    statements, as `holds_derived`."""
+    `namespaces`, or a copy of the person's behind one of the mirror lines the request
+    includes (`mirrors`; `MIRROR_STATE`), which a build before PERSON_PER_ITEM_MIGRATION
+    never takes as a source of the rows built from it: two statements at most. A copy
+    behind a line the request leaves is no source on either build. Decision statements,
+    as `holds_derived`."""
     with decision_reads():
         return await speaker_items.preview_holds(
             org,
@@ -653,7 +657,7 @@ async def holds_per_item(org: str, preview_id: str, namespaces: Sequence[str]) -
             namespaces,
             sm.DERIVED_KINDS,
             flag=PER_ITEM_MARK,
-        ) or await speaker_items.preview_holds_copies(org, preview_id)
+        ) or await speaker_items.preview_holds_copies(org, preview_id, mirrors)
 
 
 # ============================================================

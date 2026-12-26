@@ -39,6 +39,7 @@ from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.scopes import PERSON_DERIVED_MIGRATION
 from server.erasure.store import census, speaker_items
 from server.knowledge.app import document_removals, document_state, speaker_documents
+from server.knowledge.domain.discussion import Participant
 from server.knowledge.domain.removals import Removal
 from server.knowledge.store import document_purge
 from server.memory.app import derived_erasure
@@ -822,6 +823,46 @@ async def test_a_row_is_judged_against_the_sources_its_confirmation_erases(
     assert m.tombstoned is (action == "erase")
 
 
+async def test_a_row_built_from_a_copy_naming_the_person_by_a_name_alone_is_kept(
+    d: DerivedWorld,
+) -> None:
+    """A copy behind an included line whose turn map names the person by a name alone
+    holds a namesake's words as far as the erasure knows: the preview records no run of
+    them, and the copy as stored now gives none, so a row quoting them is kept."""
+    run = _run(d, mirrors={MIRROR: "include"}, names=["Ana Ruiz"])
+    unmapped = Participant("Ana Ruiz", "", "")
+    d.world.add(sw.meeting(COPY, [("Ana Ruiz", SHIP)], (unmapped, sw.BEN), ns=MIRROR))
+    m = d.memo("notes/ship", f"Decided: {SHIP}")
+    d.preview_row(dw.memo_key(m), "memory", WIKI, [(MIRROR, COPY)], state="per_item", line=MIRROR)
+    await speaker_derived.step(run)
+    assert d.items()[dw.memo_key(m)]["action"] == "keep" and not m.tombstoned
+
+
+async def test_a_mirror_past_a_search_bound_is_no_source_a_confirmation_erases(
+    d: DerivedWorld,
+) -> None:
+    """A document linked past a search's bound records the mirror with no address among
+    its sources (`speaker_derived._past_bound`), which stands for no copy the request
+    erases, even behind a line it includes: a document with that source alone is kept
+    though it names the person, one with a listed item too is judged on that item alone,
+    and no copy is read at the empty address."""
+    run = _run(d, mirrors={MIRROR: "include"}, names=["Ana Ruiz"], include_naming=True)
+    named = "wiki://acme/owner"
+    d.page(named, "Ana Ruiz owns the launch checklist")
+    d.page(NOTES, f"Summary: {SHIP}")
+    past = (MIRROR, "")
+    for uri, sources in ((named, [past]), (NOTES, [PLANNING, past])):
+        d.preview_row(dw.doc_key(uri), "document", WIKI, sources, state="per_item", line=MIRROR)
+    await speaker_derived.step(run)
+    items = d.items()
+    assert (items[dw.doc_key(named)]["action"], items[dw.doc_key(NOTES)]["action"]) == (
+        "keep",
+        "erase",
+    )
+    assert f"erase_document:{named}" not in d.calls
+    assert ("current", "") not in d.world.loads
+
+
 async def _held_per_item(d: DerivedWorld, line: str) -> tuple[Any, ...]:
     """A per-item document on hold with its mirror line `line`: the step's line counts, its
     wait row's keys, and the receipt's fields while it waits, once its release erased it,
@@ -875,15 +916,18 @@ async def test_a_confirmation_holding_a_per_item_row_waits_for_the_rollout(
         asked.append(migration)
         return at
 
+    def request(mirrors: dict[str, str] | None = None) -> handlers.ErasureRequestInput:
+        return handlers.ErasureRequestInput(
+            org=sw.ORG,
+            scope_type="speaker",
+            scope_value=json.dumps(sw.request(preview_id=sw.PREVIEW_ID, mirrors=mirrors)),
+            requester="a@example.com",
+            preview_sha256="0" * 64,
+        )
+
     monkeypatch.setattr(machines, "fleet_at", fleet_at)
     monkeypatch.setattr(handlers.ch, "get_client", lambda: None)
-    req = handlers.ErasureRequestInput(
-        org=sw.ORG,
-        scope_type="speaker",
-        scope_value=json.dumps(sw.request(preview_id=sw.PREVIEW_ID)),
-        requester="a@example.com",
-        preview_sha256="0" * 64,
-    )
+    req = request({MIRROR: "include"})
     record = d.world.item_store
     # A derived row that is not per-item: no wait here.
     record[(sw.PREVIEW_ID, speaker_items.PREVIEW_DERIVED, NS, "m")] = speaker_items.dumps(
@@ -900,20 +944,24 @@ async def test_a_confirmation_holding_a_per_item_row_waits_for_the_rollout(
     assert e.value.extra == {"retry_after_s": 30, "reason": "rollout_incomplete"}
     assert d.calls.count("preview_holds") == 2
     assert d.calls.count("preview_holds_copies") == 1
-    # A copy of the person's behind a mirror line waits too, which a build before it
-    # leaves as no source of the rows built from it.
+    # A copy of the person's behind a line the request includes waits too, which a build
+    # before it takes as no source of the rows built from it. One behind a line the
+    # request leaves, or does not name, is no source on either build: no read of copies.
     del record[(sw.PREVIEW_ID, speaker_items.PREVIEW_DERIVED, NS, "s")]
     await handlers.require_per_item_rollout(req)
     record[(sw.PREVIEW_ID, speaker_items.PREVIEW_DOC, MIRROR, COPY)] = speaker_items.dumps(
-        {"state": speaker_items.MIRROR_STATE, "rev": 1}
+        {"state": speaker_items.MIRROR_STATE}
     )
+    for left in (request({MIRROR: "leave"}), request()):
+        await handlers.require_per_item_rollout(left)
+    assert d.calls.count("preview_holds_copies") == 2
     with pytest.raises(OverloadedError):
         await handlers.require_per_item_rollout(req)
     assert d.calls.count("preview_holds_copies") == 3
     # Once the fleet tells per-item rows apart, the record is not read.
     at = True
     await handlers.require_per_item_rollout(req)
-    assert (d.calls.count("preview_holds"), d.calls.count("preview_holds_copies")) == (4, 3)
+    assert (d.calls.count("preview_holds"), d.calls.count("preview_holds_copies")) == (6, 3)
 
 
 async def test_a_receipts_mirror_lines_reach_a_platform_admin_alone(

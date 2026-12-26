@@ -60,10 +60,11 @@ PREVIEW_IDENTIFIED = "preview_identified"
 # The record's rows a saga copies before the namespace's marker.
 PREVIEW_ROWS = (PREVIEW_DOC, PREVIEW_RUNS, PREVIEW_DERIVED, PREVIEW_IDS)
 # The `state` of a `preview_doc` row filed under a mirror: one of the person's copies
-# behind a mirror line the preview matched, with its revision and, beside it, its
-# `preview_runs` row of the keyed runs of their words there. No marker covers the mirror
-# and no answer, hash or export reads them; a saga copies the run rows of the mirrors its
-# request includes, which its judgement of a row built from a copy reads.
+# behind a mirror line the preview matched, with, beside it, its `preview_runs` row of the
+# keyed runs of their words there. No marker covers the mirror and no answer, hash or
+# export reads them: the confirmation's gate reads the state, and a saga copies the run
+# rows of the mirrors its request includes, which its judgement of a row built from a
+# copy reads.
 MIRROR_STATE = "mirror"
 # Beside the namespaces: one row (namespace and key '') with the person's hashes, the
 # namespaces the preview answered and each one's part of its hash, which a later call
@@ -483,15 +484,27 @@ async def preview_holds(
     return bool(found)
 
 
-async def preview_holds_copies(org: str, preview_id: str, *, ch: _CHClient | None = None) -> bool:
+async def preview_holds_copies(
+    org: str, preview_id: str, mirrors: Sequence[str], *, ch: _CHClient | None = None
+) -> bool:
     """Whether a preview record holds a row of one of the person's copies behind a mirror
-    line (a `preview_doc` row in state MIRROR_STATE), in any namespace: one statement."""
+    line (a `preview_doc` row in state MIRROR_STATE) under one of `mirrors`: one statement
+    for every mirror, none for no mirror."""
+    if not mirrors:
+        return False
     with sequential_reads():
         found = await (ch or _default_client()).query_all(
             f"SELECT 1 AS found FROM {TABLE} FINAL WHERE org = {{org:String}}"
             " AND erasure_id = {id:UUID} AND kind = {kind:String}"
+            " AND namespace IN {mirrors:Array(String)}"
             " AND JSONExtractString(value, 'state') = {state:String} LIMIT 1",
-            {"org": org, "id": preview_id, "kind": PREVIEW_DOC, "state": MIRROR_STATE},
+            {
+                "org": org,
+                "id": preview_id,
+                "kind": PREVIEW_DOC,
+                "mirrors": sorted(set(mirrors)),
+                "state": MIRROR_STATE,
+            },
         )
     return bool(found)
 

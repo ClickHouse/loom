@@ -396,12 +396,17 @@ class DerivedWorld:
                 for (the_id, k, n, _key), raw in d.world.item_store.items()
             )
 
-        async def preview_holds_copies(org: str, preview_id: str, **kw: Any) -> bool:
+        async def preview_holds_copies(
+            org: str, preview_id: str, mirrors: Sequence[str], **kw: Any
+        ) -> bool:
+            if not mirrors:  # no statement, as the store's
+                return False
             d.calls.append("preview_holds_copies")
             return any(
                 (the_id, k) == (preview_id, speaker_items.PREVIEW_DOC)
+                and n in mirrors
                 and value(raw).get("state") == speaker_items.MIRROR_STATE
-                for (the_id, k, _n, _key), raw in d.world.item_store.items()
+                for (the_id, k, n, _key), raw in d.world.item_store.items()
             )
 
         async def drop_caches(org: str, namespaces: Any) -> None:

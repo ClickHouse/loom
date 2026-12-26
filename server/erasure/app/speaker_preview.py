@@ -26,16 +26,16 @@ ended, each also lists the documents, memories and shadow rows built from its li
 documents that quote or name the person (`speaker_derived`), and the record holds every
 one found, with the rows built from the person's copies behind its mirror lines and
 those copies themselves, under their mirrors (`_mirrored`). The audit row holds hashed
-identifiers. One deadline bounds the whole
-call: the upstream lookups take at most LOOKUP_S of it, no namespace block starts after
-it, and a namespace not searched is answered in `unchecked_namespaces`, never dropped.
-Blocks run PREVIEW_CONCURRENCY at a time, each over pages of PAGE documents. A block holds
-one page, the documents its answer lists (at most MAX_PREVIEW_DOCUMENTS live and as many
-deleted) and one entry per decision found, cut to MAX_DECISIONS_LISTED of each kind for
-the answer; the writer holds at most one insert. The call also holds one entry per
-derived row found, with the start of its text and its sources, from the page that finds
-it until `speaker_derived.finish_blocks` once every block has ended: whether a row is
-listed, past the cap, hidden or outside is known only then.
+identifiers. One deadline bounds the whole call: the upstream lookups take at most
+LOOKUP_S of it, no namespace block starts after it, and a namespace not searched is
+answered in `unchecked_namespaces`, never dropped. Blocks run PREVIEW_CONCURRENCY at a
+time, each over pages of PAGE documents. A block holds one page, the documents its answer
+lists (at most MAX_PREVIEW_DOCUMENTS live and as many deleted) and one entry per decision
+found, cut to MAX_DECISIONS_LISTED of each kind for the answer; the writer holds at most
+one insert. The call also holds one entry per derived row found, with the start of its
+text and its sources, from the page that finds it until `speaker_derived.finish_blocks`
+once every block has ended: whether a row is listed, past the cap, hidden or outside is
+known only then.
 """
 
 from __future__ import annotations
@@ -1909,19 +1909,20 @@ async def _mirrored(
     finder: speaker_derived.PreviewFinder,
 ) -> None:
     """The rows built from the person's copies behind a block's mirror `lines`: the live
-    copies there whose turn map names them (S1, at most MAX_PREVIEW_DOCUMENTS a mirror),
-    searched only once every live process records and erases such copies
-    (`PERSON_PER_ITEM_MIGRATION`), since a build before it would keep, or export to any
-    admin of its namespace, a row built from them. A page at a time, each matching copy is
-    recorded under its mirror (`_copy_record`), so the confirmation judges a row built
-    from it against the words read here, and goes to the block's `finder` with the run
-    hashes of their words there, which judges the documents built from it; then the shadow
-    rows whose label carries a matching copy are found once (`mirrored_items`), and the
-    copies they carry are read again, a page at a time, to judge them. Nothing of a copy is
-    answered: a line reads the same whatever its mirror holds, and only a requester who
-    sees its count is told the copies were cut. A copy this search does not match goes
-    with its line all the same (`_copies_found`), and a document linked to a mirror whose
-    copies it cut is hidden (`speaker_derived.finish_blocks`)."""
+    copies there that tie them by an email, an upstream id or a chat member id (S1, at
+    most MAX_PREVIEW_DOCUMENTS a mirror; `_copy_runs`), searched only once every live
+    process records and erases such copies (`PERSON_PER_ITEM_MIGRATION`), since a build
+    before it would keep, or export to any admin of its namespace, a row built from them.
+    A page at a time, each matching copy is recorded under its mirror (`_copy_record`), so
+    the confirmation judges a row built from it against the words read here, and goes to
+    the block's `finder` with the run hashes of their words there, which judges the
+    documents built from it; then the shadow rows whose label carries a matching copy are
+    found once (`mirrored_items`), and the copies they carry are read again, a page at a
+    time, to judge them. Nothing of a copy is answered: a line reads the same whatever its
+    mirror holds, and only a requester who sees its count is told the copies were cut. A
+    copy this search does not match goes with its line all the same (`_copies_found`), and
+    a document linked to a mirror whose copies it cut is hidden
+    (`speaker_derived.finish_blocks`)."""
     if not lines or not await machines.fleet_at_cached(PERSON_PER_ITEM_MIGRATION):
         return
     org, keys = ctx.input.org, person.speaker_keys()
@@ -1930,29 +1931,28 @@ async def _mirrored(
         uris = await docs.candidate_uris(org, line.code, keys, limit=MAX_PREVIEW_DOCUMENTS + 1)
         if len(uris) > MAX_PREVIEW_DOCUMENTS:
             finder.cut.add(line.code)
-        async for page in _copies_naming(ctx, person, line.code, uris[:MAX_PREVIEW_DOCUMENTS]):
-            hashes = {uri: _said_runs(org, d, m) for uri, d, m in page}
+        async for hashes in _copy_runs(ctx, person, line.code, uris[:MAX_PREVIEW_DOCUMENTS]):
             await ctx.record.add(
-                [row for uri, d, _m in page for row in _copy_record(line.code, d, hashes[uri])]
+                [row for uri, runs in hashes.items() for row in _copy_record(line.code, uri, runs)]
             )
             await finder.mirrored_documents(line.code, hashes)
             matched += [(line.code, uri) for uri in hashes]
     carried = await finder.mirrored_items(matched)
     for code, of_mirror in groupby(carried, key=lambda item: item[0]):
-        async for page in _copies_naming(ctx, person, code, [uri for _c, uri in of_mirror]):
-            await finder.mirrored_shadows(code, {uri: _said_runs(org, d, m) for uri, d, m in page})
+        async for hashes in _copy_runs(ctx, person, code, [uri for _c, uri in of_mirror]):
+            await finder.mirrored_shadows(code, hashes)
 
 
-def _copy_record(mirror: str, d: docs.LoadedDoc, runs: frozenset[str]) -> list[Item]:
+def _copy_record(mirror: str, uri: str, runs: frozenset[str]) -> list[Item]:
     """The record's rows of one of the person's copies the search matched, under its
-    mirror: a `preview_doc` row in state MIRROR_STATE with its revision, and a
-    `preview_runs` row with the keyed runs of their words there when it holds any."""
-    value = {"state": speaker_items.MIRROR_STATE, "rev": d.row.revision}
-    rows: list[Item] = [(speaker_items.PREVIEW_DOC, mirror, d.source_uri, dumps(value))]
+    mirror: a `preview_doc` row in state MIRROR_STATE, which the confirmation's gate reads,
+    and a `preview_runs` row with the keyed runs of their words there when it holds any,
+    which the saga copies to judge a row built from the copy."""
+    rows: list[Item] = [
+        (speaker_items.PREVIEW_DOC, mirror, uri, dumps({"state": speaker_items.MIRROR_STATE}))
+    ]
     if runs:
-        rows.append(
-            (speaker_items.PREVIEW_RUNS, mirror, d.source_uri, dumps({"runs": sorted(runs)}))
-        )
+        rows.append((speaker_items.PREVIEW_RUNS, mirror, uri, dumps({"runs": sorted(runs)})))
     return rows
 
 
@@ -1968,6 +1968,19 @@ async def _copies_naming(
             for uri, d in loaded.items()
             if (m := sm.match_turn_map(person, d.turn_map, d.text, selected=None)).basis
         ]
+
+
+async def _copy_runs(
+    ctx: _Ctx, person: sm.ClearPerson, mirror: str, uris: Sequence[str]
+) -> AsyncIterator[dict[str, frozenset[str]]]:
+    """A page (PAGE) of `uris` in `mirror` at a time: each live copy that ties the person
+    by an email, an upstream id or a chat member id (`sm.STRONG_BASES`), with the keyed run
+    hashes of their words there. A copy that names them by a name alone holds nothing of
+    theirs, as the mirror's rewrite leaves it (`speaker_saga.plan_document`): its words
+    may be a namesake's."""
+    org = ctx.input.org
+    async for page in _copies_naming(ctx, person, mirror, uris):
+        yield {uri: _said_runs(org, d, m) for uri, d, m in page if m.basis in sm.STRONG_BASES}
 
 
 def _said_runs(org: str, d: docs.LoadedDoc, m: sm.DocMatch) -> frozenset[str]:

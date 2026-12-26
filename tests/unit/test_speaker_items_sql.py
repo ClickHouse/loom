@@ -1,11 +1,12 @@
 """The preview record's key read (`speaker_items.preview_keys`) and its read of the
 person's copies (`preview_holds_copies`), run as real SQL on clickhouse-local: the keys a
 record holds as a kind in any namespace, with states left out none recorded in one of
-them, and with a flag only those whose value sets it; and whether a record holds a copy.
+them, and with a flag only those whose value sets it; and whether a record holds a copy
+under one of the mirrors asked.
 
 A defect these fail on: a key of another kind or another record answered, a key recorded
-in a state left out or without the flag answered, or a copy of another record, or a row
-of another kind in the copies' state, found."""
+in a state left out or without the flag answered, or a copy of another record or another
+mirror, or a row of another kind in the copies' state, found."""
 
 from __future__ import annotations
 
@@ -87,14 +88,22 @@ async def test_the_keys_a_record_holds_with_a_flag_set(tmp_path: Path) -> None:
     assert found == {"hidden", "shown"}
 
 
-async def test_a_record_holds_a_copy_by_its_state_on_a_document_row(tmp_path: Path) -> None:
-    mirror = "acl-0123456789abcdef01234567"
+async def test_a_record_holds_a_copy_by_its_state_on_a_document_row_of_a_mirror(
+    tmp_path: Path,
+) -> None:
+    mirror, other = "acl-0123456789abcdef01234567", "acl-76543210fedcba9876543210"
     state = speaker_items.MIRROR_STATE
     ch = _record(
         tmp_path,
-        _row(PREVIEW, speaker_items.PREVIEW_DOC, "eng", "item", "listed"),
-        _row(PREVIEW, speaker_items.PREVIEW_DERIVED, "eng", "row", state),
+        _row(PREVIEW, speaker_items.PREVIEW_DOC, mirror, "item", "listed"),
+        _row(PREVIEW, speaker_items.PREVIEW_DERIVED, mirror, "row", state),
         _row(OTHER, speaker_items.PREVIEW_DOC, mirror, "drive://acme/copy", state),
     )
-    assert not await speaker_items.preview_holds_copies(ORG, PREVIEW, ch=ch)  # type: ignore[arg-type]
-    assert await speaker_items.preview_holds_copies(ORG, OTHER, ch=ch)  # type: ignore[arg-type]
+
+    async def holds(preview: str, mirrors: list[str]) -> bool:
+        return await speaker_items.preview_holds_copies(ORG, preview, mirrors, ch=ch)  # type: ignore[arg-type]
+
+    assert not await holds(PREVIEW, [mirror, other])
+    assert await holds(OTHER, [other, mirror])
+    assert not await holds(OTHER, [other])  # a copy behind a line the request leaves
+    assert not await holds(OTHER, [])

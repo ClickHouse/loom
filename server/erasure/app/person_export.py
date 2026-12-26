@@ -594,7 +594,7 @@ class _Shadows:
 async def _added(p: Person, batch: Sequence[Recorded]) -> Served:
     """The batch's added rows the request keeps, as `speaker_added.exported` reads them
     `speaker_added.PAGE` at a time. Under a `none` ceiling, also none the preview recorded
-    as a per-item derived row (`speaker_added.per_item_rows`)."""
+    as a per-item derived row (`speaker_added.recorded_per_item`)."""
     left = set(p.scope.added_left_out)
     kept = [
         (i, r)
@@ -602,7 +602,7 @@ async def _added(p: Person, batch: Sequence[Recorded]) -> Served:
         if f"{r[0]}/{r[1]}" not in left and r[2].get("label") != _COVERED
     ]
     if kept and not label_scope.lets_in_per_item():
-        per_item = await speaker_added.per_item_rows(p.org, p.preview_id, [r for _i, r in kept])
+        per_item = await speaker_added.recorded_per_item(p.org, p.preview_id, [r for _i, r in kept])
         kept = [(i, r) for i, r in kept if (r[0], r[1]) not in per_item]
     for start in range(0, len(kept), speaker_added.PAGE):
         chunk = kept[start : start + speaker_added.PAGE]

@@ -1122,7 +1122,11 @@ async def test_an_export_that_asks_for_no_per_item_row_leaves_out_such_an_added_
     recorded = [
         ("sales", "drive://sales/notes", {"kind": "document", "label": ""}),
         ("sales", "drive://sales/plan", {"kind": "document", "label": ""}),
-        ("sales", "m-1", {"kind": "memory", "label": "", "mkey": list(memory[1:])}),
+        (
+            "sales",
+            "m-1",
+            {"kind": "memory", "label": "", "mkey": list(memory[1:]), "memory_id": "m-1"},
+        ),
     ]
 
     async def _recorded(org, preview_id, after, limit):

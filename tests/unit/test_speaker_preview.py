@@ -871,18 +871,15 @@ async def test_the_persons_copies_behind_a_mirror_line_are_searched_from_and_kep
     """Fails when the rows built from the person's copies behind a mirror line are not
     looked for from the copies whose turn map names them (here in a block with no item of
     its own), are looked for from a copy that does not, a matched copy is not recorded
-    under its mirror with its revision and the runs of the person's words there (which a
-    confirmation judges a row built from it on), one that does not match is, or the line
-    or the block says anything of them to a namespace admin."""
+    under its mirror with the runs of the person's words there (which a confirmation
+    judges a row built from it on), one that does not match is, or the line or the block
+    says anything of them to a namespace admin."""
     asked = _mirrored_world(world, monkeypatch)
     before = await _preview(world)
     copy = (MIRROR, "zoom://m/1")
     assert asked == {"documents_from": [[copy]], "sets_carrying": [[ItemRef(*copy)]]}
     assert world.fleet_asked == [PERSON_PER_ITEM_MIGRATION]
-    assert _rows(world, speaker_items.PREVIEW_DOC)[copy] == {
-        "state": speaker_items.MIRROR_STATE,
-        "rev": 1,
-    }
+    assert _rows(world, speaker_items.PREVIEW_DOC)[copy] == {"state": speaker_items.MIRROR_STATE}
     said = [w for s, _r, w in _ana().turns if s.startswith("Ana")]
     assert _rows(world, speaker_items.PREVIEW_RUNS)[copy] == {
         "runs": sorted(sm.text_run_hashes(ORG, said))
@@ -897,6 +894,26 @@ async def test_the_persons_copies_behind_a_mirror_line_are_searched_from_and_kep
     world.docs = world.docs[1:]
     after = await _preview(world)
     assert after.namespaces[0].mirrors == block.mirrors
+
+
+async def test_a_copy_that_names_the_person_by_a_name_alone_is_neither_recorded_nor_searched(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a copy behind a mirror line whose turn map names Ana by a name alone,
+    which the mirror's rewrite leaves since another person may share the name, is recorded
+    with the runs of that speaker's words or searched from: a row quoting a namesake would
+    be listed and erased with an included line."""
+    asked = _mirrored_world(world, monkeypatch)
+    words = "the budget review moves to thursday"
+    namesake = Doc(MIRROR, "zoom://m/namesake", "Offsite", [("Ana Ruiz", "", "")], [])
+    namesake.turns = [("Ana Ruiz", 0, words)]
+    world.docs.append(namesake)
+    ids = _ids(emails=["ana@acme.com"], speaker_names=["Ana Ruiz"])
+    await _preview(world, identifiers=ids)
+    copy = (MIRROR, "zoom://m/1")
+    assert ("S1", MIRROR) in world.reads
+    assert asked == {"documents_from": [[copy]], "sets_carrying": [[ItemRef(*copy)]]}
+    assert {key for (_id, _k, ns, key) in world.record if ns == MIRROR} == {copy[1]}
 
 
 async def test_the_copies_are_searched_only_once_every_process_checks_their_rows(

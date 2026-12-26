@@ -937,7 +937,8 @@ async def _speaker_per_item_gate(client: _SettingsRecorder) -> None:
     """The confirmation gate's reads of whether a preview record holds a per-item derived
     row or a copy of the person's behind a mirror line: a short answer lets a replica that
     keeps a row built from a copy run the saga."""
-    assert not await speaker_derived.holds_per_item("acme", sw.PREVIEW_ID, ["docs"])
+    mirrors = ["acl-0123456789abcdef01234567"]
+    assert not await speaker_derived.holds_per_item("acme", sw.PREVIEW_ID, ["docs"], mirrors)
 
 
 async def _speaker_added_step(client: _SettingsRecorder) -> None:

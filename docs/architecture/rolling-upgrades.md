@@ -21104,9 +21104,11 @@ in ClickHouse as before.
      rows of each mirror the request includes into the saga, and N's `speaker.derived`
      erases a row built from a copy behind an included line that quotes the person
      there. N-1 (at 433) takes no copy for a source it erases and would keep that row,
-     so N's gate also holds a record with a `mirror` row, while a row built from a copy
-     is per-item and holds it already. N-1 reads no `mirror` row (its record reads go by
-     the scope's namespaces, and it copies no mirror's rows) and judges a row N recorded
+     so N's gate also holds a record with a `mirror` row under a mirror the request
+     includes, while a row built from a copy is per-item and holds it already. A copy
+     behind a line the request leaves is no source on either build. N-1 reads no
+     `mirror` row (its record reads go by the scope's namespaces, and it copies no
+     mirror's rows) and judges a row N recorded
      `listed` or `kept` against its listed items alone. N reads a row N-1 recorded
      `mirrored` as any row built from copies, judged with its copies at the
      confirmation, and lets it cover no added row, as N-1 does, since no per-item check

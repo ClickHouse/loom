@@ -1159,7 +1159,7 @@ async def test_suppress_copies_the_run_rows_of_the_copies_behind_an_included_lin
     copy = "drive://acme/planning-copy"
     for mirror in (included, left):
         for kind, value in (
-            (speaker_items.PREVIEW_DOC, {"state": speaker_items.MIRROR_STATE, "rev": 1}),
+            (speaker_items.PREVIEW_DOC, {"state": speaker_items.MIRROR_STATE}),
             (speaker_items.PREVIEW_RUNS, {"runs": ["0" * 64]}),
         ):
             key = (sw.PREVIEW_ID, kind, mirror, copy)

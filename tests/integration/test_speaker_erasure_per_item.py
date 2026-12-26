@@ -264,8 +264,8 @@ async def test_a_row_built_only_from_a_persons_copy_goes_with_its_line(
     # on the line's figure for the platform admin alone.
     answers = {who: await _preview(w, who) for who in ("x-admin", *HIDDEN_FROM)}
     listed = _block(answers["x-admin"])["derived_rows"]
-    assert [(r["kind"], r["namespace"], r["key"], r["basis"]) for r in listed] == [
-        ("shadow", ENG, KEY, "quotes")
+    assert [(r["kind"], r["namespace"], r["key"], r["basis"], r["path"]) for r in listed] == [
+        ("shadow", ENG, KEY, "quotes", "derived_from")
     ]
     assert _shown(answers["r-admin"]) == _shown(before)
     for who in HIDDEN_FROM:
@@ -279,7 +279,9 @@ async def test_a_row_built_only_from_a_persons_copy_goes_with_its_line(
     assert await _derived_sections(w, "r-admin", answers["r-admin"]) == exported_before
     sections, counts = await _derived_sections(w, "x-admin", answers["x-admin"])
     rows = sections["derived_rows"]["rows"]
-    assert [(r["namespace"], r["key"], r["basis"]) for r in rows] == [(ENG, KEY, "quotes")]
+    assert [(r["namespace"], r["key"], r["basis"], r["path"]) for r in rows] == [
+        (ENG, KEY, "quotes", "derived_from")
+    ]
     assert counts["derived_rows"] == 1
     sections, counts = await _derived_sections(
         w, "x-admin", answers["x-admin"], include_per_item=False

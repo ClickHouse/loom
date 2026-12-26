@@ -877,7 +877,7 @@ async def exported(
     return sorted(out, key=lambda r: order[(r["namespace"], r["key"])])
 
 
-async def per_item_rows(org: str, preview_id: str, rows: Sequence[Row]) -> set[tuple[str, str]]:
+async def recorded_per_item(org: str, preview_id: str, rows: Sequence[Row]) -> set[tuple[str, str]]:
     """(namespace, key) of those of the recorded added rows `rows` the preview recorded as a
     per-item derived row (`speaker_derived.PER_ITEM_MARK`), in any state: one built from
     the person's copies behind a mirror line, which an export that admits no per-item row
@@ -887,9 +887,8 @@ async def per_item_rows(org: str, preview_id: str, rows: Sequence[Row]) -> set[t
     for ns, key, v in rows:
         if v.get("kind") == "document":
             keys[derived_rows.document_key(ns, key)] = (ns, key)
-        elif len(mkey := v.get("mkey") or ()) == 4:
-            at = cast(MemoryKey, (ns, *(str(part) for part in mkey)))
-            keys.update((k, (ns, key)) for k in _derived_keys(at))
+        else:
+            keys.update((k, (ns, key)) for k in _derived_keys(_memory_at(ns, v)[0]))
     found = await speaker_items.preview_keys(
         org,
         preview_id,
@@ -1734,9 +1733,9 @@ __all__ = [
     "may_erase_outside",
     "next_call",
     "note_unchecked",
-    "per_item_rows",
     "person_record",
     "plan",
+    "recorded_per_item",
     "release_below",
     "release_erase",
     "require_rollout",

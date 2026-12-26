@@ -1685,9 +1685,10 @@ answers, per namespace:
   mirror line (a document's `derived_from` link, or a shadow row whose label carries the
   copy) is listed only when every item's permission list admits the caller;
   otherwise it is in none of these figures and counts only on its mirror line's
-  `derived`, which a platform admin alone sees. A copy counts as one of the person's items
-  here: an erasure that includes its mirror line erases the rows that quote the person's
-  words from it, and one that leaves the line keeps them
+  `derived`, which a platform admin alone sees. A copy that ties the person by an email
+  or an id counts as one of their items here (one that names them by a name alone does
+  not, as another person may share it): an erasure that includes its mirror line erases
+  the rows that quote the person's words from it, and one that leaves the line keeps them
   ([per-item rows](../../architecture/speaker-erasure.md#per-item-rows));
 - the forms a text may name the person by: emails, ids, `@` handles and names, which the
   identifier search looks for elsewhere

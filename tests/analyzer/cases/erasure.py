@@ -875,7 +875,7 @@ async def _speaker_items(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.preview_holders(ORG, _ID, store.PREVIEW_DERIVED, ["k"], ch=ch)
     derived = store.PREVIEW_DERIVED
     await store.preview_holds(ORG, _ID, derived, ["n"], ("document",), flag="per_item", ch=ch)
-    await store.preview_holds_copies(ORG, _ID, ch=ch)
+    await store.preview_holds_copies(ORG, _ID, ["acl-0123456789abcdef01234567"], ch=ch)
     await store.preview_keys(ORG, _ID, derived, ["k"], except_states=("per_item",), ch=ch)
     await store.preview_keys(ORG, _ID, derived, ["k"], flag="per_item", ch=ch)
 
