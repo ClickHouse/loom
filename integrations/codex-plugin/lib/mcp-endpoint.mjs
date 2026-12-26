@@ -45,6 +45,14 @@ export function parseToolset(value) {
  *  `false` and `true`. */
 export const INVALID_PER_ITEM = "invalid";
 
+/** A connection's `include_per_item` as the server reads it (`connection_value`):
+ *  trimmed as Python trims, in any case; INVALID_PER_ITEM for any other word. */
+function connectionPerItem(value) {
+  const word = trimSpace(value);
+  // perItemValue trims as JavaScript does, which also drops a character Python keeps.
+  return (word === word.trim() ? perItemValue(word) : null) ?? INVALID_PER_ITEM;
+}
+
 /** A complete endpoint, its control-plane base and the explicitly requested roster.
  *  Missing/unknown toolsets use the server's setting, which the client cannot infer.
  *  `includePerItem` is what the connection's automatic reads ask of per-item
@@ -75,7 +83,7 @@ export function parseEndpoint(value) {
       schemaProfile,
       mode,
       includePerItem: url.searchParams.has("include_per_item")
-        ? (perItemValue(url.searchParams.get("include_per_item")) ?? INVALID_PER_ITEM)
+        ? connectionPerItem(url.searchParams.get("include_per_item"))
         : null,
     };
   } catch {

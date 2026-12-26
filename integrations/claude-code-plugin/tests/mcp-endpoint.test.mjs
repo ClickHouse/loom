@@ -88,6 +88,16 @@ test("the endpoint names what its automatic reads ask of per-item content", () =
   assert.equal(asked("&include_per_item="), INVALID_PER_ITEM);
 });
 
+test("the endpoint's include_per_item is trimmed as the server trims it", () => {
+  const asked = (query) => parseEndpoint(`https://loom.example/mcp?toolset=coding${query}`).includePerItem;
+  assert.equal(asked("&include_per_item=%20on%20"), true);
+  // Python's strip drops the separators and NEL, which JavaScript's trim keeps.
+  assert.equal(asked("&include_per_item=%1Cfalse"), false);
+  assert.equal(asked("&include_per_item=%C2%85own"), "own");
+  // And keeps the byte order mark, which JavaScript's trim drops: the server reads none.
+  assert.equal(asked("&include_per_item=%EF%BB%BFfalse"), INVALID_PER_ITEM);
+});
+
 test("invalid endpoints yield an actionable notice without their credentials", () => {
   const recommendedUrl = claudeEndpoint({ LOOM_BASE_URL: "https://example.invalid/proxy" }).url;
   const recommendedPath = recommendedUrl.slice("https://example.invalid/proxy".length);
