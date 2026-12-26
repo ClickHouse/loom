@@ -77,7 +77,7 @@ def schedule(
         task = loop.create_task(coro, name=name, context=contextvars.Context())
     else:
         context = lease_writes.leave_refusal_block(pg.leave_request(contextvars.copy_context()))
-        # Its statements carry its name after the request's tag, as `query_step_tag` does.
+        # Its statements carry its name after its caller's tag, as `query_step_tag` does.
         context.run(set_query_tag, f"{current_query_tag()} {name}".lstrip())
         task = loop.create_task(write_trace.timed_step(coro, step=name), name=name, context=context)
         # A step cancelled before it started never awaits `coro`; closing it then keeps it

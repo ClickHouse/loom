@@ -186,6 +186,6 @@ groups:
           severity: warning
           job: __JOB__
         annotations:
-          summary: "A {{ $labels.step }} step on {{ $labels.instance }} has not ended five minutes after its answer"
-          description: "A step a request runs after its answer was queued more than five minutes ago and has not ended, for 10 minutes: what it writes (a vector, a search document, a verdict, a graph row, a read's trace) is late, and a search may not find a write until it lands."
+          summary: "A {{ $labels.step }} step on {{ $labels.instance }} has not ended five minutes after it was queued"
+          description: "A step after_write.schedule runs beside its caller, mostly a request after its answer, was queued more than five minutes ago and has not ended, for 10 minutes: what it writes (a vector, a search document, a verdict, a graph row, a read's trace) is late, and a search may not find a write until it lands."
           runbook_url: __RUNBOOK_URL__#loomafterwritestepbehind

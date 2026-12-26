@@ -1506,9 +1506,9 @@ def _register_worker_gauges(meter: Any) -> None:
     meter.create_observable_gauge(
         name="loom.after_write.oldest_step_seconds",
         callbacks=[_oldest_steps],
-        description="Age of this process's oldest unfinished step of each kind that a "
-        "request runs after its answer (after_write.schedule, not detached), from its "
-        "queueing; no point for a step with none running.",
+        description="Age of this process's oldest unfinished step of each kind that "
+        "after_write.schedule runs beside its caller (not detached), mostly a request after "
+        "its answer, from its queueing; no point for a step with none running.",
         unit="s",
     )
 
