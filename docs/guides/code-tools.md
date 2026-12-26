@@ -263,8 +263,14 @@ for line in excerpt.lines:
         print(line.path, line.number, line.method, line.text)
 ```
 
-The helper ranks module functions and methods by names, words and hit
-locations. The display labels each method and marks gaps in its body
+Name the class and method when you know them. For a description in
+plain language, the helper looks for clues such as a hyphenated label
+in a string literal or a phrase supported by both code and a docstring.
+When those clues identify a method, the helper reserves room for its
+callees. Otherwise it ranks methods by names, words and hit locations.
+
+For a long method, the helper chooses a window that covers the most
+distinct query terms. The display labels each method and marks gaps in its body
 with `# ...`. Each line record keeps the one-based number and original
 text without the line ending. `editable` suggests implementation lines.
 Check the source before editing.

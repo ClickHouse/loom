@@ -8,6 +8,7 @@ import re
 import sys
 import tokenize
 from collections import Counter, defaultdict
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 from loom.file_selection import repository_path
@@ -47,19 +48,41 @@ class PythonExcerpt:
     context: str
 
 
+def _split_case(text: str) -> str:
+    return re.sub(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ", text).lower()
+
+
+def _singular(word: str) -> str:
+    return word.removesuffix("es" if word.endswith(("sses", "ches", "shes", "xes", "zes")) else "s")
+
+
 def _tokens(text: str) -> set[str]:
     # Keep both spellings so a verb in prose can match a name like readLines.
-    text = re.sub(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ", text)
     result = set()
-    for word in re.findall(r"[a-z]{3,}", text.lower()):
-        plural = "es" if word.endswith(("sses", "ches", "shes", "xes", "zes")) else "s"
-        word = word.removesuffix(plural)
+    for word in re.findall(r"[a-z]{3,}", _split_case(text)):
+        word = _singular(word)
         if len(word) < 3 or word in _COMMON:
             continue
         result.add(word)
         for suffix in ("ing", "ed"):
             if word.endswith(suffix) and len(word) >= len(suffix) + 3:
                 result.add(word.removesuffix(suffix))
+    return result
+
+
+def _phrases(text: str) -> set[tuple[str, str]]:
+    # Punctuation and common words break a phrase. A space in the question
+    # can stand for an underscore in an identifier.
+    previous = ""
+    result = set()
+    for token in re.findall(r"[a-z]+|[^\sa-z_-]", _split_case(text)):
+        word = _singular(token)
+        if len(word) < 3 or word in _COMMON:
+            previous = ""
+            continue
+        if previous:
+            result.add((previous, word))
+        previous = word
     return result
 
 
@@ -70,6 +93,10 @@ class _Question:
     qualified: set[tuple[str, str]]
     explicit: set[str]
     specific: set[str]
+    phrases: set[tuple[str, str]]
+    labels: set[str]
+    calls: set[str]
+    actions: set[str]
 
 
 def _question(query: str) -> _Question:
@@ -77,12 +104,30 @@ def _question(query: str) -> _Question:
         raise ValueError("Expected a nonempty question of at most 4096 characters")
     query = query.replace("::", ".")
     names = set(re.findall(rf"\b{_NAME}\b", query))
+    qualified = set(re.findall(rf"(?=\b({_NAME})\.({_NAME})\b)", query))
+    explicit = set(re.findall(rf"\b({_NAME})\s*\(", query))
+    prose = not qualified and not explicit and all("_" not in name for name in names)
+    counts = Counter(re.findall(r"(?<!\S)[a-z]+(?=\s|[.,!?]|$)", query.lower()))
+    labels = {
+        label
+        for label in re.findall(r"\b[a-z][a-z0-9]*(?:-[a-z][a-z0-9]*)+\b", query.lower())
+        if prose and _tokens(label)
+    }
+    # A compound like "hex-encoded" can name a call to hexencode.
+    calls = {label.replace("-", "") for label in labels}
+    for word in tuple(calls):
+        if word.endswith("ed"):
+            calls.update((word[:-1], word[:-2]))
     return _Question(
-        _tokens(query),
-        names,
-        set(re.findall(rf"(?=\b({_NAME})\.({_NAME})\b)", query)),
-        set(re.findall(rf"\b({_NAME})\s*\(", query)),
-        {name for name in names if "_" in name or name.isupper()},
+        words=_tokens(query),
+        names=names,
+        qualified=qualified,
+        explicit=explicit,
+        specific={name for name in names if "_" in name or name.isupper()},
+        phrases=_phrases(query) if prose else set(),
+        labels=labels,
+        calls=calls,
+        actions={word for word, count in counts.items() if count > 1} if prose else set(),
     )
 
 
@@ -145,13 +190,19 @@ def _import_line(tree: ast.Module, lines: list[str]) -> int | None:
     return standard or last
 
 
-def _calls(fn: _Function, owner: str) -> dict[tuple[str, str], list[ast.Call]]:
-    calls: dict[tuple[str, str], list[ast.Call]] = defaultdict(list)
+def _nodes(fn: _Function) -> Iterator[ast.AST]:
     stack: list[ast.AST] = list(fn.body)
     while stack:
         node = stack.pop()
         if isinstance(node, (_Function, ast.ClassDef, ast.Lambda)):
             continue
+        yield node
+        stack.extend(ast.iter_child_nodes(node))
+
+
+def _calls(fn: _Function, owner: str) -> dict[tuple[str, str], list[ast.Call]]:
+    calls: dict[tuple[str, str], list[ast.Call]] = defaultdict(list)
+    for node in _nodes(fn):
         if isinstance(node, ast.Call):
             target = node.func
             if isinstance(target, ast.Name):
@@ -163,7 +214,6 @@ def _calls(fn: _Function, owner: str) -> dict[tuple[str, str], list[ast.Call]]:
                 and target.value.id in ("self", "cls", owner)
             ):
                 calls[owner, target.attr].append(node)
-        stack.extend(ast.iter_child_nodes(node))
     return calls
 
 
@@ -190,6 +240,45 @@ class _Method:
     @property
     def short_protocol(self) -> bool:
         return self.protocol and len(self.signature) + len(self.body) <= 6
+
+
+def _mentioned(method: _Method, query: _Question) -> bool:
+    """Look for a code name in a question that names no declaration."""
+    action = method.fn.name.strip("_").lower()
+    repeated = (
+        action in query.actions
+        and action in query.words
+        and bool(_tokens(method.owner) & query.words)
+    )
+    doc = ast.get_docstring(method.fn, clean=False)
+    corroborated = bool(doc and query.phrases and _phrases(doc) & query.phrases)
+    if not repeated and not corroborated and not query.labels:
+        return False
+    visible = set(method.body)
+    if query.calls and any(
+        name.lower() in query.calls and any(site.lineno in visible for site in sites)
+        for (_, name), sites in method.calls.items()
+    ):
+        return True
+    for node in _nodes(method.fn):
+        if not isinstance(node, ast.expr) or node.lineno not in visible:
+            continue
+        if repeated and isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Attribute) and node.func.attr == method.fn.name:
+                return True
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if node.value.lower() in query.labels:
+                return True
+        if corroborated and isinstance(node, (ast.Name, ast.Attribute)):
+            name = node.id if isinstance(node, ast.Name) else node.attr
+            # A property returning its own backing field just repeats its name.
+            if (
+                "_" in name
+                and name.strip("_") != method.fn.name.strip("_")
+                and _phrases(name) & query.phrases
+            ):
+                return True
+    return False
 
 
 def _score(method: _Method, query: _Question) -> float:
@@ -273,12 +362,14 @@ def _methods(
     return methods
 
 
-def _select(ranked: list[_Method]) -> list[_Method]:
+def _select(ranked: list[_Method], query: _Question) -> list[_Method]:
     if not ranked:
         return []
-    first = ranked[0]
-    # For a qualified request avoid a homonym on another class.
-    selected = [m for m in ranked if m.qualified][:2] if first.qualified else ranked[:2]
+    # When the question identifies an implementation, reserve the remaining
+    # lines for its helpers.
+    candidates = [m for m in ranked if m.qualified or _mentioned(m, query)]
+    selected = (candidates or ranked)[:2]
+    first = selected[0]
     for method in ranked:
         if (
             method is not first
@@ -365,15 +456,34 @@ def _call_site(caller: _Method, shown: dict[_Method, int]) -> int | None:
 def _window(method: _Method, width: int, words: set[str]) -> list[int]:
     if len(method.body) <= width:
         return method.body
+    terms = {n: _tokens(method.file.lines[n]) & words for n in method.body}
+
+    def distance(n: int) -> int:
+        return min(abs(n - hit) for _, hit in method.file.hits)
+
     peak = max(
         method.body,
-        key=lambda n: (
-            len(_tokens(method.file.lines[n]) & words),
-            -min(abs(n - hit) for _, hit in method.file.hits),
-            -n,
-        ),
+        key=lambda n: (len(terms[n]), -distance(n), -n),
     )
-    return sorted(sorted(method.body, key=lambda n: (abs(n - peak), n))[:width])
+    # Prefer the lines nearest the strongest match unless another window
+    # covers more query terms, for example a guard before the matching call.
+    nearest = sorted(sorted(method.body, key=lambda n: (abs(n - peak), n))[:width])
+    covered = {word for n in nearest for word in terms[n]}
+    if all(matches <= covered for matches in terms.values()):
+        return nearest
+
+    def coverage(i: int) -> tuple[int, bool, int, int]:
+        window = method.body[i : i + width]
+        matched = [terms[n] for n in window]
+        return (
+            len(set().union(*matched)),
+            window[0] == nearest[0],
+            sum(map(len, matched)),
+            -distance(window[width // 2]),
+        )
+
+    start = max(range(len(method.body) - width + 1), key=coverage)
+    return method.body[start : start + width]
 
 
 def _editable(text: str) -> bool:
@@ -501,4 +611,4 @@ def python_edit_excerpt(
             m.file.path,
         )
     )
-    return _render(_select(ranked), question, compress_callers)
+    return _render(_select(ranked, question), question, compress_callers)

@@ -290,6 +290,100 @@ def test_window_follows_query_terms_then_the_nearest_hit() -> None:
     assert [line.number for line in anchor.lines] == [1, *range(25, 56)]
 
 
+@pytest.mark.parametrize(
+    ("query", "target"),
+    [
+        ("When is the region cached for Game-Region data?", 'return fields["game-region"]'),
+        ("When is the region cached for hex-encoded data?", "return hexencode(value)"),
+        (
+            "When is the region cached for local games with alternate codes?",
+            '"""Read local games."""\n    return self.alternate_code',
+        ),
+    ],
+)
+def test_a_phrase_in_the_implementation_can_outweigh_the_hit(query: str, target: str) -> None:
+    source = f"""def region():
+    return default
+def cached_region():
+    return cache
+def load():
+    {target}
+"""
+    result = python_edit_excerpt(query, [("a.py", 1)], {"a.py": source})
+    assert "load" in {line.method for line in result.lines}
+    assert "local games" not in result.context
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '"""Read local games."""\n    # alternate_code\n    return default',
+        '"""Read local games."""\n    return "alternate_code"',
+        '"""Read local games."""\n    def nested():\n        return alternate_code\n    return default',
+        '"""Read local games."""\n    return default',
+        "return alternate_code",
+    ],
+)
+def test_a_phrase_needs_support_from_code_and_docs(body: str) -> None:
+    source = f"""def region():
+    return default
+def cached_region():
+    return cache
+def load():
+    {body}
+"""
+    question = "When is the region cached for local games with alternate codes?"
+    result = python_edit_excerpt(question, [("a.py", 1)], {"a.py": source})
+    assert "load" not in {line.method for line in result.lines}
+
+
+def test_an_explicit_name_keeps_priority_over_an_unrelated_literal() -> None:
+    source = """def first():
+    return data
+def second():
+    return "game-region"
+def third():
+    return "game-region"
+"""
+    result = python_edit_excerpt("Check first() for Game-Region", [("a.py", 3)], {"a.py": source})
+    assert "first" in {line.method for line in result.lines}
+
+
+def test_repeated_method_name_needs_the_owner() -> None:
+    source = """class Window:
+    def save(self):
+        return self.parent
+    def open(self):
+        return self.parent
+class Dialog:
+    def open(self):
+        return self.window.open()
+class Panel:
+    def open(self):
+        return self.window.open()
+"""
+    question = "After saving a panel window, open it twice. Does open reuse the parent?"
+    result = python_edit_excerpt(question, [("a.py", 2)], {"a.py": source})
+    assert "Panel.open" in {line.method for line in result.lines}
+    assert "Window.open" not in {line.method for line in result.lines}
+    assert "Dialog.open" not in {line.method for line in result.lines}
+
+
+def test_a_window_keeps_evidence_before_the_strongest_line() -> None:
+    source = (
+        "def parse():\n    left = width[0]\n    right = width[1]\n"
+        + "    step()\n" * 22
+        + "    check_range_bounds()\n"
+        + "    step()\n" * 50
+    )
+    question = "Check range bounds after reading width"
+    result = python_edit_excerpt(question, [("a.py", 1)], {"a.py": source})
+    assert len(result.lines) == 32
+    assert "left = width[0]" in result.context
+    assert "right = width[1]" in result.context
+    assert "check_range_bounds()" in result.context
+
+
 def test_long_and_control_lines_are_omitted_without_splitting_or_rewriting_source() -> None:
     source = "def label():\n    a = 'a\x1bb'\n    b = '" + ("b" * 221) + "'\n    return a + b  "
     excerpt = python_edit_excerpt("label", [("a.py", 1)], {"a.py": source})
