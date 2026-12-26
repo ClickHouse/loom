@@ -20,7 +20,8 @@ interface Vector {
 const FILE: { description: string; identity: Record<string, string>; ops: Vector[] } = JSON.parse(
   readFileSync(new URL("../../testdata/stable_op_vectors.json", import.meta.url), "utf8"),
 );
-// The identity and session keys the client adds to every call.
+// The identity and session keys the client adds to every call; one a request's body holds
+// (an answer's `run_id`) is compared as sent.
 const STAMPED = new Set(["org", "namespace", "agent", "user_id", "session_id", "run_id", "consumer"]);
 
 it("the file holds every op of the generated table that has a contract", () => {
@@ -50,7 +51,9 @@ it.each(FILE.ops.map((v) => [v.op, v] as const))("%s", async (_op, vector) => {
   expect(typeof method).toBe("function");
   for (const request of vector.requests) {
     const answer = await method({ ...vector.identity, ...request.body });
-    const body = Object.fromEntries(Object.entries(sent[sent.length - 1]).filter(([k]) => !STAMPED.has(k)));
+    const body = Object.fromEntries(
+      Object.entries(sent[sent.length - 1]).filter(([k]) => k in request.body || !STAMPED.has(k)),
+    );
     expect([request.field, body]).toEqual([request.field, request.body]);
     expect(answer).toEqual(vector.response);
   }

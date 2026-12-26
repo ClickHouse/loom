@@ -16,14 +16,18 @@ const FILE: &str = concat!(
 
 /// The ops this test has types for; a vector of any other op fails.
 const OPS: &[&str] = &[
+    "assistant.ask",
+    "assistant.feedback.submit",
     "delegation.consent_link",
     "delegation.list",
     "identity.members_in",
     "insights.catalog",
     "insights.query",
     "knowledge.bulk_add",
+    "knowledge.catalog",
     "knowledge.get",
     "knowledge.query",
+    "live.query",
     "memory.bulk_set",
     "memory.set",
     "search.query",
@@ -42,6 +46,14 @@ fn check(op: &str, request: &Value, response: &Value, what: &str) {
     use clickhouse_loom as loom;
     let answer = format!("{op} answer");
     match op {
+        "assistant.ask" => {
+            round_trip::<loom::AssistantAskInput>(request, what);
+            round_trip::<loom::AssistantAskOutput>(response, &answer);
+        }
+        "assistant.feedback.submit" => {
+            round_trip::<loom::AssistantFeedbackSubmitInput>(request, what);
+            round_trip::<loom::AssistantFeedbackSubmitOutput>(response, &answer);
+        }
         "delegation.consent_link" => {
             round_trip::<loom::DelegationConsentLinkInput>(request, what);
             round_trip::<loom::DelegationConsentLinkOutput>(response, &answer);
@@ -66,6 +78,10 @@ fn check(op: &str, request: &Value, response: &Value, what: &str) {
             round_trip::<loom::KnowledgeBulkAddInput>(request, what);
             round_trip::<loom::KnowledgeBulkAddOutput>(response, &answer);
         }
+        "knowledge.catalog" => {
+            round_trip::<loom::KnowledgeCatalogInput>(request, what);
+            round_trip::<loom::KnowledgeCatalogOutput>(response, &answer);
+        }
         "knowledge.get" => {
             round_trip::<loom::KnowledgeGetInput>(request, what);
             round_trip::<loom::KnowledgeGetOutput>(response, &answer);
@@ -73,6 +89,10 @@ fn check(op: &str, request: &Value, response: &Value, what: &str) {
         "knowledge.query" => {
             round_trip::<loom::KnowledgeQueryInput>(request, what);
             round_trip::<loom::KnowledgeQueryOutput>(response, &answer);
+        }
+        "live.query" => {
+            round_trip::<loom::LiveQueryInput>(request, what);
+            round_trip::<loom::LiveQueryOutput>(response, &answer);
         }
         "memory.bulk_set" => {
             round_trip::<loom::MemoryBulkSetInput>(request, what);

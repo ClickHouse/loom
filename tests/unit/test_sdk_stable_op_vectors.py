@@ -28,7 +28,8 @@ from scripts.codegen.sdk_py_client_gen import split_op
 from server.operations.registry import OPERATIONS_BY_NAME
 
 VECTORS = Path(__file__).resolve().parents[2] / "sdk" / "testdata" / "stable_op_vectors.json"
-# The identity and session keys the Agent adds to every call.
+# The identity and session keys the Agent adds to every call; one a request's body holds
+# (an answer's `run_id`) is compared as sent.
 STAMPED = frozenset({"org", "namespace", "agent", "user_id", "session_id", "run_id", "consumer"})
 # The models a request reaches only through a later branch of a union: the generator takes
 # the first branch, and the typed SDKs carry the union's value as raw JSON.
@@ -129,7 +130,7 @@ async def test_each_request_is_sent_and_the_answer_parsed(
         call = getattr(getattr(agent.client, group), method)
         for request in vector["requests"]:
             answer = await call(dict(request["body"]))
-            body = {k: v for k, v in sent[-1].items() if k not in STAMPED}
+            body = {k: v for k, v in sent[-1].items() if k in request["body"] or k not in STAMPED}
             assert body == request["body"], (vector["op"], request["field"])
             assert answer == vector["response"], (vector["op"], request["field"])
     assert len(sent) == len(vector["requests"])

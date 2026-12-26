@@ -9,7 +9,8 @@ require_relative "test_helper"
 # back as sent. The other SDKs read the same file.
 class StableOpVectorsTest < LoomTest
   VECTORS = File.expand_path("../../testdata/stable_op_vectors.json", __dir__)
-  # The identity and session keys the client adds to every call.
+  # The identity and session keys the client adds to every call; one a request's body holds
+  # (an answer's `run_id`) is compared as sent.
   STAMPED = %w[org namespace agent user_id session_id run_id consumer].freeze
 
   def file
@@ -39,7 +40,7 @@ class StableOpVectorsTest < LoomTest
     requests.each_with_index do |request, i|
       fields = request.fetch("body").transform_keys(&:to_sym)
       answer = group.public_send(spec.method_name, **fields)
-      body = JSON.parse(@server.requests[i].body).except(*STAMPED)
+      body = JSON.parse(@server.requests[i].body).except(*(STAMPED - request.fetch("body").keys))
       assert_equal [request.fetch("field"), request.fetch("body")], [request.fetch("field"), body], op
       assert_equal vector.fetch("response"), answer, "#{op} #{request.fetch("field")}"
     end

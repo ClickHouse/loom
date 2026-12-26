@@ -70,19 +70,23 @@ func typedRoundTrip[In, Out any]() func(*testing.T, []byte, []byte, string) {
 
 // The ops this test has types for; a vector of any other op fails.
 var stableOpTypes = map[string]func(*testing.T, []byte, []byte, string){
-	"delegation.consent_link": typedRoundTrip[DelegationConsentLinkInput, DelegationConsentLinkOutput](),
-	"delegation.list":         typedRoundTrip[DelegationListInput, DelegationListOutput](),
-	"identity.members_in":     typedRoundTrip[IdentityMembersInInput, IdentityMembersInOutput](),
-	"insights.catalog":        typedRoundTrip[InsightsCatalogInput, InsightsCatalogOutput](),
-	"insights.query":          typedRoundTrip[InsightsQueryInput, InsightsQueryOutput](),
-	"knowledge.bulk_add":      typedRoundTrip[KnowledgeBulkAddInput, KnowledgeBulkAddOutput](),
-	"knowledge.get":           typedRoundTrip[KnowledgeGetInput, KnowledgeGetOutput](),
-	"knowledge.query":         typedRoundTrip[KnowledgeQueryInput, KnowledgeQueryOutput](),
-	"memory.bulk_set":         typedRoundTrip[MemoryBulkSetInput, MemoryBulkSetOutput](),
-	"memory.set":              typedRoundTrip[MemorySetInput, MemorySetOutput](),
-	"search.query":            typedRoundTrip[SearchInput, SearchOutput](),
-	"stewardship.get":         typedRoundTrip[StewardshipGetInput, StewardshipGetOutput](),
-	"working_memory.set":      typedRoundTrip[WorkingMemorySetInput, WorkingMemorySetOutput](),
+	"assistant.ask":             typedRoundTrip[AssistantAskInput, AssistantAskOutput](),
+	"assistant.feedback.submit": typedRoundTrip[AssistantFeedbackSubmitInput, AssistantFeedbackSubmitOutput](),
+	"delegation.consent_link":   typedRoundTrip[DelegationConsentLinkInput, DelegationConsentLinkOutput](),
+	"delegation.list":           typedRoundTrip[DelegationListInput, DelegationListOutput](),
+	"identity.members_in":       typedRoundTrip[IdentityMembersInInput, IdentityMembersInOutput](),
+	"insights.catalog":          typedRoundTrip[InsightsCatalogInput, InsightsCatalogOutput](),
+	"insights.query":            typedRoundTrip[InsightsQueryInput, InsightsQueryOutput](),
+	"knowledge.bulk_add":        typedRoundTrip[KnowledgeBulkAddInput, KnowledgeBulkAddOutput](),
+	"knowledge.catalog":         typedRoundTrip[KnowledgeCatalogInput, KnowledgeCatalogOutput](),
+	"knowledge.get":             typedRoundTrip[KnowledgeGetInput, KnowledgeGetOutput](),
+	"knowledge.query":           typedRoundTrip[KnowledgeQueryInput, KnowledgeQueryOutput](),
+	"live.query":                typedRoundTrip[LiveQueryInput, LiveQueryOutput](),
+	"memory.bulk_set":           typedRoundTrip[MemoryBulkSetInput, MemoryBulkSetOutput](),
+	"memory.set":                typedRoundTrip[MemorySetInput, MemorySetOutput](),
+	"search.query":              typedRoundTrip[SearchInput, SearchOutput](),
+	"stewardship.get":           typedRoundTrip[StewardshipGetInput, StewardshipGetOutput](),
+	"working_memory.set":        typedRoundTrip[WorkingMemorySetInput, WorkingMemorySetOutput](),
 }
 
 func TestStableOpVectors(t *testing.T) {
