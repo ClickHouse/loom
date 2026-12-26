@@ -2714,7 +2714,7 @@ says `hnsw`, which an operator writes
 builds no graph. The builds take build slots and count against the vector index memory
 budget beside the document and memory indexes, and a budget of `0` turns them off and
 drops every partition. No class build begins while a process below migration 452 is
-live ([rolling upgrades rule 904](rolling-upgrades.md#the-rules)).
+live ([rolling upgrades rule 909](rolling-upgrades.md#the-rules)).
 
 ## Text indexes and lexical search
 

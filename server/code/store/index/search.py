@@ -392,14 +392,11 @@ class SearchMixin(CodeRepoBase):
             # 49k live cards, rabitq at x3 kept recall@15 0.994 (188/202 identical),
             # x10 1.000.
             # Inert until loom.code_summaries carries the codec.
-            fragment = (
-                vector_search_settings(
-                    limit=limit,
-                    table="loom.code_summaries",
-                    fetch_multiplier=float(settings.code_search_cards_fetch_multiplier),
-                )
-                if codes
-                else ""
+            fragment = vector_search_settings(
+                limit=limit,
+                table="loom.code_summaries",
+                fetch_multiplier=float(settings.code_search_cards_fetch_multiplier),
+                quantized=None if codes else False,
             )
             return await self._ch.query_all(
                 f"""
@@ -550,7 +547,9 @@ class SearchMixin(CodeRepoBase):
             keys: list[Any] | None, limit: int, *, codes: bool
         ) -> list[dict[str, Any]]:
             keyed = f"AND {base.key_restriction}" if keys is not None else ""
-            fragment = vector_search_settings(limit=limit, table=table) if codes else ""
+            fragment = vector_search_settings(
+                limit=limit, table=table, quantized=None if codes else False
+            )
             return await self._ch.query_all(
                 f"""
                 SELECT chunk_id, path, scope, kind, start_line, end_line,

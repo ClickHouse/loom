@@ -315,14 +315,11 @@ class TrackerEmbedRepo:
             # codes-first scan run once the column carries the codec (a tie-break
             # column in the ORDER BY turns it back into a full read); the
             # (kind, number) tie-break moves to the sort below.
-            vec_settings = (
-                vector_search_settings(
-                    limit=limit,
-                    table=TABLE,
-                    fetch_multiplier=float(settings.tracker_embed_fetch_multiplier),
-                )
-                if codes
-                else ""
+            vec_settings = vector_search_settings(
+                limit=limit,
+                table=TABLE,
+                fetch_multiplier=float(settings.tracker_embed_fetch_multiplier),
+                quantized=None if codes else False,
             )
             bound = {**params, "limit": limit, **({"ck": keys} if keys is not None else {})}
             rows: list[dict[str, Any]] = await self._ch.query_all(

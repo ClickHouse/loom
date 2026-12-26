@@ -12,7 +12,7 @@ own, so every class's ready indexes are vouched for within their stamp's freshne
 from __future__ import annotations
 
 import functools
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from typing import Final
 
 from server.core.vectors.index import build
@@ -36,6 +36,14 @@ def _model() -> str:
     return get_embedder().model_name
 
 
+async def _no_expiry(
+    _table: str, scopes: Collection[tuple[str, str]]
+) -> dict[tuple[str, str], int]:
+    """A class's index rows carry no TTL: 0 for every namespace. A row whose base row
+    expired is a dead row, which `worn` counts."""
+    return dict.fromkeys(scopes, 0)
+
+
 def worn(counts: Mapping[str, int], state: IndexState) -> bool:
     """Whether a class's index is to be built again from an empty partition: its dead
     rows, those that name no live head under their scope, passed their bound, a share of
@@ -56,6 +64,7 @@ def _plane(cls: VectorClass) -> build.Plane:
         drop_partitions=saga_steps.drop_vector_partitions_of_build,
         audit=audit.emit,
         model=_model,
+        expiry_days=_no_expiry,
         check_stop=pass_context.check_stop,
         note_failure=pass_context.note_failure,
         resume_cursor=pass_context.resume_cursor,

@@ -617,7 +617,9 @@ async def _conversation_marks(client: _SettingsRecorder) -> None:
         patch.setattr(steps_pg, "erased_messages", erased_messages)
         await saga_steps._step_mark_conversation_class_vectors_by_user("acme", "ada")
     index_state.forget(conversations, "acme")  # the fresh read is kept as the org's state
-    assert any(conversations.state_table in sql for sql, _ in client.sent)
+    # The recorder keeps a statement's first 120 characters, which end before the state
+    # read's table: it is the one statement that selects a slot.
+    assert any(sql.startswith("SELECT namespace, slot, value") for sql, _ in client.sent)
 
 
 async def _speaker_census(client: _SettingsRecorder) -> None:

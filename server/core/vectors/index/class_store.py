@@ -47,6 +47,7 @@ from server.core.vectors.index.domain import (
     RESCORED_ROWS_PER_GRAPH,
     SEARCH_READ_MARGIN_SECONDS,
     SOURCE_SETTINGS,
+    count_columns,
     graph_read_settings,
 )
 
@@ -187,12 +188,16 @@ def fill_sql(table: str, target: str, lower: bool, upper: bool) -> str:
 @cache
 def counts_sql(table: str, index: str, lower: bool, upper: bool) -> str:
     """The index rows of a range, their distinct (scope, key, version), and their dead
-    rows: those that name no live head of the model under its scope."""
+    rows: those that name no live head of the model under its scope. None expires: a
+    class's index rows carry no TTL."""
     spec = BASES[table]
+    dead = (
+        f"(scope, item_key, version) NOT IN (SELECT {_row_key(spec)} "
+        f"{_live(spec)}{_source_range(spec, lower, upper)})"
+    )
     return (
         f"SELECT count() AS n, uniqExact(scope, item_key, version) AS keys, "
-        f"countIf((scope, item_key, version) NOT IN (SELECT {_row_key(spec)} "
-        f"{_live(spec)}{_source_range(spec, lower, upper)})) AS dead "
+        f"{count_columns(dead, expiring=False)} "
         f"FROM {index} WHERE {_of_base(spec)}{_index_range(lower, upper)}"
     )
 
@@ -329,7 +334,9 @@ def _stored_params(org: str, namespace: str, model: str, of: Key) -> dict[str, A
 
 
 class ClassIndexStore:
-    """The build's `IndexStore` of one class's shared graph index."""
+    """The build's `IndexStore` of one class's shared graph index. A class's index rows
+    carry no TTL, so a walk's `days` and `grace_s` are 0 (`class_index_build.py`) and its
+    statements take neither: a row whose base row expired counts as a dead row."""
 
     def __init__(self, cls: VectorClass, *, ch: _CHClient | None = None) -> None:
         self.cls = cls
@@ -408,6 +415,7 @@ class ClassIndexStore:
         after: str,
         upto: str,
         staged: bool = False,
+        days: int = 0,
     ) -> int:
         """The live heads of a range that hold no index row, or no row of the staging
         table with `staged`."""
@@ -431,6 +439,7 @@ class ClassIndexStore:
         upto: str,
         rows: int,
         staged: bool = False,
+        days: int = 0,
     ) -> None:
         """Copy the index rows of at most `rows` of those heads of each base table of the
         range into the index table, or the staging table with `staged`, inside
@@ -447,7 +456,15 @@ class ClassIndexStore:
                 )
 
     async def counts(
-        self, org: str, namespace: str, *, model: str, after: str, upto: str | None
+        self,
+        org: str,
+        namespace: str,
+        *,
+        model: str,
+        after: str,
+        upto: str | None,
+        days: int = 0,
+        grace_s: int = 0,
     ) -> dict[str, int]:
         """The index rows of the range from `after` up to `upto`, or to the end for None:
         how many (`n`), their distinct (scope, key, version) (`keys`) and the dead rows

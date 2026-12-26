@@ -236,7 +236,7 @@ async def nearest(
     if state is None:
         return await run(None, limit, codes=True)
     ceiling = settings.vector_index_candidate_ceiling
-    count = min(vi.candidate_count(limit), ceiling)
+    count = min(vi.candidate_count(limit, settings.vector_hnsw_rescore_multiplier), ceiling)
     while vi.rescored_by(state.rescored_rows(), count) < vi.RESCORING_BOUND_ROWS:
         found: list[dict[str, Any]] | None = None
         try:

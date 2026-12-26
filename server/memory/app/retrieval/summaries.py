@@ -143,12 +143,11 @@ async def fetch_session_summaries(
         keys: list[Any] | None, limit: int, *, codes: bool
     ) -> list[dict[str, Any]]:
         keyed = f"AND {base.key_restriction}" if keys is not None else ""
-        fragment = (
-            vector_search_settings(
-                limit=limit, table="loom.session_summaries", column="summary_embedding"
-            )
-            if codes
-            else ""
+        fragment = vector_search_settings(
+            limit=limit,
+            table="loom.session_summaries",
+            column="summary_embedding",
+            quantized=None if codes else False,
         )
         sql = f"""
             SELECT agent, user_id, session_id, version,

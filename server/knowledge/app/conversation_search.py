@@ -139,10 +139,10 @@ async def vector_search(
         keys: list[Any] | None, limit: int, *, codes: bool
     ) -> list[dict[str, Any]]:
         terms = [*where, base.key_restriction] if keys is not None else where
-        fragment = (
-            vector_search_settings(limit=limit, table="loom.conversation_embeddings")
-            if codes
-            else ""
+        fragment = vector_search_settings(
+            limit=limit,
+            table="loom.conversation_embeddings",
+            quantized=None if codes else False,
         )
         return await ch.query_all(
             f"""
@@ -170,7 +170,7 @@ async def vector_search(
         # The graph holds the namespace's own rows, of every reader: a read of a
         # shadow's rows, under label removals, or narrowed by its own terms scans.
         filtered=labels.narrows or bool(scoped) or _narrowed(q),
-        spans_scopes=not agent or label_scope.names_read(labels) != [q.namespace],
+        spans_scopes=not agent or label_scope.read_names(labels) != [q.namespace],
         max_distance=q.max_distance if q.max_distance < 2.0 else None,
         ch=ch,
     )

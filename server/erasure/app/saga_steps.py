@@ -2363,8 +2363,6 @@ _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
 )
 _LATE_STEPS_USER: tuple[UserStep, ...] = (
     ("tasks.delete", ledger_steps.delete_task_events_by_user),
-    # While the user's turns still name the namespaces whose conversation index copies them.
-    ("class_vectors.mark_conversations", _step_mark_conversation_class_vectors_by_user),
     ("conversations.tombstone", ledger_steps.delete_conversations_by_user),
     ("context_blobs.tombstone", ledger_steps.delete_context_blobs_by_user),
     ("session_briefs.delete", ledger_steps.delete_session_briefs_by_user),
@@ -2656,6 +2654,9 @@ USER_STEPS: tuple[UserStep, ...] = (
     # That is a bound in time, not an order: one still running could write the
     # row back, and the user's later calls write a new one.
     ("subject_last_seen.delete", memory_steps.delete_last_seen_by_user),
+    # While the user's turns still name the namespaces whose conversation index copies
+    # them: before `conversations.tombstone`, the late steps' first delete of a turn.
+    ("class_vectors.mark_conversations", _step_mark_conversation_class_vectors_by_user),
     *_LATE_STEPS_USER,
     # The conversation index's partitions of every namespace that holds a vector of the
     # user or that `class_vectors.mark_conversations` named, after `conversations.tombstone`

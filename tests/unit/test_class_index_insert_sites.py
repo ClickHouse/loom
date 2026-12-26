@@ -85,6 +85,9 @@ UNRESOLVED: dict[tuple[str, str], str] = {
         "a table rebuild's copy of each row as it is, at its version: an index row of it "
         "still names it"
     ),
+    ("server/insights/store/provider_copy_twin.py", "write_copy_page"): (
+        "a provider rebuild's rows of a document vector copy at the new width, none a base table"
+    ),
     ("server/insights/store/provider_prefix.py", "derive_staged_prefixes"): (
         "a provider rebuild's copy at the new width: a width change empties the graphs"
     ),

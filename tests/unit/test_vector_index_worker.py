@@ -4410,8 +4410,8 @@ async def test_a_build_drops_either_index_table_inside_its_journal_path(
     assert governance_journal.bypasses() == []
     assert governance_journal.REMOVAL_PATHS["vector_index.build"].tables == {
         table
-        for p in (build.DOCUMENTS, memory_build.MEMORY)
-        for table in (p.spec.index_table, p.spec.staging_table, p.spec.state_table)
+        for spec in (build.DOCUMENTS.spec, memory_build.MEMORY.spec, *CLASS_INDEXES.values())
+        for table in (spec.index_table, spec.staging_table, spec.state_table)
     }
 
 

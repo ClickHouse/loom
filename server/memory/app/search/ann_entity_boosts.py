@@ -76,12 +76,11 @@ async def _ann_entity_boosts(
             keys: list[Any] | None, limit: int, *, codes: bool
         ) -> list[dict[str, Any]]:
             keyed = f"AND {_BASE.key_restriction}" if keys is not None else ""
-            fragment = (
-                vector_search_settings(
-                    limit=max_pairs, table="loom.entity_vectors", column="entity_embedding"
-                )
-                if codes
-                else ""
+            fragment = vector_search_settings(
+                limit=max_pairs,
+                table="loom.entity_vectors",
+                column="entity_embedding",
+                quantized=None if codes else False,
             )
             sql = f"""
                 WITH top_ents AS (
