@@ -5290,12 +5290,20 @@ or names its citations show, the names its coverage shows and its charts' titles
 and values, and sends the screened answer or none. An answer for the asker alone is not
 held.
 
+- **Citations.** The screen reads every field of a citation but its addresses and those
+  that hold no text a source or a person wrote: its kind and verdict, its dates, digests,
+  counts and flags, and the fixed words Loom writes, such as why it is not verified
+  (`server/assistant/app/answer_screen.py`). A field a citation gains is read unless it is
+  listed there, and a unit test fails on a field that is neither text nor listed.
+
 - **Addresses.** A citation's key, link and namespace are what a host links it by, and
   so are the links of the sources the coverage asks the reader to connect or an admin
   withheld, and the refs whose recheck failed. The terms and the email detector read
   them, but the phone and card detectors do not, since an id in a link is often a long
-  run of digits. A citation whose address the screen masked is left out with its marker;
-  a masked coverage address stays masked in place.
+  run of digits. A citation whose address the screen masked is left out with its marker,
+  and the answer's support is computed again over the citations it sends, so an answer
+  whose one verified citation was left out is unsupported; a masked coverage address
+  stays masked in place.
 - **Numbers.** Every number the answer shows, such as a chart's values or a citation's
   page or offset, is read as its digits by the terms and the card detector, but not the
   phone detector, since a byte count, a row count, an offset or a timestamp is often a
@@ -5321,21 +5329,28 @@ held.
   blocks the answer. Overlapping spans join, and `block` wins.
 - **Classifier.** `outbound_screen_classifier_model` may read the text after the
   matchers and may only block. A failure or a reply that is not a clear verdict
-  withholds the answer as `unavailable` (reason `classifier`). For an org whose admin
-  switched its model calls off, the screen is refused 403 `MODEL_CALLS_DISABLED` before
-  the matchers run, whatever the text holds, as every model call for that org is, and
-  counts as no screen failure.
+  withholds the answer as `unavailable` (reason `classifier`), and so does a classifier
+  set while `LOOM_LLM_PROVIDER=none` runs no server-side LLM (reason `llm_disabled`), for
+  which `content.screen` answers 409 `LLM_DISABLED`, since no retry runs it. For an org
+  whose admin switched its model calls off, the screen is refused 403
+  `MODEL_CALLS_DISABLED` before the matchers run, whatever the text holds, as every model
+  call for that org is, and counts as no screen failure.
 - **Withholding.** A list that cannot be read or holds more than
   `outbound_screen_terms_max` terms, a screen past `outbound_screen_timeout_ms` and a
   text past `outbound_screen_max_chars` withhold the answer. A withheld answer's coverage
   counts `withheld.screen` and names nothing; nothing is sent unscreened.
-  `content.screen` answers 503 `screen_unavailable` instead.
+  `content.screen` answers 503 `screen_unavailable` instead. Health shows each reason
+  with what clears it (`outbound_screen_unavailable`), a single answer past
+  `outbound_screen_max_chars` included, so that a limit set below what answers reach is
+  seen.
 - **Never quoted.** No screen answer names the term that matched, and no refusal, log
   line, metric or ledger row quotes a term or the screened text. A span names its place
   and kind, and a refused term its index. The ledger keeps the verdict, the span kinds
   with their counts and the revision. An answer's own facts on its row, such as how
-  many searches it ran and its coverage's leg states, are taken before the screen, so a
-  withheld answer's row still counts what it searched.
+  many searches it ran, its coverage's leg states and its
+  [quality trail](assistant.md#quality-trail), are taken before the screen, so a withheld
+  answer's row still counts what it searched and grades what the model wrote; its
+  `out_outcome` is the answer as sent.
 
 The list is one org's rows in `loom.content_screen_terms`. A replica keeps it and checks
 it on every screen with one read of the rows' newest version and their count, so a set

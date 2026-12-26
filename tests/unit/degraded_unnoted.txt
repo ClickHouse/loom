@@ -39,6 +39,7 @@ server/code/app/common.py::record_code_shunt::1                                 
 server/code/app/common.py::record_hook_events::1                                       telemetry
 server/code/app/common.py::schedule_code_trace._write::1                               telemetry
 server/code/app/common.py::schedule_code_trace_validation_failure::1                   telemetry
+server/code/app/file_links.py::attach::1                                               answer  # links are leads (docs/guides/code-tools.md): left out, no row gets a links list; a note would drop the listing's declarations (keepable) and make the SDK catalog refuse the reply
 server/code/app/grep.py::_cover_batch_chunks::timeout::1                               deadline  # cut at what the caller's deadline_ms left; partial_reason names the scan
 server/code/app/grep.py::_extra_related_source::timeout::1                             deadline  # cut at what the caller's deadline_ms left; partial_reason names the stage
 server/code/app/grep_bodies.py::definitions_for::timeout::1                            deadline  # cut at what the caller's deadline_ms left; definitions_partial says so

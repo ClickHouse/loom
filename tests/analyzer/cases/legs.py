@@ -67,6 +67,24 @@ async def _chunks(ch: RecordingCH, c: dict[str, Any]) -> None:
     await _search_memory_chunks(ch, q, {"q": q.query_vec})
 
 
+async def _chunk_graph(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """Stage 1 over the chunks a namespace's chunk graph proposed, under the read's
+    identity and parent terms, the chunks named to the reads of their parents."""
+    from server.memory.app.retrieval import chunks
+    from server.memory.app.retrieval.memory_vector_leg import ChunkPlan
+
+    q = _q(
+        top_k=5,
+        user_id="alice" if c["user_id"] else None,
+        exclude_tags=["draft"] if c["exclude_tags"] else [],
+    )
+    params: dict[str, Any] = {"q": q.query_vec, "org": ORG, "ns": NS, "model": MODEL}
+    identity = chunks._chunk_identity_pred(q, params)
+    pred = f"{identity}\n{chunks._chunk_parent_pred(q, params, chunks._GRAPH_CHUNKS)}"
+    plan = ChunkPlan((("s1", 3, "a" * 64, 0.1),))
+    await chunks._stage_one(ch, None, "", {**params, "chunk_limit": 30}, (plan, pred))
+
+
 async def _chunk_neighbours(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The chunk leg's own neighbour window, for an anchor its prefetch did not cover."""
     from server.memory.app.retrieval.chunks import _chunk_anchor_windows
@@ -1584,6 +1602,13 @@ def cases() -> list[Case]:
                 "session_ids": (False, True),
                 "user_id": (False, True),
             },
+            rows=_CHUNK_ROWS,
+        ),
+        Case(
+            "chunk_graph",
+            f"{MS}.chunks",
+            _chunk_graph,
+            {"user_id": (False, True), "exclude_tags": (False, True)},
             rows=_CHUNK_ROWS,
         ),
         Case("chunk_neighbours", f"{MS}.chunks", _chunk_neighbours, {"user_id": (False, True)}),
