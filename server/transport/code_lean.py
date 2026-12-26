@@ -16,7 +16,7 @@ every correctness signal — `epistemic`, `causes`, `abstain`,
 HTTP and SDK shapes are unchanged; `explain=true` skips all trimming.
 
 A `code.search` answer lists places unless the call asks for source with
-`bodies: "auto"` (`_search_places`). An agent pays for a search reply on
+`bodies: "auto"` or `"preview"` (`_search_places`). An agent pays for a search reply on
 every later request of its session, and whole bodies of five results are
 mostly source it does not read: a place says where to read and why.
 """
@@ -717,7 +717,7 @@ def _top_source(rows: list[dict[str, Any]]) -> bool:
 
 def search_as_places(arguments: dict[str, Any] | None) -> bool:
     """A search reply lists places unless the call asks for source."""
-    return (arguments or {}).get("bodies") != "auto"
+    return (arguments or {}).get("bodies") not in ("auto", "preview")
 
 
 def _places_budget(arguments: dict[str, Any]) -> int:
@@ -1001,6 +1001,13 @@ def lean_code(
         )
         if note:
             out["search_note"] = note
+        if (arguments or {}).get("bodies") == "preview":
+            # The op priced these numbered lines. Matching them again loses indentation.
+            keys = ("path", "start_line", "end_line", "body", "elided", "next")
+            out["results"] = [
+                {k: row[k] for k in keys if row.get(k)} for row in out.get("results", [])
+            ]
+            return out
         if search_as_places(arguments):
             _search_places(out, payload.get("results"), arguments or {})
             return out

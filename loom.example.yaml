@@ -1460,7 +1460,9 @@ settings:
   # [restart]
   # assistant_max_steps: 8
 
-  # Total host-context and model-selected tool calls allowed in one answer. [restart]
+  # Total host-context and model-selected tool calls allowed in one answer: each call of
+  # a live.query request counts as one, and so does a request refused before it is sent.
+  # [restart]
   # assistant_max_tool_calls: 16
 
   # UTF-8 bytes of the complete context, tools and messages included. [restart]
@@ -2052,7 +2054,7 @@ settings:
   # without symbols. [live]
   # code_parse_memory_mb: 256
 
-  # The ingest pass's own deadline (seconds), kept at the supervisor's cap;
+  # The ingest pass's own deadline (seconds, at least 60), kept at the supervisor's cap;
   # `code_ingest_pass_budget_fraction` keeps a pass under it. [restart]
   # code_ingest_max_pass_seconds: 900
 
@@ -3905,8 +3907,8 @@ settings:
   # loaded the graph, else the allocator's block model. Unset = 80% of the replica's
   # vector_similarity_index_cache_size. 0 turns every index off: no search reads one, no
   # write copies a vector into one and the index workers drop every partition. Set 0 and
-  # wait for loom.chunk_vectors and loom.memory_vectors to empty before a rollback to a
-  # build without the indexes. [live]
+  # wait for loom.chunk_vectors, loom.memory_vectors and their staging tables to empty
+  # before a rollback to a build without the indexes or the staging tables. [live]
   # vector_index_memory_budget_bytes: null
 
   # Share, 0.01 to 1.0, of vector_index_memory_budget_bytes one org's graphs may take;

@@ -1507,16 +1507,17 @@ every reader of that namespace lists it. So the audit row of a write, a removal 
 a row stored in a shadow, or of one that carries a removal, holds the row's label in its
 subject under `row_labels`: the name the row is stored under and its `input_namespaces`,
 `label_set_id` and `reach_removed`, one entry for each such row it names
-(`server/core/audit_label.py`). A row with a label set is named by its shadow, whatever
-name a read presented it under. A receipt that names its rows sets the entries itself:
-`memory.set`'s, the `knowledge.upsert` row, `memory.bulk_set`'s, a revision's
-(`memory.update`, `memory.update_by_id`, and the `memory.revision` row of a Postgres
-commit), `memory.unsupersede`'s, `knowledge.restore`'s, a document's protection and
-hidden-text rows, and the `memory.sensitive_read` row of a key, version, history, evidence
-or chunk read or of an export. `erasure.export` reads no shadow (every export read leaves
-the reserved names out), but it reads the label columns of the memory rows it exports, so
-its row carries the entry of each `high` row there that carries a removal. A subject whose
-rows carry no label stores no `row_labels`.
+(`server/core/audit_label.py`). A row with a label set is named by its shadow, whatever name
+a read presented it under. A receipt that names its rows sets the entries itself:
+`memory.set`'s, `memory.set.verdict`'s (the row and each peer it names), the
+`knowledge.upsert` row, `memory.bulk_set`'s, a revision's (`memory.update`,
+`memory.update_by_id`, and the `memory.revision` row of a Postgres commit),
+`memory.unsupersede`'s, `knowledge.restore`'s, a document's protection and hidden-text rows,
+and the `memory.sensitive_read` row of a key, version, history, evidence or chunk read or of
+an export. `erasure.export` reads no shadow (every export read leaves the reserved names
+out), but it reads the label columns of the memory rows it exports, so its row carries the
+entry of each `high` row there that carries a removal. A subject whose rows carry no label
+stores no `row_labels`.
 
 Every other audit row of a request or a worker pass, the transport's row of an audited op
 among them, takes the entries of the rows the request noted that its subject names. The

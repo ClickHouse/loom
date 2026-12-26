@@ -67,7 +67,7 @@ The documents whole-namespace scope answers:
 | `configured`, `source`               | The method set (`override`), or the class default (`default`).                                                                                                                                       |
 | `serving`                            | What a search of the namespace that sets only its query reads now. The search's own plan decides it, for the rows that search asks its vector leg for, so the status and that search agree.          |
 | `phase`, `progress`                  | `ready`, `queued`, `building`, `verifying`, `held`, `failed`, `backfilling`, `clustering`, `warming` or `below_minimum`, with a whole percent while a build runs.                                    |
-| `reason`, `detail`                   | Why `serving` is not `configured`: a word from the table below and one sentence.                                                                                                                     |
+| `reason`, `detail`                   | Why `serving` is not `configured`, or why the newest build failed while the graph it was to replace still serves: a word from the table below and one sentence.                                      |
 | `rows`, `indexed_rows`               | The namespace's live chunks under the serving embedding model, and the rows the index holds.                                                                                                         |
 | `dead_share`                         | The share of index rows whose chunk is no longer live. The index is built again when it passes 20%.                                                                                                  |
 | `parts`, `partitions`                | The parts and partitions the index is in. ClickHouse's merges reduce the parts.                                                                                                                      |
@@ -96,9 +96,10 @@ chunks and does not serve below the floor.
 | `unverified`          | nothing vouched for the index in the last ten minutes                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `erasure`             | an erasure reset the index, which is built again from an empty partition                                                                                                                                                                                                                                                                                                                                                                                         |
 | `fleet_upgrading`     | a server below this release is still live, so no index is verified until it is gone                                                                                                                                                                                                                                                                                                                                                                              |
-| `recall_check_failed` | the build measured recall below the floor on the namespace's own chunks and does not serve                                                                                                                                                                                                                                                                                                                                                                       |
+| `recall_check_failed` | the build measured recall below the floor on the namespace's own chunks and does not serve. A rebuild of a worn index whose stamp was fresh keeps that index's graph serving until an hour after the build began, with this reason and `serving` `hnsw`                                                                                                                                                                                                          |
+| `materialize_failed`  | the mutation that builds the graphs in the staging table was killed, or an attempt of it still failed an hour after it was created; the build does not serve, and a worn index's graph keeps serving as above                                                                                                                                                                                                                                                    |
 | `queued`              | the build waits for a free build slot (`budget_limit` names the bound); it starts on its own, oldest first                                                                                                                                                                                                                                                                                                                                                       |
-| `held`                | the build filled its index, and its graphs would pass the memory budget or the org's share of it, or fit and its recall check waits for a build slot (`budget_limit` names which); each pass checks again                                                                                                                                                                                                                                                        |
+| `held`                | the build filled its staging table, and its graphs would pass the memory budget or the org's share of it, or fit and it waits for a build slot to build them or check their recall (`budget_limit` names which); each pass checks again                                                                                                                                                                                                                          |
 | `disabled`            | every index is turned off for the deployment: `vector_index_memory_budget_bytes` is `0`                                                                                                                                                                                                                                                                                                                                                                          |
 
 The caller's reads can be the only cause of `filtered`: a namespace whose rows the
@@ -167,16 +168,20 @@ A fact that cannot be read refuses the methods of its row. A scan and `default` 
 never refused by the deployment's state or the namespace's. A set whose build would wait
 for a build slot is not refused: the build is `queued` and starts on its own.
 
-After a set to `hnsw` the index build copies the namespace's chunks into the index,
-lets ClickHouse merge them into graphs, checks recall and verifies the index. Searches
-are ranked by a scan until then, and the status answers `building`. After a set to a
-scan, searches stop reading the index within about 30 seconds and the build drops the
-index's storage about 90 seconds later; the documents are untouched. A set to `default`
-is read the same way while the documents default is `hnsw` or `ivf`: no graph or
-clusters are built yet for a namespace that follows the class default, and its dry run
-and its status say so (`default_not_built`). A namespace moves from `hnsw` to `ivf`
-through a scan: `ivf` is refused while a graph may be in place, since nothing drops it
-once the method is `ivf`.
+After a set to `hnsw` the index build copies the namespace's chunks into a staging
+table that no search reads, has ClickHouse merge them and build their graphs there,
+checks their recall against the exact ranking, and only then moves the parts into the
+index and verifies it. Searches are ranked by a scan until then, and the status answers
+`building`. A build that falls short of the floor never serves. When it rebuilds a worn
+index whose stamp was fresh, that index's graph keeps serving for an hour from the
+build's start, the time between two audits, and the scan after that; any other build
+leaves searches scanning. After a set to a scan, searches stop
+reading the index within about 30 seconds and the build drops the index's storage about
+90 seconds later; the documents are untouched. A set to `default` is read the same way
+while the documents default is `hnsw` or `ivf`: no graph or clusters are built yet for a
+namespace that follows the class default, and its dry run and its status say so
+(`default_not_built`). A namespace moves from `hnsw` to `ivf` through a scan: `ivf` is
+refused while a graph may be in place, since nothing drops it once the method is `ivf`.
 [The index build](../architecture/clickhouse.md#the-index-row-is-written-first) has the
 statements.
 
@@ -196,10 +201,13 @@ A set that queues a graph is refused (422) while the graph would pass the budget
 `LOOM_VECTOR_INDEX_MEMORY_ORG_SHARE_MAX` of it for the org, and the sentence names the
 setting and the graph's own need, and no other namespace. Graphs grow as a namespace
 does, so the build checks again once it has filled the index: past the budget or the
-share it writes `held` and drops nothing. Writes keep copying into the held index,
-searches scan, and each pass checks again, so the build goes on once there is room and a
-build slot is free; while its graphs fit and no slot is free, its row names the bound in
-flight. An index that has been ready keeps its room and keeps serving when its graphs
+share it writes `held` and drops nothing. Writes keep copying into the held index and
+searches scan; a held rebuild of a worn index whose stamp was fresh keeps serving that
+index's graph for an hour from the build's start, and its status still says the build is
+held and names the setting. Each pass checks again, so the build
+goes on once there is room and a build slot is free; while its graphs fit and no slot is
+free, its row names the bound in flight. An
+index that has been ready keeps its room and keeps serving when its graphs
 grow past the budget; `loom.vector_index.budget_used_bytes` then passes
 `loom.vector_index.budget_bytes`, and new builds are held until there is room. Each
 index's pass weighs its builds against the other index's graphs as it read them when it

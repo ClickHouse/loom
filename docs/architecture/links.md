@@ -1540,11 +1540,11 @@ field's text (at most 200 characters) or `<schema>/<key>`. It resolves only in a
 namespace of the reader's own (`scope.namespaces`: a mirror or a shadow holds no record)
 whose rows the reader's label scope leaves none out of (`LabelScope.leaves_out`: the
 record's own label columns are not read), only for a token not bounded to one user, since
-records are keyed with no user, and only while the record is active. Otherwise, and when either read fails, the finding's links
-are dropped and the read still answers; when a read fails, `degraded` names
-`knowledge: finding_records_unread`. A row a finding owns is kept when its record
-resolves in the row's namespace, which then counts as the namespace of an item asserting
-the link the reader may read.
+records are keyed with no user, and only while the record is active. Otherwise, and when
+either read fails, the finding's links are dropped and the read still answers; when a read
+fails, `degraded` names `knowledge: finding_records_unread`. A row a finding owns is kept
+when its record resolves in the row's namespace, which then counts as the namespace of an
+item asserting the link the reader may read.
 
 ### Joining, order and cursors
 
@@ -1795,17 +1795,23 @@ holds its path and facet, registered with `namespace.register_ontology` and `der
 - **Warnings.** `graph.derived_warnings` says why a rule answered fewer links:
   `relation_retired` (a relation of its path is no longer an accepted stored relation,
   and nothing is read), `nodes`, `seeds`, `hub`, `rules_capped`, `rule_unreadable` (a
-  stored form this build cannot read) and `rule_too_long` (a path longer than
+  stored form this build cannot read, which `namespace.list_ontology` lists as a rule
+  with an empty path) and `rule_too_long` (a path longer than
   `knowledge_derived_rule_max_path` allows now, stored before the limit was lowered;
   `namespace.list_ontology` still lists it whole, with the limit in `derived_max_path`).
   `nodes` and `seeds` also set `truncated`, and count the walk as `cut` in
   `loom.links.derived_evaluations`; a `hub` alone does neither.
-- **Under a rule's name.** No links read reads a row stored under a rule's name: not
-  `knowledge.get`, a search's `expand`, `linked_to` and `not_linked`, nor the bisect's
-  read of an issue's causes. A relation tombstoned before its name became a rule keeps
-  the links stored under it; they are not served beside the rule's, and a filter that
-  names the rule matches none. `node_links` takes the names to skip from every caller
-  (`RelationIndex.derived_names`), so a new reader cannot leave them out.
+- **Under a rule's name.** A links read skips the rows stored under the rule names of
+  the registry its relations resolve in: `knowledge.get` the request namespace's at every
+  hop, a search's `expand` each hit's namespace's, `linked_to` and `not_linked` the
+  addressed namespace's, and the bisect's read of an issue's causes the tracker
+  namespace's. A relation tombstoned before its name became a rule keeps the links stored
+  under it; they are not served beside the rule's, and a filter that names the rule
+  matches none. The names are that one registry's: a read that reaches a namespace whose
+  rules differ reads a row stored there under one of its rule names when the reading
+  registry holds that name as a stored relation. `node_links` takes the names to skip
+  from every caller (`RelationIndex.derived_names`), so a new reader cannot leave them
+  out.
 - **Nothing stored.** Each read computes the links again from the links as they stand,
   so a changed, moved or erased input link or item changes the next answer, and nothing
   a rule derives needs erasure: `derived_json` holds relation and facet names only.
@@ -2603,15 +2609,15 @@ used in its outcome, and the metrics `loom.link_target_checks` and
 report of the links its items assert whose target the admin cannot read
 (`link_checks.fill_unresolved`, statements in `server/knowledge/store/link_checks.py`):
 
-| Field          | Meaning                                                                                                                         |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `links`        | the source's links the worker has checked                                                                                       |
-| `unresolved`   | those whose target no namespace the admin reads holds                                                                           |
-| `unresolvable` | those in a scheme the source declares unresolvable, counted apart and never looked up                                           |
-| `groups`       | by relation, scheme and container, the most unresolved first, 50 at most, each with its counts                                  |
-| `truncated`    | the source has more groups than `groups` lists; the totals count them all                                                       |
-| `checked_at`   | when the worker last ended a recheck lap of the namespace; null before its first lap ends and for a source with no checked link |
-| `complete`     | false while the worker's first walk of the namespace's links runs                                                               |
+| Field          | Meaning                                                                                                                                      |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `links`        | the source's links the worker has checked                                                                                                    |
+| `unresolved`   | those whose target no namespace the admin reads holds                                                                                        |
+| `unresolvable` | those in a scheme the source declares unresolvable, counted apart and never looked up                                                        |
+| `groups`       | by relation, scheme and container, the most unresolved first, 50 at most, each with its counts                                               |
+| `truncated`    | the source has more groups than `groups` lists; the totals count them all                                                                    |
+| `checked_at`   | when the worker last ended a recheck lap of the namespace; null before its first turn of the namespace and for a source with no checked link |
+| `complete`     | false while the worker's first walk of the namespace's links runs                                                                            |
 
 **Reach.** A target counts as resolved only when a namespace the admin reads holds it. The
 holder namespaces any check row of the namespace names, 1,000 at most, and the admin's
@@ -2637,12 +2643,14 @@ yet are in no count and an empty report does not mean every link resolves. `chec
 is the end of the rotation's last lap, the same for every source and every caller: the
 check time of a row moves only when the row is looked up again, which happens to a target
 no namespace holds and never to one held only outside the admin's reach, so the report
-reads no row's own. The holder namespaces are cached a minute per namespace for every
-caller. The report is cached a minute per namespace, set of sources, set of readable
-namespaces, sample count, `complete` and `checked_at`, each read before the report: two
-admins with different reach never share an answer, and counts read before the first walk
-or a lap ended are never served as complete or with that lap's time. Lists that miss the
-cache with the same key at once share one read.
+reads no row's own. The worker's first turn of a namespace rotates before it walks, over
+no check row, so that lap ends at once: until the next lap ends, at least 15 minutes
+later, `checked_at` predates every check the counts hold. The holder namespaces are cached
+a minute per namespace for every caller. The report is cached a minute per namespace, set
+of sources, set of readable namespaces, sample count, `complete` and `checked_at`, each
+read before the report: two admins with different reach never share an answer, and counts
+read before the first walk or a lap ended are never served as complete or with that lap's
+time. Lists that miss the cache with the same key at once share one read.
 
 **Who sees it.** A caller who is not a namespace admin gets the plain list, with no
 `unresolved` key on any entry, and the answer's `applied` names the field

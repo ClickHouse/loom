@@ -17917,15 +17917,20 @@ in ClickHouse as before.
      `ignored_args` and then refuses it for want of a filter, so neither build lists an
      unfiltered corpus. A hit of N's listing says `matched_by: ["filter"]`, a value N-1
      never sends. An N-1 replica that serves a page an N listing parked answers its hits
-     with an empty `matched_by`. When `sources` or `kinds` select no source, N reads no
-     declared field and counts each asked field empty, where N-1, left no source that
-     declares a field, refuses each with `unknown_facet`. A later page of a `search.query`
+     with an empty `matched_by`. When that listing's only listing filters are `facets`,
+     `linked_to` or `not_linked`, N-1 refuses its run past the cursor with
+     `ORDER_RECENT_NEEDS_A_WORD`: the page serves its parked hits, its knowledge leg
+     fails, it names no next page and the listing ends there with its coverage
+     incomplete. When `sources` or `kinds` select no source, N reads no declared field
+     and counts each asked field empty, where N-1, left no source that declares a field,
+     refuses each with `unknown_facet`. A later page of a `search.query`
      listing answers its facet counts at the top level on N, as the first page does, and
      on N-1 inside its knowledge section, or not at all when the page reads no document
      past its cursor. Nothing is stored, so a rollback needs no step and brings the
      refusal back. The mixed-version gate checks the listing by a link filter
-     (`listing_filters_across`), and `tests/unit/test_search_order_recent.py` checks N's
-     side of the rest.
+     (`listing_filters_across`). `tests/unit/test_search_order_recent.py` checks N's side
+     of the rest, `tests/unit/test_parked_recent.py` a later page's counts and
+     `tests/unit/test_facet_filters.py` the counts of a listing that selects no source.
 
 757. **A schema declares a pattern within 1 MiB on N** (no migration; no stored form
      differs). N compiles the `pattern` of a field at `memory_schema.register` and
@@ -21539,7 +21544,47 @@ in ClickHouse as before.
      `tests/unit/test_document_purge_store.py` check N's side; the mixed-version gate does
      not check this rule.
 
-885. **An appended turn's vector follows the answer** (no migration;
+885. **An assistant answer's quality trail** (no migration): nothing is gated and nothing
+     stored changes. Once the checks of an answer that is not mirrored ran, N's
+     `assistant.ask` rows in `loom.agent_events` carry `out_support`, `out_abstain`,
+     `out_check_failed`, `out_words` and `out_long_sentences`; N-1's never do, and a
+     reader takes an absent arg as unknown. N exports `loom.answer.support`,
+     `loom.answer.feedback` and `loom.config.changed_at_seconds` and N-1 none of them, so
+     while both serve, the share `LoomAnswerQualityShift` compares covers N's answers
+     alone and the change it reads is N's first start. How an answer is checked and
+     graded, and what it answers, are the same on both builds. A rollback leaves the args
+     on the rows already written.
+     `tests/unit/test_native_assistant.py` and `tests/unit/test_answer_metrics.py` check
+     N's side; the mixed-version gate does not check this rule.
+
+886. **A vector index build fills a staging table and moves its parts in once their recall
+     is verified** (`444_vector_staging_tables.sql`: `loom.chunk_vectors_staging` and
+     `loom.memory_vectors_staging`; `IndexSpec.staging_migration`): N fills a build into
+     the staging table, builds its graphs there with a mutation, checks their recall
+     against an exact scan and moves the parts into the index table with
+     `REPLACE PARTITION`; N-1 builds in the index table itself and neither reads nor
+     erases a staging table. So N begins and moves no build while `loom.instances` holds
+     a live process below migration 444: no staging row exists that N-1's erasure would
+     miss, and N writes no phase N-1 does not know. Meanwhile N vouches for a ready index
+     as N-1 does, but begins no rebuild of it: a worn index is built again at its first
+     audit after the gate, and while a purge request waits for the gate the index is
+     vouched for but not audited. A `building` or `held` row, or one failed for the
+     index cache, that N-1 left in the middle of a build in the index table begins again
+     in the staging table once N-1 is gone (the count's reason `staging`); a row N-1
+     failed for the recall check stays failed until a newer reset, and a `ready` index
+     N-1 built keeps serving. N's retention pass gives `loom.memory_vectors_staging` the
+     TTL of `loom.memory_vectors`, which N-1's does not know. Before a rollback, set
+     `vector_index_memory_budget_bytes` to `0` and wait for both staging tables to hold
+     no row as well
+     ([rollback](../operations/upgrades.md#rollback)): the builds drop each namespace's
+     staging rows with its index. `tests/unit/test_vector_index_worker.py` checks the gate
+     and the restart, `tests/unit/test_vector_staging_structure.py` that the gate names
+     the migration that creates the tables, and the mixed-version gate does not check
+     this rule: it runs every build with its background workers off until its last step,
+     where one process of the newest build holds the workers lease, so no build pass of
+     N-1 runs beside N and none leaves a row in the middle of a build for N to restart.
+
+887. **An appended turn's vector follows the answer** (no migration;
      `conversations._embed_after_answer`, the `conversation_embed_repair` worker). N's
      `conversation.append` answers once the message row is stored, with `not_indexed`
      `pending`, and stores the turn's vector after the answer; N-1 embeds before it answers.

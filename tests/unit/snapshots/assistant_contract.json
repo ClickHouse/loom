@@ -199,6 +199,19 @@
           "title": "Include Per Item",
           "x-mcp-hidden": true
         },
+        "live": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Live data in this answer: null offers the named live operations of the namespaces it reads, when they hold any; true also has its searches read their live sources; false does neither.",
+          "title": "Live"
+        },
         "namespace": {
           "title": "Namespace",
           "type": "string"
@@ -278,7 +291,7 @@
             },
             "complete": {
               "default": false,
-              "description": "True when the read covered the cited item completely.",
+              "description": "True when the read covered the cited item completely; for live, when the call answered ok with every row, not truncated.",
               "title": "Complete",
               "type": "boolean"
             },
@@ -313,13 +326,28 @@
               "title": "Doc Sets",
               "type": "array"
             },
+            "fetched_at": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "For live: when the live source read the rows.",
+              "title": "Fetched At"
+            },
             "kind": {
               "enum": [
                 "memory",
                 "doc",
                 "help",
                 "code",
-                "sql"
+                "sql",
+                "live"
               ],
               "title": "Kind",
               "type": "string"
@@ -342,6 +370,18 @@
               "title": "Namespace",
               "type": "string"
             },
+            "operation": {
+              "default": "",
+              "description": "For live: the operation, as <namespace>/<live source>/<operation>.",
+              "title": "Operation",
+              "type": "string"
+            },
+            "operation_title": {
+              "default": "",
+              "description": "For live: the operation's title, when the answer offered the operation; '' otherwise.",
+              "title": "Operation Title",
+              "type": "string"
+            },
             "origin": {
               "anyOf": [
                 {
@@ -356,6 +396,12 @@
               "description": "Where the cited passage sits in its item (its locator).",
               "title": "Origin"
             },
+            "parameter_digest": {
+              "default": "",
+              "description": "For live: the digest of the operation and its bound parameters.",
+              "title": "Parameter Digest",
+              "type": "string"
+            },
             "reason": {
               "default": "",
               "title": "Reason",
@@ -366,6 +412,20 @@
               "title": "Ref",
               "type": "string"
             },
+            "row_count": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "For live: how many rows the call's reply carried.",
+              "title": "Row Count"
+            },
             "snippet": {
               "default": "",
               "description": "The passage of the cited item that a provider citation points at, else the start of its text, at most 200 characters.",
@@ -375,7 +435,7 @@
             },
             "source": {
               "default": "",
-              "description": "The name of the source that wrote the item.",
+              "description": "The name of the source that wrote the item, or the live source a call ran on.",
               "title": "Source",
               "type": "string"
             },
@@ -526,7 +586,7 @@
               "type": "integer"
             },
             "tool_calls": {
-              "description": "The tool calls its tool budget counted: host context and calls refused as the model can correct; not repeats or calls refused after the wrap-up.",
+              "description": "The tool calls its tool budget counted: host context, each call of a live request and calls refused as the model can correct; not repeats or calls refused after the wrap-up.",
               "minimum": 0,
               "title": "Tool Calls",
               "type": "integer"
@@ -1724,6 +1784,18 @@
           "$ref": "#/$defs/AssistantHistoryUsed",
           "description": "How many earlier messages with text the model read, whole or cut, how many were left out to fit the history budget, and how many it read were cut."
         },
+        "live": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Live"
+        },
         "mirrored": {
           "default": false,
           "description": "True when this answer is private to the caller's protected session; false by default.",
@@ -2653,13 +2725,18 @@
             "date": "2026-03-02T09:30:00+00:00",
             "date_kind": "modified",
             "doc_sets": [],
+            "fetched_at": null,
             "kind": "doc",
             "link": "https://wiki.example.com/handbook/deploys",
             "modified_at": "2026-03-02T09:30:00+00:00",
             "namespace": "acme-handbook",
+            "operation": "",
+            "operation_title": "",
             "origin": null,
+            "parameter_digest": "",
             "reason": "",
             "ref": "handbook/deploys.md",
+            "row_count": null,
             "snippet": "Deploys freeze from Friday noon until Monday morning.",
             "source": "team-wiki",
             "source_kind": "wiki",
@@ -3031,13 +3108,18 @@
             "date": "2026-03-02T09:30:00+00:00",
             "date_kind": "modified",
             "doc_sets": [],
+            "fetched_at": null,
             "kind": "doc",
             "link": "https://wiki.example.com/handbook/deploys",
             "modified_at": "2026-03-02T09:30:00+00:00",
             "namespace": "acme-handbook",
+            "operation": "",
+            "operation_title": "",
             "origin": null,
+            "parameter_digest": "",
             "reason": "",
             "ref": "handbook/deploys.md",
+            "row_count": null,
             "snippet": "Deploys freeze from Friday noon until Monday morning.",
             "source": "team-wiki",
             "source_kind": "wiki",

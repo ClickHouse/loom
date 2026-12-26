@@ -25,9 +25,14 @@ in [chat app operations](../operations/chat-app.md).
   owner alerts.
 - `chat_app/loom_chat_app/identity.py` (`decide`, `confirm_grant`): who a question is
   asked for, and Loom's confirmation that it acts for them.
-- `chat_app/loom_chat_app/limits.py` (`Slots`, `MAX_MESSAGE_CHARS`): the answer slots
-  and the longest question; the store holds the limits replicas share
-  (`Store.per_person`, `Store.requeue_kept`, `Store.expire_queued`).
+- `chat_app/loom_chat_app/limits.py` (`Slots`, `MAX_MESSAGE_CHARS`, `MAX_HISTORY`): the
+  answer slots, the longest question and the most history a follow-up sends; the store
+  holds the limits replicas share (`Store.per_person`, `Store.requeue_kept`,
+  `Store.expire_queued`).
+- `chat_app/loom_chat_app/threads.py` (`history`, `dm_capped`, `session_title`,
+  `late_line`, `delivery_header`, `ref_text`, `link_text`, `attachment_text`): the one
+  plain rendering of a message, the labelled history a follow-up sends, and the lines a
+  question's thread adds to its answer.
 - `chat_app/loom_chat_app/ttl_cache.py` (`TtlCache`): the checks' per-process cache.
 - `chat_app/loom_chat_app/store/base.py` (`turn_id`, `NewTurn`, `Turn`, `Store`): the
   store protocol. `store/postgres.py` (`PostgresStore`) and `store/embedded.py`
@@ -68,7 +73,8 @@ in [chat app operations](../operations/chat-app.md).
 - `chat_app/loom_chat_app/adapters/` (`base.Adapter`, `load`, `register`, `names`,
   `renderer`): the platform protocol and the adapter registry. `testing.MemoryPlatform`
   is the in-memory platform the tests run on; `slack/` is the adapter for the first chat
-  platform.
+  platform, with `slack/text.py` (`render`, `plain`) writing its message syntax as the
+  plain rendering.
 - `chat_app/loom_chat_app/app.py` (`live_checks`, `main`): the checks only Loom can
   answer, then one replica, until a stop signal or an error that ends intake.
 - `chat_app/loom_chat_app/cli.py`: `chat-app serve`, `chat-app check-config`,
@@ -90,7 +96,11 @@ write fails.
 
 An event starts no turn, and is acknowledged at once, when it is not a mention, a direct
 message or a follow-up in a thread, when a bot posted it that `identity.automations`
-does not list, or when it is a system message. A listed bot's post is an `automation`
+does not list, or when it is a system message. An edit in a direct conversation with the
+app starts a turn when it adds the app's mention within `ui.edit_window_s` of the
+message; the turn is the message's own, so a message that already has a turn gets no
+second one. The adapter delivers edits only from direct conversations, so an edit
+elsewhere asks nothing. A listed bot's post is an `automation`
 turn. The adapter maps its platform's message subtypes to neutral ones: `""` for a plain
 message, `file` for one with a file and `broadcast_reply` for a thread reply also sent to
 the conversation. Any other subtype is a system message.
@@ -171,8 +181,10 @@ asked for. A check that refuses posts the entry named below and settles the turn
    outside a direct conversation the asker alone sees its note in the question's thread;
    the answering pass posts it where the admission pass said.
 4. **Question.** The question is read from the platform again; a deleted one settles
-   `skipped` with the reason `question_gone` and no post. One over 20,000 characters
-   refuses with `question_too_long` (outcome `too_long`).
+   `skipped` with the reason `question_gone` and no post. One with no text once the
+   app's own mention is removed, such as a mention alone, refuses with `question_empty`
+   (outcome `refused`). One over 20,000 characters refuses with `question_too_long`
+   (outcome `too_long`).
 5. **Questions per person**, in every admission pass (see [Limits](#limits)).
 6. **Audience** (`Runner._resolve`, see
    [Audiences and delivery](#audiences-and-delivery)).
@@ -282,7 +294,11 @@ app (`Target.dm`), and the turn records where it landed (`dm_conversation`,
 as `unavailable`, goes the same way. The pointer, and the withheld note beside an
 answer, follow a post that landed: one the platform refuses, as when the asker left the
 conversation meanwhile, is logged (`pointer_failed`, `withheld_note_failed`), and the
-turn settles from what landed.
+turn settles from what landed. The answer starts with `dm_header`: the question on one
+line, cut to 300 characters, and a link to it (`Adapter.permalink`). A reply under that
+answer in the direct conversation is a follow-up: `Store.turn_by_dm` finds the turn it
+answered, and the follow-up's history starts with that turn's question, read again where
+it was asked, and the answer (see [Questions and history](#questions-and-history)).
 
 **What Loom echoes.** The question carries `loom.namespaces` when `loom.namespaces` is
 set. The answer's last event echoes the audience it was read for and the namespaces it
@@ -361,6 +377,50 @@ when a turn ends (settled, or moved to `dead`), the store sets `queued_since` to
 time on the requester's later open turns in the thread. A pick and `mark_admitted` keep
 `queued_since`, a retry or a lapsed lease sets it to the turn's next attempt time, and
 settling clears it.
+
+The admission pass has no order rule, so it reaches a turn while the requester's earlier
+one is still open. It posts `queued_note` in the question's thread, or to the asker alone
+under delivery to the asker, and counts `queued_notes`; the turn is answered once the
+earlier one ends, and never gets `busy` for that wait.
+
+## Questions and history
+
+The store holds no message text, so the answering pass reads the question again and, for
+a reply in a thread, the whole thread (`Adapter.thread`, oldest first, at most 2,000
+messages), and keeps them in memory for the one request. Of the thread's messages, only
+those the history may send carry their text: the app's own and the newest
+`threads.history_messages` others' before the question, so no name is looked up for the
+rest. Each adapter writes a message in one plain rendering (`threads`): a conversation
+reference as `#name (id C1)`, a mention as the person's display name, a link as
+`label (url)`, an attachment as `[attachment: name]` on its own line, and the app's own
+mention removed. A reference with no label is named for a public conversation only: the
+platform shows any other to people outside it without its name, so it reads as
+`#(id C1)`. A name is display text the model reads, never identity, and a lookup that
+fails keeps the label the message carries or a neutral word. The app's own answer reads
+as its text and then its sources as `Sources: <title>; <title>`.
+
+A follow-up sends the newest `threads.history_messages` messages of its thread before
+the question (at most 50, the most Loom takes), each cut to 20,000 characters and
+labelled with its `speaker`: `asker`, another `person`, a `bot`, or the app's
+`assistant` answer, and the author's `name`. The app's progress messages, notes,
+pointers and `Stopped.` are left out. Loom fits the history to its budget and dates it,
+and its answer's `history_used` (read, left out, cut) is logged as counts. A server
+that does not read the labels answers with the roles alone. A thread read that stopped
+at 2,000 messages before the question holds the thread's start rather than what was
+said just before it, so none of it is sent, and the `history` log line says
+`truncated`.
+
+In a thread of a direct conversation, a question past `threads.dm_message_cap` human
+messages gets `dm_cap` in place of an answer, with no Loom call, and settles `posted`
+with the outcome `dm_cap`.
+
+A new session's title is the question's first 60 characters on one line, set with the
+session status and no model call; the platform keeps the first question's. An answer
+posted more than `ui.late_reply_after_s` after its question starts with a line saying
+how many messages anyone but the app posted since where it was asked
+(`late_reply`, `late_reply_one`, or `late_reply_many` past 100). An edit asks when it
+arrives, so the line measures from the time intake stored the edit's turn and counts the
+messages posted after it.
 
 ## Leases, the reaper and the fence
 
@@ -721,8 +781,10 @@ The first chat platform's adapter, `slack`:
 
 - **Events** arrive over the platform's socket mode, an outbound websocket opened with
   the app-level token (`events.SocketEvents`), so the app takes no inbound traffic from
-  the platform: a message in a direct conversation with the app (`message.im`), and a
-  mention of the app in any conversation (`app_mention`). A mention names no kind of conversation, so the
+  the platform: a message in a direct conversation with the app (`message.im`), its
+  edits, which say whether they added the app's mention, and a mention of the app in
+  any conversation (`app_mention`). A subscription to mentions alone delivers no edit,
+  so an edit in a channel asks nothing. A mention names no kind of conversation, so the
   conversation's lookup, never the event, tells a direct conversation of several people
   from a channel. A person stopping the app's session (`agent_session_stopped`) and a
   click on one of the app's buttons, an interaction whose action id starts `loom_`, are
@@ -760,6 +822,16 @@ The first chat platform's adapter, `slack`:
   thread in a direct conversation or a channel (`agents.sessions.setStatus`, `processing`
   or `active` for idle), naming its title, at most 200 characters, and the asker only
   when the call starts the session.
+- **Reading messages.** `message` and `thread` read `conversations.replies` with the
+  messages' metadata, a thread page by page, and render a message through `text.render`;
+  `thread` renders, newest first, only the messages the history may send, and leaves the
+  rest bare (`text.bare`). Display names (`users.info`) and conversation names
+  (`conversations.info`, a public channel's only) are kept per process for 600 seconds,
+  and so is a lookup the platform refused, which then shows the mention's label or a
+  neutral word without a new call. `count_since` reads the messages after a time, the
+  conversation's (`conversations.history`) at its top or the thread's, page by page up
+  to the count asked for and at most 2,000 messages. `permalink` builds a message's link
+  from the workspace URL `auth.test` names.
 - **Posts** (`chat.postMessage`) carry the app's metadata as the message's metadata
   (event type `loom_answer`) and turn off link and media previews. `find_post` reads the
   thread with its metadata and keeps the app's own posts (its bot id, from `auth.test`)
@@ -796,11 +868,12 @@ A post is rendered once into a neutral form and once into the platform's payload
 
 1. `inventory.document` fills the vars into the entry's template: a `Document` of
    `Text`, `Markdown`, `Context` and `Button` nodes (`renderer/ir.py`). A missing var or
-   an unknown entry raises `InventoryError`.
+   an unknown entry raises `InventoryError`. An answer's `header`, the nodes of other
+   entries such as `dm_header` and `late_reply`, goes before the entry's own.
 2. The adapter's `render` turns the document into a `Payload`: the platform body, a
    plain-text fallback and the count of characters left out under the platform's limit.
 3. The inventory seals the payload into a `Rendered`, which also keeps the entry, the
-   place and the vars.
+   place, the vars and the header.
 
 Every adapter posting method takes a `Rendered`, and building one without the seal
 raises `TypeError`, as does `dataclasses.replace` on one unless the call passes the seal
@@ -829,6 +902,7 @@ or nothing.
 | `no_grant`                        | `private`  | Loom says the asker holds no grant of their own on a namespace the app answers from                                                                |
 | `per_person_notice`               | `private`  | the asker's first question past `limits.per_person` in the window                                                                                  |
 | `question_too_long`               | `private`  | the question is over 20,000 characters                                                                                                             |
+| `question_empty`                  | `private`  | the question has no text once the app's own mention is removed                                                                                     |
 | `busy`                            | `private`  | the question waited for an answer slot longer than `limits.queue_wait_s`                                                                           |
 | `delivered_pointer`               | `private`  | the answer, or the note in its place, went to the asker's direct conversation                                                                      |
 | `withheld_for_audience`           | `private`  | the audience left out sources the asker may read                                                                                                   |
@@ -839,6 +913,12 @@ or nothing.
 | `progress`                        | `thread`   | a turn passed its checks, and each newer step of its answer; deleted when it ends                                                                  |
 | `stopped`                         | `thread`   | the asker stopped the answer                                                                                                                       |
 | `stop_refused`                    | `private`  | someone other than the asker clicked a Stop button                                                                                                 |
+| `queued_note`                     | `thread`   | a question waits for the asker's earlier one in the thread; private under `asker`                                                                  |
+| `dm_cap`                          | `thread`   | a thread of a direct conversation is past `threads.dm_message_cap` human messages                                                                  |
+| `dm_header`                       | `dm`       | the start of an answer delivered to the asker: the question and a link to it                                                                       |
+| `late_reply`                      | `thread`   | the start of a late answer: 2 to 100 messages were posted since its question                                                                       |
+| `late_reply_one`                  | `thread`   | the start of a late answer: one message was posted since its question                                                                              |
+| `late_reply_many`                 | `thread`   | the start of a late answer: more than 100 messages were posted since its question                                                                  |
 
 `chat-app preview <id>` prints the payload an adapter posts for an entry, from the
 entry's example or `--var k=v`, with no credential and no network call
@@ -1021,9 +1101,16 @@ The app records its metrics through the OpenTelemetry API, which records nothing
 | `loom.chat_app.stops{source,result}`                  | counter   | Stops by source (`button`, `platform`) and result (`stopped`, `refused`, `ended`)                 |
 | `loom.chat_app.progress_updates_dropped`              | counter   | progress updates the platform refused or asked the app to wait for                                |
 | `loom.chat_app.unsettled_marks{result}`               | counter   | ended turns the clear sweep tried, by result: `settled`, `retry` or `abandoned`                   |
+| `loom.chat_app.history_messages_sent`                 | histogram | history messages each question sent                                                               |
+| `loom.chat_app.history_messages_cut`                  | counter   | history messages cut to 20,000 characters                                                         |
+| `loom.chat_app.dm_cap`                                | counter   | questions past `threads.dm_message_cap` that got `dm_cap` in place of an answer                   |
+| `loom.chat_app.queued_notes`                          | counter   | `queued_note` posts for questions behind the asker's earlier one                                  |
 
 Each settle also logs `turn_settled` with the turn's state, outcome, reason, run id,
 request id and `latency_ms`, the time from the question's post to the settle.
+A follow-up logs `history` with the turn id, request id, the counts of history items
+sent and cut, and whether the thread read stopped before the question (`truncated`), and
+`history_used` with what Loom read, left out and cut of them.
 
 ## Invariants
 

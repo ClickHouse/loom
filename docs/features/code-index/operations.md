@@ -835,22 +835,39 @@ PageRank on the same candidates with uniform or tier-weighted edges. Each uses
 25 iterations and a restart probability of 0.25. All three options bypass the
 response memo. Repeat the same option with a cursor. The walk requires two
 distinct query terms on separate definitions in one namespace. It chooses
-functions named in full before matching parts of other names. It preserves
-the original rank within each group of starting points. When blending ranks,
-exact hits take their slots before other candidates compete. The walk skips exact
+functions named in full before matching parts of other names. A common
+word such as `for` cannot by itself match a part of a function name. Each
+partial match must add a term that earlier partial matches did not cover.
+The walk preserves the original rank within each group of starting points. Explicitly resolved
+definitions and selected starting functions named in full take their slots
+before other candidates compete. Among the first eight hits, a definition
+indexed as a skeleton, such as a type, constant or macro, can also keep a slot
+when the question spells its compound name in full. For example, `packet reader`
+can match both `PacketReader` and `PACKET_READER`. Only one gets a slot.
+The literal spelling wins, then the original rank breaks ties. Skeletons do
+not start walks. The walk skips exact
 lookup routes, recognized file mentions, filtered searches other than `path_prefix`,
 fan-out, fan-in sorting or filtering, abstentions and results a reranker already
 ordered.
 
+A Python function hit can start at a decorator above the definition. The
+walk accepts that earlier line only when a live chunk for the same symbol
+at the file's indexed revision spans the definition and starts on that
+line. Call sites still have to lie inside the definition itself.
+
 The walk starts from at most eight definitions. It admits at most 256 nodes,
 1,024 call sites and 32 neighbors per node. When callers and callees together
 exceed 32 neighbors, the walk samples them, favoring query matches and
-connecting functions. Every page reports `partial` with the sampling reason.
+connecting functions. Each direction also has a limit of 32 sites per
+function. When the first hop exceeds that limit, the search keeps its original
+order. On the second hop, the walk can rank on a sample even when several
+sites call the same neighbor. Every sampled page reports `partial` with the
+sampling reason.
 The walk reads callers and callees concurrently only when both per-symbol
 limits fit its remaining site budget. It makes at most 16 read attempts through Loom's ClickHouse client,
 including its retries. Each read can scan up to 250,000 rows and 32 MB.
 The walk gets 150 ms or the remaining request budget less 50 ms for the page,
-whichever is shorter. A truncated read, exceeded budget, failed read, stale binding
+whichever is shorter. A truncated batch, exceeded budget, failed read, stale binding
 or pending dependency repair leaves the search order intact and sets `partial`
 with a reason on every page. The walk checks the versions of the indexed head,
 compiler watermarks, name table, shipment and repair counters at both ends.
@@ -905,9 +922,36 @@ Small finite budgets prioritize result heads over optional risk annotations.
 For a Compose installation, put the variable in the `.env` file beside `compose.yaml`
 and recreate the server container after changing it.
 
+### Preview files
+
+To locate implementation files in one namespace, call `code.search` with
+`{"query":"where does the queue process jobs","bodies":"preview","top_k":8}`.
+The reply takes the first hit per file from the ranked page in order, up to
+three files. It keeps each hit's original `path`, `start_line` and `end_line`.
+Use those fields with `code.read` for the full span. The `next` hint names
+the file's `expected_commit` when a preview was verified. An unchanged file
+can have an older revision than the index head in `as_of`. For an exact
+symbol match, the definition's revision must match the file's revision
+before Loom quotes source.
+
+Each `body` shows up to three lines from the start of the hit. A one-based
+file line number and a tab precede the original text. Loom skips lines
+longer than 144 characters. It checks the indexed blob in the local Git
+mirror and starts no clone. The checks share a two-million-byte limit and
+take at most half a second within the search deadline. If source cannot
+be verified or fit, the location remains with `elided: true`. The token
+budget pays for locations first, then one line per file at a time. A
+file's preview stops when the next line exceeds the remaining budget.
+
+Previews omit risk annotations, the history section and the shared reply
+cache. Pass `include_lessons: true` to request related lessons. A preview
+takes no cursor, namespace list or repository group. A note flags omitted
+results. Use `bodies: "auto"` for the regular page and its cursor.
+
 ### Search replies over MCP
 
-Over MCP a `code.search` reply lists places unless the call passes `bodies: "auto"`.
+Over MCP a `code.search` reply lists places unless the call passes `bodies: "auto"`
+or `bodies: "preview"`.
 A place has `path`, `start_line`, `end_line`, `symbol`, `kind`, a `reason` and up to
 two matching `lines` of at most 120 characters:
 

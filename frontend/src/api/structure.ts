@@ -860,16 +860,30 @@ export async function listDerivedRules(id: Scope, opts: RequestOpts = {}): Promi
 }
 
 /** POST /v1/namespace.register_ontology with `derived`: stores the rule `name`, accepted
- *  unless `status` says otherwise. A server that ignored `derived` throws NotAppliedError. */
+ *  unless `status` says otherwise. An edit sends the listed rule's `sha256` as
+ *  `if_match_sha256`, so a rule changed since it was read is refused with 409
+ *  (`termMoved`), and a busy answer is sent once more as a term's save is
+ *  (`sentTwiceIfBusy`). A server that ignored `derived` throws NotAppliedError. */
 export async function registerDerivedRule(
   id: Scope,
   name: string,
   rule: DerivedRule,
-  term: { description: string; status: OntologyStatus } = { description: "", status: "accepted" },
+  term: { description: string; status: OntologyStatus; sha256?: string } = { description: "", status: "accepted" },
 ): Promise<{ registered: boolean; entry?: OntologyEntry | null; ignored_args?: string[] }> {
-  const answer = await post<{ registered: boolean; entry?: OntologyEntry | null; ignored_args?: string[] }>(
-    "/v1/namespace.register_ontology",
-    { ...scope(id), kind: "relation_verb", name, cardinality: "", ...term, derived: rule },
+  const { sha256, ...fields } = term;
+  const answer = await sentTwiceIfBusy(() =>
+    post<{ registered: boolean; entry?: OntologyEntry | null; ignored_args?: string[] }>(
+      "/v1/namespace.register_ontology",
+      {
+        ...scope(id),
+        kind: "relation_verb",
+        name,
+        cardinality: "",
+        ...fields,
+        derived: rule,
+        ...(sha256 ? { if_match_sha256: sha256 } : {}),
+      },
+    ),
   );
   return requireApplied("namespace.register_ontology", answer, ["derived"]);
 }

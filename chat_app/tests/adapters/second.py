@@ -3,9 +3,10 @@ its own message keys, a 500-character text limit, a body of its own shape, post
 metadata kept beside the posts rather than on them, error codes of its own and no session
 status anywhere. The core suite runs on both.
 
-Tests drive it as they drive the first: `messages`, `people`, `person_error`,
-`conversations`, `members_of`, `posts`, `updates`, `deleted`, `marks`, `statuses`,
-`calls`, `fail` and `acks`. Importing the module registers it under its name.
+Tests drive it as they drive the first: `messages`, `thread_of`, `people`,
+`person_error`, `conversations`, `members_of`, `now`, `posts`, `updates`, `deleted`,
+`marks`, `statuses`, `calls`, `fail` and `acks`. Its links name a message its own way.
+Importing the module registers it under its name.
 """
 
 from __future__ import annotations
@@ -13,8 +14,9 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import itertools
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import ClassVar
 
 from loom_chat_app import adapters, inventory
@@ -34,6 +36,7 @@ from loom_chat_app.adapters.base import (
     ThreadRef,
 )
 from loom_chat_app.adapters.testing import DIRECT, MemoryPost, member, target_conversation
+from loom_chat_app.adapters.testing.memory import in_thread, kept_post, since
 from loom_chat_app.config import ChatAppConfig
 from loom_chat_app.renderer import ir
 
@@ -58,6 +61,8 @@ class SecondPlatform:
     GONE: ClassVar[frozenset[str]] = frozenset({"closed"})
     name: str = NAME
     messages: dict[MessageRef, ThreadMessage] = field(default_factory=dict)
+    thread_of: dict[MessageRef, str] = field(default_factory=dict)
+    now: Callable[[], datetime] = lambda: datetime.now(UTC)
     people: dict[str, Person] = field(default_factory=dict)
     person_error: PlatformError | None = None
     conversations: dict[str, ConversationInfo] = field(default_factory=dict)
@@ -97,6 +102,17 @@ class SecondPlatform:
     async def message(self, ref: MessageRef) -> ThreadMessage | None:
         return self.messages.get(ref)
 
+    async def thread(self, ref: ThreadRef, *, before: datetime, keep: int) -> list[ThreadMessage]:
+        return in_thread(self.messages, self.thread_of, ref)
+
+    async def count_since(
+        self, conversation: str, thread_key: str, after: datetime, *, limit: int
+    ) -> tuple[int, bool]:
+        return since(self.messages, self.thread_of, conversation, thread_key, after, limit)
+
+    async def permalink(self, ref: MessageRef, thread_key: str = "") -> str:
+        return f"second://{ref.conversation}/{thread_key or ref.key}#{ref.key}"
+
     async def person(self, user_id: str) -> Person:
         if self.person_error is not None:
             raise self.person_error
@@ -124,6 +140,10 @@ class SecondPlatform:
         self._metadata[post_id] = (conversation, dict(metadata))
         posted = Posted(conversation, post_id)
         self.posts.append(MemoryPost(target, payload, dict(metadata), posted))
+        ref = MessageRef(conversation, post_id)
+        self.messages[ref] = kept_post(posted, payload, metadata.get("part", ""), self.now())
+        if target.thread_key:
+            self.thread_of[ref] = target.thread_key
         return posted
 
     async def post_private(self, target: Target, user_id: str, payload: ir.Rendered) -> None:
@@ -149,11 +169,14 @@ class SecondPlatform:
         i = self._shown(posted)
         self.posts[i] = dataclasses.replace(self.posts[i], payload=payload)
         self.updates.append(self.posts[i])
+        ref = MessageRef(posted.conversation, posted.key)
+        self.messages[ref] = dataclasses.replace(self.messages[ref], text=payload.text)
 
     async def delete(self, posted: Posted) -> None:
         self._call("delete")
         del self.posts[self._shown(posted)]
         self._metadata.pop(posted.key, None)
+        self.messages.pop(MessageRef(posted.conversation, posted.key), None)
         self.deleted.append(posted)
 
     async def mark(self, ref: MessageRef, mark: str) -> None:

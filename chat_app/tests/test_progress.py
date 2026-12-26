@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import Backend, eventually
+from conftest import T0, Backend, eventually
 from core.turns import QUESTION, TTL, both_passes, in_channel, put, turn
 from fake_loom import FakeLoom
 from loom.assistant import AssistantStep
@@ -27,7 +27,7 @@ from loom_chat_app.adapters.base import (
     Target,
     ThreadRef,
 )
-from loom_chat_app.adapters.testing import MemoryPlatform, dm_conversation, member
+from loom_chat_app.adapters.testing import MemoryPlatform, dm_conversation, member, message
 from loom_chat_app.adapters.testing.memory import MemoryPost
 from loom_chat_app.audience import Resolution
 from loom_chat_app.lifecycle import Runner, TurnContext
@@ -52,7 +52,7 @@ QUEUED = "Queued; I'll start as soon as I can."
 CONTEXT = TurnContext(
     "direct",
     Asker("person", "member-1@example.com"),
-    QUESTION,
+    message(MessageRef("dm-1", "m1"), "member-1", QUESTION, T0),
     Resolution(None, "thread", False, "direct"),
 )
 
@@ -154,7 +154,8 @@ async def test_the_signals_come_before_loom_answers_and_clear_after_it(
     question = MessageRef(conversation, "m1")
     assert platform.marks == [(question, "eyes")]
     session = ThreadRef(conversation, thread_key or "m1")
-    assert platform.statuses == [(session, "processing", "")]
+    # The session's title is its question, set with no model call.
+    assert platform.statuses == [(session, "processing", QUESTION)]
     assert shown(platform) == [WORKING] and firsts == [surface]
     answering = await store.pick(runner.holder, TTL)
     assert answering is not None
@@ -188,12 +189,14 @@ async def test_the_session_status_is_set_again_while_the_answer_runs(
     answering = await store.pick(runner.holder, TTL)
     assert answering is not None
     running = asyncio.create_task(runner.run_turn(answering))
-    # Each pass sets it, then the held answer sets it again every 0.1 s.
+    # Each pass sets it with the question as its title, then the held answer sets it
+    # again every 0.1 s with none, and the platform keeps the title.
     await eventually(lambda: len(platform.statuses) >= 5)
     fake_loom.gate.set()
     await running
     session = ThreadRef("dm-1", "m1")
-    *held, last = platform.statuses
+    first, second, *held, last = platform.statuses
+    assert first == second == (session, "processing", QUESTION)
     assert set(held) == {(session, "processing", "")} and last == (session, "idle", "")
     # Not once the answer ended.
     await asyncio.sleep(0.3)
@@ -649,7 +652,7 @@ async def test_a_turn_sent_to_the_asker_once_admitted_to_the_thread_moves_its_si
     [in_thread] = platform.posts
     assert in_thread.posted.conversation == "channel-1"
     session = ThreadRef("channel-1", "m1")
-    assert platform.statuses == [(session, "processing", "")]
+    assert platform.statuses == [(session, "processing", QUESTION)]
     # A guest joined before the turn was admitted again, on a replica that reads the
     # members afresh: the answer goes to the asker alone, read with their own reach.
     platform.members_of["channel-1"].append("guest-1")
@@ -699,7 +702,7 @@ async def test_a_turn_sent_back_to_the_thread_moves_its_progress_message_there(
     assert in_dm.posted in platform.deleted
     [message] = platform.posts
     assert (message.posted.conversation, message.metadata["part"]) == ("channel-1", "progress")
-    assert platform.statuses == [(ThreadRef("channel-1", "m1"), "processing", "")]
+    assert platform.statuses == [(ThreadRef("channel-1", "m1"), "processing", QUESTION)]
 
 
 async def test_a_claim_lost_to_a_message_where_the_answer_no_longer_goes_deletes_it(

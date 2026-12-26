@@ -104,6 +104,9 @@ DECISION_PURGE_TABLES: Final = {
         "request_purge_within or request_purge(MEMORY_INDEX), by `vectors`: a purge rebuild"
         " drops the copies"
     ),
+    "loom.memory_vectors_staging": (
+        "the same purge rebuild drops a build's staging copies before it fills them again"
+    ),
     "loom.memory_records": "the extractor identity's records of the keys",
     "loom.memory_record_versions": "the same, every version",
     "loom.memory_record_fields": "by the record ids read first",

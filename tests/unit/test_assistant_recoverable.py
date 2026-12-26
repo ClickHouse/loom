@@ -24,6 +24,7 @@ from server.core.errors import (
     RateLimitedError,
     ValidationError,
 )
+from server.core.read_envelope import LegCoverage
 from server.insights.api.models_analysis import InsightsQueryInput
 from server.insights.app import analysis, doc_sets
 from server.insights.domain import analysis as boundary
@@ -87,6 +88,32 @@ def test_only_an_input_refusal_is_recoverable(
     body: dict[str, Any] | None, text: str, expected: Recoverable | None
 ) -> None:
     assert classify(body, text) == expected
+
+
+@pytest.mark.parametrize(
+    ("code", "state"),
+    [
+        ("RATE_LIMITED", "rate_limited"),
+        ("SERVER_BUSY", "rate_limited"),
+        ("OVERLOADED", "unavailable"),
+    ],
+)
+def test_a_live_request_refused_for_load_is_shown_with_its_wait_and_leg(
+    code: str, state: str
+) -> None:
+    body = {"code": code, "status": 429, "message": SECRET, "retry_after_s": 1.2}
+    got = classify(body, SECRET, op="live.query")
+    assert got is not None and got.code == code and got.retry_after_s == 2
+    # The wait rounds up to whole seconds, and the answer's coverage names the leg.
+    assert got.leg == LegCoverage(leg="live", state=state, reason=code, retry_after_s=2)
+    assert got.result()["error"]["retry_after_s"] == 2 and SECRET not in json.dumps(got.result())
+    # Any other op's refusal for load ends the answer.
+    assert classify(body, SECRET) is None
+    # A wait that is not a number of seconds is left out.
+    for wait in (True, -1, "soon"):
+        unset = classify({**body, "retry_after_s": wait}, "", op="live.query")
+        assert unset is not None and unset.retry_after_s is None and unset.leg is not None
+        assert unset.leg.retry_after_s is None
 
 
 def test_the_model_reads_the_code_and_message_alone() -> None:
@@ -256,7 +283,7 @@ def test_the_model_corrects_a_refused_argument_and_the_answer_goes_on(
             "Nothing stored in Loom answers this.",
         ],
         tools_answer=_refusing(SEARCH, window, refusal),
-        live=True,
+        progress=True,
     )
     tools_seen = [e for e in events if isinstance(e, dict) and e.get("object") == "loom.tool"]
     assert [e["outcome"] for e in tools_seen] == ["recoverable", "ok"]

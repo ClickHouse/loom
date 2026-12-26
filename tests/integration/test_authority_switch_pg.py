@@ -188,9 +188,9 @@ async def test_the_switch_copies_each_ended_erasure_of_the_ledger(
     page reads on from the last row's `requested_at` and id, bound as read."""
     import asyncpg
 
-    from server.erasure.app.saga_steps import pin_detail
     from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX
     from server.erasure.domain.owner_notices import DETAIL_KEY
+    from server.erasure.domain.receipts import pin_detail
 
     org = unique_org("switch-ledger")
     now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
