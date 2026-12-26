@@ -1260,10 +1260,15 @@ _NO_READ = '403 {"detail":{"code":"AUTH_INSUFFICIENT","reason":"no_read"}}'
 
 
 def _fake_mint(
-    _org: str, _ns: str, role: str = "admin", subject: str = "sa:mixed-version", **_kw: object
+    _org: str,
+    _ns: str,
+    role: str = "admin",
+    subject: str = "sa:mixed-version",
+    person: bool = False,
+    **_kw: object,
 ) -> str:
-    """A token that names its subject and role, in place of a signed one."""
-    return f"{subject}|{role}"
+    """A token that names its subject, role and kind, in place of a signed one."""
+    return f"{subject}|{role}|{'person' if person else 'service'}"
 
 
 @pytest.mark.parametrize(
@@ -1380,7 +1385,7 @@ def test_n_records_no_answer_and_takes_no_label_until_every_process_runs_the_mig
         return
     # Every ask, and every label on an asked run, comes from the one granted viewer.
     (asker,) = set(askers.values())
-    assert granted == {asker.split("|")[0]: "viewer"} and asker.endswith("|viewer")
+    assert granted == {asker.split("|")[0]: "viewer"} and asker.endswith("|viewer|person")
     assert {token for run_id, token in labels if run_id in askers} <= {asker}
     if carried:
         assert "stop" not in steps

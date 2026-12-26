@@ -4537,9 +4537,8 @@ class Scenario:
         gate's own token reaches the namespace by its claim, with no grant, and N refuses
         its ask 403 `no_read`."""
         scope = {"org": self.org, "namespace": self.ident["namespace"]}
-        admin = mint(self.org, scope["namespace"], subject="gate-admin@example.com", person=True)
         try:
-            self.call("N", "grants.create", {**scope, "subject": subject, "role": "viewer"}, admin)
+            self.call("N", "grants.create", {**scope, "subject": subject, "role": "viewer"})
         except AssertionError as e:
             print(f"  {e}")
             self.check(False, f"N grants {subject} a read of the gate's namespace")
