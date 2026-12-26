@@ -1066,9 +1066,9 @@ async def test_a_snapshot_applied_while_a_draft_is_gathered_gathers_it_again(
 async def test_a_tree_drafted_across_a_shipment_is_stale(
     world: World, shipped: Index, monkeypatch: pytest.MonkeyPatch, during: str
 ) -> None:
-    """A shipment applied while one of a tree's modules is gathered adds a module and has
-    that one gathered again. The tree listed its modules before the shipment and drafts
-    only those, so the answer's block is stale, whichever module the shipment met."""
+    """A shipment applied while one of a tree's modules is gathered has that module gathered
+    again and adds a module the tree never drafts, since it listed its modules before the
+    shipment, so the answer's block is stale whichever module the shipment met."""
     modules = ["svc/m0", "svc/m1", "svc/m2"]
     world.index.facts = {"svc": (PUBLIC,), **dict.fromkeys(modules, (PUBLIC,))}
     world.index.groups = modules[:2]
