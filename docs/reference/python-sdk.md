@@ -560,8 +560,8 @@ header value a request cannot carry, or an `Authorization`, raises the `input`
 that fails its check one correction turn
 ([the correction turn](../architecture/assistant.md#the-correction-turn)), which the
 server runs only when asked, and its `loom.text_retry` event voids the text streamed so
-far: the pieces already yielded stay yielded, and `AssistantAnswer.text` holds only the
-text written after it. `require_quotes=True` refuses an answer whose doc, memory or
+far, as it does when a clarification replaces it: the pieces already yielded stay
+yielded, and `AssistantAnswer.text` holds only the text written after it. `require_quotes=True` refuses an answer whose doc, memory or
 live citation carries no verified quote, and an answer from a server that did not apply
 it, one with such a citation without a quote, raises `NotAppliedError`. Both are sent in
 the body's `loom` object when true. With `progress=True` the stream also yields an

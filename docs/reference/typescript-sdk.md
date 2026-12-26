@@ -402,8 +402,8 @@ text, citation, chart or clarification; `''` when it did not, and from an older 
 `citationRetry: true` gives a citation or name that fails its check one correction turn
 ([the correction turn](../architecture/assistant.md#the-correction-turn)), which the
 server runs only when asked, and its `loom.text_retry` event yields
-`{ type: "textRetry" }`: the text yielded so far is void, and the answer's `text` holds
-only the text after the last one. `requireQuotes: true` refuses an answer whose doc,
+`{ type: "textRetry" }`, as one does when a clarification replaces the text: the text
+yielded so far is void, and the answer's `text` holds only the text after the last one. `requireQuotes: true` refuses an answer whose doc,
 memory or live citation carries no verified quote; an answer from a server that did not
 apply it, one with such a citation without a quote, throws `NotAppliedError`. Both are
 sent in the body's `loom` object when true. The live `loom.step` events, `loom.text_done`

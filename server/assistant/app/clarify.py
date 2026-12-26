@@ -59,8 +59,8 @@ def descriptor() -> dict[str, Any]:
 
 def declare(raw: Mapping[str, Any]) -> Clarification | dict[str, Any]:
     """The clarification one `loom_clarify` call's arguments declare, or the refusal the
-    model is shown in its place: the first schema error's field path and rule, never what
-    the call sent."""
+    model is shown in its place: the first schema error's field path and rule, never a
+    value the call sent."""
     try:
         return Clarification.model_validate(raw)
     except ValidationError as e:

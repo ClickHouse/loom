@@ -725,7 +725,7 @@ CHOICES_MAX: Final = 3  # not a setting: the tool's schema, the same on every tu
 class ClarificationChoice(BaseModel):
     """One reading of an ambiguous question, shown as one button."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     label: Annotated[str, CONTENT] = Field(
         min_length=1, max_length=CHOICE_LABEL_MAX, description="The choice's short label."
@@ -740,7 +740,9 @@ class ClarificationChoice(BaseModel):
 class Clarification(BaseModel):
     """What an answer asks in place of answering a question with two or more readings."""
 
-    model_config = ConfigDict(extra="forbid")
+    # Its texts are stripped before their checks: a blank one is refused, and two labels or
+    # values that differ only in outer spaces are the same.
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     question: Annotated[str, CONTENT] = Field(
         min_length=1, max_length=CLARIFY_QUESTION_MAX, description="The question to the person."
