@@ -894,7 +894,7 @@ every other field the other roster's `loom_search` lists. Both route writes by r
 | `tags`                | yes    | Memory and documents carrying any one of these tags.                                              |
 | `page`                | yes    | The page of an earlier answer's `cut.next`.                                                       |
 | `sources`             | yes    | Documents from these sources, by name.                                                            |
-| `kinds`               | yes    | Documents from sources of these kinds.                                                            |
+| `kinds`               | yes    | Documents of these source or key kinds.                                                           |
 | `sections`            | yes    | The corpora to search.                                                                            |
 | `exclude`             | yes    | Refs not to serve again.                                                                          |
 | `collapse_documents`  | yes    | One knowledge hit per document.                                                                   |

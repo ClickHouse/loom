@@ -20,7 +20,12 @@ import pytest
 from server.auth.context import principal_of, set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core.diagnostics import codes_only
-from server.core.errors import CursorFiltersChangedError, LimitExceededError, RateLimitedError
+from server.core.errors import (
+    CursorFiltersChangedError,
+    LimitExceededError,
+    RateLimitedError,
+    ValidationError,
+)
 from server.core.read_envelope import Applied, Coverage, LegCoverage, ReplyBudget, bind_budget
 from server.knowledge.api.models_facets import FacetFieldCounts, FacetValueCount
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
@@ -496,6 +501,73 @@ async def test_a_later_page_expands_the_documents_it_lists_past_the_cursor(
         ("links_expand", 1)
     ]
     assert clamp in page.applied
+
+
+async def test_a_later_page_whose_link_filter_passes_its_bound_refuses_its_refs_too(
+    monkeypatch: pytest.MonkeyPatch, blobs: list[dict[str, Any]]
+) -> None:
+    """Fails when a later page of a link-filtered listing serves its parked refs, lists
+    past its cursor or parks a page once the filters its plan compiles over the scope,
+    under their bounds, refuse: the page answers that 422."""
+    from server.knowledge.app import knowledge_search, link_filters
+    from server.knowledge.app.link_filters import LinkFilterTerms
+
+    real_plan = plan.build_plan
+    listing = _Listing(monkeypatch)
+    order: list[str] = []
+    compiled: list[tuple[list[str], Any]] = []
+    served_refs = parked._served_refs
+
+    async def refs_first(*a: Any, **k: Any) -> Any:
+        order.append("refs")
+        return await served_refs(*a, **k)
+
+    async def compile_link_filters(
+        input: KnowledgeSearchInput, namespaces: list[str], selection: Any, *, among: Any = None
+    ) -> LinkFilterTerms:
+        order.append("compile")
+        compiled.append((list(namespaces), among))
+        if among is None:  # the bounded compile: the refs' alone reads no candidate
+            raise ValidationError(
+                "not_linked: more documents hold such a link than one filter reads",
+                reason="limit_exceeded",
+                field="not_linked",
+            )
+        return LinkFilterTerms(None, ())
+
+    async def fan_out(org: str, namespace: str, scope: str) -> tuple[list[str], list[str]]:
+        return [namespace], []
+
+    async def nothing(*_a: Any, **_k: Any) -> Any:
+        return None
+
+    async def resolve(input: Any, *, refuse: bool = True) -> knowledge_search.SearchScope:
+        return knowledge_search.SearchScope((NS,), ())
+
+    async def unprepared(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("a refused filter prepared the knowledge section")
+
+    blob = _blob([_ref("doc://a")])
+    blob["args"] = {**blob["args"], "not_linked": {"relations": ["fixes"], "direction": "in"}}
+
+    async def read(op: str, org: str, namespace: str, handle: str) -> Any:
+        return ("page/x", 0, blob)
+
+    monkeypatch.setattr(plan, "build_plan", real_plan)
+    monkeypatch.setattr(parked, "_served_refs", refs_first)
+    monkeypatch.setattr(parked, "read_page", read)
+    monkeypatch.setattr(link_filters, "compile_link_filters", compile_link_filters)
+    monkeypatch.setattr("server.auth.fanout.namespaces_to_search", fan_out)
+    monkeypatch.setattr(plan, "repo_namespace_in_scope", nothing)
+    monkeypatch.setattr(knowledge_search, "resolve_scope", resolve)
+    monkeypatch.setattr(plan, "_prepare_knowledge", unprepared)
+    monkeypatch.setattr("server.observability.capture_consent.narrow_to", nothing)
+    with pytest.raises(ValidationError) as refused:
+        await handler.handle_search(_call(page="page/x@0"))
+    assert refused.value.status_code == 422
+    assert refused.value.to_detail()["field"] == "not_linked"
+    assert order == ["refs", "compile"] and compiled == [([NS], None)]
+    assert listing.searched == 0 and blobs == []
 
 
 async def test_a_page_whose_refs_fill_top_k_keeps_the_cursor(

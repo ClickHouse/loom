@@ -1704,8 +1704,10 @@ coverage leg `links_expand`; `item_links_read.expand` reads the links.
   search's namespace reads, with the namespace of each hit it expands added, so a hit
   can carry a link an item of another such namespace asserts, which `knowledge.get`
   addressed to the hit's own namespace does not read. A hit shown in a namespace that
-  lacks one of the relations is neither placed nor added to the scope. `with_keys` reads the owned aliases of every hit in one statement
-  per form field's worth of hits, and `node_links` reads the ends of every hit in one
+  lacks one of the relations is neither placed nor added to the scope; when no hit's
+  namespace registers them, no scope is built and the leg is `searched` with no hit.
+  `with_keys` reads the owned aliases of every hit in one statement per form field's
+  worth of hits, and `node_links` reads the ends of every hit in one
   paged end read, a hit's own rows trusted because its item passed the reader's check.
   Two items of one address share their keys, and the read gives each row to one seed,
   so items that share a key, or whose namespaces read other relation pairs, read in

@@ -344,6 +344,36 @@ async def test_a_hit_whose_namespace_lacks_a_relation_is_neither_placed_nor_scop
     assert also == [["team"]]
 
 
+async def test_a_page_whose_namespaces_lack_the_relations_builds_no_scope(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an expansion none of whose hits' namespaces registers the relations sent
+    still builds the links scope (its fan-out, source plan, label scope and audit
+    downgrade) or reads links, or answers its leg otherwise than searched with no hit
+    expanded."""
+    z = "docs/z.md"
+    world.reach |= {"team", "zeta"}
+    world.registries["team"] = relations.index(
+        (relations.RelationDef("tracks", inverse="tracked_by"),)
+    )
+    world.doc(z, ns="zeta")
+    world.head_reads.clear()
+    built: list[str] = []
+
+    async def unbuilt(*_a: Any, **_k: Any) -> Any:
+        built.append("scope")
+        raise AssertionError("an expansion that follows no relation built a scope")
+
+    monkeypatch.setattr(item_links_read, "scope_for", unbuilt)
+    expand = {"links": {"relations": ["tracked_by"]}}
+    answer = await _knowledge(monkeypatch, [_hit(z, ns="zeta")], expand=expand)
+
+    [zeta] = answer["results"]
+    assert "linked" not in zeta and built == [] and world.head_reads == []
+    leg = _leg(answer)
+    assert leg is not None and (leg["state"], leg["hits"]) == ("searched", 0)
+
+
 async def test_expansion_and_fetch_read_the_same_authority_rows(
     world: LinkWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:

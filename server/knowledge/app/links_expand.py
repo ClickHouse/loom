@@ -203,11 +203,12 @@ async def decorate(
     and answer the expansion's coverage leg; None when the request asks none or the
     answer holds no hit. `hits` are the answer's final knowledge hits, search models or
     their dumps: nothing else of them is read or changed. The reads run within what is
-    left of `op`'s latency budget; past it, or past it in `prepare`'s relation check, the
-    leg is cut off and no hit is expanded, so the outcome names no hit. When they fail, or
-    `prepare` could not check the relations, the leg is `unavailable` and no hit is
-    expanded. Run it outside the answer's coverage tally, so the copies its reads leave
-    out count nowhere."""
+    left of `op`'s latency budget. When no hit's namespace registers the relations sent,
+    the leg is searched with no hit expanded and no scope is built. Past the budget, or
+    past it in `prepare`'s relation check, the leg is cut off and no hit is expanded, so
+    the outcome names no hit. When they fail, or `prepare` could not check the
+    relations, the leg is `unavailable` and no hit is expanded. Run it outside the
+    answer's coverage tally, so the copies its reads leave out count nowhere."""
     if expanding is None or not hits:
         return None
     if expanding.limit == 0:
@@ -224,6 +225,10 @@ async def decorate(
         async with budget:
             with query_tag(QUERY_TAG), plain_reads():
                 follows = following(await _registries(org, shown), expanding.req.relations)
+                if not follows:
+                    # No hit's namespace registers the relations sent: no hit carries a
+                    # linked item, so no scope is built and no link is read.
+                    return LegCoverage(leg=LEG, state="searched", hits=0, ms=ms_since(started))
                 # Only the namespaces whose hits it expands: another hit carries nothing.
                 scope = await item_links_read.scope_for(org, namespace, also=follows)
                 with _privately():

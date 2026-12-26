@@ -359,9 +359,10 @@ function fieldClassChoices(defined: readonly string[] | null | undefined, ...pro
  * key, edited as a copy of the stored profile the dialog's inspect answer holds, and of a
  * later answer whose profile differs. "Dry run" previews the keys that differ from it;
  * "Apply" writes exactly the body the last successful dry run previewed, and the profile
- * is read again after it, with no dry run until that read lands. A read that fails is
- * said under the editor, beside what the apply answered. The Extractors list offers each
- * of `extractorDefaults` the profile does not name.
+ * is read again after it, with no dry run until that read, or a later dialog answer,
+ * settles. A read that fails is said under the editor, beside what the apply answered,
+ * and leaves the profile read before the apply to edit; the next apply reads it again.
+ * The Extractors list offers each of `extractorDefaults` the profile does not name.
  */
 export function SourceProfileSection({
   org,
@@ -392,7 +393,8 @@ export function SourceProfileSection({
   // The schemes input's text as typed; the draft holds its lines.
   const [schemes, setSchemes] = useState(schemesText(detail.profile));
   const [applies, setApplies] = useState(0);
-  // The apply whose profile the editor holds: behind `applies` while its read is pending.
+  // The last apply whose read settled, by landing, failing or a dialog answer adopted:
+  // behind `applies` while that read is pending.
   const [readFor, setReadFor] = useState(0);
   const [busy, setBusy] = useState<"dry" | "apply" | null>(null);
   const [previewed, setPreviewed] = useState<{ body: string; preview: ProfilePreview } | null>(null);
@@ -409,6 +411,9 @@ export function SourceProfileSection({
       setDraft(detail.profile ?? {});
       setSchemes(schemesText(detail.profile));
       setPreviewed(null);
+      // A stored profile read by the dialog settles a pending or failed apply's read.
+      setReadFor(applies);
+      setReadError(null);
     }
   }
 
@@ -422,10 +427,14 @@ export function SourceProfileSection({
         setRead(fresh);
         setDraft(fresh.profile ?? {});
         setSchemes(schemesText(fresh.profile));
+        // A dry run of a dialog answer adopted meanwhile previewed another draft.
+        setPreviewed(null);
         setReadFor(applies);
         setReadError(null);
       } catch (e) {
-        if (live()) setReadError(e);
+        if (!live()) return;
+        setReadFor(applies);
+        setReadError(e);
       }
     },
     [org, namespace, name, applies],
