@@ -294,6 +294,37 @@ async def test_a_users_removal_takes_every_namespace_the_copy_holds_them_in(
 
 
 @pytest.mark.asyncio
+async def test_a_users_count_binds_the_spellings_the_copys_rows_widen_them_to(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the census of a user's rows in the copy binds their spellings as given: in
+    a database of the C locale a head naming the user with a capital beyond ASCII is left
+    uncounted, while `forget_user` removes it. The spellings are widened on the copy's
+    connection, and a namespace's count, which names nobody, widens nothing."""
+    widened: list[tuple[Any, str, list[str]]] = []
+
+    async def widen(on: Any, org: str, names: list[str]) -> list[str]:
+        widened.append((on, org, names))
+        return [*names, "uÚ"]  # a fold of a name the copy's rows hold
+
+    conn = _Conn()
+    _dedicated(monkeypatch, conn)
+    await authority_copy.residue(
+        COPY, "o", "user_id", "u", spellings=["u", "v\x00"], named=NAMED, widen=widen
+    )
+    assert widened == [(conn, "o", ["u"])]
+    counted = [(s, a) for s, a in conn.in_one_transaction() if s.startswith("SELECT count(*)")]
+    names = {_table(s): a[2] for s, a in counted if _table(s) in NAMED}
+    assert names == dict.fromkeys(NAMED, ["u", "uÚ"])
+
+    widened.clear()
+    conn = _Conn()
+    _dedicated(monkeypatch, conn)
+    await authority_copy.residue(COPY, "o", "namespace", ["n"], named=NAMED, widen=widen)
+    assert widened == []
+
+
+@pytest.mark.asyncio
 async def test_a_user_id_postgres_cannot_store_still_reaches_the_heads_naming_the_user(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

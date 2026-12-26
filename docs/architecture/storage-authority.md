@@ -2541,7 +2541,8 @@ longer in bytes than in characters can keep a capital that fold leaves, so each 
 reads those values once. It then binds the user's spellings together with the `"C"` fold of
 each such value that lowercases to one of them: for `josé@x.io`, a writer `human:JOSÉ@x.io`
 adds `josÉ@x.io` (`server/erasure/store/pg_spellings.py`). A marker naming the user is
-matched by the spellings as given. The count of what a user erasure leaves
+matched by the spellings as given, under the database's locale, so under C a marker's
+capital beyond ASCII is not matched. The count of what a user erasure leaves
 (`memories_written_left`) groups such writers in its own statement and lowercases them in
 Python instead, so the polled `erasure.status` reads the heads once.
 

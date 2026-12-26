@@ -7,9 +7,9 @@ statement folds a person under "C" (`predicates.pg_names_user`), which lowers AS
 alone in any locale, and binds the user's spellings together with that fold of each value
 its rows hold that `str.lower()` lowers to one of them: for `josé@x.io`, a writer
 `human:JOSÉ@x.io` adds `josÉ@x.io`. Only a value longer in bytes than in characters can keep
-a capital the fold leaves, so those are the values read (`wide_values`), once a step: a fold
-read from more columns than a statement matches lowers to one of the spellings too, so it
-matches no other person.
+a capital the fold leaves. A step reads those values once (`wide_values`) and widens each of
+its statements by them. A fold read from a column a statement does not match still lowers to
+one of the spellings, so it matches no other person.
 """
 
 from __future__ import annotations

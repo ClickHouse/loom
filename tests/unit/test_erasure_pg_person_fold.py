@@ -10,6 +10,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import re
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -144,20 +145,26 @@ def test_a_capital_ascii_letter_beyond_ascii_is_matched_too() -> None:
     assert pg_spellings.widened(["kim@x.io"], ["Kim@x.io"]) == ["kim@x.io", "Kim@x.io"]
 
 
+class _WideConn:
+    """A connection whose every read answers `values` as the wide values, and records it."""
+
+    def __init__(self, values: list[str]) -> None:
+        self.values = values
+        self.sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch(self, sql: str, *args: Any) -> list[dict[str, str]]:
+        self.sent.append((sql, args))
+        return [{"v": v} for v in self.values]
+
+
 def test_the_values_read_are_the_wide_ones_of_each_table() -> None:
     """One statement over every table of the values, each row's values unnested, only those
     longer in bytes than in characters, each once, of the org's rows, in the namespaces when
     given."""
-    sent: list[tuple[str, tuple[Any, ...]]] = []
-
-    class _Conn:
-        async def fetch(self, sql: str, *args: Any) -> list[dict[str, str]]:
-            sent.append((sql, args))
-            return [{"v": "JOSÉ@x.io"}]
-
-    values = asyncio.run(pg_spellings.wide_values(_Conn(), "o", pg_spellings.DOCUMENT_PEOPLE))
+    conn = _WideConn(["JOSÉ@x.io"])
+    values = asyncio.run(pg_spellings.wide_values(conn, "o", pg_spellings.DOCUMENT_PEOPLE))
     assert values == ["JOSÉ@x.io"]
-    [(sql, args)] = sent
+    [(sql, args)] = conn.sent
     assert args == ("o",)
     reads = sql.split(" UNION ")
     assert [r.split(", unnest(")[0] for r in reads] == [
@@ -170,9 +177,9 @@ def test_the_values_read_are_the_wide_ones_of_each_table() -> None:
             assert f"row->>'{key}'" in read
         assert "ARRAY[user_id, " in read
 
-    sent.clear()
-    asyncio.run(pg_spellings.wide_values(_Conn(), "o", pg_spellings.PEOPLE, namespaces=("n",)))
-    [(sql, args)] = sent
+    conn.sent.clear()
+    asyncio.run(pg_spellings.wide_values(conn, "o", pg_spellings.PEOPLE, namespaces=("n",)))
+    [(sql, args)] = conn.sent
     assert args == ("o", ["n"]) and len(sql.split(" UNION ")) == len(pg_spellings.PEOPLE) == 4
     assert sql.count("WHERE org = $1 AND namespace = ANY($2::text[]) AND octet_length") == 4
 
@@ -262,3 +269,78 @@ def test_the_memories_naming_the_user_are_read_by_widened_spellings_and_tokens(
         assert bound[memory_names._PG_JOURNAL] == ("o", BOUND, resolver_pattern([SPELLING]))
         tokens = ["process:sa:bÓt", "process:sa:bót"]
         assert bound[memory_names._PG_FIRST] == ("o", BOUND, [], tokens)
+
+
+def test_the_pre_copy_binds_the_spellings_widened_by_the_copys_rows() -> None:
+    """Fails when the census and the removal of a user's rows in a pre-copy bind their
+    spellings alone: in a database of the C locale a copied head that `human:JOSÉ@x.io`
+    checked, or a document naming them so, is left for `josé@x.io`. The wide values are read
+    on the copy's connection from the tables the predicates match a person in, the acts'
+    principals among them, and nothing is read without a spelling."""
+    conn = _WideConn(WIDE)
+    assert asyncio.run(steps_pg.pg_people_spellings(conn, "o", [SPELLING])) == BOUND
+    [(sql, args)] = conn.sent
+    assert args == ("o",)
+    reads = sql.split(" UNION ")
+    assert [r.split(", unnest(")[0] for r in reads] == [
+        "SELECT v FROM loom.knowledge_heads",
+        "SELECT v FROM loom.memory_current",
+    ]
+    assert all(f"row->>'{c}'" in reads[0] for c in PERSON_COLUMNS)
+    assert all(f"row->>'{c}'" in reads[1] for c in MEMORY_ACTS)
+    conn.sent.clear()
+    assert asyncio.run(steps_pg.pg_people_spellings(conn, "o", [])) == []
+    assert conn.sent == []
+
+
+def test_the_count_of_the_documents_naming_the_user_binds_the_widened_spellings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the count of the document heads and owed rows naming a user binds their
+    spellings alone: in a database of the C locale a document that names `JOSÉ@x.io` is left
+    out for `josé@x.io`, which ClickHouse-only's lowerUTF8 counts. The wide values are read
+    from both tables, on the count's own connection."""
+    conn = counting(monkeypatch)
+    reads: list[str] = []
+
+    async def fetch(sql: str, *args: Any, **_: Any) -> list[dict[str, str]]:
+        reads.append(sql)
+        return [{"v": v} for v in WIDE]
+
+    monkeypatch.setattr(conn, "fetch", fetch)
+    before = datetime(2026, 3, 1, tzinfo=UTC)
+    assert asyncio.run(steps_pg.count_pg_document_people("o", [SPELLING], before=before)) == 1
+    [read] = reads
+    assert [r.split(", unnest(")[0] for r in read.split(" UNION ")] == [
+        "SELECT v FROM loom.knowledge_heads",
+        "SELECT v FROM loom.knowledge_deliveries",
+    ]
+    [(_, args)] = conn.asked
+    assert args == ("o", BOUND, datetime(2026, 3, 1))
+
+
+def test_a_reconciles_count_of_the_acts_binds_the_spellings_widened_by_their_principals(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the count of the acts naming a user made after their erasure, which a
+    restore's reconcile runs, widens the spellings by the memories' writers alone: in a
+    database of the C locale a memory `human:JOSÉ@x.io` checked or locked since is not
+    counted for `josé@x.io`. Here the user only checked one, so only a read of the acts'
+    principals finds the value."""
+    conn = counting(monkeypatch)
+    reads: list[str] = []
+
+    async def fetch(sql: str, *args: Any, **_: Any) -> list[dict[str, str]]:
+        if "octet_length(v) > length(v)" not in sql:
+            return []
+        reads.append(sql)
+        return [{"v": v} for v in WIDE] if "->>'verified_by'" in sql else []
+
+    monkeypatch.setattr(conn, "fetch", fetch)
+    after = datetime(2026, 3, 1, tzinfo=UTC)
+    step = {"pg_memory_principals.scrub"}
+    asyncio.run(steps_pg.pg_written_after("o", "user_id", "u", after, step, spellings=[SPELLING]))
+    [read] = reads
+    assert all(f"->>'{c}'" in read for c in MEMORY_ACTS)
+    assert len(conn.asked) == len(steps_pg._PG_MEMORY_ROWS)
+    assert all(a[1:3] == (BOUND, resolver_pattern([SPELLING])) for _, a in conn.asked)
