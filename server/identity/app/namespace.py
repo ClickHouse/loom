@@ -36,6 +36,7 @@ from server.core import (
     governance_journal,
     grant_cache,
     pg,
+    pg_grants,
     pg_namespace_types,
     pg_registry,
     request_work,
@@ -2249,16 +2250,10 @@ async def delete_namespace(
 
 
 _Standing = Literal["none", "pending", "member"]
-# `_my_standing`'s rows on the grants' head, one probe per spelling
-# (`pg_registry.each_spelling`).
+# `_my_standing`'s rows on the grants' head (`pg_grants.person_grants`).
 _PG_STANDING = f"""
-    SELECT g.namespace, g.role, g.status
-    FROM {pg_registry.each_spelling("$2::text[]")} AS s
-    CROSS JOIN LATERAL (
-        SELECT namespace, role, status FROM loom.namespace_grants
-        WHERE org = $1 AND lower(subject) = s.spelling AND {UNENDED_GRANT}
-        OFFSET 0
-    ) AS g
+    SELECT namespace, role, status
+    FROM {pg_grants.person_grants("namespace, role, status", UNENDED_GRANT)} AS g
 """
 
 

@@ -22,7 +22,7 @@ from typing import Any, Final
 from server.auth.directory import directory
 from server.auth.grant_claims import account_change
 from server.auth.sharing import is_personal
-from server.core import pg, pg_registry
+from server.core import pg, pg_grants, pg_registry
 from server.core.errors import GrantBusyError
 from server.core.grant_sql import LIVE_GRANT
 from server.core.naming import SSO_NAMESPACE_PREFIX, is_sso_namespace_name, slugify
@@ -37,17 +37,8 @@ _seen: Final[TtlCache[tuple[str, str], bool]] = TtlCache(
 )
 # The claim outlives the read and the two inserts; a dead holder's is taken over.
 CLAIM_TTL_S = 30
-# Whether one of a person's spellings holds a live grant, one probe per spelling
-# (`pg_registry.each_spelling`).
-_PG_OWNED = f"""
-    SELECT 1 FROM {pg_registry.each_spelling("$2::text[]")} AS s
-    CROSS JOIN LATERAL (
-        SELECT 1 FROM loom.namespace_grants
-        WHERE org = $1 AND lower(subject) = s.spelling AND {LIVE_GRANT}
-        LIMIT 1
-    ) AS g
-    LIMIT 1
-"""
+# Whether one of a person's spellings holds a live grant (`pg_grants.person_grants`).
+_PG_OWNED = f"SELECT 1 FROM {pg_grants.person_grants('namespace', LIVE_GRANT)} AS g LIMIT 1"
 
 
 # The prefix of the namespace Loom provisions for a person.

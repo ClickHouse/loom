@@ -29,7 +29,7 @@ from server.core.grant_sql import (
     refuse_undecided,
     unended_grant,
 )
-from server.core.pg_registry import each_spelling, folded_or_wide
+from server.core.pg_registry import folded_or_wide
 from server.core.principals import AGENT, EVERYONE, GROUP, PUBLIC, SERVICE_ACCOUNT, has_aliases
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.grants import GrantCover, GrantPerson, GrantState, PendingGrant
@@ -1227,16 +1227,11 @@ def _excluded(subjects: Sequence[str]) -> list[str]:
     return [s.lower() for s in pg.storable(subjects)]
 
 
-# `ranked_live_grants` on the grants' head, one probe per spelling (`each_spelling`).
+# `ranked_live_grants` on the grants' head (`pg_grants.person_grants`).
 _PG_RANKED = f"""
-    SELECT g.namespace, g.role
-    FROM {each_spelling("$2::text[]")} AS s
-    CROSS JOIN LATERAL (
-        SELECT namespace, role, granted_at FROM loom.namespace_grants
-        WHERE org = $1 AND lower(subject) = s.spelling AND {LIVE_GRANT}
-        OFFSET 0
-    ) AS g
-    ORDER BY {pg_grants.RANK} DESC, g.granted_at DESC LIMIT $3
+    SELECT namespace, role
+    FROM {pg_grants.person_grants("namespace, role, granted_at", LIVE_GRANT)} AS g
+    ORDER BY {pg_grants.RANK} DESC, granted_at DESC LIMIT $3
 """
 
 

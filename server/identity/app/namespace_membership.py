@@ -19,10 +19,10 @@ from server.auth.fail_closed import noting_failures
 from server.auth.grant_claims import admins_change, grant_change
 from server.auth.jwt import AuthInfo
 from server.auth.sharing import collection_kind, is_collection, owns_personal
-from server.core import pg, pg_mirrors, pg_registry
+from server.core import pg, pg_grants, pg_mirrors, pg_registry
 from server.core.ch import get_client, own_write_reads
 from server.core.errors import AuthInsufficientError, NotFoundError
-from server.core.grant_sql import LIVE_GRANT, unended_grant
+from server.core.grant_sql import LIVE_GRANT, UNENDED_GRANT, unended_grant
 from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
 from server.core.principals import is_public
@@ -866,7 +866,11 @@ _MEMBERSHIP_OWNED_SQL = f"""
 
 # `_MEMBERSHIP_SQL`'s grants and directory rows on the Postgres heads; the visits that clear
 # `is_new` stay in ClickHouse and are matched in `_pg_membership_rows`. The grants are read
-# by one probe per spelling (`pg_registry.each_spelling`).
+# per spelling (`pg_grants.person_grants`).
+_PERSON_GRANTS = pg_grants.person_grants(
+    "org, namespace, subject, role, status, pending_role, pending_since, granted_at, granted_by",
+    UNENDED_GRANT,
+)
 _PG_GRANT_ROWS = f"""
     SELECT g.namespace, g.role, g.status, g.pending_role, g.pending_since,
            g.granted_at AS joined_at, g.granted_by, g.subject,
@@ -874,14 +878,7 @@ _PG_GRANT_ROWS = f"""
            coalesce(n.title, '') AS title, coalesce(n.description, '') AS description,
            coalesce(n.owner_email, '') AS owner_email, coalesce(n.tags, '{{}}') AS tags,
            coalesce(n.classification, 'standard') AS classification, 0 AS owned
-    FROM {pg_registry.each_spelling("$2::text[]")} AS s
-    CROSS JOIN LATERAL (
-        SELECT org, namespace, subject, role, status, pending_role, pending_since,
-               granted_at, granted_by
-        FROM loom.namespace_grants
-        WHERE org = $1 AND lower(subject) = s.spelling AND {unended_grant()}
-        OFFSET 0
-    ) AS g
+    FROM {_PERSON_GRANTS} AS g
     LEFT JOIN loom.namespaces AS n ON n.org = g.org AND n.namespace = g.namespace
     WHERE coalesce(n.active, true)
 """

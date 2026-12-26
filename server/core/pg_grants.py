@@ -28,10 +28,11 @@ from datetime import UTC, datetime
 from typing import Any
 
 from server.core import grant_cache, mode_steps, pg
+from server.core.ascii_case import ascii_lower
 from server.core.errors import ValidationError, caller_text
 from server.core.grant_sql import refuse_undecided
 from server.core.logging_config import log_value
-from server.core.pg_registry import each_spelling, folded
+from server.core.pg_registry import each_spelling
 
 log = logging.getLogger(__name__)
 
@@ -159,23 +160,31 @@ async def count(where: str, *args: Any) -> int:
     return int(await pg.fetchval(sql, *args))
 
 
-# `granted_namespaces`' statement, one probe per spelling (`pg_registry.each_spelling`).
-_GRANTED_NAMESPACES = f"""
-    SELECT DISTINCT g.namespace
-    FROM {each_spelling("$2::text[]")} AS s
+def person_grants(columns: str, condition: str = "true", spellings: str = "$2::text[]") -> str:
+    """A subquery of `columns` of the grants of org `$1` that meet `condition` and whose
+    lower-cased subject is one of `spellings`, a text array of lower-cased spellings. Each
+    spelling probes `namespace_grants_by_subject` beside the org, and `OFFSET 0` keeps a
+    cached generic plan from reading the org's rows instead (`pg_registry.each_spelling`)."""
+    return f"""(
+    SELECT g.* FROM {each_spelling(spellings)} AS s
     CROSS JOIN LATERAL (
-        SELECT namespace FROM loom.namespace_grants
-        WHERE org = $1 AND lower(subject) = {folded("s.spelling")}
+        SELECT {columns} FROM loom.namespace_grants
+        WHERE org = $1 AND lower(subject) = s.spelling AND {condition}
         OFFSET 0
     ) AS g
-    ORDER BY g.namespace
-"""
+)"""
+
+
+_GRANTED_NAMESPACES = (
+    f"SELECT DISTINCT namespace FROM {person_grants('namespace')} AS g ORDER BY namespace"
+)
 
 
 async def granted_namespaces(org: str, subjects: Sequence[str]) -> list[str]:
     """The namespaces of `org` where one of `subjects`, in any case, holds a row, in name
     order. Both sides fold ASCII letters alone, as ClickHouse's lower() does."""
-    found = await pg.fetch_rows(_GRANTED_NAMESPACES, org, list(subjects))
+    spellings = [ascii_lower(s) for s in subjects]
+    found = await pg.fetch_rows(_GRANTED_NAMESPACES, org, spellings)
     return [str(r["namespace"]) for r in found]
 
 

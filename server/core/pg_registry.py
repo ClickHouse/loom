@@ -459,7 +459,8 @@ def each_spelling(spellings: str) -> str:
     with `OFFSET 0` where nothing else keeps the planner from joining the org's rows to the
     spellings instead. Beside `org = $1`, a `col = ANY(spellings)` lets a cached generic
     plan, which takes `org = $1` for an average org's few rows, read the whole org on an
-    index led by `org` (docs/architecture/storage-layout.md)."""
+    index led by `org` (docs/architecture/storage-layout.md). A read of the grants takes its
+    probe from `pg_grants.person_grants`."""
     return f"(SELECT DISTINCT unnest({spellings}) AS spelling)"
 
 

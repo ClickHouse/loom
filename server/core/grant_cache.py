@@ -920,9 +920,9 @@ def _pg_read_sql() -> str:
     the index that holds the released spellings' keys; `$4` is the public principal, whose
     tied row ranks 0 for any other subject. The helpers are imported here: their modules
     import this one. Each person index that holds `org` is probed with the org and one
-    spelling (`each_spelling`, docs/architecture/storage-layout.md)."""
+    spelling (`pg_grants.person_grants`, docs/architecture/storage-layout.md)."""
     from server.core import pg_grants
-    from server.core.pg_registry import each_spelling, equals, folded, index_key, index_keys
+    from server.core.pg_registry import equals, folded, index_key, index_keys
 
     owner, contact = folded("n.owner_email"), folded("n.contact_email")
     # Each address folded as `GrantMap` compares it with an ASCII address.
@@ -930,6 +930,10 @@ def _pg_read_sql() -> str:
     as_contact = folded("replace(n.contact_email, U&'\\212A', 'k')")
 
     held = f"{LIVE_GRANT} AND lower(subject) = ANY(t.held) AND (lower(subject) <> $4 OR $2 = $4)"
+    grants = pg_grants.person_grants(
+        "namespace, subject, role, status, revoked_at, expires_at, field_classes",
+        spellings="t.held || t.capping",
+    )
     # `ties`' columns, computed in each part: over the parts' union, the planner may check
     # `holds` by reading every link once rather than each row's link by its key. The parts
     # hold no row twice, so none is checked twice.
@@ -992,13 +996,7 @@ FROM tied AS t, LATERAL (
             coalesce(string_agg(array_to_string(field_classes, ','), ',')
                 FILTER (WHERE {held} AND cardinality(field_classes) > 0), '') AS classes,
             min(expires_at) FILTER (WHERE {held}) AS ends
-        FROM {each_spelling("t.held || t.capping")} AS s
-        CROSS JOIN LATERAL (
-            SELECT namespace, subject, role, status, revoked_at, expires_at, field_classes
-            FROM loom.namespace_grants
-            WHERE org = $1 AND lower(subject) = s.spelling
-            OFFSET 0
-        ) AS x
+        FROM {grants} AS x
         GROUP BY namespace
     ) AS r
 ) AS g"""

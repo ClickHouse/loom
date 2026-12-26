@@ -13,7 +13,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
-from server.core import pg, pg_registry
+from server.core import pg, pg_grants, pg_registry
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.grant_sql import LIVE_GRANT
 from server.core.naming import WILDCARD_REFUSED, fits_rule, sent_name_refusal
@@ -278,16 +278,11 @@ def _with_served(rows: list[dict[str, Any]], served: dict[str, int] | None) -> l
     ]
 
 
-# The caller's live grants, one probe per spelling (`pg_registry.each_spelling`).
+# The caller's live grants (`pg_grants.person_grants`).
 _PG_MY_GRANTS = f"""
-    SELECT g.namespace, g.role, g.granted_at
-    FROM {pg_registry.each_spelling("$2::text[]")} AS s
-    CROSS JOIN LATERAL (
-        SELECT namespace, role, granted_at FROM loom.namespace_grants
-        WHERE org = $1 AND lower(subject) = s.spelling AND {LIVE_GRANT}
-        OFFSET 0
-    ) AS g
-    ORDER BY g.granted_at DESC
+    SELECT namespace, role, granted_at
+    FROM {pg_grants.person_grants("namespace, role, granted_at", LIVE_GRANT)} AS g
+    ORDER BY granted_at DESC
 """
 
 
