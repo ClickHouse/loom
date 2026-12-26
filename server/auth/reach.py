@@ -99,8 +99,8 @@ _NAMED: Final[dict[str, AudienceKind]] = {EVERYONE: "everyone", PUBLIC: "public"
 # The query tag of the reads that resolve an audience and what it reads.
 _QUERY_TAG: Final = "auth.audience"
 # Whether an audience decision ticks `loom.read.audience`: off inside a `bound` or `resolve`
-# with `counted=False`, a reach the server binds or resolves for reads of its own.
-_COUNTED: ContextVar[bool] = ContextVar("loom_reach_counted", default=True)
+# with `metered=False`, a reach the server binds or resolves for reads of its own.
+_METERED: ContextVar[bool] = ContextVar("loom_reach_metered", default=True)
 
 # The words of a request whose audience does not resolve, by what it names; one
 # wording whether the name is unknown, held by another org or could not be read.
@@ -211,10 +211,10 @@ def _unresolved(message: str = _UNRESOLVED) -> ValidationError:
 
 def _tick(outcome: str) -> None:
     """One tick of `loom.read.audience`, unless the block reads for the server itself
-    (`_COUNTED`)."""
+    (`_METERED`)."""
     from server.observability.metrics import record_read_audience
 
-    if _COUNTED.get():
+    if _METERED.get():
         record_read_audience(outcome)
 
 
@@ -295,7 +295,7 @@ async def resolve(
     header: str | None,
     content: bool,
     pinned: bool,
-    counted: bool = True,
+    metered: bool = True,
 ) -> Reach:
     """The request's reach. `content`: whether the request reads for an audience: a call
     of an op that answers content which the gate does not refuse whatever it names
@@ -312,16 +312,16 @@ async def resolve(
     exists, and 422 `audience_unresolved` for an audience that names nothing, no group
     of the org with a member, no person of the org, or one whose membership cannot be
     read (the same words as the absent case of its kind, so a client never retries into
-    a read). Each is counted in `loom.read.audience`, but with `counted` False: a reach the
-    server resolves for reads of its own, which answer no request. A bot registered to
+    a read). Each is counted in `loom.read.audience` unless `metered` is False (a reach
+    the server resolves for reads of its own, which answer no request). A bot registered to
     require an audience whose request names none by field, header or claim is refused 400
     `audience_required` (`AudienceRequiredError`), which the caller counts in
     `loom.auth.refusals`."""
-    quiet = _COUNTED.set(counted and _COUNTED.get())
+    quiet = _METERED.set(metered and _METERED.get())
     try:
         return await _resolve(auth, org, field, header, content=content, pinned=pinned)
     finally:
-        _COUNTED.reset(quiet)
+        _METERED.reset(quiet)
 
 
 async def _resolve(
@@ -333,7 +333,7 @@ async def _resolve(
     content: bool,
     pinned: bool,
 ) -> Reach:
-    """`resolve`, its outcomes counted as `_COUNTED` says."""
+    """`resolve`, its outcomes counted as `_METERED` says."""
     base = for_token(auth, org)
     if not content:
         return base
@@ -442,7 +442,7 @@ _BOUND: ContextVar[_Bound | None] = ContextVar("loom_reach", default=None)
 
 
 @contextmanager
-def bound(reach: Reach, *, delegation: str | None = None, counted: bool = True) -> Iterator[None]:
+def bound(reach: Reach, *, delegation: str | None = None, metered: bool = True) -> Iterator[None]:
     """`reach` for the request inside the block: `current` answers it, and the gate
     narrows by its audience. `delegation`: what the reply's coverage says of the consent
     behind the read (`consent.delegation_state`), which `coverage_delegation` answers. A
@@ -450,11 +450,12 @@ def bound(reach: Reach, *, delegation: str | None = None, counted: bool = True) 
     transport answers a refusal by raising it or by returning it: `withheld` when a
     namespace was cut, else `served` once its reply was built or replayed
     (`note_served`). A request refused before that with nothing cut ticks nothing here.
-    `counted` False: the block is the server's own read under `reach`, not a request's
-    content read, and neither it nor an audience decision inside it ticks the metric."""
+    `metered` False: the block is the server's own read under `reach`, not a request's
+    content read, and neither it, an audience decision inside it nor a block bound inside
+    it ticks the metric."""
     held = _Bound(reach, delegation)
     token = _BOUND.set(held)
-    quiet = _COUNTED.set(counted and _COUNTED.get())
+    quiet = _METERED.set(metered and _METERED.get())
     try:
         yield
     finally:
@@ -463,7 +464,7 @@ def bound(reach: Reach, *, delegation: str | None = None, counted: bool = True) 
             _tick("withheld")
         elif reach.narrowed and held.served:
             _tick("served")
-        _COUNTED.reset(quiet)
+        _METERED.reset(quiet)
 
 
 def note_served() -> None:

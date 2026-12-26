@@ -519,8 +519,8 @@ async def _quoted(page: Page, cfg: UnfurlConfig, until: float) -> Fetched | Unus
     """The text `page` quotes, cut to `cfg.max_chars`: a text or Markdown page decoded by
     its charset (UTF-8 by default), an HTML page as the extractor reads it by `until` (a
     `monotonic()` time, the end of the item's timeout), without the passages it hides.
-    Unusable for an empty page, or one the extractor cannot read by then, which neither
-    the host's breaker nor the turn's budget is charged for: the host answered."""
+    Unusable for an empty page, or one the extractor cannot read, by then or at all, which
+    neither the host's breaker nor the turn's budget is charged for: the host answered."""
     try:
         if page.fmt == "html":
             async with asyncio.timeout(until - monotonic()):

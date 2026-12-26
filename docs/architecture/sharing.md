@@ -470,9 +470,11 @@ Every replica narrows a read by its audience once every live process runs the bu
 that does; `ops.capabilities` reports `audience: enforced` from then, and `pending`
 before. A build before it serves the field unread and names it in `ignored_args`, so an
 answer without the echo was not narrowed. `loom.read.audience` counts by outcome each
-narrowed request its op answered or its audience cut, alike over HTTP and MCP; a read the
-server makes for itself under a token's audience (the mentor's profile and brief, with
-`counted=False` on `reach.bound` and `reach.resolve`) is not counted.
+narrowed request its op answered or its audience cut, alike over HTTP and MCP. The server's
+own reads under a token's audience (the mentor's profile and brief) bind and resolve it with
+`metered=False` and tick nothing. The mentor's code listing notes what it cuts on a binding
+of its own, under the reach of the request in hand too; a label scope it resolves there is
+that request's own, shared with the request's reads of the namespace.
 
 ### Rows derived from other namespaces
 

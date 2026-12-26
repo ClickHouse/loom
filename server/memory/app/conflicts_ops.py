@@ -142,11 +142,13 @@ async def conflict_backlog(
     *,
     scope: ReadFilters = WHOLE_NAMESPACE,
     repo: Any = None,
+    label: label_scope.LabelScope | None = None,
     ch: Any = None,
     op: str = "conflicts.list",
 ) -> dict[str, dict[str, int]] | None:
-    """The conflicted rows by resolver state and source (`mentor.brief` reads it too); None
-    when the read fails, noted under `op`."""
+    """The conflicted rows by resolver state and source (`mentor.brief` reads it too, under
+    its own label scope, `label`, read from the store with `ch`; a read through `repo`
+    takes the request's); None when the read fails, noted under `op`."""
     from server.memory.store import conflicts as conflicts_repo
 
     try:
@@ -155,7 +157,9 @@ async def conflict_backlog(
                 org, namespace, scope=scope
             )
             return split
-        return await conflicts_repo.count_conflict_backlog(org, namespace, scope=scope, ch=ch)
+        return await conflicts_repo.count_conflict_backlog(
+            org, namespace, scope=scope, label=label, ch=ch
+        )
     except Exception as e:  # noqa: BLE001 — the counts beside the split still answer
         degradations.partial(op, "backlog_unread", e)
         log.warning("conflicts backlog read failed for %s/%s: %s", org, namespace, e)

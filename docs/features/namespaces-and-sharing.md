@@ -3036,9 +3036,11 @@ SDK's `memory.update` by default) or that reads across agents and is recorded un
 (`memory.search` and `memory.ask` from the SDKs, a `memory.outcome` that names no agent)
 is not counted. The
 ladder uses none of the profile's counts, so it answers when the mentor is off too; a
-brief about no agent in particular has no ladder. `indexed_write` and `client_acknowledged`
-count the rows the caller's labels let it read for the audience its profile is counted for;
-when a claim does not resolve, both have no count and are named in `skipped`.
+brief about no agent in particular has no ladder. `indexed_write`, `client_acknowledged`,
+the key evidence above and `conflict_backlog` count the rows the caller's labels let it read
+for the audience its profile is counted for, resolved once per brief; when a claim does not
+resolve, the two rungs have no count and are named in `skipped`, no key is named and
+`conflict_backlog` is empty, each noted in `degraded`.
 
 | Rung                  | Source   | Counts                                                                                                                                                                                                                                                                                         |
 | --------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

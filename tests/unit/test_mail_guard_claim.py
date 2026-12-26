@@ -222,8 +222,7 @@ async def test_a_commit_that_could_not_read_every_person_store_shows_its_verdict
 
 class _MailSource:
     """A source assigned to the worker whose mail column every read answers: `mail`, which
-    names the mailboxes given until a case replaces it, with each read's keys in `reads`;
-    every person store answers with no person."""
+    names the mailboxes given until a case replaces it, with each read's keys in `reads`."""
 
     def __init__(self, world: _World, monkeypatch: pytest.MonkeyPatch, *boxes: str) -> None:
         self.src = world.assign()
@@ -234,11 +233,16 @@ class _MailSource:
             self.reads.append(keys)
             return {(self.src.name, self.src.source_id): self.mail}
 
-        async def facts_for(org: str, boxes: Any) -> Facts:
-            return Facts()
-
         monkeypatch.setattr(catalog_store, "read_mail", read_mail)
-        monkeypatch.setattr(mail_guard, "facts_for", facts_for)
+
+
+def _no_person_found(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every person store answers, with no person."""
+
+    async def facts_for(org: str, addresses: Any) -> Facts:
+        return Facts()
+
+    monkeypatch.setattr(mail_guard, "facts_for", facts_for)
 
 
 def _every_process_reads_mail(world: _World) -> None:
@@ -296,6 +300,7 @@ def test_a_turn_names_its_mailboxes_and_its_last_commit_stores_their_evidence(
     sources, names no mailbox of a mail source, or when the last commit's evidence is not
     stored as the source's entries."""
     source = _MailSource(world, monkeypatch, A, B)
+    _no_person_found(monkeypatch)
     answer = _claim()
     assert mail_guard.FEATURE not in answer.server_features
     assert answer.source.mailboxes is None and source.reads == []
@@ -323,6 +328,7 @@ def test_a_last_commit_whose_card_a_later_build_wrote_is_refused_before_any_writ
     the turn's end, which gives up its lease. Once the card reads again the same commit
     lands."""
     source = _MailSource(world, monkeypatch, A)
+    _no_person_found(monkeypatch)
     _every_process_reads_mail(world)
     answer = _claim()
     assert [m.address for m in answer.source.mailboxes] == [A]
@@ -358,6 +364,7 @@ def test_a_revoked_last_commit_on_a_card_a_later_build_wrote_retires_its_copies(
     last readable pass stored stay."""
     source = _MailSource(world, monkeypatch, A)
     src = source.src
+    _no_person_found(monkeypatch)
     _every_process_reads_mail(world)
     _done(_claim().claim, mailbox_evidence=[{"address": A, "type": "shared"}])
     stored = world.detail()[mail_guard.STATE_KEY]
@@ -384,6 +391,7 @@ def test_a_revoked_last_commit_stores_no_evidence_on_a_readable_card(
     while the card reads: its credential just lost access, so the entries the last pass
     stored stay until a turn after the source is written again reports evidence."""
     src = _MailSource(world, monkeypatch, A).src
+    _no_person_found(monkeypatch)
     _every_process_reads_mail(world)
     shared = {"address": A, "type": "shared", "credential_scope": "mailboxes"}
     _done(_claim().claim, mailbox_evidence=[shared])

@@ -60,6 +60,7 @@ import contextvars
 import logging
 import time
 from collections.abc import Awaitable, Callable
+from contextlib import nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from typing import Any
@@ -172,7 +173,8 @@ _reads: TtlCache[_ReadKey, _AgentRead] = TtlCache(
 _reading: SingleFlight[_ReadKey, _AgentRead] = SingleFlight()
 # A token's profile key (`_profile_key`): org, namespace, agent, window seconds, the token's
 # claims (None with no principal bound), the audience its profile is counted for
-# (`_audience_of`: its claim, else the request's; '' for the caller alone) and the host org
+# (`_audience_of`: its claim, else the request's; '' for the caller alone; `_FOREIGN` in a
+# request bound to another principal) and the host org
 # of its request ('' off an org host).
 type _ProfileKey = tuple[str, str, str, int, AuthInfo | None, str, str]
 # The token's profile key -> the profile as that token is told it there: the agent's read,
@@ -244,18 +246,30 @@ def _shown_codes(profile: MentorProfile | None) -> set[str]:
     return {str(c) for c in shown}
 
 
+# The audience key of a profile asked for a token with no claim in a request bound to
+# another principal, which `_keyed_reach` counts for nothing: no audience is spelled so, so
+# no call of the token for an audience is told it.
+_FOREIGN = "?"
+
+
 def _audience_of(auth: AuthInfo | None) -> str:
     """The audience a profile for `auth` is counted for, as its profile key holds it: the
     token's `aud_principal` claim when it holds one, lower-cased as `reach.parse_audience`
     reads it, for every call of the token (`reach.resolve` refuses a content read any
-    other audience, and an op that answers no content binds the caller alone); else the
-    audience the bound request reads for (`reach.current()`) when it names one; '' for the
-    caller alone. `_keyed_reach` is the reach this names."""
+    other audience, and an op that answers no content binds the caller alone); else, in a
+    request bound to `auth`, the audience it reads for (`reach.current()`) when it names
+    one, '' for the caller alone; '' with no request bound; and `_FOREIGN` in a request
+    bound to another principal, whose reach is not the token's. `_keyed_reach` is the
+    reach this names, and it raises for `_FOREIGN`."""
     claim = (auth.aud_principal if auth is not None else "").strip().lower()
     if claim:
         return claim
     bound = reach.current()
-    return bound.audience.wire() if bound is not None and bound.audience.kind != "self" else ""
+    if bound is None:
+        return ""
+    if current_auth() is not auth:
+        return _FOREIGN
+    return bound.audience.wire() if bound.audience.kind != "self" else ""
 
 
 def _profile_key(
@@ -619,7 +633,7 @@ async def _keyed_reach(auth: AuthInfo | None, org: str) -> reach.Reach | None:
             return None
         pinned = bool(pinned_user(auth))
         return await reach.resolve(
-            auth, org, field=None, header=None, content=True, pinned=pinned, counted=False
+            auth, org, field=None, header=None, content=True, pinned=pinned, metered=False
         )
     if bound is None:
         return reach.for_token(auth, org)
@@ -641,7 +655,7 @@ async def _under[T](
 
     async def bound() -> T:
         set_current_auth(auth)
-        with reach.bound(keyed, counted=False):
+        with reach.bound(keyed, metered=False):
             return await work()
 
     return await asyncio.create_task(bound(), context=contextvars.copy_context())
@@ -675,11 +689,15 @@ async def _readable_code(auth: AuthInfo | None, org: str) -> tuple[list[str], in
     """The code namespaces of `org` that `code.repos` lists to this token as readable
     (every entry with no principal bound) and the distinct repositories they hold: nine
     release tiers of one repository are one. None when the listing rests on a read that
-    failed: the count is then unknown."""
+    failed: the count is then unknown. The listing reads under the reach bound in a block
+    of its own, unmetered: a repository its gate cuts is the mentor's, never noted on the
+    request in hand, whose reply and `loom.read.audience` it would reach."""
     from server.code.app.repos import known_readable_namespaces
     from server.code.domain.index.repos import configured_repos
 
-    readable = await known_readable_namespaces(auth, org)
+    bound = reach.current()
+    with reach.bound(bound, metered=False) if bound is not None else nullcontext():
+        readable = await known_readable_namespaces(auth, org)
     if readable is None:
         return None
     held = set(readable)
@@ -904,36 +922,36 @@ async def _loop_key(evidence: dict[str, Any], reads: ProfileReads) -> str:
     return key if fired_on_writes(evidence) or coordination_sized(chars) else ""
 
 
-async def brief_scope(org: str, namespace: str) -> LabelScope:
+async def brief_scope(org: str, namespace: str) -> LabelScope | None:
     """The label scope of a brief's caller over the namespace, under the reach the
-    caller's profile is counted under (`_keyed_reach`), as that profile's facts are: the
-    brief's reads over labelled rows render it. Raises when that reach does not resolve."""
+    caller's profile is counted under (`_keyed_reach`), as that profile's facts are: every
+    read of the brief over labelled rows renders it. None when that reach or the scope
+    does not resolve, logged here: those reads then count nothing. Never raises."""
     auth = current_auth()
-    under = await _keyed_reach(auth, org)
-    return await _under(auth, under, lambda: label_scope.scope(org, [namespace]))
+    try:
+        under = await _keyed_reach(auth, org)
+        return await _under(auth, under, lambda: label_scope.scope(org, [namespace]))
+    except Exception as exc:  # noqa: BLE001 — an unresolved scope counts no labelled row
+        log.warning("mentor brief label scope of %s/%s unresolved: %s", org, namespace, exc)
+        return None
 
 
-async def _brief_reads(profile: MentorProfile) -> ProfileReads:
-    """The ledger reads of one brief, under its caller's label scope (`brief_scope`).
-    Raises when the caller's reach does not resolve."""
-    scope = await brief_scope(profile.org, profile.namespace)
-    return _profile_reads(
-        profile.org, profile.namespace, profile.agent, profile.window_seconds, scope
-    )
-
-
-async def named_keys(profile: MentorProfile) -> dict[str, dict[str, str]]:
+async def named_keys(profile: MentorProfile, scope: LabelScope | None) -> dict[str, dict[str, str]]:
     """What `mentor.brief` adds to the evidence of the two hints that are about one key
     or one key prefix, by hint code: read from the ledger for this brief, never kept, and
-    named only while a live row the brief's caller reads holds the key, or a numbered key
-    under the prefix. The caller's label scope is resolved once, only when one of them
-    fired."""
+    named only while a live row the brief's caller reads under `scope` (`brief_scope`)
+    holds the key, or a numbered key under the prefix. Read only when one of them fired;
+    with no scope, that raises `LabelScopeUnresolved` before any read."""
     named: dict[str, dict[str, str]] = {}
     loop = profile.hint("coordination_loop")
     records = profile.hint("records_for_identities")
     if loop is None and records is None:
         return named
-    reads = await _brief_reads(profile)
+    if scope is None:
+        raise LabelScopeUnresolved()
+    reads = _profile_reads(
+        profile.org, profile.namespace, profile.agent, profile.window_seconds, scope
+    )
     if loop is not None and (key := await _loop_key(loop.evidence, reads)):
         named["coordination_loop"] = {"key": key}
     if records is not None:
