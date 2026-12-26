@@ -98,6 +98,7 @@ from server.knowledge.app import speaker_documents as docs
 from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.legal_holds import HeldSet, source_name_of
+from server.knowledge.domain.removals import Removal
 from server.knowledge.domain.speaker_text import SPEAKER_ERASURE_ACTOR
 from server.memory.app import derived_erasure, id_namespace
 from server.memory.domain.lineage import MemoryKey
@@ -1242,11 +1243,15 @@ def _applied(label: str, *, deleted: bool) -> Outcome:
 Plan = tuple[Outcome, Mapping[str, Any]]  # a document's outcome, and its item
 
 
-def _judged(v: Mapping[str, Any], f: HeadFacts | None, *, held: bool) -> Plan:
-    """A kept document's outcome by its label and its head now: gone, `already_removed`;
-    one a hold covers, `held` with what its release does (`released`); else what the
-    step applies (`_applied`). An erased one names its doc_id and source; each one keeps
-    the removals its head carried, which the receipt's reader must hold."""
+def _judged(
+    v: Mapping[str, Any], f: HeadFacts | None, *, held: bool, erased: Removal | None = None
+) -> Plan:
+    """A kept document's outcome by its label and its head now: gone, `erased` when this
+    erasure's own removal took it (`erased`), else `already_removed`; one a hold covers,
+    `held` with what its release does (`released`); else what the step applies
+    (`_applied`). An erased one names its doc_id and source, as its head or that removal
+    names them; each one keeps the removals its head carried, which the receipt's reader
+    must hold."""
     value: dict[str, Any] = {
         "kind": "document",
         "label": str(v["label"]),
@@ -1255,7 +1260,9 @@ def _judged(v: Mapping[str, Any], f: HeadFacts | None, *, held: bool) -> Plan:
         "reach_removed": list(v.get("reach_removed") or ()),
     }
     if f is None:
-        return "already_removed", value
+        if erased is None:
+            return "already_removed", value
+        return "erased", value | {"doc_id": erased.doc_id, "source": erased.source_name or None}
     applied = _applied(value["label"], deleted=f.deleted)
     if applied == "erased":
         value |= {"doc_id": f.doc_id, "source": source_name_of(f.tags)}
@@ -1298,16 +1305,21 @@ async def _documents(
     through the rewrite's own); the person's item rewritten without their units; one
     erased whole or deleted since erased with every version; a repository's document
     purged below its head. A held one is never written: a removal defers it and a purge
-    below its head reads no hold. Answers whether it wrote a document (again, on a
-    resume)."""
+    below its head reads no hold. A document with no row left that this erasure's removal
+    took, as `speaker.derived` erases a derived row before this step runs, is judged
+    erased by that removal (`docs.erased_by`), so its row reads as for a key the preview
+    never recorded, whatever derived row of the key the preview hid. Answers whether it
+    wrote a document (again, on a resume)."""
     facts = await document_state.head_facts(run.org, ns, [k for k, _v in items])
     held, on_hold = await legal_holds.held_now(run.org, ns, sorted(facts))
+    gone = [uri for uri, _v in items if uri not in facts and uri not in recorded]
+    erased = await docs.erased_by(run.org, ns, gone, erasure_id=run.erasure_id)
     plans: dict[str, Plan] = {}
     judged: list[str] = []
     for uri, v in items:
         f, prior = facts.get(uri), recorded.get(uri)
         if prior is None:
-            plan = _judged(v, f, held=uri in on_hold)
+            plan = _judged(v, f, held=uri in on_hold, erased=erased.get(uri))
         elif (again := _rejudged(v, f, prior, held=uri in on_hold)) is not None:
             plan = again
         else:
@@ -1427,9 +1439,10 @@ async def _memories(
     redacted. A key deleted and written again since holds another memory, which no
     preview showed: it is left. One not recorded yet is recorded `erased` before the
     writes, and again `already_removed` when its id had no live head and no version left
-    to redact; a recorded one keeps its outcome. The versions to redact are read for the
-    page's memories at once, after the tombstones, and each page of them redacted as it is
-    read, oldest first."""
+    to redact, unless `speaker.derived` erased its key in this run (`_erased_derived`),
+    so its row reads as for a key the preview never recorded; a recorded one keeps its
+    outcome. The versions to redact are read for the page's memories at once, after the
+    tombstones, and each page of them redacted as it is read, oldest first."""
     reason = f"person erasure {run.erasure_id}"
     memories = {key: _memory_at(ns, v) for key, v in items}
     values = {
@@ -1458,9 +1471,26 @@ async def _memories(
             ):
                 redacted.add(keys[at])
     gone = [key for key in new if not live[key] and key not in redacted]
+    derived = await _erased_derived(run, ns, {key: memories[key][0] for key in gone})
     await run.record(
-        [(ITEM, ns, key, dumps({**values[key], "outcome": "already_removed"})) for key in gone]
+        [
+            (ITEM, ns, key, dumps({**values[key], "outcome": "already_removed"}))
+            for key in gone
+            if key not in derived
+        ]
     )
+
+
+async def _erased_derived(run: saga.SpeakerRun, ns: str, keys: Mapping[str, MemoryKey]) -> set[str]:
+    """Of `keys` (an added memory's id -> its key), the ids whose key `speaker.derived`
+    judged `erase` in this run, as a derived memory: one read of the saga's items."""
+    if not keys:
+        return set()
+    by_text = {derived_rows.memory_key_text("memory", k): key for key, k in keys.items()}
+    judged = await run.values(speaker_derived.ITEM, ns, sorted(by_text))
+    return {
+        by_text[t] for t, raw in judged.items() if speaker_items.loads(raw).get("action") == "erase"
+    }
 
 
 async def _items(run: saga.SpeakerRun) -> AsyncIterator[list[tuple[str, str, dict[str, Any]]]]:

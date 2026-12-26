@@ -80,8 +80,6 @@ class Fake:
         self.labelled_asks: list[list[tuple[str, int]]] = []  # each read of labelled rows
         # (key, label set id) an older version of a row carried, beside its head's
         self.older: list[tuple[tuple[str, ...], int]] = []
-        # each read of the documents' links into the mirrors a search cut
-        self.link_asks: list[tuple[list[tuple[str, str]], list[str]]] = []
 
     def page(
         self,
@@ -222,21 +220,9 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> Fake:
     async def memory_heads_at(org: str, keys: Sequence[Any], **kw: Any) -> dict[Any, Any]:
         return {h.key: h for h in f.heads if h.key in set(keys)}
 
-    async def links_into(
-        org: str, documents: Sequence[tuple[str, str]], mirrors: Sequence[str], **kw: Any
-    ) -> list[Any]:
-        f.link_asks.append((list(documents), list(mirrors)))
-        return [
-            link
-            for link in f.links
-            if (link.namespace, link.source_uri) in set(documents)
-            and link.item_namespace in mirrors
-        ]
-
     monkeypatch.setattr(label_state, "sets_carrying", sets_carrying)
     monkeypatch.setattr(derived_rows, "labelled_keys", labelled_keys)
     monkeypatch.setattr(derived_rows, "memory_heads_at", memory_heads_at)
-    monkeypatch.setattr(derived_rows, "links_into", links_into)
     monkeypatch.setattr(derived_rows, "documents_from", documents_from)
     monkeypatch.setattr(derived_rows, "memory_edges", memory_edges)
     monkeypatch.setattr(derived_rows, "memory_heads", memory_heads)
@@ -889,14 +875,11 @@ async def _finish_mirrored(
     mirrored: dict[str, frozenset[str]],
     *,
     listed: Sequence[str] = (),
-    cut: bool = False,
 ) -> speaker_derived.BlockRows:
     """A block with `listed` items of its own and a page of the person's copies behind its
     mirror line (address there -> the run hashes of their words), searched as the preview
-    searches them, with `cut` up to a bound the person's copies there pass."""
+    searches them."""
     finder = speaker_derived.PreviewFinder(ORG, NS, NEEDLES)
-    if cut:
-        finder.cut.add(MIRROR)
     await finder.page(_runs(), listed)
     await finder.mirrored_documents(MIRROR, mirrored)
     carried = await finder.mirrored_items([(MIRROR, u) for u in mirrored])
@@ -1024,46 +1007,6 @@ async def test_a_listed_row_is_recorded_with_the_basis_it_is_listed_with(fake: F
     [value] = _recorded(rows).values()
     assert (value["state"], value["basis"]) == ("listed", "names")
     assert speaker_derived.FROM_COPIES not in value
-
-
-async def test_a_document_linked_past_the_search_bound_is_hidden_on_the_line(
-    fake: Fake,
-) -> None:
-    """The search read the person's copies behind the line only up to its bound. A
-    document built from a listed item also links to a document of that mirror the search
-    did not match, perhaps a copy of theirs past the bound: it is per-item by the mirror
-    with no address, which no list admits, so it is hidden and counted on the line even
-    for a requester every copy's list admits, its path naming the listed item. One linked
-    there only to a copy the search matched is per-item by that copy alone. With no cut,
-    no link is read and the first is listed on its listed item."""
-    past = "drive://acme/past-copy"
-    fake.page("wiki://acme/notes", f"Summary: {SAID}", PLANNING)
-    fake.links.append(derived_rows.DocumentLink(WIKI, "wiki://acme/notes", MIRROR, past))
-    fake.page("wiki://acme/recap", f"Recap: {SAID}", PLANNING)
-    fake.links.append(derived_rows.DocumentLink(WIKI, "wiki://acme/recap", MIRROR, COPY.source_uri))
-    fake.admitted = {COPY, ItemRef(MIRROR, past)}
-    copies = {COPY.source_uri: _hashes(SAID)}
-    rows = await _finish_mirrored(fake, copies, listed=[PLANNING], cut=True)
-    assert [(r.key, r.path) for r in rows.listed] == [
-        ("wiki://acme/recap", f"derived_from {PLANNING}")
-    ]
-    assert (rows.more, rows.outside, rows.lines) == (0, 0, {MIRROR: 1})
-    hidden = _recorded(rows)[derived_rows.document_key(WIKI, "wiki://acme/notes")]
-    assert (hidden["state"], hidden["basis"], hidden["path"], hidden["line"]) == (
-        "per_item",
-        "quotes",
-        f"derived_from {PLANNING}",
-        MIRROR,
-    )
-    assert hidden["sources"] == [[MIRROR, ""], [NS, PLANNING]]
-    assert fake.link_asks == [
-        ([(WIKI, "wiki://acme/notes"), (WIKI, "wiki://acme/recap")], [MIRROR])
-    ]
-    assert fake.checks[-1] == [COPY]
-    fake.link_asks.clear()
-    whole = await _finish_mirrored(fake, copies, listed=[PLANNING])
-    assert [r.key for r in whole.listed] == ["wiki://acme/notes", "wiki://acme/recap"]
-    assert whole.lines == {} and fake.link_asks == []
 
 
 async def test_a_copy_is_never_a_derived_row_of_its_own(fake: Fake) -> None:

@@ -860,11 +860,11 @@ async def test_a_row_built_from_a_copy_naming_the_person_by_a_name_alone_is_kept
 async def test_a_mirror_past_a_search_bound_is_no_source_a_confirmation_erases(
     d: DerivedWorld,
 ) -> None:
-    """A document linked past a search's bound records the mirror with no address among
-    its sources (`speaker_derived._past_bound`), which stands for no copy the request
-    erases, even behind a line it includes: a document with that source alone is kept
-    though it names the person, one with a listed item too is judged on that item alone,
-    and no copy is read at the empty address."""
+    """A preview record may hold a document with a mirror with no address among its
+    sources, as a build that hid a document linked past a search's bound recorded it,
+    which stands for no copy the request erases, even behind a line it includes: a
+    document with that source alone is kept though it names the person, one with a listed
+    item too is judged on that item alone, and no copy is read at the empty address."""
     run = _run(d, mirrors={MIRROR: "include"}, names=["Ana Ruiz"], include_naming=True)
     named = "wiki://acme/owner"
     d.page(named, "Ana Ruiz owns the launch checklist")

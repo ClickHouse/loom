@@ -21,9 +21,9 @@ a shadow row whose label it cannot read), `outside` the erasure's reach, `per_it
 (stored in a mirror, with a label that carries items, or built from one of the person's
 copies behind a mirror line, and not admitted by the request's per-item check: in no
 figure but its mirror line's) or `kept` (no basis on its sources, neither quoting the
-person's words there nor naming them now). A document linked to a mirror whose copies the
-search read only up to its bound, other than to a copy it matched, is per-item by that
-mirror with no address (`_past_bound`). A `per_item` row covers no added row of its key
+person's words there nor naming them now). A copy past a search's bound that a document
+the blocks found links to is handed to the finder as a copy the search matched
+(`speaker_preview._copies_past_bound`). A `per_item` row covers no added row of its key
 (`speaker_added`), nor does one whose basis rests on copies (`FROM_COPIES`), which a
 confirmation that leaves their lines keeps, or a `mirrored` one an earlier build recorded
 (`MIRRORED`). The extractor's decisions are their own kind and never a derived row here.
@@ -271,9 +271,10 @@ class PreviewFinder:
     # one of the person's copies behind a mirror line -> the shadow rows whose label set
     # carries it (`mirrored_items`)
     carriers: dict[Source, set[MemoryKey]] = field(default_factory=dict)
-    # The mirrors whose copies of the person the search read only up to its bound: a
-    # document linked to one is hidden (`_past_bound`), and the answer says it is cut to a
-    # requester who sees the line's count.
+    # The mirrors whose copies of the person the search read only up to its bound: the
+    # documents found that link to one are read for copies past it
+    # (`speaker_preview._copies_past_bound`), and the answer says it is cut to a requester
+    # who sees the line's count.
     cut: set[str] = field(default_factory=set)
 
     async def page(self, runs: Mapping[str, set[tuple[str, ...]]], listed: Iterable[str]) -> None:
@@ -312,6 +313,14 @@ class PreviewFinder:
             (f.namespace, f.address)
             for f in self.found.values()
             if f.kind == "document" and f.namespace in mirrors
+        }
+
+    def documents_outside_mirrors(self) -> set[Source]:
+        """The documents found stored outside a mirror."""
+        return {
+            (f.namespace, f.address)
+            for f in self.found.values()
+            if f.kind == "document" and not is_mirror_name(f.namespace)
         }
 
     async def mirrored_items(self, items: Collection[Source]) -> list[Source]:
@@ -539,27 +548,6 @@ async def _per_item_admitted(org: str, rows: Sequence[_Found]) -> frozenset[Item
     return frozenset(admitted)
 
 
-async def _past_bound(org: str, finders: Sequence[PreviewFinder], rows: Iterable[_Found]) -> None:
-    """Each document of `rows` stored outside a mirror whose `derived_from` link names a
-    document of a mirror the search read only up to its bound (`PreviewFinder.cut`) that
-    the search did not match: it may be built from a copy of the person's past the bound,
-    so that mirror with no address joins its sources, an item no list admits
-    (`per_item_rows.admitted`). The row is hidden and counted on the mirror's line, and
-    the export leaves it out. One read of the documents' links into those mirrors."""
-    cut = sorted(set().union(*(f.cut for f in finders)))
-    found = {
-        (f.namespace, f.address): f
-        for f in rows
-        if f.kind == "document" and not is_mirror_name(f.namespace)
-    }
-    if not cut or not found:
-        return
-    matched = set().union(*(f.mirrored for f in finders))
-    for link in await derived_rows.links_into(org, sorted(found), cut):
-        if (link.item_namespace, link.item_uri) not in matched:
-            found[(link.namespace, link.source_uri)].sources.add((link.item_namespace, ""))
-
-
 async def finish_blocks(
     org: str,
     finders: Sequence[PreviewFinder],
@@ -575,8 +563,7 @@ async def finish_blocks(
     that ties them by an email or an id) goes with its line, and a decision any block found
     is left to the decision step: all are dropped. `own` holds the listed documents and the
     copies found as derived rows, and the copies each block's search from its lines matched
-    (`PreviewFinder.mirrored`) join them. A document linked past a search's bound is
-    per-item by its mirror (`_past_bound`). A row several blocks found is judged on all
+    (`PreviewFinder.mirrored`) join them. A row several blocks found is judged on all
     their sources, listed and counted in the first of them by namespace, and recorded in
     each, so a confirmation that leaves one of their namespaces out still judges it. A row's
     basis counts the person's copies behind a mirror line among its sources as listed items,
@@ -607,7 +594,6 @@ async def finish_blocks(
                 merged[key].merge(f)
             else:
                 merged[key] = dataclasses.replace(f, sources=set(f.sources))
-    await _past_bound(org, finders, merged.values())
     ordered = sorted(merged.items())
     rows = [f for _key, f in ordered]
     await _set_per_item(org, rows)

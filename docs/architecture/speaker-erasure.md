@@ -1157,11 +1157,15 @@ way is per-item.
 Past the bound, a document found outside a mirror may be built from a copy the search did
 not read. So for each mirror whose search was cut, the preview reads the `derived_from`
 links the documents the blocks found declare into it (`derived_rows.links_into`, one read
-of `loom.document_links` bounded by those documents), and a document linked to a document
-of that mirror the search did not match gains the mirror with no address among its
-sources. No list admits that item: the row is hidden from every requester and counted on
-the line, and the export leaves it out. A row built only from copies past the bound is
-not found, so the export serves it to no one.
+of `loom.document_links` bounded by those documents), and loads each linked document of
+that mirror the search did not match, a page at a time. One whose turn map ties the
+person, as the block whose line cut the search keys them, is recorded and searched from
+as a copy the search matched (`speaker_preview._copies_past_bound`): a document built
+from it is per-item by it, listed only where the check admits it, as within the bound.
+One that names only others is no source, as within the bound, so whether a mirror's
+search was cut, which tells how many copies the person has there, changes no row's
+state. A row built only from copies past the bound, none of which a document found
+otherwise links to, is not found, so the export serves it to no one.
 
 A confirmation that includes a mirror line erases the person's copies behind it, one that
 leaves it keeps them, and the preview cannot tell which lines a request will include (an
@@ -1225,9 +1229,11 @@ row of its key: the key is labelled as one the preview never recorded, so the la
 nothing of a row the check hides. Nor does a row whose basis rests on the person's copies
 behind a mirror line (`from_copies`, or `mirrored` as an earlier build recorded a row built
 only from them): a confirmation that leaves their lines keeps it, so `speaker.added`
-erases the added row whatever lines the request includes, and after a confirmation that
-includes them records it `already_removed` when `speaker.derived` erased it first. Any
-other recorded row of the key covers it.
+erases the added row whatever lines the request includes. Any other recorded row of the
+key covers it. `speaker.derived` runs first and erases a row of either kind that is in
+reach and meets the test; `speaker.added` then records the added row `erased`, with the
+doc_id and source of the removal that took it, or for a memory by its key's `erase`
+decision, as for a key the preview never recorded, never `already_removed`.
 
 ## Copies left outside
 
@@ -1518,21 +1524,24 @@ tombstoned as the memory authority holds it while the head at its key carries th
 and every version of that id redacted, the versions read inside `ch.decision_reads()`. A
 key deleted and written again since holds another memory under a new id, which no
 preview showed, and the step leaves it; a memory whose id has no live head and no
-version left to redact is recorded again `already_removed`. An upload or a synced
-document erased whole is removed through the privacy removal funnel, naming the source
-its head names, and purged with every version; the person's item has their units removed
-by the rewrite; a repository's document is purged below its head, and recorded
-`head_clear` with outcome `erased` once its head no longer names the person. A document
-a hold covers, live or deleted since the preview, is recorded `held` with the outcome
-its release applies (`released`) and waits: the person's item through the rewrite's own
-wait row, a repository's document through a wait row of scope type
-`speaker_added_below`, whose release runner purges below its head, and any other one
-through a wait row of scope type `speaker_added`, whose release runner erases it with
-every version. The wait row's scope type carries what its release does: a hold may
-outlast the saga's items, which expire 90 days after the request. A row the saga
-recorded keeps its outcome on a resume or a replay and only has its writes done again,
-each one idempotent, unless a hold covers it now: a hold placed after its outcome was
-recorded and before the writes finished turns it `held`, with that outcome as
+version left to redact is recorded again `already_removed`, unless `speaker.derived`
+erased its key in this run. An upload or a synced document erased whole is removed
+through the privacy removal funnel, naming the source its head names, and purged with
+every version; a document with no row left is recorded `already_removed`, or `erased`
+with the doc_id and source of the removal that took it when that removal is this
+erasure's (`speaker_documents.erased_by`: `speaker.derived` erased it as a derived row);
+the person's item has their units removed by the rewrite; a repository's document is
+purged below its head, and recorded `head_clear` with outcome `erased` once its head no
+longer names the person. A document a hold covers, live or deleted since the preview, is
+recorded `held` with the outcome its release applies (`released`) and waits: the
+person's item through the rewrite's own wait row, a repository's document through a wait
+row of scope type `speaker_added_below`, whose release runner purges below its head, and
+any other one through a wait row of scope type `speaker_added`, whose release runner
+erases it with every version. The wait row's scope type carries what its release does: a
+hold may outlast the saga's items, which expire 90 days after the request. A row the
+saga recorded keeps its outcome on a resume or a replay and only has its writes done
+again, each one idempotent, unless a hold covers it now: a hold placed after its outcome
+was recorded and before the writes finished turns it `held`, with that outcome as
 `released`, and its wait row is written, since a removal defers a held document and a
 purge below a head reads no hold. A document recorded `held` that no hold covers any
 longer and that is still there is judged again, since its hold was released before its

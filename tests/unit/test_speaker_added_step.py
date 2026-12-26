@@ -8,7 +8,8 @@ their units, a repository's document purged below its head and kept, or `erased`
 its head names the person no more. A left-out row or one labelled to stay is never
 touched; a resume keeps each recorded outcome and finishes its writes, unless a hold
 covers the document now, which it then leaves to the hold; each item keeps the removals
-its head carried, by which the receipt names it to a reader; the census counts what an
+its head carried, by which the receipt names it to a reader; a document or memory
+`speaker.derived` erased first reads as one this step erased; the census counts what an
 outcome left.
 
 A defect these fail on: a write before its record, an upload's removal naming no source,
@@ -17,10 +18,12 @@ held repository document waiting on a row whose release erases it, a whole item 
 where only the person's units go, a kept head purged, a document a hold placed before a
 resume covers removed or purged below its head, a memory left live because ClickHouse
 holds no unredacted version of it yet, a resume that records an erased document as
-already removed, an item that loses its head's removals, a repository's heads all held
-at once to be matched again, or a census that counts a clear head's rows as an erased
-document's or a held one's at all, or skips a memory found already removed, or another
-memory written at a recorded memory's key since tombstoned, redacted or counted."""
+already removed, a row `speaker.derived` erased first recorded as already removed (which
+tells the requester the preview recorded a derived row of it), an item that loses its
+head's removals, a repository's heads all held at once to be matched again, or a census
+that counts a clear head's rows as an erased document's or a held one's at all, or skips
+a memory found already removed, or another memory written at a recorded memory's key
+since tombstoned, redacted or counted."""
 
 from __future__ import annotations
 
@@ -33,14 +36,15 @@ import pytest
 
 import server.memory.store as memory_repo
 from server.core.datetimes import naive_utc_now
-from server.erasure.app import hold_waits, speaker_added, speaker_saga
+from server.erasure.app import hold_waits, speaker_added, speaker_derived, speaker_saga
 from server.erasure.domain import keep_out, scopes
 from server.erasure.domain import speaker_match as sm
 from server.erasure.store import derived_rows, speaker_items
-from server.knowledge.app import document_state, legal_holds
+from server.knowledge.app import document_removals, document_state, legal_holds
 from server.knowledge.app import speaker_documents as docs
 from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.domain.legal_holds import HeldSet
+from server.knowledge.domain.removals import Removal
 from server.knowledge.store.document_purge import PurgeResult
 from server.memory.app import derived_erasure, handlers
 from tests.unit import speaker_world as sw
@@ -81,6 +85,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     w.on_hold: set[str] = {HELD}  # type: ignore[attr-defined]
     w.deleted: set[str] = set()  # type: ignore[attr-defined]
     w.gone: set[str] = set()  # type: ignore[attr-defined]
+    # address -> the privacy records a removal left of it, newest first
+    w.removed: dict[str, list[Removal]] = {}  # type: ignore[attr-defined]
     world_waits = hold_waits.record_waits
 
     async def head_facts(org: str, ns: str, uris: Sequence[str]) -> dict[str, HeadFacts]:
@@ -92,6 +98,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
 
     async def held_set(org: str, ns: str) -> HeldSet:
         return HeldSet({}, {HELD: (7,)})
+
+    async def removed_records_of(org: str, ns: str, uris: Sequence[str]) -> Any:
+        removed: dict[str, list[Removal]] = w.removed  # type: ignore[attr-defined]
+        return {u: removed[u] for u in uris if u in removed}
 
     async def held_documents(org: str, ns: str, uris: Sequence[str], **kw: Any) -> Any:
         return {u: (7,) for u in uris if u in w.on_hold}  # type: ignore[attr-defined]
@@ -147,6 +157,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         return len(page)
 
     monkeypatch.setattr(document_state, "head_facts", head_facts)
+    monkeypatch.setattr(document_removals, "removed_records_of", removed_records_of)
     monkeypatch.setattr(legal_holds, "held_set", held_set)
     monkeypatch.setattr(legal_holds, "held_documents", held_documents)
     monkeypatch.setattr(docs, "erase_derived", erase_derived)
@@ -339,6 +350,54 @@ async def test_a_resume_keeps_each_recorded_outcome_and_finishes_its_writes(
     assert run.counts["added_erased_document"] == 3
 
 
+def _purged(uri: str, pass_id: str) -> Removal:
+    """The privacy record a purge by the erasure `pass_id` left of `uri`'s document."""
+    return Removal(
+        removal_id=f"r-{pass_id}",
+        kind="privacy",
+        cause="erasure",
+        state="purged",
+        source_name="drive" if uri.startswith("drive://") else "",
+        item_type="",
+        item_time=None,
+        hold_ids=(),
+        pass_id=pass_id,
+        source_uri=uri,
+        doc_id=f"doc-{uri}",
+    )
+
+
+async def test_a_document_the_derived_step_erased_reads_as_one_this_step_erased(
+    world: World,
+) -> None:
+    """`speaker.derived` runs first and erases an added document the preview recorded as a
+    derived row in reach, one the per-item check hid from the requester included: no row
+    of it is left, and the removal that took it is this erasure's. Its receipt row, its
+    recorded doc id and the count read as for the same document left to this step, never
+    `already_removed`, which would tell the requester the preview recorded a row of it
+    they were not shown. One another removal took reads `already_removed`."""
+    run = _run()
+    await speaker_added.step(run)
+    left_to_step = _values(world)
+    counted = run.counts["added_erased_document"]
+    for key in [k for k in world.item_store if k[1] == speaker_added.ITEM]:
+        del world.item_store[key]
+    world.gone = {SYNCED, UPLOAD}  # type: ignore[attr-defined]
+    world.removed = {  # type: ignore[attr-defined]
+        SYNCED: [_purged(SYNCED, ERASURE_ID)],
+        UPLOAD: [_purged(UPLOAD, "another-erasure")],
+    }
+    run = _run()
+    await speaker_added.step(run)
+    derived_first = _values(world)
+    assert derived_first[SYNCED] == left_to_step[SYNCED]
+    assert speaker_added._receipt_row(
+        "ops", SYNCED, derived_first[SYNCED], released=False
+    ) == speaker_added._receipt_row("ops", SYNCED, left_to_step[SYNCED], released=False)
+    assert derived_first[UPLOAD]["outcome"] == "already_removed"
+    assert run.counts["added_erased_document"] == counted
+
+
 async def test_a_hold_placed_before_a_resume_holds_each_recorded_document(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -426,6 +485,32 @@ async def test_a_memory_with_no_live_head_and_nothing_to_redact_is_already_remov
     assert _outcomes(world)[MEMORY] == ("erased_whole", "already_removed")
     # Written ahead as erased, then recorded with what the writes found.
     assert run.counts["added_erased_memory"] == 1
+
+
+async def test_a_memory_the_derived_step_erased_stays_erased(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`speaker.derived` judged the memory's key `erase` as a derived memory and erased it
+    first: no live head and nothing to redact is left, and the row stays `erased`, as for
+    a memory this step erased. A `keep` decision on the key leaves it `already_removed`."""
+
+    async def gone(org: str, key: Any, **kw: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(derived_erasure, "tombstone_id", gone)
+    monkeypatch.setattr(derived_rows, "unredacted_versions_by_ids", _no_versions)
+    derived = (
+        ERASURE_ID,
+        speaker_derived.ITEM,
+        "ops",
+        derived_rows.memory_key_text("memory", ("ops", *MKEY)),
+    )
+    for action, outcome in (("erase", "erased"), ("keep", "already_removed")):
+        for key in [k for k in world.item_store if k[1] == speaker_added.ITEM]:
+            del world.item_store[key]
+        world.item_store[derived] = speaker_items.dumps({"kind": "memory", "action": action})
+        await speaker_added.step(_run())
+        assert _outcomes(world)[MEMORY] == ("erased_whole", outcome)
 
 
 async def test_a_memory_whose_key_was_written_again_is_left_to_the_new_memory(

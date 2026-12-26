@@ -201,8 +201,9 @@ async def links_into(
     """Every live `derived_from` link one of `documents` ((namespace, address)) declares
     to a document of one of `mirrors`, read `limit` a page from `loom.document_links`,
     where the documents asked bound the read, not the mirrors' targets. Sequential reads
-    with the decision settings: a link they miss lists a document built from a copy past
-    a search's bound instead of hiding it."""
+    with the decision settings: a link they miss leaves a copy past a search's bound out
+    of a document's sources, which lists the document to a requester the copy's list may
+    not admit."""
     if not documents or not mirrors:
         return []
 

@@ -112,7 +112,7 @@ from server.erasure.domain.scopes import (
     MAX_PREVIEW_DOCUMENTS,
     MAX_SPEAKER_NAMESPACES,
 )
-from server.erasure.store import speaker_items
+from server.erasure.store import derived_rows, speaker_items
 from server.erasure.store.speaker_items import Item, dumps, key_text
 from server.knowledge.app import identity_stream, legal_holds, person_directory
 from server.knowledge.app import speaker_documents as docs
@@ -1170,18 +1170,21 @@ async def _derived(
     org_reach: bool,
 ) -> None:
     """Each answered block's derived rows and their record rows, once every block has
-    ended (`speaker_derived.finish_blocks`): the person's own listed documents are those
-    of every block, their copies those `_copies_found` adds, and the erasure's reach is
-    the widest the request may carry, as the confirmation reaches a derived row
-    (`scopes.in_reach`): the org for an org admin, else the namespaces answered here and
-    the mirrors their lines offer. A row in a mirror the request leaves is counted
-    outside the reach at the confirmation. The per-item rows the caller may not see are
-    counted on the mirror lines of the answered blocks, every one in reach, and each line
-    carries its figure (`derived`) for a platform admin only."""
+    ended (`speaker_derived.finish_blocks`) and the copies past a search's bound that a
+    document the blocks found links to are searched from (`_copies_past_bound`): the
+    person's own listed documents are those of every block, their copies those
+    `_copies_found` adds, and the erasure's reach is the widest the request may carry, as
+    the confirmation reaches a derived row (`scopes.in_reach`): the org for an org admin,
+    else the namespaces answered here and the mirrors their lines offer. A row in a mirror
+    the request leaves is counted outside the reach at the confirmation. The per-item rows
+    the caller may not see are counted on the mirror lines of the answered blocks, every
+    one in reach, and each line carries its figure (`derived`) for a platform admin
+    only."""
     blocks = {b.namespace: b for b in answered}
     reached = set(blocks) | {m.code for b in answered for m in b.mirrors}
     picked = [f for ns, f in finders.items() if ns in blocks]
     own = {(b.namespace, d.source_uri) for b in answered for d in b.documents}
+    await _copies_past_bound(ctx, picked)
     rows = await speaker_derived.finish_blocks(
         ctx.input.org,
         picked,
@@ -1205,6 +1208,32 @@ async def _derived(
         for b in answered:
             for m in b.mirrors:
                 m.derived = behind.get(m.code, 0)
+
+
+async def _copies_past_bound(ctx: _Ctx, finders: Sequence[speaker_derived.PreviewFinder]) -> None:
+    """The person's copies past a search's bound that the documents the blocks found
+    outside a mirror are built from: for the mirrors whose search was cut
+    (`PreviewFinder.cut`), one read of those documents' `derived_from` links into them
+    (`derived_rows.links_into`), then each target the search did not match, a page of a
+    mirror at a time. One whose turn map ties the person, as the block whose line cut the
+    search keys them, is recorded and searched from as a copy the search matched
+    (`_searched_copies`), so a document built from it is per-item by it whatever the
+    bound; one that names only others is no source of it, as within the bound."""
+    finder_of: dict[str, speaker_derived.PreviewFinder] = {}  # mirror code -> who cut it
+    for finder in finders:
+        for code in finder.cut:
+            finder_of.setdefault(code, finder)
+    if not finder_of:
+        return
+    found = set().union(*(f.documents_outside_mirrors() for f in finders))
+    matched = set().union(*(f.mirrored for f in finders))
+    links = await derived_rows.links_into(ctx.input.org, sorted(found), sorted(finder_of))
+    targets = sorted({(link.item_namespace, link.item_uri) for link in links} - matched)
+    for code, of_mirror in groupby(targets, key=lambda target: target[0]):
+        finder = finder_of[code]
+        person = ctx.ids.person(ctx.person, finder.namespace)
+        async for hashes in _copy_runs(ctx, person, code, [uri for _c, uri in of_mirror]):
+            await _searched_copies(ctx, finder, code, hashes)
 
 
 async def _copies_found(
@@ -2040,13 +2069,13 @@ async def _mirrored(
     A page at a time, each matching copy is recorded under its mirror (`_copy_record`), so
     the confirmation judges a row built from it against the words read here, and goes to
     the block's `finder` with the run hashes of their words there, which judges the
-    documents built from it; then the shadow rows whose label carries a matching copy are
-    found once (`mirrored_items`), and the copies they carry are read again, a page at a
-    time, to judge them. Nothing of a copy is answered: a line reads the same whatever its
-    mirror holds, and only a requester who sees its count is told the copies were cut. A
-    copy this search does not match goes with its line all the same (`_copies_found`), and
-    a document linked to a mirror whose copies it cut is hidden
-    (`speaker_derived.finish_blocks`)."""
+    documents built from it (`_searched_copies`); then the shadow rows whose label carries
+    a matching copy are found once (`mirrored_items`), and the copies they carry are read
+    again, a page at a time, to judge them. Nothing of a copy is answered: a line reads the
+    same whatever its mirror holds, and only a requester who sees its count is told the
+    copies were cut. A copy this search does not match goes with its line all the same
+    (`_copies_found`), and one past the bound that a document the blocks found links to is
+    searched from once every block has ended (`_copies_past_bound`)."""
     if not lines or not await instances.fleet_at_cached(PERSON_PER_ITEM_MIGRATION):
         return
     org, keys = ctx.input.org, person.speaker_keys()
@@ -2056,15 +2085,27 @@ async def _mirrored(
         if len(uris) > MAX_PREVIEW_DOCUMENTS:
             finder.cut.add(line.code)
         async for hashes in _copy_runs(ctx, person, line.code, uris[:MAX_PREVIEW_DOCUMENTS]):
-            await ctx.record.add(
-                [row for uri, runs in hashes.items() for row in _copy_record(line.code, uri, runs)]
-            )
-            await finder.mirrored_documents(line.code, hashes)
+            await _searched_copies(ctx, finder, line.code, hashes)
             matched += [(line.code, uri) for uri in hashes]
     carried = await finder.mirrored_items(matched)
     for code, of_mirror in groupby(carried, key=lambda item: item[0]):
         async for hashes in _copy_runs(ctx, person, code, [uri for _c, uri in of_mirror]):
             await finder.mirrored_shadows(code, hashes)
+
+
+async def _searched_copies(
+    ctx: _Ctx,
+    finder: speaker_derived.PreviewFinder,
+    mirror: str,
+    hashes: Mapping[str, frozenset[str]],
+) -> None:
+    """A page of the person's copies in `mirror` that tie them (address -> the keyed runs
+    of their words there): each recorded under its mirror (`_copy_record`), and handed to
+    `finder`, which judges the documents built from it."""
+    await ctx.record.add(
+        [row for uri, runs in hashes.items() for row in _copy_record(mirror, uri, runs)]
+    )
+    await finder.mirrored_documents(mirror, hashes)
 
 
 def _copy_record(mirror: str, uri: str, runs: frozenset[str]) -> list[Item]:

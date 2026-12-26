@@ -1439,12 +1439,33 @@ async def derived_residue(
     by_uri: dict[str, Removal] = {}
     for u in wanted:
         found = records.get(u, ())
-        own = [r for r in found if r.pass_id == erasure_id]
-        if (r := privacy_removal(own, None) or privacy_removal(found, None)) is not None:
+        if (r := _erasure_record(found, erasure_id) or privacy_removal(found, None)) is not None:
             by_uri[u] = r
     unrecorded = [u for u in wanted if u not in by_uri]
     stored = await document_state.head_facts(org, ns, unrecorded) if unrecorded else {}
     return await _removal_residue(org, ns, by_uri, len(stored))
+
+
+async def erased_by(
+    org: str, ns: str, uris: Sequence[str], *, erasure_id: str
+) -> dict[str, Removal]:
+    """The newest privacy record the erasure `erasure_id` wrote of each address of `uris`
+    (at most `document_removals.MAX_ADDRESSES`) that has one: the removal that took a
+    document this erasure erased, naming its doc_id and source."""
+    if not uris:
+        return {}
+    records = await document_removals.removed_records_of(org, ns, uris)
+    return {
+        u: r
+        for u, found in records.items()
+        if (r := _erasure_record(found, erasure_id)) is not None
+    }
+
+
+def _erasure_record(found: Sequence[Removal], erasure_id: str) -> Removal | None:
+    """Of one address's records (newest first), the newest privacy record the erasure
+    `erasure_id` wrote."""
+    return privacy_removal([r for r in found if r.pass_id == erasure_id], None)
 
 
 def revision_plan_of(

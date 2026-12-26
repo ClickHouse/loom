@@ -14,7 +14,7 @@ import pytest
 from loom.erasure import speaker_request_from_preview
 from pydantic import ValidationError as PydanticValidationError
 
-from server.auth import authz, sharing
+from server.auth import authz, namespace_labels, sharing
 from server.auth import context as auth_context
 from server.auth.jwt import AuthInfo
 from server.code.app import person_rows
@@ -1090,27 +1090,31 @@ async def test_a_mirror_document_naming_the_person_by_a_name_alone_stays_a_deriv
     assert out.namespaces[0].mirrors[0].derived == 1
 
 
-async def test_a_document_linked_past_the_bound_is_hidden_from_a_namespace_admin_too(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def _linked_past_bound(
+    world: World, monkeypatch: pytest.MonkeyPatch, target: Doc
+) -> tuple[Doc, list[Any], list[ItemRef]]:
     """A document of the block's namespace built from its listed item, quoting Ana there,
-    also links to a copy of hers past the bound the search from the line reads. A
-    namespace admin, whom the answer does not tell the search was cut, is not shown it,
-    nor is a platform admin, for whom it counts on the line. Linked to no document of the
-    mirror, it is listed."""
+    that also links to `target`, a document of the mirror behind the line past the bound
+    of a search that reads one copy; with the links each read of them answered (by mirrors
+    asked) and the items the per-item check admits."""
     _mirrored_world(world, monkeypatch)
-    listed, past = _ana(), _ana(ns=MIRROR, uri="zoom://m/2")
+    listed = _ana()
     recap = Doc("eng", "wiki://acme/recap", "Recap", [("Ben", "ben@acme.com", "")], [])
     recap.turns = [("Ben", 1, f"Ana said {listed.turns[0][2]}")]
-    world.docs += [listed, past, recap]
+    world.docs += [listed, target, recap]
     monkeypatch.setattr(sp, "MAX_PREVIEW_DOCUMENTS", 1)
-    links = [derived_rows.DocumentLink("eng", recap.uri, MIRROR, past.uri)]
+    links = [
+        derived_rows.DocumentLink("eng", recap.uri, "eng", listed.uri),
+        derived_rows.DocumentLink("eng", recap.uri, MIRROR, target.uri),
+    ]
+    asked: list[Any] = []
+    admitted: list[ItemRef] = []
 
     async def documents_from(org: str, items: Any, **_: Any) -> list[Any]:
-        built = [recap.uri] if ("eng", listed.uri) in items else []
-        return [derived_rows.DocumentLink("eng", uri, "eng", listed.uri) for uri in built]
+        return [link for link in links if (link.item_namespace, link.item_uri) in items]
 
     async def links_into(org: str, documents: Any, mirrors: Any, **_: Any) -> list[Any]:
+        asked.append(list(mirrors))
         return [
             link
             for link in links
@@ -1120,16 +1124,74 @@ async def test_a_document_linked_past_the_bound_is_hidden_from_a_namespace_admin
     async def derived_heads(org: str, ns: str, uris: Any) -> dict[str, DocumentRow]:
         return {d.uri: d.row() for d in world.live(ns) if d.uri in uris}
 
+    async def items_admitted(org: str, items: Any) -> frozenset[ItemRef]:
+        return frozenset(i for i in items if i in admitted)
+
     monkeypatch.setattr(derived_rows, "documents_from", documents_from)
     monkeypatch.setattr(derived_rows, "links_into", links_into)
     monkeypatch.setattr(docs, "derived_heads", derived_heads)
+    monkeypatch.setattr(namespace_labels, "items_admitted", items_admitted)
+    return recap, asked, admitted
+
+
+def _derived_value(world: World, out: Any, key: str) -> dict[str, Any]:
+    """The value the preview answered as `out` recorded for the derived row `key`."""
+    raw = world.record[(out.preview_id, speaker_items.PREVIEW_DERIVED, "eng", key)]
+    return json.loads(raw)
+
+
+async def test_a_copy_past_the_bound_a_found_document_links_to_is_searched_from(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The document also links to a copy of Ana's past the bound the search from the line
+    reads. The copy is recorded under its mirror and the document is per-item by it, as
+    when the search reads every copy: hidden from a namespace admin the copy's list does
+    not admit and from a platform admin, for whom it counts on the line, and listed with
+    the listed item in its path for one the list admits. Recorded the same whatever the
+    bound, it tells no one whether the search was cut."""
+    past = _ana(ns=MIRROR, uri="zoom://m/2")
+    recap, asked, admitted = _linked_past_bound(world, monkeypatch, past)
+    key = derived_rows.document_key("eng", recap.uri)
     out = await _preview(world)
     [block] = out.namespaces
     assert (block.derived_rows, block.derived_more, out.truncated) == ([], 0, False)
+    cut = _derived_value(world, out, key)
+    assert (cut["state"], cut["basis"], cut["line"]) == ("per_item", "quotes", MIRROR)
+    assert cut["sources"] == [[MIRROR, past.uri], ["eng", "zoom://1/a"]]
+    assert asked == [[MIRROR]]
+    assert _rows(world, speaker_items.PREVIEW_DOC)[(MIRROR, past.uri)] == {
+        "state": speaker_items.MIRROR_STATE
+    }
     admin = await _preview(world, caller=PLATFORM_ADMIN)
     assert admin.namespaces[0].derived_rows == [] and admin.namespaces[0].mirrors[0].derived == 1
-    links.clear()
-    assert [r.key for r in (await _preview(world)).namespaces[0].derived_rows] == [recap.uri]
+    monkeypatch.setattr(sp, "MAX_PREVIEW_DOCUMENTS", 3)
+    whole = await _preview(world)
+    assert _derived_value(world, whole, key) == cut and asked == [[MIRROR], [MIRROR]]
+    admitted.append(ItemRef(MIRROR, past.uri))
+    [row] = (await _preview(world)).namespaces[0].derived_rows
+    assert (row.key, row.path) == (recap.uri, "derived_from zoom://1/a")
+
+
+async def test_a_mirror_document_past_the_bound_naming_only_others_is_no_source(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The document also links to a document of the mirror past the bound whose turn map
+    names only Ben: no copy of Ana's, so no source, and the document is listed to a
+    namespace admin as when the search is not cut. Whether a mirror holds more of her
+    copies than the search reads changes nothing a requester is shown."""
+    ben = Doc(MIRROR, "zoom://m/ben", "Sync", [("Ben", "ben@acme.com", "")], [])
+    recap, asked, _admitted = _linked_past_bound(world, monkeypatch, ben)
+    world.docs.append(_ana(ns=MIRROR, uri="zoom://m/2"))
+    key = derived_rows.document_key("eng", recap.uri)
+    out = await _preview(world)
+    assert [r.key for r in out.namespaces[0].derived_rows] == [recap.uri]
+    cut = _derived_value(world, out, key)
+    assert (cut["state"], cut["sources"]) == ("listed", [["eng", "zoom://1/a"]])
+    assert asked == [[MIRROR]] and (MIRROR, ben.uri) not in _rows(world, speaker_items.PREVIEW_DOC)
+    monkeypatch.setattr(sp, "MAX_PREVIEW_DOCUMENTS", 3)
+    whole = await _preview(world)
+    assert [r.key for r in whole.namespaces[0].derived_rows] == [recap.uri]
+    assert _derived_value(world, whole, key) == cut
 
 
 async def test_a_mirror_whose_count_is_hidden_leads_with_what_could_not_be_checked(
