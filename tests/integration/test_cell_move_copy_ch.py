@@ -7,7 +7,7 @@ target are staged, so the target's view does not fire on the copy; every unit is
 with its fingerprint; a second pass under the same owner, whose first attempt's token the
 target already holds, still lands each unit once; a partition the source no longer holds
 the org in is deleted at the target with its record by the next pass; and a takeover ends
-the statements another process's tag still runs.
+the statements another process's tag still runs, and passes when the tag runs none.
 
 Needs LOOM_CH_HOST and LOOM_PG_DSN."""
 
@@ -243,3 +243,15 @@ async def test_a_takeover_ends_the_statements_of_the_replaced_process() -> None:
     finally:
         await killer.disconnect()
         await replaced.close()
+
+
+@pytest.mark.asyncio
+async def test_a_takeover_of_a_process_that_runs_nothing_passes() -> None:
+    # A replaced owner has usually exited: from 26.12 a KILL that matches nothing raises
+    # NOTHING_TO_KILL unless `kill_throw_if_noop` is off.
+    killer = _client("default")
+    await killer.connect()
+    try:
+        await cell_move.end_statements(killer, f"loom-gone-{uuid.uuid4().hex}", "default")
+    finally:
+        await killer.disconnect()

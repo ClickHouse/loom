@@ -175,6 +175,8 @@ def test_a_security_mirror_waits_for_the_mirror_rule() -> None:
 
     mirrors = {n for n, t in inventory.CLICKHOUSE.items() if t.rule == inventory.MIRROR}
     assert mirrors == {pg_code_repos.MIRROR.table, pg_registry.MIRROR.table}
+    # `plan` reads a mirror's rows in its Postgres head of the same name.
+    assert {n.split(".", 1)[1] for n in mirrors} <= inventory.POSTGRES.keys()
     assert mirrors <= set(inventory.waiting(inventory.CLICKHOUSE, inventory.COPIED))
     assert mirrors.isdisjoint(inventory.copied_now(inventory.CLICKHOUSE, inventory.PRECOPIED))
     assert mirrors.isdisjoint(inventory.cleared(inventory.CLICKHOUSE))

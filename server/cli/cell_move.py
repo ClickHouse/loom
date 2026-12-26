@@ -11,13 +11,12 @@ file, read for its stores alone and printed nowhere.
 - `status` prints the router's record of X's moves and C2's recorded units.
 - `abort` ends an open move: the router's record, C2's copy and both tenancy rows.
 
-Every command reads the directory's record of X and of both cells first (`plan` and
-`abort`), and refuses unless each cell's stores record the deployment id the directory
-records for that cell.
+`plan` and `abort` first read the directory's record of X and of both cells, and refuse
+unless each cell's stores record the deployment id the directory records for that cell.
 
 Exit codes: 0 done; 2 refused, naming what clears it (a refusal of `plan`'s checks changes
 nothing); 4 the outcome is unknown: run the same command again; 5 a unit failed its
-verification, named.
+verification, or `abort`'s sweeps still found rows of X, named.
 """
 
 from __future__ import annotations
@@ -74,6 +73,8 @@ RECEIPT_HOLD = (
     "the erased rows' copy; precopy runs once an erasure's receipt waits for the move's next "
     "pass, which lands with `loom cell move apply`"
 )
+# An abort's sweeps of this cell before it stops (exit 5).
+SWEEPS = 3  # not a setting: rows a third sweep finds come from a run that still writes
 
 
 class Refused(Exception):
@@ -190,8 +191,6 @@ def _args_problem(args: argparse.Namespace) -> str:
         return f"run it with the target cell's configuration: set LOOM_CELL={args.to}"
     if not pg.enabled() or not settings.pg_dsn:
         return "a move needs LOOM_STORAGE_AUTHORITY=postgres and the cell's LOOM_PG_DSN"
-    if getattr(args, "threads", 1) < 1:
-        return "--threads is at least 1"
     if getattr(args, "statement_timeout", 1.0) <= 0:
         return "--statement-timeout is a positive number of seconds"
     return ""
@@ -319,6 +318,11 @@ async def _holds(cells: Cells, org: str, move_id: str = "") -> None:
 
 
 async def _has_rows(cells: Cells, org: str, store: str, name: str) -> bool:
+    if store == "clickhouse" and inventory.CLICKHOUSE[name].rule == inventory.MIRROR:
+        # A security mirror holds the rows its Postgres head of the same name commits. Read
+        # the head at C1: the mirror guard would hold a read of C1's mirror to this cell's
+        # deliveries.
+        store, name = "postgres", name.split(".", 1)[1]
     if store == "postgres":
         return bool(
             await cells.source_pg.fetchval(
@@ -464,7 +468,8 @@ async def end_statements(client: Any, process: str, cluster: str) -> None:
     """End the ClickHouse statements a replaced owner's process still runs, which carry its
     tag in `http_user_agent`, on every server of `cluster` when it lists several
     (`cell_ch.Topology.multi`), else on the connected one, waiting until they stop; then
-    read that none still runs there."""
+    read that none still runs there. A replaced owner has often exited, so a KILL that
+    finds nothing is the usual case."""
     where = "WHERE position(http_user_agent, {tag:String}) > 0"
     params = {"tag": process}
     if (await cell_ch.read_topology(client, cluster=cluster)).multi:
@@ -475,7 +480,13 @@ async def end_statements(client: Any, process: str, cluster: str) -> None:
         )
         processes = f"clusterAllReplicas('{cluster}', system.processes)"
     else:
-        await client.execute(f"KILL QUERY {where} SYNC", params)
+        try:
+            await client.execute(f"KILL QUERY {where} SYNC", params)
+        except Exception as e:
+            # A server with `kill_throw_if_noop` on (the default from 26.12) refuses a KILL
+            # that matches nothing; the setting is not sent, since older servers lack it.
+            if ch_errors.error_code(e) != ch_errors.NOTHING_TO_KILL_CODE:
+                raise
         processes = "system.processes"
     left = await client.query_one(f"SELECT count() AS n FROM {processes} {where}", params)
     if left is None or int(left["n"]):
@@ -564,13 +575,13 @@ async def _empty_target(cells: Cells, move: copy.Move) -> None:
     none: C2 holds nothing of X before the move lets its cells go. A replaced run whose
     statements the takeover ended may have sent one more before it learned of it."""
     found: list[str] = []
-    for _ in range(copy.ATTEMPTS):
+    for _ in range(SWEEPS):
         found = await _drop_staging(cells) + await clear(cells, move)
         if not found:
             return
     raise copy.CopyFailed(
         f"this cell still holds rows of {move.org!r} in {', '.join(found)} after "
-        f"{copy.ATTEMPTS} sweeps: a replaced run still writes them; run abort again"
+        f"{SWEEPS} sweeps: a replaced run still writes them; run abort again"
     )
 
 
@@ -736,7 +747,8 @@ def _run(
         print(json.dumps(result, indent=2, sort_keys=True, default=str))
         return 0
 
-    # Every ClickHouse statement, the connect included, may run as long as a unit's copy.
+    # Every ClickHouse statement of `abort`, the connect included, may run as long as the
+    # delete of one partition.
     with ch.statement_timeout(getattr(args, "statement_timeout", 0.0)):
         return run_connected(run, org_free=writes("copies an org's rows into this cell"))
 
@@ -788,7 +800,7 @@ def add_move_parser(csub: Any) -> None:
     msub = p.add_subparsers(dest="move_cmd", required=True)
     commands = (
         ("plan", cmd_plan, "Check what moving the org needs; change nothing."),
-        ("precopy", cmd_precopy, "Open or take over the move and copy the org's rows."),
+        ("precopy", cmd_precopy, "Copy the org's rows; refused in this build."),
         ("abort", cmd_abort, "End the org's open move and delete its copy here."),
         ("status", cmd_status, "Print the org's moves and this cell's copied units."),
     )
@@ -802,20 +814,13 @@ def add_move_parser(csub: Any) -> None:
                 required=True,
                 help="The env file of the cell that holds the org (the user's own, mode 0600)",
             )
-        if name == "precopy":
-            c.add_argument(
-                "--threads",
-                type=int,
-                default=4,
-                help="ClickHouse max_threads for a unit's reads (default 4)",
-            )
-        if name in ("precopy", "abort"):
+        if name == "abort":
             c.add_argument(
                 "--statement-timeout",
                 type=float,
                 default=3600.0,
-                help="The deadline in seconds of each ClickHouse statement, which may copy or "
-                "delete one whole partition of the org's rows (default 3600)",
+                help="The deadline in seconds of each ClickHouse statement, which may delete "
+                "one whole partition of the org's rows (default 3600)",
             )
         c.add_argument("--router", help="The router's URL (default: LOOM_CELL_ROUTER_URL)")
         c.set_defaults(func=func)
