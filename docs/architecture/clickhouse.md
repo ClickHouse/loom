@@ -1747,19 +1747,20 @@ before the build, at most once an hour for each org, and reads:
    one with no source. A state that cannot be read settles none that hour.
 5. The memory budget, as a set of `hnsw` weighs it (`budget.weigh`: the graphs a search
    may load, summed over the deployment and the org), and the org's state again, of
-   the document index and of the memory index (`org_build_states`): each of its graphs
-   asked for that loads nothing yet, not ready, never ready before and keeping no graph
-   serving, as a graph queued in an earlier hour is until its build is ready, counts as
-   a set of it is priced: a document graph at the loaded bytes of its live chunks,
-   which `NAMESPACES_PAST` counts for those namespaces too, a memory graph at the rows
-   its build copies. A build that failed its own check loads nothing until a newer
-   reset, so it counts nothing; a `held` one waits for room, and counts. Each settled
-   namespace's graph is priced as a document graph is, at the index table's declared
-   width, the largest namespace first, and one that fits counts against the budget for
-   the next. A graph that would pass the budget or the org's share is not queued, so the
-   org's own graphs leave none to fill a staging copy only to wait `held` at the
-   build's admission. Another org's graphs count once they load, so its build can still
-   take the room first, and the admission decides.
+   every index (`INDEX_SPECS`, `org_build_states`): each of its graphs asked for that
+   loads nothing yet, not ready, never ready before and keeping no graph serving, as a
+   graph queued in an earlier hour is until its build is ready, counts as a set of it is
+   priced: a document graph at the loaded bytes of its live chunks, which
+   `NAMESPACES_PAST` counts for those namespaces too, a memory graph and a graph of the
+   classes code, conversations, entities, tracker and other at the rows its build
+   copies. A build that failed its own check loads nothing until a newer reset, so it
+   counts nothing; a `held` one waits for room, and counts. Each settled namespace's
+   graph is priced as a document graph is, at the index table's declared width, the
+   largest namespace first, and one that fits counts against the budget for the next. A
+   graph that would pass the budget or the org's share is not queued, so the org's own
+   graphs leave none to fill a staging copy only to wait `held` at the build's
+   admission. Another org's graphs count once they load, so its build can still take the
+   room first, and the admission decides.
 
 For each settled namespace whose graph fits it writes a reset with the reason `auto`,
 then a `queued` `build` row that names `hnsw` and the scan that serves meanwhile, as a
@@ -1775,14 +1776,17 @@ a search names in `vector_index_skipped`.
 
 The discovery waits until every live server runs `methods.DEFAULT_GRAPH_MIGRATION`
 (`457_vector_default_graph_gate.sql`, which has no statement) and for the org's upgrade
-marker, which first keeps each namespace from before the staging build
-on its scan, and does nothing while the documents default is not `hnsw` or every index
-is turned off. The due orgs take their turns oldest row first, an org with no row
-before any other, and an org whose turn failed waits five minutes, then takes its turn
-after the others, so one whose count keeps failing never spends a pass before them. A
-server below that migration reads only a `method` row that says `hnsw` as asking for a
-graph, and turns the graph of a namespace with no override off. When the documents default moves off `hnsw`, the build turns off every
-graph of a namespace with no override through the drop of [the steps above](#the-index-row-is-written-first).
+marker, which first keeps each namespace from before the staging build on its scan, and
+does nothing while the documents default is not `hnsw` or every index is turned off. The
+due orgs take their turns oldest row first, an org with no row before any other, and an
+org whose turn failed waits five minutes, then takes its turn after the others, so one
+whose count keeps failing never spends a pass before them. A server below that migration
+reads only a `method` row that says `hnsw` as asking for a graph, and turns the graph of
+a namespace with no override off. While one is live, the build of a newer server turns
+such a graph off too (`build._builds_default`), and a set of `default` that queues or
+keeps one answers `rollout_incomplete`. When the documents default moves off `hnsw`, the
+build turns off every graph of a namespace with no override through the drop of
+[the steps above](#the-index-row-is-written-first).
 
 ### The vector index memory budget
 
@@ -2037,8 +2041,8 @@ A namespace with no `method` override that follows the documents default, `hnsw`
 ranked by its scan until its graph is asked for: `below_min_size` in
 `vector_index_skipped` while the build's discovery has not found it past
 `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS`, and no reason while it waits for a source's
-first full listing or for room in the memory budget. Once a reset and a `build` row that names `hnsw` ask for the graph
-(`domain.asks_graph`), the rows above apply.
+first full listing or for room in the memory budget. Once a reset and a `build` row that
+names `hnsw` ask for the graph (`domain.asks_graph`), the rows above apply.
 
 A `brute_force` request names every namespace `requested`, whatever its method. When the
 state read a write shares fails, no namespace's method can be read: the search ranks each

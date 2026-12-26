@@ -424,6 +424,70 @@ def test_only_the_documents_namespace_scope_builds_its_class_default(
 
 
 @pytest.mark.parametrize(
+    ("cls", "scope"),
+    [("memory", "private"), ("memory", "shared"), ("conversations", "agent:helper")],
+)
+def test_a_scope_of_the_class_default_reads_the_graph_its_namespace_build_fills(
+    monkeypatch: pytest.MonkeyPatch, cls: classes.VectorClass, scope: str
+) -> None:
+    """A memory scope, or a conversation's agent scope, whose own row clears its override
+    while the class default is `hnsw` reads the graph the namespace-wide `hnsw` row asks
+    for, whose one build fills its partition: it serves once that build is ready and
+    scans while it builds. With no namespace-wide `hnsw` row no build fills it."""
+    monkeypatch.setattr(settings, f"vector_method_default_{cls}", "hnsw")
+
+    def found(method: str, build: str) -> methods.MethodState:
+        rows = {
+            (NS, methods.slot("method", cls)): method,
+            (NS, methods.slot("method", cls, scope)): vi.DEFAULT,
+            (NS, methods.slot("build", cls)): build,
+        }
+        return methods.method_from(state.SlotValues(rows), NS, cls, scope)
+
+    ready = found(vi.HNSW, vi.READY)
+    assert (ready.configured, ready.serving, ready.phase, ready.source, ready.reason) == (
+        "hnsw",
+        "hnsw",
+        "ready",
+        "default",
+        None,
+    )
+    building = found(vi.HNSW, vi.BUILDING)
+    assert (building.serving, building.phase, building.reason) == (
+        methods.class_scan(cls),
+        "building",
+        "building",
+    )
+    unbuilt = found(vi.DEFAULT, vi.READY)
+    assert (unbuilt.serving, unbuilt.reason) == (methods.class_scan(cls), "default_not_built")
+
+
+@pytest.mark.parametrize(("wide", "follows"), [(vi.HNSW, True), (vi.DEFAULT, False)])
+async def test_a_cleared_scope_override_follows_the_graph_its_namespace_build_fills(
+    monkeypatch: pytest.MonkeyPatch, wide: str, follows: bool
+) -> None:
+    """Clearing a memory scope's `exact` override while the class default and the
+    namespace-wide row are `hnsw` queues no build, since the namespace's one build fills
+    the scope's partition, and leaves the scope on that graph rather than on its scan
+    (`unbuilt_default`), so its dry run prices the graph. With no namespace-wide `hnsw`
+    row the scope stays on its scan. Either way only the `method` row is written."""
+    monkeypatch.setattr(settings, "vector_method_default_memory", "hnsw")
+
+    async def fresh(spec: vi.IndexSpec, org: str) -> state.SlotValues:
+        return state.SlotValues(
+            {
+                (NS, methods.slot("method", "memory")): wide,
+                (NS, methods.slot("method", "memory", "private")): "exact",
+            }
+        )
+
+    monkeypatch.setattr(state, "fresh_slot_values", fresh)
+    change = await methods.plan(ORG, NS, "memory", "private", "hnsw", clear=True, spec=MEMORY_INDEX)
+    assert (change.namespace_graph, change.unbuilt_default) == (follows, not follows)
+    assert (change.builds, change.asks_index, change.writes_method) == (False, False, True)
+
+
+@pytest.mark.parametrize(
     ("cls", "scope", "default", "builds", "asks"),
     [
         ("documents", "", "hnsw", True, True),

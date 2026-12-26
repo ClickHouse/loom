@@ -7,18 +7,18 @@ writer, so no writer overwrites another's fact:
 - `method`: the namespace's vector search method, `brute_force`, `hnsw` or `ivf`.
 - `reset`: a request to build the index again from an empty partition; its `detail`
   holds the reason.
-- `build`: what the index build did: `queued`, `building`, `held`, `ready`, `failed`
-  or `off`. Each row of a graph's build says so (`method: hnsw`), which is what asks
-  for the graph of a namespace with no `method` override (`asks_graph`). Its `detail`
-  names the reset, the model and the width the build is of,
-  holds the walk's cursor, the counts of its last checks, the sampled keys a cut recall
-  check has still to search, the graphs' loaded bytes and how they were counted, the
-  setting that queues or holds the build, and `fill_started_at`, when its last fill
-  statement started, by the state store's clock. A build in the staging table says
-  so (`staging`), and `serving` names what searches read meanwhile: `hnsw` while the
-  graph of the build it replaces still serves, whose figures it keeps under `graph`,
-  the scan otherwise. The row is written again each time the build is verified, so
-  its `written_at` says when the index was last known whole.
+- `build`: what the index build did: `queued`, `building`, `held`, `ready`, `failed` or
+  `off`. Each row of a graph's build says so (`method: hnsw`), which is what asks for
+  the graph of a namespace with no `method` override (`asks_graph`). Its `detail` names
+  the reset, the model and the width the build is of, holds the walk's cursor, the
+  counts of its last checks, the sampled keys a cut recall check has still to search,
+  the graphs' loaded bytes and how they were counted, the setting that queues or holds
+  the build, and `fill_started_at`, when its last fill statement started, by the state
+  store's clock. A build in the staging table says so (`staging`), and `serving` names
+  what searches read meanwhile: `hnsw` while the graph of the build it replaces still
+  serves, whose figures it keeps under `graph`, the scan otherwise. The row is written
+  again each time the build is verified, so its `written_at` says when the index was
+  last known whole.
 - `build` of a namespace whose method is `ivf`: what its `ivf` build did, `queued`,
   `held`, `clustering`, `verifying`, `ready` or `failed`; its `detail` says `method:
   ivf`. The build's `generation`, `copy` and `table` rows say which centroids reads
@@ -1001,7 +1001,7 @@ def recall(hits: int, wanted: int) -> float:
     return hits / wanted if wanted else 1.0
 
 
-def graph_build(row: Mapping[str, Any], detail: Mapping[str, Any] | None = None) -> bool:
+def row_builds_graph(row: Mapping[str, Any], detail: Mapping[str, Any] | None = None) -> bool:
     """Whether a state row is a `build` row of a graph's build (`builds_graph`): by the
     `graph_build` the read selects (Postgres's) or else its `detail`'s (ClickHouse's),
     parsed here unless the caller passes it. The detail of a row of any other slot or
@@ -1048,7 +1048,7 @@ class _Asked:
         elif slot == BUILD:
             if detail is None and "detail" in row:  # ClickHouse's: parsed once for both
                 detail = detail_of(row["detail"]) or {}
-            if graph_build(row, detail):
+            if row_builds_graph(row, detail):
                 self.built.add(namespace)
             if keeps_old_graph(row, detail):
                 self.kept.add(namespace)

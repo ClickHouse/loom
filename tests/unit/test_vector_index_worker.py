@@ -166,6 +166,8 @@ class _CH:
         self.below_staging = False  # a process below the staging tables' migration is live
         # A process below the migration from which index rows carry their chunk's time.
         self.below_stamped = False
+        # A process below the migration from which a graph of the class default is built.
+        self.below_default = False
         # The days after `created_at` the namespace's rows expire (0: never), the index
         # table's TTL merge period, and the keys of chunks and index rows past both.
         self.days = 0
@@ -506,6 +508,9 @@ class _CH:
                 raise self.below
             # A process below the index's migration is below every later one too.
             age_ms, live = self.below
+            if p["migration"] == methods.DEFAULT_GRAPH_MIGRATION:
+                below = live or self.below_default
+                return {"newest_age_ms": age_ms, "live": int(below), "later_live": int(below)}
             if p["migration"] == DOCUMENT_INDEX.stamped_migration:
                 stamped = live or self.below_staging or self.below_stamped
                 return {"newest_age_ms": EPOCH_MS, "live": int(stamped), "later_live": int(stamped)}
@@ -3798,6 +3803,40 @@ async def test_a_graph_of_the_class_default_is_turned_off_once_the_default_moves
     ch.elapse(vi.SEARCH_HOLD_SECONDS + vi.STATE_CACHE_SECONDS + 60)
     await build.run_once()
     assert ch.state().build == vi.OFF and ch.index[SCOPE] == []
+
+
+async def test_a_graph_of_the_class_default_is_turned_off_below_its_gate(ch: _CH) -> None:
+    """A cleared `hnsw` override whose ready graph its build row names stays asked for
+    and built, but while a process below `methods.DEFAULT_GRAPH_MIGRATION` is live, which
+    reads that graph as none and copies no index row into it, the pass turns it off as
+    that process does: a row that names no method, so no search or write reads the graph,
+    then the drop and `off`. Nothing asks for the graph again once none is live."""
+    ch.add(1, 2)
+    ch.method(vi.HNSW)
+    ch.reset(1)
+    await _until(ch, vi.READY, step_s=120)
+    ch.method(vi.DEFAULT)
+    ch.elapse(60)
+    await build.run_once()
+    assert ch.written()[-1] == vi.READY and ch.state().asks_graph()
+
+    ch.below_default = True
+    ch.elapse(60)
+    await build.run_once()
+
+    state = ch.state()
+    assert (state.build, state.detail["phase"]) == (vi.BUILDING, vi.PHASE_DROP)
+    assert not state.asks_graph() and ch.index[SCOPE]
+    gates = [p["migration"] for _, sql, p, _ in ch.calls if "FROM loom.instances" in sql]
+    assert gates[-1] == methods.DEFAULT_GRAPH_MIGRATION
+    ch.elapse(vi.SEARCH_HOLD_SECONDS + vi.STATE_CACHE_SECONDS + 60)
+    await build.run_once()
+    assert ch.state().build == vi.OFF and ch.index[SCOPE] == []
+    fills = len(ch.statements(repo.FILL_STAGING))
+    ch.below_default = False
+    ch.elapse(60)
+    await build.run_once()
+    assert ch.state().build == vi.OFF and len(ch.statements(repo.FILL_STAGING)) == fills
 
 
 async def test_a_graph_build_row_with_no_reset_asks_for_nothing(

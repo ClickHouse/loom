@@ -21669,12 +21669,16 @@ in ClickHouse as before.
      `methods.DEFAULT_GRAPH_MIGRATION`), so the rule holds for an N-1 that already runs
      migration 444: N asks for the graph of a document namespace with no `method`
      override by a reset and a `build` row naming `hnsw` (`domain.asks_graph`), which
-     N-1 reads as no graph and turns off. So N's discovery (`vector_index_discovery`)
-     queues no such graph, and N's `knowledge.vector_search_set` of `default` that would
-     queue one answers 503 `rollout_incomplete`, while a live process runs below
-     migration 457. `tests/unit/test_vector_index_discovery.py` checks that nothing is
-     written before the gate, and `tests/unit/test_vector_methods.py` ties the constant
-     to the file.
+     N-1 reads as no graph and turns off, its writers copying no index row into it. So
+     while a live process runs below migration 457, N's discovery
+     (`vector_index_discovery`) queues no such graph, N's `knowledge.vector_search_set`
+     of `default` that would queue one, or keep the graph of an `hnsw` override it
+     clears, answers 503 `rollout_incomplete` (`methods.Switch.asks_default_graph`), and
+     N's build turns off such a graph as N-1 does (`build._builds_default`): N-1 accepts
+     that clear with no gate. `tests/unit/test_vector_index_discovery.py` checks that
+     nothing is written before the gate, `tests/unit/test_vector_index_worker.py` that
+     the build turns such a graph off below it, and `tests/unit/test_vector_methods.py`
+     ties the constant to the file.
 
 887. **A person erasure judges decisions version by version only once every process
      does** (`445_person_decision_versions_gate.sql`;

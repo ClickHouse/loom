@@ -25,18 +25,20 @@ one, after its kind and class, which hold none.
   (`server/knowledge/app/vector_index_upgrade.py`);
 - `codes_first` on a table without a Quantized codec reads as `exact`;
 - `hnsw` serves once its `build` row says `ready`, and the scan serves until then,
-  unless the build keeps the graph it replaces serving until it moves its own parts
-  in (`state.SlotValues.serving_graphs`). The memory scopes `private` and `shared` are
-  partitions of one graph table that one build of the namespace fills, so both read
-  the namespace-wide `build` row; so do a conversation's agent scopes
-  (`agent:<agent>`), whose partitions one build of the namespace fills too. A scope
-  whose `hnsw` is the class default has a build only once its graph is asked for
-  (`state.SlotValues.graphs`): a document namespace's discovery queues it past the
-  graph minimum, and a set of the class default over another method queues it at once.
-  Until then the scan serves, and a document namespace reads phase `below_minimum`, or
-  `queued` while the discovery's row lists it past the minimum with its back-fill
-  unsettled (`state.SlotValues.waiting`) or its graph past the memory budget
-  (`state.SlotValues.over_budget`);
+  unless the build keeps the graph it replaces serving until it moves its own parts in
+  (`state.SlotValues.serving_graphs`). The memory scopes `private` and `shared` are
+  partitions of one graph table that one build of the namespace fills, so both read the
+  namespace-wide `build` row; so do a conversation's agent scopes (`agent:<agent>`),
+  whose partitions one build of the namespace fills too. A scope whose `hnsw` is the
+  class default has a build only once its graph is asked for
+  (`state.SlotValues.graphs`): a document namespace's discovery queues it past the graph
+  minimum, and a set of the class default over another method queues it at once. A
+  memory or agent scope of the class default reads the namespace-wide graph once the
+  namespace-wide `method` row says `hnsw`, whose build fills its partition
+  (`_namespace_graph`). Until then the scan serves, and a document namespace reads phase
+  `below_minimum`, or `queued` while the discovery's row lists it past the minimum with
+  its back-fill unsettled (`state.SlotValues.waiting`) or its graph past the memory
+  budget (`state.SlotValues.over_budget`);
 - `ivf` serves at the generation its `generation` row names, or, with none, as one
   cluster, a scan of the whole coded copy. Its phase is its `build` row's;
 - a move of the documents namespace-wide scope to `exact`, `codes_first` or `ivf`
@@ -398,7 +400,7 @@ def method_from(
         kept = move.serving != vi.HNSW or build_slot in values.serving_graphs
         serving = served(move.serving, cls) if kept else scan
     elif method == "hnsw":
-        if source == "default" and not (builds_default(cls, scope, method) and ns in values.graphs):
+        if source == "default" and not _default_graph(values, ns, cls, scope):
             # No build of the class default's graph is asked for: a `build` row is another
             # method's, or one the build turns `off`.
             serving, (phase, reason) = scan, _unasked(cls, scope, ns, values)
@@ -466,6 +468,26 @@ def served(word: str, cls: VectorClass) -> Method:
     (`_configured`), or the class's scan for one this build does not serve."""
     method = _configured(word, cls)[0]
     return method if method in SERVED[cls] else class_scan(cls)
+
+
+def _default_graph(values: state.SlotValues, ns: str, cls: VectorClass, scope: str) -> bool:
+    """Whether a scope whose `hnsw` is the class default reads a graph whose build is
+    asked for: the documents whole-namespace scope's own (`builds_default`) once the
+    discovery or a set of the class default asked for it, or the namespace's graph that
+    fills the scope's partition (`_namespace_graph`)."""
+    if builds_default(cls, scope, vi.HNSW):
+        return ns in values.graphs
+    return _namespace_graph(values, ns, cls, scope)
+
+
+def _namespace_graph(values: state.SlotValues, ns: str, cls: VectorClass, scope: str) -> bool:
+    """Whether a scope whose partition one build of the namespace fills (`_build_scope`)
+    has that build asked for: the namespace-wide `method` row says `hnsw`."""
+    return (
+        bool(scope)
+        and not _build_scope(cls, scope)
+        and values.get((ns, slot("method", cls)), "") == vi.HNSW
+    )
 
 
 def _unasked(
@@ -574,18 +596,23 @@ class Switch:
     # What a move away from the graph that serves keeps of it in the queued row, so the
     # graph serves until the move's check passes (`domain.kept_graph`); none otherwise.
     kept: Mapping[str, Any] = field(default_factory=dict)
+    # Whether a cleared override of a class default `hnsw` leaves the scope on the graph
+    # the namespace-wide `hnsw` row asks for, whose one build fills its partition
+    # (`_namespace_graph`).
+    namespace_graph: bool = False
 
     @property
     def builds(self) -> bool:
         """Whether a build is queued: the method changes, a failed build of it is begun
         again, or the row newly names a graph or clusters; for a cleared override, never
-        where it leaves the scope on its class's scan (`unbuilt_default`). A build reads
-        the row as written, so the queued row is what keeps it from stamping a `ready`
-        row an earlier build left, which vouches for none of the rows written meanwhile.
-        An `hnsw` row over the class default's graph, its build asked for, queues none:
-        the build reads the namespace as asking for that graph either way
-        (`vi.asks_graph`), and goes on."""
-        if self.unbuilt_default:
+        where it leaves the scope on its class's scan (`unbuilt_default`) or on the graph
+        the namespace's build already fills (`namespace_graph`). A build reads the row as
+        written, so the queued row is what keeps it from stamping a `ready` row an
+        earlier build left, which vouches for none of the rows written meanwhile. An
+        `hnsw` row over the class default's graph, its build asked for, queues none: the
+        build reads the namespace as asking for that graph either way (`vi.asks_graph`),
+        and goes on."""
+        if self.unbuilt_default or self.namespace_graph:
             return False
         newly = (
             self.value in (vi.HNSW, vi.IVF)
@@ -597,18 +624,33 @@ class Switch:
     @property
     def unbuilt_default(self) -> bool:
         """Whether a cleared override leaves the scope on its class's scan with no build:
-        its class default is a graph no build reads for the scope (`builds_default`), or
-        the documents default's graph, which the scope already follows with none asked
-        for (`UNASKED`): the build's discovery asks for it past the graph minimum, below
-        which a scan is as fast. A clear to a default of another method queues its build
-        as a set of that method does."""
+        its class default is a graph no build reads for the scope (`builds_default`) and
+        no build of the namespace fills (`namespace_graph`), or the documents default's
+        graph, which the scope already follows with none asked for (`UNASKED`): the
+        build's discovery asks for it past the graph minimum, below which a scan is as
+        fast. A clear to a default of another method queues its build as a set of that
+        method does."""
         return (
             self.value == vi.DEFAULT
             and self.method == vi.HNSW
+            and not self.namespace_graph
             and (
                 not builds_default(self.cls, self.scope, self.method)
                 or self.current.reason in UNASKED
             )
+        )
+
+    @property
+    def asks_default_graph(self) -> bool:
+        """Whether a cleared override leaves the class default's graph asked for: on the
+        documents class's whole-namespace scope whose class default is `hnsw`
+        (`builds_default`), it queues that graph (`asks_index`) or keeps the graph an
+        `hnsw` override asked for, whose build row names `hnsw` (`vi.asks_graph`); never
+        where it leaves the scope on its scan (`unbuilt_default`)."""
+        return (
+            self.value == vi.DEFAULT
+            and builds_default(self.cls, self.scope, self.method)
+            and not self.unbuilt_default
         )
 
     @property
@@ -683,7 +725,8 @@ async def plan(
     )
     stored = values.get((ns, slot("method", cls, scope)), "")
     value = vi.DEFAULT if clear else method
-    change = Switch(cls, scope, effective, current, stored, value)
+    shared = clear and effective == vi.HNSW and _namespace_graph(values, ns, cls, scope)
+    change = Switch(cls, scope, effective, current, stored, value, namespace_graph=shared)
     if not (change.moves and current.serving == vi.HNSW):
         return change
     with own_write_reads():

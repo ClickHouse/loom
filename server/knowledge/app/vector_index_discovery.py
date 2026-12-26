@@ -52,12 +52,13 @@ reads them again when the next org's row is an hour old.
 from __future__ import annotations
 
 import dataclasses
+import functools
 import json
 import logging
 import math
 import time
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any, Final, NamedTuple
 
 from server.auth import machines
@@ -68,10 +69,12 @@ from server.core.logging_config import log_value
 from server.core.vectors.index import budget, build, methods
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
-from server.knowledge.domain.sources import FIRST_FULL_KEY
+from server.core.vectors.index.classes import CLASS_INDEXES
+from server.knowledge.domain.sources import FIRST_FULL_KEY, json_object
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import sources
 from server.knowledge.store import vector_index as repo
+from server.memory.app import class_index_build
 from server.memory.app import vector_index_build as memory_vector_index_build
 from server.memory.domain.vector_index import INDEX_SPECS, MEMORY_INDEX
 from server.settings import settings
@@ -311,15 +314,32 @@ def _beside(weight: budget.Weight, need: int) -> budget.Weight:
 async def _unloaded(org: str, *, model: str, width: int) -> int:
     """The loaded bytes of the org's graphs of every index (`INDEX_SPECS`) still to load
     (`_to_load`), each priced as a set of it is: a document graph at the live chunks of
-    `model` in its namespace and the index table's declared `width`, a memory graph at
-    the rows its build copies (`memory_vector_index_build.graph_bytes`). A graph
+    `model` in its namespace and the index table's declared `width`, a memory graph and a
+    graph of another class at the rows its build copies
+    (`memory_vector_index_build.graph_rows`, `class_index_build.graph_rows`). A graph
     discovery queued in an earlier hour is one until it is ready, and the build's
     admission weighs it beside the next."""
     chunks = await repo.namespaces_past(
         org, await _to_load(DOCUMENT_INDEX, org), model=model, rows=1
     )
-    memory = await memory_vector_index_build.graph_bytes(org, await _to_load(MEMORY_INDEX, org))
-    return budget.graph_model_bytes(chunks.values(), width) + memory
+    unloaded = budget.graph_model_bytes(chunks.values(), width)
+    unloaded += await _priced(MEMORY_INDEX, org, memory_vector_index_build.graph_rows)
+    for cls, spec in CLASS_INDEXES.items():
+        unloaded += await _priced(spec, org, functools.partial(class_index_build.graph_rows, cls))
+    return unloaded
+
+
+async def _priced(spec: vi.IndexSpec, org: str, rows: Callable[[str, str], Awaitable[int]]) -> int:
+    """The loaded bytes of the org's graphs of `spec` still to load (`_to_load`), each at
+    the rows its build copies, `rows(org, namespace)`, and the width the index table
+    declares; 0 while it declares none, which builds no graph."""
+    namespaces = await _to_load(spec, org)
+    if not namespaces:
+        return 0
+    width = await index_state.declared_width(spec)
+    if not width:
+        return 0
+    return budget.graph_model_bytes([await rows(org, ns) for ns in namespaces], width)
 
 
 async def _to_load(spec: vi.IndexSpec, org: str) -> list[str]:
@@ -378,9 +398,4 @@ async def _settled(org: str, namespaces: Sequence[str]) -> set[str] | None:
 def _listed(state: Mapping[str, Any]) -> bool:
     """Whether a source's sync state, as `sources.read_states_of` reads it, records the
     end of its first full listing."""
-    raw = state.get("detail") or "{}"
-    try:
-        detail = json.loads(raw) if isinstance(raw, str) else raw
-    except ValueError:
-        return False
-    return isinstance(detail, dict) and bool(detail.get(FIRST_FULL_KEY))
+    return bool(json_object(state.get("detail", "")).get(FIRST_FULL_KEY))

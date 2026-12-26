@@ -216,20 +216,19 @@ statements.
 
 While the documents default is `hnsw`, a namespace with no method of its own gets its
 graph once it is large enough, with no set. Once an hour for each organization, the
-index worker counts each such namespace's live chunks under the serving embedding
-model, and queues the graph's build of each one that holds at least
+index worker counts each such namespace's live chunks under the serving embedding model,
+and queues the graph's build of each one that holds at least
 `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS`, whose document sources have each completed
 their first full listing, and whose graph fits the memory budget and the organization's
 share of it; a namespace with no source qualifies on its size and the budget alone. The
 budget is weighed as for a set of `hnsw`, beside the organization's graphs still to
-load, of documents and of memory (those queued in an earlier hour among them, and none
-whose build failed), the largest namespace first, each graph counted against it for the
-next, so no graph is queued that the organization's own graphs would leave waiting
-`held`. Another organization's graphs count once they load, so one of its builds can
-still take the room first. The build is the one a set of `hnsw` begins: a staging
-table, a recall check, then the move
-into the index, within the same build slots and memory budget. Until the graph is
-ready, searches rank the namespace by its scan, and its status reads:
+load, of every index (those queued in an earlier hour among them, and none whose build
+failed), the largest namespace first, each graph counted against it for the next, so no
+graph is queued that the organization's own graphs would leave waiting `held`. Another
+organization's graphs count once they load, so one of its builds can still take the room
+first. The build is the one a set of `hnsw` begins: a staging table, a recall check,
+then the move into the index, within the same build slots and memory budget. Until the
+graph is ready, searches rank the namespace by its scan, and its status reads:
 
 | Phase           | `reason`           | The namespace                                                                      |
 | --------------- | ------------------ | ---------------------------------------------------------------------------------- |
@@ -385,14 +384,14 @@ A document search reads the documents default: a namespace keeps the method its 
 stores, a stored `brute_force` read as the class's scan (`codes_first` on a coded
 column, else `exact`), and one with no row takes the default, `exact` and `codes_first`
 each ranked by its own scan, from its coded copy ([below](#searches-read-the-copy)).
-Clusters are built only for a namespace whose row stores `ivf`, and a graph for one whose
-row stores `hnsw` or whose default `hnsw` was asked for past the graph minimum or by a
-set of `default` over another method
-([automatic graph builds](#automatic-graph-builds)); any other namespace is ranked by the
-class's scan. A memory search ranks a scope with no memory `method` row by the memory default, and so
-does a write's conflict check candidate read: `exact` keeps the fact statement off the
-codes, and `hnsw` is ranked by the scan, since a graph is built only for a namespace whose
-memory `method` row says `hnsw`
+Clusters are built only for a namespace whose row stores `ivf`, and a graph for one
+whose row stores `hnsw` or whose default `hnsw` was asked for past the graph minimum or
+by a set of `default` over another method
+([automatic graph builds](#automatic-graph-builds)); any other namespace is ranked by
+the class's scan. A memory search ranks a scope with no memory `method` row by the
+memory default, and so does a write's conflict check candidate read: `exact` keeps the
+fact statement off the codes, and `hnsw` is ranked by the scan, since a graph is built
+only for a namespace whose memory `method` row says `hnsw`
 ([vector methods of memory scopes](../architecture/memory-architecture.md#vector-methods-of-memory-scopes)).
 A code, conversation or session-digest search, an entity boost, a tracker similarity
 read and a category search each rank a namespace with no `method` row of their class by

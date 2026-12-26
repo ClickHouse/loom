@@ -320,6 +320,28 @@ async def test_default_clears_the_override_and_follows_the_class_default(
     assert (later.configured, later.source) == ("exact", "default")
 
 
+async def test_default_over_a_ready_hnsw_override_waits_for_the_gate_of_its_graph(
+    world: World,
+) -> None:
+    """Clearing an `hnsw` override whose graph is ready queues no build but keeps that
+    graph asked for, which a server below the gate of the graphs of the class default
+    reads as none and turns off: the set waits for every server to run that gate, and
+    writes nothing until then. A dry run is not refused."""
+    world.indexed(vi.READY, method=vi.HNSW)
+    world.fleet_runs = methods.DEFAULT_GRAPH_MIGRATION - 1
+    assert methods.METHOD_SLOTS_MIGRATION <= world.fleet_runs
+
+    with pytest.raises(OverloadedError) as waits:
+        await _set(vi.DEFAULT)
+
+    assert waits.value.extra["reason"] == "rollout_incomplete" and world.written == []
+    assert (await _set(vi.DEFAULT, dry_run=True)).changed is False
+    world.fleet_runs = methods.DEFAULT_GRAPH_MIGRATION
+    assert (await _set(vi.DEFAULT)).changed is True
+    assert world.wrote() == [(NS, vi.METHOD, "default")]
+    assert vi.index_state(world.row).asks_graph()
+
+
 async def test_default_over_a_scan_queues_the_graph_of_the_documents_default(
     world: World,
 ) -> None:

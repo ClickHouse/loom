@@ -119,19 +119,20 @@ A namespace whose method row holds a scan (`brute_force`, `exact` or `codes_firs
 taken to `off`: its partitions are dropped once every writer and every search has read
 the row. One with no override (no method row, or a cleared one, `default`) whose build
 row is neither `off` nor a move's and whose graph the build does not build, because none
-is asked for or its class default is no longer `hnsw`, is taken to `off` as `disable`
-takes it. On the plane whose pass checks moves (`methods.moves_checked`: the documents
-namespace-wide scope), a move to `exact`, `codes_first` or `ivf` (`IndexState.move`) is
-taken there only once that pass checked its recall (`Plane.after_pass`) and wrote it
-`ready`, from that row (`end_move`): until then its `build` row keeps the graph it moves
-from serving, and that graph's turn vouches for it as for a build's (`_keep_serving`),
-for an audit period from the move's start. A failed move's partitions are dropped once
-its graph stopped serving, and its row stays `failed`. A move whose row a graph turn
-that read the state before the set wrote over is queued again from the `method` row,
-the scan serving until its check passes (`lost_move`). An `ivf` row is otherwise not
-turned off: its build owns the `build` row, and begins only from none, `off` or its own.
-Every other plane turns a method row that asks for no graph `off` whatever its `build`
-row says.
+is asked for, its class default is no longer `hnsw`, or a process below
+`methods.DEFAULT_GRAPH_MIGRATION` is live, which reads such a graph as none, turns it
+off and writes no index row for it, is taken to `off` as `disable` takes it. On the
+plane whose pass checks moves (`methods.moves_checked`: the documents namespace-wide
+scope), a move to `exact`, `codes_first` or `ivf` (`IndexState.move`) is taken there
+only once that pass checked its recall (`Plane.after_pass`) and wrote it `ready`, from
+that row (`end_move`): until then its `build` row keeps the graph it moves from serving,
+and that graph's turn vouches for it as for a build's (`_keep_serving`), for an audit
+period from the move's start. A failed move's partitions are dropped once its graph
+stopped serving, and its row stays `failed`. A move whose row a graph turn that read the
+state before the set wrote over is queued again from the `method` row, the scan serving
+until its check passes (`lost_move`). An `ivf` row is otherwise not turned off: its
+build owns the `build` row, and begins only from none, `off` or its own. Every other
+plane turns a method row that asks for no graph `off` whatever its `build` row says.
 
 With every index turned off for the deployment (`budget.switched_off`: the memory
 budget is 0) no namespace takes one of those turns. Each whose graph is asked for is
@@ -2091,11 +2092,28 @@ def _cold_counts(env: Pass | None) -> dict[str, int]:
     return {r.replica: env.cold[r.replica] for r in env.replicas}
 
 
+async def _builds_default(cls: VectorClass, states: Sequence[IndexState]) -> bool:
+    """Whether the pass builds the graph a namespace with no override asks for: its class
+    default's graph is one a search reads (`methods.builds_default`), and no process
+    below `methods.DEFAULT_GRAPH_MIGRATION` is live. Such a process reads that graph as
+    none, so its writers copy no index row into it and its pass turns it off: below the
+    gate the pass turns it off too. The processes are read only while a namespace with no
+    override asks for its graph, and raise when unread, so the pass neither builds nor
+    drops such a graph."""
+    if not methods.builds_default(cls, "", methods.class_default(cls)):
+        return False
+    if not any(s.method != vi.HNSW and s.asks_graph() for s in states):
+        return False
+    _age_ms, below = await instances.read_below(get_client(), methods.DEFAULT_GRAPH_MIGRATION)
+    return not below
+
+
 async def run_once(plane: Plane) -> dict[str, int]:
     """One pass over every namespace that holds a state row. The build builds each
     namespace whose graph is asked for (`IndexState.asks_graph`): by a `method` row that
-    says `hnsw`, or with no override while the class default is `hnsw` and its graph is
-    one a search reads (`methods.builds_default`: the documents index's). With no such
+    says `hnsw`, or with no override while the class default is `hnsw`, its graph is one
+    a search reads (`methods.builds_default`: the documents index's) and no process below
+    `methods.DEFAULT_GRAPH_MIGRATION` is live (`_builds_default`). With no such
     namespace, and none turned off since its last build, it is the state read alone,
     and hourly the read of the index table's partitions. With every index turned off for
     the deployment no index is built or verified, and every namespace whose graph is
@@ -2114,8 +2132,8 @@ async def run_once(plane: Plane) -> dict[str, int]:
     cls = graph_class(plane.spec.index_table)
     # A move keeps its graph serving only on a plane whose own pass checks it.
     moves = methods.moves_checked(cls, "")
-    # The class default's graph is built where a search reads it (`methods.builds_default`).
-    by_default = methods.builds_default(cls, "", methods.class_default(cls))
+    # No process is read with every index turned off: every graph is turned off then.
+    by_default = not disabled and await _builds_default(cls, states)
     built = {
         (s.org, s.namespace)
         for s in states
@@ -2162,7 +2180,8 @@ async def run_once(plane: Plane) -> dict[str, int]:
             and state.build not in ("", vi.OFF)
             and (disabled or (state.org, state.namespace) not in built)
         ):
-            # A graph of the class default no longer asked for, or not built here.
+            # A graph of the class default no longer asked for, or one the pass does not
+            # build (`_builds_default`).
             outcome[await disable(plane, state, switched_off=disabled)] += 1
     if _sweep_due(plane):
         outcome["swept"] += await sweep(plane, states, disabled=disabled)

@@ -19,8 +19,9 @@ default too. Every refusal comes before any write, and a dry run meets the same 
 - 503 `rollout_incomplete` until every server reads the method slots, for a write, and
   for one that queues a graph until every server runs its index's migration
   (`IndexSpec.migration`): a memory graph holds key rows. A cleared override that queues
-  the class default's graph also waits for its own gate
-  (`methods.DEFAULT_GRAPH_MIGRATION`): a server below it turns a graph with no override
+  the class default's graph, or keeps the one an `hnsw` override asked for, also waits
+  for its own gate (`methods.DEFAULT_GRAPH_MIGRATION`,
+  `methods.Switch.asks_default_graph`): a server below it turns a graph with no override
   off.
 
 `methods.plan` reads the scope's state now and `methods.switch` writes it: a reset
@@ -29,20 +30,23 @@ naming the method and the one reads use until it is built, then the `method` row
 move of that scope to `exact`, `codes_first` or `ivf` keeps the method it moves from
 serving, its graph included, until the index worker's check of the move passes
 (`methods.method_from`, reason `moving`); a failed check keeps it serving with the
-reason `recall_check_failed`.
-Setting the configured method again writes nothing, except on a failed build, which is
-queued again. A dry run (`reference.dry_run`) states the change's parts, memory,
-storage, build, rebuild and cold-load times, dead-row rebuild cadence, search time and
-budget shares, with a warning for each figure worth reading first; a memory graph's
-figures, and those of a graph of the classes code, conversations, entities, tracker and
-other, are those of the rows its build copies. A set of `default` on the documents
-class's whole-namespace scope whose class default is `hnsw` over another method's
-override queues that graph's build as a set of `hnsw` does (`methods.builds_default`),
-whatever the namespace's size, and is weighed and refused as one. Over no `method` row
-or a cleared one while no graph is asked for it queues nothing: the namespace already
-follows the default, and the build's discovery asks for its graph past the graph
-minimum. Such a set costs the class's scan, as does every other cleared override whose
-class default is a graph or clusters, and says so (`methods.Switch.asks_index`).
+reason `recall_check_failed`. Setting the configured method again writes nothing, except
+on a failed build, which is queued again. A dry run (`reference.dry_run`) states the
+change's parts, memory, storage, build, rebuild and cold-load times, dead-row rebuild
+cadence, search time and budget shares, with a warning for each figure worth reading
+first; a memory graph's figures, and those of a graph of the classes code,
+conversations, entities, tracker and other, are those of the rows its build copies. A
+set of `default` on the documents class's whole-namespace scope whose class default is
+`hnsw` over another method's override queues that graph's build as a set of `hnsw` does
+(`methods.builds_default`), whatever the namespace's size, and is weighed and refused as
+one; over an `hnsw` override it keeps the graph that override asked for, whose build row
+names `hnsw`. Over no `method` row or a cleared one while no graph is asked for it
+queues nothing: the namespace already follows the default, and the build's discovery
+asks for its graph past the graph minimum. Such a set costs the class's scan, as does
+every other cleared override whose class default is a graph or clusters, and says so
+(`methods.Switch.asks_index`), except on a memory or agent scope while the
+namespace-wide `method` row says `hnsw`: that scope reads the namespace's graph, whose
+one build fills its partition, and queues nothing (`methods.Switch.namespace_graph`).
 
 The status answers one `ClassStatus` per class with its default, and one `ScopeStatus`
 per scope where the namespace holds the class's vectors (`methods.classes_present`) or a
@@ -825,10 +829,10 @@ async def _dry_run(
     (`class_index_build.graph_rows`); a scan reads none, as it costs nothing more. A
     cleared override whose class default is a graph or clusters costs the class's scan,
     which reads the scope (`reference.unbuilt_default`), but where it leaves the
-    documents default's graph asked for (`methods.Switch.unbuilt_default`): no build
-    reads the word `default` as clusters, or as a graph but that one, and a namespace
-    that follows that default with none asked for gets its graph from the build's
-    discovery, past the graph minimum."""
+    documents default's graph asked for, or the namespace's graph that fills the scope's
+    partition (`methods.Switch.unbuilt_default`): no build reads the word `default` as
+    clusters, or as a graph but those, and a namespace that follows that default with
+    none asked for gets its graph from the build's discovery, past the graph minimum."""
     cls, method = change.cls, change.method
     unbuilt = change.unbuilt_default or (change.value == vi.DEFAULT and method == vi.IVF)
     if unbuilt:
@@ -951,12 +955,12 @@ async def handle_vector_search_set(input: VectorSearchSetInput) -> VectorSearchS
     if not input.dry_run:
         # A set that queues a build waits for the index's migration too, as the build
         # does: a memory graph holds key rows, which a process below it does not write.
-        # A cleared override's graph waits for its own gate: a process below it reads
-        # a graph with no override as none and turns it off.
+        # A cleared override that queues or keeps a graph waits for its own gate: a
+        # process below it reads a graph with no override as none and turns it off.
         needed = methods.METHOD_SLOTS_MIGRATION
         if change.asks_index:
             needed = max(needed, spec.migration)
-        if change.asks_index and change.value == vi.DEFAULT:
+        if change.asks_default_graph:
             needed = max(needed, methods.DEFAULT_GRAPH_MIGRATION)
         await machines.require_fleet(get_client(), needed)
         actor = writer_actor() or "-"

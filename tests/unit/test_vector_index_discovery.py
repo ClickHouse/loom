@@ -16,13 +16,15 @@ from server.core import org_registry
 from server.core.vectors.index import budget, methods, pg_state
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
+from server.core.vectors.index.classes import CLASS_INDEXES, VectorClass
 from server.knowledge.app import vector_index_discovery as discovery
 from server.knowledge.domain.sources import FIRST_FULL_KEY, KnowledgeSource
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import sources
 from server.knowledge.store import vector_index as repo
+from server.memory.app import class_index_build
 from server.memory.app import vector_index_build as memory_vector_index_build
-from server.memory.domain.vector_index import INDEX_SPECS, MEMORY_INDEX
+from server.memory.domain.vector_index import INDEX_SPECS, state_spec
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, ddl_less_vector_codec
 from tests.unit.clock_fake import ManualClock
@@ -44,16 +46,17 @@ class Sources:
     """The active sources of each namespace, and the sync state of each, by name: whether
     it records its first full listing. `fail` makes the state read raise. `weight` is
     the memory budget the discovery weighs graphs against, room for every graph unless a
-    test sets one. `memory` is the org's build states of the memory index, whose state
-    is ClickHouse's, and `memory_rows` the rows each memory graph holds once built."""
+    test sets one. `others` is the org's build states of the memory index and of each
+    class index, whose state is ClickHouse's, and `graph_rows` the rows each of their
+    graphs holds once built, by (class, namespace)."""
 
     def __init__(self) -> None:
         self.listed: dict[str, dict[str, bool]] = {}
         self.fail = False
         self.asked: list[list[str]] = []
         self.weight = budget.Weight(1 << 50, 0, 0, 0)
-        self.memory: list[vi.IndexState] = []
-        self.memory_rows: dict[str, int] = {}
+        self.others: dict[vi.IndexSpec, list[vi.IndexState]] = {}
+        self.graph_rows: dict[tuple[str, str], int] = {}
 
     async def active_in(self, org: str, namespaces: list[str], **_: Any) -> list[KnowledgeSource]:
         assert org == ORG
@@ -98,20 +101,25 @@ def held(monkeypatch: pytest.MonkeyPatch) -> Any:
         return held.weight
 
     async def build_states(spec: vi.IndexSpec, org: str, **kw: Any) -> list[vi.IndexState]:
-        if spec == MEMORY_INDEX:
-            return held.memory
+        if spec != DOCUMENT_INDEX:
+            return held.others.get(spec, [])
         return await BUILD_STATES(spec, org, **kw)
 
-    async def graph_rows(org: str, namespace: str) -> int:
+    async def memory_rows(org: str, namespace: str) -> int:
         assert org == ORG
-        return held.memory_rows[namespace]
+        return held.graph_rows[("memory", namespace)]
+
+    async def class_rows(cls: str, org: str, namespace: str) -> int:
+        assert org == ORG
+        return held.graph_rows[(cls, namespace)]
 
     monkeypatch.setattr(org_registry, "work_refused", refused)
     monkeypatch.setattr(machines, "fleet_at", fleet_at)
     monkeypatch.setattr(index_state, "declared_width", width)
     monkeypatch.setattr(budget, "weigh", weigh)
     monkeypatch.setattr(index_state, "org_build_states", build_states)
-    monkeypatch.setattr(memory_vector_index_build, "graph_rows", graph_rows)
+    monkeypatch.setattr(memory_vector_index_build, "graph_rows", memory_rows)
+    monkeypatch.setattr(class_index_build, "graph_rows", class_rows)
     monkeypatch.setattr(settings, "knowledge_vector_index_min_chunks", 2)
     monkeypatch.setattr(sources, "active_sources_in", held.active_in)
     monkeypatch.setattr(sources, "read_states_of", held.states_of)
@@ -564,14 +572,15 @@ async def test_only_a_graph_its_build_can_still_load_weighs_before_it_loads(
     assert org_row["detail"] == _listed([], [] if fits else ["mid"])
 
 
-async def test_a_memory_graph_still_to_load_weighs_beside_the_document_graphs(
-    monkeypatch: pytest.MonkeyPatch, held: Sources
+@pytest.mark.parametrize("cls", ["memory", *CLASS_INDEXES])
+async def test_a_graph_of_another_index_still_to_load_weighs_beside_the_document_graphs(
+    monkeypatch: pytest.MonkeyPatch, held: Sources, cls: VectorClass
 ) -> None:
-    """The org's memory graphs asked for that load nothing yet share the budget with its
-    document graphs: each weighs at the rows its build copies, at the width the memory
-    index declares, so the discovery queues no document graph that would leave one
-    waiting held. A memory graph a search may load is the budget's own figure, and a
-    failed one weighs nothing."""
+    """The org's memory graphs and class graphs asked for that load nothing yet share the
+    budget with its document graphs: each weighs at the rows its build copies, at the
+    width its index declares, so the discovery queues no document graph that would leave
+    one waiting held. A graph a search may load is the budget's own figure, and a failed
+    one weighs nothing."""
     db = FakePg().install(monkeypatch)
 
     async def sized(*_: Any, **__: Any) -> list[str]:
@@ -580,7 +589,7 @@ async def test_a_memory_graph_still_to_load_weighs_beside_the_document_graphs(
     async def past(org: str, namespaces: list[str], **_: Any) -> dict[str, int]:
         return dict.fromkeys(namespaces, 3_000)
 
-    def memory(ns: str, build: str, **ages: int) -> vi.IndexState:
+    def graph(ns: str, build: str, **ages: int) -> vi.IndexState:
         return vi.IndexState(
             org=ORG,
             namespace=ns,
@@ -596,23 +605,24 @@ async def test_a_memory_graph_still_to_load_weighs_beside_the_document_graphs(
 
     monkeypatch.setattr(repo, "namespace_sizes", sized)
     monkeypatch.setattr(repo, "namespaces_past", past)
-    held.memory_rows = {"notes": 3_000}
+    held.graph_rows = {(cls, "notes"): 3_000}
     need = budget.graph_model_bytes([3_000], 3)
     held.weight = budget.Weight(need, 0, 0, 0)
-    held.memory = [
-        memory("notes", vi.QUEUED),
-        memory("ready", vi.READY),
-        memory("again", vi.BUILDING, **{vi.READY_AT: 1_000}),
-        memory("broken", vi.FAILED),
+    spec = state_spec(cls)
+    held.others[spec] = [
+        graph("notes", vi.QUEUED),
+        graph("ready", vi.READY),
+        graph("again", vi.BUILDING, **{vi.READY_AT: 1_000}),
+        graph("broken", vi.FAILED),
     ]
 
     assert await discovery.discover(ORG, model=MODEL) == discovery.Discovered(0, False)
     org_row = db.rows[(ORG, methods.ORG_WIDE, methods.DISCOVERY_SLOT)]
     assert org_row["detail"] == _listed([], ["docs"])
 
-    # The memory graph is ready: the budget's own figure weighs it, and the documents'
-    # graph fits beside the others.
-    held.memory[0] = memory("notes", vi.READY)
+    # The graph is ready: the budget's own figure weighs it, and the documents' graph
+    # fits beside the others.
+    held.others[spec][0] = graph("notes", vi.READY)
     assert await discovery.discover(ORG, model=MODEL) == discovery.Discovered(1, False)
 
 
