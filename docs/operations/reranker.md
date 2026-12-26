@@ -55,8 +55,10 @@ shared row when the endpoint shares its node.
 Choose the head from the budget a search gives the rerank: head ≤ budget × pairs per
 second, from the row of your model and cores at concurrency 1. A head also stays at or
 below the index bound: head ≤ 41 keeps the vector leg on its index read, because the legs
-fetch 3 rows for each head row and the index read asks for 8 candidates for each, at most
-1,000. Past it the leg scans (`page_size` in
+fetch 3 rows for each head row and the index read asks for
+`LOOM_VECTOR_HNSW_RESCORE_MULTIPLIER` (8) candidates for each, at most
+`LOOM_VECTOR_INDEX_CANDIDATE_CEILING` (1,000); either setting moves the bound. Past it the
+leg scans (`page_size` in
 [document vector search](../features/document-vector-search.md#read-the-status)), and the
 server logs the head once. `LOOM_KNOWLEDGE_SEARCH_RERANK_TOP` is 30. The harness prints
 the head its `--budget-s` (1 s by default) allows at each row's rate as `budget_head`, and

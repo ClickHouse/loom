@@ -15,7 +15,6 @@ from __future__ import annotations
 import re
 
 from bench import rerank_profile, retrieval_gate
-from server.core.vectors.index import domain as vi
 from server.knowledge.app.knowledge_search import index_head_max
 from server.knowledge.app.search_legs import fused_rows
 from server.settings import Settings, rerank_endpoints, rerank_unmatched
@@ -103,8 +102,10 @@ def test_head_rule() -> None:
     assert f"head ≤ {bound}" in text and "LOOM_KNOWLEDGE_SEARCH_RERANK_TOP" in text
     # the candidate chain the bound comes from, as the page states it
     assert f"fetch {fused_rows(100) // 100} rows for each head row" in text
-    assert f"asks for {vi.CANDIDATES_PER_ROW} candidates for each" in text
-    assert f"at most {vi.CANDIDATE_CEILING:,}" in text
+    per_row = Settings.model_fields["vector_hnsw_rescore_multiplier"].default
+    ceiling = Settings.model_fields["vector_index_candidate_ceiling"].default
+    assert f"`LOOM_VECTOR_HNSW_RESCORE_MULTIPLIER` ({per_row:g}) candidates for each" in text
+    assert f"at most `LOOM_VECTOR_INDEX_CANDIDATE_CEILING` ({ceiling:,})" in text
     assert f"LOOM_KNOWLEDGE_SEARCH_RERANK_TOP` is {HEAD}" in text
     assert HEAD <= bound, "the shipped head takes the vector leg off its index read"
 

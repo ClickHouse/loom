@@ -32,7 +32,7 @@ from server.knowledge.app.knowledge_search import page_rows
 from server.knowledge.app.search_legs import fused_rows
 from server.knowledge.domain.chunking import chunk_context, rerank_excerpt
 from server.memory.app.rerank import common_shape_body
-from server.settings import Settings
+from server.settings import Settings, settings
 from tests.unit._docs_tables import table
 from tests.unit.clock_fake import ManualClock
 
@@ -219,7 +219,8 @@ def test_a_run_fetches_unreranked_heads_and_records_timings_only(
     # which keep the vector leg on its index read
     asked = page_rows(KnowledgeSearchInput.model_validate(wires.searches[0]), 0)
     assert asked == page_rows(KnowledgeSearchInput(org="acme", namespace="docs", query=QUERY), 40)
-    assert vi.candidate_count(fused_rows(asked)) <= vi.CANDIDATE_CEILING
+    per_row = settings.vector_hnsw_rescore_multiplier
+    assert vi.candidate_count(fused_rows(asked), per_row) <= settings.vector_index_candidate_ceiling
     # each head: five warm-up calls, then each query once
     assert [len(json.loads(r.content)["documents"]) for r in wires.ranked[::105]] == [20, 30, 40]
     assert {r.headers["authorization"] for r in wires.ranked} == {f"Bearer {TOKEN}"}
