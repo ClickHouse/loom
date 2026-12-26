@@ -58,10 +58,12 @@ export interface CollectionEntry {
   archived_on?: string | null;
   preferred_namespaces?: string[];
   archived_down_rank_factor?: number | null;
-  /** The namespaces an answer here reads when its request names none: whole to its admin,
-   *  else only those the caller reaches; absent from a server a release behind. */
+  /** The namespaces an answer here reads when its request names none: whole to its admin
+   *  outside an audience that narrows the request, else only those the caller reaches;
+   *  absent from a server a release behind. */
   assistant_default_namespaces?: string[];
-  /** Its attribution opt-out list, oldest first; null unless the caller administers it. */
+  /** Its attribution opt-out list, oldest first; null unless the caller administers it, and
+   *  under an audience that narrows the request. */
   attribution_opt_out?: OptOutEntry[] | null;
   /** "deny" when facet counts and group-by on its person facets are refused; null when it
    *  could not be read, absent from a server a release behind. */

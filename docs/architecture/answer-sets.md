@@ -75,8 +75,10 @@ namespaces than its admin chose.
 `namespace.get` and each `collection.list` entry serve the list. A caller who does not
 administer the namespace is served only the members it reaches, and so is an admin under
 an audience that narrows the request, so the setting never names a namespace its reader,
-or the audience, cannot read. `namespace.get` also serves the deployment's
-`assistant_max_namespaces`, so a client bounds a choice before it sends one.
+or the audience, cannot read. Only a caller served the whole set is served the
+attribution opt-out list too, so a client that edits the set can tell it holds every
+member. `namespace.get` also serves the deployment's `assistant_max_namespaces`, so a
+client bounds a choice before it sends one.
 
 ## Choosing the set
 

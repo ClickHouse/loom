@@ -7,7 +7,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from server.auth import namespace_labels, namespace_rows, sharing
+from server.auth import namespace_labels, namespace_rows, reach, sharing
 from server.auth.authz import check_authorized
 from server.auth.context import current_auth
 from server.auth.fail_closed import noting_failures
@@ -456,7 +456,13 @@ async def handle_collection_list(input: CollectionListInput) -> CollectionListOu
     else:
         roles = await sharing.roles(auth, input.org, page)
     authorized = [ns for ns in page if roles.get(ns) is not None]
-    administered = [ns for ns in authorized if (r := roles.get(ns)) is not None and r >= Role.ADMIN]
+    # As `namespace.get` serves them: an audience that narrows the request holds no admin's
+    # role, so it reads no opt-out list and each default set filtered.
+    administered = (
+        []
+        if reach.narrowed()
+        else [ns for ns in authorized if (r := roles.get(ns)) is not None and r >= Role.ADMIN]
+    )
     titles, counts, in_sessions, rules, page_settings, nested = await asyncio.gather(
         _titles(input.org, authorized),
         document_counts(input.org, authorized) if input.include_document_counts else _none(),
