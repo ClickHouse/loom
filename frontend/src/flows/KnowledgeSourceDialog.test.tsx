@@ -1677,8 +1677,12 @@ describe("RetireSourceDialog", () => {
   });
 
   // Fails when retiring a rolling source offers to keep its copies, which its terms do not
-  // allow once it is removed, or does not say they are deleted for good.
+  // allow once it is removed, does not say they are deleted for good, or says its documents
+  // can be restored.
   it("says a rolling source's copies are deleted for good and offers no choice", async () => {
+    vi.mocked(inspectKnowledgeSource).mockResolvedValueOnce({
+      decisions: { unfrozen: 5, frozen: 1 },
+    } as Awaited<ReturnType<typeof inspectKnowledgeSource>>);
     vi.mocked(removeKnowledgeSource).mockResolvedValue({
       name: "decks",
       documents_pending: 0,
@@ -1699,6 +1703,9 @@ describe("RetireSourceDialog", () => {
     );
     expect(screen.getByText(ROLLING_RETIRE_DESCRIPTION)).toBeInTheDocument();
     expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    await waitFor(() => expect(inspectKnowledgeSource).toHaveBeenCalledWith(NS, "decks", expect.anything()));
+    await act(async () => {}); // the inspect answer is read
+    expect(screen.queryByText(/can be restored/)).not.toBeInTheDocument();
     expect(await axeViolations(document.body)).toEqual([]);
     fireEvent.change(screen.getByLabelText(/to confirm/), { target: { value: "decks" } });
     fireEvent.click(screen.getByRole("button", { name: "Retire and delete copies" }));

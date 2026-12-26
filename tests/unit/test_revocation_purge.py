@@ -1337,14 +1337,17 @@ async def test_the_copies_are_found_at_every_home_a_worker_source_can_hold_them(
 async def test_is_rolling_reads_the_computed_rung(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when a worker source's mode is not its card's computed rung, or when a native
     source whose sync writes its copies under a window is not rolling, whatever its card
-    computes: a shared Drive source's card computes a lower rung while its words lack a
-    release's proof, and its copies are still kept only for the window."""
+    computes, to the purge or to a legal hold's warning (`rolling_ids`): a shared Drive
+    source's card computes a lower rung while its words lack a release's proof, and its
+    copies are still kept only for the window."""
     rung = "rolling"
     reads = 0
+    asked: list[str] = []
 
     async def computed(org: str, ns: str, srcs: Sequence[KnowledgeSource]) -> dict[str, Any]:
         nonlocal reads
         reads += 1
+        asked.extend(s.source_id for s in srcs)
         assert ch.decision_reads_var.get()
         if rung == "":
             raise RuntimeError("state unread")
@@ -1356,6 +1359,10 @@ async def test_is_rolling_reads_the_computed_rung(monkeypatch: pytest.MonkeyPatc
     assert await rp.is_rolling(_assigned()) is False
     shared = _src(credential_mode="shared", owner_subject="")
     assert await rp.is_rolling(shared) is True and reads == 2
+    # A hold naming both reads the card of the source under no window alone.
+    asked.clear()
+    assert await rp.rolling_ids([shared, _assigned(source_id="s-2")]) == {"s-1"}
+    assert asked == ["s-2"]
     # An attestation that sets no window: the card decides.
     attested = {"terms_attestation": {"at": "2026-01-01T00:00:00+00:00", "sha256": "0" * 64}}
     assert await rp.is_rolling(_src(kind_options=attested)) is False
@@ -1516,18 +1523,85 @@ async def test_each_cause_s_records_and_receipt_name_how_it_was_decided(
 
 async def test_a_removal_turns_a_pending_revocation_into_its_own(world: World) -> None:
     """Fails when a source removed while its revocation is pending leaves an entry whose
-    leg reads the retired row's mode, or when the removal moves the entry's times."""
+    leg reads the retired row's mode, or when the removal moves the entry's times or the
+    cause its records and receipt name, the revocation's."""
     await _queued(world, "drive/a")
     later = LEARNED + timedelta(minutes=5)
     assert await rp.queue(_src(), cause="source_removed", learned_at=later)
     entry = world.entry()
-    assert (entry.cause, entry.learned_at) == ("source_removed", LEARNED)
-    assert entry.due_by == LEARNED + timedelta(seconds=3600)
+    assert (entry.cause, entry.removal_cause) == ("source_removed", "credential_revoked")
+    assert (entry.learned_at, entry.due_by) == (LEARNED, LEARNED + timedelta(seconds=3600))
     world.src, world.rolling, world.mode_reads = _src(active=False), None, 0
     tally = await rp.run_leg(stop_at=1000.0)
     assert (tally.done, world.mode_reads) == (1, 0)
     [receipt] = world.receipts()
-    assert receipt["cause"] == "source_removed"
+    assert (receipt["cause"], receipt["mechanism"]) == ("credential_revoked", "revocation")
+
+
+async def test_a_removal_over_a_cut_walk_counts_what_the_walk_wrote(world: World) -> None:
+    """Fails when a removal that takes over a revocation whose walk a pass cut leaves the
+    records that walk wrote outside the entry: the receipt undercounts the copies removed
+    and purged, or the read receipts of the copies walked first are kept."""
+    copies = [f"drive/{n:03}" for n in range(rp.PURGE_SLICE + 5)]
+    await _queued(world, *copies)
+    world.slice_cost = 10.0
+    tally = await rp.run_leg(stop_at=10.0)
+    walked = f"drive/{rp.PURGE_SLICE - 1:03}"
+    assert tally.pending == 1 and world.entry().after_uri == walked
+    assert await rp.queue(_src(), cause="source_removed", learned_at=world.now)
+    entry = world.entry()
+    assert (entry.cause, entry.removal_cause, entry.after_uri) == (
+        "source_removed",
+        "credential_revoked",
+        walked,
+    )
+    world.src, world.rolling, world.mode_reads = _src(active=False), None, 0
+    world.slice_cost = 0.0
+    tally = await rp.run_leg(stop_at=1000.0)
+    assert (tally.done, world.mode_reads) == (1, 0)
+    assert {(r.cause, r.state) for r in world.records.values()} == {
+        ("credential_revoked", "purged")
+    }
+    [receipt] = world.receipts()
+    n = len(copies)
+    assert (receipt["removed"], receipt["purged"]) == (n, n)
+    deleted = [u for _, uris, _ in world.receipts_at for u in uris]
+    assert sorted(deleted) == copies
+
+
+async def test_a_removal_over_a_done_entry_follows_its_held_copies(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a removal queued over a done revocation whose copies a hold defers loses
+    them: its receipt leaves out the deferred copy and the hold that keeps it, or a release
+    after the removal's purge keeps the read receipts filed while the hold kept the copy."""
+    _finish_after_purge(world, monkeypatch)
+    await _queued(world, "drive/a", "drive/b")
+    world.held = {"drive/b"}
+    await rp.run_leg(stop_at=1000.0)
+    assert (world.entry().state, world.entry().deferred) == ("done", 1)
+    world.now += timedelta(hours=1)
+    assert await rp.queue(_src(), cause="source_removed", learned_at=world.now)
+    entry = world.entry()
+    assert (entry.state, entry.removal_cause, entry.deferred_since) == (
+        "pending",
+        "credential_revoked",
+        LEARNED,
+    )
+    world.src, world.rolling = _src(active=False), None
+    await rp.run_leg(stop_at=1000.0)
+    entry = world.entry()
+    assert (entry.state, entry.deferred, entry.hold_ids) == ("done", 1, (HOLD,))
+    receipt = world.receipts()[-1]
+    assert (receipt["deferred"], receipt["hold_ids"]) == (1, [HOLD])
+    world.records[NS, "drive/b"] = dataclasses.replace(
+        world.records[NS, "drive/b"], state="purged", changed_at=world.now + timedelta(hours=1)
+    )
+    world.now += timedelta(hours=2)
+    world.receipts_at.clear()
+    await rp.run_leg(stop_at=1000.0)
+    assert world.receipts_at == [(NS, ["drive/b"], False)]
+    assert (world.entry().state, world.entry().deferred) == ("done", 0)
 
 
 async def test_copies_a_removal_with_its_documents_removed_are_purged_on_its_records(

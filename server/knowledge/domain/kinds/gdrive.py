@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any, Final
 
-from server.core.datetimes import utc_now
+from server.core.datetimes import iso_seconds, utc_now
 from server.core.hashing import sha256_text
 from server.knowledge.domain import rolling
 from server.knowledge.domain.kinds.base import (
@@ -89,7 +89,7 @@ def _attestation(value: Any) -> object:
         raise ValueError
     if not reference.strip():
         return REMOVE
-    return {"at": utc_now().replace(microsecond=0).isoformat(), "sha256": sha256_text(reference)}
+    return {"at": iso_seconds(utc_now()), "sha256": sha256_text(reference)}
 
 
 # An org admin's record of the content owner's written permission to keep the source's

@@ -6,11 +6,12 @@ A trigger that learns of a revocation (a connected account stopped, a shared cre
 token refused on two sync turns far enough apart, a worker's report that its access was
 withdrawn) or of a rolling source's removal, after which its terms keep no copy, queues
 the source under the sources lease it holds (`queue`): only a source that is rolling
-(`is_rolling`: a native source under a window, or one whose card computes the rung
+(`rolling_ids`: a native source under a window, or one whose card computes the rung
 `rolling`), or whose mode cannot be read then, and once. An entry already pending
-keeps its earlier time and its walk, and takes the newer registry row a second revocation
-came from, with the homes that row reaches, and a removal's cause. The entry is due
-`rolling_revocation_purge_s` after Loom learned of the revocation or removal.
+keeps its earlier time, its walk and the cause of the records it wrote, and takes the
+newer registry row a second revocation came from, with the homes that row reaches, and a
+removal's cause. The entry is due `rolling_revocation_purge_s` after Loom learned of the
+revocation or removal.
 
 The governance worker runs the leg first in each pass (`run_leg`). It reads the queue in key
 order, a page at a time, takes each page's entries by `due_by`, and starts no entry past its
@@ -26,9 +27,10 @@ its own fields. Otherwise the leg walks the copies the source's sync wrote at ea
 homes (one a newer row adds meanwhile included), retired ones included but, by a name's
 tag, not those deleted before the registration (an earlier registration's of the name),
 `PURGE_SLICE` at a time. Each slice is privacy removed with the entry's removal cause
-(`removal_cause`: `source_removed` for a removal, else `credential_revoked`; a held address
-gets a `deferred` record with its hold numbers), then purged with the vector window closing
-by the entry's `due_by`. Once the walk is over, the records a purge left `removed` are
+(`Revocation.removal_cause`: `source_removed` for an entry a removal queued, else
+`credential_revoked`, set when the entry is written new; a held address gets a `deferred`
+record with its hold numbers), then purged with the vector window closing by the entry's
+`due_by`. Once the walk is over, the records a purge left `removed` are
 purged again. The leg holds the sources lease `queue` runs under only for each decision on
 an entry and each write of it, which it makes over the stored entry read again, so a
 revocation queued meanwhile is kept.
@@ -88,7 +90,7 @@ from server.knowledge.store import document_purge as purge_store
 from server.knowledge.store import document_removals as removals_store
 from server.knowledge.store import revocation_queue as queue_store
 from server.knowledge.store import sources as sources_store
-from server.knowledge.store.revocation_queue import Cause, Revocation, removal_cause
+from server.knowledge.store.revocation_queue import Cause, Revocation, removal_cause_of
 from server.memory.app import read_receipts as receipts
 from server.memory.app.provenance import writer_actor
 from server.observability import audit
@@ -154,26 +156,27 @@ class Tally:
 
 
 async def rolling_ids(srcs: Sequence[KnowledgeSource]) -> frozenset[str]:
-    """The ids of `srcs`, sources of one namespace, whose card computes the rung `rolling`,
-    active or not (`catalog.computed_rungs`), read together as decision statements: a
-    purge is decided by them. Raises when their sync states or modes cannot be read."""
+    """The ids of `srcs`, sources of one namespace, whose copies are rolling: a native
+    source whose sync turn writes them under a window (`rolling.rolling_of`), whatever its
+    card computes, since a card whose words a release does not prove computes a lower rung
+    while its copies are still kept only for the window; and one whose card computes the
+    rung `rolling`, active or not (`catalog.computed_rungs`), the others' read together as
+    decision statements: a purge is decided by them. Raises when their sync states or
+    modes cannot be read."""
     from server.knowledge.app import catalog  # in-body: catalog's imports reach this module
 
-    if not srcs:
-        return frozenset()
+    windowed = {s.source_id for s in srcs if rolling_of(s) is not None}
+    carded = [s for s in srcs if s.source_id not in windowed]
+    if not carded:
+        return frozenset(windowed)
     with sequential_reads(), decision_reads():
-        rungs = await catalog.computed_rungs(srcs[0].org, srcs[0].namespace, srcs)
-    return frozenset(i for i, rung in rungs.items() if rung.name == "rolling")
+        rungs = await catalog.computed_rungs(carded[0].org, carded[0].namespace, carded)
+    return frozenset(windowed | {i for i, rung in rungs.items() if rung.name == "rolling"})
 
 
 async def is_rolling(src: KnowledgeSource) -> bool | None:
-    """Whether the source's copies are rolling: a native source whose sync turn writes them
-    under a window (`rolling.rolling_of`), whatever its card computes, since a card whose
-    words a release does not prove computes a lower rung while its copies are still kept
-    only for the window; else whether its card computes the rung `rolling`
-    (`rolling_ids`). None when its sync state or mode cannot be read."""
-    if rolling_of(src) is not None:
-        return True
+    """Whether the source's copies are rolling (`rolling_ids`); None when its sync state
+    or mode cannot be read."""
     try:
         return src.source_id in await rolling_ids([src])
     except Exception as e:  # noqa: BLE001 — an unread mode decides nothing; the caller keeps the entry
@@ -212,12 +215,12 @@ async def queue(src: KnowledgeSource, *, cause: Cause, learned_at: datetime) -> 
     time and its walk, and takes `src`'s row and the homes it reaches when the row is
     newer: an access switch since can have synced copies to a home the entry does not
     name. A removal (`source_removed`, queued while the row is still active) turns a
-    pending entry's cause to its own, the earlier time and bound kept, since the leg
-    reads no removed source's mode again. A new entry over a done one whose copies a hold
-    still defers takes over the following of their release (`_clean_released`): its
-    homes, the time its deferred records count from and the time its released copies'
-    receipts are owed from. A source that is not rolling is left to the restorable
-    retirement its trigger queued."""
+    pending entry's cause to its own, the earlier time, bound, walk and removal cause
+    kept, since the leg reads no removed source's mode again. A new entry over a done one
+    whose copies a hold still defers takes over the following of their release
+    (`_clean_released`): its homes, its removal cause, the time its deferred records
+    count from and the time its released copies' receipts are owed from. A source that
+    is not rolling is left to the restorable retirement its trigger queued."""
     rolling = await is_rolling(src)
     if rolling is False:
         return False
@@ -259,6 +262,8 @@ async def queue(src: KnowledgeSource, *, cause: Cause, learned_at: datetime) -> 
         cause=cause,
         learned_at=learned,
         due_by=learned + timedelta(seconds=int(settings.rolling_revocation_purge_s)),
+        # The done entry's deferrals are found by the cause its records name.
+        removal_cause=held.removal_cause if held else removal_cause_of(cause),
         mode_read=rolling is True,
         row_version=src.version,
         released_since=(held.released_since or held.learned_at) if held else None,
@@ -533,7 +538,7 @@ async def _walk(
     if (judged := await _judged(entry, tally)) is None:
         return None
     entry, src = judged
-    cause = removal_cause(entry)
+    cause = entry.removal_cause
     decided = document_removals.decided_for(src, MECHANISM_OF_CAUSE[cause])
     registered = _registered(entry, src)
     # A home a revocation from a newer row adds while the walk runs is walked too
@@ -600,7 +605,7 @@ async def _removed_records(entry: Revocation, home: str, uris: Sequence[str]) ->
     """The newest record of the entry's cause of each of `uris` in state `removed`: what
     the slice's removal wrote, or a run before it that stopped short of its purge."""
     hashes = [address_sha256(u) for u in uris]
-    found = await removals_store.records_of_cause(entry.org, home, hashes, removal_cause(entry))
+    found = await removals_store.records_of_cause(entry.org, home, hashes, entry.removal_cause)
     return [r for r in found.values() if r.state == "removed"]
 
 
@@ -614,7 +619,7 @@ async def _purge_left(entry: Revocation, home: str, purges: _PassPurges, tally: 
         entry.org,
         home,
         state="removed",
-        cause=removal_cause(entry),
+        cause=entry.removal_cause,
         source_name=entry.name,
         after=after,
         limit=PURGE_SLICE,
@@ -690,7 +695,7 @@ async def _state_counts(entry: Revocation, home: str) -> Counter[str]:
         await removals_store.state_counts(
             entry.org,
             home,
-            cause=removal_cause(entry),
+            cause=entry.removal_cause,
             source_name=entry.name,
             since=entry.learned_at,
         )
@@ -699,7 +704,7 @@ async def _state_counts(entry: Revocation, home: str) -> Counter[str]:
         earlier = await removals_store.state_counts(
             entry.org,
             home,
-            cause=removal_cause(entry),
+            cause=entry.removal_cause,
             source_name=entry.name,
             since=entry.deferred_since,
         )
@@ -720,7 +725,7 @@ async def _deferring_holds(entry: Revocation) -> tuple[int, ...]:
             await removals_store.deferring_holds(
                 entry.org,
                 home,
-                cause=removal_cause(entry),
+                cause=entry.removal_cause,
                 source_name=entry.name,
                 since=entry.deferred_since or entry.learned_at,
             )
@@ -783,7 +788,7 @@ async def _released_receipts(entry: Revocation, tally: Tally) -> None:
     began = utc_now()
     since = entry.released_since or entry.learned_at
     if not await removals_store.changed_since(
-        entry.org, entry.homes, cause=removal_cause(entry), source_name=entry.name, since=since
+        entry.org, entry.homes, cause=entry.removal_cause, source_name=entry.name, since=since
     ):
         return
     # Counted before the delete: an entry counting none deferred leaves the held page with
@@ -821,7 +826,7 @@ async def _delete_released(entry: Revocation, since: datetime) -> None:
         while page := await removals_store.source_addresses(
             entry.org,
             home,
-            cause=removal_cause(entry),
+            cause=entry.removal_cause,
             source_name=entry.name,
             since=since,
             after=after,
@@ -850,7 +855,7 @@ async def _delete_receipts(entry: Revocation, stop_at: float) -> Revocation | No
         while page := await removals_store.source_addresses(
             entry.org,
             home,
-            cause=removal_cause(entry),
+            cause=entry.removal_cause,
             source_name=entry.name,
             since=entry.learned_at,
             after=entry.receipts_after,
@@ -949,7 +954,7 @@ async def _receipt(entry: Revocation) -> None:
     read the audit log, naming the entry's removal cause and its mechanism. Raises when
     the row is not written: the entry stays pending."""
     assert entry.done_at is not None
-    cause = removal_cause(entry)
+    cause = entry.removal_cause
     subject = removals.receipt_subject(
         source=entry.name,
         source_id=entry.source_id,

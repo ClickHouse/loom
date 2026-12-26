@@ -1,0 +1,36 @@
+{
+  "op": "knowledge.suites.get",
+  "answer": {
+    "found": true,
+    "revision": 2,
+    "memory_keys": [],
+    "memory_key_prefixes": [],
+    "source_uris": [],
+    "source_uri_prefixes": ["decks/"],
+    "cases": [
+      {
+        "case_id": "deck-review",
+        "kind": "expect",
+        "prompt": "Which slides open the quarterly review deck?",
+        "expectation": "The revenue summary, then the roadmap.",
+        "withdrawn": "",
+        "origin": [],
+        "pins": [
+          {
+            "kind": "document_revision",
+            "namespace": "",
+            "key": "decks/quarterly-review",
+            "path": "",
+            "revision": "3",
+            "digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          }
+        ]
+      }
+    ],
+    "written_by": "human:e2e@example.com",
+    "written_at": "2026-11-20T09:00:00Z",
+    "drafts": [],
+    "required": false,
+    "drifted": ["deck-review"]
+  }
+}

@@ -1458,8 +1458,11 @@ export function RetireSourceDialog({
           <RemovalAskFields value={asked} onChange={setAsked} disabled={busy} />
         </>
       )}
-      {/* What a restorable retirement does to the decisions; a removal for good restores nothing. */}
-      {retireDocuments && !forGood && decisions && <p className="text-sm text-text-muted">{decisions}</p>}
+      {/* What a restorable retirement does to the decisions; a removal for good, or a rolling
+          source's purge, restores nothing. */}
+      {retireDocuments && !forGood && !removalPurges && decisions && (
+        <p className="text-sm text-text-muted">{decisions}</p>
+      )}
       {/* The documents stay: the retention that would have deleted them ends with the source. */}
       {!retireDocuments &&
         retireRetentionLines(retentionDays, pendingChanges).map((line) => (

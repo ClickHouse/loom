@@ -1,0 +1,176 @@
+{
+  "op": "knowledge.source.list",
+  "answer": {
+    "enabled": true,
+    "sources": [
+      {
+        "name": "acme-decks",
+        "kind": "gdrive",
+        "credential_mode": "shared",
+        "access": "namespace",
+        "config": {},
+        "created_by": "e2e@example.com",
+        "created_at": "2026-11-01T00:00:00Z",
+        "items": [
+          {
+            "type": "folder",
+            "id": "1AbCdEfGhIjKlMnOp"
+          }
+        ],
+        "kind_options": {
+          "author_tags": null,
+          "include_comments": false,
+          "rolling_days": 28,
+          "rolling_rederive": true,
+          "terms_attestation": null
+        },
+        "terms_attested_at": "",
+        "removal_purges": true,
+        "paused": false,
+        "sync": {
+          "requested_at": "",
+          "last_synced_at": "2026-12-01T09:30:00Z",
+          "status": "ok",
+          "documents_seen": 12,
+          "changed": 12,
+          "removed": 0,
+          "unconverted": 0,
+          "unconverted_reasons": {},
+          "skipped": 0,
+          "error": "",
+          "max_derived_age_s": 2160000
+        },
+        "contract": {
+          "version": 2,
+          "engine": "native",
+          "spec_digest": "",
+          "words": {
+            "listing": {
+              "declared": true,
+              "proven": true,
+              "proven_at": null,
+              "reason": ""
+            },
+            "search": {
+              "declared": false,
+              "proven": false,
+              "proven_at": null,
+              "reason": ""
+            },
+            "revisions": {
+              "declared": true,
+              "proven": true,
+              "proven_at": null,
+              "reason": ""
+            },
+            "removal_evidence": {
+              "declared": true,
+              "proven": true,
+              "proven_at": null,
+              "reason": ""
+            },
+            "subscriptions": {
+              "declared": true,
+              "proven": false,
+              "proven_at": null,
+              "reason": "no_release_proof"
+            },
+            "list_changes": {
+              "declared": true,
+              "proven": true,
+              "proven_at": null,
+              "reason": ""
+            },
+            "complete_enumeration": {
+              "declared": true,
+              "proven": false,
+              "proven_at": null,
+              "reason": "no_release_proof"
+            },
+            "document_permissions": {
+              "declared": true,
+              "proven": true,
+              "proven_at": null,
+              "reason": ""
+            },
+            "identities": {
+              "declared": true,
+              "proven": false,
+              "proven_at": null,
+              "reason": "no_release_proof"
+            },
+            "service_auth": {
+              "declared": true,
+              "proven": false,
+              "proven_at": null,
+              "reason": "no_release_proof"
+            },
+            "live_ops": {
+              "declared": true,
+              "proven": false,
+              "proven_at": null,
+              "reason": "no_release_proof"
+            },
+            "relations": {
+              "declared": false,
+              "proven": false,
+              "proven_at": null,
+              "reason": ""
+            },
+            "facets": {
+              "declared": false,
+              "proven": false,
+              "proven_at": null,
+              "reason": ""
+            }
+          },
+          "lag_bounds": {
+            "content_s": 2700,
+            "permissions_s": 3600,
+            "discoverability_s": 3600,
+            "deletion_s": 259200
+          },
+          "terms": {
+            "storage": "bounded",
+            "bounded_days": 30,
+            "note": ""
+          },
+          "credential_mode": "service",
+          "data_sets": [
+            {
+              "name": "documents",
+              "mode": {
+                "computed": {
+                  "name": "none",
+                  "days": null,
+                  "ttl_s": null
+                },
+                "capability_ceiling": {
+                  "name": "none",
+                  "days": null,
+                  "ttl_s": null
+                },
+                "terms_ceiling": {
+                  "name": "rolling",
+                  "days": 30,
+                  "ttl_s": null
+                },
+                "admin_choice": {
+                  "name": "rolling",
+                  "days": 28,
+                  "ttl_s": null
+                },
+                "missing": ["live_ops"]
+              }
+            }
+          ],
+          "deletion_lag_action": "flag",
+          "qualification": null,
+          "qualify_requested_at": null,
+          "link_pattern": null,
+          "revision": null
+        }
+      }
+    ]
+  }
+}

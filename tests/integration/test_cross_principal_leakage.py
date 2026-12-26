@@ -9447,6 +9447,184 @@ def test_a_revocation_purge_is_shown_only_where_its_sources_sync_block_is(
     assert r.status_code in (403, 404) and name not in r.text, r.text[:200]
 
 
+def test_a_terms_attestation_on_another_namespaces_source_answers_as_missing(
+    control_plane_url, mint_test_token
+) -> None:
+    """`knowledge.source.update` with a terms attestation names a Drive source by name.
+    Fails when an admin or a writer of namespace B, naming A's source from B, is answered
+    anything but what a name no source holds gets, above all the org admin refusal, which
+    would confirm the source; or when A's namespace admin, who reads the source, is not
+    refused that way."""
+    from server.knowledge.domain.sources import KnowledgeSource
+    from server.knowledge.store import sources
+
+    org, tag = unique_org("terms-leak"), uuid.uuid4().hex[:6]
+    ns_a, ns_b, name = f"drive-a-{tag}", f"drive-b-{tag}", f"decks-{tag}"
+
+    async def seeded() -> None:
+        src = KnowledgeSource(
+            org=org, namespace=ns_a, name=name, kind="gdrive", source_id=str(uuid.uuid4())
+        )
+        await sources.insert_source(src)
+
+    _in_process.run(seeded)
+
+    def token(role: str, ns: str) -> str:
+        return mint_test_token(org=org, namespaces=[ns], roles=[role], subject=f"{role}-{ns}")
+
+    def attest(who: str, namespace: str, source: str) -> httpx.Response:
+        body: dict[str, Any] = {"org": org, "namespace": namespace, "name": source}
+        body |= {"kind_options": {"terms_attestation": {"reference": "contract 12"}}}
+        return _post(control_plane_url, who, "knowledge.source.update", body)
+
+    random = f"decks-{uuid.uuid4().hex[:6]}"
+    for who in (token("admin", ns_b), token("writer", ns_b)):
+        theirs, absent = attest(who, ns_b, name), attest(who, ns_b, random)
+        assert theirs.status_code == absent.status_code == 404, theirs.text[:300]
+        assert theirs.json()["detail"]["code"] == "SOURCE_NOT_FOUND", theirs.text[:300]
+        assert "org_admin_required" not in theirs.text, theirs.text[:300]
+        assert theirs.text.replace(name, "<n>") == absent.text.replace(random, "<n>")
+    # Positive control: A's namespace admin reads the source, and is no org admin.
+    refused = attest(token("admin", ns_a), ns_a, name)
+    assert refused.status_code == 403, refused.text[:300]
+    assert refused.json()["detail"]["reason"] == "org_admin_required", refused.text[:300]
+
+
+def test_a_pin_of_another_namespaces_rolling_document_is_refused_before_any_read(
+    control_plane_url, mint_test_token
+) -> None:
+    """A suite pin may name a document of a rolling source's, which a publish refuses
+    (`pin_rolling`) once it read the document's terms. Fails when a pin that names B's
+    rolling document from A's suite is refused that way, which would confirm the
+    document, rather than as naming another namespace (`pin_outside_namespace`) before
+    any read; when either refusal names B or the document; or when the same key without
+    a namespace is answered other than a key nobody holds."""
+    from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
+    from server.knowledge.app import writes
+    from server.knowledge.domain import rolling
+    from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, source_tag
+    from server.memory.domain.provenance import pipeline_actor
+
+    org, tag = unique_org("pin-leak"), uuid.uuid4().hex[:6]
+    ns_a, ns_b = f"suite-a-{tag}", f"drive-b-{tag}"
+    uri = f"https://docs.example.com/presentation/d/deck-{tag}/edit"
+
+    async def copied() -> None:
+        with pipeline_actor(SYNC_WORKER_ACTOR):
+            out = await writes.handle_knowledge_upsert(
+                KnowledgeUpsertInput(
+                    org=org,
+                    namespace=ns_b,
+                    source_uri=uri,
+                    content="The quarterly review moves to the second week.",
+                    title="Quarterly review",
+                    tags=[source_tag("decks")],
+                    metadata={
+                        "source_kind": "gdrive",
+                        "source_name": "decks",
+                        "source_revision": "2026-01-01T00:00:00.000Z",
+                        "ingested_from": f"file-{tag}",
+                        "source_terms": rolling.TERMS,
+                        "derived_at": datetime.now(UTC).isoformat(),
+                    },
+                    source_class="imported",
+                ),
+                review_route="internal:source-sync",
+            )
+        assert out.written, out
+
+    _in_process.run(copied)
+
+    def refused(ns: str, pin: dict[str, str]) -> dict[str, Any]:
+        admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject=f"admin-{ns}")
+        case = {
+            "case_id": "deck-review",
+            "kind": "expect",
+            "prompt": "When is the quarterly review?",
+            "expectation": "The second week.",
+            "pins": [pin],
+        }
+        body: dict[str, Any] = {
+            "org": org,
+            "namespace": ns,
+            "suite": "decks",
+            "expected_revision": 0,
+        }
+        body |= {"memory_keys": ["decks/review"], "memory_key_prefixes": [], "cases": [case]}
+        r = _post(control_plane_url, admin, "knowledge.suites.publish", body)
+        assert r.status_code == 422, r.text[:300]
+        detail: dict[str, Any] = r.json()["detail"]
+        return detail
+
+    # Positive control: B's own suite is refused the pin once it read the terms.
+    held = refused(ns_b, {"kind": "document_revision", "key": uri})
+    assert (held["reason"], held["field"]) == ("pin_rolling", "pins[0].key"), held
+    outside = refused(ns_a, {"kind": "document_revision", "namespace": ns_b, "key": uri})
+    assert (outside["reason"], outside["field"]) == (
+        "pin_outside_namespace",
+        "pins[0].namespace",
+    ), outside
+    assert ns_b not in json.dumps(outside) and uri not in json.dumps(outside)
+    there = refused(ns_a, {"kind": "document_revision", "key": uri})
+    nowhere = refused(ns_a, {"kind": "document_revision", "key": f"{uri}-gone"})
+    assert there["reason"] == nowhere["reason"] == "pin_not_found", there
+    assert json.dumps(there).replace(uri, "<k>") == json.dumps(nowhere).replace(
+        f"{uri}-gone", "<k>"
+    )
+
+
+def test_a_purge_receipt_is_listed_only_to_readers_of_its_namespaces_audit(
+    control_plane_url, mint_test_token
+) -> None:
+    """The `knowledge.source.copies_purged` receipt the revocation leg files in a
+    source's namespace, which Audit log → Erasures → Source purges lists. Fails when an
+    admin of namespace B is listed it, naming A or not, or when A's admin is not."""
+    from server.knowledge.app import revocation_purge
+    from server.knowledge.domain.removals import COPIES_PURGED
+    from server.knowledge.store.revocation_queue import Revocation
+
+    org, tag = unique_org("receipt-leak"), uuid.uuid4().hex[:6]
+    ns_a, ns_b, name = f"drive-a-{tag}", f"drive-b-{tag}", f"decks-{tag}"
+    learned = datetime.now(UTC).replace(microsecond=0)
+    entry = Revocation(
+        org=org,
+        namespace=ns_a,
+        name=name,
+        source_id=str(uuid.uuid4()),
+        kind="gdrive",
+        homes=(ns_a,),
+        tag=f"source:{name}",
+        prefix="",
+        cause="credential_revoked",
+        learned_at=learned,
+        due_by=learned + timedelta(hours=1),
+        state="done",
+        removed=12,
+        purged=12,
+        done_at=learned + timedelta(minutes=5),
+    )
+    _in_process.run(lambda: revocation_purge._receipt(entry))
+
+    def listed(token: str, **scope: str) -> list[dict[str, Any]]:
+        body = {"org": org, "event_type": COPIES_PURGED, **scope}
+        r = _post(control_plane_url, token, "audit.list", body)
+        assert r.status_code == 200, r.text[:300]
+        return list(r.json()["rows"])
+
+    admin_a = mint_test_token(org=org, namespaces=[ns_a], roles=["admin"], subject="ada")
+    admin_b = mint_test_token(org=org, namespaces=[ns_b], roles=["admin"], subject="ben")
+    # Positive control: A's admin is listed the receipt, by namespace and org-wide.
+    for scope in ({"namespace": ns_a}, {}):
+
+        def shown(scope: dict[str, str] = scope) -> list[dict[str, Any]]:
+            return listed(admin_a, **scope)
+
+        (row,) = wait_until(shown, description="the receipt listed")
+        assert json.loads(row["subject"])["source"] == name, row
+    for scope in ({"namespace": ns_a}, {"namespace": ns_b}, {}):
+        assert listed(admin_b, **scope) == [], scope
+
+
 def test_a_spec_summary_reads_only_the_reports_of_the_callers_namespace(
     control_plane_url, seed, mint_test_token, worker_source_org
 ) -> None:

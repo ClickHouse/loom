@@ -6875,14 +6875,32 @@ def test_a_listing_refusal_or_an_attested_source_queues_no_purge(
     assert attested.queued == []
 
 
-def test_below_the_gate_a_revoked_rolling_source_queues_no_purge(
+def test_below_the_gate_a_refused_token_runs_no_clock(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the purge is queued while an earlier build's leg, which reads a shared
-    source's card rather than its window, may end the entry `not_rolling`: the turn still
-    reads revoked."""
+    """Fails when a refused token starts the clock, or queues the purge, while an earlier
+    build serves: its leg reads a shared source's card rather than its window and would
+    end the entry `not_rolling`, and it shows a running clock as a chat source's deletion
+    date."""
     r = _Revoked(world, monkeypatch)
     r.below.add(source_sync.TERMS_ATTESTATION_MIGRATION)
-    r.turn_at(0)
-    assert r.turn_at(10)["status"] == "credential_revoked"
+    assert "revoked_since" not in r.turn_at(0)
+    assert r.turn_at(10)["status"] == "credential_invalid"
     assert r.queued == []
+
+
+def test_a_source_that_stops_rolling_clears_its_clock(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the clock of a source attested with no window outlives the attestation,
+    so that once the attestation is withdrawn a single refused exchange reads revoked and
+    queues a purge learned, and due, at the stale time."""
+    r = _Revoked(world, monkeypatch)
+    assert r.turn_at(0)["revoked_since"] == T0.isoformat()
+    (src,) = world.sources
+    world.sources = [dataclasses.replace(src, kind_options=ATTESTED)]
+    assert r.turn_at(5).get("revoked_since", "") == ""
+    world.sources = [src]
+    again = r.turn_at(60)
+    assert again["revoked_since"] == (T0 + timedelta(minutes=60)).isoformat()
+    assert again["status"] == "credential_invalid" and r.queued == []

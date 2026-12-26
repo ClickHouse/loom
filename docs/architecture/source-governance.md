@@ -1617,10 +1617,12 @@ Nor does a reconnect under the same provider identity, which stops the old accou
 its owner still grants the credential: the stopped sources keep their restorable
 retirement. Each trigger first queues the source's restorable retirement, and writes the
 revocation entry only when the source is rolling, or when its mode cannot be read
-(`revocation_purge.is_rolling`): a native source whose sync writes its copies under a
-window (`rolling.rolling_of`), whatever its card computes, or another whose card computes
-the rung `rolling`. A shared Drive source's card in a team namespace computes `none` while
-a release does not prove its words, and its copies are still kept only for the window. An entry already pending keeps its earlier time and its walk; a revocation
+(`revocation_purge.rolling_ids`, which a legal hold's placement warning reads too): a
+native source whose sync writes its copies under a window (`rolling.rolling_of`), whatever
+its card computes, or another whose card computes the rung `rolling`. A shared Drive
+source's card in a team namespace computes `none` while a release does not prove its
+words, and its copies are still kept only for the window. An entry already pending keeps
+its earlier time, its walk and the cause its records name; a revocation
 from a newer registry row (the source assigned again since) moves the entry to that row
 and adds the homes that row reaches after the entry's own, so copies synced to a mirror
 since are walked too. The leg takes the same lease for each decision on an entry and each
@@ -1635,7 +1637,9 @@ trigger's principal.
 
 A shared Drive source's turn runs the revoked-token clock on what the folder store's token
 endpoint answers its credential (`source_sync.rolling_revocation`): a refusal starts
-`revoked_since` or keeps it running, and a token clears it. A listing's or a file's 401 or
+`revoked_since` or keeps it running, and a token clears it, as does a refusal of a source
+no longer rolling (one attested with no window), so a source that rolls again starts a new
+clock. A listing's or a file's 401 or
 403 is an item's access and leaves the clock as it is, and so does a turn whose token step
 got no answer. A refused turn ends `credential_invalid` until the clock has run 10
 minutes, or a quarter of `LOOM_ROLLING_REVOCATION_PURGE_S` when that is less
@@ -1645,13 +1649,20 @@ queues the entry, learned at the first refusal, once per run of the clock: an en
 run already queued, done or not, is not queued again. A mirrored source keeps its clock in
 the namespace's sync state, since a refused turn knows no mirror. Removing a rolling source
 queues its entry before the row is retired, learned at the removal: its terms keep no copy
-once it is removed, and the answer's `copies` reads `purging`. A removal turns a pending
-entry's cause to `source_removed`, keeping its time and bound. The leg never reads a
-removed source's mode again: it was read under the removal's lease while the row was
-active. Both triggers wait for every live process to run the build that reads a source as
-rolling by its window and finishes such an entry
-([rolling upgrades](rolling-upgrades.md), rule 886); until then a removal retires the
-source restorably and the rolling sweep removes its copies at their expiry age.
+once it is removed, and the answer's `copies` reads `purging`. A namespace source's copies
+stay readable until the leg's next pass removes them, within
+`LOOM_ROLLING_REVOCATION_PURGE_S` of the removal, unless the removal asks
+`delete_documents`: they have no restorable retirement to hide them sooner (a mirrored
+source's copies have one, which its removal queues as before), and a removal for good asks
+a reason and a requester that the terms' purge does not need, so the dashboard's retire
+dialog sends none. A removal turns a pending entry's cause to `source_removed`, keeping
+its time, its bound, its walk and the cause its records name, the revocation's, which its
+receipt names too. The leg never reads a removed source's mode again: it was read under
+the removal's lease while the row was active. The removal's entry and the refused token's
+clock wait for every live process to run the build that reads a source as rolling by its
+window and finishes such an entry ([rolling upgrades](rolling-upgrades.md), rule 886);
+until then a removal retires the source as before, the rolling sweep removes its copies at
+their expiry age, and a refused token's turn ends `credential_invalid` with no clock.
 
 A Drive source's terms attestation (`kind_options.terms_attestation`, which an org admin
 records with the content owner's written permission) lifts its kind's 30-day limit: its
@@ -1699,9 +1710,12 @@ member's and is not walked). A walk by the name's tag leaves a copy deleted befo
 source was registered: the tag also marks what an earlier source of the name retired, and
 `add` refuses the name while one of those is live, as the removal for good bounds its
 restorable deletions. Each slice goes through `document_removals.privacy_remove` with
-cause `credential_revoked` and mechanism `revocation` (a removal's entry: cause and
+cause `credential_revoked` and mechanism `revocation` (an entry a removal queued: cause and
 mechanism `source_removed`, so a copy a removal with its documents already recorded keeps
-that record), then
+that record). The entry keeps that cause from when it is written new: every read of its
+records (the slice's, those left `removed`, the counts, the holds and the receipts'
+addresses) is keyed on it, so the records a revocation's walk wrote stay the entry's once
+a removal takes it over. Then
 `document_removals.purge_batch` purges its records with the vector window closing at the
 entry's `due_by`. After the walk, records a purge left `removed` are purged again.
 
@@ -1728,8 +1742,9 @@ pass resumes (its receipts delete cut by the share, a home added since its walk,
 that failed) deletes the same way the receipts of each copy released since the earlier
 pass began it: the finished entry looks for changes only from the start of the finish that
 wrote it. A revocation queued over a done entry that still counts deferred copies writes a
-new entry that takes over following their release: it keeps the done entry's homes, counts
-its deferred records from that entry's learned time and, as a resumed finish does, deletes
+new entry that takes over following their release: it keeps the done entry's homes and the
+cause its records name, counts its deferred records from that entry's learned time and, as
+a resumed finish does, deletes
 the receipts of the copies released since that entry last looked.
 
 The records of what the leg purged are written once it has walked every entry it reached. A

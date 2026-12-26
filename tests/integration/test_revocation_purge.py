@@ -10,7 +10,8 @@ and a source whose worker reads its upstream again after being assigned again ca
 purge; and an older build's retirement page never reads the entry.
 
 A Drive source read through a connected account computes `rolling(28)`, its default window
-within its kind's terms, and an assigned source whose stored report proves `listing` and `service_auth`
+within its kind's terms, a Drive source whose terms an org admin attested with no window
+keeps its copies as any source, and an assigned source whose stored report proves `listing` and `service_auth`
 alone computes `rolling`. A connected source's copies are written in this process as the
 sync worker writes them, an assigned source's by its worker's uploads, and the leg runs in
 this process over this test's entry alone (`_leg`: the entry walked, the pass's records
@@ -76,6 +77,8 @@ _COMMIT = "knowledge.source.worker.commit"
 # computes `rolling`.
 _ROLLING_WORDS = ("listing", "service_auth")
 _PAGES = [{"id": "page-1"}, {"id": "page-2"}]
+# A terms attestation with no `rolling_days`: the source has no window.
+_ATTESTED = {"terms_attestation": {"at": "2026-01-01T00:00:00+00:00", "sha256": "0" * 64}}
 
 
 @pytest.fixture(autouse=True)
@@ -172,9 +175,10 @@ def _access_revoked(url: str, mint: Any, worker: str, org: str) -> None:
     assert ended.status_code == 200, ended.text[:300]
 
 
-async def _rolling_source(org: str, ns: str, *, mode: str = "connected") -> KnowledgeSource:
+async def _rolling_source(org: str, ns: str, *, attested: bool = False) -> KnowledgeSource:
     """A Drive source of `ns` read through OWNER's connected account, as stored: its card
-    computes `rolling(28)`; with `mode` "shared" it computes no rung that keeps copies."""
+    computes `rolling(28)`; `attested`, it holds a terms attestation with no window, and
+    is not rolling."""
     await source_store.insert_source(
         KnowledgeSource(
             org=org,
@@ -182,15 +186,16 @@ async def _rolling_source(org: str, ns: str, *, mode: str = "connected") -> Know
             name=NAME,
             kind="gdrive",
             source_id=str(uuid.uuid4()),
-            credential_mode=mode,
-            owner_subject=OWNER if mode == "connected" else "",
-            connection_id=connected_accounts._next_connection() if mode == "connected" else "",
+            credential_mode="connected",
+            owner_subject=OWNER,
+            connection_id=connected_accounts._next_connection(),
             created_by=OWNER,
+            kind_options=_ATTESTED if attested else {},
         )
     )
     src = await source_store.latest_source(org, ns, NAME)
     assert src is not None
-    assert await revocation_purge.is_rolling(src) is (mode == "connected")
+    assert await revocation_purge.is_rolling(src) is not attested
     return src
 
 
@@ -466,18 +471,18 @@ async def test_a_source_that_is_not_rolling_keeps_its_copies(
     org, ns = _scope("revnotroll")
     other = f"{ns}-b"
     api = _Api(control_plane_url, mint_test_token, org, other)
-    shared = await _rolling_source(org, ns, mode="shared")
+    attested = await _rolling_source(org, ns, attested=True)
     learned = datetime.now(UTC)
-    assert not await revocation_purge.queue(shared, cause="credential_revoked", learned_at=learned)
-    assert await _entry(shared) is None
+    assert not await revocation_purge.queue(
+        attested, cause="credential_revoked", learned_at=learned
+    )
+    assert await _entry(attested) is None
 
     src = await _rolling_source(org, other)
     (uri,) = await _copies(org, other, 1)
     assert await revocation_purge.queue(src, cause="credential_revoked", learned_at=learned)
-    # Stopped as a shared source by the time the pass reads it: no rung that keeps copies.
-    await source_store.insert_source(
-        dataclasses.replace(src, credential_mode="shared", active=False)
-    )
+    # Attested with no window and stopped by the time the pass reads it: not rolling.
+    await source_store.insert_source(dataclasses.replace(src, kind_options=_ATTESTED, active=False))
     await _leg(src)
     entry = await _entry(src)
     assert entry is not None and entry.state == "not_rolling"

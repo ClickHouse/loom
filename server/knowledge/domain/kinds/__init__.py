@@ -61,10 +61,12 @@ def spec(kind: str) -> KindSpec | None:
 
 def ceiling_of(src: KnowledgeSource) -> Terms:
     """The most the source's terms let Loom keep: its kind's ceiling, lifted to allow any
-    copy by the option its kind is raised by (`KindSpec.raised_by`) once the source holds
-    it; any copy for a kind without a spec."""
+    copy by the attestation its kind is raised by (`KindSpec.raised_by`) once the source
+    holds one (`answer_attested`); any copy for a kind without a spec."""
     found = SPECS.get(src.kind)
-    if found is None or (found.raised_by and src.kind_options.get(found.raised_by)):
+    if found is None:
+        return Terms("allowed")
+    if found.raised_by and answer_attested(src.kind_options.get(found.raised_by)) is True:
         return Terms("allowed")
     return found.ceiling
 

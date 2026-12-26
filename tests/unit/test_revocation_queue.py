@@ -57,7 +57,8 @@ async def test_an_entry_reads_back_with_every_field(tmp_path: Path) -> None:
         homes=(NS, MIRROR),
         tag="",
         prefix="copies:s-1:",
-        cause="access_revoked",
+        cause="source_removed",
+        removal_cause="credential_revoked",
         mode_read=False,
         row_version=7,
         state="done",
@@ -92,6 +93,7 @@ async def test_an_entry_reads_back_with_every_field(tmp_path: Path) -> None:
     ("detail", "key"),
     [
         ({"cause": "rotated"}, "s-1"),
+        ({"removal_cause": "access_revoked"}, "s-1"),
         ({"homes": []}, "s-1"),
         ({"tag": ""}, "s-1"),
         ({"walked": 2}, "s-1"),
@@ -123,6 +125,22 @@ async def test_an_entry_this_build_cannot_read_is_left_out(
     await ch.insert(queue.TABLE, [row | {"detail": json.dumps(body)}])
     last = (ORG, NS, queue.state_key(key))
     assert await queue.pending_page(("", "", ""), ch=ch) == PendingPage([], 1, last)
+
+
+@pytest.mark.parametrize("cause", ["credential_revoked", "access_revoked"])
+async def test_an_earlier_build_s_entry_reads_its_cause_s_removal_cause(
+    tmp_path: Path, cause: str
+) -> None:
+    """Fails when an entry an earlier build wrote, which names no removal cause, is left
+    out, or reads a removal cause other than the one its records name."""
+    ch = KeptCH(tmp_path, ddl("code_index_state"))
+    body = json.loads(queue._detail(_entry(cause=cause)))
+    del body["removal_cause"]
+    row = {"org": ORG, "namespace": NS, "state_key": queue.state_key("s-1")}
+    await ch.insert(queue.TABLE, [row | {"state_value": "pending", "detail": json.dumps(body)}])
+    found = await queue.of_sources(ORG, NS, ["s-1"], ch=ch)
+    assert found == {"s-1": _entry(cause=cause)}
+    assert found["s-1"].removal_cause == "credential_revoked"
 
 
 async def test_a_write_naming_no_copies_is_refused() -> None:

@@ -404,8 +404,10 @@ such source, in `warnings` and in the dialog:
 > Hold H-7 covers rolling source 'notes'. Its copies stay past the terms bound, and a
 > credential revocation's purge waits until the hold is released.
 
-The named sources' modes are read together, one statement each for their cards and sync
-states. A failed read of the sources or of their modes answers no warning and is noted in
+A source is rolling here as the revocation purge decides it (`revocation_purge.rolling_ids`):
+a native source whose sync writes its copies under a window is rolling without a read,
+whatever its card computes, and the other named sources' modes are read together, one
+statement each for their cards and sync states. A failed read of the sources or of their modes answers no warning and is noted in
 `degraded`. A hold's `conflicts.revocation_purge` counts the deferred records of
 cause `credential_revoked` its targets cover, shown to the hold's namespace admins as the
 other conflicts are. A document target is counted at its own address, so a place or update

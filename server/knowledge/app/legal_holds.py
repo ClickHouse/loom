@@ -1173,9 +1173,10 @@ async def _fill_conflicts(org: str, pairs: Sequence[tuple[Hold, HoldOut]]) -> No
 
 
 async def rolling_warnings(hold: Hold) -> list[str]:
-    """One sentence per active source the hold names whose card computes `rolling`: its
-    copies stay past their window, and a revocation's purge waits for the release. The
-    named sources' modes are read together (`revocation_purge.rolling_ids`); a failed
+    """One sentence per active source the hold names whose copies are rolling, as the
+    revocation purge decides it (`revocation_purge.rolling_ids`: under a window, or by its
+    card): its copies stay past their window, and a revocation's purge waits for the
+    release. The named sources' modes are read together; a failed
     read of the sources or their modes answers none and is noted in `degraded`, since the
     hold is written by then."""
     # in-body: revocation_purge imports this module (held_set)

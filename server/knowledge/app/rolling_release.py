@@ -66,15 +66,16 @@ async def drive_revoked(
     once the registration that wrote the record is active and read its folder store again
     after it, its token passing: no clock runs, and a turn ended ok since (`LAST_OK_AT`),
     so its copies are its own again. Else remove, as the terms' duty to delete outlives
-    the source row: the source is gone, removed or stopped, its token still refused, or
-    the row a later registration of the name. Keep while the sync state cannot be read.
-    A worker or connected source's records are judged as every kind's
+    the source row: the source removed or stopped, its token still refused, or the row a
+    later registration of the name. Keep while the sync state cannot be read. A worker or
+    connected source's records, and those with no row to read (which `hold_release` hands
+    every kind's evaluator), are judged as every kind's
     (`revocation_purge.revoked_verdicts`)."""
-    if src is not None and src.credential_mode != "shared":
+    if src is None or src.credential_mode != "shared":
         from server.knowledge.app import revocation_purge  # it imports the release leg
 
         return dict(await revocation_purge.revoked_verdicts(src, removals))
-    if src is None or not src.active:
+    if not src.active:
         return {r.removal_id: "remove" for r in removals}
     try:
         with sequential_reads(), decision_reads():

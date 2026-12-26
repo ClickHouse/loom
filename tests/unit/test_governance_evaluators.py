@@ -449,7 +449,8 @@ def _ok(at: datetime, **more: Any) -> dict[str, Any]:
 @pytest.mark.parametrize(
     ("src", "detail", "verdict"),
     [
-        # Gone, removed or stopped: the terms' duty to delete outlives the row.
+        # Removed or stopped: the terms' duty to delete outlives the row; with no row,
+        # judged as every kind's.
         (None, _ok(NOW), "remove"),
         (_drive(active=False, created_at=CREATED), _ok(NOW), "remove"),
         # Its token passes again and a turn ended ok since: its copies are its own.

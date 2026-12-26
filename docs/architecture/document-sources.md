@@ -6925,12 +6925,13 @@ statements and census keys against these, and its tests pin each one:
   counts it as failing, shows its default badge, and counts the turn as failed rather
   than refused.
 - **A Drive source's terms attestation and its copies' purge wait for N everywhere.**
-  `update` answers 503 `OVERLOADED` for `kind_options.terms_attestation`, and neither a
-  removal nor a refused token queues a rolling source's purge, until every live process
-  runs `452_terms_attestation_gate.sql` (`TERMS_ATTESTATION_MIGRATION`, rule 886 of
+  `update` answers 503 `OVERLOADED` for `kind_options.terms_attestation`, a removal queues
+  no rolling source's purge, and a refused token starts no clock, until every live process
+  runs `454_terms_attestation_gate.sql` (`TERMS_ATTESTATION_MIGRATION`, rule 886 of
   [rolling upgrades](rolling-upgrades.md)): an older build's card keeps the 30-day limit
-  over an attested source, and its purge leg reads a shared or removed source's card and
-  ends the entry `not_rolling`.
+  over an attested source, its purge leg reads a shared source's card and ends a refused
+  token's entry `not_rolling` and skips a removal's, whose cause it does not know, and it
+  shows a running clock as a chat source's deletion date.
 - **A GitHub source waits for N everywhere.** `add` and `update` of a `github` source
   answer 503 `OVERLOADED` until every live process runs `345_github_source_gate.sql`
   (`GITHUB_SOURCE_MIGRATION`, rule 657 of [rolling upgrades](rolling-upgrades.md)): an

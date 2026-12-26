@@ -2185,22 +2185,26 @@ async def rolling_revocation(
     src: KnowledgeSource, detail: Mapping[str, Any], turn: TurnResult
 ) -> None:
     """A rolling source's revoked-token clock, from what its token step answered
-    (`turn.token_answer`): a refusal starts it or keeps it running, a token clears it
-    (`source_revocation.note_turn`), and the turn ends `credential_revoked` once a
-    second refused turn is `source_revocation.rolling_after` past the first. Then, once
-    every live process reads such a source as rolling by its window, not its card
-    (TERMS_ATTESTATION_MIGRATION: an earlier leg would end the entry `not_rolling`), every
-    copy is queued for its purge under the sources lease, learned at the first refusal:
-    once per run of the clock (an entry already pending keeps its earlier time). Nothing
-    for a source that is not rolling, or a turn whose token step got no answer, which
-    keeps the clock as it is."""
-    if not turn.token_answer or rolling.rolling_of(src) is None:
+    (`turn.token_answer`): a refusal starts it or keeps it running, and the turn ends
+    `credential_revoked` once a second refused turn is `source_revocation.rolling_after`
+    past the first; every copy is then queued for its purge under the sources lease,
+    learned at the first refusal, once per run of the clock (an entry already pending
+    keeps its earlier time). A token, or a refusal of a source no longer rolling, clears
+    the clock (`source_revocation.note_turn`), so a source that rolls again starts a new
+    one. A refusal runs the clock only once every live process reads such a source as
+    rolling by its window (TERMS_ATTESTATION_MIGRATION): an earlier build's leg reads its
+    card and would end the entry `not_rolling`, and an earlier build shows a running clock
+    as a chat source's deletion date. Nothing for a turn whose token step got no answer,
+    which keeps the clock as it is."""
+    if not turn.token_answer:
         return
     # In-body: each of them imports this module.
     from server.knowledge.app import revocation_purge, source_revocation
 
+    refused = turn.token_answer == "refused" and rolling.rolling_of(src) is not None
+    if refused and not await machines.fleet_at_cached(TERMS_ATTESTATION_MIGRATION):
+        return
     now = utc_now()
-    refused = turn.token_answer == "refused"
     code = source_revocation.TOKEN_REFUSED if refused else None
     keys = source_revocation.note_turn(detail, refused_code=code, now=now)
     turn.kind_state.update(keys)
@@ -2211,8 +2215,6 @@ async def rolling_revocation(
     turn.fail(status, turn.error)
     since = parse_iso_aware(keys["revoked_since"])
     if status != source_revocation.STATUS or since is None:
-        return
-    if not await machines.fleet_at_cached(TERMS_ATTESTATION_MIGRATION):
         return
     async with source_ops.sources_lease(src.org, src.namespace):
         found = await revocation_queue.of_sources(src.org, src.namespace, [src.source_id])
@@ -2567,26 +2569,19 @@ async def open_listing(
     item; None when the turn must write nothing (a credential that does not open, a failed
     listing, the pass running out), with the reason on `turn`."""
     try:
-        token = await gdrive_items.drive_token(src, deadline=run.budget.stop_after)
-    except gdrive.CredentialRefused as e:
-        # The token step's refusal alone tells of a revoked credential: a listing's or a
-        # file's 401 or 403 is an item's access, never the source's.
+        try:
+            token = await gdrive_items.drive_token(src, deadline=run.budget.stop_after)
+        except gdrive.CredentialRefused:
+            # The token step's refusal alone tells of a revoked credential: a listing's or
+            # a file's 401 or 403 is an item's access, never the source's.
+            if src.credential_mode == "shared":
+                turn.token_answer = "refused"
+            raise
+        if token is None:
+            turn.fail("credential_invalid", "the stored credential no longer opens; rotate it")
+            return None
         if src.credential_mode == "shared":
-            turn.token_answer = "refused"
-        vendor_failure(turn, e)
-        return None
-    except (ValidationError, TimeoutError):
-        turn.fail("credential_invalid", "the source connection is unavailable")
-        return None
-    except gdrive.VendorError as e:
-        vendor_failure(turn, e)
-        return None
-    if token is None:
-        turn.fail("credential_invalid", "the stored credential no longer opens; rotate it")
-        return None
-    if src.credential_mode == "shared":
-        turn.token_answer = "ok"
-    try:
+            turn.token_answer = "ok"
         listing = await gdrive_items.list_items(
             token,
             src.items,
