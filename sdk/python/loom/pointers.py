@@ -598,6 +598,8 @@ def _names_file(text: str, path: str) -> bool:
 
 def implementation_path(path: str) -> bool:
     """Source candidates for a question that names no test or document."""
+    if path.lower().endswith((".pyi", ".d.ts", ".d.mts", ".d.cts")):
+        return False
     return not _TEST_PATH.search(path) and not any(
         pattern.search(path) for pattern in (*_DOCUMENTS, *_NOT_SOURCE)
     )

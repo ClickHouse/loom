@@ -79,7 +79,8 @@ elif choice.preview:
 For an identifier with a capital or underscore, or a qualified name, the
 host asks `code.symbol` for locations. A single unambiguous implementation
 definition matching the spelling and requested scope supplies `path`.
-This names an indexed file. Check its revision before editing a checkout.
+Python stubs and TypeScript declaration files cannot supply an implementation
+path or a shortlist entry. Check the indexed revision before editing a checkout.
 Keep `definition` for the original reply and its trace.
 
 A miss or ambiguity costs a second request. It returns the same `code.search`

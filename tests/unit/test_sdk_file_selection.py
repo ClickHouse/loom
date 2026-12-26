@@ -254,3 +254,18 @@ async def test_invalid_location_is_not_evidence(change: dict[str, Any]) -> None:
         "reader configuration", namespace="code-lib"
     )
     assert not result.shortlist and result.preview is preview
+
+
+@pytest.mark.parametrize("suffix", [".pyi", ".d.ts", ".d.mts", ".d.cts", ".D.TS"])
+async def test_a_type_stub_can_explain_a_result_but_cannot_supply_an_implementation(
+    suffix: str,
+) -> None:
+    path = f"src/reader{suffix}"
+    symbol = _answer(definitions=[_definition(path=path)])
+    preview = _preview((path, "pkg.reader::Reader"))
+    agent = _agent(symbol, preview)
+    result = await CodeClient(agent).file_selection("Reader", namespace="code-lib")
+    assert not result.path and not result.shortlist
+    assert result.definition is symbol and result.preview is preview
+    scan = await CodeClient(_agent(preview)).file_selection("reader options", namespace="code-lib")
+    assert not scan.shortlist and scan.preview is preview
