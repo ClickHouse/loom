@@ -4501,7 +4501,8 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     created_at: str = ""
     # The source's sync state: a waiting request and the last pass.
     sync: KnowledgeSourceSync = Field(default_factory=KnowledgeSourceSync)
-    # The source's live documents, most recently ingested first, at most 200.
+    # The source's live documents a read serves the caller, most recently ingested first,
+    # at most 200.
     documents: list[KnowledgeSourceDocument] = Field(default_factory=list)
     # Who reads the source's copies; None from a build that does not state it.
     access_rule: KnowledgeSourceAccessRule | None = None

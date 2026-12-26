@@ -1119,9 +1119,9 @@ async def delete_document_centroids(
     org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
     """Every generation of the document centroids of `namespaces`, of every scope: the
-    clusters the copy back-fill trained that a user erasure reaches and no read serves
-    yet (`vector_copy_backfill.trained_namespaces`), means of a sample that may hold an
-    erased chunk's vector."""
+    clusters an earlier build's copy back-fill trained that a user erasure reaches and no
+    read serves (`vector_copy_state.trained_namespaces`), means of a sample that may hold
+    an erased chunk's vector."""
     return await delete_scoped(
         "loom.vector_centroids",
         org=org,

@@ -549,14 +549,17 @@ def _audience_header_refused(
 def _served_without_token(request: Request, error: TokenError) -> bool:
     """Whether open mode serves a request whose bearer failed verification as one with no
     token, so a client with a mis-templated header still works: not a person SCIM
-    refuses, and not an answer token or one delegated from one (`claims_answer_token`).
-    An answer's tool calls read under its viewer token for one namespace; served with no
-    token they would read any namespace the call names, so that bearer is refused."""
+    refuses, not a bot whose flags this server does not enforce, and not an answer token
+    or one delegated from one (`claims_answer_token`). An answer's tool calls read under
+    its viewer token for one namespace; served with no token they would read any
+    namespace the call names, so that bearer is refused. A narrowed bot served with no
+    token would act as no bot at all; refused, it retries until a replica that enforces
+    its flags answers."""
     from server.auth.answer_tokens import claims_answer_token
     from server.auth.bearer import bearer_token
-    from server.auth.jwt import TokenError
+    from server.auth.jwt import BotFlagsPending, TokenError
 
-    if error.reason == "provisioning":
+    if error.reason == "provisioning" or isinstance(error, BotFlagsPending):
         return False
     try:
         token = bearer_token(request.headers.get("authorization"))

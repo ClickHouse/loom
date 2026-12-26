@@ -917,7 +917,7 @@ selected resources are read.
 | ------------------------------------------------------------------------------------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [`knowledge.source.list`](../reference/operations/knowledge.md#knowledgesourcelist)               | viewer | The namespace's sources, each with its items and last sync request.                                                                                           |
 | [`knowledge.source.parse_links`](../reference/operations/knowledge.md#knowledgesourceparse_links) | viewer | Read pasted links as items, each with the kind that reads it or why it is unreadable; no store request, nothing written.                                      |
-| [`knowledge.source.inspect`](../reference/operations/knowledge.md#knowledgesourceinspect)         | viewer | One source, its last sync request and the 200 documents the sync worker most recently wrote for it.                                                           |
+| [`knowledge.source.inspect`](../reference/operations/knowledge.md#knowledgesourceinspect)         | viewer | One source, its last sync request and the 200 documents the sync worker most recently wrote for it, less those a read leaves out for the caller.              |
 | [`knowledge.source.add`](../reference/operations/knowledge.md#knowledgesourceadd)                 | writer | Probe the credential or the caller's connection, then store the source; `dry_run` only probes.                                                                |
 | [`knowledge.source.update`](../reference/operations/knowledge.md#knowledgesourceupdate)           | writer | Probe the items it adds with the source's credential or its owner's connection, then store the source with its items added and removed and its new `include`. |
 | [`knowledge.source.check`](../reference/operations/knowledge.md#knowledgesourcecheck)             | writer | Probe a stored source with its own credential or its owner's connection now; writes only a source's release from a turned-off API, with its audit row.        |
@@ -6669,8 +6669,8 @@ would have made it. The other reasons are how the method works and add no note.
 [The search's read of the index](../architecture/clickhouse.md#a-search-through-the-index)
 has the statements and the rule for when an index is read.
 
-A scan of namespaces whose coded copies are complete ranks the copy rows and reads the
-chunk row of each hit. When the copy's nearest rows are of chunks the search no longer
+A scan ranks the copy rows of every namespace but a derived shadow and reads the chunk
+row of each hit. When the copy's nearest rows are of chunks the search no longer
 reads, such as those of an erasure stopped before it deleted their copy rows, the scan
 ranks the copy once more, 16 times as deep; a page still short then is served short,
 with `knowledge: copy_page_short` in `degraded`.

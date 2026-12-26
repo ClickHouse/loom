@@ -250,6 +250,18 @@ async def test_a_forge_error_stops_the_reads_and_a_change_no_longer_merged_keeps
     assert world.derived() == [[3]] and closing.STATE_KEY not in world.state
 
 
+async def test_a_cut_excerpt_is_read_without_the_word_it_ends_on(world: World) -> None:
+    """The ledger cuts an excerpt wherever BODY_EXCERPT_CHARS falls, inside a reference
+    too: `Closes #12` cut from `Closes #12345` names no issue, whether the excerpt is all
+    a pass can read or the forge no longer holds the change."""
+    tail = "\nCloses #12"  # of `Closes #12345`, cut where the ledger cuts it
+    world.rows = {1: ledger_row(1, f"Fixes #5\n{CUT}"[: BODY_EXCERPT_CHARS - len(tail)] + tail)}
+    assert await closing.catch_up(CFG, world) == 1
+    assert _closes(world.batches[-1][0]) == [issue(5)]
+    assert await closing.catch_up(CFG, world, _rereads({1: None})) == 1
+    assert _closes(world.batches[-1][0]) == [issue(5)]
+
+
 async def test_a_spent_pass_reads_no_description_again_and_a_stopped_one_writes_nothing(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
