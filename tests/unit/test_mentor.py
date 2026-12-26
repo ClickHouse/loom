@@ -29,7 +29,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from server.auth import fail_closed, namespace_labels, reach, sharing
+from server.auth import aliases, fail_closed, namespace_labels, reach, sharing
 from server.auth.context import current_auth_var
 from server.auth.jwt import AuthInfo
 from server.core import label_scope, ttl_cache
@@ -1169,6 +1169,32 @@ def _documents(profile: mentor_rules.MentorProfile) -> bool | None:
     return {p.plane: p.available for p in handler._planes(profile)}["documents"]
 
 
+def _claim_token(claim: str, **pins: str) -> AuthInfo:
+    return AuthInfo(
+        subject="claimed@o.test",
+        org="o",
+        namespaces=("ns",),
+        roles=(),
+        is_service_account=False,
+        aud_principal=claim,
+        **pins,  # type: ignore[arg-type]
+    )
+
+
+def _code_by_audience(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """`code.repos` lists two repositories to the caller alone and one to group `x`, as a
+    direct grant on the second that the group lacks would; returns the audience of each
+    listing."""
+    listed: list[str] = []
+
+    async def readable(auth: Any, org: str) -> tuple[list[str], int]:
+        listed.append(_audience())
+        return (["code-a"], 1) if _audience() == "group:x" else (["code-a", "code-b"], 2)
+
+    monkeypatch.setattr(m, "_readable_code", readable)
+    return listed
+
+
 def test_a_caller_whose_labels_hide_rows_is_counted_as_in_a_namespace_without_them(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1390,13 +1416,93 @@ def test_a_token_bound_to_an_audience_by_its_claim_is_counted_for_it_with_no_req
     )
     monkeypatch.setattr(reach, "state", AsyncMock(return_value="pending"))
     _labels(monkeypatch, hides=lambda: _audience() == "group:x")
+    listed = _code_by_audience(monkeypatch)
     ch = _labelled_store(monkeypatch)
 
     warmed = _profile_as(CLAIMED)
     assert _documents(warmed) is False
+    # The repositories are the group's too, not those of a grant of the token alone.
+    assert warmed.facts["repos"] == 1 and listed == ["group:x"]
     assert _profile_as(CLAIMED, _for(CLAIMED, "group:x")) is warmed
     assert _profile_as(CLAIMED, reach.for_token(CLAIMED, "o")) is warmed
     assert ch.labelled_reads() == 1
+
+
+def test_a_claim_naming_a_person_by_address_keeps_one_entry_for_every_call_of_the_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a token whose claim names a person by address is kept under two
+    entries, one as the handle its content reads resolve the address to and one as the
+    claim is spelled: its handshake and caller-alone calls would be read and counted
+    apart from its content calls."""
+    monkeypatch.setattr(aliases, "verified_owner", AsyncMock(return_value="p"))
+    monkeypatch.setattr(reach, "state", AsyncMock(return_value="pending"))
+    _labels(monkeypatch, hides=lambda: _audience() == "user:p")
+    ch = _labelled_store(monkeypatch)
+    token = _claim_token("user:p@o.test")
+    resolved = reach.Audience("user", name="p", sent="user:p@o.test")
+    content = dataclasses.replace(reach.for_token(token, "o"), audience=resolved)
+
+    told = _profile_as(token, content)
+    assert _documents(told) is False
+    assert _profile_as(token, reach.for_token(token, "o")) is told
+    assert _profile_as(token) is told
+    assert ch.labelled_reads() == 1
+
+
+@pytest.mark.parametrize(
+    "refused", ["group_without_members", "membership_unreadable", "pinned_to_another_person"]
+)
+def test_a_claim_that_does_not_resolve_counts_no_labelled_row_and_no_repository(
+    monkeypatch: pytest.MonkeyPatch, refused: str
+) -> None:
+    """Fails when a token whose claim does not resolve (`reach.resolve` raises, as for its
+    content reads) is counted under the token alone or any other reach, its labelled rows
+    or the repositories it lists, or when its profile fails."""
+    members: AsyncMock = (
+        AsyncMock(side_effect=RuntimeError("membership unread"))
+        if refused == "membership_unreadable"
+        else AsyncMock(return_value=frozenset())
+    )
+    monkeypatch.setattr(sharing, "groups_with_members", members)
+    monkeypatch.setattr(reach, "state", AsyncMock(return_value="pending"))
+    _labels(monkeypatch)
+    listed = _code_by_audience(monkeypatch)
+    ch = _labelled_store(monkeypatch)
+    if refused == "pinned_to_another_person":
+        token = _claim_token("user:other@o.test", read_user_id="end-user")
+    else:
+        token = _claim_token("group:x")
+
+    told = _profile_as(token)
+    assert not any(marker in sql for sql in ch.sqls for marker in _LABELLED_READS)
+    assert "namespace_rows: LabelScopeUnresolved" in told.skipped
+    assert _documents(told) is None
+    assert listed == [] and "repos" not in told.facts
+    assert [s for s in told.skipped if s.startswith(f"{m.REPOS_FACT}: ")]
+    assert told.usage == {"memory.set": 40, "memory.search": 10}
+
+
+def test_a_brief_names_keys_under_the_reach_its_profile_is_counted_under(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `mentor.brief`, which reads for the caller alone, checks the rows of the
+    keys it names under another reach than its caller's profile is counted under: a
+    claim-bound token's profile counts for its claim."""
+    monkeypatch.setattr(
+        sharing, "groups_with_members", AsyncMock(return_value=frozenset({"group:x"}))
+    )
+    monkeypatch.setattr(reach, "state", AsyncMock(return_value="pending"))
+    _labels(monkeypatch, hides=lambda: _audience() == "group:x")
+    profile = SimpleNamespace(org="o", namespace="ns", agent="a", window_seconds=7 * 86400)
+
+    async def brief() -> Any:
+        with reach.bound(reach.for_token(CLAIMED, "o")):
+            return await m._brief_reads(profile)  # type: ignore[arg-type]
+
+    with acting_as(CLAIMED):
+        reads = asyncio.run(brief())
+    assert reads.scope == LabelScope(targets=("ns",), unheld={"ns": (_ENTRY,)})
 
 
 # --- warm-ups in flight ---------------------------------------------------------

@@ -2970,10 +2970,11 @@ the rows that carry entities, its documents and records (the `available` of `con
 `graph`, `documents` and `records`), the rows this agent wrote that are documents or
 checkpoints, its writes marked duplicates after their answer, the credited keys no live row
 answers, and the length of the most read key's value. A reader from whom a teammate's
-private notes are hidden is told the counts of a namespace without them. The scope is the
-token's for the audience the request reads for (the `audience` it sends, the person a bot
-reads for, or the token's own audience claim), so one token is told each audience's counts
-apart. A server process reads the agent once for each label scope its callers read the
+private notes are hidden is told the counts of a namespace without them. These counts and
+the repository count are the token's for one audience: its audience claim on every call
+when it holds one, else the audience its request reads for (the `audience` it sends or the
+person a bot reads for), so one token is told each audience's counts apart. When a claim
+does not resolve, neither is counted, and both are named in `skipped`. A server process reads the agent once for each label scope its callers read the
 namespace under, and callers share that read only when their scopes match whole
 (`LabelScope.cache_key`: the rows left out, the label holders let in, the org and the
 audience's admission); every scope that leaves out no row is one. When the caller's scope

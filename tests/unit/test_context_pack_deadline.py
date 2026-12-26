@@ -322,7 +322,7 @@ async def test_the_mentor_read_a_pack_stops_waiting_for_is_served_to_the_next_pa
         released.set()
     told, tellings = asyncio.Event(), []
 
-    async def for_caller(read: Any, auth: Any) -> Any:
+    async def for_caller(read: Any, auth: Any, unresolved: str = "") -> Any:
         tellings.append(auth)
         await told.wait()
         return read, True
