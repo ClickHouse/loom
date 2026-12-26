@@ -1,0 +1,340 @@
+import { useEffect, useRef, useState } from "react";
+import { Button } from "@clickhouse/click-ui/Button";
+import {
+  listStarters,
+  type OntologyEntry,
+  type OntologyPlan,
+  type OntologyStarter,
+  type PlanAction,
+  type PlanRequest,
+  type PlanRow,
+  planOntology,
+} from "../../api/structure";
+import { Alert, ChoiceGroup, type ChoiceOption, Unavailable } from "../../components/ui";
+import { Modal, ModalFooter } from "../../components/ui/Modal";
+import { termKey } from "../../flows/TermDialog";
+import { docsCount, docsText } from "../../lib/docsText";
+import { ApiError } from "../../lib/errors";
+import { errorLine } from "../../lib/errorWords";
+import { fmtInt } from "../../lib/format";
+import { useMounted } from "../../lib/hooks";
+import { applyRetried, fileBusySeconds, leaseBusy } from "../../lib/ontologyRefusals";
+import { isOpAbsent } from "../../lib/opAbsent";
+import { ReviewTable, addsType, type Choices, planSummary, reviewable, ticked, typesAfter } from "./ReviewTable";
+
+type Status = NonNullable<PlanRequest["status"]>;
+const STATUSES: ChoiceOption<Status>[] = [
+  { value: "accepted", label: docsText("ui.structure.starter.accepted") },
+  { value: "pending", label: docsText("ui.structure.starter.pending") },
+];
+// A starter plans create-only: no conflict to choose for.
+const NO_CHOICES: Choices = new Map();
+const SOURCE_PREFIX = "starter:";
+
+const label = (s: OntologyStarter) => `${s.name}@${s.version}`;
+
+/** The version of each starter the listed terms record as their source, the highest
+ *  `@v` among `starter:<name>@<v>`. */
+function appliedVersions(entries: readonly OntologyEntry[]): Map<string, number> {
+  const applied = new Map<string, number>();
+  for (const e of entries) {
+    if (!e.source?.startsWith(SOURCE_PREFIX)) continue;
+    const [name, version] = e.source.slice(SOURCE_PREFIX.length).split("@");
+    applied.set(name, Math.max(applied.get(name) ?? 0, Number(version) || 0));
+  }
+  return applied;
+}
+
+/** "engineering@2 is available: 3 new terms" for each starter whose latest version is newer
+ *  than the one the listed terms record, counting its terms no listed term holds: what its
+ *  create-only plan adds. */
+export function newerLines(starters: readonly OntologyStarter[], entries: readonly OntologyEntry[]): string[] {
+  const applied = appliedVersions(entries);
+  const held = new Set(entries.map(termKey));
+  return starters
+    .filter((s) => s.version === s.latest && (applied.get(s.name) ?? s.latest) < s.latest)
+    .map((s) =>
+      docsCount("ui.structure.starter.newer", s.terms.filter((t) => !held.has(termKey(t))).length, {
+        starter: label(s),
+      }),
+    );
+}
+
+/** The sentence the status line takes after an apply of a starter. */
+function addedWords(written: number, starter: string, status: Status, namespace: string): string {
+  if (written === 0) return docsText("ui.structure.starter.nothing", { namespace, starter });
+  const key = status === "pending" ? "ui.structure.starter.added_pending" : "ui.structure.starter.added";
+  return docsCount(key, written, { starter });
+}
+
+/**
+ * Add starter vocabulary, from the toolbar's More menu or the first-run block: the starter
+ * vocabularies Loom ships (`namespace.list_ontology_starters`), the latest version of each,
+ * one picked and planned against the namespace (`namespace.plan_ontology` with `starter`),
+ * and the review table with a checkbox per term to add. A refused term starts unticked and
+ * locked, so it never holds Add back; Add applies the ticked terms (`only`) with the plan's
+ * `expect`; one refused because a term changed since the preview plans again. "Add as"
+ * Accepted or Pending plans again, since a pending term changes nothing until it is
+ * accepted. Above the picker, a starter whose newer version adds terms the
+ * namespace does not hold says so, from the listed terms' sources, with no call. A viewer
+ * previews: Add is unavailable with the apply op's role reason.
+ */
+export function StarterDialog({
+  scope,
+  entries,
+  applyReason,
+  onApplied,
+  onClose,
+}: {
+  scope: { org: string; namespace: string };
+  /** The namespace's listed terms: their sources tell which starter version it applied. */
+  entries: readonly OntologyEntry[];
+  /** The role reason Add is unavailable with; null for an admin. */
+  applyReason: string | null;
+  onApplied: (said: string) => void;
+  onClose: () => void;
+}) {
+  const namespace = scope.namespace;
+  const [starters, setStarters] = useState<OntologyStarter[] | null>(null);
+  const [listError, setListError] = useState<unknown>(null);
+  const [picked, setPicked] = useState<OntologyStarter | null>(null);
+  const [addAs, setAddAs] = useState<Status>("accepted");
+  const [plan, setPlan] = useState<OntologyPlan | null>(null);
+  const [off, setOff] = useState<ReadonlySet<string>>(() => new Set());
+  const [filter, setFilter] = useState<PlanAction | null>(null);
+  const [status, setStatus] = useState("");
+  const [planError, setPlanError] = useState<unknown>(null);
+  const [applyError, setApplyError] = useState<unknown>(null);
+  const [busy, setBusy] = useState(false);
+  const summary = useRef<HTMLParagraphElement>(null);
+  const primary = useRef<HTMLButtonElement>(null);
+  const mounted = useMounted();
+
+  const load = async () => {
+    setListError(null);
+    setStarters(null);
+    try {
+      const listed = await listStarters(scope.org);
+      if (mounted.current) setStarters(listed);
+    } catch (err) {
+      if (mounted.current) setListError(err);
+    }
+  };
+  // Read once, when the dialog opens.
+  useEffect(() => {
+    void load();
+  }, []);
+
+  const replan = async (starter: OntologyStarter, as: Status) => {
+    setPlanError(null);
+    setApplyError(null);
+    setStatus(docsText("ui.structure.starter.checking", { starter: label(starter) }));
+    try {
+      const answer = await planOntology(scope, { starter: label(starter), status: as });
+      if (!mounted.current) return;
+      // Terms unticked stay unticked while the plan lists them; a refused one is never ticked.
+      setOff((o) => new Set([...o].filter((key) => answer.rows.some((r) => termKey(r) === key))));
+      setPlan(answer);
+      setStatus(
+        reviewable(answer)
+          ? planSummary(answer)
+          : docsText("ui.structure.starter.nothing", { namespace, starter: label(starter) }),
+      );
+      requestAnimationFrame(() => summary.current?.focus());
+    } catch (err) {
+      if (!mounted.current) return;
+      setStatus("");
+      setPlanError(err);
+    }
+  };
+
+  const apply = async () => {
+    if (!picked || !plan) return;
+    const only = ticked(plan, off)
+      .rows.filter((r) => r.action === "add")
+      .map(({ kind, name }) => ({ kind, name }));
+    setBusy(true);
+    setApplyError(null);
+    try {
+      const answer = await applyRetried(scope, { starter: label(picked), status: addAs, only }, plan.expect);
+      if (!mounted.current) return;
+      onApplied(addedWords(answer.applied.written, label(picked), addAs, namespace));
+      onClose();
+    } catch (err) {
+      if (!mounted.current) return;
+      setBusy(false);
+      // A term changed since the preview: the table shows the namespace as it is now.
+      if (err instanceof ApiError && err.detail.reason === "plan_refused") await replan(picked, addAs);
+      setApplyError(err);
+      primary.current?.focus();
+    }
+  };
+
+  const latest = starters?.filter((s) => s.version === s.latest) ?? [];
+  const options: ChoiceOption<string>[] = latest.map((s) => ({
+    value: s.name,
+    label: docsText("ui.structure.starter.option", {
+      title: s.title,
+      summary: s.summary.charAt(0).toLowerCase() + s.summary.slice(1),
+      n: fmtInt(s.terms.length),
+    }),
+  }));
+  const writing = plan ? ticked(plan, off) : null;
+  const sending = writing ? writing.rows.filter((r) => r.action === "add").length : 0;
+  const after = writing ? typesAfter(writing, NO_CHOICES) : null;
+  const showRows = (rows: PlanRow[]) => {
+    setFilter("refused");
+    requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-row="${termKey(rows[0])}"] td`)?.focus());
+  };
+  const failure = (err: unknown, read: boolean) => {
+    const s = fileBusySeconds(err);
+    if (s !== null) return docsText("ui.structure.review.changes_busy", { namespace, s: fmtInt(s) });
+    if (leaseBusy(err)) return docsText("ui.structure.review.lease_busy", { namespace });
+    return err instanceof ApiError ? errorLine(err, { read }) : String((err as Error).message);
+  };
+
+  return (
+    <Modal
+      open
+      onOpenChange={(v) => !v && onClose()}
+      title={docsText("ui.structure.starter.title")}
+      className="w-full max-w-[960px]"
+    >
+      <div className="space-y-4">
+        {starters === null && listError === null && (
+          <p role="status" className="m-0 text-sm text-text-muted">
+            {docsText("ui.structure.starter.loading")}
+          </p>
+        )}
+        {listError !== null &&
+          (isOpAbsent(listError) ? (
+            <Alert role="alert" state="warning" text={docsText("ui.structure.starters_unsupported")} />
+          ) : (
+            <div className="space-y-2">
+              <Alert role="alert" state="danger" text={docsText("ui.structure.starter.load_failed")} />
+              <Button type="secondary" htmlType="button" onClick={() => void load()}>
+                {docsText("ui.structure.review.retry")}
+              </Button>
+            </div>
+          ))}
+        {starters !== null &&
+          newerLines(starters, entries).map((line) => (
+            <p key={line} className="m-0 text-sm">
+              {line}
+            </p>
+          ))}
+        {starters !== null && (
+          <div className="flex flex-wrap items-start gap-x-6 gap-y-3">
+            <ChoiceGroup
+              label={docsText("ui.structure.starter.pick")}
+              value={picked?.name ?? ""}
+              onChange={(name) => {
+                const next = latest.find((s) => s.name === name) ?? null;
+                setPicked(next);
+                setPlan(null);
+                setOff(new Set());
+                setFilter(null);
+                if (next) void replan(next, addAs);
+              }}
+              options={options}
+            />
+            {picked && (
+              <ChoiceGroup
+                label={docsText("ui.structure.starter.add_as")}
+                value={addAs}
+                onChange={(as) => {
+                  setAddAs(as);
+                  void replan(picked, as);
+                }}
+                options={STATUSES}
+              />
+            )}
+          </div>
+        )}
+        <p ref={summary} tabIndex={-1} role="status" className="m-0 text-sm">
+          {status}
+        </p>
+        {planError !== null &&
+          (isOpAbsent(planError) ? (
+            <Alert role="alert" state="warning" text={docsText("ui.structure.starters_unsupported")} />
+          ) : (
+            <div className="space-y-2">
+              <Alert
+                role="alert"
+                state="danger"
+                title={docsText("ui.structure.starter.plan_failed")}
+                text={failure(planError, true)}
+              />
+              {picked && (
+                <Button type="secondary" htmlType="button" onClick={() => void replan(picked, addAs)}>
+                  {docsText("ui.structure.review.retry")}
+                </Button>
+              )}
+            </div>
+          ))}
+        {writing?.first_types && addsType(writing, NO_CHOICES) && (
+          <Alert role="status" state="info" text={writing.first_types} />
+        )}
+        {plan && after !== null && (
+          <Alert
+            role="status"
+            state="warning"
+            text={docsText("ui.structure.review.types_warning", {
+              namespace,
+              n: fmtInt(after),
+              offered: fmtInt(plan.offered_per_input ?? 0),
+            })}
+          />
+        )}
+        {plan && reviewable(plan) && (
+          <ReviewTable
+            plan={plan}
+            base={false}
+            choices={NO_CHOICES}
+            onChoices={() => {}}
+            filter={filter}
+            onFilter={setFilter}
+            ticks={{ off, onChange: setOff }}
+          />
+        )}
+        {applyError !== null && (
+          <Alert
+            role="alert"
+            state="danger"
+            title={docsText("ui.structure.starter.apply_failed")}
+            text={failure(applyError, false)}
+          />
+        )}
+      </div>
+      <ModalFooter>
+        {plan && plan.rows.some((r) => r.action === "refused") && (
+          <Button
+            type="secondary"
+            htmlType="button"
+            onClick={() => showRows(plan.rows.filter((r) => r.action === "refused"))}
+          >
+            {docsCount("ui.structure.review.refused_open", plan.rows.filter((r) => r.action === "refused").length)}
+          </Button>
+        )}
+        <Button type="secondary" htmlType="button" onClick={onClose}>
+          {docsText("ui.dialog.cancel")}
+        </Button>
+        {plan && sending > 0 && (
+          <Unavailable reason={applyReason}>
+            <Button
+              ref={primary}
+              type="primary"
+              htmlType="button"
+              loading={busy}
+              onClick={() => {
+                if (!busy) void apply();
+              }}
+            >
+              {docsCount("ui.structure.starter.apply", sending)}
+            </Button>
+          </Unavailable>
+        )}
+      </ModalFooter>
+    </Modal>
+  );
+}
