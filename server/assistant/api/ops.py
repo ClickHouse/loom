@@ -20,7 +20,8 @@ from server.operations.base import Operation, Role
 
 assistant_ask = Operation(
     name="assistant.ask",
-    maturity="experimental",
+    maturity="stable",
+    contract=1,
     input_model=AssistantAskInput,
     output_model=AssistantAskOutput,
     handler=handle_assistant_ask,
@@ -37,7 +38,8 @@ assistant_ask = Operation(
 
 assistant_feedback_submit = Operation(
     name="assistant.feedback.submit",
-    maturity="experimental",
+    maturity="stable",
+    contract=1,
     input_model=AssistantFeedbackSubmitInput,
     output_model=AssistantFeedbackSubmitOutput,
     handler=handle_assistant_feedback_submit,

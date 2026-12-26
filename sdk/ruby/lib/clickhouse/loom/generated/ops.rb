@@ -16,9 +16,9 @@ module ClickHouse
       OPS = {
         "admin.users" => OpSpec.new("admin.users", "admin", "users", true, false, "org_admin", "experimental", %w[org namespace include_service_accounts limit cursor].freeze, %w[org].freeze, false),
         "agents.connected" => OpSpec.new("agents.connected", "agents", "connected", true, true, "viewer", "stable", %w[reply_chars reply_offset reply_item_offset reply_set org namespace window_hours count_only].freeze, %w[org].freeze),
-        "assistant.ask" => OpSpec.new("assistant.ask", "assistant", "ask", false, false, "viewer", "experimental", %w[audience org namespace question history answer_chars turn_key history_budget_chars effort namespaces live charts include_per_item].freeze, %w[org namespace question].freeze, false),
+        "assistant.ask" => OpSpec.new("assistant.ask", "assistant", "ask", false, false, "viewer", "stable", %w[audience org namespace question history answer_chars turn_key history_budget_chars effort namespaces live charts include_per_item].freeze, %w[org namespace question].freeze, false),
         "assistant.feedback.list" => OpSpec.new("assistant.feedback.list", "assistant", "feedback_list", true, false, "admin", "experimental", %w[audience org namespace since until labels labeler_kind run_id include_notes limit cursor include_per_item].freeze, %w[org namespace].freeze, false),
-        "assistant.feedback.submit" => OpSpec.new("assistant.feedback.submit", "assistant", "feedback_submit", true, false, "viewer", "experimental", %w[org run_id label note].freeze, %w[org run_id label].freeze),
+        "assistant.feedback.submit" => OpSpec.new("assistant.feedback.submit", "assistant", "feedback_submit", true, false, "viewer", "stable", %w[org run_id label note].freeze, %w[org run_id label].freeze),
         "audit.list" => OpSpec.new("audit.list", "audit", "list", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace event_type resolver_memory_ids actor since until limit cursor fields document document_source document_day term_kind term_name mirror_purges].freeze, %w[org].freeze),
         "audit.reads" => OpSpec.new("audit.reads", "audit", "reads", true, true, "viewer", "experimental", %w[reply_chars org namespace actor bot person source_id item request_id run since until limit cursor].freeze, %w[org].freeze),
         "blacklist.add" => OpSpec.new("blacklist.add", "blacklist", "add", true, false, "writer", "experimental", %w[org namespace pattern pattern_type scope reason created_by sweep].freeze, %w[org namespace pattern].freeze),
@@ -147,7 +147,7 @@ module ClickHouse
         "decision.outcome" => OpSpec.new("decision.outcome", "decision", "outcome", false, false, "writer", "experimental", %w[audience org namespace memory_key realized_outcome success agent include_per_item].freeze, %w[org namespace memory_key realized_outcome].freeze),
         "decision.pr_block" => OpSpec.new("decision.pr_block", "decision", "pr_block", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace repo pr_number run_id branch pr_files pr_files_complete body namespaces].freeze, %w[org namespace].freeze),
         "decision.precedents" => OpSpec.new("decision.precedents", "decision", "precedents", true, true, "viewer", "experimental", %w[audience reply_chars org namespace agent query category top_k with_outcome_only namespaces page include_per_item].freeze, %w[org namespace query].freeze),
-        "decision.record" => OpSpec.new("decision.record", "decision", "record", true, false, "writer", "experimental", %w[audience org namespace agent user_id session_id run_id category scenario reasoning outcome alternatives confidence stage decision_maker caused_by influenced_by depends_on tags valid_at files source_class source_resource_id answered_via supersedes include_per_item].freeze, %w[org namespace agent category scenario reasoning outcome].freeze),
+        "decision.record" => OpSpec.new("decision.record", "decision", "record", true, false, "writer", "experimental", %w[audience org namespace agent user_id session_id run_id category scenario reasoning outcome alternatives confidence stage decision_maker owner due evidence caused_by influenced_by depends_on tags valid_at files source_class source_resource_id answered_via supersedes include_per_item].freeze, %w[org namespace agent category scenario reasoning outcome].freeze),
         "decision.review" => OpSpec.new("decision.review", "decision", "review", true, false, "viewer", "experimental", %w[org namespace memory_id action if_match_sha256 fields reason note].freeze, %w[org namespace memory_id action].freeze),
         "decision.review_queue" => OpSpec.new("decision.review_queue", "decision", "review_queue", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace origin source has_check_flags needs_evidence participant_mine window_days source_uri memory_key marked_wrong include_quotes limit cursor include_per_item].freeze, %w[org namespace].freeze),
         "delegation.admin_consent.list" => OpSpec.new("delegation.admin_consent.list", "delegation", "admin_consent_list", true, false, "org_admin", "experimental", %w[org bot limit cursor].freeze, %w[org].freeze),
@@ -178,7 +178,7 @@ module ClickHouse
         "facts.related" => OpSpec.new("facts.related", "facts", "related", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace entity top_k as_of neighbor_type include_per_item].freeze, %w[org namespace entity].freeze),
         "facts.traverse" => OpSpec.new("facts.traverse", "facts", "traverse", true, true, "viewer", "stable", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace seed_entity max_hops top_k_per_hop min_co_occur max_nodes as_of relations labeled hub_degree hub_share rank_by closure node_types include_per_item].freeze, %w[org namespace seed_entity].freeze),
         "governance.declassify" => OpSpec.new("governance.declassify", "governance", "declassify", false, false, "viewer", "experimental", %w[audience org namespace items run filter drop_namespaces reason reviewed dry_run preview_sha256 include_per_item].freeze, %w[org namespace].freeze),
-        "governance.labelled_list" => OpSpec.new("governance.labelled_list", "governance", "labelled_list", true, true, "viewer", "experimental", %w[audience org namespace view writer day since limit cursor include_per_item].freeze, %w[org namespace view].freeze),
+        "governance.labelled_list" => OpSpec.new("governance.labelled_list", "governance", "labelled_list", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace view writer day since limit cursor include_per_item].freeze, %w[org namespace view].freeze),
         "grants.accept_invite" => OpSpec.new("grants.accept_invite", "grants", "accept_invite", false, false, "viewer", "experimental", %w[org namespace secret].freeze, %w[org namespace secret].freeze, false),
         "grants.approve" => OpSpec.new("grants.approve", "grants", "approve", true, false, "admin", "experimental", %w[org namespace subject decision role].freeze, %w[org namespace subject].freeze),
         "grants.cancel_invite" => OpSpec.new("grants.cancel_invite", "grants", "cancel_invite", true, false, "admin", "experimental", %w[org namespace invite_id].freeze, %w[org namespace invite_id].freeze),
@@ -328,7 +328,7 @@ module ClickHouse
         "learnings.quality" => OpSpec.new("learnings.quality", "learnings", "quality", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace source_kind].freeze, %w[org].freeze),
         "learnings.review" => OpSpec.new("learnings.review", "learnings", "review", true, false, "admin", "experimental", %w[org namespace candidate_id decision reason value destination approver approved_sha256].freeze, %w[org namespace candidate_id decision].freeze),
         "live.catalogue.confirm" => OpSpec.new("live.catalogue.confirm", "live", "catalogue_confirm", false, false, "admin", "experimental", %w[org namespace source_name operation partition preview_sha256].freeze, %w[org namespace source_name operation].freeze),
-        "live.query" => OpSpec.new("live.query", "live", "query", true, true, "viewer", "experimental", %w[audience reply_chars org calls handle offset limit format reduce handle_ttl_s deadline_ms max_age_s include_per_item].freeze, %w[org].freeze),
+        "live.query" => OpSpec.new("live.query", "live", "query", true, true, "viewer", "stable", %w[audience reply_chars org calls handle offset limit format reduce handle_ttl_s deadline_ms max_age_s include_per_item].freeze, %w[org].freeze),
         "live.source.add" => OpSpec.new("live.source.add", "live", "source_add", false, false, "admin", "experimental", %w[audience org namespace name engine credential_mode host port secure database login credential objects replica_hosts cluster_reads limits attested_objects value_columns required_filters ad_hoc_sql promql worker_id profile_digest account_profile_digest placement_values tier tier_override_reason include_per_item].freeze, %w[org namespace name].freeze),
         "live.source.approve" => OpSpec.new("live.source.approve", "live", "source_approve", false, false, "admin", "experimental", %w[audience org namespace name digest include_per_item].freeze, %w[org namespace name digest].freeze),
         "live.source.check" => OpSpec.new("live.source.check", "live", "source_check", false, false, "admin", "experimental", %w[audience org namespace name include_per_item].freeze, %w[org namespace name].freeze),
@@ -674,7 +674,7 @@ module ClickHouse
         "conversation.search" => { "page" => "", "audience" => "audience" }.freeze,
         "cost.summary" => { "measures" => "", "reply_offset" => "" }.freeze,
         "decision.precedents" => { "namespaces" => "", "page" => "", "audience" => "audience" }.freeze,
-        "decision.record" => { "depends_on" => "", "supersedes" => "", "audience" => "audience" }.freeze,
+        "decision.record" => { "depends_on" => "", "due" => "people", "evidence" => "", "owner" => "people", "supersedes" => "", "audience" => "audience" }.freeze,
         "delegation.consent_link" => { "audiences" => "audiences" }.freeze,
         "erasure.list" => { "person_email" => "", "reply_offset" => "" }.freeze,
         "facts.list" => { "object_type" => "", "subject_type" => "", "reply_offset" => "", "audience" => "audience" }.freeze,
@@ -835,7 +835,7 @@ module ClickHouse
         "extraction_policy.get" => { "reply_offset" => "" }.freeze,
         "facts.path" => { "reply_offset" => "", "audience" => "audience" }.freeze,
         "governance.declassify" => { "audience" => "audience" }.freeze,
-        "governance.labelled_list" => { "audience" => "audience" }.freeze,
+        "governance.labelled_list" => { "reply_offset" => "", "audience" => "audience" }.freeze,
         "grants.list" => { "reply_offset" => "" }.freeze,
         "grants.pending_for_me" => { "reply_offset" => "" }.freeze,
         "help.get" => { "reply_offset" => "" }.freeze,
@@ -1139,7 +1139,7 @@ module ClickHouse
 
       # The `assistant.*` operations.
       class AssistantOps < OpGroup
-        # `assistant.ask` (viewer, no replay, experimental).
+        # `assistant.ask` (viewer, no replay).
         # Required: org, namespace, question.
         def ask(body = nil, request_options: nil, **fields)
           call_op("assistant.ask", body, fields, request_options)
@@ -1151,7 +1151,7 @@ module ClickHouse
           call_op("assistant.feedback.list", body, fields, request_options)
         end
 
-        # `assistant.feedback.submit` (viewer, Idempotency-Key, experimental).
+        # `assistant.feedback.submit` (viewer, Idempotency-Key).
         # Required: org, run_id, label.
         def feedback_submit(body = nil, request_options: nil, **fields)
           call_op("assistant.feedback.submit", body, fields, request_options)
@@ -3300,7 +3300,7 @@ module ClickHouse
           call_op("live.catalogue.confirm", body, fields, request_options)
         end
 
-        # `live.query` (viewer, read-only, experimental).
+        # `live.query` (viewer, read-only).
         # Required: org.
         def query(body = nil, request_options: nil, **fields)
           call_op("live.query", body, fields, request_options)

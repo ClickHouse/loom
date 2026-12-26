@@ -95,6 +95,12 @@ from loom.cli_default_namespace import code_agent
 from loom.cli_docs import checkout_repository, in_repository_org
 from loom.cli_repo_groups import _mappings
 from loom.errors import NotFound
+from loom.file_selection import (
+    definition_request,
+    preview_opening,
+    preview_request,
+    repository_path,
+)
 
 if TYPE_CHECKING:
     from loom.agent import Agent
@@ -134,15 +140,6 @@ _NO_OUTLINE = {
     "no_indexed_paths": "the index lists none of those declarations for that path",
     "not_covered": "the index does not hold that file",
     "no_match": "the index could not read that file's declarations",
-}
-# `def` prints places: the source, the examples, the history, the linked memories and
-# the lead block are not asked for.
-_PLACES_ONLY = {
-    "include_body": False,
-    "include_history": False,
-    "include_examples": False,
-    "include_lessons": False,
-    "lead": False,
 }
 # `callers` prints the calls of the definition named: no other edge kind, and no walk
 # widened to the overrides of a base declaration.
@@ -336,40 +333,13 @@ def _paths(answer: Mapping[str, Any], _target: str) -> tuple[list[str], list[str
     return paths, notes, 0
 
 
-def _opening(row: Mapping[str, Any]) -> list[str] | None:
-    """Check the preview wire bounds before printing source. Only LF ends a line."""
-    start, end = row.get("start_line"), row.get("end_line")
-    if type(start) is not int or type(end) is not int or not 1 <= start <= end < 2**32:
-        return None
-    body, hint = row.get("body"), row.get("next")
-    if row.get("granularity") == "card":
-        return [] if row.get("elided") is True and body == "" and hint == "code.read" else None
-    if (
-        row.get("granularity") != "preview"
-        or row.get("elided") is not False
-        or not isinstance(hint, str)
-        or not re.fullmatch(r"code\.read expected_commit=[0-9a-f]{40}", hint)
-        or not isinstance(body, str)
-    ):
-        return None
-    lines = []
-    previous = start - 1
-    for line in body.removesuffix("\n").split("\n", 3):
-        match = re.fullmatch(r"([1-9][0-9]{0,9})\t(.{0,144})", line.removesuffix("\r"))
-        if not match or not previous < (number := int(match[1])) <= min(end, start + 2):
-            return None
-        lines.append(f"{number}  {match[2]}")
-        previous = number
-    return lines
-
-
 def _preview(answer: Mapping[str, Any], target: str) -> tuple[list[str], list[str], int]:
     paths, notes, code = _paths(answer, target)
     rows = _mappings(answer.get("results"))
     output: list[str] = []
     shared = bool(rows) and all(row.get("next") == rows[0].get("next") for row in rows)
     for row in rows:
-        lines = _opening(row)
+        lines = preview_opening(row)
         if lines is None:
             return [], ["loom lookup preview: invalid preview in search answer"], 1
         output.append(row["path"])
@@ -387,7 +357,7 @@ def _preview(answer: Mapping[str, Any], target: str) -> tuple[list[str], list[st
 _Render = Callable[[Mapping[str, Any], str], tuple[list[str], list[str], int]]
 # For each lookup: its op, the request it sends for a target, and how its answer prints.
 _LOOKUPS: dict[str, tuple[str, Callable[[str], dict[str, Any]], _Render]] = {
-    "def": ("code.symbol", lambda t: {"name": t, **_PLACES_ONLY}, _definitions),
+    "def": ("code.symbol", definition_request, _definitions),
     "callers": ("code.callers", lambda t: {"name": t, **_CALLS_ONLY}, _callers),
     "outline": ("code.outline", lambda t: {"path": t, "include_lessons": False}, _outline),
     "paths": (
@@ -401,19 +371,7 @@ _LOOKUPS: dict[str, tuple[str, Callable[[str], dict[str, Any]], _Render]] = {
         },
         _paths,
     ),
-    "preview": (
-        "code.search",
-        lambda t: {
-            "query": t,
-            "bodies": "preview",
-            "top_k": 8,
-            "annotate": False,
-            "include_lessons": False,
-            "llm_legs": "none",
-            "rerank": "none",
-        },
-        _preview,
-    ),
+    "preview": ("code.search", preview_request, _preview),
 }
 
 
@@ -456,12 +414,7 @@ def _in_scope(source: _Source, answer: Mapping[str, Any], *, preview: bool) -> b
         if (
             not isinstance(path, str)
             or (preview and (path in seen or len(path) > 1024))
-            or not path.isprintable()
-            or path != path.strip()
-            or path.startswith(("-", "~"))
-            or "\\" in path
-            or ":" in path
-            or any(part in ("", ".", "..", ".git") for part in path.split("/"))
+            or not repository_path(path)
         ):
             return False
         seen.add(path)

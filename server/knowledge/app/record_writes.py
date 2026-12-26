@@ -20,12 +20,7 @@ from typing import Any
 import asyncpg
 
 from server.core import lease_writes, leases, pg
-from server.core.errors import (
-    AuthInsufficientError,
-    BackendUnavailableError,
-    ErasureRunningError,
-    OverloadedError,
-)
+from server.core.errors import ErasureRunningError, OverloadedError
 from server.knowledge.app.people import PersonUnresolved, folded_person, token_person
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.provenance import source_class_for
@@ -67,11 +62,7 @@ async def person(org: str) -> str:
     try:
         return await folded_person(org, found) or found
     except PersonUnresolved as e:
-        if e.tied:
-            raise AuthInsufficientError(
-                "the directory ties the token to two accounts; the record needs one person"
-            ) from e
-        raise BackendUnavailableError("the directory could not be read; retry") from e
+        raise e.refusal("the record") from e
 
 
 async def maintainer(org: str, namespace: str) -> bool:

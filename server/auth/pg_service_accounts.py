@@ -13,7 +13,7 @@ from collections.abc import AsyncIterator, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
-from server.core import mode_steps, pg
+from server.core import mode_steps, pg, pg_grants
 from server.core.errors import ValidationError
 from server.core.grant_sql import LIVE_GRANT
 from server.core.pg_registry import folded, folded_or_wide
@@ -334,6 +334,19 @@ async def unrevoked_of(org: str, subjects: list[str]) -> list[str]:
     return [str(r["sa_subject"]) for r in rows]
 
 
+# `listed_for`'s statement; the admin grants are read per spelling
+# (`pg_grants.person_grants`).
+_ADMIN_GRANTS = pg_grants.person_grants("namespace", f"role = 'admin' AND {LIVE_GRANT}")
+_LISTED_FOR = f"""
+    SELECT name, sa_subject, namespaces, roles, ttl_days, created_by, created_at, expires_at,
+           revoked_at, revoked_by, kind, client, ns_roles, saves_to
+    FROM loom.service_accounts
+    WHERE org = $1 AND ({folded("created_by")} = ANY($2::text[])
+        OR namespaces && ARRAY(SELECT namespace FROM {_ADMIN_GRANTS} AS g))
+    ORDER BY created_at DESC LIMIT $3
+"""
+
+
 async def listed_for(org: str, subs: list[str], limit: int) -> list[dict[str, Any]]:
     """The newest `limit` tokens of `org` made by any of `subs` (lower-cased) or naming a
     namespace where one of them holds a live admin grant, in one statement over both
@@ -341,18 +354,7 @@ async def listed_for(org: str, subs: list[str], limit: int) -> list[dict[str, An
     await mode_steps.ready(STEP)
     if pg.unstorable(org):
         return []
-    rows = await pg.fetch(
-        "SELECT name, sa_subject, namespaces, roles, ttl_days, created_by, created_at, "
-        "expires_at, revoked_at, revoked_by, kind, client, ns_roles, saves_to "
-        "FROM loom.service_accounts WHERE org = $1 "
-        f"AND ({folded('created_by')} = ANY($2::text[]) OR namespaces && ARRAY("
-        "SELECT namespace FROM loom.namespace_grants WHERE org = $1 "
-        f"AND lower(subject) = ANY($2::text[]) AND role = 'admin' AND {LIVE_GRANT})) "
-        "ORDER BY created_at DESC LIMIT $3",
-        org,
-        pg.storable(subs),
-        limit,
-    )
+    rows = await pg.fetch(_LISTED_FOR, org, pg.storable(subs), limit)
     return [_naive(r) for r in rows]
 
 

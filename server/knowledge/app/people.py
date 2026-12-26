@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import logging
 
+from server.core.errors import AuthInsufficientError, BackendUnavailableError
+
 log = logging.getLogger(__name__)
 
 # Service accounts a creator chain may climb before it is treated as unresolved.
@@ -38,6 +40,17 @@ class PersonUnresolved(Exception):
     def __init__(self, message: str, *, tied: bool = False) -> None:
         super().__init__(message)
         self.tied = tied
+
+    def refusal(self, needs: str) -> AuthInsufficientError | BackendUnavailableError:
+        """The refusal of a write that `needs` one person (a knowledge report, a
+        correction, an answer's label): 403 with no reason when the directory ties the
+        token to two accounts, which names none of an access check's causes, and a
+        retryable 503 when it could not be read."""
+        if self.tied:
+            return AuthInsufficientError(
+                f"the directory ties the token to two accounts; {needs} needs one person"
+            )
+        return BackendUnavailableError("the directory could not be read; retry")
 
 
 async def one_person(org: str, subject: str) -> str:

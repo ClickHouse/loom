@@ -1475,7 +1475,8 @@ async def _page(
             person_keys=ctx.person_keys,
         )
         _keep_decisions(ctx, block, found)
-    await block.finder.page(facts.runs, facts.labels)
+    # `_take` keeps runs, maybe none, for every document it lists.
+    await block.finder.page(facts.runs, facts.runs.keys())
     await ctx.record.add(facts.rows)
 
 

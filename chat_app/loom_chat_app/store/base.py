@@ -30,6 +30,8 @@ Delivery = Literal["thread", "asker"]
 MarkKey = Literal["start", "status", "progress", "end", "replayed"]
 # The states a turn ends in, whose open signals the settle sweep clears.
 ENDED: tuple[State, ...] = ("posted", "failed", "dead")
+# A label a vote records: the thumbs' and the feedback dialog's.
+FeedbackValue = Literal["correct", "unsure", "wrong", "partly_correct"]
 
 # The most posts `marks.posted` keeps for one turn.
 POSTED_MAX = 32
@@ -117,6 +119,15 @@ def posted_item(conversation: str, key: str, kind: str, part: str, seq: str = ""
     return item | {"seq": seq} if seq else item
 
 
+def posted_items(turn: Turn) -> list[Mapping[str, object]]:
+    """The entries the turn's `marks.posted` holds (`posted_item`), skipping any that is
+    no object."""
+    posted = turn.marks.get("posted")
+    return (
+        [item for item in posted if isinstance(item, Mapping)] if isinstance(posted, list) else []
+    )
+
+
 class Store(Protocol):
     """The Postgres store (two or more replicas) and the embedded one (exactly one)."""
 
@@ -153,6 +164,17 @@ class Store(Protocol):
 
     async def add_posted(self, turn_id: str, item: Mapping[str, str]) -> None:
         """Record a post in `marks.posted`: one item per key, at most `POSTED_MAX`."""
+
+    async def clear_posted(self, turn_id: str, keys: Collection[str]) -> None:
+        """Forget the posts of `keys` in `marks.posted`: they were deleted. A post recorded
+        since they were read stays recorded."""
+
+    async def record_feedback_fallback(
+        self, *, run_id: str, voter: str, platform: str, workspace: str, value: FeedbackValue
+    ) -> None:
+        """Keep a vote Loom could not record, as Loom does one per (run, voter): a later
+        vote of the voter on the run replaces it. `voter` is the platform user id; no
+        note is ever kept."""
 
     async def turn(self, turn_id: str) -> Turn | None: ...
 

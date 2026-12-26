@@ -82,7 +82,9 @@ def ranked(monkeypatch):
 
     async def run(repo, org, ns, *, top_k, **kwargs):
         assert kwargs["risk_prefetch"] is None
-        res = search.CodeSearchResult(pool=data.units, budget=kwargs["budget"])
+        res = search.CodeSearchResult(
+            pool=data.units, budget=kwargs["budget"], preview_reader=kwargs.get("preview_reader")
+        )
         await shared.fill_page(
             repo,
             org,
@@ -570,3 +572,13 @@ async def test_absent_head_is_read_again_only_after_invalidation(monkeypatch, pu
     block = await across.after()
     assert block.get("commit") == (COMMIT if published else None)
     assert state.await_count == 1 + int(published)
+
+
+async def test_only_an_unbounded_preview_starts_a_local_reader_during_search(ranked, monkeypatch):
+    start = AsyncMock(return_value=None)
+    monkeypatch.setattr(read, "_start_reader", start)
+    await handler.handle_code_search(CodeSearchInput(query=QUERY, bodies="paths"))
+    await preview(deadline_ms=1000)
+    start.assert_not_awaited()
+    await preview()
+    start.assert_awaited_once_with("org", "ns")

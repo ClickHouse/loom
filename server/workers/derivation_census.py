@@ -135,6 +135,11 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
             "carries",
             "rewrites a memory's sensitivity in a new version that keeps its label columns",
         ),
+        "conversation_embed_repair": (
+            "unlabelled",
+            "embeds the stored turns conversation.append left without a vector and stores each "
+            "vector row as that op stores it, with no label yet",
+        ),
         "conversation_titler": (
             "union",
             "titles a thread from its plain turns, of a namespace that records conversations, "
@@ -229,6 +234,11 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
             "columns",
         ),
         "knowledge_vector_index": ("no_content", _INDEX),
+        "chunk_vector_clear": (
+            "carries",
+            "empties the vectors chunk rows still hold, in place, keeping every other column, "
+            "label columns included",
+        ),
         "knowledge_chunk_terms": ("no_content", _INDEX),
         "memory_vector_index": ("no_content", _INDEX),
         "knowledge_source_push": ("no_content", "renews upstream change channels"),
@@ -269,6 +279,11 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
         "content_key_retire": ("no_content", "retires content key wraps, no labelled table"),
         "key_tables_rewrite": ("no_content", "rewrites the content key tables, no labelled table"),
         "entity_resolution": ("no_content", _GRAPH),
+        "entity_catalog": (
+            "no_content",
+            "stores a live catalogue's rows as entity records of its declared identity columns, "
+            "and their aliases, none of them a labelled row",
+        ),
         "memory_clean_up": (
             "carries",
             "expires machine-captured memories in versions that keep their label columns",

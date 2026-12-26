@@ -44,6 +44,7 @@ from server.settings import settings
 from tests.integration import _copy_vectors, _in_process, _vector_index
 from tests.integration._eventually import overrides_adopted
 from tests.integration._resources import past_rate_limit, unique_org
+from tests.integration._vector_search import whole_scope
 
 pytestmark = pytest.mark.slow
 
@@ -150,12 +151,6 @@ async def http(control_plane_url: str) -> AsyncIterator[httpx.AsyncClient]:
         yield c
 
 
-def _whole(answer: httpx.Response) -> dict[str, Any]:
-    """The documents whole-namespace scope of a status; {} when it lists none."""
-    (documents,) = [c for c in answer.json()["classes"] if c["vector_class"] == "documents"]
-    return next((s for s in documents["scopes"] if s["scope"] == ""), {})
-
-
 async def _status(http: httpx.AsyncClient, token: str, org: str, ns: str) -> httpx.Response:
     body = {"org": org, "namespace": ns}
     headers = {"Authorization": f"Bearer {token}"}
@@ -197,11 +192,12 @@ async def test_an_org_past_its_share_is_held_and_another_org_builds(
     admin_a = mint_test_token(org=a.org, namespaces=[NS], roles=["admin"], subject="ada")
     mine = await _status(http, admin_a, a.org, NS)
     assert mine.status_code == 200, mine.text[:300]
-    assert (_whole(mine)["reason"], _whole(mine)["budget_limit"]) == ("held", SHARE), mine.text
+    scope = whole_scope(mine.json())
+    assert (scope["reason"], scope["budget_limit"]) == ("held", SHARE), mine.text
     admin_b = mint_test_token(org=b.org, namespaces=[NS], roles=["admin"], subject="bea")
     theirs = await _status(http, admin_b, b.org, NS)
     assert theirs.status_code == 200, theirs.text[:300]
-    assert _whole(theirs)["budget_limit"] == "", theirs.text
+    assert whole_scope(theirs.json())["budget_limit"] == "", theirs.text
     for leaked in (a.org, SHARE, "elsewhere"):
         assert leaked not in theirs.text, leaked
 
@@ -279,7 +275,8 @@ async def test_hnsw_past_the_budget_is_refused_naming_the_setting(
             assert f"budget ({BUDGET}). Ask a platform admin to raise it" in detail["message"]
         status = await post("knowledge.vector_search_status")
         assert status.status_code == 200, status.text[:300]
-        assert (_whole(status)["configured"], _whole(status)["source"]) == ("hnsw", "default")
+        scope = whole_scope(status.json())
+        assert (scope["configured"], scope["source"]) == ("hnsw", "default")
     finally:
         for name in (BUDGET, MIN_CHUNKS):
             r = await http.post("/v1/admin/settings.set", json={"name": name, "clear": True})
@@ -306,7 +303,8 @@ async def test_an_unread_budget_begins_no_build_and_weighs_none(
     await ns.set_hnsw()
     before = await _vector_index.state_rows(ns.org)
 
-    env = await engine.read_pass(build.DOCUMENTS, [await ns.state()], [])
+    state = await ns.state()
+    env = await engine.read_pass(build.DOCUMENTS, [state], [state], [])
 
     assert env.limit is None and env.room is None
     assert await ns.turn(env) == "waiting"

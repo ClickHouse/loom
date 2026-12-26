@@ -1621,6 +1621,12 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A moved document is refused either way; this picks whether the answer names the
         # namespace it went to, which only a reader of that namespace sees.
         ("server/knowledge/app/restore.py", "_moved_to", never),
+        # A deleted memory is listed either way; this picks whether a `deleted_only` page
+        # marks it as one whose restore is refused, which only a caller with
+        # `memory.restore`'s role on the namespace sees. An unread grant marks no row and is
+        # named in `degraded` (`memory.list: restore_refusals_unread`); `memory.restore` still
+        # decides.
+        ("server/memory/app/restore_marks.py", "_marked", never),
         # A source is listed either way; this picks whether its pending changes and
         # exclusion rules are shown, which only an admin of the namespace sees.
         ("server/knowledge/app/source_controls.py", "is_admin", never),

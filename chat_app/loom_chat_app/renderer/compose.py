@@ -113,11 +113,22 @@ def answer_parts(
     header: Sequence[ir.Block] = (),
     owner: str | None = None,
     files: Sequence[str] = (),
+    trailer: Sequence[ir.Block] = (),
+    actions: ir.Actions | None = None,
 ) -> split.Parts:
     """The answer's messages within `limits` (`answer_document`, `split.parts`), and
     whether the end of its body was left out to fit."""
     body, tail = answer_document(
-        answer, blocks, numbered, ui=ui, home=home, header=header, owner=owner, files=files
+        answer,
+        blocks,
+        numbered,
+        ui=ui,
+        home=home,
+        header=header,
+        owner=owner,
+        files=files,
+        trailer=trailer,
+        actions=actions,
     )
     return split.parts(
         body,
