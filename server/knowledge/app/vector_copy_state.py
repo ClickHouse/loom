@@ -14,13 +14,19 @@ search bounds the copies it reads whole (`vector_index_read`).
   pass, the namespaces that hold vectors of the serving model (`vi.COPY_NAMESPACES`),
   one read of the deployment, each written `ready` with its count where its row is of
   no such count: none, another model's, another count, or a walk an earlier build left,
-  `WRITES_AT_ONCE` rows at a time. Every other key of the row is kept: a generation an
-  earlier build's back-fill trained stays for the erasure (`trained_namespaces`). An org
-  that takes no work is skipped. A count that cannot be read is tried again after
-  `COUNT_RETRY_SECONDS`. The pass runs at the background traffic class the worker's task
-  is bound to. An embedding rebuild's publication counts the new model's rows at once
-  (`recount`), for at most `provider_rebuild_backend.RECOUNT_SECONDS` while writers are
-  drained; the daily count writes any row it left.
+  `WRITES_AT_ONCE` rows at a time, a namespace with no `ready` row of the model before
+  one whose total changed. The read and the writes keep inside the pass's budget but for
+  the end the upkeep of the clustered copies takes
+  (`vector_ivf_maintenance.upkeep_deadline`). Every other key of the row is kept: a
+  generation an earlier build's back-fill trained stays for the erasure
+  (`trained_namespaces`). An org that takes no work is skipped. A count that could not be
+  read in that time, one with a failed write and one the deadline cut short are taken
+  again after `COUNT_RETRY_SECONDS`: the rows it wrote say their count, so the next one
+  writes the rows left and those whose total changed since. The pass runs at the
+  background traffic class the worker's task is bound to. An embedding rebuild's
+  publication counts the new model's rows at once (`recount`), for at most
+  `provider_rebuild_backend.RECOUNT_SECONDS` while writers are drained; the daily count
+  writes any row it left.
 - **Upgrade.** Before that migration, `loom doctor` counts the namespaces whose row
   says `ready` (`census`), the copies a previous build's back-fill completed, until the
   ledger records the migration (`copies_whole`). The migration's runner copies what the
@@ -40,7 +46,7 @@ import logging
 import math
 import time
 from collections import Counter
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Coroutine, Mapping
 from typing import Any, Final
 
 from server.core import org_registry
@@ -67,7 +73,8 @@ GENERATION_SLOT: Final = methods.GENERATION_SLOT
 # How often a pass counts the namespaces' rows again.
 # not a setting: the count only bounds the copies one search reads whole
 COUNT_SECONDS: Final = 86_400.0
-# How long a count that could not be read waits before the next one.
+# How long the next count waits after one that could not be read, one with a failed
+# write or one the pass's deadline cut short.
 # not a setting: an aggregate over the deployment is not run again every pass
 COUNT_RETRY_SECONDS: Final = 900.0
 # The `ready` rows one count writes at once.
@@ -140,23 +147,29 @@ def counted(value: str, detail: Mapping[str, Any], *, model: str, rows: int) -> 
 
 async def run_once(after: build.AfterPass) -> dict[str, int]:
     """The count, when it is due, after the `hnsw` and `ivf` turns, for the orgs that take
-    work (`build.AfterPass`). Its outcomes are named `copy.<outcome>`: the rows written
-    (`copy.counted`) and those whose write failed (`copy.failed`)."""
+    work (`build.AfterPass`), its read and its writes inside the pass's budget but for the
+    end the upkeep takes.
+    Its outcomes are named `copy.<outcome>`: the rows written (`copy.counted`), those whose
+    write failed (`copy.failed`) and those left for the next count (`copy.deferred`)."""
     global _due
     refused = after.refused
-    if refused is None or time.monotonic() < _due:
+    deadline = vector_ivf_maintenance.upkeep_deadline(after.started)
+    now = time.monotonic()
+    if refused is None or now < _due or now >= deadline:
         return {}
     set_query_tag(QUERY_TAG)
     model = get_embedder().model_name
     try:
-        rows, held = await _read(model)
+        rows, held = await _read(model, seconds=deadline - now)
     except Exception as e:  # noqa: BLE001 — an unread count must not fail the worker's pass
         _due = time.monotonic() + COUNT_RETRY_SECONDS
         pass_context.note_failure(e, "copy count")
         log.warning("copy count: not read: %s", error_summary(e))
         return {}
-    _due = time.monotonic() + COUNT_SECONDS
-    return dict(await _write(model, rows, held, refused))
+    outcome = await _write(model, rows, held, refused, deadline=deadline)
+    whole = not (outcome["copy.failed"] or outcome["copy.deferred"])
+    _due = time.monotonic() + (COUNT_SECONDS if whole else COUNT_RETRY_SECONDS)
+    return dict(outcome)
 
 
 async def recount(model: str) -> dict[str, int]:
@@ -166,9 +179,12 @@ async def recount(model: str) -> dict[str, int]:
     return dict(await _write(model, rows, held, await org_registry.work_refused()))
 
 
-async def _read(model: str) -> tuple[dict[tuple[str, str], int], dict[tuple[str, str], Any]]:
-    """The namespaces' rows that carry a vector of `model`, and their copy rows."""
-    rows = await copy_repo.copy_namespaces(model=model)
+async def _read(
+    model: str, *, seconds: float = copy_repo.FILL_SECONDS
+) -> tuple[dict[tuple[str, str], int], dict[tuple[str, str], Any]]:
+    """The namespaces' rows that carry a vector of `model`, read in at most `seconds`, and
+    their copy rows."""
+    rows = await copy_repo.copy_namespaces(model=model, seconds=seconds)
     slots = await index_state.read_slots(DOCUMENT_INDEX, [COPY_SLOT])
     return rows, {(str(r["org"]), str(r["namespace"])): r for r in slots}
 
@@ -178,12 +194,19 @@ async def _write(
     rows: Mapping[tuple[str, str], int],
     held: Mapping[tuple[str, str], Any],
     refused: Collection[str] | None,
+    *,
+    deadline: float = math.inf,
 ) -> Counter[str]:
     """Write each counted namespace's `ready` row where it says another count,
-    `WRITES_AT_ONCE` at a time, skipping a derived shadow and an org that takes no work."""
+    `WRITES_AT_ONCE` at a time, skipping a derived shadow and an org that takes no work.
+    A namespace with no `ready` row of `model` is written before one whose total changed.
+    A row whose turn comes at `deadline` (`time.monotonic()`) or later is left."""
     outcome: Counter[str] = Counter()
 
     async def write(org: str, ns: str, detail: dict[str, Any], stamp: tuple[str, ...]) -> None:
+        if time.monotonic() >= deadline:
+            outcome["copy.deferred"] += 1
+            return
         try:
             await write_ready(org, ns, detail, actor=DOCUMENT_INDEX.actor, stamp=stamp)
         except Exception as e:  # noqa: BLE001 — one namespace's row must not cost the others theirs
@@ -198,16 +221,20 @@ async def _write(
         else:
             outcome["copy.counted"] += 1
 
-    writes = []
+    unready: list[Coroutine[Any, Any, None]] = []
+    recounted: list[Coroutine[Any, Any, None]] = []
     for (org, ns), n in sorted(rows.items()):
         if not vector_copy.holds(ns) or not org_registry.takes_work(org, refused):
             continue
         row = held.get((org, ns)) or {}
-        detail = counted(str(row.get("value") or ""), row.get("detail") or {}, model=model, rows=n)
-        if detail:
-            stamp = () if row.get("value") == vi.READY else (vi.READY_AT,)
-            writes.append(write(org, ns, detail, stamp))
-    await bounded_gather(WRITES_AT_ONCE, writes)
+        value, was = str(row.get("value") or ""), row.get("detail") or {}
+        detail = counted(value, was, model=model, rows=n)
+        if not detail:
+            continue
+        stamp = () if value == vi.READY else (vi.READY_AT,)
+        ready = value == vi.READY and was.get("model") == model
+        (recounted if ready else unready).append(write(org, ns, detail, stamp))
+    await bounded_gather(WRITES_AT_ONCE, unready + recounted)
     return outcome
 
 

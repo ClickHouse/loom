@@ -10556,12 +10556,14 @@ class Scenario:
         """While N-1 serves, a document N adds stores each chunk's vector in
         `loom.chunks` as well as in its copy row in `loom.chunk_ivf`: N-1 reads the
         chunks' vectors (rule 881). Once N-1 stops, a document N adds stores none there
-        beside each chunk's width, its copy row holding it, and N-1 starts again. N, having
-        seen every replica at the migration, then stores no such vector while N-1 serves:
-        the check runs after every other that writes a document through N, and
-        `one_leader` restarts every process after it. A base build that carries the
-        migration is no such replica. A vector is a non-zero one: a coded column holds a
-        zero placeholder of the vector's width where a write stores none."""
+        beside each chunk's width, its copy row holding it, and N-1 starts again. N reads
+        the fleet through its cache at every write (`chunk_writes.vectors_dropped`), so it
+        stores the vector again once N-1's heartbeat is live and the cached answer has aged
+        out (`instances.FLEET_CACHE_S`). A document N writes in that window holds no vector
+        in `loom.chunks`, so the check runs after every other that writes a document
+        through N. A base build that carries the migration is no such replica. A vector is
+        a non-zero one: a coded column holds a zero placeholder of the vector's width where
+        a write stores none."""
         migrations = self.builds["N-1"].tree / "schemas" / "migrations"
         if any(migrations.glob("*_chunk_vectors_in_copy.sql")):
             print("  skip  chunk vectors wait for the fleet: N-1 carries the migration")

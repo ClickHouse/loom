@@ -38,7 +38,7 @@ def _model() -> str:
 async def _after_pass(after: build.AfterPass) -> dict[str, int]:
     """The checks of the moves to a scan or to clusters, then the `ivf` builds, then the
     copy count, then the upkeep of the clustered copies, over the `hnsw` pass's state
-    read, inside its budget, of which the first two leave the upkeep its end; the `ivf`
+    read, inside its budget, of which the first three leave the upkeep its end; the `ivf`
     builds take their slots from the builds in flight it left. The deletes the build
     names a journal path for are its own (`vector_index.ivf_build`); the others, copy
     rows moved into another cluster and centroid generations no read routes by, are the

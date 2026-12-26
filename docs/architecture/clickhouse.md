@@ -2249,9 +2249,9 @@ vector from the arrays' sizes alone (`chunk_vector_clear.PENDING`), and sends th
 `ALTER TABLE loom.chunks UPDATE embedding = []` of the oldest one, not waited for, only
 while the table has no other unfinished mutation, so an erasure's delete waits behind at
 most one partition, and only once the last clear has been finished for longer than the
-document purge's and the retired-version purge's intervals, so each of them, which ends
-a pass that meets a mutation of the table, runs a pass between two clears. A pass that
-finds none left reads again an hour later.
+intervals of the document purge, the retired-version purge and the source governance
+worker, each of which stops its purge at a mutation of the table, so each runs a pass
+between two clears. A pass that finds none left reads again an hour later.
 
 **Removal.** Rows leave by lightweight deletes, never by a partition drop, since a
 partition holds other namespaces' rows. `chunks.delete_versions` deletes a version's
@@ -3451,19 +3451,19 @@ adapter, with their memory links, that `facts.expire_by_adapter` expires.
   older one reads them, nor while the column carries a `Quantized` codec, which refuses
   an empty array. Every 300 s it sends one partition's statement, oldest first, with
   `mutations_sync = 0`, and none while the table has an unfinished mutation, so an
-  erasure's delete, which queues, waits behind at most one partition. The document purge
-  and the retired-version purge do not queue: a pass of theirs that meets an unfinished
-  mutation of the table ends, and the next runs a whole interval later. So the next
-  clear waits the longer of those intervals (`chunk_vector_clear.yield_seconds`, an
-  hour) from the first pass that finds the last one finished, and a purge whose pass met
-  a clear runs its next pass before the next clear. Another writer's mutation in that
-  hour does not start the wait again, so a busy purge or erasure does not hold the clear
-  back, and a purge whose pass met that mutation may meet the next clear too. A
-  statement ClickHouse cannot answer is sent again within half the pass deadline; the
-  mutation empties only the vectors left, so a second one changes nothing. The partition
-  id, `toYYYYMM(created_at)`, is checked to be six digits before it is written into the
-  statement. The mutation rewrites only the `embedding` files of the parts it touches:
-  no skip index names the column.
+  erasure's delete, which queues, waits behind at most one partition. The document purge,
+  the retired-version purge and the source governance worker's revocation purge do not
+  queue: a pass of theirs that meets an unfinished mutation of the table stops its purge,
+  and the next runs a whole interval later. So the next clear waits the longest of those
+  intervals (`chunk_vector_clear.yield_seconds`, an hour) from the first pass that finds
+  the last one finished, and a purge whose pass met a clear runs its next pass before
+  the next clear. Another writer's mutation in that hour does not start the wait again,
+  so a busy purge or erasure does not hold the clear back, and a purge whose pass met
+  that mutation may meet the next clear too. A statement ClickHouse cannot answer is
+  sent again within half the pass deadline; the mutation empties only the vectors left,
+  so a second one changes nothing. The partition id, `toYYYYMM(created_at)`, is checked
+  to be six digits before it is written into the statement. The mutation rewrites only
+  the `embedding` files of the parts it touches: no skip index names the column.
 
 - **Centroids** (`vector_centroids`) leave by lightweight deletes: the `ivf` build
   and a split delete the generations below the one they serve once no search routes by
