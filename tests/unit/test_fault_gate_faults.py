@@ -1,13 +1,18 @@
 """The fault gate's steps (scripts/gates/testsupport/fault_gate/faults.py): `stop_times`
-counts each fault's refusals and resumption within its own window, and the late-send
-check reads each replica off the loop the workload sends on."""
+counts each fault's refusals and resumption within its own window, the late-send check
+reads each replica off the loop the workload sends on, and a replica that has not copied
+the only entry of a table's log has not caught up."""
 
 from __future__ import annotations
 
 import threading
 from typing import Any, cast
 
-from scripts.gates.testsupport.fault_gate.deployment import ReplicatedDeployment
+from scripts.gates.testsupport.fault_gate.deployment import (
+    ClickHouseDeployment,
+    ReplicatedDeployment,
+    behind,
+)
 from scripts.gates.testsupport.fault_gate.faults import Runner, stop_times
 from scripts.gates.testsupport.fault_gate.oracle import Write
 from scripts.gates.testsupport.fault_gate.workload import Workload
@@ -61,3 +66,40 @@ async def test_the_late_send_check_reads_each_replica_off_the_loop() -> None:
     assert threading.get_ident() not in {thread for _, _, thread in replicas.calls}
     assert runner.report["faults"]["F2"] == {"late_sends_replica_1": 0, "late_sends_replica_2": 3}
     assert [(v.invariant, v.ref) for v in runner.violations] == [("F2", "replica 2")]
+
+
+def _logs(pointers: tuple[int, int], newest: int = 0) -> dict[int, list[tuple[Any, ...]]]:
+    """loom.memory's row of system.replicas on replicas 1 and 2, at `pointers`."""
+    return {
+        r: [("memory", 0, pointer, newest)] for r, pointer in zip((1, 2), pointers, strict=True)
+    }
+
+
+def test_a_replica_short_of_the_only_entry_of_a_log_is_behind() -> None:
+    """A log numbers its entries from 0, so log_max_index 0 is an empty log, or one entry
+    once another replica's pointer passed 0."""
+    assert behind(_logs((0, 1)), 1) == 1
+    assert behind(_logs((0, 0)), 1) == 0
+    assert behind(_logs((1, 1)), 1) == 0
+    assert behind(_logs((7, 8), newest=7), 1) == 1
+    assert behind(_logs((8, 8), newest=7), 1) == 0
+    busy = {1: [("memory", 1, 8, 7)], 2: [("memory", 0, 8, 7)]}
+    assert behind(busy, 1) == 1 and behind(busy, 2) == 0
+
+
+class _Logs(ClickHouseDeployment):
+    """Two replicas whose system.replicas rows are `logs`."""
+
+    def __init__(self, logs: dict[int, list[tuple[Any, ...]]]) -> None:  # no container
+        self.rows = logs
+
+    def ch_query(self, replica: int, sql: str, **params: Any) -> list[tuple[Any, ...]]:
+        return self.rows[replica]
+
+
+def test_caught_up_and_owed_read_both_replicas_logs() -> None:
+    replicas = _Logs(_logs((0, 1)))
+    assert not replicas.caught_up(1) and replicas.caught_up(2)
+    assert replicas.owed(()) == 1
+    replicas.rows = _logs((0, 0))
+    assert replicas.caught_up(1) and replicas.owed(()) == 0

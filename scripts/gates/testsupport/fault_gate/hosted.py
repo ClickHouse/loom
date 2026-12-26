@@ -80,6 +80,8 @@ PRIMARY_POLL_S = 2.0
 STANDBY_S = 1800.0
 # The sidecars' state is polled each second; a window waits this long for every pod.
 ACK_S = 30.0
+# How long a request a delay held at its release takes to go upstream.
+UPSTREAM_S = 5.0
 # How long a fault's backlog may take to drain before the report says it did not.
 DRAIN_S = 1800.0
 # What a read of the cell's Postgres can fail with while a failover moves it.
@@ -760,7 +762,7 @@ class HostedRunner(Runner):
     async def until_held(self) -> None:
         """A running pod's sidecar holds an insert's answer; a pod gone since keeps its last
         state at the control endpoint, so it is no sender."""
-        end = time.monotonic() + 120
+        end = time.monotonic() + schedule.HELD_S
         while True:
             live = set(await self.blocking(self.d.pod_names))
             states = self.d.control.states("ch")
@@ -768,7 +770,7 @@ class HostedRunner(Runner):
             if held:
                 break
             if time.monotonic() > end:
-                raise GateError("F3: no publication insert was held in 120 s")
+                raise GateError(f"F3: no publication insert was held in {schedule.HELD_S:.0f} s")
             await asyncio.sleep(0.5)
         self.stopped = held[0]
 
@@ -787,7 +789,7 @@ class HostedRunner(Runner):
         delay_sender set, so F3 heals once that went upstream too, as F6 does."""
         await asyncio.sleep(max(0.0, self.stopped_at + stopped_s - time.monotonic()))
         await self.set_mode("pg", "pass")
-        await asyncio.sleep(self.sender_delay_s + 5)
+        await asyncio.sleep(self.sender_delay_s + UPSTREAM_S)
 
     # -- F5: process loss -------------------------------------------------------------------
 

@@ -395,12 +395,15 @@ def invariant_1(
     lands), documents (`docs`, knowledge.get) and conversation turns (the sentinels the
     store scan found)."""
     by_ident: dict[Ident, list[Write]] = defaultdict(list)
+    batches: dict[int, list[str]] = defaultdict(list)
     for w in writes:
         if w.op in MEMORY_WRITES:
             by_ident[w.ident()].append(w)
+        if w.op == "memory.bulk_set" and w.request:
+            batches[w.request].append(w.key)
     heads = snapshot.pg_heads if two_stores else snapshot.ch_heads[0]
     for ident, ws in by_ident.items():
-        _memory_key(ident, ws, readback, heads.get(ident), erasures, deleted, report)
+        _memory_key(ident, ws, readback, heads.get(ident), erasures, deleted, report, batches)
     _elsewhere(writes, readback, erasures, deleted, report)
     _unknown_requests(writes, readback, by_ident, erasures, deleted, report)
     _documents(writes, docs, erasures, deleted, report)
@@ -419,6 +422,7 @@ def _memory_key(
     erasures: Sequence[Erasure],
     deleted: set[str],
     report: Report,
+    batches: Mapping[int, Sequence[str]],
 ) -> None:
     acks = sorted((w for w in ws if w.acknowledged() and w.stored_at_key()), key=order)
     if not acks:
@@ -443,6 +447,15 @@ def _memory_key(
         if rb.found:
             report.add("I1", request_ref(last), f"deleted key reads back at version {rb.version}")
         return
+    if last.pending() and last.request and last.sentinel not in rb.sentinels:
+        # A pending memory.bulk_set answers no entry's verdict, so an entry may have merged
+        # into a peer of its batch: kept there, as _elsewhere judges a merge.
+        peers = [k for k in batches.get(last.request, ()) if k != last.key]
+        if any(
+            last.sentinel in readback.get(last.ident(k), ReadBack(False)).sentinels for k in peers
+        ):
+            report.notes.append(f"{request_ref(last)} kept at a peer of its batch")
+            return
     if not rb.found:
         at = f"at version {last.version}" if last.version else "(publication pending)"
         report.add("I1", request_ref(last), f"acknowledged write {at} missing")
