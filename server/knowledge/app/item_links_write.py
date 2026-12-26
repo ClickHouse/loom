@@ -1914,7 +1914,7 @@ def _by_source(items: Iterable[_Derived]) -> dict[tuple[str, str], list[_Derived
 def _beside_closing(uri: str) -> bool:
     """Whether a document at `uri` sits where the code plane owns a change's closing links
     and derivation record (`pr_links.OWNER_PREFIX`): one an exempt route or an earlier
-    build stored, since every other route refuses the address
+    build stored, since every route but those and a removal refuses the address
     (`document_review.refuse_reserved_address`)."""
     return uri.startswith(pr_links.OWNER_PREFIX)
 

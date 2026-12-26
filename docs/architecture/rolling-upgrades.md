@@ -21413,6 +21413,26 @@ in ClickHouse as before.
      command line prints as a refusal. Nothing waits for the fleet; the mixed-version
      gate checks that N answers it and that N-1 answers it 404.
 
+881. **No document is written where the code plane keeps a change's closing links**
+     (no migration; no stored form changes). N keeps each merged change's `fixes` links
+     and its derivation record under `code:closing/<change address>` in the code
+     namespace ([closure in the code plane](links.md#closure-in-the-code-plane)). N
+     refuses a caller's document write at such an address, whether or not a document
+     is live there, with 422 `closing_address`: an add, an upsert, a bulk add, an
+     ingest, a metadata edit, a move, a restore, a data set approval and a draft's
+     publish. A delete, a bulk delete, a duplicate resolution and a draft's reject still
+     act there. N-1 stores and rewrites a document there, and its link wave over that
+     document replaces the change's record with the document's and tombstones the
+     closing extractor's links; its deletion of the document retracts them and marks the
+     record retracted. The change's closure is then empty until the ledger next changes,
+     when N's catch-up reads the records, finds the change behind and derives it again.
+     N lists and searches such a document, refuses its writes and removes it, and its own
+     wave over it leaves the change's links and record as they are
+     (`item_links_write._beside`). Nothing is stored, so a rollback needs no step: N-1
+     then stores at the address again. `tests/unit/test_code_closing_address.py` and
+     `tests/unit/test_code_closing.py` check N's side; the mixed-version gate does not
+     check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
