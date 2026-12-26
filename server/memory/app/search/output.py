@@ -44,7 +44,7 @@ from server.memory.app.search.payload import (
     _expand_unit_bodies,
     _fill_hit_tags,
     _fill_optional_hit_fields,
-    _resolve_relative_words,
+    _resolve_dates,
 )
 from server.memory.app.search.request import apply_explain_default
 from server.memory.app.search.review_filter import enforce_reviewed_only
@@ -689,14 +689,14 @@ async def _shape_final_hits(
     if _source_bodies != (0, 0):
         ctx.actual_work["source_bodies"] = _source_bodies[0]
         ctx.actual_work["source_bodies_over_budget"] = _source_bodies[1]
-    await _apply_snippets(final_hits, input)
+    grounded = await _apply_snippets(final_hits, input)
     if summaries_short := _apply_bodies(final_hits, input):
         actual_work["summaries_short"] = summaries_short
     _clock.mark("bodies")
-    # A hit that still says "yesterday" beside its resolved event date is re-resolved by every
-    # reader; state the date once, in the text, at read time. Applies to the excerpt every
-    # consumer reads (the reader block, memory.ask's window, the wire).
-    _resolve_relative_words(final_hits)
+    if grounded is None:
+        grounded = _resolve_dates(final_hits, input)
+    if _ground_relative_excerpts_enabled(input):
+        actual_work["relative_excerpts_grounded"] = grounded
 
     # Say which namespaces were in scope (they already lead with the addressed one), and mark
     # every hit that came from a namespace other than the addressed one.
@@ -707,20 +707,6 @@ async def _shape_final_hits(
             _sc = dict(getattr(_h, "score_components", None) or {})
             _sc["foreign"] = 1.0
             _h.score_components = _sc
-
-    # A fact excerpt that still carries a bare relative phrase ("… gala yesterday") gets the
-    # date its row resolved it to appended, so no reader shifts the labelled date a second
-    # time. Default on; a request or deployment can turn it off.
-    if _ground_relative_excerpts_enabled(input):
-        from server.memory.domain.reader_dates import ground_hits
-
-        actual_work["relative_excerpts_grounded"] = ground_hits(final_hits)
-
-    # Resolving a relative date can lengthen an already fitted snippet.
-    if input.snippet_chars is not None and input.bodies in ("full", "excerpt"):
-        for hit in final_hits:
-            if len(hit.content_excerpt) > input.snippet_chars:
-                hit.content_excerpt = hit.content_excerpt[: input.snippet_chars - 1] + "…"
 
     actual_work.update(await _fill_optional_hit_fields(final_hits, input, _namespaces_searched))
     await _fill_entity_via(ctx, final_hits)

@@ -181,6 +181,16 @@ def test_cut_to_fit_shares_the_budget_by_the_stored_line() -> None:
         assert all(line.endswith(" [cut here]") for line in packed.rendered.splitlines())
 
 
+def test_query_snippets_keep_the_match_when_escaping_more_than_doubles_the_line() -> None:
+    code = "<T> " * 60 + "retry_delay = 123" + " <T>" * 60
+    items = [EvidenceItem(f"memory:ns/rule-{i}", code) for i in range(5)]
+    fitted = cut_to_fit(items, [""] * 5, char_budget=2100, query="retry_delay")
+    packed = pack_evidence(fitted, char_budget=2100)
+    assert packed.citations == [item.citation for item in items]
+    assert packed.rendered.count("retry_delay = 123") == 5
+    assert len(packed.rendered.replace("<", "&lt;").replace(">", "&gt;")) <= 2100
+
+
 def test_cut_to_fit_measures_a_text_as_its_line_prints_it() -> None:
     """Fails when the space a text ends with is counted as cut from its line: a final
     line break prints nothing, so the line stays longer than its share and the item

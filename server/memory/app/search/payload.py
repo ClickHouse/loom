@@ -25,6 +25,7 @@ from server.memory.api.models_search import (
     _MemorySearchHit,
 )
 from server.memory.app.read_receipts import note_memory, note_row
+from server.memory.app.search.knobs import _ground_relative_excerpts_enabled
 from server.memory.app.search.named_memories import (
     MemoryTerm,
     links_of,
@@ -51,6 +52,7 @@ from server.memory.store.usage import LABEL_KEPT, USAGE_WINDOW, usage_window_par
 from server.observability import degradations
 
 log = logging.getLogger(__package__)
+SNIPPET_SCAN_CHARS = SEARCH_BODY_BUDGET_MAX * 4
 
 
 def _resolve_relative_words(hits: list[Any]) -> None:
@@ -552,11 +554,21 @@ async def _read_bodies(
     return bodied
 
 
-async def _apply_snippets(hits: list[_MemorySearchHit], input: MemorySearchInput) -> None:
-    """Look past a write-time clip only for the exact revision the search served."""
+def _resolve_dates(hits: list[_MemorySearchHit], input: MemorySearchInput) -> int:
+    """Resolve an event day first, then ground any remaining bare relative phrase."""
+    from server.memory.domain.reader_dates import ground_hits
+
+    _resolve_relative_words(hits)
+    return ground_hits(hits) if _ground_relative_excerpts_enabled(input) else 0
+
+
+async def _apply_snippets(hits: list[_MemorySearchHit], input: MemorySearchInput) -> int | None:
+    """Fit the served revision, returning the grounded count or None for ordinary bodies."""
     chars = input.snippet_chars
-    if chars is None or input.bodies not in ("full", "excerpt") or input._merged_into_parent:
-        return
+    if chars is None or input.bodies not in ("full", "excerpt"):
+        return None
+    if input._merged_into_parent:
+        return 0  # Keep the clip intact until the parent scores it under its own query.
     terms = query_tokens(input.query)
     clipped = [
         h
@@ -570,7 +582,7 @@ async def _apply_snippets(hits: list[_MemorySearchHit], input: MemorySearchInput
     values: dict[int, str] = {}
     if terms and clipped:
         # Bound the work on stored text, including the sensitivity scan of shared copies.
-        left = SEARCH_BODY_BUDGET_MAX * 4
+        left = SNIPPET_SCAN_CHARS
         for h, text, _, row in await _read_bodies(clipped, input):
             if text is None or len(text) > left or row.version != (h._row_version or h.version):
                 continue
@@ -578,7 +590,12 @@ async def _apply_snippets(hits: list[_MemorySearchHit], input: MemorySearchInput
                 ns, key = hit_row(h, input.namespace)
                 if identity_key(row) != (input.org, ns, *h._row_identity, key):
                     continue
-            if h._guidance_content_sha256 and not _guidance_read(h, row):
+            # A parked hit keeps the digest but not the guidance head's version.
+            # Its own version was checked above.
+            served = h._guidance_content_sha256 or h._row_content_sha256
+            if served and served != (
+                row.sha256 if isinstance(row, _Copy) else row_content_sha256(row)
+            ):
                 continue
             left -= len(text)
             if not await _copy_reads_high(h, text):
@@ -587,6 +604,13 @@ async def _apply_snippets(hits: list[_MemorySearchHit], input: MemorySearchInput
         hit.content_excerpt = query_snippet(
             hit.content_excerpt, terms, chars, value=values.get(id(hit)), key=hit.memory_key
         )
+    # A whole value can put a relative date back into an already resolved excerpt.
+    # If resolving it takes more room, score again to keep the matching words.
+    grounded = _resolve_dates(hits, input)
+    for hit in hits:
+        if len(hit.content_excerpt) > chars:
+            hit.content_excerpt = query_snippet(hit.content_excerpt, terms, chars)
+    return grounded
 
 
 def _fills(bodied: _Bodied, cap: int) -> set[int]:
@@ -921,6 +945,12 @@ def _apply_bodies(hits: list[Any], input: Any) -> int:
     apply_explain_default(hits, input)
     bodies = getattr(input, "bodies", "full") or "full"
     short = bool(getattr(input, "short_summaries", False))
+    if (
+        bodies in ("full", "excerpt")
+        and getattr(input, "snippet_chars", None) is not None
+        and input._merged_into_parent
+    ):
+        return 0
     if bodies in ("unit", "source") or (bodies == "full" and not short) or not hits:
         return 0
     from server.settings import settings as _s

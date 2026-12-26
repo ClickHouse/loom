@@ -52,6 +52,7 @@ def window(
 
 
 _BREAK = re.compile(r"\r\n?|\n|(?<=[.!?])[ \t]+")
+_ALNUM = re.compile(r"[^\W_]+")  # The alphanumeric runs memory recall tokenizes.
 
 
 def sentence_window(text: str, *, chars: int, terms: Collection[str]) -> Window | None:
@@ -98,9 +99,10 @@ def _densest(
     wanted = set(terms)
     if not wanted:
         return None
+    words = _ALNUM if compact else _WORD
     hits = [
         (m.start(), m.end(), word)
-        for m in _WORD.finditer(text)
+        for m in words.finditer(text)
         if (word := m.group().lower()) in wanted
     ]
     held: Counter[str] = Counter()

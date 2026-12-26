@@ -265,7 +265,9 @@ def cut_to_fit(
                 over = _stored(_line(line)) - share
                 if over <= 0:
                     break
-                chars -= over
+                # Escaping can cost more than the entire raw window. In that
+                # case try a smaller window before giving up the line.
+                chars -= min(over, chars // 2)
                 line = replace(item, text="")
             fitted.append(line)
             continue

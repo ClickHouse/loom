@@ -21,6 +21,11 @@ def test_memory_snippet_keeps_the_code_lines_with_the_most_distinct_terms():
     assert query_snippet(text, terms, 76) == f"…{code}…"
 
 
+def test_memory_snippet_matches_terms_beside_unicode_punctuation():
+    text = _WORDS * 5 + "Use “timeout” here."
+    assert "“timeout”" in query_snippet(text, query_tokens("timeout"), 40)
+
+
 def test_memory_snippet_falls_back_to_the_hit_prefix_and_leaves_short_text_alone():
     terms = query_tokens("queue_timeout")
     clip = _WORDS * 10 + " (#queue_timeout)"

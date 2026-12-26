@@ -151,11 +151,17 @@ async def _run(env: SimpleNamespace, **overrides: Any):
 
 
 async def test_snippets_read_the_matched_revision_past_the_clip(search_env, monkeypatch):
+    from server.memory.api.models_context import ContextPackInput
+    from server.memory.app.context_pack import handle_context_pack
     from server.memory.app.search import guidance
     from server.memory.domain.excerpt import build_excerpt
     from server.memory.store import MemoryRow
 
-    value = "General guidance. " * 90 + "Use retry_delay in src/net.py. " + "Other notes. " * 50
+    value = (
+        "General guidance. " * 90
+        + "Use retry_delay in src/net.py. Added yesterday. "
+        + "Other notes. " * 50
+    )
     clip = build_excerpt(value, memory_key="network")
     hit = replace(
         _svc_hit("network", sim=0.95),
@@ -163,6 +169,7 @@ async def test_snippets_read_the_matched_revision_past_the_clip(search_env, monk
         identity=("a", "-", "-"),
         version=42,
         row_namespace="ns",
+        temporal_anchor="2024-05-13",
     )
     search_env.hits = [hit]
 
@@ -195,9 +202,105 @@ async def test_snippets_read_the_matched_revision_past_the_clip(search_env, monk
     assert "Use retry_delay in src/net.py." in shorter.results[0].content_excerpt
     assert len(shorter.results[0].content_excerpt) <= 80
 
+    pack = await handle_context_pack(
+        ContextPackInput(
+            org="o",
+            namespace="ns",
+            agent="a",
+            query=args["query"],
+            snippet_chars=150,
+            only_sections=["memories"],
+        )
+    )
+    assert "retry_delay" in pack.rendered and "2024-05-13" in pack.rendered
+    assert "yesterday" not in pack.rendered
+
     version = 43
     changed = await _run(search_env, snippet_chars=80, **args)
     assert changed.results[0].content_excerpt == clip[:79] + "…"
+
+
+@pytest.mark.parametrize("same", [True, False])
+async def test_snippets_keep_a_late_match_on_a_parked_page_and_resolve_dates(monkeypatch, same):
+    from server.memory.api.models_search import _MemorySearchHit
+    from server.memory.app.search.output import _shape_page_hits
+    from server.memory.app.search_pages import parked_row, unparked
+    from server.memory.domain.excerpt import build_excerpt
+    from server.memory.store import MemoryRow
+
+    value = "General guidance. " * 90 + "Yesterday we fixed retry_delay."
+    digest = "a" * 64
+    hit = _MemorySearchHit(
+        memory_key="network",
+        memory_type="semantic",
+        content_excerpt=build_excerpt(value, memory_key="network"),
+        temporal_anchor="2024-05-13",
+        version=42,
+        distance=0.1,
+        similarity=0.9,
+        rank_score=1.0,
+    )
+    hit._row_identity = ("a", "-", "-")
+    hit._row_content_sha256 = digest
+    saved = parked_row(hit)
+
+    async def bodies(identity, keys, **kwargs):
+        return [
+            MemoryRow.model_construct(
+                **identity.model_dump(),
+                memory_key="network",
+                value=value,
+                version=42,
+                content_sha256=digest if same else "b" * 64,
+            )
+        ]
+
+    monkeypatch.setattr("server.memory.store.get_many_by_keys", bodies)
+    asked = _input(query="retry_delay", snippet_chars=80)
+    page = unparked(saved)
+    assert page is not None
+    await _shape_page_hits([page], asked)
+    if same:
+        assert "2024-05-13" in page.content_excerpt and "retry_delay" in page.content_excerpt
+    else:
+        assert "retry_delay" not in page.content_excerpt
+
+
+async def test_snippets_fit_resolved_dates_without_losing_the_match(search_env, monkeypatch):
+    monkeypatch.setattr("server.settings.settings.memory_search_excerpt_chars", 40)
+    search_env.hits = [
+        replace(
+            _svc_hit("network", sim=0.95),
+            content_excerpt="Yesterday we finally fixed retry_delay.",
+            temporal_anchor="2024-05-13",
+        )
+    ]
+    for bodies, size in (("excerpt", 500), ("full", 40)):
+        out = await _run(search_env, query="retry_delay", snippet_chars=size, bodies=bodies)
+        text = out.results[0].content_excerpt
+        assert len(text) <= 40
+        assert "retry_delay" in text
+
+
+async def test_snippets_wait_for_the_parent_query_on_an_iterative_retry(search_env, monkeypatch):
+    import server.memory.app.retrieval as msearch
+
+    async def vector_search(q, *, ch=None):
+        if "better question" in q.query_text:
+            return [
+                replace(
+                    _svc_hit("retry-row", sim=0.48, rank=0.5),
+                    content_excerpt="General guidance. " * 50 + "Use retry_delay.",
+                )
+            ]
+        return [_svc_hit("own-row", sim=0.52, rank=1.0)]
+
+    monkeypatch.setattr(msearch, "vector_search", vector_search)
+    search_env.judge_result = (False, "a better question")
+    out = await _run(
+        search_env, query="retry_delay", recipe="quality", bodies="excerpt", snippet_chars=80
+    )
+    assert "Use retry_delay." in out.results[1].content_excerpt
 
 
 async def test_pack_shares_a_small_budget_among_five_snippets(search_env):
