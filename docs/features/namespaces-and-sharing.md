@@ -1480,7 +1480,9 @@ suggestions that wait for an admin's decision, one entry per entity kind
 vocabulary terms whose code changed ([below](#possibly-stale-terms-in-the-worklist)), the
 `report`
 kind the open [problem reports](../architecture/knowledge-reports.md)
-([below](#reports-in-the-worklist)), the `curator_draft` kind the answers the curator
+([below](#reports-in-the-worklist)), the `answer_report` kind the people's thumbs-downs
+with a note on an assistant answer ([below](#answer-reports-in-the-worklist)), the
+`curator_draft` kind the answers the curator
 drafted that wait for an admin ([below](#drafted-answers-in-the-worklist)), the
 `skill_draft` kind the skill drafts that wait for an admin
 ([below](#skill-drafts-in-the-worklist)), the `document_draft` kind the agents' document
@@ -1510,12 +1512,12 @@ name something a replaced or set-aside decision was about
 ([below](#names-of-a-replaced-decision-in-the-worklist)). The order of kinds is fixed and
 every answer keeps it: conflicts, disputed definitions, memories contradicted by users,
 misleading memories, changed evidence, changed upstreams, entity suggestions, stale document
-sections, possibly stale terms, reports, stale verifications, reviews, meeting and chat
-decisions, proposals, link suggestions, change requests, duplicates, learnings, drafted
-answers, skill drafts, document drafts, suite drafts, extractor audits, channels waiting for
-their notice, channels a propose item offered, questions, corrections, labelled outputs,
-then memories that name something of a replaced decision, so what is served wrong comes
-first, then what waits unserved, then what may only need a look. The
+sections, possibly stale terms, reports, answer reports, stale verifications, reviews,
+meeting and chat decisions, proposals, link suggestions, change requests, duplicates,
+learnings, drafted answers, skill drafts, document drafts, suite drafts, extractor audits,
+channels waiting for their notice, channels a propose item offered, questions, corrections,
+labelled outputs, then memories that name something of a replaced decision, so what is
+served wrong comes first, then what waits unserved, then what may only need a look. The
 conflict total counts conflicted rows, and the kind's `open_conflicts` counts the open
 conflicts as `conflicts.list` counts them: two conflicted rows that name each other are
 one, and a conflicted row that none names back is one on its own. Under every other kind
@@ -1562,9 +1564,9 @@ response's `degraded` list names it too, and the other kinds answer. A kind in
 `not_listed` has no total: nothing in the answer says
 whether anything of it waits. Every kind above is listed to every viewer, except
 `skill_draft`, `document_draft` and `correction`, which are listed to a writer, and
-`entity_suggestion`, `stale_term`, `report`, `duplicate`, `curator_draft`, `suite_draft`,
-`extractor_audit_due`, `channel_pending_notice` and `channel_proposed`, which are listed
-to an admin.
+`entity_suggestion`, `stale_term`, `report`, `answer_report`, `duplicate`,
+`curator_draft`, `suite_draft`, `extractor_audit_due`, `channel_pending_notice` and
+`channel_proposed`, which are listed to an admin.
 
 A server process runs one read of a kind of entries at a time for one namespace, limit,
 read scope and label scope (two under the Postgres memory authority, where a call that
@@ -1969,6 +1971,24 @@ A report leaves the kind when an admin resolves or dismisses it (`settle_op:
 knowledge.reports.update`, `settle_role: admin`), and is listed again when it is
 reopened. The dashboard's review dialog files a report with a stewardship review that
 asks for a correction, so such an item is an entry of the `review` kind and of this one.
+
+#### Answer reports in the worklist
+
+The `answer_report` kind lists the labels on the namespace's assistant answers that wait
+for its admins: a person's `wrong`, `partly_correct` or `unsure` with a note, not closed
+([answer feedback](../architecture/assistant.md#review-drafts-and-answer-reports)). It
+is listed to an admin of the namespace the answer was asked in (`listing_role: admin`). A
+writer or a viewer gets the kind in `not_listed` with `cause: role`.
+
+Each one is an entry: `target_kind` `answer`, `target_key` the answer's run id, `ref` the
+labeler, which `assistant.feedback.close` takes with the run id, `label` the label,
+`state` `open`, `agent` `-` and `revision` null. `waiting_since` is when the label was
+stored, and the entries are ordered by that time, oldest first. `total` is exact. An
+entry carries no note and no name of a namespace the answer read. A label leaves the kind
+when an admin who reads every namespace the answer read closes it (`settle_op:
+assistant.feedback.close`, `settle_role: admin`), and a newer label by the same labeler
+that is a report waits again. The dashboard's Review queue counts the kind on its
+Reports tab and in its badge.
 
 #### Duplicates in the worklist
 

@@ -12488,6 +12488,16 @@ fn assistant_feedback_submit() {
     let value: clickhouse_loom::AssistantFeedbackSubmitOutput = serde_json::from_str("{\"run_id\":\"sample\",\"label\":\"correct\",\"labeler_kind\":\"person\",\"recorded_at\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["drafts_opened"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "assistant.feedback.submit:drafts_opened"
+    );
+    assert_eq!(
+        encoded["answer_report"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "assistant.feedback.submit:answer_report"
+    );
 }
 #[test]
 fn assistant_feedback_list() {
@@ -12513,6 +12523,18 @@ fn assistant_feedback_list() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "assistant.feedback.list:next_cursor"
     );
+}
+#[test]
+fn assistant_feedback_close() {
+    let value: clickhouse_loom::AssistantFeedbackCloseInput =
+        serde_json::from_str("{\"org\":\"sample\",\"run_id\":\"sample\",\"labeler\":\"sample\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::AssistantFeedbackCloseOutput =
+        serde_json::from_str("{\"closed\":false}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
 }
 #[test]
 fn decision_record() {
@@ -26238,6 +26260,38 @@ fn knowledge_suites_decision_sample() {
         encoded["next_cursor"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.suites.decision_sample:next_cursor"
+    );
+}
+#[test]
+fn knowledge_suites_decision_label() {
+    let value: clickhouse_loom::DecisionLabelInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"action\":\"list\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::DecisionLabelOutput =
+        serde_json::from_str("{\"task_state\":\"open\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["task_id"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.suites.decision_label:task_id"
+    );
+    assert_eq!(
+        encoded["items"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.suites.decision_label:items"
+    );
+    assert_eq!(
+        encoded["none_left"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.suites.decision_label:none_left"
+    );
+    assert_eq!(
+        encoded["next_cursor"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.suites.decision_label:next_cursor"
     );
 }
 #[test]

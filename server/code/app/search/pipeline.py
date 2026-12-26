@@ -155,6 +155,7 @@ async def search(
         extra_terms=extra_terms,
         pr_leg_before=pr_leg_before,
         llm_legs=llm_legs,
+        location_mode=bodies if rerank_endpoint == "none" and not track_path else "",
     )
     fused, fusion_kind = _fuse(st)
     if not fused:
@@ -218,12 +219,8 @@ async def search(
                 delivered_ranges if delivered_ranges and delivery.eligible(asked, report) else None
             ),
         )
-        if (
-            bodies == "preview"
-            and sort_by == "score"
-            and not min_fan_in
-            and not (focus_paths or delivered_ranges or user_recent_dirs or exclude_unit_ids)
-        ):
+        plain = not (focus_paths or delivered_ranges or user_recent_dirs or exclude_unit_ids)
+        if bodies == "preview" and sort_by == "score" and not min_fan_in and plain:
             result.preview_terms = preview_terms(st, asked, report)
         section_tokens = await _serve_page(
             repo,

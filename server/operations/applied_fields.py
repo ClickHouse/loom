@@ -199,9 +199,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # code, and names the three fields in `ignored_args`.
     "namespace.tune": {"code_repos": "", "max_code_proposals": "", "sources": ""},
     # A server that stores a source's card answers it in `card`. A server a release behind
-    # stores no `discover_org_wide` and names it in `ignored_args`, and so for `profile`,
-    # which a dry run answers no `profile` for. A server that checks a source's tier
-    # answers `tier_check`.
+    # stores neither `discover_org_wide` nor `profile` and names each in `ignored_args`,
+    # which alone tells for `profile`: a dry run answers none. A server that checks a
+    # source's tier answers `tier_check`.
     "knowledge.source.add": {
         "repo": "",
         "members_notified": "",

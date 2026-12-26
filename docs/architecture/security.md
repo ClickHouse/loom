@@ -2468,18 +2468,25 @@ and the handler of `code.draft_doc` asks for the namespace it writes to: the one
 names, else the repository's trunk. The handler of `assistant.feedback.submit` asks for the
 answer's home namespace once it has admitted the caller to label the run and checked them
 there as a viewer; a run's asker or audience member that check refuses labels it, and the
-call is filed under no namespace, while one that check cannot verify is refused 503. A
-call to such an op whose handler admits the caller on no single namespace is judged by no
-namespace's rules ([history policies](../features/tasks-and-decisions.md#history-policies)
-lists them). The handler of `knowledge.get` with `items` asks for each other namespace an
-item is read in, once it has admitted the caller there as a viewer and before it reads any
-item (`policy_gate.gate_namespace`). The handler of `knowledge.get` of an entity address
-asks for the namespace that holds the record it serves, when that is another than the
-call's, once the record is found: for a read of one address before the record is served,
-and for an entity item before it reads any item of the call. In `enforce`:
+call is filed under no namespace, while one that check cannot verify is refused 503. For a
+person's `wrong` it also asks for the namespace of each item it files a review draft in,
+the home namespace included, judged as a write, once the labeler passed the viewer check
+there and before any item there is read; no draft is filed there when a rule denies it or
+the rules cannot be evaluated, and the stored label stands. The handler of
+`assistant.feedback.close` asks for the answer's home namespace once it has admitted the
+caller there as an admin. A call to such an op whose handler admits the caller on no
+single namespace is judged by no namespace's rules
+([history policies](../features/tasks-and-decisions.md#history-policies) lists them). The
+handler of `knowledge.get` with `items` asks for each other namespace an item is read in,
+once it has admitted the caller there as a viewer and before it reads any item
+(`policy_gate.gate_namespace`). The handler of `knowledge.get` of an entity address asks for
+the namespace that holds the record it serves, when that is another than the call's, once
+the record is found: for a read of one address before the record is served, and for an
+entity item before it reads any item of the call. In `enforce`:
 
 - a denial is 403 `POLICY_FORBIDDEN`;
-- an evaluation error denies a write-shaped op (`writer` or above) and allows a read.
+- an evaluation error denies a write-shaped op (`writer` or above) and a review draft, and
+  allows a read.
 
 A `breadth_within` rule, over `loom.memory_exposures`, caps how much of a namespace one
 credential is shown per window. A call files its exposure rows under the agent of its

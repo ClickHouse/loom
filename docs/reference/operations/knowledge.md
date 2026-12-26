@@ -1201,7 +1201,7 @@ Confirm an agent's finding: the link gains the calling admin's decided assertion
 | `basis` | `Literal['decided']` | The confirmation's basis: a person decided it. |
 | `authority` | `Literal['strong', 'lead']` | `strong`, or `lead` for a relation whose links are leads whoever asserts them. |
 | `asserters` | `list[str]` | The live asserters of the link after the write: the agent and each confirming person. |
-| `written` | `bool` | False: the caller's confirmation was already live with the record's identity tuple as it stands, and nothing was written; a record its user wrote again from another session or agent since is confirmed again, under that record's tuple. |
+| `written` | `bool` | False: the caller's confirmation already stood under the record's current identity tuple, and nothing was written. |
 
 ## `knowledge.list`
 
@@ -3216,6 +3216,35 @@ File a draft case for the regression suite that covers a memory key.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `case_id` | `str` | The id the server issued for the draft: `draft-` and 12 hex characters. |
+
+## `knowledge.suites.decision_label`
+
+Claim, read, label, adjudicate or give back the sampled items of a namespace's decision sample, as a labeller.
+
+`POST /v1/knowledge.suites.decision_label` · not served over MCP · role `writer` · idempotent · audited · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `task_id` | `str` | `''` | The task; '' (the default) names the namespace's open task. |
+| `action` | `Literal['list', 'claim', 'get', 'label', 'adjudicate', 'release']` | required | `list` your claimed items, `claim` new ones, `get` one, `label` it, `adjudicate` two labels of it that disagree, or `release` its set. |
+| `item_kind` | `Literal['labelling', 'precision']` | `'labelling'` | With `list` and `claim`: documents to label, or mined decisions to review. |
+| `count` | `int` | `5` | With `claim`: how many sets (documents) or items (decisions) to take (1-10). |
+| `limit` | `int` | `20` | With `list`: sets per page (1-50). |
+| `cursor` | `str` | `''` | With `list` and `claim`: the `next_cursor` of the call before, to read on from where it stopped. |
+| `item_id` | `str` | `''` | Required with `get`, `label`, `adjudicate` and `release`: the item. |
+| `decisions` | `list[GoldDecisionIn]` | *(computed)* | With `label` and `adjudicate`: the item's gold decisions (at most 50); a refusal names the first decision that does not validate. |
+| `revisions` | `dict[str, int]` | *(computed)* | With `label` and `adjudicate`: the revision each item the decisions are read from was read at, by item id, as `get` and `list` answer it: the item's own, and that of every item a `same_as` pointer names (at most 8). |
+| `if_version` | `int` | `0` | With `label` and `adjudicate`: the version of the label or adjudication it replaces, 0 for the first; a label is replaced only until the item's other label is in. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `task_id` | `str` | The task acted on; '' with `task_state` `none`. |
+| `task_state` | `Literal['open', 'closed', 'none']` | `none`: the namespace has no open task and none was named. |
+| `items` | `list[LabelItemOut]` | The items the action read or claimed, by reference. |
+| `none_left` | `bool` | With `claim`: it took nothing and read every set left past `cursor`, so nothing there is left that you may take now. |
+| `next_cursor` | `str` | Pass as `cursor` to read on, '' once nothing is left: with `list`, the next page; with `claim`, the sets past the one it stopped at. |
 
 ## `knowledge.suites.decision_sample`
 

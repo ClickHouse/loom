@@ -24,6 +24,7 @@ from server.core.diagnostics import codes_only
 from server.core.errors import TIMEOUT_CODES, LoomServerError, error_class
 from server.core.naming import declared_id, org_or_sentinel
 from server.core.recall_labels import cause_text, trigger_word
+from server.observability import inflight
 from server.observability.roots import ROOT_ATTR, Origin
 from server.operations.toolsets import named_toolset
 
@@ -342,7 +343,8 @@ def _call_span(
         span, outer = _start(name, carrier, attributes)
         active = _active.set(_Active(span, outer))
         try:
-            with _as_current(span):
+            # Tracked with tracing off too: the gauges are metrics.
+            with inflight.track("request", call_transport()), _as_current(span):
                 if span is not None:
                     stamp(span)
                 name_call(operation)
@@ -358,10 +360,12 @@ def _call_span(
 
 
 def name_call(operation: str) -> None:
-    """Name the current call's span after the operation it resolved to."""
+    """Name the current call's span after the operation it resolved to, and hold its
+    in-flight entry to the largest budget of that op (`inflight.set_budget`)."""
     span = _active.get().call
     if span is not None:
         _name(span, operation)
+    inflight.set_budget(operation)
 
 
 def _name(span: Any, operation: str) -> None:

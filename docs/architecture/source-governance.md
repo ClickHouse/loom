@@ -124,19 +124,20 @@ lists and fetches on its own host, so retention applies in three places:
   worker that does not know the field fetches every item, and the put keeps the item
   out.
 - **The gate at put.** `put` and each `put_batch` entry answer `unchanged`, storing
-  nothing, for an upload whose item time is past retention, or before the window with
-  no copy at its address, nor at the listed id a moved document's upload names
-  (`moved_from`). A copy already stored is written again when its item changes,
-  however far before the window, since the window says how far back the first run reads
-  and deletes nothing; a change past retention is not written, and the governance pass
+  nothing, for an upload whose item time is past retention, or before the window with no
+  copy at its address, nor at the listed id a moved document's upload names
+  (`moved_from`). A copy already stored is written again when its item changes, however
+  far before the window, since the window says how far back the first run reads and
+  deletes nothing; a change past retention is not written, and the governance pass
   removes that copy. Both decide in one order, the exclusion list, then retention and
   the window, then a person erasure's keep-out, all before the secret screen, so an
   upload kept out is never screened. Every worker already reads `unchanged` as nothing
   to write. The turn reads the controls once, with its secret policy, and uses them for
   at most 30 s; controls that cannot be read refuse the put with `PRECONDITION_FAILED`
-  (`retention_unreadable`), and the claim starts no turn of the source and names it in
-  `attention` as `blocked` with the same reason, as for an exclusion list it cannot
-  read.
+  (`retention_unreadable`), which reads the controls row alone (`turn_controls`). The
+  claim starts no turn of the source, and names it in `attention` as `blocked` with the
+  same reason, as for an exclusion list it cannot read, when the controls or an acting
+  change row cannot be read (`controls_for_turn`).
 - **Retirement.** A copy the worker reports gone whose item time is already past
   retention, and that no legal hold keeps, is removed by the retention funnel
   (`document_removals.privacy_remove`, cause `retention`) for good, as the governance
@@ -165,20 +166,21 @@ document the source holds nowhere, changed before the floor, gets no put and cou
 `kept_out`.
 
 The governance pass visits such a source for retention as it visits a served one
-([the governance pass](#the-governance-pass)), so a change that deletes stored
-documents is previewed, confirmed and waits its hour. An item with no item time never
-expires and is never kept out. `backfill_days` is null until set, which reads every
-item; `0` reads only items changed after the source was added. A wider window, or a
-longer retention, lets the next full listing fetch the older items no copy holds: an
-incremental turn lists only what changed since its checkpoint, a full listing comes
-each full interval, and `knowledge.source.sync_now` with `full` asks for one. A push
-source stores them only when its owner pushes them again. A narrower window deletes
-nothing stored. A save that changes only the window is in force at once, even while a
-retention change waits its hour, and its answer names that change. A save that sends the
-window and no retention field to a source whose controls row does not decode answers 409
-`PRECONDITION_FAILED` with `reason` `retention_unreadable`, a dry run too: the defaults it
-would be saved beside would undo the retention and secret policy the row holds, so the
-retention is set again first.
+([the governance pass](#the-governance-pass)), so a change that deletes stored documents
+is previewed, confirmed and waits its hour. An item with no item time never expires and
+is never kept out. `backfill_days` is null until set, which reads every item; `0` reads
+only items changed after the source was added. A wider window, or a longer retention,
+lets the next full listing fetch the older items no copy holds: an incremental turn
+lists only what changed since its checkpoint, a full listing comes each full interval,
+and `knowledge.source.sync_now` with `full` asks for one. A push source stores them only
+when its owner pushes them again. A narrower window deletes nothing stored. A save that
+changes only the window is in force at once, even while a retention change waits its
+hour, and its answer names that change. A save that sends neither `retention_days` nor
+`follow_store` (the two fields whose saves rewrite the whole row), such as the window or
+the scope alone, to a source whose controls row does not decode answers 409
+`PRECONDITION_FAILED` with `reason` `retention_unreadable`, a dry run too: the defaults
+it would be saved beside would undo the retention, scope and secret policy the row
+holds, so the retention is set again first.
 
 ## Rolling sources
 
