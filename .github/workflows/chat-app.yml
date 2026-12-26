@@ -92,6 +92,11 @@ jobs:
           done
           docker logs chat-app-pg
           exit 1
+      - name: Install Pillow build headers
+        # The lock builds Pillow from source; FreeType draws the charts' text.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libjpeg-dev zlib1g-dev libfreetype-dev
       - name: Build and install the app wheel
         # The tests run against exactly the lock's dependency set. The export names the
         # SDK by its path from chat_app/, so it is installed from there.
@@ -158,6 +163,10 @@ jobs:
           sparse-checkout-cone-mode: false
       - name: Build the image
         run: docker build -f chat_app/Dockerfile -t loom-chat-app:smoke .
+      - name: Check the image's Pillow draws text
+        run: |
+          docker run --rm --entrypoint python loom-chat-app:smoke -IBc \
+            "from PIL import features; raise SystemExit(not features.check('freetype2'))"
       - name: Check a config in the chart's shape, and a refused one
         run: |
           set -euo pipefail

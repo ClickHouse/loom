@@ -10,6 +10,7 @@ from typing import Any
 
 from server.code.api.models_search import CodeSearchInput, CodeSearchOutput
 from server.code.app import history as code_history
+from server.code.app import read
 from server.code.app.common import (
     AsOfAcross,
     answer_args,
@@ -167,42 +168,46 @@ async def _single_search(
                 hit, input, across, embedding_model=embedding_model, started=started, scope=scope
             )
 
-    res = await run_search(
-        repo,
-        org,
-        ns,
-        query=input.query,
-        report=input.report,
-        connectivity=input.connectivity,
-        extra_terms=extra_terms,
-        top_k=input.top_k,
-        token_budget=remaining_token_budget(token_budget, reserve),
-        path_prefix=input.path_prefix,
-        exclude_unit_ids=input.exclude_unit_ids or None,
-        user_recent_dirs=recent_dirs or None,
-        focus_paths=input.focus_paths or None,
-        delivered_ranges=input.delivered_ranges if not input.fresh else None,
-        rerank_endpoint=rerank,
-        embedder=embedder,
-        abstain_threshold=abstain_threshold,
-        kind_prior=input.kind_prior,
-        pr_leg_before=input.pr_leg_before,
-        embedding_model=embedding_model,
-        noise_floor=noise_floor,
-        confident_similarity=confident_similarity,
-        bodies=bodies,
-        min_fan_in=input.min_fan_in,
-        sort_by=input.sort_by,
-        scope=scope,
-        legs=input.legs,
-        track_path=input.track_path,
-        vector_model=input.vector_model,
-        vector_shortlist=input.vector_shortlist,
-        risk_prefetch=prefetch,
-        llm_legs=input.llm_legs,
-        deadline_ms=input.deadline_ms,
-        budget=budget,
-    )
+    async with read.prepare_preview(
+        org, ns, enabled=bodies == "preview" and budget is None
+    ) as reader:
+        res = await run_search(
+            repo,
+            org,
+            ns,
+            query=input.query,
+            report=input.report,
+            connectivity=input.connectivity,
+            extra_terms=extra_terms,
+            top_k=input.top_k,
+            token_budget=remaining_token_budget(token_budget, reserve),
+            path_prefix=input.path_prefix,
+            exclude_unit_ids=input.exclude_unit_ids or None,
+            user_recent_dirs=recent_dirs or None,
+            focus_paths=input.focus_paths or None,
+            delivered_ranges=input.delivered_ranges if not input.fresh else None,
+            rerank_endpoint=rerank,
+            embedder=embedder,
+            abstain_threshold=abstain_threshold,
+            kind_prior=input.kind_prior,
+            pr_leg_before=input.pr_leg_before,
+            embedding_model=embedding_model,
+            noise_floor=noise_floor,
+            confident_similarity=confident_similarity,
+            bodies=bodies,
+            min_fan_in=input.min_fan_in,
+            sort_by=input.sort_by,
+            scope=scope,
+            legs=input.legs,
+            track_path=input.track_path,
+            vector_model=input.vector_model,
+            vector_shortlist=input.vector_shortlist,
+            risk_prefetch=prefetch,
+            llm_legs=input.llm_legs,
+            deadline_ms=input.deadline_ms,
+            budget=budget,
+            preview_reader=reader,
+        )
 
     # The pool's notes: what ranked it. The risk block, the whole-file expansion and the
     # index head are each page's own, so a later page reads them again and notes its own;

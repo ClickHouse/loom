@@ -31,6 +31,11 @@ import pytest
 from loom.assistant import _read, _Reading
 from starlette.responses import JSONResponse, Response
 
+from server.assistant.api.models_chat import (
+    CHAT_EVENTS,
+    ChatCompletionAnswer,
+    ChatCompletionsRequest,
+)
 from server.assistant.app import routes, runtime, turn_keys
 from server.assistant.domain import outcomes
 from server.auth.jwt import AuthInfo
@@ -39,6 +44,7 @@ from server.core.errors import AnswerAlreadyStartedError, AuthInsufficientError
 from server.core.read_envelope import LegCoverage, SourceCoverage, present_coverage
 from server.llm import agent as model
 from server.operations.registry import OPERATIONS_BY_NAME
+from server.operations.stable_contracts import flatten_schema
 from server.settings import settings
 from tests.unit._assistant_script import ScriptedModel, Turn, run_answer, whole_response
 from tests.unit.clock_fake import ManualClock
@@ -47,6 +53,7 @@ from tests.unit.test_assistant_authorization import client as client  # the fixt
 from tests.unit.test_assistant_authorization import world as world  # the fixture
 
 SNAPSHOT = Path(__file__).resolve().parent / "snapshots" / "assistant_contract.json"
+STABLE = SNAPSHOT.with_name("stable_op_contracts.json")
 UPDATE = os.environ.get("LOOM_UPDATE_ASSISTANT_SNAPSHOT") == "1"
 
 # The phases of a stream, in order: each event belongs to one, an event's phase never
@@ -516,3 +523,37 @@ def test_outcomes_match_the_table() -> None:
                 code or "ANY_CODE", "any_reason" if reason is None else reason
             )
             assert got is row, (entry["row"], code, reason)
+
+
+def test_schemas_agree_with_the_stable_snapshot() -> None:
+    """This snapshot and the stable contracts pin the same `assistant.ask`, and the same
+    chat route: a change updates both or fails."""
+    pinned, snap = json.loads(STABLE.read_text(encoding="utf-8")), _snapshot()
+    op, ask = snap["op"], pinned["ops"]["assistant.ask"]
+    assert (op["maturity"], ask["maturity"], ask["contract"]) == ("stable", "stable", 1)
+    assert flatten_schema(op["input"], side="input") == ask["input"]
+    assert flatten_schema(op["output"], side="output") == ask["output"]
+    chat = snap["chat"]
+    assert chat["path"] in pinned["routes"]
+    assert chat["request"]["body"] == sorted(ChatCompletionsRequest.model_fields)
+    # The `ok` answer sets none of the keys sent only when set.
+    fields = ChatCompletionAnswer.model_fields
+    sometimes = {name for name, f in fields.items() if f.exclude_if is not None}
+    assert chat["whole_keys"] == sorted(fields.keys() - sometimes)
+
+
+def test_each_stream_event_holds_to_its_pinned_model() -> None:
+    """Every pinned event of every example stream validates against the route's model of
+    it, which refuses a key it does not declare; the `ok` stream sends each of them but
+    the head frame, which only a private answer sends, and `loom.chart`, which the
+    `chart` stream sends."""
+    sent: dict[str, set[str]] = {}
+    for name, events in _snapshot()["streams"].items():
+        if not isinstance(events, list):
+            continue  # a refusal, answered before any event
+        for event in events:
+            if (kind := _kind(event)) in CHAT_EVENTS:
+                CHAT_EVENTS[kind].model_validate(event)
+                sent.setdefault(name, set()).add(kind)
+    assert sent["ok"] == CHAT_EVENTS.keys() - {"mirrored", "loom.chart"}
+    assert "loom.chart" in sent["chart"]

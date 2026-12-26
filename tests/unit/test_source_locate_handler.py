@@ -32,6 +32,7 @@ from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
 
+import aiohttp
 import httpx
 import pytest
 from clickhouse_connect.driver.exceptions import OperationalError
@@ -252,7 +253,7 @@ class Stores:
     undecided: set[str] = field(default_factory=set)  # reads sent outside decision reads
     asked: dict[str, set[str]] = field(default_factory=dict)  # read: addresses
     streamed: int = 0
-    cut: bool = False  # the mirror stream ends on a row it cut or garbled
+    cut: Exception | None = None  # what the mirror stream raises on a row it cut or garbled
 
     def hold(self, address: str, *held: Holder, namespace: str = NS) -> None:
         self.holders[(namespace, address)] = held
@@ -308,7 +309,7 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> Iterator[Stores]:
             for row in ordered:
                 if row["source_link"] in links and row["source_uri"].endswith(suffix):
                     if s.cut:
-                        raise ValueError("invalid candidate row")
+                        raise s.cut
                     s.streamed += 1
                     yield row
 
@@ -1314,10 +1315,19 @@ def test_every_read_carries_the_tag_the_transport_bound(stores: Stores) -> None:
     assert "holders" in stores.reads and set(stores.tags) == {CALL_TAG}
 
 
-def test_a_mirror_stream_cut_or_garbled_answers_503(stores: Stores) -> None:
+@pytest.mark.parametrize(
+    "cut",
+    [
+        ValueError("invalid candidate row"),
+        # A streamed body that breaks once the response has opened: the driver raises its
+        # HTTP library's error unwrapped, neither a ClickHouse error nor an OSError.
+        aiohttp.ClientPayloadError("Response payload is not completed"),
+    ],
+)
+def test_a_mirror_stream_cut_or_garbled_answers_503(stores: Stores, cut: Exception) -> None:
     stores.sources, stores.mirror = [WIKI, DRIVE], MIRROR
     _mirror_link(stores, [copy("doc")], [])
-    stores.cut = True
+    stores.cut = cut
     with pytest.raises(BackendUnavailableError):
         locate(LINK)
     assert "heads" not in stores.reads
