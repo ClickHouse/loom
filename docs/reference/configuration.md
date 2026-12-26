@@ -1259,6 +1259,15 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_ORPHAN_CHUNK_MIN_AGE_SECONDS` | `int` | `3600` |  | Seconds a no-row source's chunks must have aged before a delete retires them (a first write's are younger); never less than an ingest pass plus 5 minutes of clock skew. |
 | `LOOM_KNOWLEDGE_SECRET_POLICY_DEFAULT` | `'redact' \| 'hold' \| 'refuse'` | `'redact'` | live | What a document write does with a credential-shaped value in its text when its source sets no secret policy: redact masks it, hold seals it apart and leaves a placeholder that agent reads never serve, refuse stores no such document. |
 
+### Outbound screen (answers bound for an audience wider than the asker)
+
+| Variable | Type | Default | Live | Meaning |
+| --- | --- | --- | --- | --- |
+| `LOOM_OUTBOUND_SCREEN_ENABLED` | `bool` | `False` | live | Screen assistant answers bound for an audience wider than the asker, with the email, phone and card detectors and the org's terms, before their first byte leaves. Off: answers are not screened; content.screen still answers. Turn it on once every replica runs this release: an older one serves shared answers unscreened. |
+| `LOOM_OUTBOUND_SCREEN_TERMS_MAX` | `int` | `10000` | live | Most terms one org's outbound screen list may hold; a set past it is refused 422, and a stored list past it (the limit lowered) withholds every screened answer. |
+| `LOOM_OUTBOUND_SCREEN_MAX_CHARS` | `int` | `200000` | live | Most characters one screen reads, an answer's quotes and titles included; past it content.screen is refused 422 screen_text_too_long and an answer is withheld. Nothing is screened in part. |
+| `LOOM_OUTBOUND_SCREEN_TIMEOUT_MS` | `int` | `2000` | live | Milliseconds a screen may take, its term read and classifier included; one that has not finished withholds the answer (content.screen answers 503). |
+
 ### Server-side ingestion (knowledge.upload, knowledge.ingest)
 
 | Variable | Type | Default | Live | Meaning |
@@ -2157,6 +2166,12 @@ Models: which model does each job.
 | --- | --- | --- | --- | --- |
 | `LOOM_RETRIEVAL_JUDGE_MODEL` | `str` | `'gpt-6.1-sol'` |  | The sampled retrieval judge (retrieval_judge_sample_rate). Deliberately a different model from the ones answering: a same-model judge measures agreement, not quality. |
 | `LOOM_ANSWER_JUDGE_MODEL` | `str` | `''` | live | The online answer judge's model, which its fingerprint names; "" = no judge. Pick a family other than the answering model's: a same-family judge measures agreement. |
+
+### Outbound screen
+
+| Variable | Type | Default | Live | Meaning |
+| --- | --- | --- | --- | --- |
+| `LOOM_OUTBOUND_SCREEN_CLASSIFIER_MODEL` | `str` | `''` | live | The model that may also block an answer bound for an audience wider than its asker (outbound_screen_enabled); "" = none: detectors and terms only. It can only block: a failure or a reply that is not a clear verdict withholds the answer. |
 
 ## Namespace
 

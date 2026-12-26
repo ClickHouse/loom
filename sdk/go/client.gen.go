@@ -1331,6 +1331,24 @@ type ConsolidationsListOutput = wire.ConsolidationsListOutput
 // ContainerRule is a model used by Loom operations.
 type ContainerRule = wire.ContainerRule
 
+// ContentScreenInput is the request to content.screen.
+type ContentScreenInput = wire.ContentScreenInput
+
+// ContentScreenOutput is the response from content.screen.
+type ContentScreenOutput = wire.ContentScreenOutput
+
+// ContentScreenTermsListInput is the request to content.screen_terms.list.
+type ContentScreenTermsListInput = wire.ContentScreenTermsListInput
+
+// ContentScreenTermsListOutput is the response from content.screen_terms.list.
+type ContentScreenTermsListOutput = wire.ContentScreenTermsListOutput
+
+// ContentScreenTermsSetInput is the request to content.screen_terms.set.
+type ContentScreenTermsSetInput = wire.ContentScreenTermsSetInput
+
+// ContentScreenTermsSetOutput is the response from content.screen_terms.set.
+type ContentScreenTermsSetOutput = wire.ContentScreenTermsSetOutput
+
 // ContextBlock is a model used by Loom operations.
 type ContextBlock = wire.ContextBlock
 
@@ -6383,6 +6401,15 @@ type ScopeWarning = wire.ScopeWarning
 // ScopedEnded is a model used by Loom operations.
 type ScopedEnded = wire.ScopedEnded
 
+// ScreenSpan is a model used by Loom operations.
+type ScreenSpan = wire.ScreenSpan
+
+// ScreenTermIn is a model used by Loom operations.
+type ScreenTermIn = wire.ScreenTermIn
+
+// ScreenTermOut is a model used by Loom operations.
+type ScreenTermOut = wire.ScreenTermOut
+
 // WireSearchHit is a model used by Loom operations.
 type WireSearchHit = wire.SearchHit
 
@@ -7649,6 +7676,7 @@ type Client struct {
 	Conflicts        ConflictsService
 	Connection       ConnectionService
 	Consolidations   ConsolidationsService
+	Content          ContentService
 	Context          ContextService
 	Conversation     ConversationService
 	Cost             CostService
@@ -7715,6 +7743,7 @@ func (c *Client) initServices() {
 	c.Conflicts = ConflictsService{client: c.clientTransport}
 	c.Connection = ConnectionService{client: c.clientTransport}
 	c.Consolidations = ConsolidationsService{client: c.clientTransport}
+	c.Content = ContentService{client: c.clientTransport}
 	c.Context = ContextService{client: c.clientTransport}
 	c.Conversation = ConversationService{client: c.clientTransport}
 	c.Cost = CostService{client: c.clientTransport}
@@ -7801,6 +7830,9 @@ type ConnectionService struct{ client *clientTransport }
 
 // ConsolidationsService provides the operations on Client.Consolidations.
 type ConsolidationsService struct{ client *clientTransport }
+
+// ContentService provides the operations on Client.Content.
+type ContentService struct{ client *clientTransport }
 
 // ContextService provides the operations on Client.Context.
 type ContextService struct{ client *clientTransport }
@@ -9409,6 +9441,40 @@ func (s ConsolidationsService) List(ctx context.Context, opts ...Option[Consolid
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[ConsolidationsListOutput](s.client, ctx, "consolidations.list", in)
+}
+
+// Screen calls content.screen.
+// Use WithInput to supply additional request fields.
+func (s ContentService) Screen(ctx context.Context, text string, opts ...Option[ContentScreenInput]) (*ContentScreenOutput, error) {
+	in := applyOptions(opts)
+	in.Text = text
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[ContentScreenOutput](s.client, ctx, "content.screen", in)
+}
+
+// ScreenTermsList calls content.screen_terms.list.
+// Use WithInput to supply additional request fields.
+func (s ContentService) ScreenTermsList(ctx context.Context, opts ...Option[ContentScreenTermsListInput]) (*ContentScreenTermsListOutput, error) {
+	in := applyOptions(opts)
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[ContentScreenTermsListOutput](s.client, ctx, "content.screen_terms.list", in)
+}
+
+// ScreenTermsSet calls content.screen_terms.set.
+// Use WithInput to supply additional request fields.
+func (s ContentService) ScreenTermsSet(ctx context.Context, opts ...Option[ContentScreenTermsSetInput]) (*ContentScreenTermsSetOutput, error) {
+	in := applyOptions(opts)
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[ContentScreenTermsSetOutput](s.client, ctx, "content.screen_terms.set", in)
 }
 
 // Fetch calls context.fetch.
@@ -16269,6 +16335,9 @@ var operationPolicies = map[string]operationPolicy{
 	"connection.disconnect":                  {idempotent: true, readOnly: false, replays: true},
 	"connection.list":                        {idempotent: true, readOnly: true, replays: true},
 	"consolidations.list":                    {idempotent: true, readOnly: true, replays: true},
+	"content.screen":                         {idempotent: true, readOnly: true, replays: true},
+	"content.screen_terms.list":              {idempotent: true, readOnly: false, replays: true},
+	"content.screen_terms.set":               {idempotent: true, readOnly: false, replays: true},
 	"context.fetch":                          {idempotent: true, readOnly: true, replays: true},
 	"context.offload":                        {idempotent: true, readOnly: false, replays: true},
 	"context.pack":                           {idempotent: true, readOnly: true, replays: true},

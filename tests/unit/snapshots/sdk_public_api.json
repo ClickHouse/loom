@@ -815,6 +815,23 @@
             ]
           }
         },
+        "content": {
+          "class": "ContentOps",
+          "methods": {
+            "screen": [
+              "body",
+              "options"
+            ],
+            "screen_terms_list": [
+              "body",
+              "options"
+            ],
+            "screen_terms_set": [
+              "body",
+              "options"
+            ]
+          }
+        },
         "context": {
           "class": "ContextOps",
           "methods": {

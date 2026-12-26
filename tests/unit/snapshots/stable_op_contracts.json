@@ -1617,6 +1617,17 @@
       "string"
      ]
     },
+    "screen_withheld": {
+     "enum": [
+      "",
+      "block",
+      "unavailable"
+     ],
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
     "searched": {
      "required": false,
      "type": [
@@ -37481,6 +37492,17 @@
      "type": [
       "string"
      ]
+    },
+    "screen_withheld": {
+     "enum": [
+      "",
+      "block",
+      "unavailable"
+     ],
+     "required": false,
+     "type": [
+      "string"
+     ]
     }
    },
    "event:loom.step": {
@@ -39307,6 +39329,17 @@
     "object": {
      "const": "chat.completion",
      "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "screen_withheld": {
+     "enum": [
+      "",
+      "block",
+      "unavailable"
+     ],
+     "required": false,
      "type": [
       "string"
      ]

@@ -1,0 +1,372 @@
+"""The outbound screen: the detectors and the term matcher (`server.knowledge.domain.screen`),
+the term list's rules and revision, the screen's withholding paths
+(`server.knowledge.app.outbound_screen`), what the ledger, the logs and Health keep of a
+screen, and the row builder of `loom.content_screen_terms`, held to the table's columns."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import random
+import string
+import time
+from collections.abc import Iterator
+from dataclasses import dataclass
+from typing import Any
+
+import pytest
+from loom.cli_screen_terms import screen_term_id, screen_term_problem
+
+from server.core import request_work
+from server.knowledge.api.models_content_screen import ContentScreenInput
+from server.knowledge.app import outbound_screen
+from server.knowledge.domain.screen import (
+    DETECTOR_ID_PREFIX,
+    NO_TERMS,
+    TERM_MAX_CHARS,
+    build_terms,
+    screen_outbound,
+    term_id,
+    term_problem,
+)
+from server.knowledge.store import screen_terms as store
+from server.observability import event_args
+from server.observability.problems import HealthState, collect_problems
+from server.settings import settings
+from tests.unit.schema_ddl import column_names
+
+
+def _terms(*entries: tuple[str, str], detectors: dict[str, str] | None = None) -> Any:
+    rows: list[dict[str, Any]] = [
+        {"term_id": term_id(t), "term": t, "action": a} for t, a in entries
+    ]
+    rows += [
+        {"term_id": DETECTOR_ID_PREFIX + k, "term": "", "action": a}
+        for k, a in (detectors or {}).items()
+    ]
+    return build_terms(rows)
+
+
+def _found(text: str, terms: Any = NO_TERMS) -> list[tuple[str, str]]:
+    out = screen_outbound(text, terms)
+    return [(text[s:e], k) for s, e, k in out.spans]
+
+
+# ---- detectors ----
+
+
+def test_an_email_is_found_where_it_is() -> None:
+    assert _found("Write to ada@example.com today.") == [("ada@example.com", "email")]
+
+
+@pytest.mark.parametrize(
+    "phone", ["555-123-4567", "(555) 123-4567", "+1 555 123 4567", "5551234567"]
+)
+def test_a_phone_number_is_found_in_each_form(phone: str) -> None:
+    assert _found(f"Call {phone} now.") == [(phone, "phone")]
+
+
+def test_a_card_number_is_found_only_when_its_check_digit_holds() -> None:
+    assert _found("Card 4111 1111 1111 1111 on file.") == [("4111 1111 1111 1111", "card")]
+    assert _found("Card 4111 1111 1111 1112 on file.") == []
+
+
+def test_a_detector_redacts_by_default_and_blocks_when_set() -> None:
+    out = screen_outbound("Mail ada@example.com.", NO_TERMS)
+    assert out.verdict == "redact" and out.redacted == "Mail [removed: email]."
+    blocked = screen_outbound("Mail ada@example.com.", _terms(detectors={"email": "block"}))
+    assert blocked.verdict == "block" and blocked.redacted == ""
+
+
+def test_a_text_with_nothing_passes_as_it_is() -> None:
+    out = screen_outbound("Nothing to see here.", _terms(("Falcon", "block")))
+    assert (out.verdict, out.spans, out.redacted) == ("pass", (), "Nothing to see here.")
+
+
+# ---- terms ----
+
+
+def test_a_term_matches_in_any_case_and_whole_words_only() -> None:
+    terms = _terms(("secret", "redact"))
+    assert _found("A SECRET plan.", terms) == [("SECRET", "term")]
+    assert _found("The secretary and the topsecret.", terms) == []
+
+
+def test_a_term_of_several_words_with_punctuation_matches() -> None:
+    terms = _terms(("Q3 plan, final", "redact"))
+    out = screen_outbound("See the q3 PLAN, final draft.", terms)
+    assert out.redacted == "See the [removed: term] draft."
+
+
+def test_the_longest_term_at_a_word_wins() -> None:
+    terms = _terms(("Project", "redact"), ("Project Falcon", "block"))
+    assert _found("The Project Falcon brief.", terms) == [("Project Falcon", "term")]
+    assert screen_outbound("The Project Falcon brief.", terms).verdict == "block"
+    assert screen_outbound("The Project brief.", terms).verdict == "redact"
+
+
+def test_overlapping_spans_join_and_block_wins() -> None:
+    terms = _terms(("ada", "block"))
+    out = screen_outbound("Mail ada@example.com.", terms)
+    assert out.verdict == "block"
+    assert [(s, e) for s, e, _ in out.spans] == [(5, 20)]
+
+
+def test_a_redacted_answer_names_no_term() -> None:
+    out = screen_outbound("Ship acme roadmap now.", _terms(("acme roadmap", "redact")))
+    assert out.redacted == "Ship [removed: term] now."
+    assert "acme" not in str(out.spans)
+
+
+@pytest.mark.parametrize(
+    ("term", "problem"),
+    [
+        ("", "the term is empty"),
+        ("   ", "the term is empty"),
+        ("x" * (TERM_MAX_CHARS + 1), f"the term is longer than {TERM_MAX_CHARS} characters"),
+        ("a\tb", "the term holds a control character"),
+        ("a\x00b", "the term holds a control character"),
+        ("#tag", "the term must start and end with a letter, a digit or an underscore"),
+        ("end.", "the term must start and end with a letter, a digit or an underscore"),
+        ("Project Falcon", ""),
+        ("  padded  ", ""),
+        ("x" * TERM_MAX_CHARS, ""),
+        ("_under_", ""),
+        ("Zürich", ""),
+    ],
+)
+def test_a_term_is_refused_for_its_problem_and_the_cli_agrees(term: str, problem: str) -> None:
+    assert term_problem(term) == problem
+    assert screen_term_problem(term) == problem
+
+
+def test_a_term_id_ignores_case_and_padding_and_the_cli_computes_it_too() -> None:
+    assert (
+        term_id(" Project Falcon ") == term_id("project falcon") == screen_term_id("PROJECT FALCON")
+    )
+    assert len(term_id("x")) == 24
+
+
+def test_the_revision_holds_under_row_order_and_names_the_detectors() -> None:
+    rows = [
+        {"term_id": term_id("a"), "term": "a", "action": "redact"},
+        {"term_id": term_id("b"), "term": "b", "action": "block"},
+        {"term_id": "detector:phone", "term": "", "action": "block"},
+    ]
+    assert build_terms(rows).revision == build_terms(rows[::-1]).revision
+    assert build_terms(rows).revision != build_terms(rows[:2]).revision
+    assert build_terms(rows).detectors["phone"] == "block"
+
+
+def test_an_unknown_action_reads_as_block() -> None:
+    terms = build_terms([{"term_id": term_id("a"), "term": "a", "action": "quarantine"}])
+    assert terms.terms[0].action == "block"
+
+
+def test_a_long_text_under_many_terms_screens_in_linear_time() -> None:
+    """A guard against a quadratic matcher: 200,000 characters under 10,000 terms. The
+    bound is loose for a loaded runner; a matcher that reads every term at every word
+    takes minutes."""
+    rnd = random.Random(7)
+    words = ["".join(rnd.choices(string.ascii_lowercase, k=8)) for _ in range(20_000)]
+    terms = _terms(*((f"{w} {words[i + 1]}", "redact") for i, w in enumerate(words[:10_000])))
+    text = " ".join(rnd.choice(words) for _ in range(23_000))[:200_000]
+    began = time.perf_counter()
+    screen_outbound(text, terms)
+    assert time.perf_counter() - began < 2.0
+
+
+# ---- the screen ----
+
+
+@pytest.fixture(autouse=True)
+def _fresh_screen() -> Iterator[None]:
+    outbound_screen.reset_for_tests()
+    yield
+    outbound_screen.reset_for_tests()
+
+
+def _stored(monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]]) -> None:
+    async def probe(org: str) -> tuple[int, int]:
+        return (1, len(rows))
+
+    async def load(org: str, cap: int) -> list[dict[str, Any]]:
+        return rows[:cap]
+
+    monkeypatch.setattr(store, "probe", probe)
+    monkeypatch.setattr(store, "load", load)
+
+
+@dataclass
+class _Reply:
+    text: str
+
+
+class _Classifier:
+    def __init__(self, reply: str = '{"block": false}', delay: float = 0.0) -> None:
+        self.reply, self.delay, self.calls = reply, delay, 0
+
+    async def complete(self, **_: Any) -> _Reply:
+        self.calls += 1
+        await asyncio.sleep(self.delay)
+        return _Reply(self.reply)
+
+
+def _classify(monkeypatch: pytest.MonkeyPatch, classifier: _Classifier) -> None:
+    monkeypatch.setattr(settings, "outbound_screen_classifier_model", "judge-1")
+    monkeypatch.setattr(outbound_screen, "get_llm_client_without_fallback", lambda _m: classifier)
+
+
+ROWS = [{"term_id": term_id("Project Falcon"), "term": "Project Falcon", "action": "redact"}]
+
+
+async def test_a_screen_masks_each_part_and_reports_the_spans(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stored(monkeypatch, ROWS)
+    out = await outbound_screen.screen("acme", ["Project Falcon ships.", "Ask ada@example.com."])
+    assert out.verdict == "redact"
+    assert out.parts == ("[removed: term] ships.", "Ask [removed: email].")
+    assert [(p, k) for p, _, _, k in out.spans] == [(0, "term"), (1, "email")]
+    assert out.revision == build_terms(ROWS).revision
+
+
+async def test_a_store_that_cannot_be_read_withholds(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def probe(org: str) -> tuple[int, int]:
+        raise ConnectionError("down")
+
+    monkeypatch.setattr(store, "probe", probe)
+    out = await outbound_screen.screen("acme", ["text"])
+    assert (out.verdict, out.reason, out.parts) == ("unavailable", "load", ())
+    assert outbound_screen.recent_unavailable() == "load"
+
+
+async def test_a_list_past_the_limit_withholds(monkeypatch: pytest.MonkeyPatch) -> None:
+    _stored(monkeypatch, ROWS + [{"term_id": term_id("b"), "term": "b", "action": "redact"}])
+    monkeypatch.setattr(settings, "outbound_screen_terms_max", 1)
+    out = await outbound_screen.screen("acme", ["text"])
+    assert (out.verdict, out.reason) == ("unavailable", "over_limit")
+
+
+async def test_a_text_past_the_limit_is_not_screened_in_part(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stored(monkeypatch, ROWS)
+    monkeypatch.setattr(settings, "outbound_screen_max_chars", 1000)
+    out = await outbound_screen.screen("acme", ["x" * 600, "y" * 600])
+    assert (out.verdict, out.reason) == ("unavailable", "too_long")
+
+
+async def test_a_stalled_classifier_withholds_at_the_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stored(monkeypatch, ROWS)
+    _classify(monkeypatch, _Classifier(delay=10))
+    monkeypatch.setattr(settings, "outbound_screen_timeout_ms", 100)
+    began = time.perf_counter()
+    out = await outbound_screen.screen("acme", ["text"])
+    assert (out.verdict, out.reason) == ("unavailable", "timeout")
+    assert time.perf_counter() - began < 5
+
+
+async def test_a_classifier_reply_that_is_no_clear_verdict_withholds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stored(monkeypatch, ROWS)
+    _classify(monkeypatch, _Classifier('{"block": "yes"}'))
+    out = await outbound_screen.screen("acme", ["text"])
+    assert (out.verdict, out.reason) == ("unavailable", "classifier")
+
+
+async def test_the_classifier_can_block_and_never_passes_a_block(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stored(monkeypatch, [{**ROWS[0], "action": "block"}])
+    allows = _Classifier('{"block": false}')
+    _classify(monkeypatch, allows)
+    blocked = await outbound_screen.screen("acme", ["Project Falcon ships."])
+    assert blocked.verdict == "block" and allows.calls == 0
+    _classify(monkeypatch, _Classifier('{"block": true}'))
+    out = await outbound_screen.screen("acme", ["Plain text."])
+    assert out.verdict == "block" and [k for *_, k in out.spans] == ["classifier"]
+
+
+async def test_a_set_through_another_replica_applies_to_the_next_screen(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = list(ROWS)
+    stamp = [1]
+
+    async def probe(org: str) -> tuple[int, int]:
+        return (stamp[0], len(rows))
+
+    async def load(org: str, cap: int) -> list[dict[str, Any]]:
+        return list(rows)
+
+    monkeypatch.setattr(store, "probe", probe)
+    monkeypatch.setattr(store, "load", load)
+    assert (await outbound_screen.screen("acme", ["Project Falcon"])).verdict == "redact"
+    rows[0] = {**ROWS[0], "action": "block"}
+    stamp[0] = 2
+    assert (await outbound_screen.screen("acme", ["Project Falcon"])).verdict == "block"
+
+
+# ---- what is kept of a screen ----
+
+
+async def test_the_ledger_keeps_the_verdict_and_never_the_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stored(monkeypatch, ROWS)
+    bag = request_work.RequestWork()
+    with request_work.bind(bag):
+        await outbound_screen.screen("acme", ["Project Falcon and ada@example.com"])
+    columns = event_args.request_work_columns(bag)
+    assert columns["out_screen_verdict"] == "redact"
+    assert columns["out_screen_spans"] == "term:1,email:1"
+    assert columns["out_screen_revision"] == build_terms(ROWS).revision
+    body = {"org": "acme", "namespace": "team", "text": "Project Falcon", "destination": "everyone"}
+    args = event_args.project_args(body, ContentScreenInput)
+    assert "text" not in args and "Project Falcon" not in str(args)
+
+
+async def test_no_log_line_holds_the_screened_text(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    _stored(monkeypatch, ROWS)
+    _classify(monkeypatch, _Classifier("not json"))
+    await outbound_screen.screen("acme", ["Project Falcon at ada@example.com"])
+
+    async def probe(org: str) -> tuple[int, int]:
+        raise RuntimeError("Project Falcon at ada@example.com")
+
+    monkeypatch.setattr(store, "probe", probe)
+    await outbound_screen.screen("acme", ["Project Falcon at ada@example.com"])
+    logged = caplog.text + "".join(str(r.__dict__) for r in caplog.records)
+    assert "Project Falcon" not in logged and "ada@example.com" not in logged
+
+
+def test_health_shows_a_screen_that_could_not_run() -> None:
+    found = [
+        p
+        for p in collect_problems(settings, HealthState(outbound_screen_unavailable="timeout"))
+        if p.code == "outbound_screen_unavailable"
+    ]
+    assert len(found) == 1 and "timeout" in found[0].message
+    assert not [
+        p
+        for p in collect_problems(settings, HealthState())
+        if p.code == "outbound_screen_unavailable"
+    ]
+
+
+# ---- loom.content_screen_terms ----
+
+
+def test_the_row_builder_fills_every_column_of_loom_content_screen_terms() -> None:
+    row = store.term_row("acme", term_id("a"), "a", "block", "admin@example.com")
+    assert list(row) == column_names("content_screen_terms")
+    assert row["removed"] == 0 and row["version"] > 0
+    tomb = store.term_row("acme", term_id("a"), "a", "block", "admin@example.com", removed=True)
+    assert tomb["removed"] == 1 and tomb["version"] >= row["version"]

@@ -3762,6 +3762,23 @@ class KnowledgeSettings(BaseModel):
     # agent reads never serve, refuse stores no such document.
     knowledge_secret_policy_default: Annotated[Literal["redact", "hold", "refuse"], LIVE] = "redact"
 
+    # ---- outbound screen (answers bound for an audience wider than the asker) ----
+    # Screen assistant answers bound for an audience wider than the asker, with the email,
+    # phone and card detectors and the org's terms, before their first byte leaves. Off:
+    # answers are not screened; content.screen still answers. Turn it on once every replica
+    # runs this release: an older one serves shared answers unscreened.
+    outbound_screen_enabled: Annotated[bool, LIVE] = False
+    # Most terms one org's outbound screen list may hold; a set past it is refused 422, and
+    # a stored list past it (the limit lowered) withholds every screened answer.
+    outbound_screen_terms_max: Annotated[int, LIVE] = Field(default=10000, ge=1, le=100000)
+    # Most characters one screen reads, an answer's quotes and titles included; past it
+    # content.screen is refused 422 screen_text_too_long and an answer is withheld. Nothing
+    # is screened in part.
+    outbound_screen_max_chars: Annotated[int, LIVE] = Field(default=200000, ge=1000, le=2000000)
+    # Milliseconds a screen may take, its term read and classifier included; one that has
+    # not finished withholds the answer (content.screen answers 503).
+    outbound_screen_timeout_ms: Annotated[int, LIVE] = Field(default=2000, ge=100, le=30000)
+
     # ---- server-side ingestion (knowledge.upload, knowledge.ingest) ----
     # Largest file POST /v1/knowledge.upload accepts, in bytes; a larger body is refused with
     # 413 before any of it is stored. A replica holds about five times this in memory at once.
@@ -6562,6 +6579,12 @@ class ModelSettings(BaseModel):
     # The online answer judge's model, which its fingerprint names; "" = no judge. Pick a
     # family other than the answering model's: a same-family judge measures agreement.
     answer_judge_model: Annotated[str, LIVE] = ""
+
+    # --- outbound screen --------------------------------------------------------
+    # The model that may also block an answer bound for an audience wider than its asker
+    # (outbound_screen_enabled); "" = none: detectors and terms only. It can only block:
+    # a failure or a reply that is not a clear verdict withholds the answer.
+    outbound_screen_classifier_model: Annotated[str, LIVE] = ""
 
     @model_validator(mode="after")
     def _check_assistant_provider(self) -> ModelSettings:
@@ -9909,6 +9932,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "conflicts.resolve": 500,
     # Per-item current-revision and audit checks, bounded to 100 suggestions.
     "conflicts.bulk_accept": 5000,
+    # One screen of a host's text: the term list's probe, a reload when it changed, the
+    # detectors over up to outbound_screen_max_chars, and the classifier when one is set.
+    "content.screen": 2500,
+    # Reads the live list, then one synchronous insert of the changes.
+    "content.screen_terms.set": 2000,
+    "content.screen_terms.list": 500,
     "consolidations.list": 200,
     "context.fetch": 150,
     "context.offload": 300,
@@ -11628,6 +11657,8 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
 # input stays a formula at its call.
 
 LLM_MAX_TOKENS: dict[str, int] = {
+    # The outbound screen's classifier: one JSON boolean.
+    "outbound_screen_classify": 20,
     # The private metric definition drafted from eligible gap or query-history evidence.
     "definition_draft": 1600,
     # namespace.tune's entity types: at most 8, each a name, a sentence and up to 12

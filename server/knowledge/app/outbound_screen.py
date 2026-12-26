@@ -1,0 +1,242 @@
+"""The outbound screen of text bound for an audience wider than its asker: an assistant
+answer, its citations' quotes and titles, or a host's text through `content.screen`.
+
+`screen` runs the detectors and the org's terms (`screen.screen_outbound`) over every
+part, then, with `outbound_screen_classifier_model` set and nothing blocked, asks that
+model whether the answer may go, which can only block. A screen that cannot load the
+terms, holds more terms than `outbound_screen_terms_max`, reads more than
+`outbound_screen_max_chars`, outlasts `outbound_screen_timeout_ms` or gets no clear
+verdict from the classifier answers `unavailable`: the caller withholds the text, never
+sends it unscreened.
+
+The terms are kept per org (at most `_ORGS_MAX`), checked against the store on every
+screen by one cheap read (`store.probe`), so a change made through any replica applies to
+the next screen. Nothing screened is stored, cached, traced or logged: the classifier's
+call skips the response cache and the tracer, and a log line names the org and a reason.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from collections import Counter, OrderedDict
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Final, Literal
+
+from opentelemetry.instrumentation.utils import suppress_instrumentation
+
+from server.core import request_work
+from server.core.datetimes import utc_now
+from server.knowledge.domain.screen import (
+    DETECTOR_KINDS,
+    NO_TERMS,
+    OutboundVerdict,
+    SpanKind,
+    TermList,
+    build_terms,
+    classifier_block,
+    screen_outbound,
+)
+from server.knowledge.store import screen_terms as store
+from server.knowledge.store.screen_terms import SCREEN_TERMS_MIGRATION
+from server.llm import cache as llm_cache
+from server.llm.client import get_llm_client_without_fallback
+from server.observability import metrics
+from server.settings import settings
+from server.settings.budgets import llm_max_tokens
+
+log = logging.getLogger(__name__)
+
+Outcome = Literal["pass", "redact", "block", "unavailable"]
+# Why a screen could not run: the terms could not be read, they are more than the setting
+# allows, the screen outlasted its timeout, the classifier gave no clear verdict, or the
+# text is longer than one screen reads.
+Reason = Literal["", "load", "over_limit", "timeout", "classifier", "too_long"]
+# not a setting: the orgs whose term lists one process keeps
+_ORGS_MAX: Final = 1024
+# How long a screen that could not run stays a Health problem.
+UNAVAILABLE_SHOWN: Final = timedelta(minutes=15)
+# The most rows one read of an org's list takes: outbound_screen_terms_max's ceiling, the
+# detectors' rows and one more, so a list past any limit reads as past it.
+LOAD_MAX: Final = 100_000 + len(DETECTOR_KINDS) + 1
+_CLASSIFIER_SYSTEM: Final = (
+    "You check an answer that will be posted where a group of people reads it. Answer "
+    'only JSON {"block": true|false}. Block when it shows personal data about a person, '
+    "credentials, or text an organisation would keep internal."
+)
+
+
+class ScreenUnavailable(Exception):
+    """The screen cannot run, for `reason`."""
+
+    def __init__(self, reason: Reason) -> None:
+        super().__init__(reason)
+        self.reason: Reason = reason
+
+
+@dataclass(frozen=True, slots=True)
+class ScreenOutcome:
+    """What one screen of an answer's parts found. `parts`: the parts to send, each as
+    screened (masked under `redact`), and () under `block` and `unavailable`. `spans`:
+    (part, start, end, kind) of each span found, in the part as given. `revision`: the
+    term list the screen ran under ('' when none was read). `reason`: why it is
+    `unavailable`, else ''."""
+
+    verdict: Outcome
+    parts: tuple[str, ...]
+    spans: tuple[tuple[int, int, int, SpanKind], ...]
+    revision: str
+    reason: Reason = ""
+
+
+# org -> (the store's (newest version, row count) when the list was read, the list)
+_terms: OrderedDict[str, tuple[tuple[int, int], TermList]] = OrderedDict()
+# When this process last could not screen, and why; None when it always could.
+_last_unavailable: tuple[datetime, Reason] | None = None
+
+
+async def held(org: str) -> TermList:
+    """`org`'s whole term list, read again whenever the store's rows changed since this
+    process read them, at most the setting's ceiling of terms (and one more, so a list
+    past it still reads as past it). Raises what the store raises."""
+    stamp = await store.probe(org)
+    kept = _terms.get(org)
+    if kept is not None and kept[0] == stamp:
+        _terms.move_to_end(org)
+        return kept[1]
+    rows = await store.load(org, LOAD_MAX) if stamp[1] else []
+    terms = build_terms(rows) if rows else NO_TERMS
+    _terms[org] = (stamp, terms)
+    if len(_terms) > _ORGS_MAX:
+        _terms.popitem(last=False)
+    return terms
+
+
+async def terms_for(org: str) -> TermList:
+    """`org`'s term list as a screen runs under it (`held`). Raises `ScreenUnavailable`:
+    `load` when the store cannot be read, `over_limit` when the list holds more terms
+    than `outbound_screen_terms_max` (the limit was lowered under it, or two writers
+    raced)."""
+    try:
+        terms = await held(org)
+    except Exception as e:
+        raise ScreenUnavailable("load") from e
+    if len(terms.terms) > settings.outbound_screen_terms_max:
+        raise ScreenUnavailable("over_limit")
+    return terms
+
+
+def forget(org: str) -> None:
+    """Drop `org`'s kept list: the next screen reads it again."""
+    _terms.pop(org, None)
+
+
+async def screen(org: str, parts: Sequence[str]) -> ScreenOutcome:
+    """The outbound screen of `parts`, one answer's texts, under `org`'s terms; counted in
+    `loom.outbound_screen.*` and noted on the request's ledger row, never its text. A text
+    longer than `outbound_screen_max_chars` in all is not screened in part: it is
+    `unavailable` (`too_long`)."""
+    if sum(map(len, parts)) > settings.outbound_screen_max_chars:
+        return _unavailable(org, "too_long")
+    revision = ""
+    try:
+        async with asyncio.timeout(settings.outbound_screen_timeout_ms / 1000):
+            terms = await terms_for(org)
+            revision = terms.revision
+            verdicts = await asyncio.to_thread(_screened, parts, terms)
+            if settings.outbound_screen_classifier_model and all(
+                v.verdict != "block" for v in verdicts
+            ):
+                if await _classifier_blocks([v.redacted for v in verdicts]):
+                    verdicts = [classifier_block(p) for p in parts]
+    except TimeoutError:
+        return _unavailable(org, "timeout", revision)
+    except ScreenUnavailable as e:
+        return _unavailable(org, e.reason, revision)
+    except Exception as e:  # noqa: BLE001 — a screen that cannot run withholds; it never passes text
+        # The error's type alone: its message could quote what it read.
+        log.warning("outbound screen failed: %s", type(e).__name__, extra={"org": org})
+        return _unavailable(org, "load", revision)
+    found = tuple((i, s, e, k) for i, v in enumerate(verdicts) for s, e, k in v.spans)
+    verdict: Outcome = (
+        "block" if any(v.verdict == "block" for v in verdicts) else "redact" if found else "pass"
+    )
+    kinds = Counter(k for *_, k in found)
+    metrics.record_outbound_screen_verdict(verdict, tuple(kinds) or ("none",))
+    request_work.note_screen(verdict, ",".join(f"{k}:{n}" for k, n in kinds.items()), revision)
+    sent = () if verdict == "block" else tuple(v.redacted for v in verdicts)
+    return ScreenOutcome(verdict, sent, found, revision)
+
+
+def last_unavailable() -> tuple[datetime, Reason] | None:
+    """When this process last could not screen, and why; None when it always could."""
+    return _last_unavailable
+
+
+def recent_unavailable() -> Reason:
+    """Why this process last could not screen, when that was within `UNAVAILABLE_SHOWN`;
+    '' otherwise."""
+    last = _last_unavailable
+    return last[1] if last is not None and utc_now() - last[0] <= UNAVAILABLE_SHOWN else ""
+
+
+def _screened(parts: Sequence[str], terms: TermList) -> list[OutboundVerdict]:
+    return [screen_outbound(p, terms) for p in parts]
+
+
+def _unavailable(org: str, reason: Reason, revision: str = "") -> ScreenOutcome:
+    """A screen that could not run: counted, kept for Health and logged by its org and
+    reason alone."""
+    global _last_unavailable
+    _last_unavailable = (utc_now(), reason)
+    metrics.record_outbound_screen_unavailable(reason)
+    request_work.note_screen("unavailable", "", revision)
+    log.warning("outbound screen unavailable", extra={"org": org, "reason": reason})
+    return ScreenOutcome("unavailable", (), (), revision, reason)
+
+
+async def _classifier_blocks(parts: Sequence[str]) -> bool:
+    """Whether `outbound_screen_classifier_model` blocks an answer of `parts`, each as
+    the detectors and terms left it. Its call skips the response cache and the tracer, so
+    no copy of the text is kept. Raises `ScreenUnavailable` (`classifier`) for a provider
+    error or a reply that is not `{"block": <bool>}`."""
+    try:
+        client = get_llm_client_without_fallback(settings.outbound_screen_classifier_model)
+        with llm_cache.bypass(), suppress_instrumentation():
+            reply = await client.complete(
+                system=_CLASSIFIER_SYSTEM,
+                user="\n\n".join(parts),
+                max_tokens=llm_max_tokens("outbound_screen_classify"),
+                response_format={"type": "json_object"},
+            )
+        verdict = json.loads(reply.text)
+    except Exception as e:
+        raise ScreenUnavailable("classifier") from e
+    block = verdict.get("block") if isinstance(verdict, dict) else None
+    if not isinstance(block, bool):
+        raise ScreenUnavailable("classifier")
+    return block
+
+
+def reset_for_tests() -> None:
+    global _last_unavailable
+    _terms.clear()
+    _last_unavailable = None
+
+
+__all__ = [
+    "LOAD_MAX",
+    "SCREEN_TERMS_MIGRATION",
+    "ScreenOutcome",
+    "ScreenUnavailable",
+    "forget",
+    "held",
+    "last_unavailable",
+    "recent_unavailable",
+    "reset_for_tests",
+    "screen",
+    "terms_for",
+]

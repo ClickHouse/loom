@@ -644,7 +644,7 @@ async def _whole(chunks: AsyncIterator[bytes], held: _Held) -> JSONResponse:
     done = answer.completion
     assert done is not None, "an answer that ended passed its checks"
     # Built through the route's pinned answer, which leaves out `mirrored`, `audience`,
-    # `live` and `ignored_args` unless set.
+    # `live`, `screen_withheld` and `ignored_args` unless set.
     whole = ChatCompletionAnswer(
         mirrored=answer.mirrored,
         id=answer.run_id,
@@ -675,6 +675,7 @@ async def _whole(chunks: AsyncIterator[bytes], held: _Held) -> JSONResponse:
             total_tokens=answer.prompt_tokens + answer.completion_tokens,
         ),
         completion=done,
+        screen_withheld=answer.screen_withheld,
         ignored_args=answer.ignored_args,
     )
     return JSONResponse(

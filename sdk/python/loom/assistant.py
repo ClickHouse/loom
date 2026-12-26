@@ -291,7 +291,12 @@ class AssistantAnswer:
     `charts`: the charts it declared over its own query results (`AssistantChart`), in
     the order it declared them; `charts_dropped`: those it left out, each with why
     (`ChartDropped`). The text is the same either way. Both are empty from an older
-    server and when `charts=False` was sent."""
+    server and when `charts=False` was sent.
+
+    `screen_withheld`: why the outbound screen withheld an answer written for an audience
+    wider than its asker, `block` (it held what the org keeps out of shared conversations)
+    or `unavailable` (the screen could not run), with no text and no citation; '' when it
+    did not, and from an older server."""
 
     text: str
     run_id: str
@@ -316,6 +321,7 @@ class AssistantAnswer:
     live: bool | None = None
     charts: tuple[AssistantChart, ...] = ()
     charts_dropped: tuple[ChartDropped, ...] = ()
+    screen_withheld: str = ""
 
     @property
     def verified(self) -> tuple[AssistantCitation, ...]:
@@ -346,6 +352,7 @@ class _Reading:
     charts_dropped: tuple[ChartDropped, ...] = ()
     # What the answer echoed of what it read, as the server sent it.
     echo: dict[str, Any] = field(default_factory=dict)
+    screen_withheld: str = ""
 
     def answer(self) -> AssistantAnswer:
         read, unread = self.echo.get("namespaces_read"), self.echo.get("namespaces_unread_count")
@@ -373,6 +380,7 @@ class _Reading:
             live if isinstance(live := self.echo.get("live"), bool) else None,
             self.charts,
             self.charts_dropped,
+            self.screen_withheld,
         )
 
 
@@ -800,6 +808,8 @@ def _read(event: dict[str, Any], reading: _Reading) -> str:
         reading.completion = _completion(event.get("completion"))
         ignored = event.get("ignored_args")
         reading.ignored_args = tuple(str(a) for a in ignored) if isinstance(ignored, list) else ()
+        withheld = event.get("screen_withheld")
+        reading.screen_withheld = withheld if isinstance(withheld, str) else ""
         return ""
     if isinstance(kind, str) and kind.startswith("loom."):
         # The steps so far while the answer streams, which the answer carries; the end of

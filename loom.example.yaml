@@ -536,6 +536,13 @@ settings:
   # [live]
   # answer_judge_model: ""
 
+  # --- outbound screen ---
+
+  # The model that may also block an answer bound for an audience wider than its asker
+  # (outbound_screen_enabled); "" = none: detectors and terms only. It can only block: a
+  # failure or a reply that is not a clear verdict withholds the answer. [live]
+  # outbound_screen_classifier_model: ""
+
   # ===== Embedding and LLM providers =====
 
   # Vector width the embedder is asked for and the schema is sized from; the width
@@ -4230,6 +4237,28 @@ settings:
   # source sets no secret policy: redact masks it, hold seals it apart and leaves a
   # placeholder that agent reads never serve, refuse stores no such document. [live]
   # knowledge_secret_policy_default: "redact"
+
+  # --- outbound screen (answers bound for an audience wider than the asker) ---
+
+  # Screen assistant answers bound for an audience wider than the asker, with the email,
+  # phone and card detectors and the org's terms, before their first byte leaves. Off:
+  # answers are not screened; content.screen still answers. Turn it on once every
+  # replica runs this release: an older one serves shared answers unscreened. [live]
+  # outbound_screen_enabled: false
+
+  # Most terms one org's outbound screen list may hold; a set past it is refused 422,
+  # and a stored list past it (the limit lowered) withholds every screened answer.
+  # [live]
+  # outbound_screen_terms_max: 10000
+
+  # Most characters one screen reads, an answer's quotes and titles included; past it
+  # content.screen is refused 422 screen_text_too_long and an answer is withheld.
+  # Nothing is screened in part. [live]
+  # outbound_screen_max_chars: 200000
+
+  # Milliseconds a screen may take, its term read and classifier included; one that has
+  # not finished withholds the answer (content.screen answers 503). [live]
+  # outbound_screen_timeout_ms: 2000
 
   # --- server-side ingestion (knowledge.upload, knowledge.ingest) ---
 

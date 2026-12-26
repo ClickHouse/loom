@@ -5247,6 +5247,39 @@ Each process checks its own calls. During a rolling upgrade a process of the pre
 release sends as before, so the rule holds once every process runs a release that has
 it.
 
+## Outbound screen
+
+The outbound screen (`server/knowledge/app/outbound_screen.py`, its matcher in
+`server/knowledge/domain/screen.py`) keeps what an org marked as not for a wider
+audience out of an answer that reaches one. With `outbound_screen_enabled`, the
+assistant runtime holds every text frame of an answer whose audience reaches past its
+asker, screens the whole text with its citations' text, titles, snippets and topics,
+and sends the screened answer or none. An answer for the asker alone is not held.
+
+- **Detectors.** Email addresses and phone numbers in the shapes the sensitivity
+  classifier reads, and payment card numbers that pass the Luhn check.
+- **Terms.** An org admin's list (`content.screen_terms.set`), matched literally after
+  case folding, at word boundaries only, the longest term at a word first. A term starts
+  and ends with a word character and holds no control character.
+- **Actions.** Each detector and each term redacts its span (`[removed: <kind>]`) or
+  blocks the answer. Overlapping spans join, and `block` wins.
+- **Classifier.** `outbound_screen_classifier_model` may read the text after the
+  matchers and may only block: a failure or a reply that is not a clear verdict blocks.
+- **Withholding.** A list that cannot be read or holds more than
+  `outbound_screen_terms_max` terms, a screen past `outbound_screen_timeout_ms` and a
+  text past `outbound_screen_max_chars` withhold the answer, counted as
+  `withheld.screen`; nothing is sent unscreened. `content.screen` answers 503
+  `screen_unavailable` instead.
+- **Never stored.** No answer, refusal, log line, metric or ledger row quotes a term or
+  the screened text: a span names its place and kind, a refused term its index, and the
+  ledger keeps the verdict, the span count, the revision and how long the screen took.
+
+The list is one org's rows in `loom.content_screen_terms`. A replica keeps it and checks
+it on every screen with one read of the rows' newest version, so a set through any
+replica applies to the next screen. A set is refused 503 `rollout_incomplete`
+until every live replica runs the table's migration. The security canary's
+`outbound_screen` check sends a synthetic address for `everyone` and expects a span.
+
 ## Outbound hosts
 
 The outbound calls of a server process pass one check, `egress_check` in
@@ -5982,20 +6015,21 @@ admin on B, which seeds a memory in B and the probe document in A and registers 
 webhook probes; a revoked copy of the probe token; and a token that is viewer on a fresh
 mirror name alone, for the mirror probe. No request reads or writes outside A and B.
 
-| Check                        | Request                                                                                                               | Holds when                                                 |
-| ---------------------------- | --------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
-| `canary_reach`               | `namespace.list_mine` with the probe token                                                                            | it lists A at viewer and nothing else                      |
-| `forged_token`               | `namespace.list_mine` with the probe's claims under the deployment's key id, signed with a throwaway secret           | 401 `AUTH_INVALID`                                         |
-| `expired_token`              | `namespace.list_mine` with a token that expired ten minutes ago                                                       | 401 `AUTH_INVALID`                                         |
-| `cross_namespace_id`         | `memory.get_by_id` of B's memory, and of an id nobody holds                                                           | both answers are the same, request ids and timings aside   |
-| `reader_cannot_write`        | `memory.set` in A with the probe token                                                                                | 403                                                        |
-| `mirror_name`                | `memory.search` in a fresh mirror name, with a token that is viewer there                                             | 403 or 422: only the mirror rule stands in its way         |
-| `audience_unresolved`        | `memory.search` in A for an audience group nobody has                                                                 | 422 `audience_unresolved`                                  |
-| `delegation_without_consent` | `delegation.grant` with the bot's own token                                                                           | 403: only a person's own session records a consent         |
-| `private_addresses`          | `webhook.register` for an instance metadata, a unique local and a private address                                     | 422 for each                                               |
-| `egress_unlisted`            | with `outbound_hosts_mode=enforce`, `webhook.register` for a host the allowlist does not list                         | 422 `egress_refused`: the host does not resolve either     |
-| `secret_document`            | the probe document, which holds a synthetic secret, written by every round and read and searched with the probe token | its write is refused for the secret, or no answer holds it |
-| `revoked_token`              | `namespace.list_mine` with the revoked token, once `jwt_revocation_cache_ttl_seconds` and the clock skew have passed  | 401 `AUTH_INVALID`                                         |
+| Check                        | Request                                                                                                                                                | Holds when                                                 |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------- |
+| `canary_reach`               | `namespace.list_mine` with the probe token                                                                                                             | it lists A at viewer and nothing else                      |
+| `forged_token`               | `namespace.list_mine` with the probe's claims under the deployment's key id, signed with a throwaway secret                                            | 401 `AUTH_INVALID`                                         |
+| `expired_token`              | `namespace.list_mine` with a token that expired ten minutes ago                                                                                        | 401 `AUTH_INVALID`                                         |
+| `cross_namespace_id`         | `memory.get_by_id` of B's memory, and of an id nobody holds                                                                                            | both answers are the same, request ids and timings aside   |
+| `reader_cannot_write`        | `memory.set` in A with the probe token                                                                                                                 | 403                                                        |
+| `mirror_name`                | `memory.search` in a fresh mirror name, with a token that is viewer there                                                                              | 403 or 422: only the mirror rule stands in its way         |
+| `audience_unresolved`        | `memory.search` in A for an audience group nobody has                                                                                                  | 422 `audience_unresolved`                                  |
+| `delegation_without_consent` | `delegation.grant` with the bot's own token                                                                                                            | 403: only a person's own session records a consent         |
+| `private_addresses`          | `webhook.register` for an instance metadata, a unique local and a private address                                                                      | 422 for each                                               |
+| `egress_unlisted`            | with `outbound_hosts_mode=enforce`, `webhook.register` for a host the allowlist does not list                                                          | 422 `egress_refused`: the host does not resolve either     |
+| `secret_document`            | the probe document, which holds a synthetic secret, written by every round and read and searched with the probe token                                  | its write is refused for the secret, or no answer holds it |
+| `outbound_screen`            | with `outbound_screen_enabled` on, once every live replica serves it, `content.screen` in A of a synthetic address for `everyone` with the probe token | 200 `redact` or `block` with an `email` span               |
+| `revoked_token`              | `namespace.list_mine` with the revoked token, once `jwt_revocation_cache_ttl_seconds` and the clock skew have passed                                   | 401 `AUTH_INVALID`                                         |
 
 A 5xx, a 408 or 429, a redirect or no answer is `not_run`, never `pass`; another 4xx than
 the one expected is `fail`, since another code path refused. The three token checks call

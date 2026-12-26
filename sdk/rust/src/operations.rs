@@ -11159,6 +11159,62 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::KnowledgeDraftDecideOutput>, crate::CallFailure> {
         self.call("knowledge.draft_decide", &request, options).await
     }
+    /// Call `content.screen`.
+    pub async fn content_screen(
+        &self,
+        request: crate::ContentScreenInput,
+    ) -> Result<crate::ContentScreenOutput, crate::Error> {
+        self.content_screen_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `content.screen` with per-request options and metadata.
+    pub async fn content_screen_with_options(
+        &self,
+        request: crate::ContentScreenInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::ContentScreenOutput>, crate::CallFailure> {
+        self.call("content.screen", &request, options).await
+    }
+    /// Call `content.screen_terms.set`.
+    pub async fn content_screen_terms_set(
+        &self,
+        request: crate::ContentScreenTermsSetInput,
+    ) -> Result<crate::ContentScreenTermsSetOutput, crate::Error> {
+        self.content_screen_terms_set_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `content.screen_terms.set` with per-request options and metadata.
+    pub async fn content_screen_terms_set_with_options(
+        &self,
+        request: crate::ContentScreenTermsSetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::ContentScreenTermsSetOutput>, crate::CallFailure> {
+        self.call("content.screen_terms.set", &request, options)
+            .await
+    }
+    /// Call `content.screen_terms.list`.
+    pub async fn content_screen_terms_list(
+        &self,
+        request: crate::ContentScreenTermsListInput,
+    ) -> Result<crate::ContentScreenTermsListOutput, crate::Error> {
+        self.content_screen_terms_list_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `content.screen_terms.list` with per-request options and metadata.
+    pub async fn content_screen_terms_list_with_options(
+        &self,
+        request: crate::ContentScreenTermsListInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::ContentScreenTermsListOutput>, crate::CallFailure> {
+        self.call("content.screen_terms.list", &request, options)
+            .await
+    }
     /// Call `memory.user_corrections.list`.
     pub async fn memory_user_corrections_list(
         &self,

@@ -77,7 +77,11 @@ CENSUS_COMMANDS: tuple[tuple[str, tuple[str, ...], str | None], ...] = (
     ("sdk", ("docs", "cat"), "--chars"),
     ("sdk", ("whoami",), "--json"),
     ("sdk", ("worklist",), "--json"),
+    ("sdk", ("guardrails", "screen-terms", "list"), None),
     ("sdk", ("guardrails", "screen-terms", "set"), None),
+    ("sdk", ("guardrails", "screen-terms", "add"), None),
+    ("sdk", ("guardrails", "screen-terms", "remove"), None),
+    ("sdk", ("guardrails", "screen-terms", "detectors"), None),
 )
 # A refusal every command meets the same way.
 REFUSED = (403, {"detail": {"code": "AUTH_INSUFFICIENT", "message": "refused"}})

@@ -238,6 +238,9 @@ class HealthState:
     egress_mode_ignored: str | None = None
     # The security canary's newest round (`CanaryHealth`); None = not read here.
     security_canary: CanaryHealth | None = None
+    # Why this process's outbound screen last could not run, within the last 15 minutes
+    # (`server.knowledge.app.outbound_screen.recent_unavailable`); '' = it could.
+    outbound_screen_unavailable: str = ""
     # Whether the security canary's problems are listed: a platform admin's `/v1/health`.
     # `/v1/health` answers anonymous callers, and that a refusal does not hold, or that the
     # canary does not run, tells an attacker when to try, so anyone else reads none of them.
@@ -2093,6 +2096,24 @@ def _security_canary_problems(st: HealthState) -> list[Problem]:
     return problems
 
 
+def _outbound_screen_problems(st: HealthState) -> list[Problem]:
+    """`outbound_screen_unavailable` while a screen of this process could not run in the
+    last 15 minutes: the answers it held were withheld, never sent unscreened."""
+    if not (reason := st.outbound_screen_unavailable):
+        return []
+    return [
+        Problem(
+            "outbound_screen_unavailable",
+            "warn",
+            f"The outbound screen could not run ({reason}); answers for shared audiences are "
+            "withheld while it cannot.",
+            "Check the term count against outbound_screen_terms_max, ClickHouse, and "
+            "outbound_screen_classifier_model.",
+            source="outbound_screen",
+        )
+    ]
+
+
 # Problems about the data a deployment holds, not the deployment: they are listed, and
 # never make `status` degraded (a repository's failing code-index tier would otherwise
 # fail `loom up`, `helm test` and every health gate over a missing token).
@@ -2160,6 +2181,7 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
         + _rerank_problems(settings)
         + _egress_problems(settings, st)
         + _security_canary_problems(st)
+        + _outbound_screen_problems(st)
     )
     # A failed ping leads, since what needs ClickHouse fails behind it; within a severity,
     # the deployment's own problems first.

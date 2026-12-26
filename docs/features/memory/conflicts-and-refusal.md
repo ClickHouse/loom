@@ -1360,6 +1360,54 @@ adds one, at once. `loom guardrails never-save remove <pattern_id> --namespace <
 removes a pattern and `loom guardrails never-save sweep <pattern_id> --namespace <ns>`
 deletes the stored memories that match it; both are dry runs until `--apply`.
 
+## Outbound screen
+
+The blacklist keeps a value out of memory; the outbound screen keeps it out of an answer
+that reaches more people than the one who asked. With `outbound_screen_enabled`, an
+`assistant.ask` answer or a chat answer bound for an audience wider than its asker (a
+group, a channel, `everyone`) is screened before its first byte leaves: the answer's
+text is held back, screened with its citations' text, titles, snippets and topics, and
+only then sent. An answer for the asker alone streams as before.
+
+The screen finds spans with three detectors (email addresses, phone numbers, and payment
+card numbers that pass the Luhn check) and with the org's own terms. A term matches
+literally and in any case, at word boundaries only: `falcon` matches `Falcon` and `the
+falcon.`, never `falconry`. Each detector and each term has an action:
+
+- `redact` replaces the span with `[removed: <kind>]`, where the kind is `email`,
+  `phone`, `card` or `term`, and sends the rest;
+- `block` withholds the whole answer.
+
+When `outbound_screen_classifier_model` names a model, it reads the answer too and may
+only block. A screen that cannot run (the term list cannot be read or holds more than
+`outbound_screen_terms_max` terms, the screen passes `outbound_screen_timeout_ms`, the
+classifier fails or gives no clear verdict, or the answer is longer than
+`outbound_screen_max_chars`) withholds the answer: it is never sent unscreened. A
+withheld answer has no text and no citations, its outcome is `no_answer`, its coverage
+counts `withheld.screen`, and `loom.done` and the `assistant.ask` answer carry
+`screen_withheld` (`block` or `unavailable`). The chat app then tells the asker, in a
+private note, that the screen held the answer back. Health shows
+`outbound_screen_unavailable` while a replica could not run the screen.
+
+The org's admins keep the terms on the dashboard's **Guardrails** page, under **Outbound
+screen terms**, or from a terminal:
+
+```bash
+loom guardrails screen-terms list --file-format > terms.txt   # the whole list, as a file
+loom guardrails screen-terms set --file terms.txt --dry-run   # what would change
+loom guardrails screen-terms set --file terms.txt             # make the list equal the file
+loom guardrails screen-terms add "Project Falcon" --action block
+loom guardrails screen-terms detectors --phone block
+```
+
+A term file holds one entry a line, `term` or `<action><TAB><term>`; blank lines and
+lines starting `#` are skipped. A term is at most 256 characters, holds no control
+character, and starts and ends with a letter, a digit or an underscore. Two spellings
+that differ only in case are one term. A host that posts text itself (a bot, a
+connector) checks it first with `content.screen`, naming where the text goes: it answers
+`pass`, `redact` with the redacted text, or `block`, with each span's place and kind. No
+answer, refusal, log line or audit row quotes a term or the screened text.
+
 ## Settings
 
 | Setting                                           | Default                                                              | Effect                                                                                                                                                    |
@@ -1404,3 +1452,19 @@ See the [configuration reference](../../reference/configuration.md#conflict-dete
   value's stored JSON text, so a non-ASCII character, a quote or a line break in the value
   is matched by its escape there. An observation's string tool fields and a decision's
   fields are matched as plain text ([the blacklist](#refusal-the-blacklist)).
+
+## Where to use it
+
+- `content.screen_terms.set`
+  ([reference](../../reference/operations/content.md#contentscreen_termsset)): in the
+  dashboard, Guardrails → Outbound screen terms; `loom guardrails screen-terms set --file`
+  makes the list equal a reviewed file, and `loom guardrails screen-terms add`,
+  `loom guardrails screen-terms remove` and `loom guardrails screen-terms detectors`
+  change one term or a detector's action. An org admin's; not served over MCP.
+- `content.screen_terms.list`
+  ([reference](../../reference/operations/content.md#contentscreen_termslist)): in the
+  dashboard, Guardrails → Outbound screen terms; `loom guardrails screen-terms list`. An
+  org admin's; not served over MCP.
+- `content.screen` ([reference](../../reference/operations/content.md#contentscreen)): a
+  host's check of its text before it posts it where more people read it;
+  `loom call content.screen`, the SDKs, or the `loom_op` MCP tool.

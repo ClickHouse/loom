@@ -569,6 +569,12 @@ class ChartDropped(BaseModel):
     )
 
 
+# Why the outbound screen withheld an answer for an audience wider than its asker: `block`
+# (it found what the org keeps out of a shared audience) or `unavailable` (it could not
+# run); '' when it did not.
+ScreenWithheld = Literal["", "block", "unavailable"]
+
+
 class AssistantAskOutput(AudienceEcho):
     mirrored: bool = Field(
         default=False,
@@ -647,6 +653,15 @@ class AssistantAskOutput(AudienceEcho):
     namespaces_unread_count: int | None = Field(default=None, ge=0)
     # The `live` option this answer applied; null when the request left it unset.
     live: bool | None = None
+    screen_withheld: ScreenWithheld = Field(
+        default="",
+        description=(
+            "Why the outbound screen withheld the answer, for an audience wider than the "
+            "asker: block (it holds what the org keeps out of shared conversations) or "
+            "unavailable (the screen could not run); '' when it did not. A withheld answer "
+            "has no text and no citation."
+        ),
+    )
 
 
 class AssistantFeedbackSubmitInput(BaseModel):

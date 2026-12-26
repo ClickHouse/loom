@@ -303,6 +303,7 @@ states kept for its namespace, so the next search on that replica reads them aga
 | `changed_since_page`  | changed, or no longer readable, since a continuation's page was made |
 | `unplaceable`         | outside their source's scope                                         |
 | `recheck_unavailable` | past their source's recheck age, and the source gave no answer       |
+| `screen`              | an answer the outbound screen blocked, or could not screen           |
 
 `unverified_copy` and `stale_copy` count the copies of an assigned source that a ranked
 read of the documents leg left out because no worker verified them within the bound,

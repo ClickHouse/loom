@@ -1642,6 +1642,10 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.org_model_calls": "whether an org's data may go to a model, and who said so; no memory.",
     "loom.org_retention": "an org's default retention in days, and who set it; no memory.",
+    "loom.content_screen_terms": (
+        "an org's outbound screen terms and detector actions, authored by its admins; policy "
+        "of what an answer may carry, not subject data."
+    ),
     "loom.org_directory": (
         "with no router, each org's row: display name, origin, version, state, when it was "
         "suspended, moved to deleting and deleted, and its owner claim's hash and times; no "
@@ -1867,6 +1871,10 @@ PERSON_ID_TABLES: Mapping[str, str] = {
     "loom.assistant_service": "none: the assistant's own service account address",
     **dict.fromkeys(CODE_AUTHOR_TABLES, CODE_ROWS_STEP),
     "loom.code_repo_groups": "none: its members are repository namespaces, not people",
+    "loom.content_screen_terms": (
+        "none: the org admin who wrote each term, kept as the audit log keeps an actor; "
+        "a person erasure never names a Loom user"
+    ),
     # A Loom user's connected upstream account: its id and sealed address.
     "loom.connected_accounts": _PRINCIPALS,
     "loom.decision_sources": "speaker.decisions",

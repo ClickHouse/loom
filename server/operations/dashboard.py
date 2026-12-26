@@ -383,6 +383,10 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "identity.members_in": (
             f"{CLIENT_CALL}: a bot checks a conversation's members before it posts"
         ),
+        "content.screen": (
+            f"{CLIENT_CALL}: a host checks its text for a conversation before it posts it; "
+            "the Guardrails page manages the terms it screens for"
+        ),
     },
     # ---- the coding sessions a person can see
     {

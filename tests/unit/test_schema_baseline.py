@@ -553,6 +553,7 @@ def test_the_journal_files() -> None:
         "446_idempotency_touched_labelled.sql",
         "447_entity_type_writes.sql",
         "448_vector_index_retention.sql",
+        "449_content_screen_terms.sql",
     ]
 
 
