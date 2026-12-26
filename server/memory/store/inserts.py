@@ -137,9 +137,9 @@ async def insert_embedding_rows(
 
     Committed because this is the row that makes a memory findable (`memory.search`,
     `memory.timeline` and `knowledge.search` read it), and a write that answers after it can
-    be found at once. An ordinary new memory under ClickHouse alone answers before it and is
-    found once the step after its answer sends it (`set_after_answer`). The vector index's
-    copies of the rows go in before them (`vector_index.write_index_rows`).
+    be found at once. An ordinary new memory answers before it and is found once the step
+    after its answer sends it (`set_after_answer`). The vector index's copies of the rows go
+    in before them (`vector_index.write_index_rows`).
 
     `delivered`: a delivery's send, which runs under its delivery lease and takes no
     fence under Postgres (`refusals.publication`). Any other send is a content send there:

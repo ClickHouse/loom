@@ -5434,9 +5434,9 @@ settings:
   # memory_set_older_max: 5
 
   # How many writes of new keys a process may have answered, or be storing, before their
-  # verdict under ClickHouse alone: each counts from before its insert until its check
-  # ends. A write past it waits for its verdict, so a writer faster than the checks is
-  # slowed. 0: every write waits. [live]
+  # verdict: each counts from before its insert until its check ends. A write past it
+  # waits for its verdict, so a writer faster than the checks is slowed. 0: every write
+  # waits. [live]
   # memory_set_verdict_steps_max: 64
 
   # The conflict resolver: a leader-only worker that judges each write marked for it (a

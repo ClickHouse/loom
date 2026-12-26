@@ -821,10 +821,15 @@ async def _audit_set_receipt(
         ) from e
 
 
-async def _land_plain_row(w: _SetWrite, ch: Any, *, high: bool) -> int:
+async def _land_plain_row(
+    w: _SetWrite, ch: Any, *, high: bool, document_follows: bool = False
+) -> int:
     """Write the plain row and announce it, and fence a 'high' one whenever it may be in:
     under Postgres committed for the publication lanes, on ClickHouse inserted and lifted
-    above a delete that landed meanwhile. Returns the version it landed at."""
+    above a delete that landed meanwhile. Returns the version it landed at.
+    `document_follows`: the writer inserts the row's search document after the answer
+    (`set_after_answer`). Under Postgres the commit owes that document, so the lanes wait
+    for it rather than send a stub at the row's version, which could land over it."""
     from server.observability.otel import traced
 
     memory_row = w.memory_row
@@ -838,7 +843,10 @@ async def _land_plain_row(w: _SetWrite, ch: Any, *, high: bool) -> int:
         w.generations = dict(w.policy)
         async with fenced_once_committed(_fence, op="memory.set", ch=ch) as answer:
             with traced("pg.commit.memory"):
-                committed = await commit_set_rows(w, [memory_row], MEMORY_ROW | AUDIT_ROW)
+                document = SEARCH_DOC if document_follows else 0
+                committed = await commit_set_rows(
+                    w, [memory_row], MEMORY_ROW | document | AUDIT_ROW
+                )
             answer.mark_committed()
             w.inserted = True
             try:
@@ -1103,7 +1111,8 @@ async def conflict_check(
     """The write config and the conflict check's result for the row `w` holds and its
     vectors: an undecided row or a distilled event disputes nothing, and a held row is not
     demoted. A pinned peer raises nothing here: its verdict is `rejected`. `inserted`: the
-    row is in already, as `check_on_commit` takes it."""
+    row is in already, as `check_on_commit` takes it, which then reads the peers itself: no
+    commit under Postgres is admitted against them (`_pg_peer_rows`)."""
     from server.observability.otel import traced
 
     input, serialized_value, embedding = w.input, w.serialized_value, w.embedding
@@ -1119,7 +1128,7 @@ async def conflict_check(
     ):
         _cfg = await cfg_task
         check_kwargs = _cfg.check_kwargs()
-        if pg.enabled():
+        if pg.enabled() and inserted is None:
             check_kwargs["resolved_policy"] = await _pg_peer_rows(w, _cfg)
         conflict_result = await check_on_commit(
             candidate_rows=w.peer_rows if pg.enabled() else None,

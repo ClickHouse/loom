@@ -226,7 +226,7 @@ them ([earlier memories near a new one](./writing.md#earlier-memories-near-a-new
 | `conflict`  | Close to a peer but different.                                                                                                                                                                                                                                 | Yes; both rows `conflicted` and cross-linked.                      |
 | `refines`   | Under `newest_wins`, the same statement with a different fill, unless the peer's `valid_at` is later, its source stands above the new row's, or each key [names its own value](#members-of-a-set-under-newest_wins).                                           | Yes; the replaced peer is superseded.                              |
 | `rejected`  | Close to a pinned peer (a `decision`, a `definition`, a `requirement`, `hypothesis`, `experiment` or `proven_query`, and a restatement of another user's or a shared pinned value under a namespace-wide token excepted), or a changed value for a pinned key. | No. 409 `PINNED_CONFLICT` (a dry run returns the verdict instead). |
-| `pending`   | A new memory under ClickHouse alone, judged after the answer ([below](#a-verdict-reached-after-the-answer)).                                                                                                                                                   | Yes, `active`; the verdict lands on the row after.                 |
+| `pending`   | A new memory judged after the answer ([below](#a-verdict-reached-after-the-answer)).                                                                                                                                                                           | Yes, `active`; the verdict lands on the row after.                 |
 
 - Every verdict but `pending` is deterministic and settled in the response.
 - `dry_run=true` runs the whole check and writes nothing. A text the
@@ -243,14 +243,15 @@ them ([earlier memories near a new one](./writing.md#earlier-memories-near-a-new
 
 ### A verdict reached after the answer
 
-Under ClickHouse alone, `memory.set` of a new key (no live row under it) of a searchable
-type and not `high`, with no `relations`, not stored in a derived shadow by its label
+`memory.set` of a new key (no live row under it) of a searchable type and not `high`, with
+no `relations`, not stored in a derived shadow by its label
 ([labels](../../architecture/labels.md#storing-a-labelled-write)), not pinned, not a
 proposal, no `if_match_sha256`, and a value the row's excerpt holds whole (a longer one is
-chunked, and waits) answers once its `loom.memory` row is stored: `conflict_verdict` is
-`pending`, `peers` and `next` are empty, and the row has no search document yet.
-`memory.get` by key reads it at once. The blacklist, the erased-content, review-rule,
-protection and required-suite refusals and a pinned key still answer on the request.
+chunked, and waits) answers once its row is stored, under the Postgres authority once it is
+committed: `conflict_verdict` is `pending`, `peers` and `next` are empty, and the row has no
+search document yet. `memory.get` by key reads it at once. The blacklist, the
+erased-content, review-rule, protection and required-suite refusals and a pinned key still
+answer on the request.
 
 Who waits:
 
@@ -270,11 +271,10 @@ Who waits:
   the dashboard, and in the coding plugins `loom: save "<sentence>"` and a memory rewritten
   in "review Loom memories", which stays waiting when its new text is refused.
 - A revision, a write with `relations`, a write stored in a shadow, a pinned or proposed
-  write (one a namespace's review rule makes a proposal included), a precondition, a dry
-  run, `memory.bulk_set` and every write under the Postgres authority always answer the
-  verdict. A coalesced SDK set travels as `memory.bulk_set`. Loom's own writes that act on
-  the verdict, such as `memory.move`, `loom import` and the promotion of a reviewed
-  learning, ask for it.
+  write (one a namespace's review rule makes a proposal included), a precondition, a dry run
+  and `memory.bulk_set` always answer the verdict. A coalesced SDK set travels as
+  `memory.bulk_set`. Loom's own writes that act on the verdict, such as `memory.move`,
+  `loom import` and the promotion of a reviewed learning, ask for it.
 - A write that arrives while its process already holds `LOOM_MEMORY_SET_VERDICT_STEPS_MAX`
   (64) writes that answer this way waits too, which slows a writer faster than the checks.
   Each counts from before its insert until its check ends, so writes sent at once cannot

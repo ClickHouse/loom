@@ -1,5 +1,5 @@
-"""memory.set of an ordinary new memory under ClickHouse alone answers once its row is
-stored; its vector, its search document and its conflict verdict follow the answer
+"""memory.set of an ordinary new memory answers once its row is stored, under Postgres once
+it is committed; its vector, its search document and its conflict verdict follow the answer
 (`server/memory/app/set_after_answer.py`)."""
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ import server.memory.store as memory_repo
 from server.core import audit_label
 from server.core.errors import BackendUnavailableError, ProviderUnavailableError
 from server.core.hashing import sha256_value
-from server.memory.app import after_write, embed_queue, learnings, set_after_answer
+from server.memory.app import after_write, embed_queue, learnings, set_after_answer, set_commit
 from server.memory.app import conflicts as cf
 from server.memory.app import verify as verify_mod
 from server.memory.app import write as write_mod
@@ -27,7 +27,7 @@ from server.memory.domain.conflicts import ConflictResult, WriteConfig
 from server.memory.domain.decision_schema import PROPOSED_TAG
 from server.memory.domain.labels import LabelSet
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
-from server.memory.store import MemoryRow, review_gate
+from server.memory.store import MemoryRow, pg_memory, pg_publish, review_gate
 from server.memory.store.rows import build_memory_version_row, identity_key
 from server.observability import cost_accumulator
 from server.settings import settings
@@ -1411,6 +1411,130 @@ async def test_a_step_cancelled_before_it_starts_gives_its_place_back(monkeypatc
     assert set_after_answer.answers_before_verdict(_write())
 
 
-def test_under_postgres_every_write_waits_for_the_verdict(monkeypatch) -> None:
-    monkeypatch.setattr(set_after_answer.pg, "enabled", lambda: True)
-    assert not set_after_answer.answers_before_verdict(_write())
+class _Authority:
+    """What a write under Postgres sent the authority and the lanes, in order."""
+
+    def __init__(self) -> None:
+        self.commits: list[tuple[list[dict[str, Any]], int, Any]] = []
+        self.published: list[bool] = []
+        self.waited_for: list[int] = []
+        self.heads: dict[Any, dict[str, Any]] = {}
+        self.documents: list[dict[str, Any]] = []
+        self.order: list[str] = []
+
+
+def _under_postgres(monkeypatch) -> _Authority:
+    """The write is prepared as on ClickHouse, which the fakes hold, and is under Postgres
+    from its dispatch on: its commit, its publication, the authority's head and the step's
+    document insert are faked."""
+    authority = _Authority()
+    decide = set_after_answer.answers_before_verdict
+
+    def decides(w: Any) -> bool:
+        monkeypatch.setattr(settings, "storage_authority", "postgres")
+        return decide(w)
+
+    async def commit(_w: Any, rows: list[dict[str, Any]], targets: int, **kw: Any) -> Any:
+        authority.commits.append((rows, targets, kw.get("documents")))
+        authority.heads.update({memory_repo.identity_key(r): dict(r) for r in rows})
+        return NS()
+
+    async def publish(_committed: Any, *, wait: bool) -> None:
+        authority.published.append(wait)
+
+    async def heads_by_keys(keys: list[Any], **_: Any) -> dict[Any, dict[str, Any]]:
+        return {k: authority.heads[k] for k in keys if k in authority.heads}
+
+    async def published(targets: int = pg_publish.WAITED) -> None:
+        authority.order.append("published")
+        authority.waited_for.append(targets)
+
+    async def insert_document(rows: list[dict[str, Any]], **_: Any) -> list[dict[str, Any]]:
+        authority.order.append("document")
+        authority.documents += rows
+        return rows
+
+    monkeypatch.setattr(set_after_answer, "answers_before_verdict", decides)
+    monkeypatch.setattr(set_commit, "commit_set_rows", commit)
+    monkeypatch.setattr(pg_publish, "publish", publish)
+    monkeypatch.setattr(pg_publish, "own_write_published", published)
+    monkeypatch.setattr(pg_memory, "heads_by_keys", heads_by_keys)
+    monkeypatch.setattr(memory_repo, "insert_embedding_rows", insert_document)
+    return authority
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_a_new_key_answers_at_its_commit(monkeypatch) -> None:
+    """The row is committed with its receipt, owing a search document with no vectors
+    staged, and the answer waits neither for the lanes nor for the embedder. The step then
+    embeds the row, waits for its memory row's publication alone (the lanes hold the
+    document for it, so no stub of theirs lands over it), writes its document from the
+    authority's head and checks the rows written before its own, reading them itself."""
+    ch, calls = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    authority = _under_postgres(monkeypatch)
+    embedded: list[str] = []
+    embed = set_after_answer._set_embed
+
+    async def embeds(w: Any, embedder: Any) -> None:
+        embedded.append(w.memory_id)
+        await embed(w, embedder)
+
+    monkeypatch.setattr(set_after_answer, "_set_embed", embeds)
+    out = await write_mod.handle_memory_set(_new())
+    assert (out.conflict_verdict, out.status) == ("pending", "active")
+    [([row], targets, documents)] = authority.commits
+    assert targets == pg_memory.MEMORY_ROW | pg_memory.SEARCH_DOC | pg_memory.AUDIT_ROW
+    assert not documents
+    assert authority.published == [False]
+    assert embedded == [] and authority.order == [] and calls.check == [] and ch.inserts == []
+    [receipt] = calls.audit
+    assert receipt["subject"]["verdict"] == "pending"
+    await _steps_ran()
+    assert embedded == [out.memory_id] and authority.order == ["published", "document"]
+    assert authority.waited_for == [pg_memory.MEMORY_ROW]
+    [document] = authority.documents
+    assert (document["version"], document["embedding_dim"]) == (out.version, 4)
+    assert document["content_sha256"] == out.content_sha256
+    [check] = calls.check
+    created_s = calendar.timegm(row["created_at"].utctimetuple())
+    assert check["inserted"] == (created_s, out.version) and check["candidate_rows"] is None
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_the_graph_projection_waits_for_the_publication(monkeypatch) -> None:
+    """Every edge close judges a pair by the rows in `loom.memory`, which the lanes fill
+    after the answer."""
+    _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    _under_postgres(monkeypatch)
+    projected: list[dict[str, Any]] = []
+
+    def project(_input: Any, **kw: Any) -> list[Any]:
+        projected.append(kw)
+        return []
+
+    monkeypatch.setattr(set_after_answer, "_entity_projection_tail", project)
+    await write_mod.handle_memory_set(_new())
+    [kw] = projected
+    assert kw["answered_at_commit"] is True
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_a_row_replaced_before_its_document_is_owed_nothing(
+    monkeypatch,
+) -> None:
+    """The step reads the authority's head, which a revision moves before the lanes publish
+    it: no document of the content replaced, no verdict on it."""
+    _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    authority = _under_postgres(monkeypatch)
+    embed = set_after_answer._set_embed
+
+    async def revised_while_embedding(w: Any, embedder: Any) -> None:
+        await embed(w, embedder)
+        [head] = authority.heads.values()
+        head.update(value="Releases ship on Mondays.", version=head["version"] + 1)
+
+    monkeypatch.setattr(set_after_answer, "_set_embed", revised_while_embedding)
+    queued = _queued(monkeypatch)
+    await write_mod.handle_memory_set(_new())
+    await _steps_ran()
+    assert authority.order == [] and queued == []

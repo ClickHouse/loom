@@ -153,7 +153,10 @@ FIRST_TOKEN = UNSENT_TOKEN + 1
 DUE_AFTER_S = 0.05
 # A claim with no staged vectors for a version younger than this is held back for a later
 # pass instead of publishing a stub: the commit wrote the stage row beside the delivery, so
-# only a crash or a failover leaves none, and then retrying soon costs one more claim.
+# only a crash or a failover leaves none, and then retrying soon costs one more claim. A
+# memory.set that answers before its vectors stages none: its writer inserts the document,
+# which a later pass finds held. A stub sent past this age is replaced by that document when
+# it lands later, else filled by the embedding worker as any stub is.
 # not a setting: an age past which a missing stage row is lost, not late
 STAGE_MISS_AFTER_S = 2.0
 

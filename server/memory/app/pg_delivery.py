@@ -95,7 +95,8 @@ def search_document(
 
 def _stage_late(c: Claimed) -> bool:
     """Whether `c` has no vectors staged yet and its commit is too young for the stage to
-    be lost (`pg_memory.STAGE_MISS_AFTER_S`): it is sent again shortly, not as a stub."""
+    be lost, or for its writer to have inserted the document itself
+    (`pg_memory.STAGE_MISS_AFTER_S`): it is sent again shortly, not as a stub."""
     return c.staged is None and c.age_s < pg_memory.STAGE_MISS_AFTER_S
 
 

@@ -10983,8 +10983,8 @@ async def test_a_set_commit_hands_its_admission_deadline_to_the_absorb(
 async def test_a_sets_verdict_rounds_start_the_deadline_its_commit_measures_by(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """memory.set's admission deadline starts with its first verdict
-    (LOOM_PG_ADMISSION_DEADLINE_MS), and every commit of its rounds carries that one
+    """A memory.set that waits for its verdict starts its admission deadline with its first
+    verdict (LOOM_PG_ADMISSION_DEADLINE_MS), and every commit of its rounds carries that one
     deadline: a round sent back to its verdict does not start another."""
     from server.memory.api.models_crud import MemorySetInput
     from server.memory.app import set_commit, write
@@ -11027,7 +11027,9 @@ async def test_a_sets_verdict_rounds_start_the_deadline_its_commit_measures_by(
     monkeypatch.setattr(write, "_set_dual_write", _dual_write)
     monkeypatch.setattr(write, "_set_after_write", _after_write)
     w = set_commit._SetWrite(
-        input=MemorySetInput(org="o", namespace="ns", agent="a", memory_key="k", value="v"),
+        input=MemorySetInput(
+            org="o", namespace="ns", agent="a", memory_key="k", value="v", wait_for_verdict=True
+        ),
         version=8,
         retyped_from="",
         existing=None,

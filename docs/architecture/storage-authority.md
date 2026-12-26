@@ -1417,6 +1417,14 @@ publication, since every edge close judges a pair by the rows in `loom.memory`; 
 profile section or over one, since `profile.render` and `loom_search`'s profile leg read
 sections from ClickHouse with no barrier.
 
+An ordinary new memory also answers before its embed and its conflict verdict: its row is
+committed with no search document, and the step after its answer embeds it, stores its
+search document once the lanes published the row, then judges it. `memory.get` by key serves
+the committed head at once, and `memory.search` finds the row once its document is stored. A
+verdict lands through commits over the heads it read, so one whose row or peer another write
+changed first is not landed, and counts as a failed step ([a verdict reached after the
+answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
+
 A lane claims each delivery under a new token and a lease of
 `LOOM_PG_PUBLISH_LEASE_SECONDS` (5), renewed before each send, so a send starts no insert
 past its lease, an erasure waits out those leases, the fence of a redaction or of a user
