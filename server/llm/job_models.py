@@ -164,6 +164,13 @@ JOBS: Final = (
         "The judge of tracker.duplicate_check",
         off="LOOM_TRACKER_DUPCHECK_JUDGE_ENABLED=false",
     ),
+    Job(
+        "outbound_screen_classifier_model",
+        "The outbound screen's classifier",
+        "Every answer for a shared audience is withheld, and content.screen answers "
+        "screen_unavailable.",
+        empty="off",
+    ),
 )
 
 # The other model settings, each with why no entry names it.

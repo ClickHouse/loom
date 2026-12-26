@@ -16253,6 +16253,8 @@ pub enum ChartDroppedReason {
     RowsCut,
     #[serde(rename = "screened")]
     Screened,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -16333,6 +16335,8 @@ pub enum AssistantAskOutputScreenWithheld {
     Block,
     #[serde(rename = "unavailable")]
     Unavailable,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

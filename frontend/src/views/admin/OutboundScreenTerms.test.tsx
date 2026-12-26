@@ -57,6 +57,15 @@ describe("pastedTerms", () => {
       "Line 1: the action before the tab is neither redact nor block.",
     ]);
   });
+
+  it("names the line of a term the server refuses by its size", () => {
+    // 256 characters of two UTF-16 units each: the bound counts characters, as the server does.
+    const longest = "\u{1D538}".repeat(256);
+    expect(pastedTerms(`block\t  \n${longest}\n${longest}x`, "redact")).toEqual({
+      entries: [{ line: 2, term: longest, action: "redact" }],
+      problems: ["Line 1: the term is empty.", "Line 3: the term is longer than 256 characters."],
+    });
+  });
 });
 
 describe("OutboundScreenTerms", () => {

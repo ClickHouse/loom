@@ -28,6 +28,7 @@ from server.knowledge.domain.screen import (
     screen_outbound,
     term_id,
     term_problem,
+    term_revision,
 )
 from server.knowledge.store import screen_terms as store
 from server.llm.customer import ModelCallsDisabled
@@ -35,6 +36,7 @@ from server.observability import event_args
 from server.observability.problems import HealthState, collect_problems
 from server.settings import settings
 from tests.unit.schema_ddl import column_names
+from tests.unit.switch_state import switch_off, switch_stale
 
 
 def _terms(*entries: tuple[str, str], detectors: dict[str, str] | None = None) -> Any:
@@ -164,6 +166,10 @@ def test_the_revision_holds_under_row_order_and_names_the_detectors() -> None:
     assert build_terms(rows).revision == build_terms(rows[::-1]).revision
     assert build_terms(rows).revision != build_terms(rows[:2]).revision
     assert build_terms(rows).detectors["phone"] == "block"
+    # The revision alone, as a set answers it without indexing the list.
+    pairs = [(term_id("b"), "block"), (term_id("a"), "redact")]
+    detectors = {"email": "redact", "phone": "block", "card": "redact"}
+    assert term_revision(pairs, detectors) == build_terms(rows).revision
 
 
 def test_an_unknown_action_reads_as_block() -> None:
@@ -338,19 +344,28 @@ async def test_a_classifier_reply_that_is_no_clear_verdict_withholds(
     assert (out.verdict, out.reason) == ("unavailable", "classifier")
 
 
+@pytest.mark.parametrize("text", ["Plain text.", "Project Falcon ships."])
 async def test_an_org_with_model_calls_off_is_refused_as_every_call_for_it_is(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, text: str
 ) -> None:
-    class SwitchedOff(_Classifier):
-        async def complete(self, **_: Any) -> _Reply:
-            raise ModelCallsDisabled("model calls are switched off for org acme")
-
-    _stored(monkeypatch, ROWS)
-    _classify(monkeypatch, SwitchedOff())
+    """Whatever the text holds, a term that blocks included: one answer for the org."""
+    _stored(monkeypatch, [{**ROWS[0], "action": "block"}])
+    classifier = _Classifier()
+    _classify(monkeypatch, classifier)
+    switch_off("acme")
     with pytest.raises(ModelCallsDisabled):
-        await outbound_screen.screen("acme", ["text"])
+        await outbound_screen.screen("acme", [text])
+    assert classifier.calls == 0
     # The org's own switch, not a screen that could not run: Health names nothing.
     assert outbound_screen.recent_unavailable() == ""
+
+
+async def test_a_switch_too_old_to_trust_withholds(monkeypatch: pytest.MonkeyPatch) -> None:
+    _stored(monkeypatch, ROWS)
+    _classify(monkeypatch, _Classifier())
+    switch_stale()
+    out = await outbound_screen.screen("acme", ["text"])
+    assert (out.verdict, out.reason) == ("unavailable", "classifier")
 
 
 async def test_the_classifier_can_block_and_never_passes_a_block(
@@ -456,6 +471,38 @@ async def test_a_screen_that_finds_a_read_under_another_stamp_reads_again(
     release.set()
     assert [t.action for t in (await before).terms] == ["redact"]
     assert [t.action for t in (await after).terms] == ["block"]
+
+
+async def test_a_screen_that_finds_a_newer_read_takes_its_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A screen whose probe came before the write a read under way is under waits for
+    that read and takes its list, which stays kept under the newer stamp."""
+    stamp, loads = [2], 0
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def probe(org: str) -> tuple[int, int]:
+        return (stamp[0], len(ROWS))
+
+    async def load(org: str, cap: int) -> list[dict[str, Any]]:
+        nonlocal loads
+        loads += 1
+        started.set()
+        await release.wait()
+        return list(ROWS)
+
+    monkeypatch.setattr(store, "probe", probe)
+    monkeypatch.setattr(store, "load", load)
+    newer = asyncio.create_task(outbound_screen.held("acme"))
+    await started.wait()
+    stamp[0] = 1
+    older = asyncio.create_task(outbound_screen.held("acme"))
+    await asyncio.sleep(0)
+    release.set()
+    assert await older is await newer
+    stamp[0] = 2
+    await outbound_screen.held("acme")
+    assert loads == 1
 
 
 async def test_the_kept_lists_are_bounded_by_their_terms(monkeypatch: pytest.MonkeyPatch) -> None:

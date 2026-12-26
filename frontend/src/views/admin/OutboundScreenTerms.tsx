@@ -37,6 +37,8 @@ const PAGE = 200;
 // the list past the server's limit on the way to a list that fits it.
 const BATCH = 1000;
 const SEARCH_DEBOUNCE_MS = 300;
+// The server's bound on one term, in characters (code points), once trimmed.
+const TERM_MAX_CHARS = 256;
 
 interface Pasted {
   entries: Array<{ line: number; term: string; action: ScreenAction }>;
@@ -44,7 +46,9 @@ interface Pasted {
 }
 
 /** A pasted list in the CLI's file form: one term a line, or `<action><TAB><term>`; blank
- *  lines and lines starting `#` are skipped. A line without an action takes `fallback`. */
+ *  lines and lines starting `#` are skipped. A line without an action takes `fallback`.
+ *  A term empty or too long is a problem of its line here; the server names the line of
+ *  any other term it refuses (`refusedLine`). */
 export function pastedTerms(text: string, fallback: ScreenAction): Pasted {
   const out: Pasted = { entries: [], problems: [] };
   text.split("\n").forEach((raw, i) => {
@@ -52,10 +56,18 @@ export function pastedTerms(text: string, fallback: ScreenAction): Pasted {
     if (!line.trim() || line.trimStart().startsWith("#")) return;
     const tab = line.indexOf("\t");
     const action = tab < 0 ? fallback : oneOf(ACTIONS, line.slice(0, tab));
-    if (action === null) out.problems.push(`Line ${i + 1}: the action before the tab is neither redact nor block.`);
-    else out.entries.push({ line: i + 1, term: line.slice(tab + 1).trim(), action });
+    const term = line.slice(tab + 1).trim();
+    const problem = action === null ? "the action before the tab is neither redact nor block" : sizeProblem(term);
+    if (action === null || problem) out.problems.push(`Line ${i + 1}: ${problem}.`);
+    else out.entries.push({ line: i + 1, term, action });
   });
   return out;
+}
+
+/** Why the server refuses a trimmed `term` by its size, in its words; '' when it does not. */
+function sizeProblem(term: string): string {
+  if (!term) return "the term is empty";
+  return [...term].length > TERM_MAX_CHARS ? `the term is longer than ${TERM_MAX_CHARS} characters` : "";
 }
 
 /** The line a refusal of `add[i]` in a batch that starts at `first` names, with its reason. */

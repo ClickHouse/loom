@@ -6,14 +6,13 @@ alone it screens nothing. An org admin keeps the terms with the two term ops, wh
 an org argument that names no one org (`org_admin.one_org`): a set is refused until every
 live replica runs the terms table's migration, and refused whole when a term is invalid or
 it grows the list past `outbound_screen_terms_max`; one that shrinks a list the limit was
-lowered under passes. No answer, refusal or log line quotes a term:
-a refused term is named by its index.
+lowered under passes. No answer, refusal or log line quotes a term: a refused term is
+named by its index.
 """
 
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import Any
 
 from server.auth import machines, reach
 from server.auth.context import current_auth
@@ -35,9 +34,9 @@ from server.knowledge.domain.screen import (
     DETECTOR_ID_PREFIX,
     SCREEN_TERMS_MIGRATION,
     Action,
-    build_terms,
     term_id,
     term_problem,
+    term_revision,
 )
 from server.knowledge.store import screen_terms as store
 from server.memory.app.provenance import writer_actor
@@ -114,18 +113,13 @@ async def handle_content_screen_terms_set(
         store.term_row(inp.org, DETECTOR_ID_PREFIX + k, "", a, author) for k, a in detectors.items()
     ]
     await store.write(rows)
-    stored: list[dict[str, Any]] = [
-        {"term_id": i, "term": term, "action": a} for i, (term, a) in after.items()
-    ]
-    stored += [
-        {"term_id": DETECTOR_ID_PREFIX + k, "term": "", "action": a}
-        for k, a in {**live.detectors, **inp.detectors}.items()
-    ]
     return ContentScreenTermsSetOutput(
         added=len(added),
         removed=len(removed),
         count=len(after),
-        revision=build_terms(stored).revision,
+        revision=term_revision(
+            ((i, a) for i, (_, a) in after.items()), {**live.detectors, **inp.detectors}
+        ),
     )
 
 

@@ -34,8 +34,9 @@ an audience wider than its asker may carry. The email, phone and card detectors 
 org's admin terms (literal, case-insensitive, word-bounded) each find spans whose action
 is `redact` or `block`; overlapping spans join, `block` wins, and a blocked text has no
 redacted form at all, so nothing of it leaves. An address a destination links by is read
-by the terms and the email detector alone (`ADDRESS_DETECTORS`), and a number a chart
-plots by the terms and the card detector alone (`NUMBER_DETECTORS`).
+by the terms and the email detector alone (`ADDRESS_DETECTORS`), and a number an answer
+shows, such as a chart's value or a citation's page, by the terms and the card detector
+alone (`NUMBER_DETECTORS`).
 """
 
 from __future__ import annotations
@@ -725,8 +726,9 @@ DETECTOR_KINDS: Final[tuple[DetectorKind, ...]] = ("email", "phone", "card")
 # namespace): the phone and card detectors match a long run of digits, which in an
 # address is most often an id.
 ADDRESS_DETECTORS: Final[tuple[DetectorKind, ...]] = ("email",)
-# The detectors that read a number a chart plots: the phone detector matches any run of 10
-# to 13 digits, which a byte count, a row count or a timestamp often is.
+# The detectors that read a number an answer shows (a chart's value, a citation's page or
+# offset): the phone detector matches any run of 10 to 13 digits, which a byte count, a row
+# count or a timestamp often is.
 NUMBER_DETECTORS: Final[tuple[DetectorKind, ...]] = ("card",)
 _DETECTOR_SPANS: Final[Mapping[DetectorKind, Callable[[str], Iterable[tuple[int, int]]]]] = {
     "email": sensitivity.email_spans,
@@ -821,18 +823,25 @@ def build_terms(rows: Sequence[Mapping[str, Any]]) -> TermList:
                 detectors[kind] = action
         elif term := str(row["term"]):
             terms.append(ScreenTerm(tid, term, action))
-    lines = sorted(
-        [f"{t.term_id}:{t.action}" for t in terms]
-        + [f"{DETECTOR_ID_PREFIX}{k}:{a}" for k, a in detectors.items()]
-    )
     index: dict[str, dict[int, dict[str, ScreenTerm]]] = {}
     for t in terms:
         if first := _WORD.match(t.term):
             by_length = index.setdefault(first.group().casefold(), {})
             by_length.setdefault(len(t.term), {})[t.term.casefold()] = t
-    return TermList(
-        tuple(terms), detectors, hashlib.sha256("\n".join(lines).encode()).hexdigest()[:12], index
+    revision = term_revision(((t.term_id, t.action) for t in terms), detectors)
+    return TermList(tuple(terms), detectors, revision, index)
+
+
+def term_revision(
+    terms: Iterable[tuple[str, Action]], detectors: Mapping[DetectorKind, Action]
+) -> str:
+    """The revision of a list of `terms`, each (term id, action), under `detectors`
+    (`TermList.revision`), without indexing it."""
+    lines = sorted(
+        [f"{tid}:{action}" for tid, action in terms]
+        + [f"{DETECTOR_ID_PREFIX}{k}:{a}" for k, a in detectors.items()]
     )
+    return hashlib.sha256("\n".join(lines).encode()).hexdigest()[:12]
 
 
 NO_TERMS: Final = build_terms(())
@@ -957,4 +966,5 @@ __all__ = [
     "strip_link_signature",
     "term_id",
     "term_problem",
+    "term_revision",
 ]

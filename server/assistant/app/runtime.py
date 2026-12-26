@@ -1104,8 +1104,9 @@ async def _screened(ticket: Ticket, answer: Answer, held: _HeldFrames) -> list[b
     """The frames of an answer held for an audience wider than its asker, once the outbound
     screen ran over its text, the searches and names it lists, what a destination shows of each
     citation (`_SHOWN_FIELDS`, its addresses apart: `_ADDRESS_FIELDS`), the names and addresses
-    its coverage shows (`_COVERAGE_NAMES`, `_COVERAGE_ADDRESSES`), its charts (`_chart_shown`,
-    their numbers apart: `screen.NUMBER_DETECTORS`) and the titles of those it left out. Under
+    its coverage shows (`_COVERAGE_NAMES`, `_COVERAGE_ADDRESSES`), its charts (`_chart_shown`)
+    and the titles of those it left out, with every number they hold, such as a chart's values
+    or a citation's page, read apart (`screen.NUMBER_DETECTORS`). Under
     `pass` or `redact`, each as screened, less a citation whose address the screen masked,
     which is left out with its marker, and a chart it masked anything in, which is left out
     whole and listed in `charts_dropped` as `screened`: a partly masked chart would plot

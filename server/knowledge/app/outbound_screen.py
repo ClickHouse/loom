@@ -3,15 +3,16 @@ answer with what its citations show, or a host's text through `content.screen`.
 
 `screen` runs the detectors and the org's terms (`screen.screen_outbound`) over every
 part, the email detector alone of them over an address a destination links by and the
-card detector alone over a number a chart plots, then, with
-`outbound_screen_classifier_model` set and nothing blocked, asks that model whether the
-answer may go, which can only block. A screen that cannot load the terms, holds more
-terms than `outbound_screen_terms_max`, reads more than `outbound_screen_max_chars`,
-outlasts `outbound_screen_timeout_ms` or gets no clear verdict from the classifier
-answers `unavailable`: the caller withholds the text, never sends it unscreened. With the
-classifier set, an org whose admin switched its model calls off is refused
-(`ModelCallsDisabled`), as every model call for it is: the screen does not skip the
-classifier, and the org's own switch is no fault of the screen's.
+card detector alone over a number the answer shows (a chart's value, a citation's page),
+then, with `outbound_screen_classifier_model` set and nothing blocked, asks that model
+whether the answer may go, which can only block. A screen that cannot load the terms,
+holds more terms than `outbound_screen_terms_max`, reads more than
+`outbound_screen_max_chars`, outlasts `outbound_screen_timeout_ms` or gets no clear
+verdict from the classifier answers `unavailable`: the caller withholds the text, never
+sends it unscreened. With the classifier set, an org whose admin switched its model calls
+off is refused (`ModelCallsDisabled`) before anything is screened, whatever its text
+holds, as every model call for it is: the screen does not skip the classifier, and the
+org's own switch is no fault of the screen's.
 
 The terms are kept per org (at most `_ORGS_MAX` orgs and `_TERMS_KEPT_MAX` terms across
 them), checked against the store on every screen by one cheap read of the rows' newest
@@ -38,6 +39,7 @@ from opentelemetry.instrumentation.utils import suppress_instrumentation
 
 from server.core import request_work
 from server.core.datetimes import utc_now
+from server.core.listed_names import quoted_name
 from server.knowledge.domain.screen import (
     ADDRESS_DETECTORS,
     DETECTOR_KINDS,
@@ -54,7 +56,7 @@ from server.knowledge.domain.screen import (
 from server.knowledge.store import screen_terms as store
 from server.llm import cache as llm_cache
 from server.llm.client import get_llm_client_without_fallback
-from server.llm.customer import ModelCallsDisabled
+from server.llm.customer import ModelCallsDisabled, SwitchUnread, switched_off
 from server.observability import metrics
 from server.settings import settings
 from server.settings.budgets import llm_max_tokens
@@ -119,9 +121,9 @@ async def held(org: str) -> TermList:
     """`org`'s whole term list, read again whenever the store's rows changed since this
     process read them, at most the setting's ceiling of terms (and one more, so a list
     past it still reads as past it). A screen that finds a read of the list under way
-    waits for it, and reads again when that read was under another stamp. A caller that
-    is cancelled (a screen past its timeout) leaves the read running, so the list it
-    reads is kept for the next caller. Raises what the store raises."""
+    waits for it, and reads again when that read was under an older stamp than its own.
+    A caller that is cancelled (a screen past its timeout) leaves the read running, so
+    the list it reads is kept for the next caller. Raises what the store raises."""
     stamp = await store.probe(org)
     if (terms := _kept(org, stamp)) is not None:
         return terms
@@ -130,7 +132,9 @@ async def held(org: str) -> TermList:
         if read is None:
             read = _reading[org] = asyncio.create_task(_read(org, stamp))
         read_under, read_terms = await asyncio.shield(read)
-        if read_under == stamp:
+        # A read under a newer version, or as many rows or more at the same one, saw every
+        # write this stamp counts.
+        if read_under >= stamp:
             return read_terms
 
 
@@ -179,14 +183,15 @@ async def screen(
     org: str, parts: Sequence[str], addresses: Sequence[str] = (), numbers: Sequence[str] = ()
 ) -> ScreenOutcome:
     """The outbound screen of `parts`, one answer's texts, of `addresses`, what a
-    destination links its citations by, and of `numbers`, the numbers its charts plot as
-    text, under `org`'s terms; counted in `loom.outbound_screen.*` and noted on the
-    request's ledger row, never its text. An address is read by the terms and
-    `ADDRESS_DETECTORS` alone, a number by the terms and `NUMBER_DETECTORS` alone. The
-    outcome numbers `parts`, then `addresses`, then `numbers`. Texts longer than
-    `outbound_screen_max_chars` in all are not screened in part: they are `unavailable`
-    (`too_long`). Raises `ModelCallsDisabled` when the classifier is set and `org`'s model
-    calls are switched off."""
+    destination links its citations by, and of `numbers`, every number it shows (its
+    charts' values, its citations' locators) as text, under `org`'s terms; counted in
+    `loom.outbound_screen.*` and noted on the request's ledger row, never its text. An
+    address is read by the terms and `ADDRESS_DETECTORS` alone, a number by the terms and
+    `NUMBER_DETECTORS` alone. The outcome numbers `parts`, then `addresses`, then
+    `numbers`. Texts longer than `outbound_screen_max_chars` in all are not screened in
+    part: they are `unavailable` (`too_long`). Raises `ModelCallsDisabled` when the
+    classifier is set and `org`'s model calls are switched off, before the detectors and
+    terms run."""
     groups = ((parts, DETECTOR_KINDS), (addresses, ADDRESS_DETECTORS), (numbers, NUMBER_DETECTORS))
     texts = (*parts, *addresses, *numbers)
     if sum(map(len, texts)) > settings.outbound_screen_max_chars:
@@ -194,13 +199,13 @@ async def screen(
     revision = ""
     try:
         async with asyncio.timeout(settings.outbound_screen_timeout_ms / 1000):
+            if classifier := settings.outbound_screen_classifier_model:
+                await _refuse_switched_off(org)
             terms = await terms_for(org)
             revision = terms.revision
             verdicts = await asyncio.to_thread(_screened, groups, terms)
-            if settings.outbound_screen_classifier_model and all(
-                v.verdict != "block" for v in verdicts
-            ):
-                if await _classifier_blocks([v.redacted for v in verdicts]):
+            if classifier and all(v.verdict != "block" for v in verdicts):
+                if await _classifier_blocks(classifier, [v.redacted for v in verdicts]):
                     verdicts = [classifier_block(t) for t in texts]
     except TimeoutError:
         return _unavailable(org, "timeout", revision)
@@ -248,14 +253,27 @@ def _unavailable(org: str, reason: Reason, revision: str = "") -> ScreenOutcome:
     return ScreenOutcome("unavailable", (), (), revision, reason)
 
 
-async def _classifier_blocks(parts: Sequence[str]) -> bool:
-    """Whether `outbound_screen_classifier_model` blocks an answer of `parts`, each as
-    the detectors and terms left it. Its call skips the response cache and the tracer, so
-    no copy of the text is kept. Raises `ScreenUnavailable` (`classifier`) for a provider
-    error or a reply that is not `{"block": <bool>}`. Lets `ModelCallsDisabled` through:
-    an org whose admin switched its model calls off is refused as every call for it is."""
+async def _refuse_switched_off(org: str) -> None:
+    """Raises `ModelCallsDisabled` when `org`'s model calls are switched off, as the
+    classifier's call would, so the org is refused whatever its text holds;
+    `ScreenUnavailable` (`classifier`) when this process cannot read the switch."""
     try:
-        client = get_llm_client_without_fallback(settings.outbound_screen_classifier_model)
+        off = await switched_off(org)
+    except SwitchUnread as e:
+        raise ScreenUnavailable("classifier") from e
+    if off:
+        raise ModelCallsDisabled(f"model calls are switched off for org {quoted_name(org)}")
+
+
+async def _classifier_blocks(model: str, parts: Sequence[str]) -> bool:
+    """Whether `model`, `outbound_screen_classifier_model`, blocks an answer of `parts`,
+    each as the detectors and terms left it. Its call skips the response cache and the
+    tracer, so no copy of the text is kept. Raises `ScreenUnavailable` (`classifier`) for
+    a provider error or a reply that is not `{"block": <bool>}`. Lets `ModelCallsDisabled`
+    through: an org whose admin switched its model calls off is refused as every call for
+    it is."""
+    try:
+        client = get_llm_client_without_fallback(model)
         with llm_cache.bypass(), suppress_instrumentation():
             reply = await client.complete(
                 system=_CLASSIFIER_SYSTEM,

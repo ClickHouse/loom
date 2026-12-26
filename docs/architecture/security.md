@@ -5264,12 +5264,14 @@ held.
   them, but the phone and card detectors do not, since an id in a link is often a long
   run of digits. A citation whose address the screen masked is left out with its marker;
   a masked coverage address stays masked in place.
-- **Charts.** A chart's numbers are read as their digits by the terms and the card
-  detector, but not the phone detector, since a byte count, a row count or a timestamp
-  is often a run of 10 to 13 digits. A chart the screen masked anything in is left out
-  whole, since a partly masked chart would plot values its result does not hold, and
-  `charts_dropped` lists it with the reason `screened` and its title as screened. The
-  titles of the charts the answer left out for other reasons are screened as text.
+- **Numbers.** Every number the answer shows, such as a chart's values or a citation's
+  page or offset, is read as its digits by the terms and the card detector, but not the
+  phone detector, since a byte count, a row count, an offset or a timestamp is often a
+  run of 10 to 13 digits.
+- **Charts.** A chart the screen masked anything in is left out whole, since a partly
+  masked chart would plot values its result does not hold, and `charts_dropped` lists it
+  with the reason `screened` and its title as screened. The titles of the charts the
+  answer left out for other reasons are screened as text.
 - **Echoes.** `namespaces_read` and `audience` are not screened. A host compares them
   with what it asked for and does not show them, and a masked name would fail that
   check.
@@ -5285,8 +5287,9 @@ held.
 - **Classifier.** `outbound_screen_classifier_model` may read the text after the
   matchers and may only block. A failure or a reply that is not a clear verdict
   withholds the answer as `unavailable` (reason `classifier`). For an org whose admin
-  switched its model calls off, the screen is refused 403 `MODEL_CALLS_DISABLED`, as
-  every model call for that org is, and counts as no screen failure.
+  switched its model calls off, the screen is refused 403 `MODEL_CALLS_DISABLED` before
+  the matchers run, whatever the text holds, as every model call for that org is, and
+  counts as no screen failure.
 - **Withholding.** A list that cannot be read or holds more than
   `outbound_screen_terms_max` terms, a screen past `outbound_screen_timeout_ms` and a
   text past `outbound_screen_max_chars` withhold the answer. A withheld answer's coverage
@@ -5309,8 +5312,8 @@ recently, at most 200,000 terms across them. A set is refused 503 `rollout_incom
 until every live replica runs the table's migration, and refused 422
 `screen_terms_over_limit` only when it grows the list past `outbound_screen_terms_max`.
 Both term ops refuse 422 an org argument that names no one org (`-`, `*` or a name with
-surrounding space), as the other org-wide admin ops do. The security canary's `outbound_screen` check sends a synthetic address for `everyone`
-and expects a span.
+surrounding space), as the other org-wide admin ops do. The security canary's
+`outbound_screen` check sends a synthetic address for `everyone` and expects a span.
 
 ## Outbound hosts
 

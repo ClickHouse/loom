@@ -5,11 +5,12 @@ while its ledger row keeps what it searched, one set to redact masks it in every
 sent, what a destination shows of a citation, the searches the answer lists and the names
 its coverage shows are screened with it, a citation whose address holds a term or an
 email address is left out with its marker while a long id in its link is no phone number,
-a coverage link or ref is read as an address and masked in place, a chart whose title,
-columns or values hold a term, or whose numbers hold a card number, is left out whole and
-listed as screened while the titles of the charts the answer left out are masked, a chart
-of long counts is no phone number, and a screen that cannot run withholds. The same answer
-to its asker alone streams as before."""
+a coverage link or ref is read as an address and masked in place, a card number in a
+citation's locator is masked while a long offset is kept, a chart whose title, columns or
+values hold a term, or whose numbers hold a card number, is left out whole and listed as
+screened while the titles of the charts the answer left out are masked, a chart of long
+counts is no phone number, and a screen that cannot run withholds. The same answer to its
+asker alone streams as before."""
 
 from __future__ import annotations
 
@@ -203,6 +204,20 @@ def test_a_citations_link_is_read_by_the_terms_and_the_email_detector_alone(
     assert [c.link for c in answer.citations] == ([link] if kept else [])
     assert [c["link"] for c in _citations(events)] == ([link] if kept else [])
     assert (CITED in _text(events)) is kept
+
+
+def test_a_citations_locator_numbers_are_read_by_the_card_detector_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _terms(monkeypatch, "redact", "falcon")
+    # A page, an offset a phone number's digits would match as text, and a card number.
+    locator = {"page": 3, "offset": 1767225600123, "ref": 4111111111111111}
+    alone, _ = _answer(monkeypatch, tools_answer=_hit(locator=locator), enabled=False)
+    assert [c.origin for c in alone.citations] == [locator], "unscreened, it shows the card"
+    answer, events = _answer(monkeypatch, tools_answer=_hit(locator=locator))
+    shown = {**locator, "ref": "[removed: card]"}
+    assert [c.origin for c in answer.citations] == [c["origin"] for c in _citations(events)]
+    assert [c.origin for c in answer.citations] == [shown]
 
 
 def test_an_answers_namespace_holding_a_term_is_masked_in_all_but_its_echo(

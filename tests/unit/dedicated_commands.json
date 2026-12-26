@@ -217,11 +217,19 @@
   {
     "cli": "sdk",
     "words": ["guardrails", "screen-terms", "detectors"],
-    "ops": ["content.screen_terms.set"],
+    "ops": ["content.screen_terms.list", "content.screen_terms.set"],
     "json": true,
     "refusal_exit": 1,
     "example": ["guardrails", "screen-terms", "detectors", "--phone", "block", "--json"],
+    "more_examples": [["guardrails", "screen-terms", "detectors", "--json"]],
     "answers": {
+      "content.screen_terms.list": {
+        "terms": [],
+        "detectors": { "email": "redact", "phone": "block", "card": "redact" },
+        "count": 0,
+        "revision": "0f1e2d3c4b5a",
+        "next_after": ""
+      },
       "content.screen_terms.set": {
         "added": 0,
         "removed": 0,
