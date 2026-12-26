@@ -51,10 +51,13 @@ Each leg reads a page as a key range of one table, in that table's order. A full
 carried and declared legs page through the row ids of the link table; a later sweep's
 through the sort keys of `loom.memory` with a version written since, which the table's
 minmax index on `updated_at` finds without reading the other granules, and the links of
-those rows are read by their ids. Two reads of a later sweep are not cut by its window:
-the list of namespaces reads each link's org and namespace once a sweep
-(`store.namespaces_from`), and the kept leg reads the namespace's range of `loom.memory`
-for its retired rows (`store.retired_page`).
+those rows are read by their ids. Two reads of a later sweep are not cut by its window,
+and one is cut only to whole parts. The list of namespaces reads each link's org and
+namespace once a sweep (`store.namespaces_from`), and the kept leg reads the namespace's
+range of `loom.memory` for its retired rows (`store.retired_page`). The third and fourth
+legs read the namespace's range of their key-link table in every part that holds a link
+seen since (`store.unlinked_page`): the key-link tables are partitioned by the month of
+`seen_at`, a column in neither their sort key nor a skip index.
 
 A page reads its heads under FINAL in two steps: the sort keys of its rows, then the
 heads of those keys, so the merge covers only their granules (`store.sql.heads_sql`).
