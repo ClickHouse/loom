@@ -7778,11 +7778,11 @@ def test_a_manifest_in_a_node_modules_or_dot_directory_counts_by_any_field(
     _write(tmp_path, manifest, json.dumps({**before, **after}))
     _commit(tmp_path, "head")
     members = ["packages/web", "packages/core"]
-    if "description" in after:  # no field the check reads moves: it ends before the link walk
-        monkeypatch.setattr(_MOD, "_Links", None)
-    moved = _MOD.sources_moved_for(tmp_path, base, [manifest], [], members, paths=False)
+    with monkeypatch.context() as patch:
+        if "description" in after:  # no field the check reads moves: it ends before the link walk
+            patch.setattr(_MOD, "_Links", None)
+        moved = _MOD.sources_moved_for(tmp_path, base, [manifest], [], members, paths=False)
     assert moved == (selects, frozenset())
-    monkeypatch.undo()
     out = _run("filter", tmp_path, manifest, "--base", base, "--", *members)
     assert out.returncode == 0, out.stderr
     assert [p for p in out.stdout.decode().split("\0") if p] == (members if selects else [])
