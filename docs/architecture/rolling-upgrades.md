@@ -22155,7 +22155,7 @@ in ClickHouse as before.
      and that N-1's path pattern refuses a tagged path; the mixed-version gate does not
      check this rule.
 
-907. **A verified decision citation carries `decision`** (no migration, nothing stored):
+908. **A verified decision citation carries `decision`** (no migration, nothing stored):
      N's `assistant.ask` output, whole chat response and `loom.citations` event give a
      citation of a decision `decision`, with its origin, its source title, its quote's
      speaker, said time and offset, its decision maker and owner with their bases and the
