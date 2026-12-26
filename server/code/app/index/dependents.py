@@ -88,6 +88,20 @@ _SCAN_BYTES = 2 * 1024 * 1024
 OWED_KEY = DEPENDENTS_OWED_KEY
 
 
+class ScanQueueFull(RuntimeError):
+    """The scan record has no room for lookup `at` (from 0) of the step's `total`: the step
+    stays owed and the next commit waits until the drain frees room; a first index runs its
+    slice again each pass until then. A tier-health record keeps the class name, which reads
+    as kind `dependents_backlog`; the pass's errors and the log keep the message, which says
+    how far the step got. Only a dependents step's admission raises it: a drain whose own
+    write overflows the record is not waiting for a drain."""
+
+    def __init__(self, at: int, total: int) -> None:
+        super().__init__(
+            f"dependents scan queue full at lookup {at + 1} of {total}, retry after drain"
+        )
+
+
 @dataclass
 class CommitDelta:
     """What one commit changed in the name table, gathered from the
@@ -287,7 +301,7 @@ def _admit_scans(
         used += _scan_cost(scan) - (_scan_cost(previous) if previous else 0)
         if used > _SCAN_BYTES:
             if i == start:
-                raise RuntimeError("dependents scan queue full, retry after drain")
+                raise ScanQueueFull(i, len(pages))
             return list(cursors.values()), (fingerprint(), i)
         cursors[key] = scan
     return list(cursors.values()), None
@@ -311,7 +325,7 @@ async def _write_scans(
     )
     reserve = sum(_reserve(scan) for scan in scans)
     if len(detail) + reserve > _SCAN_BYTES:  # json.dumps escapes non-ASCII
-        raise RuntimeError("dependents scan queue full, retry after drain")
+        raise RuntimeError("dependents scan record write passes its size limit")
     await repo.rewrite_state(org, ns, DEPENDENTS_SCANS_KEY, str(len(scans)), detail=detail)
 
 
@@ -455,7 +469,7 @@ async def enqueue_pending(
             await _write_scans(repo, org, ns, scans, detail["since"], resume)
             if resume:
                 # The owed record supplies the next batch after the drain.
-                raise RuntimeError("dependents scan queue full, retry after drain")
+                raise ScanQueueFull(resume[1], len(pages))
         return len(queued), len(existing) + len(queued), len(scans)
 
 

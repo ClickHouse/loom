@@ -11687,6 +11687,9 @@ LLM_MAX_TOKENS: dict[str, int] = {
     # loom decisions extract: the support check's verdict on each claim of one window and
     # on each stored decision.
     "decision_support": 8000,
+    # decision.record: the evidence check's quote for each of at most three people fields,
+    # as JSON.
+    "decision_evidence": 600,
     # the entity extractor: one memory's entities.
     "entity_extract": 160,
     # memory.search HyDE: the hypothetical answer embedded in place of the query.

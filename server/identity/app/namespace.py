@@ -36,6 +36,7 @@ from server.core import (
     governance_journal,
     grant_cache,
     pg,
+    pg_grants,
     pg_namespace_types,
     pg_registry,
     request_work,
@@ -2249,6 +2250,11 @@ async def delete_namespace(
 
 
 _Standing = Literal["none", "pending", "member"]
+# `_my_standing`'s rows on the grants' head (`pg_grants.person_grants`).
+_PG_STANDING = f"""
+    SELECT namespace, role, status
+    FROM {pg_grants.person_grants("namespace, role, status", UNENDED_GRANT)} AS g
+"""
 
 
 async def _my_standing(org: str, subject: str) -> dict[str, tuple[_Standing, str]]:
@@ -2258,12 +2264,7 @@ async def _my_standing(org: str, subject: str) -> dict[str, tuple[_Standing, str
     `member` with the highest role for an active grant, `pending` for a request alone."""
     subjects = lowered(await subject_aliases(org, subject))
     if pg.enabled():
-        rows = await pg.fetch_rows(
-            "SELECT namespace, role, status FROM loom.namespace_grants"
-            f" WHERE org = $1 AND lower(subject) = ANY($2) AND {UNENDED_GRANT}",
-            org,
-            subjects,
-        )
+        rows = await pg.fetch_rows(_PG_STANDING, org, subjects)
     else:
         rows = await get_client().query_all(
             """

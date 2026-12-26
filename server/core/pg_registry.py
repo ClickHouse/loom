@@ -452,6 +452,18 @@ def equals_any(expr: str, values: str) -> str:
     return f"({index_key(expr)} = ANY({index_keys(values)}) AND {expr} = ANY({values}))"
 
 
+def each_spelling(spellings: str) -> str:
+    """A subquery of one row per distinct element of `spellings`, a text array, as
+    `spelling`. A read of one person's rows in one org names it and joins it to a LATERAL
+    subquery that probes a person index with `org = $1` and the spelling in one condition,
+    with `OFFSET 0` where nothing else keeps the planner from joining the org's rows to the
+    spellings instead. Beside `org = $1`, a `col = ANY(spellings)` lets a cached generic
+    plan, which takes `org = $1` for an average org's few rows, read the whole org on an
+    index led by `org` (docs/architecture/storage-layout.md). A read of the grants takes its
+    probe from `pg_grants.person_grants`."""
+    return f"(SELECT DISTINCT unnest({spellings}) AS spelling)"
+
+
 def exactly(column: str, param: str) -> str:
     """`column = param` for a read of one org. The folded key lets the read use the
     `(org, index_key(folded(column)))` index; the exact match keeps the case-sensitive one
