@@ -560,9 +560,9 @@ recall, the file lookups, the prompt rows, the brief lookups, capture review, th
 what a save kept and the code hook's lookups) sends `include_per_item` as the
 `automatic_per_item` option says, with the header `X-Loom-Read: automatic`. The two
 rendered blocks, `decision.pr_block` and the count-only `memory.instructions_plan`, carry
-the header and no field; the run ledger's marks and the captures that answer no content
-carry neither. A Loom tool the agent calls and a command it runs from its shell carry
-neither, so the server's defaults apply to them.
+the header and no field; the run ledger's marks, the captures that answer no content and
+the round-trip probe of `/v1/health` carry neither. A Loom tool the agent calls and a
+command it runs from its shell carry neither, so the server's defaults apply to them.
 
 | `automatic_per_item` | What the automatic reads return                                                                             |
 | -------------------- | ----------------------------------------------------------------------------------------------------------- |
@@ -612,9 +612,11 @@ directory and what it needs; `loom doctor --client` checks that directory and wh
 holds, and names the entry to fix. The state of a session never flagged is removed 90 days
 after its last start, and a flagged session's is kept; state the plugin did not bind to a session, such as the Python
 SDK's, is left alone. On
-Windows, where the plugin cannot confirm that the state is private, it keeps none: an
-automatic answer that served per-item content is withheld from its hook instead, and a
-Loom tool's answer holds only the hooks that read it.
+Windows, where the plugin cannot confirm that the state is private, it keeps none there: the
+file in the temp directory alone holds a flagged session, which its later hooks, its resume
+and the sessions forked from it read as flagged. A `claude -p` started from its shell does
+not read that file, so an automatic answer that served per-item content is also withheld
+from its hook.
 
 A forked session's run begins with the run of the session it was made from as
 `parent_run`, so what that run read counts as this run's. Where the server refuses the link

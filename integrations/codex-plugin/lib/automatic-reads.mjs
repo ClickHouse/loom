@@ -3,7 +3,8 @@
 // the `automatic_per_item` setting as `include_per_item` and the header
 // `X-Loom-Read: automatic`, but the ops of two lists: a rendered block
 // (RENDERED_BLOCKS) takes no field and gets the header alone, and an op that
-// answers no content (NO_FIELD) gets neither. The one transport applies it
+// answers no content (NO_FIELD) gets neither, as does a request with no body
+// (SessionStart's `GET /v1/health`). The one transport applies it
 // (`requestJson` in lib/loom-client.mjs) to every request of a hook process, so
 // a hook added later carries it too; a script the agent runs from its shell
 // sends neither. `tests/unit/test_plugin_automatic_reads.py` checks these lists
@@ -81,9 +82,10 @@ const isObject = (value) => value !== null && typeof value === "object" && !Arra
  *  request to no op) with `body`, the setting being `value`: the body with
  *  `include_per_item` set to `value` where it names none, and the automatic mark.
  *  A rendered block (RENDERED_BLOCKS) gets the mark alone; an op that answers no
- *  content (NO_FIELD) and a request to no op get neither. */
+ *  content (NO_FIELD), a request to no op and one with no body (the health
+ *  probe, which calls no op) get neither. */
 export function automaticRead(op, body, value) {
-  if (!op || NO_FIELD.has(op)) return { body, headers: {} };
+  if (!op || body === undefined || NO_FIELD.has(op)) return { body, headers: {} };
   const headers = { ...AUTOMATIC_READ_HEADERS };
   if (RENDERED_BLOCKS.has(op) || !isObject(body) || "include_per_item" in body) return { body, headers };
   return { body: { ...body, include_per_item: value }, headers };

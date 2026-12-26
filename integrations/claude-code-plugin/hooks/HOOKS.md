@@ -407,7 +407,8 @@ render a block and get the header alone. The run ledger's marks and the
 captures that answer no content (`run.begin`, `run.complete`, `run.progress`,
 `observe.crystallize`, `conversation.append`, `working_memory.*`,
 `cost.record_turns`, `code.outcome`, `code.hook_events` and the like) get
-neither. A script under `bin/` that the agent runs sends neither; the MCP
+neither, as does SessionStart's `GET /v1/health`, which has no body. A script
+under `bin/` that the agent runs sends neither; the MCP
 headers helper, which Claude Code runs, and SessionStart's detached
 `loom-instructions offer-refresh` mark their reads as the hooks do
 (`hostRunsThisProcess`).
@@ -447,7 +448,8 @@ headers helper, which Claude Code runs, and SessionStart's detached
   as a host's declaration. A flag that
   cannot be kept (on Windows, or a state directory that cannot be written)
   withholds the answer that set it, `PROTECTION_UNKEPT`, and holds the process
-  it reached. SessionStart removes, at most once a day, the aliases of a root
+  it reached, and the session through its hold. After it binds the session,
+  SessionStart removes, at most once a day, the aliases of a root
   never flagged once each is 90 days past its session's last start, and then
   the root. An alias it cannot read is kept, and keeps no root: its session
   reads flagged whatever the root holds. A root no alias names, such as one
@@ -457,7 +459,10 @@ headers helper, which Claude Code runs, and SessionStart's detached
   SessionStart sets. A session whose start could not bind or flag its root,
   or whose flag could not be kept, is held instead by
   `loom-protecthold-<hash>.hold.json` in the temp directory, which every hook
-  of the session reads as flagged (`protectionHoldPath`). A flagged binding
+  of the session reads as flagged (`protectionHoldPath`). On Windows, which
+  keeps no root, the hold alone carries the flag: a start reads the session's
+  own hold and its parents', and holds a fork of a held or unknown session.
+  A flagged binding
   writes the hold before its first write and flags the root before the alias
   names it, so a start stopped part way still reads flagged. A start whose
   state could not be kept says so at every start, naming

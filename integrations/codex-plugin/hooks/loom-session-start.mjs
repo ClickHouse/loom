@@ -245,11 +245,9 @@ async function main() {
   // Every start cleans up, also one in memory mode, with the scope off or
   // with an invalid endpoint: the cleanup makes no request.
   removeExitedProjects();
-  // Nor do the sweeps of day-old state files, of old session records and of
-  // the session rule's state of sessions never flagged.
+  // Nor do the sweeps of day-old state files and of old session records.
   sweepStaleStateFiles();
   sweepDurable();
-  sweepProtection();
   // The record keeps the main checkout's root, by which an import of Claude
   // Code's auto memory tells the off spans that may have reached a folder.
   const view = startSession(payload, {
@@ -269,6 +267,11 @@ async function main() {
     forked: view.forked,
     transcript: String(payload.transcript_path || ""),
   });
+  // The sweep of the session rule's state of sessions never flagged, after the
+  // binding, which dates this session's alias again: reading the payload named
+  // the session's root in the environment, which a binding after the sweep
+  // removed that root would read as unknown, and so flagged.
+  sweepProtection();
   // The payload armed the gate before a fork or a `/clear` had the off
   // record this start just wrote, or the alias the session rule reads: arm it
   // again from them.
