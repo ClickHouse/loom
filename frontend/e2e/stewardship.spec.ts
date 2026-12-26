@@ -722,6 +722,38 @@ test("saving an existing schedule reveals the item without writing and Cancel ke
 });
 
 for (const width of [375, 1280]) {
+  test(`the review owner filter keeps keyboard focus through a delayed response at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 840 });
+    await installApi(page);
+    let release!: () => void;
+    const pending = new Promise<void>((done) => {
+      release = done;
+    });
+    await page.route("**/v1/stewardship.list", async (route) => {
+      if (!route.request().postDataJSON().problems_only) return route.fulfill({ json: LIST });
+      await pending;
+      return route.fulfill({ json: { ...LIST, items: [LIST.items[0]] } });
+    });
+    await page.goto("/admin/review_queue?tab=stewardship");
+    const filter = page.getByRole("button", { name: "Filter by review owner" });
+    const group = page.getByRole("menuitemradio", { name: "group ops", exact: true });
+    await page.getByRole("button", { name: "Problems only", exact: true }).click();
+    await expect(filter).toHaveAccessibleDescription("Updating reviews…");
+    await filter.click();
+    await page.keyboard.press("End");
+    await expect(group).toBeFocused();
+    release();
+    await expect(filter).toHaveAccessibleDescription("All owners");
+    await expect(group).toBeFocused();
+    await page.keyboard.press("ArrowUp");
+    await expect(page.getByRole("menuitemradio", { name: "ana@example.com" })).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(filter).toBeFocused();
+    await filter.press("Enter");
+    await expect(page.getByRole("menuitemradio", { name: "No owner" })).toBeVisible();
+    await expect(group).toHaveCount(0);
+  });
+
   test(`the review owner filter keeps keyboard choices visible at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 750 });
     await installApi(page);
@@ -760,9 +792,9 @@ for (const width of [375, 1280]) {
     await expect(trigger).toHaveAccessibleDescription(/1 item assigned to owner27@example.test/);
     await expect(page.getByRole("button", { name: "limit-27", exact: true })).toBeVisible();
     await trigger.press("Enter");
-    await expect(page.getByRole("menuitemradio", { checked: true })).toHaveAccessibleName("owner27@example.test");
     await page.keyboard.press("End");
     await active("owner49@example.test");
+    await expect(page.getByRole("menuitemradio", { checked: true })).toHaveAccessibleName("owner27@example.test");
     await page.keyboard.press("Escape");
     await expect(trigger).toBeFocused();
     await expect(trigger).toHaveAccessibleDescription(/1 item assigned to owner27@example.test/);

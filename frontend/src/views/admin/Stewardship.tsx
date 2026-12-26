@@ -109,6 +109,29 @@ function reviewCells(phone: boolean, item: StewardshipItem, cells: TableRowType[
   ];
 }
 
+function ownerLabel(id: string | null) {
+  return id === null ? "All owners" : id ? stewardName(id) : "No owner";
+}
+
+function OwnerChoices({
+  owners,
+  current,
+  choose,
+}: {
+  owners: ReadonlySet<string>;
+  current: string | null;
+  choose: (id: string | null) => void;
+}) {
+  // Keep the focused choice through a refresh. The menu mounts again
+  // with the latest owners each time it opens.
+  const [choices] = useState(() => [null, ...[...owners].sort()]);
+  return choices.map((id) => (
+    <MenuChoice key={id === null ? "all" : `owner:${id}`} radio checked={current === id} onSelect={() => choose(id)}>
+      <span className="min-w-0 whitespace-normal wrap-anywhere">{ownerLabel(id)}</span>
+    </MenuChoice>
+  ));
+}
+
 // One empty list for every render before the first answer.
 const NONE: StewardshipItem[] = [];
 
@@ -360,7 +383,6 @@ export function StewardshipPanel() {
   const refreshing = answered !== asked;
   const groups = { known: reviewGroups(available), complete: !narrowed && !list.truncated && !refreshing };
   const owners = new Set(available.map((item) => item.steward ?? ""));
-  const ownerLabel = (id: string | null) => (id === null ? "All owners" : id ? stewardName(id) : "No owner");
   if (owner !== null) owners.add(owner);
   // A filter or a cut list may hide the item: only the whole list says that it is gone.
   const gone = named && !selected && !filtered && !list.truncated && !refreshing;
@@ -453,19 +475,14 @@ export function StewardshipPanel() {
                 aria-labelledby={undefined}
                 className="max-h-[min(20rem,var(--radix-dropdown-menu-content-available-height))] max-w-[calc(100vw-2rem)] overflow-y-auto"
               >
-                {[null, ...[...owners].sort()].map((id) => (
-                  <MenuChoice
-                    key={id === null ? "all" : `owner:${id}`}
-                    radio
-                    checked={owner === id}
-                    onSelect={() => {
-                      setOwner(id);
-                      setMine(false);
-                    }}
-                  >
-                    <span className="min-w-0 whitespace-normal wrap-anywhere">{ownerLabel(id)}</span>
-                  </MenuChoice>
-                ))}
+                <OwnerChoices
+                  owners={owners}
+                  current={owner}
+                  choose={(id) => {
+                    setOwner(id);
+                    setMine(false);
+                  }}
+                />
               </Dropdown.Content>
             </Dropdown>
           </div>
