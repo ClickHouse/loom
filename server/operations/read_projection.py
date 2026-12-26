@@ -9,12 +9,12 @@ every reader relies on (`found` / `unchanged`, the memory's `source_class`, the
 `coverage`, and `resolved_from`, `next`, `searched`, `audience` and what marks a private
 note when set, on a get row, and with a time field also `verdict`, `withheld` and `since`;
 `memory_key`, `sensitivity`, `said_by`, `stage`, `kind_state`, `instruction_refs`,
-`protected`, `expired`, the scope fields, what marks a private note, the code state and a
-copied row's `source_class` on a list entry, and on a list at another time also `verdict`,
-`withheld`, `since` and `source_class`; the address, what says which answer it is, the
-span, the class and `audience` on a document read). The class is what the prompt fence
-reads to tell copied text (`prompt_fence.fence_untrusted`). Unset, `_projection` is None
-and the payload is byte-identical to what every existing client sees.
+`protected`, `expired`, `restore_refused`, the scope fields, what marks a private note, the
+code state and a copied row's `source_class` on a list entry, and on a list at another time
+also `verdict`, `withheld`, `since` and `source_class`; the address, what says which answer
+it is, the span, the class and `audience` on a document read). The class is what the prompt
+fence reads to tell copied text (`prompt_fence.fence_untrusted`). Unset, `_projection` is
+None and the payload is byte-identical to what every existing client sees.
 The search ops' `fields` names hit fields, which the transport projects once the receipts of
 the whole hits are committed (`server.transport.reply_shaping`).
 """
@@ -60,9 +60,9 @@ GET_ALWAYS: frozenset[str] = frozenset(
 # `since` (`deleted` on a served text whose key was deleted after it).
 GET_AT_ALWAYS: frozenset[str] = GET_ALWAYS | {"verdict", "withheld", "since"}
 # `sensitivity`, `said_by`, `stage`, `kind_state`, `protected`, `expired`,
-# `instruction_refs`, the `fact_scope*` fields and the code state come with every list entry
-# rather than by name: a reader that asked for one by name would get a 422 from a replica
-# still on a build without the field.
+# `restore_refused`, `instruction_refs`, the `fact_scope*` fields and the code state come
+# with every list entry rather than by name: a reader that asked for one by name would get
+# a 422 from a replica still on a build without the field.
 # `said_by` and `stage` come together, so MCP's `lean` drops both on a decided row;
 # `kind_state`, beside `stage`, stays left out of an entry of no kind.
 # `source_class` comes with every entry too, so the prompt fence tells a copied memory's
@@ -77,6 +77,7 @@ LIST_ENTRY_ALWAYS: frozenset[str] = frozenset(
         "kind_state",
         "protected",
         "expired",
+        "restore_refused",
         "instruction_refs",
         "fact_scope",
         "fact_branch",

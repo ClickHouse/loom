@@ -21793,6 +21793,25 @@ in ClickHouse as before.
      bound, `tests/unit/test_vector_index_worker.py` that a pass warms a row with no
      entries, and the mixed-version gate does not check this rule.
 
+895. **`memory.list` with `deleted_only` marks the deleted rows whose whole text is refused**
+     (no migration, no stored form; a wire field added: `restore_refused` on a list entry).
+     For a caller who holds the role `memory.restore` needs on the namespace, in a read not
+     narrowed to a user, a session or an audience, N marks the deleted entries whose whole
+     text the refusal policy of their user holds as a deleted value, and N's dashboard
+     shows such a row in Recently deleted with **Restore** unavailable and the reason
+     before any press. The mark comes with every entry and is never named in `fields`,
+     which an N-1 replica would refuse by name. N-1 answers without the mark, whoever asks,
+     and N's dashboard reads an entry without it as not checked: a page an N-1 replica
+     answered keeps the days left "unless its text is refused" beside an enabled
+     **Restore**, and says the text is refused once `memory.restore` refuses the press, as
+     N-1's dashboard does for every such row. `memory.restore` decides on both builds, so
+     the window admits no restore that a deletion refuses. N-1's SDKs and dashboard ignore
+     the field. The mark is read from the refusal policy both builds write and nothing is
+     stored for it, so rows deleted before the upgrade are marked too and a rollback leaves
+     nothing behind. `tests/unit/test_memory_list_restore_refused.py` and
+     `frontend/src/views/recent/DeletedMemoryFooter.test.tsx` check N's side; the
+     mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
