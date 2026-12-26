@@ -796,8 +796,8 @@ async def test_a_reconcile_that_refuses_every_missing_path_counts_no_missing(mon
     assert detail["backfilled"] == 0
 
 
-# A backfill's sources: a file ingest indexes, a binary the denylist refuses, and a file no
-# parser claims.
+# A backfill's sources: a file ingest indexes, a binary the denylist refuses, and a file of
+# no language.
 _BACKFILL_SOURCES = {
     "a.py": b"def f():\n    return 1\n",
     "logo.bin": b"PAR1\x00\x01\x02",
@@ -845,15 +845,68 @@ def _owed_paths(repo: _Repo) -> dict[str, Any]:
 @pytest.mark.asyncio
 async def test_a_heal_hands_each_round_the_paths_ingest_will_index_before_it_writes():
     """`before_write` runs once a round, after the round's files are read and parsed and
-    before the first of them is ingested. A binary the denylist refuses and a file no parser
-    claims are left out, and a round with neither calls it with its own paths."""
+    before the first of them is ingested. A binary the denylist refuses and a file of no
+    language are left out; a file the entry refuses as generated, whose declarations ingest
+    still writes, is handed over, and so is every path of a round with neither."""
     import types
 
-    sources = {**_BACKFILL_SOURCES, "b.py": b"def g():\n    return 2\n"}
+    sources = {
+        **_BACKFILL_SOURCES,
+        "b.py": b"def g():\n    return 2\n",
+        "gen.ts": b"// @generated\nexport function h(): number {\n  return 3;\n}\n",
+        "c.py": b"def k():\n    return 4\n",
+    }
     events: list[tuple[str, Any]] = []
 
     async def show_file(git_dir: str, head: str, path: str, max_bytes: int = 0) -> Any:
         return sources.get(path)
+
+    async def ingest_file(reads: Any, org: str, ns: str, *, path: str, **_k: Any) -> Any:
+        events.append(("ingest", path))
+        return types.SimpleNamespace(chunks_new=0, chunks_moved=0, symbols_moved=0)
+
+    async def before_write(paths: list[str]) -> None:
+        events.append(("owe", paths))
+
+    cfg = repo_config(
+        org="o", namespace="n", git_dir="/git", embed_reuse_from="", exclude_generated=True
+    )
+    out = await heal(
+        _BackfillRepo(),
+        cfg,
+        HEAD,
+        ["a.py", "logo.bin", "notes.zzq", "b.py", "gen.ts", "c.py"],
+        embedder=types.SimpleNamespace(model_name="m"),
+        ingest_file=ingest_file,
+        show_file=show_file,
+        round_files=2,
+        before_write=before_write,
+    )
+    assert out.rounds == 3
+    assert events == [
+        ("owe", ["a.py"]),
+        ("ingest", "a.py"),
+        ("ingest", "logo.bin"),
+        ("owe", ["b.py"]),
+        ("ingest", "notes.zzq"),
+        ("ingest", "b.py"),
+        ("owe", ["gen.ts", "c.py"]),
+        ("ingest", "gen.ts"),
+        ("ingest", "c.py"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_heal_with_no_round_parse_owes_every_file_the_denylist_keeps():
+    """With `round_files` 0 the heal runs one round and parses nothing ahead, so a file of
+    no language is handed to `before_write` too: the hook owes more than ingest writes,
+    never less. A binary the denylist refuses is still left out."""
+    import types
+
+    events: list[tuple[str, Any]] = []
+
+    async def show_file(git_dir: str, head: str, path: str, max_bytes: int = 0) -> Any:
+        return _BACKFILL_SOURCES.get(path)
 
     async def ingest_file(reads: Any, org: str, ns: str, *, path: str, **_k: Any) -> Any:
         events.append(("ingest", path))
@@ -867,21 +920,19 @@ async def test_a_heal_hands_each_round_the_paths_ingest_will_index_before_it_wri
         _BackfillRepo(),
         cfg,
         HEAD,
-        ["a.py", "logo.bin", "notes.zzq", "b.py"],
+        ["a.py", "logo.bin", "notes.zzq"],
         embedder=types.SimpleNamespace(model_name="m"),
         ingest_file=ingest_file,
         show_file=show_file,
-        round_files=2,
+        round_files=0,
         before_write=before_write,
     )
-    assert out.rounds == 2
-    assert events == [
-        ("owe", ["a.py"]),
+    assert out.rounds == 1
+    assert events[0] == ("owe", ["a.py", "notes.zzq"])
+    assert sorted(events[1:]) == [
         ("ingest", "a.py"),
         ("ingest", "logo.bin"),
-        ("owe", ["b.py"]),
         ("ingest", "notes.zzq"),
-        ("ingest", "b.py"),
     ]
 
 
@@ -940,7 +991,7 @@ def _ingest_writing(repo: _BackfillRepo, events: list[tuple[str, Any]]) -> Any:
 
 @pytest.mark.asyncio
 async def test_a_reconcile_backfill_owes_the_files_it_indexes_and_none_it_refuses(monkeypatch):
-    """A missing file ingest refuses (a binary, a file no parser claims) has no rows, so no
+    """A missing file ingest refuses (a binary, a file of no language) has no rows, so no
     dependent's answer changes: the reconcile owes nothing for it. A file the backfill
     indexes is owed before its rows are written, and its dependents step runs from that
     record."""

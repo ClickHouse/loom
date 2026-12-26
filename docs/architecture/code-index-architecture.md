@@ -716,12 +716,12 @@ the name table the same way, so it runs the same step over the files it changed,
 same caps. Before each write, a commit's round of files and a reconciliation's batch record
 those files' symbols in their own `code_index_state` row (`dependents_owed`), which no queue
 writer rewrites, adding to any record already there. A backfill of files the index has no
-row for records, once a round's files are read and parsed, only those ingest will index
-symbols for: a file it refuses writes no symbol, so no dependent's answer changes. The step
-reads the change from the rows against that record, then drops the files it ran over from
-it. A worker that dies between the writes and the step, a commit sliced across passes, or a
-step that fails leaves them for the next commit's step or the next reconciliation. The
-watermark moves with the commit's last file whether or not its step ran.
+row for records, once a round's files are read and parsed, the files ingest may index and
+leaves out those it refuses: a refused file writes no symbol, so no dependent's answer
+changes. The step reads the change from the rows against that record, then drops the files
+it ran over from it. A worker that dies between the writes and the step, a commit sliced
+across passes, or a step that fails leaves them for the next commit's step or the next
+reconciliation. The watermark moves with the commit's last file whether or not its step ran.
 
 The commit walk, retirement scan, scheduled reconciliation and `loom code reconcile --heal`
 finish an earlier record before writing new files. Each retries at the recorded revision,

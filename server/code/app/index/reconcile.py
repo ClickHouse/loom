@@ -476,9 +476,10 @@ async def heal(
     instead, its round's peers cancelled, so the caller's cursor stays.
 
     `before_write` is awaited once a round, after the round's files are read and parsed and
-    before any of them is ingested, with the round's paths ingest can index symbols for. A
-    file the denylist refuses, or that no parser claims, is left out. A file over the byte
-    cap is recorded as its blob is read, before the call; it indexes no symbol.
+    before any of them is ingested, with the round's paths ingest may index symbols for, and
+    not for a round with none. A file the denylist refuses other than as generated, or that
+    the round's parse reads as no language, is left out. A file over the byte cap is
+    recorded as its blob is read, before the call; it indexes no symbol.
 
     Once a file's rows may have been written, the heal records `name_table` on its way
     out, when it raises too, so every caller (the server's reconcile and re-chunk, and
@@ -659,7 +660,7 @@ async def _owe_round(
     denylist: Denylist,
     reads: Any,
 ) -> None:
-    """Hand `before_write` the round's paths ingest can index symbols for, if any."""
+    """Hand `before_write` the round's paths ingest may index symbols for, if any."""
     if before_write is None:
         return
     indexed = [p for p in batch if p in sources and _indexes(p, sources[p], denylist, reads)]
@@ -668,8 +669,10 @@ async def _owe_round(
 
 
 def _indexes(path: str, source: bytes, denylist: Denylist, reads: Any) -> bool:
-    """Whether `ingest_file` can index symbols for `source`: the denylist refuses it at most
-    as generated (`indexes_symbols`), and the round's parse, when it ran, found a parser."""
+    """Whether `ingest_file` may index symbols for `source`: the denylist refuses it at most
+    as generated (`indexes_symbols`), and the round's parse, when it ran, read it as a
+    language. A file the round did not parse counts, so this owes more than ingest writes,
+    never less."""
     from server.code.app.index.denylist import indexes_symbols
 
     if not indexes_symbols(denylist.refusal(path, source)):
@@ -703,8 +706,8 @@ async def backfill_missing(
     """Ingest up to `limit` of the `missing` paths at `head` through `heal`, and
     return (the heal, {path: blob} of the attempted paths ingest indexed nothing for).
     The caller keeps that map so the next measure leaves those files out until their
-    bytes change, instead of re-reading a binary every interval. `before_write` is the
-    heal's (`heal`)."""
+    bytes change, instead of re-reading a binary every interval. `before_write` is passed to
+    `heal`."""
     paths = list(missing)[: max(0, limit)]
     if not paths:
         return None, {}
