@@ -197,8 +197,9 @@ async def list_reports(
     """The namespace's reports, newest change first, or with `oldest_first` the oldest
     filed first, read with sequential consistency so a page shows every acknowledged
     change, under the queue's filters (`_filters`), which apply before the limit. A row
-    holds every column but `search`. The whole namespace is read, so the page is never
-    `capped`; under the Postgres authority a walk of at most the scan cap's rows is."""
+    holds every column but `search`, under the Postgres authority less the label
+    columns too. The whole namespace is read, so the page is never `capped`; under the
+    Postgres authority a walk of at most the scan cap's rows is."""
     if pg.enabled():
         return await pg_reports.list_reports(
             org,
