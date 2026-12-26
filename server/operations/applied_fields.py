@@ -194,10 +194,11 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "transitive": "",
         "usage_notes": "",
     },
-    # A server a release behind answers every entry, unfiltered, and names `names` in
-    # `ignored_args`; it counts no entity and names `counts` there. A count that failed
-    # answers `type_counts: null` with the entries, which is no refusal of the field.
-    "namespace.list_ontology": {"counts": "", "names": ""},
+    # A server a release behind answers every entry, unfiltered, and no applied files,
+    # and names `names` and `files_source` in `ignored_args`; it counts no entity and
+    # names `counts` there. A count that failed answers `type_counts: null` with the
+    # entries, which is no refusal of the field.
+    "namespace.list_ontology": {"counts": "", "files_source": "", "names": ""},
     # A server a release behind drafts from the namespace's memories alone, none from
     # code, and names the three fields in `ignored_args`.
     "namespace.tune": {"code_repos": "", "max_code_proposals": "", "sources": ""},

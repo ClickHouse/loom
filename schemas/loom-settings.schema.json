@@ -634,6 +634,13 @@
           "type": "string",
           "description": "This cell's name (1 to 32 of a-z, 0-9, '-') behind a router, \"\" = not a cell; set, the process serves only while its cell's rows accept it (docs/architecture/cells.md)."
         },
+        "cell_number": {
+          "default": 0,
+          "maximum": 32767,
+          "minimum": 0,
+          "type": "integer",
+          "description": "This cell's number in the fleet (1 to 32767), unique among the fleet's cells: the high bits of every content org and namespace id the cell issues under the Postgres authority, so no two cells issue one id (docs/architecture/content-directory.md). An org moved to another cell keeps its ids. 0 = no router (LOOM_CELL unset): with LOOM_CELL set, the cell issues no content id while this is 0."
+        },
         "cell_probe_port": {
           "default": 0,
           "maximum": 65535,
@@ -7965,6 +7972,13 @@
           "type": "number",
           "description": "Seconds a namespace's accepted ontology (entity types, verbs and their cardinality) is cached for the extractor, the triple writer and the facts reads' entity types."
         },
+        "namespace_ontology_entries_max": {
+          "default": 5000,
+          "maximum": 100000,
+          "minimum": 100,
+          "type": "integer",
+          "description": "Live terms a namespace's vocabulary holds, every kind together (a seed relation's row counts unless hidden); a write that would add one past it is refused."
+        },
         "namespace_report_hash_max_bytes": {
           "default": 65536,
           "maximum": 4294967295,
@@ -10494,7 +10508,7 @@
           "maximum": 60000,
           "minimum": 1,
           "type": "integer",
-          "description": "Milliseconds of server time at which one statement of a document search's vector leg names the leg's read cold (`tier: cold` in coverage)."
+          "description": "Milliseconds of server time at which one statement of a document search's vector or literal leg names the leg's read cold (`tier: cold` in coverage)."
         },
         "vector_filter_fetch_multiplier": {
           "default": 10.0,

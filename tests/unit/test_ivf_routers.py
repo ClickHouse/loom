@@ -196,8 +196,8 @@ async def test_a_generation_takes_the_detail_its_row_records_for_it_alone(
 async def test_a_generation_the_row_moved_on_from_keeps_the_namespace_band(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a caller whose cached state names generation 2 loads it after the row
-    moved on to 3 with band 0: its writes would file clustered rows in the shared buckets
+    """Fails when a caller whose cached state names generation 2 loads it, after the row
+    moved on to 3, with band 0: its writes would file clustered rows in the shared buckets
     instead of the namespace's band partitions, and nothing moves them back."""
     rows = {
         methods.GENERATION_SLOT: {"value": "3:b2", "detail": {"band": 72, "probes": 96}},

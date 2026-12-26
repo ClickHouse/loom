@@ -134,6 +134,12 @@ type AppendBatchEntry = wire.AppendBatchEntry
 // Applied is a model used by Loom operations.
 type Applied = wire.Applied
 
+// AppliedCounts is a model used by Loom operations.
+type AppliedCounts = wire.AppliedCounts
+
+// AppliedFile is a model used by Loom operations.
+type AppliedFile = wire.AppliedFile
+
 // AppliesTo is a model used by Loom operations.
 type AppliesTo = wire.AppliesTo
 
@@ -2191,6 +2197,9 @@ type ExpandLinks = wire.ExpandLinks
 
 // ExpandRequest is a model used by Loom operations.
 type ExpandRequest = wire.ExpandRequest
+
+// ExpectRow is a model used by Loom operations.
+type ExpectRow = wire.ExpectRow
 
 // ExpectedCall is a model used by Loom operations.
 type ExpectedCall = wire.ExpectedCall
@@ -4907,6 +4916,12 @@ type NamesReplaced = wire.NamesReplaced
 // NamespaceAccessibleEntry is a model used by Loom operations.
 type NamespaceAccessibleEntry = wire.NamespaceAccessibleEntry
 
+// NamespaceApplyOntologyInput is the request to namespace.apply_ontology.
+type NamespaceApplyOntologyInput = wire.NamespaceApplyOntologyInput
+
+// NamespaceApplyOntologyOutput is the response from namespace.apply_ontology.
+type NamespaceApplyOntologyOutput = wire.NamespaceApplyOntologyOutput
+
 // NamespaceAuditFinding is a model used by Loom operations.
 type NamespaceAuditFinding = wire.NamespaceAuditFinding
 
@@ -5047,6 +5062,12 @@ type NamespaceOntologyVerbsInput = wire.NamespaceOntologyVerbsInput
 
 // NamespaceOntologyVerbsOutput is the response from namespace.ontology_verbs.
 type NamespaceOntologyVerbsOutput = wire.NamespaceOntologyVerbsOutput
+
+// NamespacePlanOntologyInput is the request to namespace.plan_ontology.
+type NamespacePlanOntologyInput = wire.NamespacePlanOntologyInput
+
+// NamespacePlanOntologyOutput is the response from namespace.plan_ontology.
+type NamespacePlanOntologyOutput = wire.NamespacePlanOntologyOutput
 
 // NamespacePolicy is a model used by Loom operations.
 type NamespacePolicy = wire.NamespacePolicy
@@ -5605,6 +5626,15 @@ type PersonDecisionRef = wire.PersonDecisionRef
 
 // PlaceOut is a model used by Loom operations.
 type PlaceOut = wire.PlaceOut
+
+// PlanField is a model used by Loom operations.
+type PlanField = wire.PlanField
+
+// PlanRefusal is a model used by Loom operations.
+type PlanRefusal = wire.PlanRefusal
+
+// PlanRow is a model used by Loom operations.
+type PlanRow = wire.PlanRow
 
 // PointerIn is a model used by Loom operations.
 type PointerIn = wire.PointerIn
@@ -7090,6 +7120,9 @@ type TemplateReadiness = wire.TemplateReadiness
 
 // TemplateRule is a model used by Loom operations.
 type TemplateRule = wire.TemplateRule
+
+// TermRef is a model used by Loom operations.
+type TermRef = wire.TermRef
 
 // TermWarning is a model used by Loom operations.
 type TermWarning = wire.TermWarning
@@ -13829,6 +13862,20 @@ func (s MentorService) Guide(ctx context.Context, opts ...Option[MentorGuideInpu
 	return callOperation[MentorGuideOutput](s.client, ctx, "mentor.guide", in)
 }
 
+// ApplyOntology calls namespace.apply_ontology.
+// Use WithInput to supply additional request fields.
+func (s NamespaceService) ApplyOntology(ctx context.Context, document string, opts ...Option[NamespaceApplyOntologyInput]) (*NamespaceApplyOntologyOutput, error) {
+	in := applyOptions(opts)
+	in.Document = document
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[NamespaceApplyOntologyOutput](s.client, ctx, "namespace.apply_ontology", in)
+}
+
 // Audit calls namespace.audit.
 // Use WithInput to supply additional request fields.
 func (s NamespaceService) Audit(ctx context.Context, opts ...Option[NamespaceAuditInput]) (*NamespaceAuditOutput, error) {
@@ -14112,6 +14159,20 @@ func (s NamespaceService) OntologyVerbs(ctx context.Context, opts ...Option[Name
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[NamespaceOntologyVerbsOutput](s.client, ctx, "namespace.ontology_verbs", in)
+}
+
+// PlanOntology calls namespace.plan_ontology.
+// Use WithInput to supply additional request fields.
+func (s NamespaceService) PlanOntology(ctx context.Context, document string, opts ...Option[NamespacePlanOntologyInput]) (*NamespacePlanOntologyOutput, error) {
+	in := applyOptions(opts)
+	in.Document = document
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[NamespacePlanOntologyOutput](s.client, ctx, "namespace.plan_ontology", in)
 }
 
 // Register calls namespace.register.
@@ -16267,7 +16328,7 @@ var operationPolicies = map[string]operationPolicy{
 	"assistant.ask":                          {idempotent: false, readOnly: false, replays: false},
 	"assistant.feedback.close":               {idempotent: true, readOnly: false, replays: true},
 	"assistant.feedback.list":                {idempotent: true, readOnly: false, replays: false},
-	"assistant.feedback.submit":              {idempotent: true, readOnly: false, replays: true},
+	"assistant.feedback.submit":              {idempotent: true, readOnly: false, replays: false},
 	"audit.list":                             {idempotent: true, readOnly: true, replays: true},
 	"audit.reads":                            {idempotent: true, readOnly: true, replays: true},
 	"blacklist.add":                          {idempotent: true, readOnly: false, replays: true},
@@ -16698,6 +16759,7 @@ var operationPolicies = map[string]operationPolicy{
 	"memory_schema.register":                 {idempotent: false, readOnly: false, replays: true},
 	"mentor.brief":                           {idempotent: true, readOnly: true, replays: true},
 	"mentor.guide":                           {idempotent: true, readOnly: true, replays: true},
+	"namespace.apply_ontology":               {idempotent: true, readOnly: false, replays: true},
 	"namespace.audit":                        {idempotent: true, readOnly: true, replays: true},
 	"namespace.browse":                       {idempotent: true, readOnly: true, replays: true},
 	"namespace.cancel_request":               {idempotent: true, readOnly: false, replays: true},
@@ -16720,6 +16782,7 @@ var operationPolicies = map[string]operationPolicy{
 	"namespace.list_ontology":                {idempotent: true, readOnly: true, replays: true},
 	"namespace.mark_seen":                    {idempotent: true, readOnly: false, replays: true},
 	"namespace.ontology_verbs":               {idempotent: true, readOnly: true, replays: true},
+	"namespace.plan_ontology":                {idempotent: true, readOnly: true, replays: true},
 	"namespace.register":                     {idempotent: true, readOnly: false, replays: true},
 	"namespace.register_category":            {idempotent: false, readOnly: false, replays: true},
 	"namespace.register_ontology":            {idempotent: true, readOnly: false, replays: true},
@@ -17000,7 +17063,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"namespace.register":                     {{"archived_down_rank_factor", ""}, {"archived_on", ""}, {"assistant_default_namespaces", ""}, {"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"classification", "classification"}, {"clean_up_auto", ""}, {"decision_categories", ""}, {"declassify_review", ""}, {"declassify_role", ""}, {"default_label", ""}, {"document_auto_anchors", "document_rules"}, {"document_repo", "document_rules"}, {"document_review", "document_rules"}, {"dry_run", ""}, {"facet_person_grouping", ""}, {"label_person_writes", "label_person_writes"}, {"link_suggestions", ""}, {"memory_protection", "memory_protection"}, {"writer_proposals", "writer_proposals"}, {"preferred_namespaces", ""}, {"protected_prefixes", "document_rules"}, {"working_for", ""}},
 	"namespace.list_mine":                    {{"include_review_counts", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"namespace.register_ontology":            {{"code_refs", ""}, {"if_match_sha256", ""}, {"parent_type", ""}, {"transitive", ""}, {"usage_notes", ""}, {"audience", "audience"}},
-	"namespace.list_ontology":                {{"counts", ""}, {"names", ""}, {"reply_offset", ""}, {"audience", "audience"}},
+	"namespace.list_ontology":                {{"counts", ""}, {"files_source", ""}, {"names", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"namespace.tune":                         {{"code_repos", ""}, {"max_code_proposals", ""}, {"sources", ""}, {"audience", "audience"}},
 	"knowledge.source.add":                   {{"repo", ""}, {"members_notified", ""}, {"backfill_days", ""}, {"recording_links", ""}, {"archived_on", ""}, {"authority", "card"}, {"description", "card"}, {"item_descriptions", "card"}, {"item_tags", "card"}, {"kind_options", ""}, {"preferred_sources", ""}, {"tags", "card"}, {"discover_org_wide", ""}, {"profile", ""}, {"tier", "tier_check"}, {"tier_override_reason", "tier_check"}, {"audience", "audience"}},
 	"knowledge.source.list":                  {{"unresolved", ""}, {"reply_offset", ""}, {"audience", "audience"}},
@@ -17257,6 +17320,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"memory_schema.list":                     {{"reply_offset", ""}, {"audience", "audience"}},
 	"mentor.brief":                           {{"reply_offset", ""}},
 	"mentor.guide":                           {{"reply_offset", ""}},
+	"namespace.apply_ontology":               {{"audience", "audience"}},
 	"namespace.audit":                        {{"reply_offset", ""}},
 	"namespace.browse":                       {{"reply_offset", ""}, {"audience", "audience"}},
 	"namespace.confirm_ontology":             {{"audience", "audience"}},
@@ -17272,6 +17336,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"namespace.list_accessible":              {{"reply_offset", ""}},
 	"namespace.list_categories":              {{"reply_offset", ""}, {"audience", "audience"}},
 	"namespace.ontology_verbs":               {{"reply_offset", ""}, {"audience", "audience"}},
+	"namespace.plan_ontology":                {{"audience", "audience"}},
 	"namespace.search_categories":            {{"reply_offset", ""}, {"audience", "audience"}},
 	"namespace.set_inherited_ontology":       {{"audience", "audience"}},
 	"namespace.snapshot":                     {{"audience", "audience"}},
