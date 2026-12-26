@@ -56,9 +56,10 @@ document, `text`. Every time is UTC.
 | `document` | A design document, plan or policy: plain paragraphs with no markup, so the text the server reads from the uploaded file is the item's text |
 
 Most items belong to one of twenty workstreams, each a `set`: a design document or policy,
-the meeting that settles its open points, the chat thread, issue and follow-up email that
-restate the meeting's decisions, and later threads that change the document. The other items
-stand alone (`set` is empty); some of them state no decision at all.
+the meeting that settles its open points and restates or changes some of the document's
+decisions, the chat thread, issue and follow-up email that restate the meeting's decisions,
+and later threads that change the document. The other items stand alone (`set` is empty);
+some of them state no decision at all.
 
 Each origin covers an explicit decision with its decision maker named ("Grace decided ...")
 or speaking ("I've decided ..."), a decision announced by someone who did not make it, owner
@@ -89,23 +90,25 @@ rejected option, questions, hypotheticals, and a later change of an earlier deci
   against its `said_at`.
 - **`same_as`** joins the statements of one decision across the items of a set. A later item
   that restates or changes a decision points at each earlier item's statement of it, in
-  said-time order: a meeting's decision restated in its chat thread and issue, a meeting's
-  decision restated in the follow-up email, a document's decision changed by a later chat
-  thread or issue. An email item is only ever the later item of a meeting and its follow-up.
+  said-time order: a document's decision restated or changed in the meeting, a meeting's
+  decision restated in its chat thread and issue, a meeting's decision restated in the
+  follow-up email, a document's decision changed by a later chat thread or issue. An email
+  item is only ever the later item of a meeting and its follow-up.
 
 Each origin holds more than 110 gold decisions, so it keeps at least 100 after a verifier
 rejects some, and at least 30 that name an owner and 30 same-decision item pairs, so owner
 and lineage recall can be measured on every origin. A run loads only the meeting and
-document items, and few groups join a meeting with a document, so even with every row
-verified `check --scored` finds fewer than 30 same-decision item pairs on those two origins.
+document items; in each workstream a meeting restates or changes two of the document's
+decisions, so those two origins also hold more than 30 same-decision item pairs between
+the items a run loads.
 
 ## How the items and gold were written
 
-The items and their gold were drafted together, with AI assistance, by the author of the
-change that added them: one workstream at a time from a list of the decisions it should
-hold, each decision marked in the text as it was written and its offsets computed from the
-marks. No miner's output was read. Every row reads `"provenance": "unverified"`, so no
-origin can pass the gate until people have verified its rows.
+The items and their gold were drafted together with AI assistance, one workstream at a
+time from a list of the decisions it should hold, each decision marked in the text as it
+was written and its offsets computed from the marks. No miner's output was read. Every
+row reads `"provenance": "unverified"`, so no origin can pass the gate until people have
+verified its rows.
 
 ## Verifying the gold
 

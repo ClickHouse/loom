@@ -1,10 +1,10 @@
 {
-  "gold_version": "414c24701f910e9e15173c975c57a5ba952e667dbd6d939adbfcdd6ffaac3c3d",
+  "gold_version": "c368e29d00194441286dcebedb6c7e2244c762903fc2f24795cee3a339a11898",
   "miner_model": "",
   "origins": {
     "meeting": {
       "state": "not_run",
-      "gold": 137,
+      "gold": 177,
       "verified": 0,
       "quotes_unplaced": 0,
       "figures": {}

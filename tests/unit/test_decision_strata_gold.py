@@ -15,9 +15,9 @@ from typing import Any
 import pytest
 
 from bench import decision_strata as b
+from scripts.gates.public_copy import PATTERNS, banned_windows
 from server.core.decision_origins import STRATUM_ORIGINS
 from server.knowledge.domain import decision_strata as ds
-from tests.unit.test_public_copy import PATTERNS, _names_violation
 
 DATASET = b.ROOT / "bench" / "datasets" / "decision_strata"
 DATA = b.load_dataset(DATASET)
@@ -78,8 +78,7 @@ def test_the_files_pass_the_public_copy_checker() -> None:
         f"{path.name}:{n}"
         for path in sorted(DATASET.iterdir())
         for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
-        if _names_violation(f"bench/datasets/decision_strata/{path.name}", line)
-        or any(p.search(line) for p in PATTERNS.values())
+        if banned_windows(line) or any(p.search(line) for p in PATTERNS.values())
     ]
     assert violations == []
 
@@ -99,6 +98,14 @@ def test_every_origin_holds_the_owners_and_pairs_its_recall_figures_need() -> No
     pairs = ds.pairs_by_origin(ITEMS, DATA.gold, unchecked=())
     for o in STRATUM_ORIGINS:
         assert owners[o] >= ds.RECALL_MINIMUM, o
+        assert pairs.get(o, 0) >= ds.RECALL_MINIMUM, o
+
+
+def test_the_origins_a_run_loads_hold_the_pairs_lineage_recall_needs() -> None:
+    # A run scores only pairs between the items it loads; every row is counted as verified.
+    items, _ = DATA.scored(tuple(b.LOADERS))
+    pairs = ds.pairs_by_origin(items, DATA.gold, unchecked=())
+    for o in b.LOADERS:
         assert pairs.get(o, 0) >= ds.RECALL_MINIMUM, o
 
 

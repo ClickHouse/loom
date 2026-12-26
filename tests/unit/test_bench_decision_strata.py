@@ -392,7 +392,7 @@ class Refusing:
         raise AssertionError("a dry run uploaded")
 
 
-def _run(out: Path, *extra: str) -> list[str]:
+def _run(out: Path, *extra: str, dataset: Path = FIXTURE) -> list[str]:
     return [
         "run",
         "--base-url",
@@ -400,7 +400,7 @@ def _run(out: Path, *extra: str) -> list[str]:
         "--out",
         str(out),
         "--dataset",
-        str(FIXTURE),
+        str(dataset),
         *extra,
     ]
 
@@ -451,9 +451,15 @@ def test_a_paid_run_refuses_before_any_call(
     assert message in capsys.readouterr().err
 
 
-def _paid(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, server: Any, *extra: str) -> int:
+def _paid(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    server: Any,
+    *extra: str,
+    dataset: Path = FIXTURE,
+) -> int:
     monkeypatch.setenv("LOOM_TOKEN", "admin-token")
-    args = _run(tmp_path / "out", "--paid", "--max-spend-usd", "50", *extra)
+    args = _run(tmp_path / "out", "--paid", "--max-spend-usd", "50", *extra, dataset=dataset)
     return b.main(args, client=server)
 
 
@@ -703,9 +709,7 @@ def test_a_paid_run_pairs_a_decision_with_verified_gold_before_unverified_gold_q
         "decision_maker_basis": "stated",
     }
     server = FakeServer([row])
-    assert (
-        _paid(tmp_path, monkeypatch, server, "--origins", "meeting", "--dataset", str(dataset)) == 0
-    )
+    assert _paid(tmp_path, monkeypatch, server, "--origins", "meeting", dataset=dataset) == 0
     figures = json.loads((tmp_path / "out" / "results.json").read_text())["origins"]["meeting"]
     counts = {key: (f["hits"], f["n"]) for key, f in figures["figures"].items()}
     # Paired with the beta decision: recalled, with its maker judged.
