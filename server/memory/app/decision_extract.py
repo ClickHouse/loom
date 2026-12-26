@@ -314,12 +314,12 @@ class ExtractReport:
     out_of_time: bool = False
     # `may_write` said no before a write: the run stopped there; what it wrote stays.
     write_stopped: bool = False
-    # The 503 the document's label answered (`_label`): `rollout_incomplete` until every
-    # live build applies removals and keeps a decision's on its record,
-    # `derivation_pending` while the label state cannot be read. The run read and wrote
-    # nothing; a caller that retries waits for it, as for a hold, rather than count a
-    # failed try.
-    label_wait: LoomServerError | None = None
+    # The reason of the 503 the document's label answered (`_label`): `rollout_incomplete`
+    # until every live build applies removals and keeps a decision's on its record,
+    # `derivation_pending` while the label state cannot be read; '' for none. The run read
+    # and wrote nothing; a caller that retries waits for it, as for a hold, rather than
+    # count a failed try.
+    label_wait: str = ""
     # Whether the wait may be this document's alone: its own label carries an entry or a
     # removal. One that carries none waits with every document of its namespace.
     label_wait_own: bool = False
@@ -758,12 +758,12 @@ async def extract_document(
 
 
 class _Unlabelled(NamedTuple):
-    """Why a document's decisions are not mined (`ExtractReport.error`); the 503 a caller
-    waits out rather than count a failed try (`ExtractReport.label_wait`), and whether
-    that wait is the document's own (`ExtractReport.label_wait_own`)."""
+    """Why a document's decisions are not mined (`ExtractReport.error`); the reason of the
+    503 a caller waits out rather than count a failed try (`ExtractReport.label_wait`),
+    and whether that wait is the document's own (`ExtractReport.label_wait_own`)."""
 
     error: str
-    wait: LoomServerError | None = None
+    wait: str = ""
     own: bool = False
 
 
@@ -812,7 +812,7 @@ def _label_wait(e: LoomServerError, head: labels.SourceRef) -> _Unlabelled:
     reason = str(e.extra.get("reason") or _code(e))
     waits_for = _LABEL_WAITS.get(reason, _refusal(e))
     own = labelled(row_label(head))
-    return _Unlabelled(f"could not label its decisions yet ({reason}): {waits_for}", e, own)
+    return _Unlabelled(f"could not label its decisions yet ({reason}): {waits_for}", reason, own)
 
 
 async def extract_source(

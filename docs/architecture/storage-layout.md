@@ -771,7 +771,10 @@ beside the row.
 A record write commits under the key's record lock: it draws its version under the lock,
 reads the head it replaces (its writer's, for a requirement, hypothesis or experiment) with
 its field rows, folds onto them and replaces the head, so concurrent writes of one head
-leave one and close every other version in ClickHouse (`pg_records.write`). A value the
+leave one and close every other version in ClickHouse (`pg_records.write`). A head holds no
+label column, so the write reads it with the label of its writer's memory row at the key,
+as a read judges it: it folds onto a head the request is not served as onto none, and
+records no conflict row over a head whose writer's row carries a label. A value the
 record's columns cannot hold, a time outside 1970 to 2106 or a memory id that is no UUID, is
 refused at the wire in both modes, so no commit owes ClickHouse a row it would refuse. A
 user's or a namespace's erasure takes the record locks of each page of heads before it

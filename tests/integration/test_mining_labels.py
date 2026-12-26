@@ -12,10 +12,11 @@ summary; and a decision of a removal-only label stored in the derived shadow, wh
 record is not kept.
 
 Documents and decisions run in-process on this process's ClickHouse with the fake model,
-which mines one decision from each section of two sentences or more. The decision rows are
-read from ClickHouse, so the cases skip under the Postgres authority. A decision from a
-document whose label names a namespace is not mined (`test_decision_extract_repo.py`).
-Skips without LOOM_BASE_URL and LOOM_CH_HOST.
+which mines one decision from each section of two sentences or more, and with auth on:
+with auth off every caller reads every namespace, so no row is labelled. The decision rows
+are read from ClickHouse, so the cases skip under the Postgres authority. A decision from
+a document whose label names a namespace is not mined (`test_decision_extract_repo.py`).
+Skips without LOOM_CH_HOST.
 """
 
 from __future__ import annotations
@@ -42,14 +43,17 @@ async def _ready(migration: int) -> bool:
 
 @pytest.fixture
 async def org(ch_client: Any, monkeypatch: pytest.MonkeyPatch) -> str:
-    """A fresh org, with this process's client connected, the fake model chosen on purpose
-    (the extractor refuses one it fell back to), and every live build storing removals."""
+    """A fresh org, with this process's client connected, auth on, the fake model chosen on
+    purpose (the extractor refuses one it fell back to), and every live build storing
+    removals."""
     if pg.enabled():
         pytest.skip("the cases read the decision rows from ClickHouse")
     from server.core import instances
     from server.settings import Settings, settings
 
     await get_client().connect()
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(settings, "identity_provider", "")
     monkeypatch.setattr(settings, "llm_provider", "fake")
     monkeypatch.setattr(Settings, "llm_provider_inferred", lambda self: False)
     # This process sends no heartbeat: every build that serves the org runs this one.

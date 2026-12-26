@@ -21,6 +21,7 @@ from server.core.ch import caller_shaped, get_client
 from server.core.datetimes import naive_utc_now, utc_now
 from server.core.errors import PreconditionFailedError, ValidationError
 from server.core.ifc import copied_class
+from server.core.naming import target_of
 from server.core.past_time import resolve_instants
 from server.knowledge.domain.findings import loads_link
 from server.memory.api.models_records import (
@@ -731,8 +732,9 @@ async def write_record(
 
     Under Postgres the write is one transaction on the key's head (`_write_in_postgres`),
     and both flags apply there alone. A Postgres head holds no label column: its reads
-    judge a record by its writer's row (`pg_records`), so `removals` is stored on
-    ClickHouse alone, and leaves out the conflict rows in both modes.
+    judge a record by its writer's row (`pg_records`), so the write judges the head it
+    folds onto by that row too; `removals` is stored on ClickHouse alone, and leaves out
+    the conflict rows in both modes.
     `retire_unless_live` retires the record in that transaction when its writer has no
     live row of the kind at the key, which the output's `_retired` says; the decision and
     kind record ops set it, since they write the record after their row. A send that fails
@@ -992,7 +994,8 @@ async def _write_in_postgres(
     """The record write under Postgres. A keyed record is one transaction under the key's
     record lock (`pg_records.write`): the head it replaces read (its writer's own, for a
     requirement, hypothesis or experiment), what that head keeps (`_over_prior`) and the
-    fold, in Python, then the head replaced; a record with no key commits its rows alone.
+    fold, in Python, over the head only when the request is served it (`_served_head`),
+    then the head replaced; a record with no key commits its rows alone.
     Then the writer sends what the commit owes ClickHouse (`record_publish.send_held`). Once
     that send is in, the next memory.record.query sees the record; a write with
     `raise_pending` False also answers when the send failed, and the query finds the record
@@ -1010,20 +1013,13 @@ async def _write_in_postgres(
     )
     record_id = str(uuid.uuid4())
     now = naive_utc_now()
+    # The head is folded onto only when the request is served it, as on ClickHouse
+    # (`labels.record_pair`).
+    scope = await label_scope.scope(input.org, [target_of(input.namespace)]) if memory_key else None
 
     def build(prior: pg_records.Prior | None, version: int) -> pg_records.Written:
-        # A Postgres head holds no label column, so the target's head is the one served.
-        _check_record_version(input, None if prior is None else int(prior.record["version"]))
-        survivor = None
-        if prior is not None:
-            held = prior.record
-            survivor = ActiveRecord(
-                held["record_id"],
-                held["memory_id"],
-                held["record_json"],
-                held["created_at"],
-                source_class=held["source_class"],
-            )
+        survivor = _served_head(prior, scope)
+        _check_record_version(input, None if survivor is None else survivor.version)
         given = _over_prior(input, survivor, field_map)
         fold = _fold_onto_active_record(
             given,
@@ -1087,6 +1083,29 @@ async def _write_in_postgres(
     )
     out._retired = retired
     return out
+
+
+def _served_head(
+    prior: pg_records.Prior | None, scope: label_scope.LabelScope | None
+) -> ActiveRecord | None:
+    """The head a Postgres record write read under the key's lock, as its fold reads it:
+    with the label of its writer's memory row (`pg_records.Prior.label`), which reads judge
+    the head by, since a head holds no label column. None for none, and for one the
+    request's label `scope` leaves out, which the write supersedes unfolded."""
+    if prior is None or scope is None:
+        return None
+    held = prior.record
+    head = ActiveRecord(
+        held["record_id"],
+        held["memory_id"],
+        held["record_json"],
+        held["created_at"],
+        namespace=held["namespace"],
+        version=int(held["version"]),
+        source_class=held["source_class"],
+        **(prior.label or {}),
+    )
+    return head if label_scope.admits(head, scope) else None
 
 
 def _record_row(

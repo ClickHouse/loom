@@ -1028,12 +1028,12 @@ async def test_a_document_whose_label_names_a_namespace_is_not_mined(monkeypatch
     world.label = LabelSet(("r#2",), (), "bot", "workload")
     report = await _run()
     assert report.error.startswith("its decisions would be labelled r, ")
-    assert report.label_wait is None
+    assert report.label_wait == ""
     assert world.recorded == [] and world.prompts == []
     world.label = DerivationPendingError("the label state could not be read")
     report = await _run()
     assert report.error.startswith("could not label its decisions yet (derivation_pending): ")
-    assert report.label_wait is world.label
+    assert report.label_wait == "derivation_pending"
     assert world.recorded == [] and world.prompts == []
 
 
@@ -1046,18 +1046,17 @@ async def test_removals_wait_until_every_build_keeps_them_on_the_record(monkeypa
     world = _World(monkeypatch, [_candidate()])
     world.records_keep_removals = False
     report = await _run()
-    assert (report.error, report.label_wait, world.labels_sent) == ("", None, [None])
+    assert (report.error, report.label_wait, world.labels_sent) == ("", "", [None])
     world.label = LabelSet((), ("k#3:default_label",), "bot", "workload")
     world.prompts.clear()
     report = await _run()
     assert report.error.startswith("could not label its decisions yet (rollout_incomplete): ")
     assert report.error.endswith("run it again once every build runs this version")
-    assert report.label_wait is not None
-    assert report.label_wait.extra["reason"] == "rollout_incomplete"
+    assert report.label_wait == "rollout_incomplete"
     assert world.labels_sent == [None] and world.prompts == []
     world.records_keep_removals = True
     report = await _run()
-    assert report.label_wait is None and world.labels_sent == [None, world.label]
+    assert report.label_wait == "" and world.labels_sent == [None, world.label]
 
 
 @pytest.mark.asyncio
@@ -1072,7 +1071,7 @@ async def test_a_label_wait_is_the_documents_own_only_when_it_carries_a_label(mo
     world.label = LabelSet((), ("k#3:default_label",), "bot", "workload")
     world.records_keep_removals = False
     report = await _run()
-    assert report.label_wait is not None and not report.label_wait_own
+    assert report.label_wait and not report.label_wait_own
     plain = document_reads.ordinary_read
 
     async def read(inp: Any) -> tuple[Any, Any]:
@@ -1082,7 +1081,7 @@ async def test_a_label_wait_is_the_documents_own_only_when_it_carries_a_label(mo
 
     monkeypatch.setattr(document_reads, "ordinary_read", read)
     report = await _run()
-    assert report.label_wait is not None and report.label_wait_own
+    assert report.label_wait and report.label_wait_own
     assert world.prompts == []
 
 

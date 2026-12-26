@@ -266,14 +266,16 @@ def _cmd_extract_pr(args: argparse.Namespace) -> int:
 
 
 def exit_code(report: ExtractReport) -> int:
-    """1 when the run could not go ahead (no document, a copy of a rolling source, no
-    chunks, no usable model, model calls held for the org, which stops the run where it
-    is and retires nothing, an unknown --repo or a namespace it may not use, --into
-    without --repo or source on another repository's namespace, a --repo with no remote
-    to tag rows with, the dashboard's repositories unread, the extractor's rows
-    unreadable, left in another namespace or linked
-    to another repository, or in a dry run without their lineage edge yet, a PR's missing
-    lineage edge not written, no window read),
+    """1 when the run could not go ahead (no document, a document of an access mirror, a
+    copy of a rolling source, a label for its decisions that names a namespace or cannot
+    be computed, or that cannot be stored or read yet (`rollout_incomplete`,
+    `derivation_pending`), no chunks, no usable model, model calls held for the org, which
+    stops the run where it is and retires nothing, an unknown --repo or a namespace it may
+    not use, --into without --repo or source on another repository's namespace, a --repo
+    with no remote to tag rows with, the dashboard's repositories unread, the extractor's
+    rows unreadable, left in another namespace or linked to another repository, or in a
+    dry run without their lineage edge yet, a PR's missing lineage edge not written, no
+    window read),
     2 when a write, or a read it needed (a window or its support check the model could not
     answer readably included), was refused or failed (in a dry run too), else 0. A row
     deleted or rewritten since the run read it, or one whose lineage edge was not written

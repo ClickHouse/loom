@@ -426,10 +426,10 @@ async def _write_decision(
     never its derived shadow. The record carries the removals of its row as stored
     (`write_record`), those the replaced version carried included, so a rewrite of a
     decision keeps them on its record too. A row whose publication is pending
-    (`set_kind_row`) still gets its record and is returned as Postgres holds it, with
-    `WrittenDecision.pending`. Under Postgres a row deleted before the record write, which
-    retires the record, refuses with 409 once the record is written, and so does a pending
-    row deleted before its head is read.
+    (`set_kind_row`) still gets its record, with the removals Postgres holds on it, and is
+    returned as Postgres holds it, with `WrittenDecision.pending`. Under Postgres a row
+    deleted before the record write, which retires the record, refuses with 409 once the
+    record is written, and so does a pending row deleted before its head is read.
 
     The record holds every SCHEMA_FIELDS name, so the schema gains the fields it lacks
     first, for an outcome as for a record. The schema reads, there and in the record
@@ -503,8 +503,14 @@ async def _write_decision(
     row._label = label
     with state_writer(PEOPLE_FAMILY):
         stored = await set_kind_row(row)
-    # The record is read as its row is: with the removals the row was stored with.
-    removals = (stored._row.get("reach_removed") or ()) if stored is not None else ()
+    if stored is not None:
+        held: dict[str, Any] | None = stored._row
+    else:
+        # Pending: the row as Postgres holds it, ClickHouse not yet; None once deleted, and
+        # the record write then retires its record.
+        ident = (org, namespace, agent, user_id or "-", session_id or "-", key)
+        head = (await memory_rows_by_identity_keys([ident])).get(ident)
+        held = None if head is None else head.model_dump()
     count_attribute_tags(added)
     await check_revised()
     with own_write_reads():
@@ -526,20 +532,16 @@ async def _write_decision(
             # before it, and a failed send is the publish loop's: the edges still follow.
             retire_unless_live=True,
             raise_pending=False,
-            removals=removals,
+            # The record is read as its row is: with the removals the row was stored with.
+            removals=(held or {}).get("reach_removed") or (),
         )
     record_id = str(rec_out.record_id)
-    if rec_out._retired:
+    if rec_out._retired or held is None:
         raise _deleted_meanwhile(key)
     if stored is None:
-        # The row as Postgres holds it: ClickHouse does not yet.
-        ident = (org, namespace, agent, user_id or "-", session_id or "-", key)
-        head = (await memory_rows_by_identity_keys([ident])).get(ident)
-        if head is None:
-            raise _deleted_meanwhile(key)  # the delete retired the record
         # What the call made, as memory.record.write's pending names its record.
         pending = pg_lease.PublicationPending(memory_key=key, record_id=record_id)
-        return WrittenDecision(record_id, head.model_dump(), pending)
+        return WrittenDecision(record_id, held, pending)
     if not pg.enabled():
         # Retire the record if the writer's row was deleted before the record landed.
         try:

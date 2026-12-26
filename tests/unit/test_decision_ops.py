@@ -476,6 +476,23 @@ def test_under_postgres_a_pending_row_is_recorded_linked_and_supersedes(env, mon
     assert calls["resting"] == []  # read only for an answer
 
 
+def test_under_postgres_a_pending_rows_record_carries_the_removals_it_holds(
+    env, monkeypatch
+) -> None:
+    """Fails when the record of a row whose publication is pending is written without the
+    removals Postgres holds on the row: a fold over another writer's record would quote
+    both in conflict rows, which every viewer of the namespace reads."""
+    from server.core import pg_lease
+
+    ch, calls, h = env
+    key = svc.decision_key("Deploy", "Roll back or hotfix the 26.5 image?")
+    held = {"memory_id": "held-row", "reach_removed": ["k#3:default_label"]}
+    _publication_pending(monkeypatch, h, {key: held})
+    with pytest.raises(pg_lease.PublicationPending):
+        asyncio.run(h.handle_decision_record(record_input()))
+    assert calls["removals"] == [["k#3:default_label"]]
+
+
 def test_under_postgres_a_pending_row_deleted_since_refuses_once_recorded(env, monkeypatch) -> None:
     """Fails when a pending row deleted before its head is read skips its record (which the
     record write retires), links and supersedes behind no row, or answers anything but a
@@ -500,8 +517,8 @@ def test_under_postgres_a_row_deleted_before_its_record_refuses_pending_or_not(
     """Fails when a decision whose row was deleted before its record write, which retires
     the record it wrote, links, supersedes or answers anything but the 409 of a pending row
     found gone: a 200 would let question.answer close its question on a deleted decision.
-    The pending row's head, were it read, is the key's row written again since; the
-    retirement refuses before that read."""
+    The pending row's head, read before the record for its removals, is the key's row
+    written again since, and the retirement refuses all the same."""
     from fastapi import HTTPException
 
     from server.memory.app.decision_supersede import SupersedeResult
@@ -532,7 +549,7 @@ def test_under_postgres_a_row_deleted_before_its_record_refuses_pending_or_not(
     }
     assert len(calls["record"]) == 1 and calls["flags"] == [(True, False)]
     assert calls["link"] == [] and superseded == [] and "tombstone" not in calls
-    assert asked == []
+    assert asked == ([("o", "n", "claude", "-", "-", key)] if pending else [])
 
 
 def test_under_postgres_an_outcome_whose_row_is_pending_is_recorded_and_credited(

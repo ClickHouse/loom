@@ -22,7 +22,6 @@ computing their label, which readers outside those rows' label are then served.
 from __future__ import annotations
 
 import ast
-import functools
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -38,7 +37,15 @@ from server.workers.derivation_census import (
     DerivationRule,
     LegRule,
 )
-from tests.unit._insert_sites import CONTENT_SITES, CONTENT_TABLES, ROOT, Site, sites, statements
+from tests.unit._insert_sites import (
+    CONTENT_SITES,
+    CONTENT_TABLES,
+    ROOT,
+    Site,
+    may_insert,
+    sites,
+    statements,
+)
 
 # The calls a walk follows from a leg's function, at most.
 DEPTH: Final = 6
@@ -230,7 +237,8 @@ class CallGraph:
             for n in tree.body
             if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)
         }
-        return _Module(rel, functions, imports, _inserts(tree, rel))
+        inserts = _inserts(tree, rel) if may_insert(source, imports.values()) else {}
+        return _Module(rel, functions, imports, inserts)
 
     def function(self, module: str, name: str, hops: int = 4) -> Fn | None:
         """`name` as `module` binds it: a function it defines, or one it imports from
@@ -382,13 +390,16 @@ def problems(graph: CallGraph, leg: DerivationLeg) -> list[str]:
     return out
 
 
-@functools.cache
-def _graph() -> CallGraph:
+@pytest.fixture(scope="module")
+def graph() -> CallGraph:
+    """The server tree's call graph, built once for the walks over it, which parse about
+    1,200 modules, and dropped after the module's last test."""
     return CallGraph(ROOT)
 
 
-def test_every_leg_labels_as_its_rule_says() -> None:
-    assert [p for leg in DERIVATION_LEGS for p in problems(_graph(), leg)] == []
+@pytest.mark.slow
+def test_every_leg_labels_as_its_rule_says(graph: CallGraph) -> None:
+    assert [p for leg in DERIVATION_LEGS for p in problems(graph, leg)] == []
 
 
 def test_each_leg_is_named_once() -> None:
@@ -420,15 +431,16 @@ def writes_content(graph: CallGraph, start: Fn) -> bool:
     return bool(walk(graph, start, (), WORKER_DEPTH).inserts)
 
 
-def test_a_worker_whose_pass_writes_content_rows_is_not_no_content() -> None:
+@pytest.mark.slow
+def test_a_worker_whose_pass_writes_content_rows_is_not_no_content(graph: CallGraph) -> None:
     """Fails on a worker the census calls `no_content` whose pass reaches a write of a
     labelled or dependent row, in its own package or in a module it calls: a step that
     derives rows needs a rule that says how they are labelled."""
     writing = []
     for w in registry._WORKERS:
-        start = _graph().function(w.module, w.pass_attr)
+        start = graph.function(w.module, w.pass_attr)
         assert start is not None, f"{w.name}: {w.module} defines no {w.pass_attr}"
-        if DERIVATION_CENSUS[w.name][0] == "no_content" and writes_content(_graph(), start):
+        if DERIVATION_CENSUS[w.name][0] == "no_content" and writes_content(graph, start):
             writing.append(w.name)
     assert writing == []
 
@@ -439,11 +451,12 @@ def test_the_mining_leg_labels_each_decision() -> None:
     assert leg.rule in {"labels", "skips_mirror_documents"}
 
 
-def test_every_insert_under_a_workers_package_is_in_a_leg_or_a_carry() -> None:
+@pytest.mark.slow
+def test_every_insert_under_a_workers_package_is_in_a_leg_or_a_carry(graph: CallGraph) -> None:
     entered = set()
     for leg in DERIVATION_LEGS:
-        entered |= walk(_graph(), (leg.module, leg.function), MARKS[leg.rule]).depth.keys()
-    in_legs = {(_graph().module(m).rel, f) for m, f in entered}  # type: ignore[union-attr]
+        entered |= walk(graph, (leg.module, leg.function), MARKS[leg.rule]).depth.keys()
+    in_legs = {(graph.module(m).rel, f) for m, f in entered}  # type: ignore[union-attr]
     found: set[Site] = set()
     for path in sorted({*ROOT.glob("server/workers/*.py"), *ROOT.glob("server/*/workers/*.py")}):
         found |= sites(path.read_text(), str(path.relative_to(ROOT)), CONTENT_TABLES)[0]
@@ -548,6 +561,17 @@ def test_a_write_the_leg_reaches_another_way_is_seen(tmp_path: Path, source: str
     graph = _synthetic(tmp_path, source)
     assert _unmarked("labels") in problems(graph, _leg("labels"))
     assert writes_content(graph, ("server.synthetic.leg", "derive"))
+
+
+def test_a_module_is_searched_for_inserts_only_where_it_may_hold_one() -> None:
+    """Fails when the walk skips the insert search in a module where it would find one: a
+    module whose text names no insert may still run a statement it imports as a constant
+    of another server module."""
+    assert not may_insert("rows = await read(ch)\n", [("server.auth.pg_revocation", None)])
+    assert may_insert("await ch.insert(table, rows)\n", [])
+    imported = ("server.auth.pg_revocation", "NEXT_SEQ")  # a statement that inserts
+    assert may_insert("await conn.fetchval(NEXT_SEQ)\n", [imported])
+    assert not may_insert("joined(kind, key)\n", [("server.auth.pg_revocation", "joined")])
 
 
 def test_a_dry_run_of_a_write_entry_writes_nothing(tmp_path: Path) -> None:

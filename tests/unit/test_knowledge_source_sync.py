@@ -2956,12 +2956,10 @@ def test_a_document_whose_decisions_label_waits_counts_no_try(world: _World) -> 
     source's turn goes on past a wait of its namespace (the document carries no label of
     its own) to its other documents, which would each wait too and take a document of the
     pass's budget."""
-    from server.auth import machines
     from server.memory.app.decision_extract import ExtractReport
 
-    wait = machines.rollout_refusal()
     world.mine_answer = lambda uri: ExtractReport(
-        uri, False, error="could not label its decisions", label_wait=wait
+        uri, False, error="could not label its decisions", label_wait="rollout_incomplete"
     )
     _two_docs(world)
     passes = failures.GIVE_UP_PASSES + 1
@@ -2986,12 +2984,12 @@ def test_a_wait_of_a_documents_own_label_leaves_the_source_to_mine_the_rest(
     """Fails when a document whose own label waits for the rollout stops its source's turn:
     the source's documents that carry no such label would wait behind it until every
     build runs the version."""
-    from server.auth import machines
     from server.memory.app.decision_extract import ExtractReport
 
-    wait = machines.rollout_refusal()
     error = "could not label its decisions yet"
-    own = ExtractReport(DOC1, False, error=error, label_wait=wait, label_wait_own=True)
+    own = ExtractReport(
+        DOC1, False, error=error, label_wait="rollout_incomplete", label_wait_own=True
+    )
     world.mine_answer = lambda uri: own if uri == DOC1 else None
     _two_docs(world)
     result = asyncio.run(source_sync.run_sync())

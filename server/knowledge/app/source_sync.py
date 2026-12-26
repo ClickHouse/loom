@@ -5578,11 +5578,11 @@ async def _extract_one(
     if report is None or (report.error and settings.llm_disabled()):
         mined.deferred = mined.stop = "no_model"  # a wait, not a try: the document is unmined
         return False
-    if report.label_wait is not None:
+    if report.label_wait:
         # A wait, not a try: the label its decisions take can be neither stored nor read
         # yet, so the document stays unmined. The source's turn stops unless the wait is
         # of the document's own label: one of its namespace holds for every document.
-        mined.deferred = f"label:{report.label_wait.extra.get('reason', '')}"
+        mined.deferred = f"label:{report.label_wait}"
         return report.label_wait_own
     if report.held is not None or report.write_stopped:
         # A wait, not a try: the document stays unmined, what it wrote stays, and the

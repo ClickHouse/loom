@@ -18,7 +18,7 @@ from __future__ import annotations
 import ast
 import functools
 import re
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from pathlib import Path
 
 from server.core import label_scope
@@ -332,6 +332,36 @@ def constants(tree: ast.Module) -> dict[str, str]:
             if alias.name in held:
                 out[alias.asname or alias.name] = held[alias.name]
     return out
+
+
+@functools.cache
+def _insert_constants(rel: str) -> frozenset[str]:
+    """The names of the string constants at the top of the module at `rel` that hold an
+    INSERT; the module is parsed only when its text names one."""
+    path = ROOT / rel
+    if not path.is_file() or "INSERT" not in (source := path.read_text()):
+        return frozenset()
+    return frozenset(
+        name for name, value in _assigned(ast.parse(source)).items() if "INSERT" in value
+    )
+
+
+def may_insert(source: str, imports: Iterable[tuple[str, str | None]]) -> bool:
+    """Whether `statements` may find an insert in the module of `source`, which imports
+    `imports` (each a module and the name taken from it, None for the module itself): its
+    text names an insert, or it imports a server module's constant that holds one, which
+    it may run by name (`constants`). A walk skips the search in the other modules."""
+    if "insert" in source or "INSERT" in source:
+        return True
+    return any(
+        name is not None
+        and module.startswith("server")
+        and any(
+            name in _insert_constants(f"{module.replace('.', '/')}{end}")
+            for end in ("/__init__.py", ".py")
+        )
+        for module, name in imports
+    )
 
 
 def text(node: ast.AST, consts: Mapping[str, str]) -> str:
