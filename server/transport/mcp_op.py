@@ -523,6 +523,10 @@ _INSTEAD: dict[str, str] = {
         "their own credential",
         "the CLI's `loom call` with this operation, the answer's run id and the label",
     ),
+    "assistant.feedback.close": person_decision(
+        "on the dashboard's Review queue → Reports → Answers → Close, which a namespace admin uses",
+        "the CLI's `loom call` with this operation, the run id and the labeler",
+    ),
     "assistant.feedback.list": operator_read(
         "over HTTP or an SDK, where a namespace admin lists the labels people gave its "
         "assistant answers",

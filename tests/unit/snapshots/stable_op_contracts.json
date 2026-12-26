@@ -1707,6 +1707,18 @@
       "object"
      ]
     },
+    "answer_report": {
+     "required": false,
+     "type": [
+      "boolean"
+     ]
+    },
+    "drafts_opened": {
+     "required": false,
+     "type": [
+      "integer"
+     ]
+    },
     "label": {
      "enum": [
       "correct",

@@ -1633,6 +1633,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["namespace", "org"],
         &[],
     ),
+    ("assistant.feedback.close", true, false, &["org"], &[]),
     (
         "decision.record",
         true,
@@ -16726,6 +16727,47 @@ impl AssistantAskInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AssistantFeedbackCloseOutput {
+    pub closed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AssistantFeedbackCloseInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub run_id: String,
+    pub labeler: String,
+}
+impl AssistantFeedbackCloseInput {
+    pub fn new(run_id: impl Into<String>, labeler: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            run_id: run_id.into(),
+            labeler: labeler.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<AssistantFeedbackCloseOutput>, crate::CallFailure> {
+        client
+            .call("assistant.feedback.close", &self, options)
+            .await
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum EffectiveLabelLabelerKind {
@@ -16770,6 +16812,8 @@ pub struct AnswerLabelItem {
     pub note_withheld: bool,
     #[serde(default = "default_answer_label_item_closed")]
     pub closed: bool,
+    #[serde(default = "default_answer_label_item_waiting")]
+    pub waiting: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -16902,6 +16946,12 @@ pub struct AssistantFeedbackListInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub open_only: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub limit: Option<Integer>,
     #[serde(
         default,
@@ -16933,6 +16983,7 @@ impl AssistantFeedbackListInput {
             labeler_kind: None,
             run_id: None,
             include_notes: None,
+            open_only: None,
             limit: None,
             cursor: None,
             include_per_item: None,
@@ -16988,6 +17039,10 @@ impl AssistantFeedbackListInput {
     }
     pub fn include_notes(mut self, include_notes: bool) -> Self {
         self.include_notes = Some(include_notes);
+        self
+    }
+    pub fn open_only(mut self, open_only: bool) -> Self {
+        self.open_only = Some(open_only);
         self
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
@@ -17046,6 +17101,10 @@ pub struct AssistantFeedbackSubmitOutput {
     pub label: AssistantFeedbackSubmitOutputLabel,
     pub labeler_kind: AssistantFeedbackSubmitOutputLabelerKind,
     pub recorded_at: String,
+    #[serde(default = "default_assistant_feedback_submit_output_drafts_opened")]
+    pub drafts_opened: Integer,
+    #[serde(default = "default_assistant_feedback_submit_output_answer_report")]
+    pub answer_report: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -164151,6 +164210,9 @@ fn default_answer_label_item_note_withheld() -> bool {
 fn default_answer_label_item_closed() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_answer_label_item_waiting() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_answer_feedback_item_cited_items() -> Vec<AnswerCitedItem> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -164165,6 +164227,12 @@ fn default_assistant_feedback_list_output_items() -> Vec<AnswerFeedbackItem> {
 }
 fn default_assistant_feedback_list_output_next_cursor() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_assistant_feedback_submit_output_drafts_opened() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_assistant_feedback_submit_output_answer_report() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_audit_list_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

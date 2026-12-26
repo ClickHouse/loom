@@ -4756,6 +4756,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::AssistantFeedbackListOutput>, crate::CallFailure> {
         self.call("assistant.feedback.list", &request, options)
     }
+    /// Call `assistant.feedback.close`.
+    pub fn assistant_feedback_close(
+        &self,
+        request: crate::AssistantFeedbackCloseInput,
+    ) -> Result<crate::AssistantFeedbackCloseOutput, crate::Error> {
+        self.assistant_feedback_close_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `assistant.feedback.close` with per-request options and metadata.
+    pub fn assistant_feedback_close_with_options(
+        &self,
+        request: crate::AssistantFeedbackCloseInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::AssistantFeedbackCloseOutput>, crate::CallFailure> {
+        self.call("assistant.feedback.close", &request, options)
+    }
     /// Call `decision.record`.
     pub fn decision_record(
         &self,

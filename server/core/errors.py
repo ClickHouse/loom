@@ -961,8 +961,10 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     person's: only a team row or the caller's own is set aside, whatever the caller's
     role. Every op answers it with `reason: subject_refused` when the subject a trusted
     caller acts for is refused (revoked, deprovisioned, or an `sa:` subject naming no
-    active bot). The assistant answers it with `reason`: `org_wide` for an org-wide token,
-    `narrowed` for a token whose reads are narrower than its namespace,
+    active bot). `assistant.feedback.close` answers it with `reason: note_unreadable` to an
+    admin of the answer's namespace who does not read every namespace the answer read,
+    naming none of them. The assistant answers it with `reason`: `org_wide` for an
+    org-wide token, `narrowed` for a token whose reads are narrower than its namespace,
     `token_expires_soon` (with `left_s`) for a token that expires sooner than an answer
     may run, and `no_read` for a caller that cannot read the namespace.
     `grants.create` of `public` answers it with `reason: public_grant_admin` to an admin of
@@ -2039,11 +2041,12 @@ class ErasureRunningError(LoomServerError):
     namespace's sources. Retry once the erasure finishes (`erasure.status`). A knowledge
     report or a correction is refused the same way while an erasure that reaches the row,
     its namespace's or one of the people it names, is unfinished or finished after the
-    request began, and a live source's add, rotate or remove while an erasure of its
-    namespace is. `knowledge.suites.decision_label` answers it while an erasure of the
-    namespace, of a sampled item's namespace or of the person who drew the items is
-    unfinished or finished after the request began, when the action would pin an item
-    again or mark it drifted: that row copies the item row the erasure may have taken."""
+    request began; so is an answer report's close while one that deletes its label is,
+    and a live source's add, rotate or remove while an erasure of its namespace is.
+    `knowledge.suites.decision_label` answers it while an erasure of the namespace, of a
+    sampled item's namespace or of the person who drew the items is unfinished or
+    finished after the request began, when the action would pin an item again or mark it
+    drifted: that row copies the item row the erasure may have taken."""
 
     code = "ERASURE_RUNNING"
     status_code = 409

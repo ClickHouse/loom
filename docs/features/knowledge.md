@@ -11549,6 +11549,13 @@ version they read; `ask-evidence`, `dismiss` and `reopen` need `--reason`.
 `loom reports evidence <report_id> --namespace <ns> --run <run_id>` adds a reference, and
 `loom reports file` files a report.
 
+A person who labels an assistant answer `wrong` files one open `incorrect` report on each
+memory and document the answer cited that its reads verified and that still holds the
+cited version, in the namespace that holds it. The server files these under its own actor
+`process:answer-feedback` with the person as reporter, so they list as the person's
+reports, and the problem text names the answer's run
+([answer feedback](../architecture/assistant.md#review-drafts-and-answer-reports)).
+
 `knowledge.reports.list` with `group_by: ["target"]` answers the revisions the reports
 are about in place of the reports: one row for each revision of a memory row or a
 document copy, with how many reports, distinct reporters and distinct runs name it and

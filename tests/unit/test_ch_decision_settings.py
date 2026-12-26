@@ -3488,6 +3488,10 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "decision label scan": lambda c: decision_strata_store.claim_scan(
         "acme", "policies", "t1", kind="labelling", labeller="ana@example.com", seed=7
     ),
+    # Whether a close settles an answer report is decided on the label it reads.
+    "answer label lookup": lambda c: feedback_store.label_of(
+        "acme", "assistant-" + "0" * 32, "ada@example.com", retention=365
+    ),
     # A grant of a collection to the public confirms only its caller's own dry run, and
     # never a collection whose directory row says restricted.
     "public grant confirm's dry run record": lambda c: public_previews.recorded(

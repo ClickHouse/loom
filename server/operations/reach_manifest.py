@@ -20,6 +20,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "sdk_example",
     ),
+    "assistant.feedback.close": (
+        "sdk_method",
+        "dashboard",
+    ),
     "assistant.feedback.list": (
         "sdk_method",
         "dashboard",

@@ -168,12 +168,16 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // `agent`, and a navigation keeps the keys its destination owns. `filed=me` turns the
   // Reports tab's Filed by me filter on as it opens, as a sent removal request's toast asks.
   // The Link audits tab carries the extractor picked (`audit_source`, `audit_extractor`).
+  // `reports_view=answers` is the Reports tab's Answers view (the root address's `view`
+  // names a page), and `answer_run` the answer it is filtered to: Runs owns `run`.
   "admin:review_queue": [
     "tab",
     "key",
     "source_uri",
     "report",
     "filed",
+    "reports_view",
+    "answer_run",
     "correction",
     "for_report",
     ...STEWARDSHIP_ITEM_KEYS,
@@ -461,6 +465,10 @@ export const SWITCH_CLEARS = [
   "run",
   // The namespace of the open run, when it is not the page's.
   "run_namespace",
+  // The answer the Reports tab's Answers view is filtered to, and that view: another
+  // namespace's Reports opens as its own counts say.
+  "answer_run",
+  "reports_view",
   "suite",
   "agent",
   "served_key",
