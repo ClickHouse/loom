@@ -320,9 +320,31 @@ settings:
   # [restart]
   # vector_codec_required: false
 
-  # Over-fetch for the codes-first read: stage 1 keeps LIMIT × this by code distance,
-  # stage 2 rescores. Only read when the codes setting is sent. [restart]
-  # vector_search_quantized_fetch_multiplier: 3.0
+  # Shortlist of a codes-first scan of document chunks, 1 to 100: the codes keep LIMIT ×
+  # this rows, at least vector_search_quantized_min_shortlist, which are rescored at
+  # full precision. A leg that sends its own shortlist keeps it. [live]
+  # vector_codes_first_multiplier_documents: 5.0
+
+  # Shortlist of a codes-first scan of memories, 1 to 100, as for documents. [live]
+  # vector_codes_first_multiplier_memory: 5.0
+
+  # Shortlist of a codes-first scan of a code branch's chunks, summaries and answers, 1
+  # to 100, as for documents. [live]
+  # vector_codes_first_multiplier_code: 5.0
+
+  # Shortlist of a codes-first scan of conversations and session summaries, 1 to 100, as
+  # for documents. [live]
+  # vector_codes_first_multiplier_conversations: 5.0
+
+  # Shortlist of a codes-first scan of entities, 1 to 100, as for documents. [live]
+  # vector_codes_first_multiplier_entities: 5.0
+
+  # Shortlist of a codes-first scan of tracker items, 1 to 100, as for documents. [live]
+  # vector_codes_first_multiplier_tracker: 5.0
+
+  # Shortlist of a codes-first scan of categories and query nodes, 1 to 100, as for
+  # documents. [live]
+  # vector_codes_first_multiplier_other: 5.0
 
   # Fewest rows a codes-first read rescores when LIMIT × multiplier is fewer; 0 = no
   # floor. At most 1000, ClickHouse's largest multiplier, which a LIMIT 1 read needs.
@@ -1409,6 +1431,11 @@ settings:
   # continued (`run.begin` `parent_run`), and an older one reads as unknown. Rows carry
   # their expiry from the write, so a change applies to rows written after it. [live]
   # run_reads_retention_days: 30
+
+  # Seconds a per-item read counts toward the writes of its reader's sign-in session,
+  # bot or token outside the runs that read it. A run counts its reads while it lasts.
+  # [live]
+  # labels_token_run_window_s: 28800
 
   # Namespaces one write's label may name after its removals (the target, its default
   # label, what the public or everyone in the org reaches). A wider label is refused
@@ -3882,13 +3909,14 @@ settings:
   # knowledge_vector_index_min_chunks: 200000
 
   # The default vector search method of documents: `exact`, `codes_first`, `hnsw` or
-  # `ivf` (`ivf` once every live process serves it). Reported only: a search reads the
-  # namespace's `method` row, brute force with none, and no build begins from it. [live]
+  # `ivf` (`ivf` once every live process serves it). A search ranks a namespace with no
+  # `method` row by it, and `hnsw` or `ivf` by the scan: no build begins from it. [live]
   # vector_method_default_documents: "hnsw"
 
   # The default vector search method of memories: `exact` or `codes_first` (exact on a
-  # table without a codec). Only the write-time conflict check's candidate read takes
-  # it, for a namespace with no `method` row; no search reads it. [live]
+  # table without a codec). The main fact leg reads codes first unless it is `exact`,
+  # and the write-time conflict check's candidate read takes it for a namespace with no
+  # `method` row. [live]
   # vector_method_default_memory: "codes_first"
 
   # The default vector search method of a code branch's chunks, summaries and answers:
@@ -3953,6 +3981,29 @@ settings:
   # The scan threshold of categories and query nodes, 10,000 to 50,000,000. Reserved:
   # nothing reads it yet. [live]
   # vector_method_threshold_other: 1070000
+
+  # Candidates an HNSW graph keeps while a search walks it, 16 to 10,000; a read that
+  # asks for more candidates keeps that many. [live]
+  # vector_hnsw_ef_search: 256
+
+  # Candidates a search through an HNSW graph, or through an `ivf` namespace's clusters,
+  # asks for per row it serves, 1 to 100, and at least 60, each rescored at full
+  # precision. [live]
+  # vector_hnsw_rescore_multiplier: 8.0
+
+  # Share of a namespace's graph rows, above 0 and at most 1, that a search's filters
+  # and the label removals it does not hold must leave for the graph to serve it; a
+  # smaller share is ranked by the namespace's scan. [live]
+  # vector_filter_postfilter_min_share: 0.3
+
+  # How many times its candidates, 1 to 100, a graph read under a filter, or under label
+  # removals counted to hide rows, asks for. [live]
+  # vector_filter_fetch_multiplier: 10.0
+
+  # Most candidates a search asks of an HNSW graph, 100 to 10,000; a filtered read asks
+  # for at most this many. A search whose page needs more is ranked by the scan, and
+  # reads no `ivf` namespace's clusters and no namespace's coded copy either. [live]
+  # vector_index_candidate_ceiling: 1000
 
   # Seconds a replaced chunk version of a document of class `imported` is kept before
   # knowledge_retired_purge deletes it (a deleted one's, at least 90 days after the
@@ -4765,6 +4816,22 @@ settings:
   # retired longer ago reads as absent. [live]
   # knowledge_entity_catalog_history_days: 180
 
+  # Seconds between refreshes of each entity catalogue a live source's approved spec
+  # declares, 300 to 86,400. The worker checks every minute which catalogues are due, so
+  # a change applies at the next check; a failed run also waits this long. [live]
+  # knowledge_entity_catalog_refresh_s: 3600
+
+  # A catalogue partition whose refreshed row count falls below this share of its last
+  # accepted count is held: its previous records stay current until a namespace admin
+  # confirms the new count (`live.catalogue.confirm`) or agreeing runs do. 0 never
+  # holds. [live]
+  # knowledge_entity_catalog_partition_keep_ratio: 0.5
+
+  # Later refreshes that agree with a held partition's proposed count (within 1% or one
+  # row) and confirm it without an admin, 0 to 10. 0: only a namespace admin confirms.
+  # [live]
+  # knowledge_entity_catalog_auto_confirm_runs: 0
+
   # Open entity suggestions kept per namespace, 100 to 1,000,000; past it the oldest
   # open suggestion is dropped and counted. [live]
   # knowledge_entity_suggestions_max: 10000
@@ -4849,6 +4916,25 @@ settings:
   # The distinct sample addresses each group of a source's unresolved-reference report
   # lists (knowledge.source.list with `unresolved`), 0 to 200; 0 lists none. [live]
   # knowledge_unresolved_samples_max: 20
+
+  # --- unfurled links ---
+
+  # Links of one item's text a source unfurls, 0 to 20; 0 turns unfurl off for every
+  # source. A source may set less, never more. [live]
+  # knowledge_unfurl_links_per_item_max: 3
+
+  # Seconds the fetches of one item's links may take together, 1 to 30. A source may set
+  # less, never more. [live]
+  # knowledge_unfurl_timeout_s: 10
+
+  # Characters kept of one fetched page, 1,000 to 100,000. A source may set less, never
+  # more. [live]
+  # knowledge_unfurl_max_chars: 10000
+
+  # Comma-separated hosts or IP literals, no port, that unfurl may reach on a private
+  # address and over http on any port; list only a host that serves nothing else. "" =
+  # none. [restart]
+  # knowledge_unfurl_private_hosts: ""
 
   # ===== The live broker: legs read from upstreams at request time =====
 
@@ -5215,6 +5301,17 @@ settings:
   # reads more. At least the 10 peers it weighs; a higher value costs both reads more.
   # [live]
   # memory_conflict_candidates_max: 50
+
+  # Earlier notes near a new one that a memory.set waiting for its verdict (every call
+  # over MCP) lists in `older`, for an agent to update those the new note makes untrue.
+  # 0: none, and their read is not sent. [live]
+  # memory_set_older_max: 5
+
+  # How many writes of new keys a process may have answered, or be storing, before their
+  # verdict under ClickHouse alone: each counts from before its insert until its check
+  # ends. A write past it waits for its verdict, so a writer faster than the checks is
+  # slowed. 0: every write waits. [live]
+  # memory_set_verdict_steps_max: 64
 
   # The conflict resolver: a leader-only worker that judges each write marked for it (a
   # live peer of its type at cosine >= memory_conflict_resolver_min_similarity, or
@@ -6047,7 +6144,8 @@ settings:
   # memory_entity_extract_parse_fail_max: 3
 
   # Seconds facts.traverse waits, when it starts, for the graph projections of its
-  # namespace still in flight in this process and the others. [live]
+  # namespace still in flight in this process and the others, and for the conflict
+  # verdicts this process reaches after its memory.set answers. [live]
   # memory_facts_projection_wait_s: 3.0
 
   # Seconds after which a failed namespace-health lookup is retried (never later than
@@ -6850,17 +6948,6 @@ settings:
   # best cosine among returned rows. [live]
   # memory_search_abstain_top_sim_scope: "first"
 
-  # Codes-first main fact leg (`vector_search_use_quantized_codes = 1`), safe only while
-  # loom.memory_embeddings has no patch part (ClickHouse skips the lazy rescore under
-  # patch parts). "auto" follows a 60 s system.parts probe (gauge
-  # loom.memory_embeddings.patch_parts); "on" / "off" pin it. The setting ships only
-  # where the replica probe finds it. [live]
-  # memory_search_fact_codes_first: "auto"
-
-  # Over-fetch of the codes pass on the main leg; x1 is too low (it changes the top-10
-  # on a quarter of queries). [live]
-  # memory_search_fact_codes_fetch_multiplier: 3.0
-
   # Vector rows a namespace holds past which a bm25_hybrid search that reads it whole
   # takes its fact rows codes first, where that table's fact reads are codes first; 0 =
   # off. [live]
@@ -7483,11 +7570,11 @@ settings:
   # /v1/health. Empty in a source run. [restart]
   # build_commit: ""
 
-  # This deployment's environment tier. A document source of another tier needs a
-  # namespace admin's override reason to be added, and does not sync while its tier and
-  # this one differ without an override for the pair. '' runs no check, which each
-  # source's tier_check reports (docs/architecture/security.md#environment-tiers).
-  # [live]
+  # This deployment's environment tier. A document source or a live source of another
+  # tier needs a namespace admin's override reason to be added; a document source does
+  # not sync, and a live source serves no call, while its tier and this one differ
+  # without an override for the pair. '' runs no check, which each source's tier_check
+  # reports (docs/architecture/security.md#environment-tiers). [live]
   # environment_tier: ""
 
   # Flush cadence of the loom.events queue (budget violations); also the visibility

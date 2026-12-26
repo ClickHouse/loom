@@ -20,6 +20,9 @@ worker's original is the file it uploaded under its turn's claim, stored where t
 lives, and its transcript is written as the worker's put writes a copy (`TableMedia`). A recording's
 copy carries the revision `stt:<start>`, so the store's own transcript, once it comes,
 replaces it; a Drive file's copy keeps the file's revision, and a new revision is a new job.
+A run on a source its environment tier holds, or one paused (a native source by its row,
+an assignment by its config), reads and writes nothing: the job waits until the source is
+released (`_source_of`).
 """
 
 from __future__ import annotations
@@ -53,7 +56,7 @@ from server.core.errors import (
 )
 from server.core.leases import LeaseBusy, LeaseLost
 from server.core.naming import is_mirror_name
-from server.knowledge.app import ingest_jobs, mirrors, source_controls, source_draw
+from server.knowledge.app import ingest_jobs, mirrors, source_controls, source_draw, source_tiers
 from server.knowledge.app import media as app_media
 from server.knowledge.app import source_gdrive_items as gdrive_items
 from server.knowledge.app import sources as source_ops
@@ -64,6 +67,7 @@ from server.knowledge.domain.assigned_source import (
     assigned_uri,
     decode_assigned_source,
 )
+from server.knowledge.domain.coverage_state import admin_paused
 from server.knowledge.domain.discussion import DiscussionItem, ItemMeta
 from server.knowledge.domain.extract.artifact import Coverage
 from server.knowledge.domain.ingest_states import OPEN_STATES, JobFailed
@@ -136,9 +140,9 @@ class SourceMediaGone(Exception):
 
 
 class SourceBusy(Exception):
-    """The source cannot take the copy now: its turn lease is held, its gate is blocked, a
-    governance read failed, its org has no room or its credential's checkout did not
-    answer. The job waits; nothing is written."""
+    """The source cannot take the copy now: its environment tier holds it or it is paused,
+    its turn lease is held, its gate is blocked, a governance read failed, its org has no
+    room or its credential's checkout did not answer. The job waits; nothing is written."""
 
 
 class Deferred(Exception):
@@ -536,7 +540,9 @@ async def _write_original(
     same bytes); else the transcript, laid out with the participants the put named (no
     labelled speaker is tied to one), suppressed and relabelled as a transcript put's
     (`discussion_writes.suppressed_for_write`), written as the put's copy (`write_copy`)
-    with what transcribed it and the label the put computed. A copy over the source's cap,
+    with what transcribed it and the label the put computed, the pages its links point to
+    quoted after it under the source's unfurl option, less each the keep-out entries read
+    for its own text hold. A copy over the source's cap,
     or whose embedding the model gateway refused, waits: either can clear; an embedding
     call not sent for its endpoint fails the job."""
     from server.knowledge.app import discussion_writes, screening, source_exclusions, suppression
@@ -584,7 +590,8 @@ async def _write_original(
     item = DiscussionItem(meta, title, converted.text, converted.turn_map, {})
     suppressed = await discussion_writes.suppressed_for_write(src, item)
     written = suppressed.result.item
-    if await suppression.kept_out_by_store(org, src.namespace, address, title, written.text):
+    erased = await suppression.erased_whole_at(org, src.namespace, address)
+    if await erased.kept_out_by(address, title, written.text) is not None:
         return "refused"
     access_json = str(options.get("access_json") or "")
     copy = turns.Copy(
@@ -606,9 +613,12 @@ async def _write_original(
         max_documents=config.max_documents,
         now=utc_now(),
         label=LabelSet.from_json(options["label"]),
+        unfurl=turns.unfurl_option(src, controls),
     )
     try:
-        status = await turns.write_copy(writer, copy, turn_map=written.turn_map)
+        status = await turns.write_copy(
+            writer, copy, quoting=(address, erased), turn_map=written.turn_map
+        )
     except (SourceAddressTakenError, ChecksRequiredError, ValidationError) as e:
         log.info(
             "knowledge.source.media: a worker original's copy was refused: "
@@ -760,15 +770,27 @@ def _adapter(ref: MediaSourceRef) -> MediaSource:
 
 
 async def _source_of(job: Mapping[str, Any], ref: MediaSourceRef) -> KnowledgeSource:
+    """The job's source as registered now (`_registered`), on which both of a job's steps
+    run, the media read (`opened`) and the write (`write_job`), whatever its kind.
+    SourceBusy while its environment tier holds it (`source_tiers.held`) or an
+    administrator paused it (`coverage_state.admin_paused`: a native source by its row, an
+    assignment by its config), the two that stop its sync turns and a worker's claims:
+    the job waits, with nothing read or written."""
+    src = await _registered(job, ref)
+    if admin_paused(src) or source_tiers.held(src):
+        raise SourceBusy()
+    return src
+
+
+async def _registered(job: Mapping[str, Any], ref: MediaSourceRef) -> KnowledgeSource:
     """The job's source as registered now. SourceGone (`source_sync.SourceGone`) when it is
     gone, replaced, of another kind or a worker's (but for a worker original's job, whose
     source must still be assigned with its copies where the job lives), when it no longer
-    transcribes the job's
-    media (`transcribe` turned off, the job's kind dropped from a Drive `include`), or
-    when it no longer keeps its copies where the job lives: a job in a mirror needs the
-    source still mirrored into that live mirror (a replaced mirror goes with its erasure),
-    and a job in a namespace a source that is not mirrored (an audience change adds the
-    source again)."""
+    transcribes the job's media (`transcribe` turned off, the job's kind dropped from a
+    Drive `include`), or when it no longer keeps its copies where the job lives: a job in
+    a mirror needs the source still mirrored into that live mirror (a replaced mirror goes
+    with its erasure), and a job in a namespace a source that is not mirrored (an audience
+    change adds the source again)."""
     from server.knowledge.app.source_sync import SourceGone  # it imports this module
 
     org, held = str(job["org"]), str(job["namespace"])
@@ -807,29 +829,37 @@ async def _source_of(job: Mapping[str, Any], ref: MediaSourceRef) -> KnowledgeSo
     return dataclasses.replace(fresh, mirror=held)
 
 
-@contextlib.asynccontextmanager
-async def opened(job: Mapping[str, Any], ref: MediaSourceRef) -> AsyncIterator[SourceStream]:
-    """The source media of a job: the source read again (SourceMediaGone when it was
-    removed), then its kind's adapter's stream. A kind with no adapter fails
-    `unsupported_source` before any read."""
+async def require_source(job: Mapping[str, Any], ref: MediaSourceRef) -> KnowledgeSource:
+    """The job's source read again (`_source_of`), before its media opens (`opened`) and by
+    a run that finds its route down (`ingest_run._route_down_wait`): SourceMediaGone when
+    it was removed, SourceBusy while its tier holds it or it is paused. A kind with no
+    adapter fails `unsupported_source` before any read."""
     from server.knowledge.app.source_sync import SourceGone  # it imports this module
 
-    adapter = _adapter(ref)
+    _adapter(ref)
     try:
-        src = await _source_of(job, ref)
+        return await _source_of(job, ref)
     except SourceGone as e:
         raise SourceMediaGone() from e
-    async with adapter.open(src, ref, job=job) as stream:
+
+
+@contextlib.asynccontextmanager
+async def opened(job: Mapping[str, Any], ref: MediaSourceRef) -> AsyncIterator[SourceStream]:
+    """The source media of a job: the source read again (`require_source`), then its
+    kind's adapter's stream."""
+    src = await require_source(job, ref)
+    async with _adapter(ref).open(src, ref, job=job) as stream:
         yield stream
 
 
 async def write_job(job: Mapping[str, Any], stored: Callable[[], Awaitable[bytes]]) -> Outcome:
     """The ingest queue's step for a source media job with a transcript, which `stored`
-    reads: the source read again, then its kind's adapter's write under the source's turn
-    lease and gate (`_write_turn`; a worker original's adapter takes the lease itself),
-    the transcript read only once the source can take the copy. SourceMediaGone when the
-    source or the item is gone; a kind with no adapter fails `unsupported_source`, and a
-    transcript the upload form refuses `invalid_artifact`."""
+    reads: the source read again (SourceBusy while its tier holds it or it is paused), then
+    its kind's adapter's write under the source's turn lease and gate (`_write_turn`; a
+    worker original's adapter takes the lease itself), the transcript read only once the
+    source can take the copy. SourceMediaGone when the source or the item is gone; a kind
+    with no adapter fails `unsupported_source`, and a transcript the upload form refuses
+    `invalid_artifact`."""
     ref = media_source_of(job)
     adapter = _adapter(ref)
     record = app_media.media_job(job)
@@ -1122,6 +1152,7 @@ __all__ = [
     "media_source_of",
     "opened",
     "queue_item",
+    "require_source",
     "submit",
     "transcribed_metadata",
     "transcribes",

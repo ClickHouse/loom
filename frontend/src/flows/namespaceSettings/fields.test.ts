@@ -10,6 +10,7 @@ import {
   countWords,
   holdsEvery,
   previewChanged,
+  previewExpired,
   previewCounts,
   saveFields,
   SETTING_FIELDS,
@@ -132,15 +133,23 @@ describe("previewCounts", () => {
   });
 });
 
-describe("previewChanged", () => {
+describe("previewChanged and previewExpired", () => {
   const refusal = (reason: string) =>
     new ApiError({ status: 409, code: "PRECONDITION_FAILED", message: "changed", detail: { reason } });
 
   // Fails when a stale preview is not told apart from another 409 of the same code.
   it("is the 409 PRECONDITION_FAILED whose reason is preview_changed", () => {
     expect(previewChanged(refusal("preview_changed"))).toBe(true);
+    expect(previewChanged(refusal("preview_required"))).toBe(false);
     expect(previewChanged(refusal("unverified"))).toBe(false);
     expect(previewChanged(new ApiError({ status: 422, code: "PRECONDITION_FAILED", detail: {} }))).toBe(false);
+  });
+
+  // Fails when a confirm whose dry run the server no longer holds is not offered it again.
+  it("tells a dry run the server no longer holds apart as preview_required", () => {
+    expect(previewExpired(refusal("preview_required"))).toBe(true);
+    expect(previewExpired(refusal("preview_changed"))).toBe(false);
+    expect(previewExpired(new ApiError({ status: 422, code: "PRECONDITION_FAILED", detail: {} }))).toBe(false);
   });
 });
 

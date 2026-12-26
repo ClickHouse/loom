@@ -33,7 +33,7 @@ describe("model memory metadata", () => {
     );
     expect(calls[0]).toMatchObject({
       op: "memory.set",
-      body: { files, tags: ["repo:test"], source_resource_id: "src/app.py:8" },
+      body: { files, tags: ["repo:test"], source_resource_id: "src/app.py:8", wait_for_verdict: true },
     });
     expect(result).toMatchObject({ stored: true, code_state: "unresolved" });
   });

@@ -737,8 +737,9 @@ class KnowledgeSourceWorkerTableContract(BaseModel):
     )
     deletion_mode: Literal["column", "snapshot", "listing"] = Field(
         ...,
-        description="How a document goes: a row marked deleted, a row no longer in the "
-        "table, or a document a complete listing no longer names.",
+        description="How a document goes: a row marked deleted, or private under a profile "
+        "without allow_private; a row no longer in the table; or a document a complete "
+        "listing no longer names.",
     )
     permission_lag_s: int | None = Field(
         None,
@@ -759,17 +760,19 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
     worker subject, and nothing is written. A commit whose `seq` is not above the turn's
     last one changes nothing and answers `ok`, so a retry is safe. `observations` name
     documents the upstream no longer serves: the source's copy of each is retired before
-    the checkpoint is stored. An `absent` one is accepted only in a `full` turn of a
-    `listed` source, with `listing: complete`, no `error` and `counts.listed` above 0;
-    anywhere else the whole commit is refused. When the turn's absent total
-    (`counts.absent`, or the `absent` observations sent so far when that is larger) is
-    over the deployment's `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX` of a source of 20
-    copies or more, the commit's `absent` observations retire nothing, the commit is
-    recorded and the answer's `absent_held` is that total, until
+    the checkpoint is stored, or, on a last commit with `error: access_revoked`, with
+    the source's other copies once the commit is recorded. An `absent` one is accepted
+    only in a `full` turn of a `listed` source, with `listing: complete`, no `error` and
+    `counts.listed` above 0; anywhere else the whole commit is refused. When the turn's
+    absent total (`counts.absent`, or the `absent` observations sent so far when that is
+    larger) is over the deployment's `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX` of a source
+    of 20 copies or more, the commit's `absent` observations retire nothing, the commit
+    is recorded and the answer's `absent_held` is that total, until
     `knowledge.source.sync_now` with `accept_absent` accepts the loss for one turn.
-    Legal holds that cannot be read, or a hold placed while the commit runs, keep a
-    reported copy and refuse the commit with 503 HOLDS_UNREADABLE, and no checkpoint is
-    stored. `error: access_revoked` retires every copy of the source."""
+    Legal holds that cannot be read, or a hold placed since its read, keep a reported
+    copy and refuse the commit with 503 HOLDS_UNREADABLE, and no checkpoint is stored,
+    except on a last commit with `error: access_revoked`, which retires every copy of
+    the source and is recorded while the holds are unread."""
 
     model_config = _PRIVATE
 

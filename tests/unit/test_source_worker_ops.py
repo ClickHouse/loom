@@ -73,6 +73,7 @@ from server.knowledge.domain.assigned_source import (
 )
 from server.knowledge.domain.document_gate import HeldDocument
 from server.knowledge.domain.legal_holds import HoldsUnreadable, unreadable_message
+from server.knowledge.domain.source_unread import Summary
 from server.knowledge.domain.sources import CHECKS_HELD_SHOWN, NAMESPACE_ACCESS, KnowledgeSource
 from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import documents as documents_repo
@@ -1207,14 +1208,18 @@ def test_any_rewrite_of_the_source_row_ends_the_turn(world: _World) -> None:
 
 def test_a_turn_ends_at_its_bound(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when a commit lands after the turn's bound, an unreadable lease row is read
-    as a held one, or the turn that lapsed leaves no failed pass with its counts and its
-    listing's estimate."""
+    as a held one, the turn that lapsed leaves no failed pass with its counts and its
+    listing's estimate, or its successful fold is counted as `unfolded`."""
     recorded: list[Any] = []
+    counted: list[tuple[str, int]] = []
 
     async def record(records: list[Any]) -> None:
         recorded.extend(records)
 
     monkeypatch.setattr(turns.source_passes, "record", record)
+    monkeypatch.setattr(
+        turns.metrics, "record_source_pass_records", lambda r, n: counted.append((r, n))
+    )
     world.assign()
     claim = _claim().claim
     world.tick(BOUND)
@@ -1249,6 +1254,8 @@ def test_a_turn_ends_at_its_bound(world: _World, monkeypatch: pytest.MonkeyPatch
     assert one.total_estimate == 9
     assert one.started_at.isoformat() == lapsed["turn_started_at"]
     assert (one.ended_at - one.started_at).total_seconds() >= BOUND
+    # `unfolded` counts failed folds alone.
+    assert all(result != "unfolded" for result, _ in counted)
     writes = world.state_writes
     _lost(claim, 4)
 
@@ -1258,6 +1265,36 @@ def test_a_turn_ends_at_its_bound(world: _World, monkeypatch: pytest.MonkeyPatch
     world.turn_holder = unreadable  # type: ignore[method-assign]
     _lost(again.claim)
     assert world.state_writes == writes
+
+
+def test_a_failed_fold_of_a_lapsed_turn_is_counted(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a claim whose fold of a lapsed turn fails answers anything but its
+    claim, or its fold fails with no trace: the listing's progress falls by that turn's
+    counts once the new turn commits, and `loom.source.pass_records` counts the failed
+    fold as `unfolded`."""
+    recorded: list[Any] = []
+    counted: list[tuple[str, int]] = []
+
+    async def record(records: list[Any]) -> None:
+        recorded.extend(records)
+
+    def fails(detail: Any, *, now: Any) -> Any:
+        raise RuntimeError("the fold did not answer")
+
+    monkeypatch.setattr(turns.source_passes, "record", record)
+    monkeypatch.setattr(
+        turns.metrics, "record_source_pass_records", lambda r, n: counted.append((r, n))
+    )
+    world.assign()
+    claim = _claim().claim
+    assert _commit(claim, checkpoint="in time", counts={"listed": 3}).status == "ok"
+    world.tick(BOUND + 1)
+    monkeypatch.setattr(turns.passes, "lapsed", fails)
+    again = _claim()
+    assert again.status == "claimed" and again.source.checkpoint == "in time"
+    assert counted == [("unfolded", 1)] and recorded == []
 
 
 def test_a_replayed_commit_changes_nothing(world: _World) -> None:
@@ -1972,7 +2009,8 @@ def _tokens(limiter: Limiter) -> dict[tuple[str, ...], float]:
 
 def test_a_poll_past_the_burst_is_refused(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when a worker's polls are served without drawing the `source.worker.poll`
-    buckets: a claim names no namespace, so the transport's gate draws none for it."""
+    buckets: a claim skips the gate's namespace check, so the transport draws no namespace
+    bucket for it."""
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
@@ -2198,7 +2236,7 @@ class _Library:
             return None
         bytes_sha256 = json.loads(row["metadata"]).get("source_bytes_sha256", "")
         shown = {"actor": row["actor"], "title": row["title"], "bytes_sha256": bytes_sha256}
-        return shown | self._shown(uri)
+        return shown | self._shown(uri) | {"unfurl_json": str(row.get("unfurl_json") or "")}
 
     def _shown(self, uri: str) -> dict[str, Any]:
         row = self.docs[uri]
@@ -3121,9 +3159,9 @@ def test_a_revocation_retires_outside_the_sources_lease(
         listing="partial",
         observations=[{"document_id": "page-0", "kind": "gone"}],
     )
-    # The observed copy goes before the checkpoint, under the sources lease; the rest
-    # once the state is written and that lease is left, under the turn's own.
-    assert seen == [(True, None, 0, True, ""), (False, "revoked", 1, True, "revoked")]
+    # Every copy, the observed one among them, goes once the state is written and that
+    # lease is left, under the turn's own.
+    assert seen == [(False, "revoked", 1, True, "revoked")]
     commit = OPERATIONS_BY_NAME["knowledge.source.worker.commit"]
     assert commit.shape_budgets_p99_ms["revoked"] > 1000 * turns.REVOKED_RETIRE_SECONDS
     assert answer.retired == 3 and library.copies(src.source_id) == []
@@ -3139,6 +3177,37 @@ def test_a_revocation_retires_outside_the_sources_lease(
     with pytest.raises(asyncio.CancelledError):
         _done(claim, error="access_revoked", listing="partial")
     assert world.detail()["status"] == "revoked" and len(world.queued) == 2
+    assert world.leases == {}
+
+
+def test_a_revoked_last_commit_lands_while_the_holds_are_unread(
+    world: _World, library: _Library, records: Records, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a last commit that reports revoked access is refused because the copies
+    its observations report gone cannot be retired while the legal holds are unread: the
+    `revoked` status, the retirement entry and a rolling source's purge would wait for the
+    holds. Fails too when it retires a copy those holds might keep: every copy stays, and
+    is counted, for the retirement worker, which reads the holds again."""
+    src = world.assign()
+    claim = _claim().claim
+    uris = {library.seed(src.source_id, f"page-{n}") for n in range(2)}
+
+    async def unread(org: str, namespace: str, uris: list[str]) -> dict[str, tuple[int, ...]]:
+        raise HoldsUnreadable("the holds did not answer")
+
+    monkeypatch.setattr(cleanup.legal_holds, "held_documents", unread)
+    answer = _done(
+        claim,
+        error="access_revoked",
+        listing="partial",
+        observations=[{"document_id": "page-0", "kind": "gone"}],
+    )
+    assert (answer.status, answer.retired) == ("ok", 0)
+    assert (world.detail()["status"], world.detail()["retired"]) == ("revoked", 2)
+    ((entry, _),) = world.queued
+    assert (entry.source_id, entry.reason) == (src.source_id, "revoked")
+    assert world.purges == [(src.source_id, "access_revoked")]
+    assert uris <= set(library.docs) and library.deletes == [] and records.deferrals == []
     assert world.leases == {}
 
 
@@ -4194,6 +4263,38 @@ def test_a_turns_last_commit_folds_its_counts_into_the_listing_and_records_its_p
         None,
     )
     assert listing["ended_at"] == "" and recorded[3].total_estimate is None
+
+
+def test_the_commit_that_completes_a_full_listing_records_the_counts_it_did_not_read(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a worker's complete full listing leaves no record of what it did not read,
+    the record holds an address, a partial listing's commit replaces the last record, or
+    the metric counts a record other than once, for the commit that made it."""
+    counted: list[Any] = []
+
+    async def record(records: list[Any]) -> None:
+        pass
+
+    monkeypatch.setattr(turns.source_passes, "record", record)
+    monkeypatch.setattr(turns.source_unread, "recorded", counted.append)
+    world.assign()
+    claim = _claim().claim
+    counts = {"listed": 9, "uploaded": 5, "too_large": 2, "over_budget": 1, "failed": 1}
+    assert _done(claim, counts=counts).status == "ok"
+    detail = world.detail()
+    recorded = detail["unread"]
+    assert recorded["listing_id"] == detail["turn"]
+    shown = {**recorded["shared"]["counts"], **recorded["private"]["counts"]}
+    assert shown == {"too_large": 2, "over_budget": 1}
+    assert recorded["shared"]["person"] == recorded["private"]["person"] == []
+    assert counted == [Summary.of(recorded)]
+    # A listing the worker could not finish leaves the last record as it was.
+    world.tick(INTERVAL)
+    again = _claim().claim
+    counts = {"listed": 3, "too_large": 7}
+    assert _done(again, counts=counts, listing="partial").status == "ok"
+    assert world.detail()["unread"] == recorded and len(counted) == 1
 
 
 def test_a_turn_claimed_with_no_checkpoint_starts_a_new_listing(

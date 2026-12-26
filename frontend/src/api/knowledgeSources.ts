@@ -20,6 +20,7 @@ import type {
   KnowledgeSourceList,
   KnowledgeSourcePauseResult,
   KnowledgeSourceProbe,
+  KnowledgeSourceProgress,
   KnowledgeSourceRate,
   KnowledgeSourceRateBudget,
   KnowledgeSourceRemoveResult,
@@ -139,6 +140,18 @@ export interface KnowledgeSourceUpdateChanges {
    *  override reason that lets one of another tier sync; sent with no other change. */
   tier?: string;
   tier_override_reason?: string;
+  /** A namespace admin's unfurl option, whole, sent with no other change: the hosts whose
+   *  pages the links of the source's items are quoted from, each limit (null takes the
+   *  deployment's) and the key patterns; `{hosts: []}` turns it off. */
+  unfurl?: KnowledgeSourceUnfurlChange;
+}
+
+export interface KnowledgeSourceUnfurlChange {
+  hosts: string[];
+  per_item?: number | null;
+  timeout_s?: number | null;
+  max_chars?: number | null;
+  key_patterns?: string[];
 }
 
 /** What a source's document writes do with a credential-shaped value; "" follows the
@@ -302,6 +315,13 @@ export interface OrgSourceRow {
   /** Seconds since its last successful pass, or since it was registered when none has
    *  succeeded; null when no time is known; absent from an older server. */
   last_success_age_s?: number | null;
+  /** When its first complete listing ended, as `knowledge.source.list` shows the caller in
+   *  its `sync`; "" until then and for a source whose sync it is not shown; absent from an
+   *  older server. */
+  first_full_at?: string;
+  /** How far its current listing has come, as `knowledge.source.list` shows it to the
+   *  caller; null or absent from a server that does not report it. */
+  progress?: KnowledgeSourceProgress | null;
 }
 
 /** The sources of every page of the caller's scope together, whatever the filters. */

@@ -1,0 +1,7 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- knows entity catalogues (`ENTITY_CATALOG_MIGRATION` in
+-- server/knowledge/domain/entity_catalog.py). live.source.set_spec stores a spec's
+-- `catalogues`, namespace.register_ontology stores an entity kind's `live` binding, and the
+-- entity_catalog worker runs, only once every live process runs this version
+-- (`machines.fleet_at`): an older build would approve or rewrite such a spec or kind
+-- without them.

@@ -39,6 +39,7 @@ const bot = pack.agent("assistant");
 await bot.remember("seat_pref", "Prefers an aisle seat on long flights.", {
   userId: "u-42",
   tags: ["travel"],
+  wait_for_verdict: true, // so the search below finds it
 });
 
 // read: semantic search over every agent's memories in the namespace
@@ -644,7 +645,7 @@ import { loomTools } from "@clickhouse/loom/integrations/mastra";
 const tools = loomTools(bot, { userId: "u-42" }); // new Agent({ id, name, model, instructions, tools }) from @mastra/core/agent
 ```
 
-Loom's agent verbs (`AgentTools`) as Mastra tools keyed by name, built with `createTool` from `@mastra/core`, an optional peer dependency (1.83.x, whose dependencies need Node 22.22 or later).
+Loom's agent verbs (`AgentTools`) as Mastra tools keyed by name, built with `createTool` from `@mastra/core`, an optional peer dependency (1.83.x or 1.91.x, whose dependencies need Node 22.22 or later).
 
 `LoomMemoryStorage` implements Mastra's native memory storage domain for one resource:
 

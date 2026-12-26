@@ -242,19 +242,28 @@ Every pass over a source leaves one row in `loom.knowledge_source_passes` per na
 that holds its copies (`server/knowledge/domain/source_passes.py`): a native turn once it
 wrote its state, a worker subject's turn at its last commit, and a worker turn that ran
 past its bound without one, which the source's next claim folds in under the sources
-lease and records as `failed`. A source whose copies live in its namespace's mirror,
-native or assigned, records its counts in a row under the mirror and only its codes and
-times in a row under its own namespace, so no count read off a mirror's copies leaves
-it. The rows are inserted after the turn's leases are released, and only once every live
-replica runs the migration that adds the table, since an older build's namespace erasure
-has no step for it; an insert that fails is logged and counted
-(`loom.source.pass_records`) and never fails the turn. The namespace erasure deletes the
-rows under the namespace and those under its mirrors (`knowledge_source_passes.delete`).
+lease and records as `failed`. A fold that fails is logged and counted
+(`loom.source.pass_records`, `result` `unfolded`) and never fails the claim. The count is
+of failed folds, not of lost turns. A fold whose write was not answered may have landed;
+otherwise the state still names the lapsed turn. A later claim then folds it again if the
+new turn's worker dies before its first commit, and a claim retried after a failure past
+its fold, such as its budget lease, can count the same turn again. Once the new turn
+commits, the lapsed turn's counts are lost: it records no pass, and the listing's
+progress drops its pages and documents. A source whose
+copies live in its namespace's mirror, native or assigned, records its counts in a row
+under the mirror and only its codes and times in a row under its own namespace, so no
+count read off a mirror's copies leaves it. The rows are inserted after the turn's leases
+are released, and only once every live replica runs the migration that adds the table,
+since an older build's namespace erasure has no step for it; an insert that fails is
+logged and counted (`loom.source.pass_records`) and never fails the turn. The namespace
+erasure deletes the rows under the namespace and those under its mirrors
+(`knowledge_source_passes.delete`).
 
 The source's current listing lives in its sync state beside the full-listing time
 (`listing`): in the namespace row, or in the mirror row for a mirrored native source and
 a worker source whose owner's copy the sync keeps. Each turn that ends adds its pages and
-documents, so they only rise within a listing. Only a turn that lists the source from its
+documents, so they only rise within a listing, unless the claim after a lapsed turn fails
+to fold that turn's counts in (above). Only a turn that lists the source from its
 start begins a listing where none runs (`source_passes.begins_listing`): a native turn
 that is full or begins a walk over many turns (`TurnResult.walk_began`), as a Slack
 channel's, a Notion workspace's generation, a GitHub source's first listing, a Linear
@@ -315,6 +324,83 @@ and sync state, and anyone else, a platform admin's narrowed request included, g
 from its card. A source's last good passes go only to a caller shown its `sync` block,
 read from the passes of the last seven days
 ([coverage](../features/knowledge.md#coverage-passes-and-backfill-progress)).
+
+### What Loom has not read
+
+A native turn binds one collector for its listing (`source_unread.collecting`,
+`server/knowledge/app/source_unread.py`), and the turn's readers note into it each item the
+listing saw and did not read, with a reason (`server/knowledge/domain/source_unread.py`):
+
+| Reason                     | Noted by                                                                                                                                                                                                                                                                   |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `excluded`                 | the sync gate, for an item a rule (`rule_id` the rule's id) or the retention (`retention`) keeps out; a Slack turn, for a channel the follow item's patterns refuse (`follow_exclude`); `write_document`, for a document a person erasure's keep-out entry keeps out whole |
+| `not_member`               | a Slack turn, for a channel the app is not in                                                                                                                                                                                                                              |
+| `shared_channel`           | a Slack turn, for a channel shared with another organisation                                                                                                                                                                                                               |
+| `pending_notice`           | a Slack turn, for a followed channel waiting for its notice                                                                                                                                                                                                                |
+| `over_cap`                 | a Slack turn, for a channel past the follow limit; a worker's commit, from its count                                                                                                                                                                                       |
+| `acl_stale`                | a worker's commit, from its count of documents whose access list is older than the source's permission lag, which an assignment that states none takes from `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`                                                                      |
+| `ignored_label`            | a `github` turn, for a listed issue or pull request one of whose labels the repository item's `ignore_labels` names (`label:<name>`, the label as the list holds it)                                                                                                       |
+| `creator_excluded`         | a `notion` workspace turn, for a page whose creator an `exclude_creator` item names (`creator:<index>`, the item's index in the source's items, never the creator's id)                                                                                                    |
+| `too_large`, `over_budget` | a worker's commit, from its counts                                                                                                                                                                                                                                         |
+
+Outside the collector a note does nothing, and a repeated (reason, address) counts once
+while the part remembers fewer than 2,000 of them. Only the turn that ends a complete full
+listing records it, at its end and before its state is written (`flush`): a full turn that
+completed, a Slack or `notion` workspace turn that dates a new `full_listed_at`, or a
+complete `github` turn that ends a repository's listing once every repository has had one
+(`listed_whole`). A delta turn's notes are partial and are dropped, so the record always
+describes the last complete full listing. Those three listings span many turns. The turn
+that ends a Slack listing notes every channel's reason, but each kind's record holds, of
+the items kept out one by one (by the sync gate, a keep-out entry, an ignored label or an
+excluded creator), only those that turn saw, so those counts are a lower bound. When that
+Slack turn's channel listing for the follow item failed or stopped at its page limit, the
+channels its patterns refuse are not all known, and the record names `excluded` in
+`uncounted` (`note_uncounted`). A worker source's commit that ends a complete full listing
+records the counts it carried, with no address (`counted`).
+
+A record is a summary in the source's sync state and a sample of its addresses in a table.
+The summary lives under `unread`, in the namespace row or, for a source whose sync state
+lives in the mirror, in the mirror row: the listing's id (its pass id), when it was
+recorded, and two parts, `shared` and `private`, each with exact counts by reason, the
+reasons whose count could not be read (`uncounted`), whether the sample left an address out
+(`truncated`) and the keep-out lines. The sample, at most 500 addresses a part, drawn round
+robin across the reasons so none crowds out another, goes into
+`loom.knowledge_source_unread`, the shared part's rows under the source's namespace and the
+private part's under its mirror; the rows expire after 30 days. A part is `truncated` when
+an address it noted is not stored: past the sample's bound, in the private part of a source
+with no mirror, or while the rows are not inserted yet (below). The part keeps how many rows
+it stored, and an inspect that reads fewer, once they expired, answers `truncated` too. Each keep-out entry that
+held a document gets one line in its part, at most 200 a part: the entry's id, its date and
+how many documents it held, never an address, a title or the person. The entries are those
+of the source's namespace, whose entries every write of the source applies, also where its
+copies live in the mirror, and the lines are dated from that namespace's entries. A held
+document the turn did not fetch, past the source's or the org's document bound, is not in
+the count.
+
+An entry is private when every item of its source is a private entry (a source whose copies
+are not shown to every reader of its namespace, live in the mirror, or that reads private
+chat channels: `all_private`); only such a source lists private items. `knowledge.source.list` and
+`knowledge.source.inspect` answer `unread` to a namespace admin alone (`answers`): a
+platform admin sees both parts summed, and any other admin the shared part alone,
+byte-identical whether or not the listing noted private entries, so nothing such an admin
+receives is computed from one. For a source whose every item is private that admin gets
+`private_only: true` with no counts, from the source's configuration and with no read, so
+it is never told that the listing read everything. List and inspect both carry the keep-out
+lines in `items`, and inspect adds the sampled rows, the mirror's rows only to a platform
+admin; the source's namespace holds no private row. Only a platform admin's request reads the mirror, once for the progress and the
+record of every source whose sync state lives there (`source_passes.mirror_side`). A failed
+read answers `unread: null` and names `unread_failed` in `degraded`.
+
+A native listing counts no copy under `acl_stale`: the access lists its sync reads carry no
+read time of their own, their evidence being the source's listing time, and a recorded
+listing has just completed. A worker reads each list apart from its listing and counts the
+documents whose list is past the source's lag itself. A failed date read of the keep-out
+entries keeps their lines with no date. The rows are inserted only once every live replica
+runs migration 434, since an older build's namespace erasure has no step for the table; a
+failed insert keeps the summary the source had and never fails the turn. The namespace
+erasure deletes the rows of the namespace and of its mirrors (`knowledge_sources.retire`).
+The metric `loom.source.unread_items` counts the items each record did not read, by
+`reason`, once the sync state that holds the record is written (`recorded`).
 
 ### A repository's own documents in a collection
 
@@ -621,13 +707,13 @@ copy addresses alone, as they always do.
 ### A paused source
 
 A namespace admin pauses a native source with `knowledge.source.update` (`paused: true`)
-for a rollback or an incident: while the flag holds, Loom starts no sync turn, probe or
-live read of the source, except for the calls named after the list below, and the copies
-already written are served as their clocks allow. The flag is one key of the row's
-`options_json` (`sources.PAUSED`), written only as true, beside a crawl source's
-selectors as the discovery switch is, so every process reads it from the registry read
-it already makes: the sync pass's work list, a prompt turn's fresh read and a read's
-coverage projection. No statement is added per turn.
+for a rollback or an incident: while the flag holds, Loom starts no sync turn, probe,
+live read or source media job run of the source, except for the calls named after the
+list below, and the copies already written are served as their clocks allow. The flag is
+one key of the row's `options_json` (`sources.PAUSED`), written only as true, beside a
+crawl source's selectors as the discovery switch is, so every process reads it from the
+registry read it already makes: the sync pass's work list, a prompt turn's fresh read and
+a read's coverage projection. No statement is added per turn.
 
 - **Turns.** The sync pass leaves a paused source out of the sources it turns
   (`source_sync._usable`), and a turn whose fresh read under the sources lease finds the
@@ -644,6 +730,10 @@ coverage projection. No statement is added per turn.
   source out of their candidates, and the change-notification renewal skips its
   channels, which lapse and are watched again by the first renewal after the resume. A
   pass that read its candidates before the pause landed may still ask the source once.
+- **Media jobs.** A source media job reads no media and writes no copy while the source
+  is paused: each run waits `source_busy` with no attempt spent, and the first run after
+  the resume goes on ([source media jobs](#source-media-jobs)). A run that opened its
+  media before the pause streams it to its end, and its copy waits for the resume.
 - **Live legs.** A live search leaves a paused connected source out and answers it
   `unavailable` when the request names it; a fresh read answers `unavailable`
   (`fresh._reread`, after every refusal of the read and after the source's exclusion
@@ -689,9 +779,11 @@ A source may carry an environment tier (`tier`: `production`, `staging` or
 source whose tier differs from the deployment's with no override for the pair is held
 ([environment tiers](security.md#environment-tiers)): every sync turn of it ends
 `blocked` with `tier_mismatch` before it reads anything, a connected source's credential
-refresh included (`source_tiers.hold`, the first step of `_kind_turn`); the
-change-notification renewal skips its channels, which lapse as a paused source's do and
-are watched again by the first renewal once the tiers agree; a worker's claim skips it and
+refresh included (`source_tiers.hold`, the first step of `_kind_turn`); each run of its
+source media jobs waits `source_busy` before it reads the media or writes the copy
+([source media jobs](#source-media-jobs)); the change-notification renewal skips its
+channels, which lapse as a paused source's do and are watched again by the first
+renewal once the tiers agree; a worker's claim skips it and
 names it in `attention` with `blocked` and `tier_mismatch`, taking no lease; and when the
 deployment's tier changes, an upload or commit on a claim taken before releases the turn's
 lease and answers `CLAIM_LOST` with `reason: tier_mismatch`. A `knowledge.source.update`
@@ -705,6 +797,90 @@ with no tier on a deployment with none answers neither key. The sync pass over e
 source counts the held ones in `loom.knowledge.source.tier_held`; a held turn is no failure
 of the pass, and a held source is left out of the freshness gauges that
 `LoomSourceSyncBehind` reads, as a paused one is.
+
+### Quoted pages
+
+A source Loom syncs into its namespace, or one assigned to a worker subject, may quote
+the pages its items link to from hosts a namespace admin lists
+([unfurling links](../features/knowledge.md#unfurling-links-to-allowlisted-hosts)). The
+option is a column of the source's controls row
+(`knowledge_source_controls.unfurl_json`), read raw: a value this build cannot read
+unfurls nothing and blocks nothing else of the source. A sync turn's writes apply it
+from the turn's gate (`Gate.unfurl`), a worker's put and put batch from the controls the
+turn reads once for its secret policy; a put batch unfurls the entries it is about to
+write under one deadline for the call, and an entry whose fetches would end past it
+answers `not_attempted` with every entry after it. A put of text, of an original or of a
+transcript, and the media job that writes the transcript of a worker's audio or video
+original, quote through the one copy write (`source_worker_turns.write_copy`), which
+leaves alone the links in the passages an extracted file hid. A put that writes an
+original's copy again under a new title or tags sends the item's own text, the part
+before the pages, and quotes its links again as a text put's are. Every path checks the
+item's own text first: a sync turn runs the keep-out over it before any fetch, and under
+a `refuse` policy the screen too when it links to a listed host, as a worker's put
+screens and keeps out the upload first, so an item kept out or refused fetches nothing.
+A link on a listed host that the screen would edit is never fetched, nor named by a
+section.
+
+Each quoted page is appended after the item's text, so the item's hidden passages, turn
+map and description keep their offsets. The write records the sections in the row's
+`documents.unfurl_json`: `item_sha256`, the hash of the item's own title and text that
+the writer's unchanged check compares, as the screen left them for a worker's put and as
+converted for a sync turn, whose reconversion check reads the text before any screen;
+`content_sha256`, the hash of the stored text the ranges are over; `row_sha256`, the row's
+`content_sha256` column when it was written; each section's URL, read time and range; and
+the links skipped by outcome. The secret screen reads the whole text again, under the
+source's policy with `refuse` masking (`screening.masking_policy`): the item's own text
+has already passed the policy as it stands, and a value in a page the item's author did
+not write keeps no item out. The ranges are moved through the screen's edits. The item's
+original (a converted file's bytes) is dropped only when the screen of the item's own
+text changed it (`screening.quoted`): the original holds no page, so a value masked or
+held, or a link unsigned, in a page keeps it, and a stored copy's original is carried
+over. A person erasure's keep-out reads each page as fetched, before any screen, on every
+path (`Suppressor.held_pages`): a page that writes a form of a person an entry erased the
+document whole for is not quoted and counts `failed`, and the item, whose own text the
+keep-out read first, is written without it. The pages are read against the entries that
+check read, so they cost no read of their own. A page is text the item's author did not
+write, so it keeps no item out, as a value in it refuses none, and a stored item is never
+retired for a page its link pulled in. A reader ignores a value whose `content_sha256`
+is not that of the row's text, so a value an older build carried over new text is never
+applied; a worker's unchanged check compares the upload with `item_sha256` only while
+`row_sha256` is the row's, so an item whose own text did not change is not fetched or
+written again, whatever the option says now. A source's write states the sections it appended, none when it
+quoted no page, so a copy written with the option off, or after its item dropped a link,
+keeps no page its item no longer quotes. A rewrite of the same text (a reindex, a
+rechunk, a resend) keeps the sections, and a held value's release or purge moves them
+through its edits. A person's edit, which comes with no edit map, is read as one change
+between the longest prefix and suffix the two texts share, so edits in several places
+are one change from the first to the last: a section before it is kept, and one after it
+moves by the change in length. A section the change reaches into keeps its start when
+that is before the change, else starts where its header line now stands, and is dropped
+when its header is gone; the section before a dropped one, when it runs through the
+change, takes in what is left of it. With no such section, what is left of a dropped one
+after the change stays a section of that page: the text the two share at their ends
+cannot tell a page's rest from text the writer's new text happens to end with, so the
+doubt keeps it external and its links leads. A section is then kept only while the text
+still names its page, by its header line or by a link in the item's own text before the
+first section (`Sections.named`): a block an edit left under its header stays external
+whatever became of the link, and the rest of a page whose header and link are both gone
+is the writer's text. A speaker erasure, a retention cut and an attribution opt-out
+rewrite the turns with the sections moved the same way (`speaker_text.remove_turns`),
+and cut the block of each page whose link only the removed turns stated, its header line
+and URL with it (`unfurl.rewritten`): the link a person wrote and the page it pulled in
+go with their words. A page the item's own text no longer linked before the rewrite, a
+block an edit left under its header, is no removed turn's and stays. The sections kept
+record no `item_sha256`, since the item's own text is no longer the one they were quoted
+for. An instance import carries them with the row.
+
+The chunker cuts at every section edge (`hidden_text.row_ranges` holds them), so a chunk
+is wholly inside one section or outside all: a chunk inside one is stored with
+`source_class: external` and the page's URL and read time in its metadata. The parse
+record, the anchors and the headings see the sections blanked. The derive runs the
+source's contributors over the text a read serves of the item with the sections
+blanked, and block rules over the stored text with them blanked. The two contributors
+that read references in the text, the stated URLs and the reference extractors, also
+read the sections alone, with no tags or metadata: a link found there is a lead, never
+strong, and one the item's own text states keeps the item's; the sections' aliases are
+dropped.
 
 ### Source media jobs
 
@@ -773,8 +949,11 @@ draw scope of the source's upstream budget. It streams the bytes from the store'
 hosts (`_vendor.stream_capped`: every redirect checked against those hosts, the bearer
 sent only to the first origin, cut at the media bound) to the transcriber, and stores none
 of them. A job whose source no longer transcribes its media (`transcribe` turned off, its
-kind removed from a Drive `include`) ends before any read. The write runs under the
-source's turn lease and its governance gate, opened before anything else is read: it
+kind removed from a Drive `include`) ends before any read. A job whose source is paused,
+or held by its environment tier, waits `source_busy` before either step reads anything:
+both read the source's row again (`media_sources._source_of`), so neither the media read
+nor the write calls the store or writes a copy. The write runs under the source's turn
+lease and its governance gate, opened before anything else is read: it
 reads the item's head in `home(src)` and leaves a store transcript in place
 (`superseded`); for a new copy it asks the org's room; only then does it read the stored
 transcript and the item's title, time and access from the store, and write the
@@ -997,10 +1176,10 @@ without it as it refuses any namespace the caller cannot write; past that gate e
 failure is one answer, 409 `CLAIM_LOST`: a missing source, another subject's source, a
 claim that is not current. A namespace writer who is not the worker subject cannot
 commit, and nobody claims a source assigned to another subject. `stored`, `put`,
-`put_identities` and `renew` are answered as a commit is: the writer role on the
-namespace they name, then the assignment and a current claim, and 409 `CLAIM_LOST` for
-anything else, with nothing written. A token with a narrowed read scope is refused all
-six ops.
+`put_batch`, `put_identities` and `renew` are answered as a commit is: the writer role on
+the namespace they name, then the assignment and a current claim, and 409 `CLAIM_LOST`
+for anything else, with nothing written. A token with a narrowed read scope is refused
+all seven ops.
 
 **One turn per source.** A turn is the lease every source's sync turn takes
 (`knowledge-source-sync:` and the source's key, in the Keeper-backed lease table),
@@ -1292,17 +1471,18 @@ came back empty retires no copy. A commit carries at most
 `LOOM_KNOWLEDGE_SOURCE_RETIRE_DOCUMENTS_PER_PASS` observations and never more than 500,
 the bound of one bulk delete. A document the source holds no copy of is ignored; under
 the Postgres authority a copy whose newest commit still waits on its publication counts as
-held. The copies are retired in one bulk delete under the turn's
-lease, with one `knowledge.delete` audit row that carries the source id, the count and
-the reason `reported`, before the checkpoint is written: a checkpoint never moves past a
-removal that was not applied. A copy a legal hold covers is kept, with a deferral the
-hold's release runs. A reported copy has no retirement queue entry, so when the holds
-cannot be read, or a hold placed since the read refuses the delete, the commit is
-refused with 503 `HOLDS_UNREADABLE` before its checkpoint is written, and the next turn
-reads again from the checkpoint before it. A copy past the source's retention that the
-retention funnel already removed stays removed, and the retry no longer counts it. The
-answer's `retired` is the number of copies retired, and the source's `sync.removed` is
-the total its turn's commits retired.
+held. Except on a last commit that reports revoked access (below), the copies are
+retired in one bulk delete under the turn's lease, with one `knowledge.delete` audit row
+that carries the source id, the count and the reason `reported`, before the checkpoint
+is written: a checkpoint never moves past a removal that was not applied. A copy a legal
+hold covers is kept, with a deferral the hold's release runs. A reported copy has no
+retirement queue entry, except on a revoked last commit, whose entry covers every copy of
+the source: so on any other commit, when the holds cannot be read, or a hold placed
+since the read refuses the delete, the commit is refused with 503 `HOLDS_UNREADABLE`
+before its checkpoint is written, and the next turn reads again from the checkpoint
+before it. A copy past the source's retention that the retention funnel already removed
+stays removed, and the retry no longer counts it. The answer's `retired` is the number of
+copies retired, and the source's `sync.removed` is the total its turn's commits retired.
 A worker reader whose upstream marks each document it deletes sends no `absent`
 observation at all, so a copy its listing no longer names stays: a table profile with
 `deletion_mode: column` ([the table reader](source-mapping.md#the-table-reader)). One
@@ -1419,7 +1599,13 @@ status `revoked`. Outside that lease, so that no other write of the namespace's 
 waits for it, it then retires the source's copies for at most 10 seconds under the
 turn's lease and releases the lease. A retry of that commit is answered and leaves the
 lease to the request that retires. The `knowledge_source_retire` worker retires what is
-left, as for a removal. `sync.removed` counts every copy the source held when the entry
+left, as for a removal. The copies such a commit's `observations` report go with the
+rest, once the status is written, so legal holds that cannot be read do not refuse it.
+Before the rest, the request removes for good, through the retention funnel, those of
+them past the source's retention that no hold keeps, as any other commit does. A copy a
+hold covers stays, and the entry stays queued until the copy is gone: the request's own
+pass records a deferral for it, while on a mirrored source the worker's later passes
+record it `cancelled`. `sync.removed` counts every copy the source held when the entry
 was queued, counted as `documents_pending` is. The row stays active and keeps its name;
 `reconnect_required` retires nothing.
 
@@ -1501,7 +1687,8 @@ stamped then, in its place, or, while a turn that started with the plain request
 beside it as `full_again`, as an exclusion's request is recorded
 ([a source's exclusion list](#a-sources-exclusion-list)). A paused source is not claimed
 and refuses `sync_now` by name: `SOURCE_PAUSED` (409), with a message that names the
-resume.
+resume. Its open transcriptions of the worker's originals wait `source_busy`, reading and
+writing nothing, until the resume ([source media jobs](#source-media-jobs)).
 
 The subject that assigned the source pauses and resumes it with
 `knowledge.source.update` (`paused`), under the rule a re-sent assignment has: anyone
@@ -1517,16 +1704,17 @@ shows, or `copies: none` when it holds no copy. A resume answers `copies: kept`.
 `profile_digest`, `selection` and `changed_since` to the subject that assigned it, in
 `assignment`.
 
-The six ops have their own rate classes, apart from the knowledge buckets a reader draws
-from: `source.worker.poll` for `claim`, `stored` and `renew` (20 burst, 2 per second per
-namespace; 200 and 40 per org) and `source.worker.write` for `commit`, `put` and
-`put_identities` (40 burst, one per two seconds per namespace; 200 and 20 per org), so a
-fleet of agents that each poll one namespace is bounded by the org and never by one
-agent's readers. A claim names no namespace, so its handler draws the poll's buckets
-before it reads anything. An agent's claim draws the namespace bucket on the agent's own
-namespace. The claim of a subject that is no agent's draws a slot of the caller's own in
-its place, keyed on the token's org and subject, so one worker's polls spend no other's.
-The other five ops are drawn by the transport, as for any op that names a namespace.
+The seven ops have their own rate classes, apart from the knowledge buckets a reader
+draws from: `source.worker.poll` for `claim`, `stored` and `renew` (20 burst, 2 per
+second per namespace; 200 and 40 per org) and `source.worker.write` for `commit`, `put`,
+`put_batch` and `put_identities` (40 burst, one per two seconds per namespace; 200 and 20
+per org), so a fleet of agents that each poll one namespace is bounded by the org and
+never by one agent's readers. A claim skips the gate's namespace check, so its handler
+draws the poll's buckets before it reads anything. An agent's claim draws the namespace
+bucket on the agent's own namespace. The claim of a subject that is no agent's draws a
+slot of the caller's own in its place, keyed on the token's org and subject, so one
+worker's polls spend no other's. The other six ops are drawn by the transport, as for any
+op that names a namespace.
 
 ### Removing an assigned source
 
@@ -6729,6 +6917,10 @@ and pins this section's N-1 behaviour with a test that runs today's `check`, `ro
 | `LOOM_KNOWLEDGE_SOURCE_REVOKED_PURGE_DAYS`           | 10          | days a Slack token may stay revoked before its source's copies are deleted for good; 1 to 14                                                                                                                     |
 | `LOOM_KNOWLEDGE_REVALIDATE_ITEMS_PER_PASS`           | 1000        | copies one [revalidation pass](#revalidation) hands its kind's revalidator; 0 turns the pass off                                                                                                                 |
 | `LOOM_KNOWLEDGE_REVALIDATE_AGE_DAYS`                 | 7           | days after its last check or write before the revalidation pass re-reads a copy                                                                                                                                  |
+| `LOOM_KNOWLEDGE_UNFURL_LINKS_PER_ITEM_MAX`           | 3           | links one item's text may have quoted; 0 turns unfurl off for every source                                                                                                                                       |
+| `LOOM_KNOWLEDGE_UNFURL_TIMEOUT_S`                    | 10          | seconds the fetches of one item may take together                                                                                                                                                                |
+| `LOOM_KNOWLEDGE_UNFURL_MAX_CHARS`                    | 10000       | characters kept from one quoted page                                                                                                                                                                             |
+| `LOOM_KNOWLEDGE_UNFURL_PRIVATE_HOSTS`                | unset       | hosts unfurl may reach on a private address and over http                                                                                                                                                        |
 | `LOOM_CONNECT_GDRIVE_CLIENT_ID`, `_SECRET`           | unset       | the shared-folder store's OAuth client; unset, those connections are off                                                                                                                                         |
 | `LOOM_CONNECT_NOTION_CLIENT_ID`, `_SECRET`           | unset       | the page store's public integration                                                                                                                                                                              |
 | `LOOM_CONNECT_LINEAR_CLIENT_ID`, `_SECRET`           | unset       | the project tracker's OAuth application                                                                                                                                                                          |

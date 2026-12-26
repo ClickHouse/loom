@@ -1246,9 +1246,10 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   again (`loom erasure-re-verify --id <id> --resume`) runs every Postgres step the
   restored ledger row does not record. A session erasure runs again after a ClickHouse
   restore, which holds the session's turns, and after a Postgres restore runs its
-  extraction jobs step and its thread and message head steps (`pg_cell_jobs.delete`,
-  `pg_threads.delete`, `pg_conversation_states.delete`) alone; `loom erasure-re-verify`
-  counts a failed one by its session, and `--resume` runs it again;
+  extraction jobs step, its thread and message head steps and its run reads step
+  (`pg_cell_jobs.delete`, `pg_threads.delete`, `pg_conversation_states.delete`,
+  `pg_run_reads.delete`) alone; `loom erasure-re-verify` counts a failed one by its
+  session, and `--resume` runs it again;
 - after a ClickHouse restore: first holds, as deliveries that are not yet due, every
   knowledge head committed after the point (less a writer's lease and an insert's bound, the
   margin a write drawn before the point may still commit after it) and every knowledge head
@@ -1376,12 +1377,14 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   again: a memory written and erased after that point keeps its refusals in Postgres alone,
   which a later Postgres restore to a point between the write and the erasure loses
   ([rolling-upgrade rule 265](../architecture/rolling-upgrades.md#the-rules));
-- after a Postgres restore: runs the erasures' Postgres steps, the replay answers' and a
-  user erasure's step that blanks the admin who added an attribution opt-out entry
-  (`namespaces.forget_optout_adder`, which rewrites the registry head and records itself
-  in no ledger row, so it runs with every such erasure and changes only a list that still
-  names the user on an entry added by the second the erasure completed in) on the
-  restored copy, and every redaction ClickHouse records after the point; a redacted
+- after a Postgres restore: runs the erasures' Postgres steps, the replay answers', a
+  namespace erasure's step over the rows of other namespaces its reach plan admits
+  (`label_reached.erase`) and a user erasure's step that blanks the admin who added an
+  attribution opt-out entry (`namespaces.forget_optout_adder`, which rewrites the
+  registry head and records itself in no ledger row, so it runs with every such erasure
+  and changes only a list that still names the user on an entry added by the second the
+  erasure completed in) on the restored copy, and every redaction ClickHouse records
+  after the point; a redacted
   version that is the copy's live head again (the write that replaced it was lost) is
   scrubbed in place, and so is the plan item of the correction that published it, which
   the copy may still hold. A user erasure's replay ends with the Postgres side of the

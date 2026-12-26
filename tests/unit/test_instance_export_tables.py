@@ -308,6 +308,7 @@ _OUTSIDE: dict[str, frozenset[str]] = {
             "loom.knowledge_source_passes",
             "loom.knowledge_source_push",
             "loom.knowledge_source_rules",
+            "loom.knowledge_source_unread",
             "loom.link_audit_labels",
         }
     ),

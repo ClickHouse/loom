@@ -1227,6 +1227,32 @@ for (const width of [1400, 375]) {
       }
     });
 
+    test("the live source form with the tier alert and the override reason field open", async ({ page }) => {
+      const held = liveSourceRow({
+        serving: "ready",
+        tier: "production",
+        tier_check: { state: "mismatch", tier: "production", deployment_tier: "staging" },
+      });
+      await installApi(page, { knowledgeRows: 4, liveSources: [held] });
+      const refused = { reason: "tier_mismatch", tier: "development", deployment_tier: "staging" };
+      await page.route("**/v1/live.source.add", (route) =>
+        route.fulfill({ status: 422, json: { detail: { code: "VALIDATION_FAILED", message: "refused", ...refused } } }),
+      );
+      await page.goto("/library?sources=open&sources_tab=live");
+      const table = page.getByRole("table", { name: "Live sources" });
+      await expect(table.getByText(/^Not serving: tier production does not match/)).toBeVisible();
+      await table.getByRole("button", { name: "events", exact: true }).click();
+      await page.getByRole("button", { name: "Edit", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: "Edit live source" });
+      await expect(dialog.getByLabel(/^Override reason/)).toBeVisible();
+      await pickOption(dialog, "Environment tier", "development");
+      await dialog.getByRole("button", { name: "Save", exact: true }).click();
+      await expect(
+        dialog.getByText(/^This source's tier is development and this deployment's tier is staging\./),
+      ).toBeVisible();
+      expect(await violations(page)).toEqual([]);
+    });
+
     test("a Catalogue card's mode advice with its confirm step open", async ({ page }) => {
       await installApi(page, { knowledgeRows: 4, knowledgeSources: sources, catalog: [catalogPages().admin] });
       await page.goto("/library?sources=open&sources_tab=catalogue");
@@ -1323,6 +1349,31 @@ for (const width of [1400, 375]) {
       const step = page.getByRole("dialog", { name: `Undo the import into ${ARCHIVE_SOURCE}?` });
       await settled(step);
       await expect(step.getByLabel(/to confirm$/)).toBeFocused();
+      expect(await violations(page)).toEqual([]);
+    });
+
+    test("a source's Unfurl links dialog", async ({ page }) => {
+      await installApi(page, { knowledgeRows: 4, knowledgeSources: sources, catalog: [catalogPages().admin] });
+      const limits = { per_item: 3, timeout_s: 10, max_chars: 10000 };
+      const stored = { hosts: ["docs.example.com"], per_item: 2, timeout_s: null, max_chars: null, key_patterns: [] };
+      const unfurl = { ...stored, per_item: 2, timeout_s: 10, max_chars: 10000, key_pattern_count: 0 };
+      await page.route("**/v1/knowledge.source.inspect", (route) =>
+        route.fulfill({
+          json: {
+            ...sources[0],
+            documents: [],
+            unfurl: { ...unfurl, limits, readable: true, active: true, stored },
+          },
+        }),
+      );
+      await page.goto("/library?sources=open");
+      await page.getByRole("button", { name: "design-docs", exact: true }).click();
+      await page
+        .getByRole("dialog", { name: "design-docs" })
+        .getByRole("button", { name: "Edit unfurl links" })
+        .click();
+      const dialog = page.getByRole("dialog", { name: "Unfurl links · design-docs" });
+      await expect(dialog.getByLabel("Unfurl hosts, one per line")).toHaveValue("docs.example.com");
       expect(await violations(page)).toEqual([]);
     });
 

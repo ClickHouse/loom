@@ -248,8 +248,8 @@ def templated_conflict(ta: list[str], tb: list[str]) -> bool:
     prefix that names both the attribute (a noun from `_ATTRIBUTE_NOUNS`) and
     the subject (a token that is not such a noun), and the remainders are two
     short, disjoint values. "Rosa Lindqvist is a citizen of the USA" and "Tomas
-    Brandt is a citizen of the USA" share no prefix; "The CEO of Apple is
-    Odile Varga" and "The CEO of Twitter is Pell Okafor" share only the
+    Brandt is a citizen of the USA" share no prefix; "The CEO of Fabrikam is
+    Odile Varga" and "The CEO of Northwind is Pell Okafor" share only the
     attribute; neither is a conflict. Pure."""
     if not ta or not tb or ta == tb:
         return False

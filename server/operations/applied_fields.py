@@ -204,6 +204,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # and names `unresolved` in `ignored_args`; a current one answers a report on each
     # source entry to a namespace admin, and names the field in `applied` to anyone else.
     "knowledge.source.list": {"unresolved": ""},
+    # A server a release behind sets up the provider's own scheme in place of Standard
+    # Webhooks, and names `scheme` in `ignored_args`.
+    "knowledge.source.push_configure": {"scheme": ""},
     # A server a release behind records a plain sync request in place of a qualification,
     # and names `qualify` in `ignored_args`; one that qualifies no revision names
     # `profile_digest` and qualifies the assigned spec.
@@ -427,6 +430,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # shape; it names `vector_class` and `scope` in `ignored_args`.
     "knowledge.vector_search_set": {"scope": "", "vector_class": ""},
     "knowledge.vector_search_status": {"vector_class": ""},
+    # A server that checks a live source's tier answers `tier_check` on every add; one a
+    # release behind stores the source with no tier and names both fields in
+    # `ignored_args`.
+    "live.source.add": {"tier": "tier_check", "tier_override_reason": "tier_check"},
     # A server a release behind lists every author's links, as though each were the
     # caller's own, and names `own` in `ignored_args`; one that applied it answers `own`.
     "memory.export_evidence": {"own": "own"},

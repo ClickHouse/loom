@@ -377,8 +377,10 @@ class SearchInput(ReplyChars, PerItemInput, AudienceInput):
     session_ids: list[Annotated[str, Field(min_length=1, max_length=256)]] = Field(
         default_factory=list, max_length=64, json_schema_extra=MCP_HIDDEN
     )
-    # Only document chunks of these classes, e.g. ["asserted"]; the other sections are
-    # skipped (`filtered_out`). Not with `as_of`. Empty = every class.
+    # Only chunks of documents that store one of these classes, e.g. ["asserted"], and
+    # the other sections are skipped (`filtered_out`); a document that stores no class
+    # matches none, though its hits name `imported`. Not with `as_of`. Empty = every
+    # class.
     source_classes: list[str] = Field(
         default_factory=list, max_length=8, json_schema_extra=MCP_HIDDEN
     )
@@ -393,8 +395,8 @@ class SearchInput(ReplyChars, PerItemInput, AudienceInput):
     block_types: list[Annotated[str, Field(min_length=1, max_length=32)]] = Field(
         default_factory=list, max_length=16, json_schema_extra=MCP_HIDDEN
     )
-    # Rank the documents by brute force even where a namespace's index is on: slower,
-    # highest recall. Default false.
+    # Rank the documents by the exact scan of every namespace, whatever its vector search
+    # method: slower, highest recall; coverage names it `requested`. Default false.
     brute_force: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # Reranker for the knowledge section's fused head: "" = the deployment default
     # (LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT), "none" = off, "builtin:openai[:<model>]",

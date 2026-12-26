@@ -28,7 +28,7 @@ from server.memory.store import MemoryRow
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import post_rows
-from tests.unit import test_copy_embeds_in_the_call
+from tests.unit.copy_fakes import unlabelled_copies
 
 _MID = "11111111-1111-1111-1111-111111111111"
 _TARGET_MID = UUID("22222222-2222-4222-8222-222222222222")
@@ -81,7 +81,7 @@ def emitted(monkeypatch: pytest.MonkeyPatch) -> Any:
         return _row("A")
 
     monkeypatch.setattr("server.observability.audit.emit", _emit)
-    test_copy_embeds_in_the_call.unlabelled_copies(monkeypatch)
+    unlabelled_copies(monkeypatch)
     monkeypatch.setattr(memory_repo, "insert_memory_versions", _noop)
     monkeypatch.setattr(memory_repo, "insert_documented_versions", _published)
     monkeypatch.setattr(memory_repo, "get_by_id", _by_id)

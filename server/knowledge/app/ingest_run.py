@@ -137,6 +137,7 @@ from server.knowledge.domain import (
     provenance,
     source_fields,
     transcript_upload,
+    unfurl,
 )
 from server.knowledge.domain.attribution_optout import OptOut, relabel
 from server.knowledge.domain.chunking import (
@@ -1864,21 +1865,21 @@ def _busy_for(job: dict[str, Any]) -> timedelta:
 
 
 async def _write_source(job: dict[str, Any]) -> str:
-    """The ingest stage of a source media job: its stored transcript written as the
-    source's copy at the item's address (`media_sources.write_job`), under the source's
-    turn lease and governance, the transcript read only once the source can take it. A
-    source that cannot take it now (its turn lease held, its gate blocked, a governance
-    read failed, its org at its documents limit) leaves it waiting (`_busy_for`), and a
-    store that asks the job to slow down for the time it asks; either refunds the attempt
-    and keeps the transcript. A source or item gone ends it `source_gone`, a refused
-    credential `credential_invalid`, and a copy the source refuses, now or on any run,
-    `write_refused`; a store transcript there first ends it `ready` with code
-    `superseded`, nothing written. A copy whose text a required regression suite holds
-    ends it `checks_required`, the suite's entry kept in its media record: the source's
-    next listing that names the item (for an unchanged item, its next full listing)
-    records it where the source's status serves it, and queues the item again once the
-    suite releases it (`media_sources.queue_item`), which transcribes it again: the
-    ended job's transcript is swept. Any other failure of the store is tried again."""
+    """The ingest stage of a source media job: its stored transcript written as the source's
+    copy at the item's address (`media_sources.write_job`), under the source's turn lease
+    and governance, the transcript read only once the source can take it. A source that
+    cannot take it now (paused, held by its environment tier, its turn lease held, its gate
+    blocked, a governance read failed, its org at its documents limit) leaves it waiting
+    (`_busy_for`), and a store that asks the job to slow down for the time it asks; either
+    refunds the attempt and keeps the transcript. A source or item gone ends it
+    `source_gone`, a refused credential `credential_invalid`, and a copy the source refuses,
+    now or on any run, `write_refused`; a store transcript there first ends it `ready` with
+    code `superseded`, nothing written. A copy whose text a required regression suite holds
+    ends it `checks_required`, the suite's entry kept in its media record: the source's next
+    listing that names the item (for an unchanged item, its next full listing) records it
+    where the source's status serves it, and queues the item again once the suite releases
+    it (`media_sources.queue_item`), which transcribes it again: the ended job's transcript
+    is swept. Any other failure of the store is tried again."""
     busy_for = _busy_for(job)  # from the wait the job was taken after
     job = await _save(
         job, state="processing", stage=ingestions.PUBLISH, attempts=int(job["attempts"]) + 1
@@ -1959,9 +1960,14 @@ def _route_held(job: dict[str, Any]) -> dependency_holds.Hold | None:
 
 
 async def _route_down_wait(job: dict[str, Any], until: datetime) -> app_media.Wait:
-    """The wait of a job whose transcriber is down until `until`: what `admit` asks with
-    no route first (`app_media.held`: its size, its namespace's quota and cost share), so a
-    job those hold keeps their wait through the outage, else the route's own."""
+    """The wait of a job whose transcriber is down until `until`: what holds it with no
+    route first, so a job those hold keeps their wait through the outage, else the route's
+    own. A source media job's source is read again (`media_sources.require_source`): one
+    paused, held by its environment tier or removed stops there, as `_source_stopped`
+    says. Then what `admit` asks with no route (`app_media.held`: its size, its
+    namespace's quota and cost share)."""
+    if (ref := _source_ref(job)) is not None:
+        await media_sources.require_source(job, ref)
     size, _ = await app_media.media_size(job)
     return await app_media.held(job, size=size) or app_media.Wait(
         media.Waits.EXTRACTOR_UNAVAILABLE, until
@@ -2171,10 +2177,10 @@ def _call_outcome(e: Exception) -> str:
     `busy`, every slot taken; `no_extractor`, the route no longer declares the format;
     `unavailable`, any other outage; `source_read`, the store's read of the media;
     `rate_limited`, a source's budget or store asked it to wait; `source_busy`, its
-    credential's checkout did not answer; `source_changed`, the source item changed or
-    went; `lease_lost`, another run took the job; a failure's own
-    code; else `error`. A call whose own run was cancelled raises no Exception, and
-    `_media_call` names it `stopped`."""
+    source is paused or held by its environment tier, or its credential's checkout did not
+    answer; `source_changed`, the source item changed or went; `lease_lost`, another run
+    took the job; a failure's own code; else `error`. A call whose own run was cancelled
+    raises no Exception, and `_media_call` names it `stopped`."""
     if isinstance(e, ExtractionFailed):
         return e.code
     if isinstance(e, JobGone) or (isinstance(e, JobFailed) and e.code == "cancelled"):
@@ -2217,19 +2223,21 @@ def _failure_end(state: str) -> tuple[str, str]:
 async def _transcribe_once(job: dict[str, Any]) -> tuple[str, str, str]:
     """One run of the transcribe stage: admitted (`app_media.admit`), its media sent to its
     route and the call booked (`_media_call`), the transcript stored before the hand-off
-    (`_hand_on`). A job whose route cannot be read fails what needs no route (`original_gone`,
-    `too_large`) and waits on the route, unless its namespace's quota or cost share holds it
-    (`app_media.held`); one whose route's transcriber a run of this process found down
-    since the worker read it (the queue leaves out a job of a route held before,
-    `ingest_jobs.due`) waits out that hold with no call. A wait goes back to
-    pending, the attempt refunded; a transient failure is retried (`_retry_or_fail`), or
-    held when it is a dependency's (`_after_failure`); anything else ends it. A source
-    media job skips the review before the call (its copy is judged by the source's write
-    path) and reads its media from its store (`app_media.open_stream`), a stop of that
-    read ending as `_source_stopped` says. Answers the
-    job's state, the end `_transcribe` counts and the backend of the route the run read; a
-    run whose job was deleted (`JobGone`, from the run or from the save that ends
-    it) is counted cut here, under that backend."""
+    (`_hand_on`). A job whose route cannot be read, or whose route's transcriber a run of
+    this process found down since the worker read it (the queue leaves out a job of a route
+    held before, `ingest_jobs.due`), sends no call and is judged as `_route_down_wait` says:
+    a source media job whose source is paused or held by its environment tier waits
+    `source_busy`, a removed one ends `source_changed`, and a kind with no adapter fails
+    `unsupported_source`; then what needs no route fails (`original_gone`, `too_large`), a
+    job its namespace's quota or cost share holds keeps that wait (`app_media.held`), and
+    any other waits `extractor_unavailable`. A wait goes back to pending, the attempt
+    refunded; a transient failure is retried (`_retry_or_fail`), or held when it is a
+    dependency's (`_after_failure`); anything else ends it. A source media job skips the
+    review before the call (its copy is judged by the source's write path) and reads its
+    media from its store (`app_media.open_stream`), a stop of that read ending as
+    `_source_stopped` says. Answers the job's state, the end `_transcribe` counts and the
+    backend of the route the run read; a run whose job was deleted (`JobGone`, from the run
+    or from the save that ends it) is counted cut here, under that backend."""
     backend = "none"
     try:
         if int(job["attempts"]) >= settings.knowledge_ingest_max_attempts:
@@ -2303,7 +2311,7 @@ async def _transcribe_once(job: dict[str, Any]) -> tuple[str, str, str]:
         raise
 
 
-# What stops a source media job's read of its media before or during its call.
+# What stops a source media job's read of its source or its media, before or during its call.
 _SOURCE_STOPS = (
     media_sources.Deferred,
     media_sources.SourceBusy,
@@ -2317,11 +2325,12 @@ _SOURCE_STOPS = (
 async def _source_stopped(
     job: dict[str, Any], e: Exception, busy_for: timedelta
 ) -> tuple[str, str]:
-    """The state and end of a source media job whose read of its store stopped on `e`: a
-    budget refusal or a store 429 (`Deferred`) waits `rate_limited`, and a credential
-    checkout that did not answer (`SourceBusy`) `source_busy` for `busy_for`
-    (`_busy_for`), no failure; an item gone, trashed or at another revision cancels it
-    `source_changed`; any other read ends as `_source_failed` says."""
+    """The state and end of a source media job whose read of its source or its store
+    stopped on `e`: a budget refusal or a store 429 (`Deferred`) waits `rate_limited`, and
+    a source paused or held by its environment tier, or a credential checkout that did not
+    answer (`SourceBusy`), `source_busy` for `busy_for` (`_busy_for`), no failure; a source
+    gone, or an item gone, trashed or at another revision, cancels it `source_changed`;
+    any other read ends as `_source_failed` says."""
     if isinstance(e, media_sources.Deferred):
         until = _now() + timedelta(seconds=e.retry_after_s)
         return await _wait(job, app_media.Wait(media.Waits.RATE_LIMITED, until)), "waiting"
@@ -2388,15 +2397,19 @@ class _Recheck:
     checked: bool  # whether the extraction checked for hidden text
     artifact: Artifact
     artifact_sha256: str  # '' for a synced document, whose artifact is not stored
+    # The pages a source's write quoted after the item's text, kept as they are.
+    unfurled: unfurl.Sections | None = None
 
 
 async def _rechecked(job: dict[str, Any]) -> _Recheck:
     """The live document's original extracted again and rendered as its text was: as
     extracted when that is the stored text (one the screen left as it was, or one stored
     before the screen), else screened as the write that stored it screened it
-    (`_screened_again`); JobFailed `revision_conflict` when the revision is no longer the
-    one asked for, and `text_changed` when the text differs from it (nothing is published
-    either way)."""
+    (`_screened_again`). A copy that quotes pages after its text is compared by the
+    item's own text, which its original holds alone (`Sections.item_text`), and keeps
+    its pages. JobFailed `revision_conflict` when the revision is no longer the one asked
+    for, and `text_changed` when the text differs from it (nothing is published either
+    way)."""
     from server.knowledge.domain import convert
     from server.knowledge.store import blobs
 
@@ -2407,20 +2420,22 @@ async def _rechecked(job: dict[str, Any]) -> _Recheck:
     live = await documents_repo.get_one(job["org"], job["namespace"], job["source_uri"])
     if live is None or live.revision != int(job["expected_revision"]):
         raise JobFailed("revision_conflict", "the document changed before it was re-checked")
-    if rendered.content != live.content:
+    sections = unfurl.Sections.from_json(live.unfurl_json, live.content)
+    own = sections.item_text(live.content) if sections is not None else live.content
+    if rendered.content != own:
         artifact, rendered = await _screened_again(live, artifact, rendered, blocks=blocks)
     # Exactly, not by `content_sha256`, which folds whitespace and NFKC forms: the spans are
     # offsets into this text, and on a text that differs they would mark the wrong words.
-    if rendered.content != live.content:
+    if rendered.content != own:
         raise JobFailed(
             "text_changed",
             f"the extracted text differs from revision {live.revision}; nothing was published",
         )
     # The screen's passages stay hidden as the write stored them: its spans on the live
     # row, cut per block with each block's format, which the extraction does not mark.
+    checked = artifact.attrs.get("hidden_checked") is True
     kept = [sp for sp in hidden_text.row_spans(live) if sp.reason in hidden_text.SCREEN_REASONS]
     if kept:
-        checked = artifact.attrs.get("hidden_checked") is True
         marks = screening.combined(
             hidden_text.HiddenMarks(rendered.spans, checked), kept, live.content
         )
@@ -2431,7 +2446,7 @@ async def _rechecked(job: dict[str, Any]) -> _Recheck:
         sha = await blobs.put(
             job["org"], job["namespace"], artifact.to_json(), uploader=str(job["user_id"])
         )
-    return _Recheck(live, rendered, artifact.attrs.get("hidden_checked") is True, artifact, sha)
+    return _Recheck(live, rendered, checked, artifact, sha, sections)
 
 
 async def _screened_again(
@@ -2506,15 +2521,16 @@ async def _recut_rows(
     job: dict[str, Any], r: _Recheck, *, version: int, keys: KeyProfile | None
 ) -> tuple[list[ChunkInsertRow], str, str]:
     """A synced document's chunks cut again with its new hidden passages apart, so no
-    context or section path names a heading the original hid: a turn-mapped document's
-    windows snapped to its map's turns, each one's stored vector reused when its
-    embedding input is unchanged, the rest embedded, and each keyed again by the key
-    outputs of the profile that keys the row's chunks (`keys`, `key_outputs.keyed`), the
-    new passages giving none. Each chunk's author kind is its turns', else the document's,
-    once a write of the same text would decide kinds (`writes._plan`): every live process
-    stores them, or the head holds one; '' before. Returns the rows, the content class
-    their windows were sized by and the `keys` digest they were keyed under
-    (`key_outputs.Keyed.digest`)."""
+    context or section path names a heading the original hid, and the pages a source's
+    write quoted after its text apart, their chunks external text as its write stored
+    them (`writes.chunk_text`): a turn-mapped document's windows snapped to its map's
+    turns, each one's stored vector reused when its embedding input is unchanged, the
+    rest embedded, and each keyed again by the key outputs of the profile that keys the
+    row's chunks (`keys`, `key_outputs.keyed`), the new passages giving none. Each
+    chunk's author kind is its turns', else the document's, once a write of the same
+    text would decide kinds (`writes._plan`): every live process stores them, or the head
+    holds one; '' before. Returns the rows, the content class their windows were sized by
+    and the `keys` digest they were keyed under (`key_outputs.Keyed.digest`)."""
     from server.embedding import get_embedder
     from server.knowledge.app import key_outputs
     from server.knowledge.app.writes import embedding_texts, plan_text, with_held
@@ -2529,6 +2545,7 @@ async def _recut_rows(
         marks=hidden_text.HiddenMarks(r.rendered.spans, r.checked),
         shape=shape,
         counter=embedder,
+        unfurled=r.unfurled,
     )
     keyed = await key_outputs.keyed(
         keys,
@@ -2568,6 +2585,7 @@ async def _recut_rows(
             provenance.chunk_author_kinds(ranges, turn_map, live.author_kind) if refine else None
         ),
         head=live,
+        unfurl=unfurl.marks_for(r.unfurled, ranges),
     )
     return rows, chunks[0].content_class, keyed.digest
 
@@ -2586,11 +2604,12 @@ async def _rechunk_or_reflag(
     keep their keys)."""
     from server.knowledge.store import chunks as chunks_repo
 
-    # not served: the chunks' text is only located in the extracted text
+    # not served: the chunks' text is only located in the live text the extraction matched
     live = r.live
     org, ns, uri = live.org, live.namespace, live.source_uri
-    old_ranges = hidden_text.row_ranges(live)
-    new_ranges = [(sp.start, sp.end) for sp in r.rendered.spans]
+    old_ranges = hidden_text.row_ranges(live)  # with the quoted pages, which stay apart
+    quoted = r.unfurled.ranges() if r.unfurled is not None else ()
+    new_ranges = sorted({*((sp.start, sp.end) for sp in r.rendered.spans), *quoted})
     # An ingested document's chunks follow its blocks, which a hidden passage never
     # opens, and hold no key of a key output.
     changed = not live.format and set(new_ranges) != set(old_ranges)
@@ -2609,7 +2628,7 @@ async def _rechunk_or_reflag(
         if keyed or profile is not None:
             return await _recut(job, r, version, profile)
     marks = hidden_text.chunk_marks(
-        hidden_text.locate(r.rendered.content, [c.content for c in stored]),
+        hidden_text.locate(live.content, [c.content for c in stored]),
         r.rendered.spans,
         live.hidden_visible,
     )

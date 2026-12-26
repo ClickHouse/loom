@@ -9,6 +9,7 @@ wiring of its section is taken out."""
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 from collections.abc import Callable
 from datetime import datetime
@@ -330,6 +331,87 @@ def test_a_listed_row_that_names_no_class_fences_its_section(
     meta, rendered = scenario(monkeypatch, stored)
     assert meta.get("copied") is True
     assert _fenced(rendered, name), rendered
+
+
+def _passage(stored: str) -> _SearchHit:
+    """A passage as `knowledge.search` builds it from a chunk row of a document that
+    stores the class `stored`."""
+    from server.knowledge.app import knowledge_search, search
+
+    row = {
+        "namespace": "ns",
+        "source_uri": "kb://page",
+        "chunk_idx": 0,
+        "doc_version": 1,
+        "content": TEXT,
+        "context": "",
+        "tags": [],
+        "source_class": stored,
+    }
+    (hit,) = knowledge_search._as_search_hits([("ns", [search.vector_hit(row, 0.1)])])
+    return hit
+
+
+@pytest.mark.parametrize("stored", ["", "mirrored"])
+def test_a_passage_of_a_document_that_names_no_class_fences_the_knowledge_section(
+    stored: str,
+) -> None:
+    """A passage of a document that stores no class, or one Loom does not know, names
+    `imported` where its hit is built, so the pack fences its `knowledge` section as the
+    stack section fences the same passage. Fails when the passage names no class and the
+    section prints it unfenced."""
+    st = context_pack._PackState(
+        ContextPackInput(org="o", namespace="ns", agent="a"), _DEFAULT_SECTION_TOKENS["task"]
+    )
+    context_pack._put_knowledge(st, [_passage(stored)])
+    assert st.section_meta["knowledge"].get("copied") is True
+    assert _fenced(_rendered(st), "knowledge"), _rendered(st)
+    ours = context_pack._PackState(
+        ContextPackInput(org="o", namespace="ns", agent="a"), _DEFAULT_SECTION_TOKENS["task"]
+    )
+    context_pack._put_knowledge(ours, [_passage(OWN)])
+    assert "copied" not in ours.section_meta["knowledge"]
+
+
+def _record_hit(stored: str) -> Any:
+    """The `memory.search` hit of a typed record that stores the class `stored`, as the
+    record leg and the search build it."""
+    from server.memory.app.retrieval.side_legs import _record_hits
+    from server.memory.app.search.vector_legs import _wire_hit
+
+    row = {
+        "record_id": "00000000-0000-4000-8000-000000000001",
+        "namespace": "ns",
+        "schema_name": "page",
+        "record_json": json.dumps({"body": TEXT}),
+        "field_text": "",
+        "rank_score": 0.9,
+        "lexical_score": 1.0,
+        "source_class": stored,
+    }
+    (leg_hit,) = _record_hits([row])
+    ctx: Any = NS(input=NS(search_mode="semantic"))
+    return _wire_hit(ctx, "ns", leg_hit, rank_score=0.9, score_components={}, include_tags=False)
+
+
+@pytest.mark.parametrize("stored", [COPIED, "", "mirrored"])
+def test_a_record_hit_of_a_copied_record_fences_the_memories_section(
+    monkeypatch: pytest.MonkeyPatch, stored: str
+) -> None:
+    """A record hit names the class its typed record stores, `imported` for a record that
+    stores none or a class Loom does not know, so the pack fences the `memories` section
+    that prints it; a record written in Loom leaves the section unfenced. Fails when a
+    record hit names no class."""
+
+    def packed(source_class: str) -> Any:
+        _dead_sections(monkeypatch, "handle_memory_search")
+        _searched(monkeypatch, [_record_hit(source_class)])
+        return _pack(query="when do we ship", top_k=3, only_sections=["memories"])
+
+    out = packed(stored)
+    assert out.section_meta["memories"].get("copied") is True
+    assert _fenced(out.rendered, "memories"), out.rendered
+    assert "copied" not in packed(OWN).section_meta["memories"]
 
 
 def _stack_state(

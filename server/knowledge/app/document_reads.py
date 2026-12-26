@@ -61,6 +61,9 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeListOutput,
     KnowledgeOutlineInput,
     KnowledgeOutlineOutput,
+    Unfurled,
+    UnfurledRange,
+    UnfurledSection,
     _KnowledgeListEntry,
     _OutlineEntry,
 )
@@ -109,6 +112,7 @@ from server.knowledge.domain import (
     rolling,
     section_split,
     source_fields,
+    unfurl,
 )
 from server.knowledge.domain.chunk_metadata import read_structure
 from server.knowledge.domain.chunking import Chunk
@@ -124,6 +128,7 @@ from server.knowledge.domain.text_owner import as_noted, text_owner
 from server.knowledge.store import document_parses
 from server.memory.app.read_receipts import note_document, row_label
 from server.memory.domain import prompt_fence
+from server.memory.domain.provenance import fenced_class
 from server.memory.domain.read_receipts import ReceiptedDocument
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape, note_costlier_budget_shape
@@ -144,10 +149,11 @@ _LIST_ALWAYS = frozenset({"namespace", "source_uri"})
 # come with a list row whatever `fields` names: a reader that asked for one by name
 # would get a 422 from a replica still on a build without it. A projected row carries no
 # key for one that holds null or the value of a document without it, given here (`[]`
-# for `open_drafts`: no draft waits); `properties` is `{}`, not None, for a document
-# parsed with no property. A held document's `on_hold` and `hold_ids` come with its row
-# the same way, from the row's serializer (`_KnowledgeListEntry._project`): they are set
-# once the projection is fixed.
+# for `open_drafts`: no draft waits; `""` for `source_class`, which every row names, so
+# its key always comes); `properties` is `{}`, not None, for a document parsed with no
+# property. A held document's `on_hold` and `hold_ids` come with its row the same way,
+# from the row's serializer (`_KnowledgeListEntry._project`): they are set once the
+# projection is fixed.
 _LIST_WHEN_SET: Mapping[str, object] = {
     "source_class": "",
     "topic": "",
@@ -239,6 +245,14 @@ async def shared_document_count(org: str, namespace: str) -> int:
     from server.knowledge.store import documents as documents_repo
 
     return await documents_repo.shared_document_count(org, namespace)
+
+
+async def own_document_counts(org: str, namespace: str) -> tuple[int, int]:
+    """How many current documents the namespace itself holds that the request reads, and
+    how many of them carry no removal entry, which every reader of it reads."""
+    from server.knowledge.store import documents as documents_repo
+
+    return await documents_repo.own_document_counts(org, namespace)
 
 
 async def has_shared_document(org: str, namespace: str) -> bool:
@@ -834,7 +848,7 @@ def list_entries(
             namespace=r["namespace"],
             source_uri=r["source_uri"],
             title=r["title"] or "",
-            source_class=r["source_class"],
+            source_class=fenced_class(r["source_class"]),
             topic=facts.topics.get((r["namespace"], r["source_uri"]), ""),
             description=r.get("description") or "",
             tags=list(r["tags"]),
@@ -1124,7 +1138,8 @@ async def _outline_marks(doc: DocumentRow) -> list[tuple[str, MarkOut]]:
     )
     mode = mark_notes.write_mode(owner, verdicts.get(key, "publish"))
     # Over MCP the notes name a copied path by its field, which the reply fences.
-    noted = as_noted(owner, doc.source_class, fenced=current_budget().fences_copied_text)
+    fenced = current_budget().fences_copied_text
+    noted = as_noted(owner, fenced_class(doc.source_class), fenced=fenced)
     outs = marks_read.mark_outs(served, owner=noted, mode=mode)
     return [(m.section_key, out) for m, out in zip(served.marks, outs, strict=True)]
 
@@ -1148,8 +1163,9 @@ def _outline_output(
     chunks: list[Chunk],
     labels: Mapping[int, str],
 ) -> KnowledgeOutlineOutput:
-    """The outline of `chunks`; in `section_content`, a chunk the original hid (`labels`:
-    chunk index -> reason) is led by its label on a line of its own."""
+    """The outline of `chunks` of a document that stores `source_class`, named as the
+    class its text is read by (`fenced_class`); in `section_content`, a chunk the original
+    hid (`labels`: chunk index -> reason) is led by its label on a line of its own."""
     from server.knowledge.domain.chunking import outline
 
     by_idx = {c.idx: c for c in chunks}
@@ -1183,7 +1199,7 @@ def _outline_output(
         found=True,
         source_uri=input.source_uri,
         title=title,
-        source_class=source_class,
+        source_class=fenced_class(source_class),
         structured=bool(entries),
         chunk_count=len(chunks),
         sections=entries,
@@ -1543,6 +1559,7 @@ def _without_machine_text(
     output.content, output.body_total = served.text, len(served.text)
     output.line_count = doc_lines.line_count(served.text)
     output.machine_omitted = len(ranges) if turn_map is not None else 1
+    output.unfurled = _unfurled_out(row, served.cuts)
     cut = _cut_frontmatter(row.content, served.cuts)
     if cut is not None:
         output._cut_frontmatter = cut
@@ -1939,7 +1956,8 @@ def _living(
     mode = mark_notes.write_mode(owner, verdict)
     output.text_owner = owner
     # Over MCP the notes name a copied path by its field, which the reply fences.
-    noted = as_noted(owner, row.source_class, fenced=current_budget().fences_copied_text)
+    fenced = current_budget().fences_copied_text
+    noted = as_noted(owner, fenced_class(row.source_class), fenced=fenced)
     output.write_note = mark_notes.get_line(noted, mode, revision=row.revision)
     if page is None:
         return
@@ -2148,7 +2166,7 @@ def _get_output(
         superseded=row.superseded_at is not None,
         doc_id=row.doc_id,
         revision=row.revision,
-        source_class=row.source_class,
+        source_class=fenced_class(row.source_class),
         author_kind=row.author_kind,
         evidence_class=row.evidence_class,
         format=row.format or None,
@@ -2163,10 +2181,29 @@ def _get_output(
         hidden_note=mark_notes.hidden_omitted_note(s.omitted),
         bidi_controls=0 if paged else len(invisible_chars.BIDI.findall(s.text)),
         hidden_passages=[] if paged else _passages_out(s.passages),
+        unfurled=_unfurled_out(row, s.cuts),
     )
     output._hidden_cuts, output._cut_frontmatter = s.cuts, cut
     output._served = s
     return output
+
+
+def _unfurled_out(row: DocumentRow, cuts: Sequence[tuple[int, int]]) -> Unfurled | None:
+    """The sections `row`'s write quoted, each range over the whole served text (`cuts`
+    the ranges of the stored text it leaves out), and the links it skipped. A section the
+    cuts leave out whole is not named: the reader is served none of its page. None when
+    the row stores none, a value of other text, or nothing is left to name."""
+    sec = unfurl.Sections.from_json(row.unfurl_json, row.content) if row.unfurl_json else None
+    if sec is None:
+        return None
+    shown = [
+        UnfurledSection(url=x.url, fetched_at=x.fetched_at, range=UnfurledRange(start=a, end=b))
+        for x, (a, b) in zip(sec.sections, unfurl.served_ranges(sec.ranges(), cuts), strict=True)
+        if a < b
+    ]
+    if not shown and not sec.skipped:
+        return None
+    return Unfurled(sections=shown, skipped=dict(sec.skipped))
 
 
 def _passages_out(passages: Sequence[hidden_text.ServedPassage]) -> list[HiddenPassageOut]:

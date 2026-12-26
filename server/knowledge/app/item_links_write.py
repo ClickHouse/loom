@@ -44,7 +44,13 @@ from server.identity.domain import relations
 from server.identity.domain.relations import RelationIndex
 from server.knowledge.app import anchoring, facet_dictionaries, facet_rules, source_profile
 from server.knowledge.app.source_claims import ClaimNested, claim_sources
-from server.knowledge.domain import declared_links, hidden_text, machine_blocks, source_fields
+from server.knowledge.domain import (
+    declared_links,
+    hidden_text,
+    machine_blocks,
+    source_fields,
+    unfurl,
+)
 from server.knowledge.domain.addresses import canonical, endpoint_token, key
 from server.knowledge.domain.assigned_source import is_copy_address
 from server.knowledge.domain.discussion import TurnMap, discussion_kind
@@ -100,6 +106,7 @@ from server.knowledge.domain.item_links import (
     passing,
     statements,
     stored_address,
+    tombstone,
 )
 from server.knowledge.domain.legal_holds import source_names_of
 from server.knowledge.domain.source_profile import (
@@ -175,11 +182,14 @@ def _kind_contribution(inp: DeriveInput) -> Contribution:
 # source profile's field rules declare, the URLs the text states, the matches of the
 # profile's reference extractors, the links and aliases the source's kind derives, the
 # profile's facet values, which assert no link, the links its machine blocks state, then
-# the links a worker's row declares itself.
+# the links a worker's row declares itself. The two that read references in the text
+# also read the pages a source's write quoted after it, as leads (`_with_quoted`).
 _CONTRIBUTORS: tuple[Contributor, ...] = (
     Contributor("links", ("field:",), declared_links.declared),
-    Contributor("links", ("stated:",), declared_links.stated),
-    Contributor("extractors", ("extractor:",), source_profile.extraction_contributor),
+    Contributor("links", ("stated:",), declared_links.stated, reads_text=True),
+    Contributor(
+        "extractors", ("extractor:",), source_profile.extraction_contributor, reads_text=True
+    ),
     Contributor("links", ("field:",), _kind_contribution),
     Contributor("facets", (), facet_rules.facets_contributor),
     Contributor("blocks", ("block:",), machine_blocks.block_links),
@@ -1052,6 +1062,33 @@ async def assert_aliases(
     return p.counts
 
 
+async def retract_aliases(org: str, namespace: str, cuts: Mapping[str, int], *, actor: str) -> int:
+    """Tombstone each live alias an owner of `cuts` (owner address -> version) asserted
+    at or before its cut, read from the owner-keyed copy; an alias asserted after its cut,
+    by an owner written again, stays. `actor` is the remover. Answers the aliases
+    tombstoned. Raises as `assert_aliases` does."""
+    if not cuts:
+        return 0
+    if not await links_open():
+        raise not_ready()
+    with query_step_tag("knowledge.links.retract"):
+        live = await store.live_aliases(org, namespace, list(cuts))
+        now, now_ns = naive_utc_now_ms(), time.time_ns()
+        rows = [
+            store.owned_row(
+                org, namespace, owner, tombstone(row, actor=actor, now=now, now_ns=now_ns)
+            )
+            for owner, aliases in live.items()
+            for row in aliases.values()
+            if not row.removed and row.version <= cuts[owner]
+        ]
+        for statement in statements(
+            [(rows, [])], rows_max=STATEMENT_ROWS_MAX, bytes_max=STATEMENT_BYTES_MAX
+        ):
+            await store.insert_aliases(statement)
+    return len(rows)
+
+
 # ---- the document write's derive and retraction ----
 
 
@@ -1188,32 +1225,66 @@ async def _derived_items(org: str, pairs: Sequence[tuple[DocumentRow, str]]) -> 
     return out
 
 
-async def contribute(inputs: Sequence[DeriveInput]) -> list[Contribution]:
+async def contribute(
+    inputs: Sequence[DeriveInput], quoted: Sequence[DeriveInput | None] = ()
+) -> list[Contribution]:
     """Every registered contributor over each input, in registry order, the results of
     one input merged. A wave whose inputs carry extractors runs in one worker thread
     however short, since a deployment's rule may scan even a short text slowly; any other
     runs there past `anchoring.PARSE_IN_THREAD_CHARS` of title and text
     (`anchoring.off_loop`) and inline below it. The contributors read only their input:
-    what they need is read and compiled before."""
-    made, _ = await _contribute_beside(inputs, None)
+    what they need is read and compiled before. `quoted`, aligned with `inputs`: the
+    pages a source's write quoted after an item's text (`_derive_inputs`), which only the
+    contributors that read text read; their links join as leads (`_with_quoted`)."""
+    made, _ = await _contribute_beside(inputs, None, quoted)
     return made
 
 
 async def _contribute_beside[T](
-    inputs: Sequence[DeriveInput], beside: Callable[[DeriveInput], T] | None
+    inputs: Sequence[DeriveInput],
+    beside: Callable[[DeriveInput], T] | None,
+    quoted: Sequence[DeriveInput | None] = (),
 ) -> tuple[list[Contribution], list[T]]:
     """`contribute`, and `beside` over each input in the same step: the same thread call
     when the inputs go off the loop. `beside` is pure, as the contributors are."""
     run = _CONTRIBUTORS
+    readers = tuple(c for c in run if c.reads_text)
+    pages = list(quoted) + [None] * (len(inputs) - len(quoted))
+
+    def one(i: DeriveInput, q: DeriveInput | None) -> Contribution:
+        own = _merged([c.run(i) for c in run])
+        if q is None or not readers:
+            return own
+        return _with_quoted(own, _merged([c.run(q) for c in readers]), i.item.org)
 
     def every() -> tuple[list[Contribution], list[T]]:
         read = [_with_blocks(i) for i in inputs]
-        made = [_merged([c.run(i) for c in run]) for i in read]
+        made = [one(i, q) for i, q in zip(read, pages, strict=True)]
         return made, [beside(i) for i in read] if beside is not None else []
 
     if any(i.extractors for i in inputs):
         return await asyncio.to_thread(every)
-    return await anchoring.off_loop(sum(len(i.title) + len(i.text) for i in inputs), every)
+    size = sum(len(i.title) + len(i.text) for i in inputs)
+    size += sum(len(q.text) for q in pages if q is not None) if readers else 0
+    return await anchoring.off_loop(size, every)
+
+
+def _with_quoted(own: Contribution, quoted: Contribution, org: str) -> Contribution:
+    """`own`, what the item's own text states, with the links of the pages it quotes as
+    leads: no quoted page states a strong link for its item. A link the item's own text
+    states keeps its own, and the quoted pages' aliases are dropped. The links capped at
+    leads are counted `untrusted_links`."""
+    stated = {owned_key(a, org) for a in own.links}
+    leads = tuple(
+        replace(a, authority=Authority.LEAD, authority_rule="", ceiling="lead")
+        for a in quoted.links
+        if owned_key(a, org) not in stated
+    )
+    if not leads:
+        return own
+    counts = Counter(own.counts)
+    counts["untrusted_links"] += len(leads)
+    return replace(own, links=own.links + leads, counts=dict(counts))
 
 
 def _worker_profile(stored: StoredProfile | None) -> StoredProfile:
@@ -1339,7 +1410,7 @@ def served_text(row: DocumentRow) -> hidden_text.Served:
     return hidden_text.served(row.content, row.hidden_json, row.hidden_visible)
 
 
-def _derive_input(
+def _derive_inputs(
     d: _Derived,
     profile: StoredProfile,
     ext: Extracting = _NOT_EXTRACTING,
@@ -1348,21 +1419,29 @@ def _derive_input(
     turn_maps: Mapping[tuple[str, str, int], TurnMap | None] | None = None,
     served: hidden_text.Served | None = None,
     kind_derive: Callable[[DeriveInput], Contribution] | None = None,
-) -> DeriveInput:
+) -> tuple[DeriveInput, DeriveInput | None]:
     """What the contributors read of `d`'s row: the text a read serves of it, the passages
     that text keeps and the ranges of the stored text it leaves out. That is `served`
     when a dry run served the row already (`source_profile._as_served`, whose row holds
-    `served.text`), else `served_text` of the stored row. Block rules read the row's text
-    as it is, with its turn map (`DeriveInput.block_text`)."""
+    `served.text`, its sections over it), else `served_text` of the stored row. Block
+    rules read the row's text as it is, with its turn map (`DeriveInput.block_text`).
+    Both texts have the pages a source's write quoted after the item's text blanked
+    (`unfurl.ranges_of`, over the row's text); when it quotes any, the second input holds
+    those pages alone, the item's own text blanked, with no tags or metadata. Blanking
+    keeps every offset and newline."""
     row = d.row
+    blocks = bool(profile.profile.blocks)
+    stored = unfurl.ranges_of(row)
     if served is None:
         served = served_text(row)
-    blocks = bool(profile.profile.blocks)
-    return DeriveInput(
+        quoted = unfurl.served_ranges(stored, served.cuts)
+    else:  # the row holds the served text already
+        quoted = stored
+    own = DeriveInput(
         item=d.item,
         owner_address=owner_address(row.source_uri),
         title=row.title,
-        text=served.text,
+        text=hidden_text.blank_ranges(served.text, quoted),
         tags=tuple(row.tags),
         metadata=json_object(row.metadata),
         profile=profile,
@@ -1376,11 +1455,15 @@ def _derive_input(
         facet_limit=settings.knowledge_facets_per_item_max,
         hidden=tuple((p.start, p.end) for p in served.passages),
         cuts=served.cuts,
-        block_text=row.content if blocks else "",
+        block_text=hidden_text.blank_ranges(row.content, stored) if blocks else "",
         block_hidden=tuple(hidden_text.row_spans(row)) if blocks else (),
         turn_map=(turn_maps or {}).get((row.namespace, row.source_uri, row.revision)),
         kind_derive=kind_derive,
     )
+    if not quoted:
+        return own, None
+    pages = hidden_text.blank_ranges(served.text, unfurl.complement(quoted, len(served.text)))
+    return own, replace(own, text=pages, tags=(), metadata={})
 
 
 async def read_turn_maps(
@@ -1511,18 +1594,16 @@ async def _derive(
         with_profiles = [(d, profiles[d.source]) for d in derived]
         # a discussion's map names who wrote each of its machine blocks
         maps = await read_turn_maps(org, [d.row for d, p in with_profiles if p.profile.blocks])
-        made = (
-            await contribute(
-                [
-                    _derive_input(
-                        d, p, ext[d.source], turn_maps=maps, kind_derive=rules[d.source].derive
-                    )
-                    for d, p in with_profiles
-                ]
-            )
-            if _CONTRIBUTORS
-            else [Contribution() for _ in derived]
-        )
+        if _CONTRIBUTORS:
+            read = [
+                _derive_inputs(
+                    d, p, ext[d.source], turn_maps=maps, kind_derive=rules[d.source].derive
+                )
+                for d, p in with_profiles
+            ]
+            made = await contribute([own for own, _ in read], [pages for _, pages in read])
+        else:
+            made = [Contribution() for _ in derived]
         made = await _with_dictionary_names(org, with_profiles, made)
         entries = [
             Entry(
@@ -2396,7 +2477,7 @@ async def preview_plan[T](
 ) -> tuple[Plan, list[T]]:
     """What a derive of `rows`, stored copies of one source in one namespace, under
     `profile` would do to their links: the registered contributors over the input a
-    derive reads of each row (`_derive_input`), the extractors of `ext`, read by the
+    derive reads of each row (`_derive_inputs`), the extractors of `ext`, read by the
     caller, keeping the first `notes` matches of each, and the source kind's own derive
     (`kind_derive`), then `plan` alone, one owner a row in their order, nothing written
     and no record read. With it, `beside` over each row's input in the contributors'
@@ -2428,8 +2509,8 @@ async def preview_plan[T](
     cut = {uri: [(a, b, "") for a, b in s.cuts] for uri, s in served.items()}
     stored_maps = await read_turn_maps(org, rows) if profile.profile.blocks else {}
     maps = {k: machine_blocks.remap_turns(tm, cut.get(k[1], [])) for k, tm in stored_maps.items()}
-    inputs = [
-        _derive_input(
+    read = [
+        _derive_inputs(
             d,
             profile,
             ext,
@@ -2440,7 +2521,9 @@ async def preview_plan[T](
         )
         for d in derived
     ]
-    made, extra = await _contribute_beside(inputs, beside)
+    made, extra = await _contribute_beside(
+        [own for own, _ in read], beside, [pages for _, pages in read]
+    )
     made = await _with_dictionary_names(org, [(d, profile) for d in derived], made)
     entries = [
         Entry(

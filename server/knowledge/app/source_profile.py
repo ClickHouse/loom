@@ -74,6 +74,7 @@ from server.knowledge.domain import (
     link_checks,
     machine_blocks,
     reference_rules,
+    unfurl,
 )
 from server.knowledge.domain import source_profile as profiles
 from server.knowledge.domain import sources as domain
@@ -119,6 +120,7 @@ from server.knowledge.store.documents import DocumentRow
 from server.memory.app.log_once import LogOnce
 from server.memory.app.provenance import writer_actor
 from server.memory.app.read_receipts import note_document
+from server.memory.domain.provenance import fenced_class
 from server.observability import audit
 from server.observability.metrics import record_extractor_matches
 from server.settings import settings
@@ -1692,7 +1694,7 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
                         row.title,
                         o,
                         keys[i] if keying else None,
-                        source_class=row.source_class,
+                        source_class=fenced_class(row.source_class),
                         stripped=strips[i],
                         refetch=_refetch(row, entries),
                     ):
@@ -1806,8 +1808,9 @@ async def _texts(
 
 def _as_served(row: DocumentRow) -> tuple[DocumentRow, hidden_text.Served | None]:
     """`row` with the text a read serves, counted as a read of the update op
-    (`hidden_reads.served`), and the spans of the passages that text keeps, at their
-    offsets there: what a write's derive reads of the stored row
+    (`hidden_reads.served`), and the spans of the passages that text keeps and the
+    sections a source's write quoted (`unfurl.served_json`), at their offsets there: what
+    a write's derive reads of the stored row
     (`item_links_write.served_text`). A preview's matches, links, keys and counts come
     from no passage a read leaves out, and its key step still gives no key in a kept
     passage, as a write gives none. Stored spans that do not verify serve the stored
@@ -1828,7 +1831,11 @@ def _as_served(row: DocumentRow) -> tuple[DocumentRow, hidden_text.Served | None
         for p in s.passages
     ]
     served_row = row.model_copy(
-        update={"content": s.text, "hidden_json": hidden_text.spans_json(kept, checked=True)}
+        update={
+            "content": s.text,
+            "hidden_json": hidden_text.spans_json(kept, checked=True),
+            "unfurl_json": unfurl.served_json(row, s.text, s.cuts),
+        }
     )
     return served_row, s
 

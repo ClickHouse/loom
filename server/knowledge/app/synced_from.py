@@ -49,6 +49,7 @@ from server.knowledge.domain.mcp_worker_source import WORKER_COPIES, copied_at
 from server.knowledge.domain.sources import REPO_DOCUMENTS_ACTOR, SYNC_WORKER_ACTOR, json_object
 from server.knowledge.store import sources as store
 from server.knowledge.store.documents import DocumentRow, PageDocument
+from server.memory.domain.provenance import fenced_class
 from server.observability import degradations
 
 log = logging.getLogger(__name__)
@@ -388,9 +389,9 @@ async def of_document(
     same sync state, so the hit and the read of its document name the same origin. None
     for a document no source wrote, which reads nothing."""
     stored = (row.namespace, row.source_uri)
-    read = _Read(
-        namespace, source_uri, stored if mirrored else None, tuple(row.tags), row.source_class
-    )
+    # The class a hit of the document names (`search._provenance`), so both read one origin.
+    named = fenced_class(row.source_class)
+    read = _Read(namespace, source_uri, stored if mirrored else None, tuple(row.tags), named)
     origin = (await _origins(org, [read], {stored: (row.actor, metadata)})).get(read)
     return origin[0] if origin is not None else None
 

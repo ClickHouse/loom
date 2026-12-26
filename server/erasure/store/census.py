@@ -687,9 +687,10 @@ _CENSUS: tuple[Substrate, ...] = (
         speaker_step="speaker.receipts",
     ),
     # A run's record of the namespaces it read names the reader in `subjects`: a
-    # namespace erasure deletes the reads of the namespace, a user's the reads the user
-    # made or that were made for them, a session's the reads of the session, by the
-    # namespace its requests named as their own.
+    # namespace erasure deletes the reads of the namespace (an item's under its mirror), a
+    # user's the reads the user made or that were made for them, a session's the reads of
+    # the session, by the namespace its requests named as their own. A document's purge
+    # deletes the reads of its address (`item`).
     Substrate(
         "loom.run_reads",
         RUN_READ_READER_UP_TO,
@@ -772,10 +773,10 @@ _CENSUS: tuple[Substrate, ...] = (
     # org the call acted in, the caller's subject and no end user, and a namespace
     # only in what the answer records for its replay (`row_namespace`, the namespace
     # that held the row of a call addressed by a row's id, `handler_checks`, the
-    # namespaces the call's handler checked, and `served_namespaces`, the ones it noted it
-    # served from), so both scopes clear and count the
-    # org's rows (a cache — the cost is one miss per retried key); see
-    # delete_idempotency_by_user.
+    # namespaces the call's handler checked, `served_namespaces`, the ones it noted it
+    # served from, and `served_items`, the mirrors of the documents it served), so both
+    # scopes clear and count the org's rows (a cache — the cost is one miss per retried
+    # key); see delete_idempotency_by_user.
     Substrate(
         "loom.idempotency",
         "1",
@@ -1339,19 +1340,22 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # (`tier_override`: an admin's free-text reason and actor id), and a crawl's
     # selected addresses, approval and registrant: configuration an admin wrote (ids,
     # names, a filter's name fragment), and each source's controls (an assigned source's
-    # first-run window among them: a day count), pending changes (values, change ids,
-    # counts and admin subjects) and kept items (item ids, item times, reasons), deleted by
-    # the step; no memory or document content. And the exclusion rules (typed values,
-    # which may name a participant, and notes; a document rule's note is the excluded
-    # document's title) and the controls' `exclude_authors` (upstream member or bot ids,
-    # which may name a person): deleted with the namespace; not by a user erasure, since a
-    # rule naming a person keeps that person's meetings out and a list naming a person
-    # keeps that person's posts out; a speaker erasure rewrites a document rule's note
-    # that names the person (source_rules.retitle_document_notes), so no title naming an
+    # first-run window among them: a day count, and the unfurl option: the hosts, limits
+    # and key patterns an admin wrote), pending changes (values, change ids, counts and
+    # admin subjects) and kept items (item ids, item times, reasons), deleted by the step;
+    # no memory or document content. And the exclusion rules (typed values, which may
+    # name a participant, and notes; a document rule's note is the excluded document's
+    # title) and the controls' `exclude_authors` (upstream member or bot ids, which may
+    # name a person): deleted with the namespace; not by a user erasure, since a rule
+    # naming a person keeps that person's meetings out and a list naming a person keeps
+    # that person's posts out; a speaker erasure rewrites a document rule's note that
+    # names the person (source_rules.retitle_document_notes), so no title naming an
     # erased speaker stays.
     # And the source cards: an admin's description and tags of a source and its items,
     # the contract choices and note on the terms an admin set, and who wrote them; no
-    # memory content.
+    # memory content. And what each source's full listing did not read: addresses (chat
+    # channel and thread ids, issue and page addresses), reasons and rule ids, no content
+    # and no person; deleted with the namespace, never counted, and gone after 30 days.
     "knowledge_sources.retire": (
         "loom.knowledge_sources",
         "loom.knowledge_source_controls",
@@ -1359,6 +1363,7 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
         "loom.knowledge_source_kept_items",
         "loom.knowledge_source_rules",
         "loom.knowledge_source_cards",
+        "loom.knowledge_source_unread",
     ),
     # The requester of a source removal and the admins who wrote, confirmed or removed a
     # source's rules and changes, on the namespace-axis tables `knowledge_sources.retire`
@@ -1370,8 +1375,9 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # Connection metadata and sealed credentials, no query text; removed so the source
     # cannot draft again into the erased namespace.
     "query_history_sources.delete": ("loom.query_history_sources",),
-    # Connection settings, a sealed credential and the target's schema description; no
-    # memory content. Removed so an erased namespace cannot be read again.
+    # Connection settings, a sealed credential, the target's schema description and a
+    # tier override (`tier_override`: an admin's free-text reason and actor id); no memory
+    # content. Removed so an erased namespace cannot be read again.
     "live_sources.delete": ("loom.live_sources",),
     # A namespace's composite reads: an admin's descriptions and declarations, no memory
     # value and no person. Every version is deleted, so an approved one stops serving its
@@ -2258,9 +2264,9 @@ async def residue_census(
     the user id among them, lower-cased: what a step keyed by spelling deletes under; its
     `contact_keys` the entity person keys of the user's verified emails. Bucket objects
     are not counted here: see `object_residue`, which a namespace scope's verify and
-    `evidence_census` add. Of a session, Postgres holds the thread head and the
-    extraction jobs alone, and a pre-copy nothing. Decision statements: a short count
-    passes an erasure with rows live."""
+    `evidence_census` add. A session scope counts in Postgres the thread head, the
+    message heads, the extraction jobs and the runs' reads alone, and in a pre-copy
+    nothing. Decision statements: a short count passes an erasure with rows live."""
     with decision_reads():
         named = await _user_named(org, scope_type, spellings, ch=ch)
         out = await table_residue(

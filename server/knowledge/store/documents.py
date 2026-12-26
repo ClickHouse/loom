@@ -130,6 +130,10 @@ class DocumentRow(BaseModel):
     label_set_id: int = 0
     reach_removed: list[str] = Field(default_factory=list)
     derived_from_run: str = ""
+    # The quoted sections the write appended after the item's text from links to its
+    # source's listed hosts (`server.knowledge.domain.unfurl.Sections`); '' for none. Of
+    # this revision's text alone.
+    unfurl_json: str = ""
 
 
 def _hydrate(row: dict[str, Any]) -> DocumentRow:
@@ -179,6 +183,7 @@ def _hydrate(row: dict[str, Any]) -> DocumentRow:
         protected_channel=row.get("protected_channel") or "",
         change_note=row.get("change_note") or "",
         published_by=row.get("published_by") or "",
+        unfurl_json=row.get("unfurl_json") or "",
         **label_scope.carried(row),
     )
 
@@ -298,6 +303,26 @@ async def current_document_counts_by_writer(
         params=params,
     )
     return (int(row["n"]), int(row["others"])) if row else (0, 0)
+
+
+async def own_document_counts(
+    org: str, namespace: str, *, ch: _CHClient | None = None
+) -> tuple[int, int]:
+    """Current documents of the namespace itself, without its shadow's, that the request
+    reads, and how many of them carry no removal entry. A document that carries none
+    passes every term of any request's condition, so the second count is the same for
+    every reader of the namespace."""
+    ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org}
+    label = label_scope.without_shadows(await label_scope.scope(org, [namespace]))
+    names = label_scope.namespaces_sql(label, params)
+    row = await ch.query_one(
+        "SELECT count() AS n, countIf(empty(reach_removed)) AS bare "
+        "FROM loom.documents FINAL "
+        f"WHERE org = {{org:String}} AND {names} AND superseded_at IS NULL",
+        params=params,
+    )
+    return (int(row["n"]), int(row["bare"])) if row else (0, 0)
 
 
 async def shared_document_exists(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:
@@ -1019,7 +1044,7 @@ async def _read(
                hidden_visible, hidden_visible_by, hidden_visible_at, hidden_reviewed,
                check_off, protected_by, protected_at, protected_channel, change_note,
                published_by, input_namespaces, label_set_id, reach_removed,
-               derived_from_run"""
+               derived_from_run, unfurl_json"""
     )
     return await ch.query_all(
         f"""
@@ -2409,6 +2434,7 @@ DOCUMENT_COLUMNS: tuple[str, ...] = (
     "author_kind",
     "evidence_class",
     *label_scope.HEAD_COLUMNS,
+    "unfurl_json",
 )
 
 _REQUIRED_DOCUMENT_COLUMNS = ("org", "namespace", "source_uri", "content", "version")
@@ -2434,7 +2460,7 @@ STICKY_COLUMNS: tuple[str, ...] = (
 )
 # Columns of one revision's text write: a rewrite of the same text (a metadata edit, a
 # delete, a move) keeps them, a write of new text that sets none stores ''.
-PER_REVISION_COLUMNS: tuple[str, ...] = ("change_note", "published_by")
+PER_REVISION_COLUMNS: tuple[str, ...] = ("change_note", "published_by", "unfurl_json")
 
 # A version row carries any column of the live table this build does not write
 # (server/core/rmt_carry.py): a later build's columns survive this build's
@@ -2494,6 +2520,7 @@ class DocumentInsertRow(TypedDict):
     label_set_id: int
     reach_removed: list[str]
     derived_from_run: str
+    unfurl_json: str
 
 
 def row_of(row: DocumentInsertRow) -> DocumentRow:
@@ -2601,6 +2628,7 @@ def build_document_row(
         "author_kind": "",
         "evidence_class": "",
         **label_scope.head_defaults(),
+        "unfurl_json": "",
     }
     if existing is not None:
         row.update({c: getattr(existing, c) for c in _CARRIED})

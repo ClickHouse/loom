@@ -621,7 +621,7 @@ def _live_link_payload(r: LiveRow) -> tuple[Any, ...]:
     )
 
 
-def _tombstone[R: (LiveRow, LiveAlias)](row: R, *, actor: str, now: datetime, now_ns: int) -> R:
+def tombstone[R: (LiveRow, LiveAlias)](row: R, *, actor: str, now: datetime, now_ns: int) -> R:
     """A tombstone of a live link or alias: its addresses, keys and owner identity kept,
     so the erasure of the asserting user still finds it; `actor` the remover."""
     return row._replace(
@@ -665,7 +665,7 @@ def diff(
             if rewrite:
                 tombstones.append(row._replace(version=passing(now_ns, row.version)))
         elif row.relation not in retired:
-            tombstones.append(_tombstone(row, actor=writer.actor, now=now, now_ns=now_ns))
+            tombstones.append(tombstone(row, actor=writer.actor, now=now, now_ns=now_ns))
     return LinkDiff(tuple(inserts), tuple(tombstones))
 
 
@@ -700,7 +700,7 @@ def alias_diff(
         ):
             inserts.append(AliasWrite(a, row.asserted_at, passing(now_ns, row.version)))
     tombstones = [
-        _tombstone(row, actor=writer.actor, now=now, now_ns=now_ns)
+        tombstone(row, actor=writer.actor, now=now, now_ns=now_ns)
         for k, row in live.items()
         if k not in wanted_keys and not row.removed and row.reason in reasons
     ]
@@ -1093,6 +1093,9 @@ class Contributor:
     digest_class: str
     asserters: tuple[str, ...]
     run: Callable[[DeriveInput], Contribution]
+    # Whether it reads references in the item's text: it also reads the pages a source's
+    # write quoted after it (`server.knowledge.domain.unfurl`), whose links are leads.
+    reads_text: bool = False
 
 
 # --- Reading links -----------------------------------------------------------------------

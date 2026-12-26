@@ -505,8 +505,9 @@ may also carry a transcript in Loom's JSON form (`payload_kind` `transcript`). A
 transcript, the worker's or a transcriber's, is written after the namespace's speaker
 suppression and attribution opt-out, and its copy keeps no original: the file holds the
 names and turns those took out. A commit that reports a document gone asks an open
-transcription of it to stop. A worker that does not see the word sends text alone, which
-every server takes.
+transcription of it to stop. While the source is paused or its environment tier holds
+it, its open transcriptions wait (`source_busy`) and read and write nothing. A worker
+that does not see the word sends text alone, which every server takes.
 
 **Turns at once.** The worker runs `turn_concurrency` lanes (1 to 16, 1 by default),
 each one turn at a time, in one process that shares the client, the profiles and their

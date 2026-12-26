@@ -1,11 +1,11 @@
-"""Environment tiers: a deployment's (the `environment_tier` setting) and a document
-source's own.
+"""Environment tiers: a deployment's (the `environment_tier` setting) and a source's own,
+a document source's or a live source's.
 
 A source of another tier than its deployment's is added only with a namespace admin's
 override reason, which binds to that pair of tiers. A source whose tier and the
-deployment's differ with no override for the pair is held: it does not sync until the
-tiers match or an admin records an override. An unset deployment tier checks nothing.
-Pure: no I/O.
+deployment's differ with no override for the pair is held: it does not sync, or serve,
+until the tiers match or an admin records an override. An unset deployment tier checks
+nothing. Pure: no I/O.
 
 `TierCheckView` is the one wire view of a check, and `override_audit` the one audit
 block of an override: an override's reason reaches only a namespace admin's read, and
@@ -91,9 +91,28 @@ def check(deployment_tier: str, tier: str, override: TierOverride | None) -> Tie
     return TierCheck("mismatch", tier, deployment_tier, None)
 
 
+def check_stored(deployment_tier: str, tier: str, override_json: str) -> TierCheck:
+    """The check of a source stored with `tier` and an override in its stored form
+    (`override_json`), on a deployment of `deployment_tier`. A stored override this build
+    cannot read is none, so a mismatch holds."""
+    return check(deployment_tier, tier, override_from_json(override_json))
+
+
 def held(c: TierCheck) -> bool:
-    """Whether the source does not sync."""
+    """Whether the source does not sync, or serve."""
     return c.state == "mismatch"
+
+
+def kept_override(c: TierCheck, stored: TierOverride | None) -> TierOverride | None:
+    """The stored override a write of a source's tier keeps, `c` being the new tier's check
+    with it: one that still binds the pair, or, while the deployment sets no tier, one
+    granted for the source's tier, which the next check of a tiered deployment reads
+    again. None otherwise: a match or an inherited tier needs none."""
+    if c.state == "override" or (
+        c.state == "unchecked" and stored is not None and stored.tier == c.tier
+    ):
+        return stored
+    return None
 
 
 def grant(c: TierCheck, *, reason: str, by: str, at: datetime) -> TierOverride:
@@ -180,6 +199,15 @@ def view(c: TierCheck, *, admin: bool) -> TierCheckView:
             reason=o.reason if admin else None,
         ),
     )
+
+
+def listed(c: TierCheck, tier: str, *, admin: bool) -> tuple[str | None, TierCheckView | None]:
+    """A read's `tier` (None when empty) and `tier_check` of a source stored with `tier`
+    and checked as `c`: neither for a source with no tier on a deployment with none, where
+    nothing is checked; the override's reason for a namespace admin only."""
+    if c.state == "unchecked" and not tier:
+        return None, None
+    return tier or None, view(c, admin=admin)
 
 
 def override_audit(o: TierOverride) -> dict[str, Any]:

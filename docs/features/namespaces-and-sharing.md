@@ -377,7 +377,7 @@ every standard namespace without either ([the gate](../architecture/security.md#
 
 | Operation                                                            | Role               | Does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | -------------------------------------------------------------------- | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `grants.create`                                                      | admin              | Grant a role. A create below the subject's current role is refused with 409 `GRANT_WOULD_DOWNGRADE` unless `replace=true`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `grants.create`                                                      | admin              | Grant a role. A create below the subject's current role is refused with 409 `GRANT_WOULD_DOWNGRADE` unless `replace=true`. A grant of a collection to `public` takes a dry run, then its confirm ([public grants](#public-grants)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `grants.invite`                                                      | admin              | Give a person a role by login handle or email. A handle that owns an active namespace or holds a live grant, or an email verified for an account, is granted at once; any other email gets a single-use invitation link, emailed only to an address an account of the org signs in with, or, under single sign-on only, a grant as typed. Any other handle is refused. A request with no token, which only auth off serves, grants any other handle or email as typed.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `grants.list_invites`, `grants.cancel_invite`                        | admin              | The open invitations, and withdraw one.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `grants.accept_invite`                                               | a signed-in person | Accept an invitation link: its role goes to the account the caller signs in as.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
@@ -424,8 +424,11 @@ server for these rows, and the confirm names each place you read that holds them
 4 rows in Team notes were written from Handbook; after this only people who can still read
 Handbook see them." A document counts as one row with its chunks. A place where some of
 these rows were not counted yet reads "At least 4 rows", or "Some rows" before any count.
-A place you cannot read is not named. When the count fails, the confirm says the rows
-could not be counted, and the revoke can still go ahead.
+A place you cannot read is not named. When the
+count fails, the confirm says the rows could not be counted, and the revoke can still go
+ahead. A server a release behind has no such count, and the confirm says it cannot count
+them yet. **Remove** on a public grant asks the same, titled "Stop making Handbook
+readable outside the org?", and its **Stop sharing** revokes the grant.
 
 A SQL grant is not a membership: it gives a ClickHouse user the
 [SQL views](../reference/sql-surface.md) over the namespace and no role on it, so
@@ -460,6 +463,98 @@ one and waits in the pending approvals of the org's admins and of a flat admin t
 
 Minting tokens, service accounts, read scopes and restricted namespaces are covered in
 the [tokens and grants guide](../guides/tokens-and-grants.md).
+
+### Public grants
+
+A collection granted to `public` may reach anyone a reply goes to: every caller reads
+it, and a read for the audience `public` serves it
+([reading for an audience](../architecture/sharing.md#reading-for-an-audience)). The
+grant opens that collection alone, never a collection under it, and only to read.
+
+An admin of the collection who is also an org admin grants it, on a shared collection that
+is not restricted, as `viewer`. An admin of the collection who is not an org admin is
+refused with 403 `reason: "public_grant_admin"`, and anyone who does not administer the
+collection is answered as for a collection that does not exist. A restricted collection is
+refused with 422 `reason: "public_grant_restricted"`, any role but `viewer` with 422
+`reason: "public_grant_role"`, and a grant that lists `field_classes` with 422
+`reason: "public_grant_field_classes"`: the public reads no field class unmasked. Until
+every live replica reads public grants, the call answers 503 `OVERLOADED` with
+`reason: "rollout_incomplete"`.
+
+The grant takes two calls. The first, with `dry_run: true` or without `preview_sha256`,
+grants nothing: it answers `granted: false` and a `preview` of what the grant opens and
+what stays withheld, counted over what the caller reads. A grant to any other subject has
+no dry run: sent with `dry_run` or `preview_sha256`, it is refused with 422
+`reason: "nothing_to_preview"` and grants nothing.
+
+| Field                    | Holds                                                                                                                                                                                                                                                                                                                                                     |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `items_readable`         | The collection's own current documents the caller reads, whoever wrote them: a document's end user records who wrote it and narrows no read, while a removal entry the caller does not hold does                                                                                                                                                          |
+| `items_without_removals` | Those of them that carry no removal entry: every reader of the collection reads each, and so does the public once granted                                                                                                                                                                                                                                 |
+| `rows_readable`          | Its own live memory rows inside the caller's read scope, and its active records. A row of its derived shadow is not counted here: `shadow_rows_withheld` counts those that stay withheld                                                                                                                                                                  |
+| `feeding_sources`        | The sources that write into it, each with how its last sync pass ended and when, as `knowledge.source.list` shows them to a reader; at most 200, `feeding_sources_truncated` past them                                                                                                                                                                    |
+| `lapsed_withheld`        | Each place the caller reads, the collection or a working namespace labelled with it, holding rows written from a namespace everyone in the org reads: once the public reaches the place, only readers of that namespace are served them. With their estimated rows by removal rule (`by_rule`); at most 200 places, `lapsed_withheld_truncated` past them |
+| `shadow_rows_withheld`   | Rows of the collection's derived shadow the caller reads that stay withheld from `public`, each written from a namespace the public does not reach or derived from mirrored documents, which a read for an audience never admits; a lower bound for a shadow of more than 50,000 label sets                                                               |
+| `preview_sha256`         | The hash the confirm sends back                                                                                                                                                                                                                                                                                                                           |
+
+The second call sends that `preview_sha256` and grants. The hash covers the collection's
+grants, its label settings and the removal entries the grant lapses, never a count, so a
+document synced between the calls changes nothing, while a new grant on the collection or
+a newly lapsing entry refuses the confirm with 409 `PRECONDITION_FAILED`,
+`reason: "preview_changed"`. The confirm also needs the caller's own dry run of the last 24
+hours, which the dry run records in the audit log: another admin's, or an older one, is
+refused with `reason: "preview_required"`. The answer carries what the dry run counted as
+opened (`previewed`: `items_without_removals` and the feeding sources) and every count
+taken again as it grants (`applied`).
+
+The dry run's record and the confirm's audit row hold `items_without_removals` and the
+feeding sources the dry run and the grant counted, and neither `items_readable`,
+`rows_readable` nor anything of what stays withheld. Every reader of the collection reads
+its audit rows as stored, and every reader of it reads a document that carries no removal
+entry, so `items_without_removals` tells each the same count. `items_readable` counts the
+documents the caller's removal entries let it read, so a reader that holds fewer would
+learn how many documents of the collection it cannot read; `rows_readable` counts memory
+rows inside the caller's read scope, so a reader whose token reads one end user's rows
+would learn how many of other users' the collection holds; and what stays withheld names
+places, and counts label sets, that the caller's reach decides. For the same reason they
+hold the hash only keyed with the deployment's root secret (`preview_hmac`): the hash
+covers the removal entries of places the caller reads, and a reader could test a guessed
+place against it. A rotation of the root secret refuses the confirm of a dry run made
+before it with `preview_required`.
+
+On the dashboard, a collection's **Share** in [Documents](dashboard.md#documents) offers
+**Grant readable outside the org…** to an admin of the collection who is also an org admin,
+and to a platform admin; anyone else sees it disabled, with the reason. While the dialog
+has read only part of a long grants list, it is disabled for everyone, saying so, since a
+grant to the public among the unread ones would be granted again. It runs the dry run and
+shows its counts: the items with no removal entry and the rows that become readable outside
+the org, the other items you read, whose removal entries can withhold them, the sources
+that write into it, and the places whose rows stay withheld, each place's rows split by
+whether they were written from places shared with everyone in the org or from code
+everyone in the org reads. **Confirm** sends the dry run's hash. A confirm refused with
+`preview_changed` reads "Access changed since the dry run. Run it again.", one refused with
+`preview_required` "The dry run expired. Run it again.", and **Dry run** takes it again.
+The dialog reads the members again after each dry run and confirm, answered or refused: a
+dry run answers its counts even when another admin granted the collection to the public
+before it, and that grant then shows in the list in place of the control. A server a
+release behind refuses the dry run and grants nothing, and the dialog says the grant was not
+applied. The members list shows the grant as **Public: readable outside the org**, with no
+role or field classes to change.
+
+An agent does not grant `public`: over MCP a `grants.create` naming it is refused with
+`OP_NOT_ON_MCP`, and the refusal names the dashboard's control and the command line. A
+person runs the pair from a terminal. An agent's shell may hold the person's `loom login`
+session, so `loom call` asks before it sends either call, and from a shell with no terminal
+it sends nothing and exits 2:
+
+```bash
+loom call grants.create org=acme namespace=col-handbook subject=public role=viewer dry_run=true
+loom call grants.create org=acme namespace=col-handbook subject=public role=viewer preview_sha256=<hash>
+```
+
+`grants.revoke` of `public` stays callable everywhere, since it only narrows; its dry run
+lists what the revoke withholds, as for `everyone`. The design is in
+[sharing](../architecture/sharing.md#public-grants).
 
 ## Share across namespaces
 
@@ -2775,8 +2870,11 @@ The guide reaches agents without being asked for:
   A save shows in answers within a minute
   ([corpus context](../architecture/assistant.md#corpus-context)).
 
-The MCP primer (the `initialize` instructions and `loom_activate`) holds no guide: an MCP
-session reads it in a pack or with `namespace.guide_get`.
+The MCP `initialize` instructions omit the guide. An explicit `loom_activate` call
+can add the guides and pins for the caller’s home and up to three joined namespaces
+when the connection lists `loom_context_pack` and there is room. See
+[how activation works](integrations/mcp-clients.md). To read a guide directly,
+use `namespace.guide_get`.
 
 Reading a guide takes read access to its namespace, since a public row's visibility
 widens no read: `namespace.browse` shows the org each public namespace's summary, and

@@ -50,7 +50,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let saved = client.set(
         SetRequest::new("deploy_window", "Deploy Tue/Thu")
             .tags(["deployment"])
-            .ttl_seconds(300),
+            .ttl_seconds(300)
+            .wait_for_verdict(true), // answers once a search finds the memory
     ).await?;
     println!("saved={:?}", saved);
     let memory = client.get("deploy_window").await?;

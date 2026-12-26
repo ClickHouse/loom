@@ -137,6 +137,9 @@ export interface SpeakerMirrorLine {
   retiring?: string[];
   /** The person's live documents there: for a platform admin only. */
   count: number | null;
+  /** The rows derived from the person's items behind this mirror that this preview does
+   *  not list: for a platform admin only, absent from an older server's answer. */
+  derived?: number | null;
 }
 
 export interface SpeakerResolved {

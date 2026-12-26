@@ -41,6 +41,7 @@ from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import chunks as chunks_repo
 from server.knowledge.store import restore as restore_repo
 from server.knowledge.store import vector_index as repo
+from server.settings import settings
 from tests.integration import _in_process, _vector_index
 from tests.integration._resources import unique_org
 
@@ -351,7 +352,7 @@ async def test_a_stale_index_that_retired_copies_crowd_catches_up_and_is_ready()
     # The candidates of a retired copy are retired copies, all of them, and none of
     # its nearest keys is left.
     asked: dict[str, Any] = {"model": MODEL, "of": retired[0], "count": vi.CANDIDATE_COUNT}
-    asked.update(candidate_list=vi.SEARCH_CANDIDATE_LIST, seconds=vi.VERIFY_READ_SECONDS)
+    asked.update(candidate_list=settings.vector_hnsw_ef_search, seconds=vi.VERIFY_READ_SECONDS)
     crowd = await repo.candidates_of_stored(ns.org, ns.ns, **asked)
     assert len(crowd) == vi.CANDIDATE_COUNT and all(c["retired"] for c in crowd)
     assert await repo.nearest_keys(ns.org, ns.ns, **asked, keys=20) == {}
@@ -445,7 +446,7 @@ async def test_copies_of_one_text_under_many_addresses_do_not_fail_the_recall_ch
         ns.ns,
         **asked,
         count=vi.CANDIDATE_COUNT,
-        candidate_list=vi.SEARCH_CANDIDATE_LIST,
+        candidate_list=settings.vector_hnsw_ef_search,
         seconds=vi.VERIFY_READ_SECONDS,
         keys=20,
     )
@@ -480,7 +481,7 @@ async def test_more_copies_of_one_vector_than_a_read_has_candidates_do_not_fail_
         ns.ns,
         **asked,
         count=vi.CANDIDATE_COUNT,
-        candidate_list=vi.SEARCH_CANDIDATE_LIST,
+        candidate_list=settings.vector_hnsw_ef_search,
         seconds=vi.VERIFY_READ_SECONDS,
         keys=20,
     )

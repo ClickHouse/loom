@@ -64,7 +64,7 @@ from server.core import instances, request_work
 from server.core.ch import own_write_reads
 from server.core.diagnostics import codes_only, private_work, public_diagnostics
 from server.core.hashing import as_valid_unicode, hash_text
-from server.core.naming import is_reserved_name, named, target_of
+from server.core.naming import is_mirror_name, is_reserved_name, named, target_of
 from server.core.past_time import record_bound_ns
 from server.core.read_envelope import SERVED_STATES, Coverage, continues, current_budget
 from server.insights.domain.audit_chain import MarkRemoved
@@ -557,8 +557,11 @@ def note_document(
     reach_removed: Iterable[str] | None = None,
 ) -> None:
     """Note the revision of a document the running op holds, with its label columns when
-    the read selected them (`request_work.note_served_row`)."""
+    the read selected them (`request_work.note_served_row`), and a mirrored document as a
+    served item (`request_work.note_served_item`)."""
     request_work.note_served_row(namespace, label_set_id=label_set_id, reach_removed=reach_removed)
+    if is_mirror_name(namespace):
+        request_work.note_served_item(namespace, source_uri)
     notes = _open_notes()
     if notes is not None and namespace and source_uri:
         noted = Noted(int(revision or 0), "", int(doc_version or 0))
@@ -1491,9 +1494,10 @@ def inspect_items(input: Any, out: Any) -> list[Item]:
 def peer_items(input: Any, out: Any) -> list[Item]:
     """memory.set, memory.pin, memory.bulk_set and memory.set_from_messages: the close rows
     each write's conflict check served as its `peers`, a dry run's included. The check reads
-    no version, so none is recorded."""
+    no version, so none is recorded. For memory.set also the earlier notes it lists as
+    `older`, at the version their read noted."""
     namespace = str(getattr(out, "namespace", "") or input.namespace)
-    peers = [*getattr(out, "peers", ())]
+    peers = [*getattr(out, "peers", ()), *getattr(out, "older", ())]
     peers += [p for written in getattr(out, "written", ()) for p in written.peers]
     return keyed_items((namespace, p.memory_key) for p in peers)
 
