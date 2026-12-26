@@ -196,6 +196,10 @@ def _calibrate_final_hits(
         _settings.memory_search_abstain_threshold,
         run.ns_calibration,
     )
+    # The tail can be much longer than the candidates checked for a
+    # replacement. A parked result carries the original similarity warning.
+    if getattr(input, "paging", False):
+        _flag_below_threshold(ctx.page_tail, abstain_threshold)
     from server.memory.domain.retrieval_calibration import calibrate_retrieval
 
     # KNOWN ISSUE, deliberately not fixed here. The first row of `gate_order` (the served rank

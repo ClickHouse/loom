@@ -1861,6 +1861,88 @@ def test_a_duplicate_never_resolves_to_a_canonical_outside_the_scope(
             assert secret not in r.text, f"{op} named {secret}: {r.text}"
 
 
+def test_an_exchanged_fact_has_to_pass_the_original_filters(control_plane_url: str) -> None:
+    """A path lookup can bring in a duplicate whose index still says active.
+    Its canonical cannot reintroduce a key the caller already read."""
+    org, ns = unique_org("path-read"), f"copies-{uuid.uuid4().hex[:8]}"
+    token = _mint(org, ns)
+    at = {"org": org, "namespace": ns}
+    path, original = "payments/region/notes", "payments/order"
+
+    def call(op: str, **fields: Any) -> dict[str, Any]:
+        return _write(control_plane_url, token, op, {**at, **fields})
+
+    canonical = call(
+        "memory.set",
+        agent="a",
+        user_id=V,
+        session_id="archive",
+        memory_key=original,
+        tags=["speaker:author"],
+        source_resource_id="invoices/runbook",
+        value="Inspect the payment journal every Friday before sending invoices.",
+        classify=False,
+        memory_type="decision",
+        wait_for_verdict=True,
+    )
+    call(
+        "memory.set",
+        agent="a",
+        user_id=U,
+        session_id="current",
+        memory_key=path,
+        tags=["speaker:writer", "about:other", "billing"],
+        source_resource_id="region/draft",
+        value="The regional payment review runs every week.",
+        memory_type="semantic",
+        classify=False,
+        wait_for_verdict=True,
+    )
+
+    def results(**fields: Any) -> list[str]:
+        out = call("memory.search", query=path, agent="a", top_k=5, **fields)
+        return [h["memory_key"] for h in out["results"]]
+
+    wait_until(
+        lambda: path in results() and original in results(),
+        max_wait=30.0,
+        description="both copies in search",
+    )
+    _revise(org, ns, U, "current", path, status="duplicate", duplicate_of=canonical["memory_id"])
+
+    assert results() == [original]
+
+    # The author just added the billing tag. Until the index sees that edit,
+    # this tag finds the duplicate alone. Read the replacement's own attribution.
+    _revise(org, ns, V, "archive", original, tags=["speaker:author", "billing"])
+    reply = call(
+        "memory.search", query=path, agent="a", top_k=1, include_tags=True, tags=["billing"]
+    )
+    (hit,) = reply["results"]
+    assert hit["memory_key"] == original
+    assert hit.get("resolved_from") == path
+    assert set(hit["tags"]) == {"speaker:author", "billing"}
+    assert hit["speaker"] == "author" and not hit["about_other"]
+    assert hit["source_resource_id"] == "invoices/runbook"
+    for filters in [
+        {"exclude_keys": [original]},
+        {"user_id": U},
+        {"session_id": "current"},
+        {"session_ids": ["current"]},
+        {"memory_type": "semantic"},
+    ]:
+        assert results(**filters) == [], filters
+    call(
+        "namespace.register_category",
+        name="reports",
+        description="Team reports and payment review.",
+    )
+    call("memory.assign_category", memory_key=path, category_name="reports")
+    assert results(category="reports") == []
+    call("memory.assign_category", memory_key=original, category_name="reports")
+    assert results(category="reports") == [original]
+
+
 def test_older_lists_no_memory_of_another_session_under_own_session(
     control_plane_url: str, seed: _Seed, ch_client: Any
 ) -> None:

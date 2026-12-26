@@ -41,7 +41,12 @@ from server.memory.app.search.guidance import (
     hit_in_read_scope,
     label_withheld,
 )
-from server.memory.app.search.knobs import _ground_relative_excerpts_enabled
+from server.memory.app.search.knobs import (
+    _floor_mode,
+    _ground_relative_excerpts_enabled,
+    can_promote,
+    tag_demoted,
+)
 from server.memory.app.search.payload import (
     _apply_bodies,
     _expand_source_bodies,
@@ -244,12 +249,8 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
     # Kept apart from `type_check`, as a first page keeps it (`_build_search_output`).
     out._pass_type_check = None if checked is None else checked.model_copy(deep=True)
     # The page's own filters, which the call that reads it need not send again.
-    out._page_filters = PageFilters(
-        bool(payload.get("reviewed_only")),
-        payload.get("date_window"),
-        payload.get("tag_filter"),
-        payload.get("entity_type"),
-    )
+    out._page_filters = PageFilters.from_payload(payload)
+    out._page_query = str(payload.get("query") or "")
     out._reply_cut = bool(payload.get("reply_cut"))
     # A note of a namespace the caller no longer reads is among the withheld rows.
     out._counted_notes = tuple(ns for ns in payload.get("counted_notes") or () if ns in readable)
@@ -273,6 +274,8 @@ async def serve_parked_rows(
         "query": input.query,
         "hits": list(rows),
         "reviewed_only": input.reviewed_only,
+        "tag_filter": parked_tag_filter(input),
+        "demote_tags": list(input.demote_tags),
         READ_SCOPE_KEY: read_scope,
     }
     readable = await _readable_namespaces(input.org, input.namespace, payload)
@@ -289,6 +292,18 @@ async def _shape_page_hits(
     """Shape a page's served rows as the first page shaped its own: their tags on the
     call's own switch, a governed definition's body as a unit, `bodies` and the
     explanation default. The unit counts (`_expand_unit_bodies`)."""
+    # A later page keeps its order, but a newly stale fact can lose
+    # the precision exception that a name match would otherwise give it.
+    named = [h for h in hits if h.score_components.get("named_match")]
+    if named:
+        mark_not_current(named, await settled_first.caller_of(input))
+        for hit in named:
+            if (
+                code_change.marked_down(hit)
+                or hit.upstream_changed
+                or hit.code_state in code_change.STALE
+            ):
+                hit._code_settled = True
     # A parked page was serialised without tags unless the first call asked; fill on this
     # call's own switch.
     await _fill_hit_tags(hits, input)
@@ -411,6 +426,17 @@ async def _parked_slice(
     unreadable namespace's are, and counted as neither served nor stale."""
     from server.memory.app import search_pages as _pages
 
+    # Recheck the match against the search that earned it, even on a bare continuation.
+    current_filter: dict[str, Any] = {
+        "query": str(payload.get("query") or ""),
+        "demote_tags": list(payload.get("demote_tags") or ()),
+    }
+    if stored := payload.get("tag_filter"):
+        tags, match, exclude = stored
+        current_filter.update(
+            tags=tags, tags_every=match == "exact_all", tags_soft=False, exclude_tags=exclude
+        )
+    input = input.model_copy(update=current_filter)
     rows = list(payload.get("hits") or [])
     top_k = int(input.top_k)
     # The page's own key decides, whatever this call sends: a filtered search stays filtered.
@@ -441,7 +467,7 @@ async def _parked_slice(
             term_leg.refresh_parked(
                 input.org,
                 input.namespace,
-                str(payload.get("query") or ""),
+                input.query,
                 window_hits,
                 whole=input.bodies in ("unit", "source"),
                 reviewed_only=reviewed_only,
@@ -592,7 +618,15 @@ def mark_not_current(hits: list[_MemorySearchHit], caller: settled_first.Caller 
 def move_stale(hits: list[Any], input: Any) -> list[Any]:
     """`hits` with each marked one (`code_change.rank_down`) moved down, its explanation
     rewritten with the score it is served with."""
-    out = code_change.rank_down(hits, settings.memory_search_code_changed_places)
+
+    def can_rise(h: _MemorySearchHit) -> bool:
+        return can_promote(input, h, by_name=bool(h.score_components.get("named_match")))
+
+    # A row can gain a noise tag after the fact leg ordered it. Passing
+    # that row on the way to a clean result would lift it in the process.
+    if getattr(input, "demote_tags", None):
+        hits = sorted(hits, key=lambda h: (code_change.below_the_floor(h), tag_demoted(input, h)))
+    out = code_change.rank_down(hits, settings.memory_search_code_changed_places, can_rise=can_rise)
     moved = [h for h in out if code_change.moved_places(h)]
     for h in moved:
         # only fact rows are marked, and their explanation is `_decorate_hits`' own:
@@ -655,13 +689,17 @@ async def _select_served_hits(
     mark_not_current(hits, caller)
     cut: list[_MemorySearchHit] = []
     if not merged:
+        hits, vacancies = settled_first.check_names(ctx, run, window, rows, hits)
+        dropped = dropped or vacancies > 0
         if ctx.chronological_intent:
             code_change.spend_marks(hits)
         else:
-            hits, rows = settled_first.put_back(hits, rows)
+            hits, rows = settled_first.put_back(input, hits, rows, vacancies=vacancies)
             hits = move_stale(hits, input)
             if rows:
                 hits, cut = settled_first.cut_back(ctx, hits, len(window), rows)
+            if input.demote_tags:
+                ctx.page_tail.sort(key=lambda h: tag_demoted(input, h))
         # last: a row whose place either branch settled keeps it (`holds_place`)
         ctx.reader_order = list(hits)
         hits = _kinds_first(hits, input, ctx.actual_work)
@@ -689,11 +727,15 @@ async def _shape_final_hits(
     namespaces = ctx.namespaces
     actual_work = ctx.actual_work
     _clock = ctx.clock
+    # An ID-only hit must stay empty through both the unit and evidence reads.
+    expandable = final_hits
+    if _floor_mode(input) == "ids_only":
+        expandable = [h for h in final_hits if not h.score_components.get("below_floor")]
     _unit_bodies = await _expand_unit_bodies(
-        final_hits, input, prefer_entities=list(ctx.effective_entity_filter)
+        expandable, input, prefer_entities=list(ctx.effective_entity_filter)
     )
     _source_bodies = await _expand_source_bodies(
-        final_hits, input, prefer_entities=list(ctx.effective_entity_filter)
+        expandable, input, prefer_entities=list(ctx.effective_entity_filter)
     )
     if _source_bodies != (0, 0):
         ctx.actual_work["source_bodies"] = _source_bodies[0]
@@ -955,6 +997,7 @@ async def _finish_search_output(
                 tag_filter=parked_tag_filter(input),
                 entity_type=input.entity_type,
                 type_check=_output._pass_type_check,
+                demote_tags=input.demote_tags,
                 counted_notes=_output._counted_notes,
             )
             _blob_key = await _pages.store_page(

@@ -127,6 +127,59 @@ async def test_only_the_memory_section_answers_with_the_typed_rows() -> None:
     ), legs
 
 
+async def test_a_name_cannot_promote_an_untyped_row_over_the_requested_accounts() -> None:
+    """The same key can be a lookup and a reference in an account's notes."""
+    key = "payments/invoices/retry"
+    name = "accounts/billing/limit"
+    org, ns = await _namespace(
+        "named-type",
+        {
+            key: ("about gateway delayed retries after a payment", None),
+            name: ("about harbour monthly credit checks and payment dates", "account"),
+            "invoices": (f"about sunrise read {key} on failures", "account"),
+            "timeouts": (f"about estuary consult {key} for timeouts", "account"),
+            "renewal": (f"about riverside check {name} before a renewal", "account"),
+        },
+    )
+    assert _keys((await _search(org, ns, query=key))["memory"])[0] == key
+    asked = {"entity_type": "account", "top_k": 1}
+    named = (await _search(org, ns, query=name, **asked))["memory"]
+    assert _keys(named) == [name]
+    first = (await _search(org, ns, query=key, **asked))["memory"]
+    allowed = {name, "invoices", "renewal", "timeouts"}
+    assert len(_keys(first)) == 1 and set(_keys(first)) <= allowed
+    page = first["cut"]["next"]["arguments"]
+    assert "entity_type" not in page
+    await _cut_typed_page(org, page, allowed - set(_keys(first)))
+
+
+async def _cut_typed_page(org: str, page: dict[str, Any], allowed: set[str]) -> None:
+    """A reply budget may cut the ranked tail even when its reader sent only the handle."""
+    from server.core.errors import ValidationError
+    from server.memory.api.models_loom_search import SearchInput
+    from server.memory.app.loom_search import parked
+    from server.memory.app.loom_search.handler import handle_search
+
+    page_in = SearchInput.model_validate({"org": org, "agent": AGENT, **page})
+    for _ in range(25):
+        second = await handle_search(page_in)
+        if second.memory and second.memory.get("abstain_code") != "page_expired":
+            break
+        await asyncio.sleep(0.2)
+    keys = [h.memory_key for h in second._memory_hits]
+    assert keys and set(keys) <= allowed
+    cut = await parked.park(
+        op="search.query", auth=None, input=page_in, result=second, kept=0, dropped=len(keys)
+    )
+    assert cut is not None
+    args = {"org": org, **cut.arguments}
+    for supplied in ({}, {"entity_type": "account"}):
+        result = await handle_search(SearchInput.model_validate({**args, **supplied}))
+        assert [h.memory_key for h in result._memory_hits] == keys
+    with pytest.raises(ValidationError, match="entity_type cannot change between pages"):
+        await handle_search(SearchInput.model_validate({**args, "entity_type": "service"}))
+
+
 async def test_a_type_past_the_set_bound_is_checked_on_the_ranked_hits_on_every_page() -> None:
     """The type covers more entities than a leg binds, so the legs read every row and the
     check decides. Fails when the answer does not say so, or when the first page or the

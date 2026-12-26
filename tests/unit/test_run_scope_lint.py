@@ -33,6 +33,7 @@ ALLOW: dict[str, str] = {
     # `_build_where`) as arguments; they compose, they do not filter.
     "_fact_leg_sql": "vector_search's SQL phase: receives the `where` list _build_where built there (run included)",
     "_nearest_within_sql": "bm25_hybrid's neighbour test inside _fact_leg_sql: receives that statement's own PREWHERE and WHERE (run included)",
+    "replaced_facts_sql": "bring_replaced passes the fact leg's _build_where predicates including the requested run",
     "head_test_sql": (
         "the fact leg's head set: each identity's newest version under the leg's identity "
         "tests (its PREWHERE, the agent and model tests and `identity_bounds`); "

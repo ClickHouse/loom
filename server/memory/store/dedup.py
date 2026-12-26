@@ -144,6 +144,10 @@ class CanonicalRow:
     content_sha256: str = ""
     verified_by: str = ""
     verified_sha256: str = ""
+    run_id: str = "-"
+    temporal_anchor: str = ""
+    temporal_confidence: float = 0.0
+    source_resource_id: str = ""
 
     @classmethod
     def from_row(cls, r: Mapping[str, Any]) -> CanonicalRow:
@@ -165,6 +169,10 @@ class CanonicalRow:
             content_sha256=hash_text(r.get("content_sha256")),
             verified_by=_s(r, "verified_by"),
             verified_sha256=hash_text(r.get("verified_sha256")),
+            run_id=_s(r, "run_id") or "-",
+            temporal_anchor=_s(r, "temporal_anchor"),
+            temporal_confidence=float(r.get("temporal_confidence") or 0.0),
+            source_resource_id=_s(r, "source_resource_id"),
         )
 
 
@@ -506,7 +514,9 @@ async def canonical_rows_by_ids(
         ch,
         f"""
         SELECT namespace, toString(memory_id) AS canonical_id, memory_key, memory_type,
-               value, tags, version, agent, session_id, user_id, source_class, sensitivity,
+               value, tags, version, agent, session_id, user_id, run_id, source_class, sensitivity,
+               toString(temporal_anchor) AS temporal_anchor, temporal_confidence,
+               source_resource_id,
                content_sha256, verified_by, verified_sha256, toString(created_at) AS created_at,
                toString(coalesce(valid_at, toDateTime(0))) AS valid_at
         FROM loom.memory FINAL

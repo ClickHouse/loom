@@ -198,6 +198,43 @@ def identity_tests(q: SearchQuery) -> set[str]:
     return {_AGENT_TEST, _MODEL_TEST, *identity_bounds(q, {})}
 
 
+def memory_type_where(q: Any, params: dict[str, Any], alias: str = "e") -> str:
+    """The memory types eligible for this read, including the exclusions on an untyped read."""
+    from server.memory.domain.memory_types import excluded_from_unfiltered_search
+
+    col = f"{alias}.memory_type" if alias else "memory_type"
+    if kind := getattr(q, "memory_type", None):
+        params["type"] = kind
+        return f"{col} = {{type:String}}"
+    if kinds := getattr(q, "memory_types", ()):
+        params["types"] = list(kinds)
+        return f"{col} IN {{types:Array(String)}}"
+    params["non_searchable"] = excluded_from_unfiltered_search()
+    return f"{col} NOT IN {{non_searchable:Array(String)}}"
+
+
+def hard_category_where(q: Any, params: dict[str, Any], alias: str = "e") -> list[str]:
+    """Match a hard category in the namespace bound to `ns` for this leg."""
+    if not getattr(q, "category", "") or getattr(q, "category_soft", False):
+        return []
+    params["category"] = q.category
+    col = f"{alias}.memory_key" if alias else "memory_key"
+    return [
+        f"{col} IN ("
+        "  SELECT memory_key FROM loom.memory_categories FINAL"
+        "  WHERE org = {org:String} AND namespace = {ns:String}"
+        "    AND tombstoned_at IS NULL"
+        "    AND category_id = ("
+        "      SELECT category_id FROM loom.categories FINAL"
+        "      WHERE org = {org:String} AND namespace = {ns:String}"
+        "        AND name = {category:String}"
+        "        AND tombstoned_at IS NULL"
+        "      LIMIT 1"
+        "    )"
+        ")"
+    ]
+
+
 def _build_where(q: SearchQuery, *, ranked: bool = True) -> tuple[list[str], dict[str, Any]]:
     """The fact leg's WHERE over `loom.memory_embeddings AS e` and its params. `ranked`
     False leaves out what only ranking a vector needs (its model and dimension, the query
@@ -258,45 +295,12 @@ def _build_where(q: SearchQuery, *, ranked: bool = True) -> tuple[list[str], dic
     if q.scope == "private" and q.agent not in ("*", "-"):
         where.append(_AGENT_TEST)
         params["agent"] = q.agent
-    if q.memory_type:
-        where.append("e.memory_type = {type:String}")
-        params["type"] = q.memory_type
-    elif q.memory_types:
-        where.append("e.memory_type IN {types:Array(String)}")
-        params["types"] = list(q.memory_types)
-    else:
-        # NON_SEARCHABLE_TYPES (episodic = session replay, profile =
-        # always-loaded context) pollute NL-query ranking, and
-        # HIDDEN_FROM_UNFILTERED_SEARCH (reflection = process lessons, not
-        # facts) must not be synthesized into an answer as if they were
-        # claims; both are excluded unless a memory_type asks for them.
-        from server.memory.domain.memory_types import excluded_from_unfiltered_search
-
-        where.append("e.memory_type NOT IN {non_searchable:Array(String)}")
-        params["non_searchable"] = excluded_from_unfiltered_search()
+    where.append(memory_type_where(q, params))
     # Hard tag filter — `tags` unless tags_soft, in which case they become a ranking
     # boost (built in vector_search) rather than an eligibility gate. `exclude_tags` is
     # always a hard gate, tags_soft or not.
     where += hard_tag_where(q, params)
     where += read_bounds(q, params)
     where += entity_type_where(q.entity_names, params)
-    if q.category and not q.category_soft:
-        # Hard-filter to memory_keys linked to a category with this name;
-        # subquery resolves name → id then joins through memory_categories.
-        # (category_soft turns this into a rank boost instead — see vector_search.)
-        where.append(
-            "e.memory_key IN ("
-            "  SELECT memory_key FROM loom.memory_categories FINAL"
-            "  WHERE org = {org:String} AND namespace = {ns:String}"
-            "    AND tombstoned_at IS NULL"
-            "    AND category_id = ("
-            "      SELECT category_id FROM loom.categories FINAL"
-            "      WHERE org = {org:String} AND namespace = {ns:String}"
-            "        AND name = {category:String}"
-            "        AND tombstoned_at IS NULL"
-            "      LIMIT 1"
-            "    )"
-            ")"
-        )
-        params["category"] = q.category
+    where += hard_category_where(q, params)
     return where, params

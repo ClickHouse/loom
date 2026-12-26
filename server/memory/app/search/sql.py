@@ -10,13 +10,17 @@ from server.core.label_scope import LabelScope
 from server.core.vectors.search_settings import codes_first_applies, vector_search_settings
 from server.memory.app.served_superseded import served_flags as _served
 from server.memory.domain.search_sql import (
+    _build_where,
     agent_filter,
     agent_or_shared_predicate,
     attested_copy_sql,
     entity_type_where,
+    hard_category_where,
     hard_tag_where,
+    memory_type_where,
+    names_key_sql,
 )
-from server.memory.domain.search_types import TypeNames
+from server.memory.domain.search_types import SearchQuery, TypeNames
 from server.memory.domain.temporal_sql import served_status_sql
 
 # A memory key's parts as the key-match arm stems them: split at `_` and at the six ASCII
@@ -65,6 +69,21 @@ def _attested_where(input: Any, alias: str = "e") -> list[str]:
     return [attested_copy_sql(alias)]
 
 
+def _fact_filters(
+    input: Any, params: dict[str, Any], label: LabelScope, alias: str = "e"
+) -> list[str]:
+    """Extra candidates must meet the same layer, type and category filters as the facts."""
+    col = f"{alias}.scope" if alias else "scope"
+    params["scope"] = getattr(input, "scope", "private")
+    where = [f"{col} = {{scope:String}}", memory_type_where(input, params, alias)]
+    if category := hard_category_where(input, params, alias):
+        # Each read is for one team. The request may have started in another.
+        (target,) = label.targets or ()
+        params["ns"] = target
+        where += category
+    return where
+
+
 def _anchor_pool_where(
     input: Any, params: dict[str, Any], label: LabelScope, etype: TypeNames | None = None
 ) -> list[str]:
@@ -101,6 +120,7 @@ def _anchor_pool_where(
         + _attested_where(input)
         + _live_window_where(input)
         + _read_scope_where(input, params)
+        + _fact_filters(input, params, label)
     )
 
 
@@ -207,6 +227,35 @@ _HIT_COLUMNS = """e.memory_key AS memory_key,
                e.verified AS verified,
                toString(e.created_at) AS created_at,
                e.tags AS tags"""
+
+
+def named_key_sql(q: SearchQuery, key: str, per_key: int) -> tuple[str, dict[str, Any]]:
+    """The fact query restricted to one key. The name belongs to the sort key,
+    so PREWHERE can select it before FINAL. Apply the fact leg's filters
+    to the current row."""
+    where, params = _build_where(q)
+    names = names_key_sql(q, params, alias="")
+    params.update(named_key=key, per_key=per_key, qv=params.pop("q"))
+    sql = f"""
+        SELECT {_HIT_COLUMNS}, 1.0 AS strength
+        FROM loom.memory_embeddings AS e FINAL
+        PREWHERE org = {{org:String}} AND {names} AND memory_key = {{named_key:String}}
+        WHERE {" AND ".join(where)}
+        ORDER BY e.status = 'superseded', similarity DESC, e.agent, e.user_id, e.session_id
+        LIMIT {{per_key:UInt32}} BY e.status = 'superseded'
+        LIMIT {{top_k:UInt32}}
+    """
+    return sql, params
+
+
+def named_gap_sql(q: SearchQuery, source: str) -> str:
+    """Read the unpublished documents with the named fact's filters and bindings."""
+    where, _ = _build_where(q)
+    return f"""
+        SELECT {_HIT_COLUMNS}, 1.0 AS strength
+        FROM {source} AS e
+        WHERE e.memory_key = {{named_key:String}} AND {" AND ".join(where)}
+    """
 
 
 def key_match_precheck_sql(names: str) -> str:
@@ -318,7 +367,7 @@ def key_match_component_sql(where_sql: str, names: str) -> str:
                         arrayFilter(k -> has({{stems:Array(String)}}, k),
                                     arrayDistinct(key_stems)))) / q_weight AS strength
         FROM (
-            SELECT memory_key, org, namespace, agent, scope, run_id, embedding_model,
+            SELECT memory_key, org, namespace, agent, scope, memory_type, run_id, embedding_model,
                    embedding_dim, tombstoned_at, status, tags,
                    -- read-scope and as-of columns (`_read_scope_where`)
                    user_id, session_id, created_at, valid_at, temporal_anchor, invalid_at,
@@ -422,6 +471,7 @@ def _key_match_where(
         + _attested_where(input)
         + _live_window_where(input)
         + _read_scope_where(input, params)
+        + _fact_filters(input, params, label)
     )
 
 
@@ -460,6 +510,7 @@ def _digest_descent_where(
         + _attested_where(input, alias="")
         + _live_window_where(input, alias="")
         + _read_scope_where(input, params, alias="")
+        + _fact_filters(input, params, label, alias="")
     )
 
 

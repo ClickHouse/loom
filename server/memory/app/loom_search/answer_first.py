@@ -25,7 +25,7 @@ Pure; no I/O.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Final, NamedTuple, get_args
 
 from server.core.read_envelope import HeldBack, HeldBackReason
@@ -168,11 +168,91 @@ def similarity_unmeasured(hit: dict[str, Any]) -> bool:
     return hit.get("matched_on") == "words"
 
 
+def _can_answer_by_name(key: str, query: str, status: str, *, verified: bool, warned: bool) -> bool:
+    return status == "active" and not is_hint_key(key) and (not warned or key == query or verified)
+
+
+def _passes_precision(home: str, floor: float) -> Callable[[str, float], bool]:
+    """Ranking and the served answer apply the same margin to other namespaces."""
+    from server.settings import settings
+
+    foreign = floor + float(settings.mcp_loom_search_foreign_margin)
+
+    def passes(namespace: str, similarity: float) -> bool:
+        minimum = foreign if home and namespace and namespace != home else floor
+        return floor <= 0 or similarity >= minimum
+
+    return passes
+
+
+def answer_candidate(home: str, query: str) -> Callable[[Any, float, bool], bool]:
+    """The same rules as the served answer, before a hit takes a slot.
+    A weak unverified reference cannot crowd out stronger evidence."""
+    from server.settings import settings
+
+    passes = _passes_precision(home, precision_floor())
+    explicit = settings.mcp_loom_search_precision_floor > 0
+
+    def keep(hit: Any, abstain: float, by_name: bool) -> bool:
+        similarity = 1.0 - hit.distance
+        warned = similarity < abstain
+        if not warned and passes(hit.namespace, similarity):
+            return True
+        return (
+            by_name
+            and not explicit
+            and hit.source == "fact"
+            and not hit.governed
+            and _can_answer_by_name(
+                hit.memory_key, query, hit.status, verified=hit.verified, warned=warned
+            )
+        )
+
+    return keep
+
+
+def named_facts(
+    mem: dict[str, Any], named: frozenset[int], moved: frozenset[int], query: str, home: str
+) -> frozenset[int]:
+    """Look only among served facts. A name can settle relevance in place of
+    calibrated similarity, but cannot override an explicit threshold."""
+    from server.settings import settings
+
+    if not named:
+        return frozenset()
+    configured = float(settings.mcp_loom_search_precision_floor)
+    passes = _passes_precision(home, configured)
+    return frozenset(
+        id(h)
+        for h in mem.get("results") or ()
+        if isinstance(h, dict)
+        and id(h) in named
+        and id(h) not in moved
+        and h.get("source") == "fact"
+        and not h.get("governed")
+        and (
+            configured <= 0
+            or (
+                not h.get("below_threshold")
+                and passes(str(h.get("namespace") or ""), float(h.get("similarity") or 0.0))
+            )
+        )
+        and _can_answer_by_name(
+            str(h.get("memory_key") or ""),
+            query,
+            str(h.get("status") or ""),
+            verified=bool(h.get("verified")),
+            warned=bool(h.get("below_threshold")),
+        )
+    )
+
+
 def apply_precision_floor(
     payload: dict[str, Any],
     home_ns: str = "",
     floor: float | None = None,
     beside: Sequence[dict[str, Any]] = (),
+    named: frozenset[int] = frozenset(),
 ) -> int:
     """Withhold memory hits whose similarity is below the precision floor —
     a hit from another namespace below the floor plus
@@ -181,24 +261,22 @@ def apply_precision_floor(
     search at another time with no measured similarity (`similarity_unmeasured`) and a
     replaced fact whose successor is kept or among `beside`, the governed definitions,
     after the others (`replaced_facts`). Pure apart from reading the settings."""
-    from server.settings import settings
-
     mem = payload.get("memory")
     if not isinstance(mem, dict) or not isinstance(mem.get("results"), list):
         return 0
     f = precision_floor() if floor is None else float(floor)
     if f <= 0:
         return 0
-    foreign = f + float(settings.mcp_loom_search_foreign_margin)
+    passes = _passes_precision(home_ns, f)
     rows = mem["results"]
 
     def keep(h: Any) -> bool:
         if not isinstance(h, dict) or h.get("similarity") is None:
             return True
-        if similarity_unmeasured(h):
+        if id(h) in named or similarity_unmeasured(h):
             return True
         ns = str(h.get("namespace") or home_ns)
-        return float(h.get("similarity") or 0.0) >= (f if not home_ns or ns == home_ns else foreign)
+        return passes(ns, float(h.get("similarity") or 0.0))
 
     passed = [h for h in rows if keep(h)]
     if len(passed) == len(rows):
@@ -266,6 +344,7 @@ def answer_first(
     home_ns: str,
     *,
     explain: bool = False,
+    named: frozenset[int] = frozenset(),
     margin: float = 0.03,
     home_margin: float = HOME_MARGIN,
     moved: frozenset[int] = frozenset(),
@@ -294,6 +373,7 @@ def answer_first(
             margin=margin,
             home_margin=home_margin,
             moved=moved,
+            named=named,
             keep_conversations=keep_conversations,
         )
         if lead.row is not None:
@@ -310,6 +390,7 @@ def answer_first(
         margin=margin,
         home_margin=home_margin,
         moved=moved,
+        named=named,
         keep_conversations=keep_conversations,
         governed=governed,
     )
@@ -358,11 +439,14 @@ def _answer_first(
     margin: float,
     home_margin: float,
     moved: frozenset[int],
+    named: frozenset[int],
     keep_conversations: int | None,
     governed: Sequence[dict[str, Any]],
 ) -> dict[str, Any] | None:
-    _below = apply_precision_floor(payload, home_ns, beside=governed)
-    if _defect_answer(payload):  # a tracker verdict leads instead
+    _below = apply_precision_floor(payload, home_ns, beside=governed, named=named)
+    # A name settles which row to keep. Its cosine cannot tell us that
+    # another fact, a document or a conversation is redundant.
+    if _defect_answer(payload) or named:
         _hold(payload, "memory", "below_precision_floor", _below)
         return None
     mem = payload.get("memory")

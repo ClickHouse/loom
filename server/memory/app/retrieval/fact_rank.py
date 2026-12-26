@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from server.memory.app.retrieval.lexical import _lexical_score_expr, bm25_lexical_expr
-from server.memory.domain.search_types import SearchQuery
+from server.memory.domain.search_types import TAG_DEMOTION, SearchQuery
 from server.memory.domain.temporal_confidence import anchor_weight_sql
 
 
@@ -194,7 +194,7 @@ def _fact_boost_terms(q: SearchQuery, params: dict[str, Any]) -> _FactRankTerms:
         )
         params["conflicted_penalty"] = float(q.conflicted_penalty)
     if q.demote_tags:
-        demote_expr = "if(hasAny(e.tags, {demote_tags:Array(String)}), -1000.0, 0.0)"
+        demote_expr = f"if(hasAny(e.tags, {{demote_tags:Array(String)}}), {TAG_DEMOTION}, 0.0)"
         params["demote_tags"] = list(q.demote_tags)
     # Sensitivity demotion: a labelled contact detail sinks a
     # little below unlabelled matches unless the question asked for it (the

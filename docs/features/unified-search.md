@@ -211,6 +211,34 @@ and its result names `namespace` in `ignored_args`, beside any other argument th
   tracker is also named in `degraded`. The result has `mode="search"` and `results` with `namespace`, `kind`,
   `number`, `title`, `state`, `url` and `score`; it carries no duplicate verdict.
 
+### Find a memory by key, alert or symptom
+
+Enter the whole key, such as `accounts/invoices/review-plan`, as the query. Leave
+[`contains`](#literal-filters) empty because it skips memory. A match on the
+slash-separated key ranks above notes that merely mention it. The lookup uses the same
+namespace, author, tag and review filters as the rest of the search. The `fast` recipe
+and searches with key matching off skip this extra read. If the key is a duplicate,
+the original must also match the search filters. It gets no boost from the other key.
+
+To look up an alert, enter its exact name, such as `AccountSweep`. Among the candidates
+Loom found, a match on the whole symbol in the key or excerpt ranks above a longer name
+such as `AccountSweeper`. Case matters for both kinds of lookup.
+
+To find a verified fact by symptom, try a short phrase such as `spike in inbound logs`.
+Loom looks for three to eight words in the same order, ignoring case and treating spaces
+and hyphens alike. The phrase must contain at least two content words. You can start
+with the exact alert name, as in `AccountSweep spike in inbound logs`. The name and
+the phrase can appear in different parts of the same fact.
+
+With the default precision floor, a matching current fact can stay even when its similarity
+is low. Its score does not hide other evidence. A row with the exact key or a verified
+match can carry `below_threshold` even on a later page. A new version with different text
+invalidates the match. If Loom cannot confirm the current version, the match loses its
+place to other eligible evidence. The check uses the current tags and, for
+`reviewed_only`, the current review even on later pages.
+Check the content before relying on it. A configured floor still applies, as do the quality
+and visibility checks. For a particular writer's exact record, use `memory.get`.
+
 ### What it withholds
 
 Each rule counts the hits it held back on the coverage leg of their section (`held_back`) and in `coverage.trimmed`,
@@ -425,7 +453,9 @@ An answer names the call that reads more in a `next`, which a client makes as it
   source names a namespace the handle can file it under, keeps its counts with no `cut.next_live`, and its `degraded`
   says so (`<op>: live_handle_unstored`) ([live queries](live-queries.md#handles-from-a-search)).
 - `memory.cut.next`: `memory.search` ranked more hits than the memory section served. Its page continues the home
-  search alone (`sections: ["memory"]`) and counts its matches only.
+  search alone (`sections: ["memory"]`) and counts its matches only. Follow the returned call to keep the page size,
+  requested tags, scope, review and type filters, and the same memory text and explanation options.
+  For example, a search with `bodies: "none"` still leaves out the text when an agent follows that call.
 - `knowledge.cut.next`: a search [ordered by date](#an-empty-query-and-the-order-by-date) found more documents than
   `top_k`. Its page lists the next ones, newest first, past `top_k` to the end. A reply cut to its budget names one
   `cut.next` instead, which reads the hits it left out and then the next documents; when that page cannot be stored,
@@ -612,8 +642,9 @@ out = await bot.call("search.query", {"query": "when can we deploy?", "top_k": 5
 
 `namespaces` names the namespaces `search.query` reads, up to 100, instead of the
 fan-out: every section reads the names the caller may read, in the request's order, the
-addressed `namespace` only when it is listed, and `namespace_scope` is ignored. Each
-name is checked as a read of its own. A name the caller may not read and one that does
+addressed `namespace` only when it is listed, and `namespace_scope` is ignored.
+A strong match in the first namespace does not stop memory search from checking
+the other names within its limit. Each name is checked as a read of its own. A name the caller may not read and one that does
 not exist are left out alike and only counted, in `namespaces_unread_count`: the
 answer never names them, so it reads the same whichever of them a request listed. Each
 section still reads the first name and up to its own limit of the others:

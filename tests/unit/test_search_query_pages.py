@@ -6,6 +6,7 @@ runs no section. `knowledge.search` serves only the latter."""
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 from typing import Any
 
@@ -17,7 +18,7 @@ from server.knowledge.app import knowledge_search
 from server.memory.api.models_loom_search import SearchInput
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import search_pages
-from server.memory.app.loom_search import fanout, handler, parked
+from server.memory.app.loom_search import fanout, handler, parked, plan
 from server.memory.app.loom_search.sections import Seen
 from server.memory.app.search import output
 from server.memory.app.search.output import page_expired_output
@@ -35,11 +36,15 @@ def legs(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, Any]]:
     page it was asked for and the parked page it was handed."""
     ran: list[tuple[str, Any]] = []
 
-    async def plan(input: SearchInput, *, parked: Any = None, served: Any = None) -> Any:
+    async def record(
+        input: SearchInput, *, parked: Any = None, served: Any = None, named: Any = None
+    ) -> Any:
+        if input.namespaces:
+            assert named is not None
         ran.append((input.page, parked))
         raise _Ran
 
-    monkeypatch.setattr(handler, "build_plan", plan)
+    monkeypatch.setattr(handler, "build_plan", record)
     return ran
 
 
@@ -97,6 +102,112 @@ async def test_a_live_page_runs_the_search_with_the_page_it_read(
     assert legs == [(HANDLE, page)]
 
 
+@pytest.mark.parametrize(
+    ("names", "expected"),
+    [
+        (["team"], "team"),
+        (["unknown", "team", "home"], "home"),
+        (["team", "another", "home"], "team"),
+        (["unknown", "team", "another"], "team"),
+        (["unknown"], None),
+    ],
+)
+async def test_a_memory_page_uses_the_first_search_address_with_the_current_grants(
+    monkeypatch: pytest.MonkeyPatch,
+    legs: list[tuple[str, Any]],
+    names: list[str],
+    expected: str | None,
+) -> None:
+    """An agent continues at home even when a team search parked its hits in that team."""
+    checked: list[list[str]] = []
+    read: list[str] = []
+    page = ("page/x", 10, {"v": search_pages.PAGE_VERSION, "hits": []})
+
+    async def readable(org: str, namespace: str, asked: list[str]) -> Any:
+        assert (org, namespace) == ("acme", "home")
+        checked.append(asked)
+        allowed = [n for n in asked if n != "unknown"]
+        return allowed, len(asked) - len(allowed)
+
+    async def read_page(
+        op: str, org: str, namespace: str, handle: str, *, reply_namespace: str | None = None
+    ) -> Any:
+        assert (op, org, handle) == ("search.query", "acme", HANDLE)
+        assert reply_namespace == ("home" if namespace != "home" else None)
+        read.append(namespace)
+        return page
+
+    monkeypatch.setattr(plan, "readable_named", readable)
+    monkeypatch.setattr(plan.settings, "memory_search_fanout_max_namespaces", 1)
+    monkeypatch.setattr(parked, "read_page", read_page)
+    asked = SearchInput(
+        org="acme",
+        namespace="home",
+        namespaces=names,
+        sections=["memory"],
+        query="policy",
+        page=HANDLE,
+    )
+    if expected is None:
+        out = await handler.handle_search(asked)
+        assert out.abstain_code == "page_expired" and not legs
+        assert not read
+    else:
+        with pytest.raises(_Ran):
+            await handler.handle_search(asked)
+        assert read == [expected]
+        assert legs == [(HANDLE, page)]
+    assert checked == [names]
+
+
+@pytest.mark.parametrize("stored_in", ["home", "team"])
+@pytest.mark.parametrize(
+    "version", [search_pages.PAGE_VERSION, parked.PAGE_VERSION_REFS, parked.PAGE_VERSION_RECENT]
+)
+async def test_continuing_with_the_same_names_uses_the_address_of_that_kind_of_page(
+    monkeypatch: pytest.MonkeyPatch, legs: list[tuple[str, Any]], stored_in: str, version: int
+) -> None:
+    """A named search can store its memory leg and its own reply in different places."""
+    blob = {"v": version, "first_page_scope": {}, "hits": []}
+    calls = []
+
+    async def readable(org: str, namespace: str, asked: list[str]) -> Any:
+        assert (org, namespace, asked) == ("acme", "home", ["team"])
+        return ["team"], 0
+
+    class Pages:
+        async def query_one(self, sql: str, params: dict[str, Any]) -> Any:
+            assert (params["org"], params["key"]) == ("acme", HANDLE.split("@")[0])
+            calls.append(params)
+            if stored_in in (params["ns"], params.get("reply_ns")):
+                return {"namespace": stored_in, "content": json.dumps(blob)}
+            return None
+
+    async def reply(input: SearchInput, found: search_pages.ParkedPage) -> None:
+        assert input.namespace == "home" and found[2] == blob
+        raise _Ran
+
+    reader = (
+        "search_query_page" if version == parked.PAGE_VERSION_REFS else "search_query_recent_page"
+    )
+    monkeypatch.setattr(parked, reader, reply)
+    monkeypatch.setattr(parked, "get_client", Pages)
+    monkeypatch.setattr(plan, "readable_named", readable)
+    monkeypatch.setattr(search_pages, "_PAGE_RETRY_DELAYS", ())
+    asked = SearchInput(
+        org="acme", namespace="home", namespaces=["team"], query="policy", page=HANDLE
+    )
+    memory = version == search_pages.PAGE_VERSION
+    if stored_in == ("team" if memory else "home"):
+        with pytest.raises(_Ran):
+            await handler.handle_search(asked)
+        assert bool(legs) is memory
+    else:
+        out = await handler.handle_search(asked)
+        assert out.abstain_code == "page_expired" and not legs
+    assert len(calls) == 1
+
+
 async def test_the_memory_section_serves_the_page_the_handler_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -112,6 +223,7 @@ async def test_the_memory_section_serves_the_page_the_handler_read(
         input=SearchInput(org="acme", namespace="team", query="policy", page=HANDLE),
         org="acme",
         namespace="team",
+        namespaces=("team",),
         query="policy",
         top_k=5,
         namespace_scope="this",

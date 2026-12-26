@@ -26,13 +26,16 @@ from server.memory.app.pg_admission import ProjectionBehindError, wait_confirmed
 from server.memory.app.search.telemetry import record_page
 from server.memory.app.set_chunks import set_chunk_identities
 from server.memory.domain.context_block import without_held_values
+from server.memory.domain.provenance import fenced_class
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.search_types import hit_row, hit_row_key, is_replaced, is_shared_row
+from server.memory.domain.trust import attests
 from server.memory.store import pg_memory
 from server.observability import degradations, pg_pipeline
 from server.settings import settings
 
 if TYPE_CHECKING:
+    from server.memory.api.models_search import _MemorySearchHit
     from server.memory.app.search.context import SearchContext
 
 
@@ -198,13 +201,69 @@ def doc_version(h: Any) -> int:
     return int(h.version or h._row_version)
 
 
+def _digest_diverges(head_digest: str, served_digest: str) -> bool:
+    """Whether the head holds a different body than the one this hit served."""
+    return is_content_hash(served_digest) and head_digest != served_digest
+
+
+def head_current(hit: _MemorySearchHit, head: dict[str, Any]) -> bool:
+    """A vector rewrite advances the search copy without changing its memory.
+    For a matching body, check what the copy says about the head. Repeated
+    rewrites can advance the copy by more than one version."""
+    version = int(head.get("version") or 0)
+    if version < hit._reviewed_version:
+        return False
+    if version >= doc_version(hit):
+        # An unchanged body may have become another kind of memory or
+        # acquired a stricter source fence. Tags and status are refreshed separately.
+        if version > doc_version(hit) and not is_shared_row(hit):
+            return hit.memory_type == head.get("memory_type", hit.memory_type) and fenced_class(
+                hit.source_class
+            ) == fenced_class(str(head.get("source_class", hit.source_class)))
+        return True
+    if not version or hit._row_tags is None:
+        return False
+    if is_shared_row(hit):
+        # A promoted copy has its own lifecycle and carries no tags.
+        return not hit._row_tags
+    return (
+        "tags" in head
+        and set(hit._row_tags) == set(head["tags"])
+        and hit.status == head.get("status")
+        and hit.memory_type == head.get("memory_type", hit.memory_type)
+        and hit.source_class == head.get("source_class", hit.source_class)
+        and hit.verified
+        == attests(
+            head.get("verified_by"),
+            hash_text(head.get("verified_sha256")),
+            hash_text(head.get("content_sha256")),
+        )
+    )
+
+
+def head_holds_hit(
+    head: dict[str, Any], hit: _MemorySearchHit, served: str, *, require_current: bool
+) -> bool | None:
+    """True for this body, False for a known mismatch, None for another revision.
+    A review or a match by name must also survive a newer revision. An edit to tags alone keeps
+    the same body on either a personal or a shared row."""
+    if require_current and not head_current(hit, head):
+        return False
+    digest = hash_text(head.get("content_sha256"))
+    if int(head.get("version") or 0) != doc_version(hit) and not (
+        is_content_hash(digest) and digest == served
+    ):
+        return False if require_current else None
+    return not _digest_diverges(digest, served)
+
+
 def doc_sha256(h: Any) -> str:
     """The content hash of the stored row a hit's text came from, which the head must
     hold; '' where the leg read none, where it is no content hash, and for a hit showing
     a chunk's passage, which the chunk is judged by. A hit read back from a parked page
     has none here: the page keeps it as the hit's guidance digest (`search_pages.parked_row`)
     and the page's head read drops a hit whose head holds another
-    (`guidance._head_holds_hit`)."""
+    (`head_holds_hit`)."""
     sha = hash_text(h._row_content_sha256)
     return sha if h._row_chunk is None and is_content_hash(sha) else ""
 

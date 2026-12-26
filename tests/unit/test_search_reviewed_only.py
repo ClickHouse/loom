@@ -509,6 +509,7 @@ async def test_under_the_postgres_authority_a_review_withdrawn_at_the_head_is_no
     from server.memory.store import pg_memory, reads
 
     attested = {
+        "version": 1,
         "status": "active",
         "actor": BOT,
         "tombstoned_at": None,
@@ -537,7 +538,15 @@ async def test_under_the_postgres_authority_a_review_withdrawn_at_the_head_is_no
     kept = await enforce_reviewed_only([_wire("withdrawn"), _wire("reviewed")], input, work)
     assert [h.memory_key for h in kept] == ["reviewed"] and work["review_filter_dropped"] == 1
     # Every fact the rule reads is asked of the authority.
-    rule = {"status", "tombstoned_at", "actor", "verified_by", "verified_sha256", "content_sha256"}
+    rule = {
+        "version",
+        "status",
+        "tombstoned_at",
+        "actor",
+        "verified_by",
+        "verified_sha256",
+        "content_sha256",
+    }
     assert len(asked) == 1 and rule <= set(asked[0])
 
 
@@ -761,6 +770,381 @@ class _Corrections:
             return {c.memory_id for c in candidates if c.memory_id in found}
 
         monkeypatch.setattr(review_filter.decision_reviews, "corrected_in_review", corrected)
+
+
+@pytest.mark.parametrize("correction", [False, True])
+@pytest.mark.parametrize(
+    "change",
+    [
+        "body",
+        "same_version",
+        "tags",
+        "behind",
+        "current",
+        "missing_version",
+        "worker",
+        "operator",
+        "repeat",
+        "stale_tags",
+        "stale_status",
+        "stale_review",
+        "unconfirmed",
+    ],
+)
+async def test_a_review_covers_the_text_the_leg_read_even_when_guidance_times_out(
+    world: _World, monkeypatch: pytest.MonkeyPatch, change: str, correction: bool
+) -> None:
+    from dataclasses import replace
+
+    from server.memory.app.search import guidance
+
+    if correction:
+        world.row("guide", 0.9, writer=ADA, verified_by=ADA, **MINED)
+        _Corrections(monkeypatch, {DECISION_ID})
+    else:
+        world.row("guide", 0.9)
+    head = world.heads[_id(HOME, "guide", EXTRACTOR_AGENT if correction else "a")]
+    if change in ("body", "same_version"):
+        head["verified_sha256"] = head["content_sha256"] = _sha("different advice")
+    if change in ("body", "tags"):
+        head["version"] = 2
+    if change == "missing_version":
+        head.pop("version")
+    if change in (
+        "behind",
+        "worker",
+        "operator",
+        "repeat",
+        "stale_tags",
+        "stale_status",
+        "stale_review",
+        "unconfirmed",
+    ):
+        from server.memory.app.reembed import rewrite_row
+        from server.memory.store.rows import version_over
+        from server.memory.workers.embedding import _fenced_version
+
+        (hit,) = world.env.hits_by_ns[HOME]
+        if change == "behind":
+            version = version_over(head["version"], drawn=1)
+        elif change in ("operator", "repeat"):
+            copy = head
+            for _ in range(2 if change == "repeat" else 1):
+                copy = rewrite_row(copy, {"version": "version"}, "local", 3, None, None)
+            version = copy["version"]
+        else:
+            worker_version = _fenced_version(head)
+            assert worker_version is not None
+            version = worker_version
+        digest = "" if change == "unconfirmed" else hit.content_sha256
+        if change != "behind":
+            head["tags"] = ["old"] if change == "stale_tags" else []
+        world.env.hits_by_ns[HOME] = [
+            replace(
+                hit,
+                version=version,
+                content_sha256=digest,
+                status="conflicted" if change == "stale_status" else "active",
+                verified=change != "stale_review",
+                tags=[],
+            )
+        ]
+
+    async def failed(keys: Any) -> dict[Any, Any]:
+        raise TimeoutError
+
+    monkeypatch.setattr(guidance, "guidance_heads", failed)
+    out = await _search(query="guide", agent="*", min_similarity=0.60, floor_mode="drop")
+    assert _keys(out) == (
+        ["guide"] if change in ("tags", "current", "worker", "operator", "repeat") else []
+    )
+
+
+@pytest.mark.parametrize("parked", [False, True])
+@pytest.mark.parametrize("reindexed", [False, True])
+@pytest.mark.parametrize(
+    "after", ["revoked", "self", "retained", "corrected", "unconfirmed", "failed"]
+)
+async def test_a_named_result_must_still_pass_the_independent_review_rule(
+    world: _World, monkeypatch: pytest.MonkeyPatch, after: str, parked: bool, reindexed: bool
+) -> None:
+    from dataclasses import replace
+
+    from server.memory.app import search_pages
+    from server.memory.app.search import guidance
+
+    key = "accounts/review"
+    monkeypatch.setattr(search_pages, "get_client", lambda: world.pages)
+    mined = after in ("corrected", "unconfirmed", "failed")
+    args = dict(MINED) if mined else {}
+    world.row(key, 0.65, tags=[], **args)
+    (hit,) = world.env.hits_by_ns[HOME]
+    world.env.hits_by_ns[HOME] = [
+        replace(hit, verified=True, status="active", tags=[], version=2 if reindexed else 1)
+    ]
+    _Corrections(
+        monkeypatch, {DECISION_ID} if after == "corrected" else set(), fail=after == "failed"
+    )
+    request = {"query": key, "agent": "*", "top_k": 1}
+    if parked:
+        asked = MemorySearchInput(
+            org="o", namespace=HOME, **request, reviewed_only=True, auto_touch=False
+        )
+        result = await handler.handle_memory_search_op(asked)
+        assert _keys(result) == [key]
+        assert result.results[0].score_components.get("named_match")
+        park = search_pages.memory_search_parker(result, None, asked)
+        page = await park([result.results[0].model_dump()], 0)
+        assert page is not None
+        request = {"page": page.arguments["page"], "agent": "*", "reviewed_only": False}
+
+    async def revised(keys: Any) -> dict[Any, Any]:
+        rows = {k: world.heads[k] | {"version": 1 if reindexed else 2} for k in keys}
+        for row in rows.values():
+            if after == "revoked":
+                row.update(verified_by="", verified_sha256="")
+            elif after != "retained":
+                row["actor"] = row["verified_by"] = BEN
+        return rows
+
+    monkeypatch.setattr(guidance, "guidance_heads", revised)
+    out = await _search(**request)
+    assert _keys(out) == ([key] if after in ("retained", "corrected") else [])
+
+
+@pytest.mark.parametrize(
+    "after", ["revoked", "self", "retained", "corrected", "unconfirmed", "failed", "older"]
+)
+async def test_a_replacement_must_keep_its_independent_review(
+    world: _World, monkeypatch: pytest.MonkeyPatch, after: str
+) -> None:
+    from dataclasses import replace
+
+    from server.memory.app.search import guidance
+
+    key = "accounts/review"
+    world.row(key, 0.85)
+    mined = after in ("corrected", "unconfirmed", "failed")
+    world.row("guide", 0.70, **(dict(MINED) if mined else {}))
+    world.row("other", 0.65)
+    world.env.hits_by_ns[HOME] = [
+        replace(h, verified=True, status="active", tags=[], version=2)
+        for h in world.env.hits_by_ns[HOME]
+    ]
+    for row in world.heads.values():
+        row["version"] = 2
+    _Corrections(
+        monkeypatch, {DECISION_ID} if after == "corrected" else set(), fail=after == "failed"
+    )
+
+    async def revised(keys: Any) -> dict[Any, Any]:
+        rows = {k: world.heads[k] | {"version": 3} for k in keys}
+        for k, row in rows.items():
+            if k[-1] == key:
+                row["content_sha256"] = _sha("new body")
+            elif k[-1] == "guide":
+                if after == "revoked":
+                    row.update(verified_by="", verified_sha256="")
+                elif after == "older":
+                    row["version"] = 1
+                elif after != "retained":
+                    row["actor"] = row["verified_by"] = BEN
+        return rows
+
+    monkeypatch.setattr(guidance, "guidance_heads", revised)
+    out = await handler.handle_memory_search_op(
+        MemorySearchInput(
+            org="o",
+            namespace=HOME,
+            query=key,
+            agent="*",
+            top_k=1,
+            auto_touch=False,
+            reviewed_only=True,
+        )
+    )
+    assert _keys(out) == (["guide"] if after in ("retained", "corrected") else ["other"])
+    assert out.results[0]._reviewed
+
+
+@pytest.mark.parametrize("scope", ["team", "repo", "scoped"])
+@pytest.mark.parametrize("bodies", ["none", "full"])
+async def test_the_next_call_keeps_the_reviewed_hit_and_its_output_options(
+    world: _World, monkeypatch: pytest.MonkeyPatch, scope: str, bodies: str
+) -> None:
+    from dataclasses import replace
+
+    from server.memory.api.models_loom_search import SearchInput
+    from server.memory.app import search_pages
+    from server.memory.app.loom_search import parked
+    from server.memory.app.loom_search.handler import handle_search
+    from server.memory.domain.request_repo import set_request_repo, set_request_repos
+
+    monkeypatch.setattr(search_pages, "get_client", lambda: world.pages)
+    monkeypatch.setattr(parked, "get_client", lambda: world.pages)
+    set_request_repo("repo:aaaaaaaaaa")
+    set_request_repos("")
+    tags = ["bills"]
+    if scope == "repo":
+        tags.append("repo:bbbbbbbbbb")
+    labels = [*tags, "scope:session"] if scope == "scoped" else tags
+    for key, sim in (("invoice", 0.85), ("receipt", 0.12), ("payment", 0.11)):
+        world.row(key, sim, tags=labels)
+    world.env.hits_by_ns[HOME] = [
+        replace(
+            h,
+            content_excerpt=f"AccountSweep emails a {h.memory_key}.",
+            status="active",
+            verified=True,
+            tags=labels,
+        )
+        for h in world.env.hits_by_ns[HOME]
+    ]
+    asked = SearchInput(
+        org="o",
+        namespace=HOME,
+        query="AccountSweep",
+        sections=["memory"],
+        namespace_scope="this",
+        top_k=1,
+        reviewed_only=True,
+        tags=tags,
+        tags_every=True,
+        exclude_tags=["noise"],
+        include_scoped=scope == "scoped",
+        bodies=bodies,
+        explain=True,
+    )
+    for key in ("invoice", "receipt", "payment"):
+        answer = await handle_search(asked)
+        assert answer.memory is not None
+        assert [h.memory_key for h in answer._memory_hits] == [key]
+        (hit,) = answer._memory_hits
+        assert hit._reviewed and bool(hit.content_excerpt) == (bodies == "full")
+        assert asked.explain and asked.reviewed_only
+        if key == "payment":
+            assert not answer.memory.get("cut")
+            break
+        asked = SearchInput.model_validate({"org": "o", **answer.memory["cut"].next.arguments})
+
+
+@pytest.mark.parametrize("after", ["self", "revoked", "lost", "excluded", "retained"])
+async def test_a_budget_cut_of_the_next_memory_page_keeps_the_original_filters(
+    world: _World, monkeypatch: pytest.MonkeyPatch, after: str
+) -> None:
+    from dataclasses import replace
+
+    from server.memory.api.models_loom_search import SearchInput
+    from server.memory.app import search_pages
+    from server.memory.app.loom_search import parked
+    from server.memory.app.loom_search.handler import handle_search
+
+    monkeypatch.setattr(search_pages, "get_client", lambda: world.pages)
+    monkeypatch.setattr(parked, "get_client", lambda: world.pages)
+    words = {
+        "invoice": "AccountSweep closes the invoice.",
+        "receipt": "AccountSweep emails a receipt.",
+    }
+    for key, sim in (("invoice", 0.85), ("receipt", 0.12)):
+        world.row(key, sim, tags=["keep", "bills"])
+    world.env.hits_by_ns[HOME] = [
+        replace(
+            h,
+            content_excerpt=words[h.memory_key],
+            verified=True,
+            status="active",
+            tags=["keep", "bills"],
+        )
+        for h in world.env.hits_by_ns[HOME]
+    ]
+    first_in = SearchInput(
+        org="o",
+        namespace=HOME,
+        query="AccountSweep",
+        sections=["memory"],
+        namespace_scope="this",
+        top_k=1,
+        reviewed_only=True,
+        tags=["keep", "bills"],
+        tags_every=True,
+        exclude_tags=["noise"],
+    )
+    first = await handle_search(first_in)
+    assert [h.memory_key for h in first._memory_hits] == ["invoice"]
+    assert first.memory is not None
+    args = first.memory["cut"].next.arguments
+    page_in = SearchInput.model_validate({"org": "o", **args})
+    page = await handle_search(page_in)
+    assert [h.memory_key for h in page._memory_hits] == ["receipt"]
+    assert page._memory_hits[0]._reviewed
+    cut = await parked.park(
+        op="search.query", auth=None, input=page_in, result=page, kept=0, dropped=1
+    )
+    assert cut is not None
+    head = world.heads[_id(HOME, "receipt")]
+    head["version"] = 2
+    if after == "self":
+        head["actor"] = head["verified_by"]
+    elif after == "revoked":
+        world.revoke("receipt")
+    elif after == "lost":
+        head["tags"] = ["keep"]
+    elif after == "excluded":
+        head["tags"] = ["keep", "bills", "noise"]
+
+    final = await handle_search(SearchInput.model_validate({"org": "o", **cut.arguments}))
+    assert [h.memory_key for h in final._memory_hits] == (
+        ["receipt"] if after == "retained" else []
+    )
+    assert all(h._reviewed for h in final._memory_hits)
+
+
+@pytest.mark.parametrize("after", ["other", "self", "withdrawn", "edited", "unconfirmed", "older"])
+@pytest.mark.parametrize("direct", [False, True])
+async def test_a_read_head_keeps_the_review_rule_for_a_match(
+    world: _World, monkeypatch: pytest.MonkeyPatch, after: str, direct: bool
+) -> None:
+    from server.memory.app.search import guidance, key_match
+
+    key = "accounts/review" if direct else "guide"
+    world.row(key, 0.85)
+    if direct:
+        world.env.hits_by_ns[HOME] = []
+
+        async def named(*_: Any) -> list[dict[str, Any]]:
+            return [
+                {
+                    **world.heads[_id(HOME, key)],
+                    "memory_key": key,
+                    "agent": "a",
+                    "user_id": "-",
+                    "session_id": "-",
+                    "similarity": 0.85,
+                    "verified": 1,
+                    "content_excerpt": "This is the approved version.",
+                }
+            ]
+
+        monkeypatch.setattr(key_match, "_named_rows", named)
+
+    async def revised(keys: Any) -> dict[Any, Any]:
+        rows = {k: world.heads[k] | {"version": 2} for k in keys}
+        for row in rows.values():
+            if after == "self":
+                row["actor"] = row["verified_by"]
+            if after in ("withdrawn", "edited"):
+                row.update(verified_by="", verified_sha256="")
+            if after == "edited":
+                row["content_sha256"] = _sha("A different version.")
+            if after == "unconfirmed":
+                row["content_sha256"] = ""
+            if after == "older":
+                row["version"] = 0
+        return rows
+
+    monkeypatch.setattr(guidance, "guidance_heads", revised)
+    out = await _search(top_k=1, query=key, min_similarity=0.60, floor_mode="drop")
+    assert _keys(out) == ([key] if after == "other" else [])
 
 
 async def test_a_decision_whose_head_is_its_reviewers_confirmed_correction_is_served(

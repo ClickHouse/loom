@@ -597,7 +597,8 @@ async def test_key_match_statements_pass_the_analyzer(ch_client) -> None:
     statement's two statistics CTEs and replaces the wide pass with a read
     keyed to `{pool_keys}`; the analyzer must accept both the lambda aliases
     and the map lookup on the scalar subquery."""
-    from server.memory.app.search.sql import key_match_component_sql, key_match_sql
+    from server.memory.app.search.sql import key_match_component_sql, key_match_sql, named_key_sql
+    from server.memory.domain.search_types import SearchQuery
 
     where = " AND ".join(
         [
@@ -624,6 +625,20 @@ async def test_key_match_statements_pass_the_analyzer(ch_client) -> None:
         "qv": [0.0] * 8,
         "pool_keys": ["user_task_worktree", "user_task_status"],
     }
+    query = SearchQuery(
+        org="o",
+        namespace="n",
+        scope="private",
+        agent="a",
+        embedding_model="m",
+        query_vec=[0.0] * 8,
+        top_k=30,
+        run_id="r",
+        category="task",
+        reviewed_only=True,
+    )
+    exact, bound = named_key_sql(query, "tasks/worktree", per_key=30)
+    ch_client.query(f"EXPLAIN QUERY TREE {exact}", parameters=bound)
     for label, sql in (
         ("full FINAL", key_match_sql(where, _NAMES)),
         ("component FINAL", key_match_component_sql(where, _NAMES)),

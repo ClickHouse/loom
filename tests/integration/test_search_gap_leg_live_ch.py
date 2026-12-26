@@ -7,6 +7,7 @@ runs under either authority; skips without LOOM_CH_HOST."""
 from __future__ import annotations
 
 import secrets
+from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
@@ -35,6 +36,22 @@ def _logged(ch_client: Any, org: str) -> list[tuple[str, int]]:
     ).result_rows
 
 
+@pytest.fixture(autouse=True)
+async def connected(ch_client: Any) -> AsyncIterator[None]:
+    """Open the process client after the configured store check and close it on every exit."""
+    from server.core.ch import get_client
+
+    ch = get_client()
+    if ch.connected:
+        yield
+        return
+    await ch.connect()
+    try:
+        yield
+    finally:
+        await ch.disconnect()
+
+
 async def test_a_full_overlay_scores_in_a_small_statement_that_logs_none_of_it(
     ch_client: Any,
 ) -> None:
@@ -45,7 +62,6 @@ async def test_a_full_overlay_scores_in_a_small_statement_that_logs_none_of_it(
     from server.settings import settings
 
     ch = get_client()
-    await ch.connect()
     org, secret = unique_org("gapleg"), secrets.token_hex(8)
     documents = [
         build_embedding_row(
@@ -88,3 +104,73 @@ async def test_a_full_overlay_scores_in_a_small_statement_that_logs_none_of_it(
     ((text, memory),) = _logged(ch_client, org)
     assert secret not in text
     assert memory < MEMORY_BOUND, memory
+
+
+async def test_named_fact_outside_the_ranked_window_is_visible_before_publication(
+    ch_client: Any,
+) -> None:
+    from types import SimpleNamespace
+
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.retrieval import gap_leg
+    from server.memory.app.search.key_match import _run_key_match_pool
+    from server.memory.store.rows import build_embedding_row
+
+    org, secret = unique_org("gapkey"), secrets.token_hex(8)
+    key = "billing/review"
+    row = build_embedding_row(
+        org=org,
+        namespace="n",
+        agent="a",
+        user_id="u",
+        session_id="-",
+        memory_key=key,
+        memory_type="semantic",
+        content_excerpt=f"The team uses {secret}",
+        embedding_model="m",
+        embedding_dim=DIMS,
+        embedding=_vector(5),
+        memory_key_embedding=_vector(6),
+        memory_key_embedding_dim=DIMS,
+        version=12,
+    )
+    documents = [
+        row,
+        {**row, "agent": "b"},
+        {**row, "session_id": "s", "status": "proposed"},
+        {**row, "memory_key": "billing/review-history"},
+    ]
+    pending = gap_leg.overlay(documents, {("a", "u", "-", key): 12})
+    inp = MemorySearchInput(
+        org=org,
+        namespace="n",
+        query=key,
+        agent="a",
+        user_id="u",
+        scope="private",
+        key_match_mode="always",
+        search_mode="semantic",
+        top_k=1,
+    )
+    ctx = SimpleNamespace(
+        input=inp,
+        all_hits=[],
+        actual_work={},
+        namespaces=["n"],
+        query_vec=_vector(3),
+        embedder=SimpleNamespace(model_name="m"),
+        endpoint=None,
+        query_shape="",
+        overlays={"n": pending},
+        type_scope=None,
+    )
+    await _run_key_match_pool(ctx)
+    assert [(h.memory_key, h.version, h.content_excerpt) for h in ctx.all_hits] == [
+        (key, 12, row["content_excerpt"])
+    ]
+    ctx.input.memory_type = "procedural"
+    ctx.all_hits = []
+    await _run_key_match_pool(ctx)
+    assert not ctx.all_hits
+    logs = _logged(ch_client, org)
+    assert logs and all(secret not in query for query, _ in logs)

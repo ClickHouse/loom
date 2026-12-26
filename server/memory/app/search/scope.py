@@ -23,6 +23,7 @@ from server.memory.app import identity as identity_app
 from server.memory.app.identity import EntityIdentity
 from server.memory.app.private_notes import PrivateReach
 from server.memory.app.search import type_check
+from server.memory.app.search.context import NamespaceOrder
 from server.memory.app.search.query_plan import _enrichment_parser_gate_active
 from server.memory.domain.graph_quality import names_only
 from server.memory.domain.search_types import Overlay
@@ -63,9 +64,7 @@ class _SearchRun:
     private_reach_task: asyncio.Task[PrivateReach | None] | None = None
     # Scope, filled before the embed (parser-gate prelaunch) or after it.
     namespaces: list[str] = field(default_factory=list)
-    # Whether `namespaces` is a priority order (a scoped token's), and the
-    # caller's namespaces the all_mine fan-out cut at its cap.
-    order_authoritative: bool = False
+    namespace_order: NamespaceOrder = "directory"
     namespaces_skipped: list[str] = field(default_factory=list)
     # The caller's namespaces of the fan-out that the request's audience cut, which the
     # search counts candidates of and serves none of (`audience_count`); None for a search
@@ -200,7 +199,9 @@ async def _settle_namespaces(
     if run.fanout_task is not None:
         fanout = await run.fanout_task
         run.namespaces, run.namespaces_skipped = fanout.split(input.namespace)
-        run.order_authoritative = fanout.ordered
+        run.namespace_order = (
+            "named" if fanout.named else "token" if fanout.ordered else "directory"
+        )
         run.audience_cut = fanout.audience_cut
     actual_work["namespace_count"] = len(run.namespaces)
 

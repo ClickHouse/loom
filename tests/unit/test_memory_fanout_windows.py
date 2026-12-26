@@ -76,7 +76,7 @@ def _ctx(**input_kw: Any) -> SimpleNamespace:
         query_shape="simple",
         endpoint="",
         stated_value_update=True,
-        namespace_order_authoritative=False,
+        namespace_order="directory",
         entity_boost_by_key={},
         sub_queries=[],
         looked=Looked(),

@@ -73,6 +73,7 @@ from server.memory.app.search.ranking import (
     _apply_chronological_sort,
     _apply_global_fusion,
     _apply_mention_boost,
+    _pin_identifiers,
     _run_external_rerank,
 )
 from server.memory.app.search.request import _resolve_search_input, _settle_scope
@@ -94,7 +95,9 @@ from server.memory.app.search.telemetry import (
     _schedule_auto_touch,
     _staged,
     _start_actual_work,
+    record_page,
 )
+from server.memory.app.search.tiers import _apply_min_body_chars
 from server.memory.app.search.vector_legs import _run_vector_legs
 from server.memory.app.search.verdict import _calibrate_final_hits, _verdict_after_guidance
 from server.memory.app.served_reads import served_hits
@@ -106,6 +109,7 @@ from server.observability.invocation import call_transport
 
 async def _run_retrieval_stages(
     ctx: SearchContext,
+    run: _SearchRun,
     _entity_boost_task: asyncio.Task[dict[tuple[str, str], float]] | None,
     _summary_task: asyncio.Task[Any],
     _observation_task: asyncio.Task[Any] | None,
@@ -173,10 +177,15 @@ async def _run_retrieval_stages(
     # Single global fusion pass over the COMPLETE pool (main + sub-query +
     # anchor arms). Runs unconditionally so the main pool is always fused on
     # the same path.
+    # A short exact match must not take the only place from an eligible fact.
+    ctx.all_hits = _apply_min_body_chars(ctx.all_hits, input)
     _apply_global_fusion(ctx)
 
     # Pool-consensus mention boost, default weight 0.
     await _apply_mention_boost(ctx)
+    # The lift and the final verdict need the same abstain threshold.
+    run.ns_calibration = await run.calibration_task
+    _pin_identifiers(ctx, run.ns_calibration)
 
     # Comparative-order intent: order by date within the cosine candidate set.
     _apply_chronological_sort(ctx)
@@ -447,7 +456,7 @@ async def _search_pass(input: MemorySearchInput) -> MemorySearchOutput:
             search_plan=search_plan,
             namespaces=run.namespaces,
             overlays=run.overlays,
-            namespace_order_authoritative=run.order_authoritative,
+            namespace_order=run.namespace_order,
             effective_entity_filter=run.effective_entity_filter,
             identity_by_ns=run.identity_by_ns,
             entity_filter_by_ns=run.entity_filter_by_ns,
@@ -494,6 +503,7 @@ async def _search_pass(input: MemorySearchInput) -> MemorySearchOutput:
 
         await _run_retrieval_stages(
             ctx,
+            run,
             _entity_boost_task,
             _summary_task,
             _observation_task,
@@ -503,10 +513,6 @@ async def _search_pass(input: MemorySearchInput) -> MemorySearchOutput:
 
         _count_graph_evidence(ctx, run)
 
-        # Adaptive thresholds, three-tier: per-namespace calibration override →
-        # cluster-wide boot-probe calibration → scalar settings fallback.
-        # Resolved ONCE per search to avoid N+1 lookups.
-        run.ns_calibration = await run.calibration_task
         run.top_k_ceiling = _top_k_ceiling
         run.retrieval_cost_estimate = retrieval_cost_estimate
 
@@ -579,6 +585,12 @@ async def _verdict(
         calibration, abstain_verdict = await _verdict_after_guidance(
             ctx, run, verdict_hits, [*final_hits, *cut], evidence_support_count
         )
+    # Only ranked rows the reader sees earn recall credit. Computed
+    # answers and the tiers added after ranking are outside this set.
+    served_ids = {id(hit) for hit in final_hits}
+    if any(id(hit) not in served_ids for hit in ctx.final_hits):
+        ctx.final_hits = [hit for hit in ctx.final_hits if id(hit) in served_ids]
+        record_page(ctx)
     return final_hits, calibration, abstain_verdict
 
 

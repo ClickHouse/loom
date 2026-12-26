@@ -22,6 +22,9 @@ if TYPE_CHECKING:
 # The agent of a promoted row's embedding: shared rows are not agent-scoped.
 SHARED_AGENT = "_shared"
 
+# The assembler ranks by score again after the fact query and any substitutions.
+TAG_DEMOTION = -1000.0
+
 # the score components of the rows a search's anchor and recent tiers place
 TIER_COMPONENTS: tuple[str, ...] = ("anchor_first", "recent_first")
 
@@ -511,13 +514,24 @@ class RecentNote(NamedTuple):
 
 class PageFilters(NamedTuple):
     """The filters a parked `memory.search` page's rows were kept by, which every later page
-    of the list checks again: `reviewed_only`, the date window, the hard tag filter and the
-    entity type, as the page stores them."""
+    of the list checks again: `reviewed_only`, the date window, the hard tag filter, the
+    entity type and the tags to demote."""
 
     reviewed_only: bool
     date_window: list[str | None] | None
     tag_filter: list[Any] | None
-    entity_type: str | None
+    entity_type: str | None = None
+    demote_tags: tuple[str, ...] = ()
+
+    @classmethod
+    def from_payload(cls, payload: Mapping[str, Any]) -> PageFilters:
+        return cls(
+            bool(payload.get("reviewed_only")),
+            payload.get("date_window"),
+            payload.get("tag_filter"),
+            payload.get("entity_type"),
+            tuple(payload.get("demote_tags") or ()),
+        )
 
 
 # What became of the read of the caller's private notes: '' when the read looks for none,
