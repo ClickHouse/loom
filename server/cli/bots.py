@@ -182,6 +182,12 @@ def register_bot_cli(sub: Any) -> None:
         help="The bot declares what each of its writes derives from",
     )
     p_create.add_argument(
+        "--isolates-contexts",
+        action="store_true",
+        help="The bot's host keeps the people and audiences it reads for apart: each write "
+        "is attributed to the per-item reads made for its own delegating person and audience",
+    )
+    p_create.add_argument(
         "--replace",
         action="store_true",
         help="Replace a bot of the same name; its earlier tokens end",
@@ -201,6 +207,13 @@ def register_bot_cli(sub: Any) -> None:
     )
     p_disable.add_argument("--name", required=True)
     p_disable.set_defaults(func=_cmd_disable)
+
+
+# What `--isolates-contexts` costs, printed when a bot is created with it.
+ISOLATES_CONTEXTS_COST = (
+    "Writes are attributed only within the delegating person and audience that read; "
+    "declare it only for a bot whose host keeps those contexts apart."
+)
 
 
 def _fail(message: str, code: int = 2) -> int:
@@ -243,6 +256,7 @@ def _bot_from_args(args: argparse.Namespace) -> tuple[bytes, Machine]:
         audience_groups=args.audience_groups,
         companion_writer=args.companion_writer,
         declares_derivation=args.declares_derivation,
+        isolates_contexts=args.isolates_contexts,
     )
     return private, bot
 
@@ -264,6 +278,8 @@ def _print_created(args: argparse.Namespace, bot: Machine, replaced: Machine | N
         print(f"  CI:   LOOM_CLIENT_ID={args.name} LOOM_WORKLOAD_AUDIENCE={args.audience}")
     if flags := bot_flags.label(bot_flags.from_row(bot)):
         print(f"  flags: {flags}")
+    if bot["isolates_contexts"]:
+        print(f"  ! isolates_contexts: {ISOLATES_CONTEXTS_COST}")
     if bot["delegation"]:
         print(f"  delegation: {bot['delegation']}, back to {', '.join(bot['redirect_uris'])}")
     if bot["reads_as"]:
