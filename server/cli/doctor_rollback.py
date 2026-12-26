@@ -295,8 +295,10 @@ def _target_line(target_schema: int) -> Line:
         PASS,
         f"rolling back to schema version {target_schema} from {current}; labels are read "
         f"from migration {LABEL_READER_MIGRATION} and written from {WRITE_LABELS_MIGRATION}, "
-        f"working-memory blocks from {LABELLED_BLOCKS_MIGRATION}, and derived rows carry "
-        f"removals from {DERIVED_LABEL_MIGRATION}",
+        f"working-memory blocks from {LABELLED_BLOCKS_MIGRATION}, derived rows carry "
+        f"removals from {DERIVED_LABEL_MIGRATION}, a label's per-item entries are checked "
+        f"from {PER_ITEM_LABEL_MIGRATION}, and per-item reads are recorded from "
+        f"{PER_ITEM_MIGRATION}",
     )
 
 

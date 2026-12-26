@@ -8,10 +8,11 @@ not. Each pass takes, per org, the entries due a count (`label_removals.candidat
 those no count has estimated yet, those last counted a day ago or more, and those a count
 cleared within `label_removals.RECHECK_SECONDS`. The rows of each target that carry each
 of its entries are counted (`count_carriers`), and every counted entry is written back
-whole: cleared at no row, live with its count otherwise. A clear moves the org's removal
-watermark, so a write that carries the entry re-opens it rather than take it as live, and
-is counted again at the passes within `RECHECK_SECONDS`: a row whose write took the entry
-as live before it read the clear may land after the count that cleared it. Such a
+whole: cleared at no row, live with its count otherwise. A pass's clears move the org's
+removal watermark once, after its last target of the org, so a write that carries the
+entry re-opens it rather than take it as live, and is counted again at the passes within
+`RECHECK_SECONDS`: a row whose write took the entry as live before it read the clear may
+land after the count that cleared it. Such a
 recheck that still finds no row writes nothing, so a write's re-open stands. A cleared
 entry that rows carry again is re-opened. Once a day per target, the entries its rows
 carry and the summary lacks are added with their counts. Each re-opened or added entry is
@@ -147,6 +148,25 @@ async def recount_pass(org: str) -> Counter[str]:
     by_target: dict[str, list[SummaryEntry]] = defaultdict(list)
     for entry in due:
         by_target[entry.target].append(entry)
+    try:
+        await _recount_targets(org, by_target, began, out)
+    finally:
+        # Once for the org's clears in this pass, also when the pass stops in it.
+        try:
+            await _announce_clears(org, out)
+        except Exception as e:  # noqa: BLE001 — one org's move must not stop the others' counts
+            log.warning(
+                "label summary clears of org %s not announced: %s",
+                log_value(org),
+                error_summary(e),
+            )
+    return out
+
+
+async def _recount_targets(
+    org: str, by_target: dict[str, list[SummaryEntry]], began: int, out: Counter[str]
+) -> None:
+    """`recount_pass`'s count of each target's due entries, in name order, into `out`."""
     day_ago = naive_utc_now() - _DAY
     for target, entries in sorted(by_target.items()):
         pass_context.check_stop()
@@ -169,7 +189,6 @@ async def recount_pass(org: str) -> Counter[str]:
         if done["stopped"] or done["erasing"]:
             _resting.put((org, target), True)
         out.update(done)
-    return out
 
 
 async def rebuild_target(org: str, target: str) -> Counter[str]:
@@ -180,7 +199,18 @@ async def rebuild_target(org: str, target: str) -> Counter[str]:
     set_query_tag("label_upkeep.rebuild")
     began = int(time.time())
     held = await namespace_labels.entries_of(org, [target])
-    return await _recount(org, target, held, held=held, since=began)
+    done = await _recount(org, target, held, held=held, since=began)
+    await _announce_clears(org, done)
+    return done
+
+
+async def _announce_clears(org: str, counted: Counter[str]) -> None:
+    """Move the org's removal watermark when `counted` cleared an entry. A process that
+    still holds a cleared entry live writes no summary entry for a row that carries it;
+    once it reads the clear, such a write re-opens the entry. A clear decides no read, so
+    one move covers every clear of a pass."""
+    if counted["cleared"]:
+        await grant_cache.changed(org, kind=namespace_labels.REMOVALS)
 
 
 async def _recount(
@@ -196,7 +226,8 @@ async def _recount(
     back, unless an erasure unfinished at `since` (seconds), when they were read, may
     reach the target. A cleared entry a count again finds no row carrying is written only
     at its daily count: a recheck of a fresh clear leaves it as it is, so a write that
-    re-opened it meanwhile stands."""
+    re-opened it meanwhile stands. An added entry moves the org's removal watermark; the
+    caller announces the clears (`_announce_clears`)."""
     missing: list[SummaryEntry] = []
     if held is not None:
         known = {e.entry for e in held} | {e.entry for e in entries}
@@ -224,11 +255,9 @@ async def _recount(
     out["repaired"] += len(added)
     await store.write_entries(org, written)
     out["entries"] += len(written)
-    if added or out["cleared"]:
+    if added:
         # No process holds an added entry yet: until each reads the summary again, it
-        # serves the rows that carry it to readers the entry hides them from. A process
-        # that still holds a cleared entry live writes no summary entry for a row that
-        # carries it; once it reads the clear, such a write re-opens the entry.
+        # serves the rows that carry it to readers the entry hides them from.
         await grant_cache.changed(org, kind=namespace_labels.REMOVALS)
     record_label_summary_repaired(out["repaired"])
     return out

@@ -1082,15 +1082,16 @@ def label_of(row: dict[str, Any]) -> tuple[int, tuple[str, ...]]:
 
 @pytest.fixture
 def gate(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """Whether every live build copies an owner's label columns (open by default), how
-    often a derive read it, and the owners each held-back count named."""
+    """Whether every live build copies an owner's label columns (open by default; None
+    for a fleet that cannot be read), how often a derive read it, and the owners each
+    held-back count named."""
     state: dict[str, Any] = {"open": True, "reads": 0, "skipped": []}
 
-    async def gated() -> bool:
+    async def gate() -> bool | None:
         state["reads"] += 1
-        return bool(state["open"])
+        return state["open"]  # type: ignore[no-any-return]
 
-    monkeypatch.setattr(item_links_write.labels, "derivation_gated", gated)
+    monkeypatch.setattr(item_links_write.labels, "derivation_gate", gate)
     monkeypatch.setattr(
         item_links_write,
         "count_labels_derivation_skipped",
@@ -1164,6 +1165,38 @@ async def test_before_the_gate_a_labelled_owner_derives_nothing_and_waits(
     assert links.record(held.source_uri, held.namespace)["state"] == "pending"
     assert gate["skipped"] == [("item_links", 1)]
     assert list(links.live(plain.source_uri)) == [("field:refs", "references", "kb://docs/b.md")]
+
+
+async def test_an_owner_retracted_with_no_row_keeps_its_records_label(
+    links: Store, contributing: None, gate: dict[str, Any]
+) -> None:
+    """Fails when an owner whose rows are gone, retracted with no stored row before it,
+    takes the empty label of the bare owner: every tombstone of its links would be sent
+    again under no label, still naming the addresses its labelled links named."""
+    uri = "kb://docs/d.md"
+    await on_wave([stored(labelled(doc(uri, refs=["kb://docs/b.md"]), 0, REMOVAL))])
+    bare = item_links_write._entry_of(ORG, NS, uri, None, SYNC_WORKER_ACTOR)
+    await item_links_write._retract(ORG, NS, [bare], EVERY_ASSERTER)
+    assert links.live(uri) == {}
+    assert {label_of(r) for r in links.links if r["owner_uri"] == uri} == {(0, (REMOVAL,))}
+    record = links.record(uri)
+    assert record is not None and record["state"] == "retracted"
+    assert label_of(record) == (0, (REMOVAL,))
+
+
+async def test_an_unread_gate_withdraws_nothing_a_labelled_owner_holds(
+    links: Store, contributing: None, gate: dict[str, Any]
+) -> None:
+    """Fails when a fleet that cannot be read counts as one behind: the links a build that
+    copies label columns wrote for a labelled owner would be tombstoned. The wave is
+    refused instead, and the owner's record reads pending for the catch-up."""
+    uri = "kb://docs/d.md"
+    await on_wave([stored(labelled(doc(uri, refs=["kb://docs/b.md"]), 0, REMOVAL))])
+    gate["open"] = None
+    await on_wave([stored(labelled(doc(uri, refs=["kb://docs/c.md"], revision=2), 0, REMOVAL))])
+    assert list(links.live(uri)) == [("field:refs", "references", "kb://docs/b.md")]
+    assert links.record(uri)["state"] == "pending"
+    assert gate["skipped"] == []
 
 
 def test_a_facet_tombstone_carries_its_owner_heads_label() -> None:

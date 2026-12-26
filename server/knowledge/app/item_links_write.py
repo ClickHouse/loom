@@ -362,6 +362,8 @@ class Entry:
     block_issues: Sequence[tuple[str, str]] = ()
     # its blocks as read, for a preview
     blocks: machine_blocks.Evaluated | None = None
+    # no stored row names the owner (`_entry_of`): its rows keep its record's label columns
+    headless: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -578,10 +580,10 @@ async def plan(
     under other label columns than the owner head's (`_relabelled`) for the links and
     facet values, which carry them; with `relabel`, a write that keeps no record does so
     for an owner whose live links of `asserters` carry other label columns than its own
-    (`_links_relabelled`). With `retract` a live
-    row of a retired relation is tombstoned too. Only decision lineage passes `lineage`,
-    which lets its assertions state the decision relations. It writes nothing: a preview
-    runs it alone."""
+    (`_links_relabelled`). An owner with no stored row keeps its record's (`_headed`).
+    With `retract` a live row of a retired relation is tombstoned too. Only decision
+    lineage passes `lineage`, which lets its assertions state the decision relations. It
+    writes nothing: a preview runs it alone."""
     now, now_ns = naive_utc_now_ms(), time.time_ns()
     owners = [e.item.owner_uri for e in entries]
     reads_links = bool(asserters) or any(e.links for e in entries)
@@ -619,6 +621,7 @@ async def plan(
         )
         kept, capped = cap(kept, max(0, settings.knowledge_links_per_item_max - others))
         record = stored.get(uri)
+        e = _headed(e, record)
         pending = record is not None and record.state == "pending"
         # An owner whose label columns changed writes its links and facet values again,
         # which carry them; an alias carries none.
@@ -794,6 +797,18 @@ def _recorded(o: Owned) -> dict[str, str]:
         if kept := digest_parts(o.record.profile_digest).get(KEYS_CLASS):
             digests[KEYS_CLASS] = kept
     return digests
+
+
+def _headed(e: Entry, record: DerivationRecord | None) -> Entry:
+    """`e`, a headless owner with its record's label columns: with no head to take them
+    from, its rows and tombstones keep those its record was written under, so a labelled
+    owner's rows never lose their label as it is retracted."""
+    if not e.headless or record is None:
+        return e
+    item = replace(
+        e.item, label_set_id=record.label_set_id, reach_removed=tuple(record.reach_removed)
+    )
+    return replace(e, item=item)
 
 
 def _relabelled(record: DerivationRecord, e: Entry) -> bool:
@@ -1676,7 +1691,8 @@ async def _derive(
     kind's gate whose fleet cannot be read the gate's refusal (`source_profile.kind_gate`),
     and a failed read as the store raised it, before anything is written, so the wave's
     items read `pending`. An owner held back until every live build copies label columns
-    (`_held_back`) derives nothing: what it holds is withdrawn last (`_withhold`)."""
+    (`_held_back`) derives nothing: what it holds is withdrawn last (`_withhold`). That
+    gate's fleet unread refuses too, before anything is written."""
     pairs, held = await _held_back(pairs)
     items = await _derived_items(org, pairs)
     classes = derive_classes()
@@ -1800,12 +1816,19 @@ async def _held_back(
     and record derived from it (`labels.derivation_gated`), an owner that is a shadow row
     or carries a label set or removals derives none, since an older build's rewrite of one
     would drop them. Those held back are counted in `loom.labels.derivation_skipped`; the
-    gate is read only when there is one."""
+    gate is read only when there is one. A fleet that cannot be read raises the gate's
+    refusal: what a held-back owner holds is withdrawn (`_withhold`), and a build that
+    copies label columns may have written it."""
     kept: list[tuple[DocumentRow, str]] = []
     held: list[tuple[DocumentRow, str]] = []
     for pair in pairs:
         (kept if _plain(pair[0]) else held).append(pair)
-    if not held or await labels.derivation_gated():
+    if not held:
+        return list(pairs), []
+    gate = await labels.derivation_gate()
+    if gate is None:
+        raise rollout_refusal()
+    if gate:
         return list(pairs), []
     count_labels_derivation_skipped(_DERIVE_WORKER, len(held))
     return kept, held
@@ -1897,9 +1920,11 @@ async def _retract(
 
 def _entry_of(org: str, namespace: str, uri: str, row: DocumentRow | None, actor: str) -> Entry:
     """The owner at `uri` as its last stored row names it, so its record and tombstones
-    go with the row's user; with no row, the bare owner."""
+    go with the row's user; with no row, the bare owner, which keeps its record's label
+    columns (`_headed`)."""
     if row is None:
-        return Entry(ItemRef(org, namespace, uri, 0), Writer(actor=actor, source_class=""))
+        bare = ItemRef(org, namespace, uri, 0)
+        return Entry(bare, Writer(actor=actor, source_class=""), headless=True)
     return Entry(
         ItemRef(org, namespace, uri, row.revision, _source_key(row), **_head_label(row)),
         _writer(row, actor),

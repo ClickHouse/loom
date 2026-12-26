@@ -342,9 +342,11 @@ behind its label and is made. With auth off nothing is refused.
 `authz.claims_reach` does not take the label step. The step asks it of the request's
 caller for each namespace a label names; `namespace_labels._gate_reads` asks it of a
 lapsed removal entry's namespace and then applies the label step itself; a copy rule asks
-it of its owner's kept claims ([copy rules](copy-rules.md#the-owners-standing)). An
-erasure's own check does not take the label step either: an org admin may erase the
-namespace.
+it of its owner's kept claims ([copy rules](copy-rules.md#the-owners-standing)). An org
+admin's erasure takes the label step: its org-wide view admits a namespace only where
+`namespace_labels.admits` does (`handlers._refuse_hidden_namespace`), and a speaker
+erasure's own check refuses one whose default label the admin does not hold
+([security](security.md)).
 
 A namespace taken out of the label leaves the removal entries its rows carry in place.
 They lapse at read (`label_scope.lapsed`), so a reader who does not read the removed
@@ -402,7 +404,7 @@ delegation token carries the bot's role in a claim only the rule reads (`ns_work
 ## Declassify role
 
 `declassify_role` names who may declassify the namespace's labelled rows: `admin`, its
-admins (the default), or, on a collection only, `group:<name>`, a group granted on it.
+admins (the default), or, on a collection only, `group:<id>`, a group granted on it.
 With `declassify_review` on, the labelled rows written there are listed for review by
 them. A namespace admin sets these two and `label_person_writes` ([person
 entries](#person-entries)) without a dry run. The governance journal reads a group as
@@ -855,7 +857,8 @@ insert: cleared with no row, live with its count otherwise. A cleared entry rows
 again is re-opened, and once a day per target the entries its rows carry and the summary
 lacks are added with their counts; each is counted in `loom.labels.summary_repaired`. An
 added entry moves the org's removal watermark, as a write's new entry does, since no
-process holds it yet, and so does a clear. A process writes no summary entry for a row
+process holds it yet; a pass's clears move it once per org, after its last target of the
+org, since a clear decides no read. A process writes no summary entry for a row
 that carries an entry its summary holds live, so a row written while a count ran is not
 counted and its write does not re-open the entry. Once every process reads the clear, a
 write that carries the entry re-opens it; a row written before that lands within a
@@ -1066,10 +1069,15 @@ declaration: each entry sends its own.
   message. Over MCP that text and message, and those of a refused write alone (below),
   are the refusal's MCP text. A record or label state that cannot be read refuses the
   whole call 503 `derivation_pending` before any entry is written.
-- **Written apart.** An entry whose label names no namespace and drops none, over a key
-  with no version in the shadow and none hidden from the writer, is written with the rest
-  by the batch path, which reads a key's versions with no label scope. Any other entry,
-  and every entry of its key, is written alone, as a single write stores a labelled one:
+- **Written apart.** In `memory.bulk_set` and `memory.import`, an entry whose label names
+  no namespace and drops none, over a key with no version in the shadow and none hidden
+  from the writer, is written with the rest by the batch path, which reads a key's
+  versions with no label scope. In `knowledge.bulk_add` the label alone decides: such an
+  entry is written by the batch path whatever its address holds under the shadow, and a
+  document there stays live beside the one written: a reader admitted to both is served
+  the newer.
+  Any other entry, and every entry of its key, is written alone, as a single write stores
+  a labelled one:
   its label stored first, then the row in the target's shadow (or the target, for a label
   that only drops namespaces), over the one current version of its key, with the same
   checks. The batch path has no shadow, so this keeps one way of storing a labelled row.
@@ -1148,7 +1156,8 @@ those reads label the item. When it stands, the label's declaration is `implicit
 `loom.write.label_declared_empty{declaration="implicit"}` counts once the copy is stored.
 An upload is labelled only where its copy is about to be written, so one answered
 `unchanged` or `over_cap` reads no run record, and one whose write is then refused
-(`over_budget`, a required suite) counts no declaration. Whether a mirror's upload stores
+(`over_budget`, a required suite) counts no declaration and stores no removal entry: its
+label's are stored once the write is judged and prepared. Whether a mirror's upload stores
 a copy depends on the copy the mirror holds, so its count is private work, which the
 mirror's scope keeps from every public metric to the end of the request. The token run's
 record is read for each copy written, never kept across uploads: a read recorded between
@@ -1697,9 +1706,10 @@ that holds it:
   request's run. The session run is looked up only for a reply that may have served an
   item;
 - the reader's writer identity key, `wid:<identity>`, built only by `run_reads.writer_key`:
-  `ses:<sid>` for a sign-in session (a dashboard, CLI or OAuth client login), `bot:<bot>`
-  for a request that follows the bot rules (a bot's own, delegated and acting-for tokens
-  share it), and `tok:<jti>` for any other token.
+  `ses:<sid>` for a sign-in session (a dashboard, CLI or OAuth client login),
+  `bot:<family>` for a request that follows the bot rules, its run family being the bot's
+  subject (`bot:sa:<name>`; a bot's own, delegated and acting-for tokens share it), and
+  `tok:<jti>` for any other token.
 
 A row names the person the read was made as (`reader_person`: the caller's own person,
 the person a delegated or strict acting-for read reads as, `''` for a bot reading under its
