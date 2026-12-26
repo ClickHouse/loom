@@ -258,7 +258,7 @@ class _Walk:
         self.advance(window=True)
 
     @property
-    def trash(self) -> bool:
+    def lists_trash(self) -> bool:
         """Whether the walk lists each user's trash too: a full listing of a source that
         follows the store, until a re-read finds following turned off."""
         return self.full and self.source.follows_store
@@ -362,7 +362,7 @@ class _Walk:
             await source_sync_mirror.save_own_detail(self.src, changes)
         elif not await source_ops.save_sync_detail(self.src, changes):
             raise sync.SourceGone(source_key(self.src.org, self.src.namespace, self.src.name))
-        if self.trash:
+        if self.lists_trash:
             self.source.follows_store = await store_check.follows(self.src)
 
 
@@ -566,7 +566,7 @@ async def _listed(
         if summaries is None:
             return None
         entries += _with_summaries(entries, summaries, key, add=walk.summary_meetings)
-    if walk.trash and not await _trash_listed(src, walk, key, user, w, entries, stored):
+    if walk.lists_trash and not await _trash_listed(src, walk, key, user, w, entries, stored):
         return None
     try:
         host = await walk.host(user) if entries else ""
@@ -773,32 +773,33 @@ async def _account_users(
 
 
 async def _list_users(token: str, max_users: int, result: sync.TurnResult) -> recording.UserListing:
-    """The account's users, the chain listed again from its first page up to
-    PAGE_RESTARTS times when the store refuses a page token; PageTokenExpired past that."""
-    for _ in range(PAGE_RESTARTS):
-        try:
-            return await recording.list_users(token, max_users=max_users)
-        except recording.PageTokenExpired:
-            result.kind_state["page_token_expired"] = (
-                result.kind_state.get("page_token_expired", 0) + 1
-            )
-    return await recording.list_users(token, max_users=max_users)  # one more refusal ends it
+    """The account's users (`_restarted`)."""
+    return await _restarted(
+        functools.partial(recording.list_users, token, max_users=max_users), result
+    )
 
 
 async def _walk_window[L](
     read: Callable[..., Awaitable[L]], user: str, window: tuple[date, date], walk: _Walk
 ) -> L:
-    """One user's listing of a window by `read` (their recordings or meeting summaries),
-    its chain walked again from its first page up to PAGE_RESTARTS times when the store
-    refuses a page token; PageTokenExpired past that."""
+    """One user's listing of a window by `read`, their recordings or meeting summaries
+    (`_restarted`)."""
     listing = functools.partial(
         read, walk.token, user, start=window[0], end=window[1], max_pages=MAX_WINDOW_PAGES
     )
+    return await _restarted(listing, walk.result)
+
+
+async def _restarted[L](listing: Callable[[], Awaitable[L]], result: sync.TurnResult) -> L:
+    """`listing`, its chain walked again from its first page up to PAGE_RESTARTS times when
+    the store refuses a page token, each refusal counted `page_token_expired`;
+    PageTokenExpired past that, which ends the turn."""
     for _ in range(PAGE_RESTARTS):
         try:
             return await listing()
         except recording.PageTokenExpired:
-            walk.result.kind_state["page_token_expired"] += 1
+            expired = result.kind_state.get("page_token_expired", 0)
+            result.kind_state["page_token_expired"] = expired + 1
     return await listing()  # one more refusal ends the turn
 
 

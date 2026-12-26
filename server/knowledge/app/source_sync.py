@@ -2670,6 +2670,13 @@ async def room_for_new(src: KnowledgeSource, turn: TurnResult) -> bool:
     return True
 
 
+def hold_for_quota(turn: TurnResult) -> None:
+    """A new copy whose write the org's documents limit refused, reached since the turn
+    read its room: counted `quota_held`, and no later new copy of the turn is fetched."""
+    turn.quota_held += 1
+    turn.org_room = 0
+
+
 def took_room(turn: TurnResult) -> None:
     """A new copy written beside an item takes one of the turn's room, as a new item
     `sync_item` writes does (`_written`)."""
@@ -3521,7 +3528,7 @@ async def _queue_media(
         item_id=str(f["id"]),
         file_id="",
         revision=str(f.get("modifiedTime") or ""),
-        size_bytes=_listed_size(f),
+        size_bytes=listed_size(f),
         address=uri,
     )
     media_type = str(f.get("mimeType") or "")
@@ -3532,7 +3539,7 @@ async def _queue_media(
     )
 
 
-def _listed_size(f: dict[str, Any]) -> int | None:
+def listed_size(f: Mapping[str, Any]) -> int | None:
     """The size the listing gave an uploaded file; None when it gave none."""
     try:
         size = int(f.get("size") or -1)
@@ -3709,8 +3716,7 @@ async def _fetch_and_write(
                 hidden=fetched.hidden,
             )
     except QuotaExceededError:  # the org reached its limit since the item was checked
-        turn.quota_held += 1
-        turn.org_room = 0
+        hold_for_quota(turn)
         return "skipped"
     except ChecksRequiredError as e:
         return hold_for_checks(f, turn, e)
@@ -3843,7 +3849,7 @@ def _over_size(f: dict[str, Any]) -> bool:
     else:
         return False
     # Unknown: the download's own bound catches it.
-    return (_listed_size(f) or 0) > bound
+    return (listed_size(f) or 0) > bound
 
 
 def wait(
@@ -5740,7 +5746,9 @@ __all__ = [
     "give_up",
     "hold_entry",
     "hold_for_checks",
+    "hold_for_quota",
     "index_with_room",
+    "listed_size",
     "mark_refetch",
     "mirror_state",
     "newest_first",

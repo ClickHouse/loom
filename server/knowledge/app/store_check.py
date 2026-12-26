@@ -625,13 +625,14 @@ async def _account_series(
 
 async def _account_users(lane: Lane, token: str, until: float) -> recording.UserListing:
     """The account's active users, each page paced as any request: up to one past the
-    walk's bound, as the turn's listing reads, and no more than the pages LISTING_SHARE of
-    the slice's time left reads, so a slice never spends its time on a listing it cannot
-    finish. An account with more is read from its first page alone. A listing read whole
-    is kept for the lane's later slices. _Stop as for `_listing`."""
+    lower of two limits, the walk's bound, as the turn's listing reads, and the users of
+    the pages LISTING_SHARE of the slice's time left reads, so a slice never spends its
+    time on a listing it cannot finish. An account within both is read whole, and one with
+    more than either from its first page alone. A listing read whole is kept for the
+    lane's later slices. _Stop as for `_listing`."""
     bound = int(settings.knowledge_recording_account_max_users)
     pages = max(1, int((until - _clock()) * LISTING_SHARE / PACE_S))
-    most = min(bound + 1, pages * recording.USERS_PAGE)
+    most = min(bound, pages * recording.USERS_PAGE) + 1
     try:
         listing = await recording.list_users(
             token, max_users=most, before_page=functools.partial(_paced, lane, until)

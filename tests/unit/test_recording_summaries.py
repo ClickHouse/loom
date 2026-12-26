@@ -19,6 +19,7 @@ import pytest
 
 from server.clients import recording
 from server.core.datetimes import parse_iso_aware
+from server.core.errors import ValidationError
 from server.core.secrets_at_rest import seal
 from server.erasure.app import speaker_entries
 from server.erasure.domain import scopes
@@ -620,6 +621,43 @@ def test_a_summary_held_past_the_source_s_bound_spends_none_of_the_pass_bound(
     assert _asked(stores, "meeting_summary") == []
 
 
+# Fails when a summary held for room beside the transcript the pass just wrote keeps the
+# pass bound it took: the next meeting's changed transcript is then cut at the bound.
+def test_a_summary_held_beside_a_transcript_just_written_spends_none_of_the_pass_bound(
+    world: _World,  # noqa: F811
+    stores: _Stores,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stores.scopes["zoom.us"] = f"{ZOOM_SCOPES} {SUMMARY_SCOPE} {MEETING_TRANSCRIPT_SCOPE}"
+    src = _source("zoom", [MEETING], ZOOM_KEY)
+    src.config["summaries"] = True
+    world.sources = [src]
+    stores.instances = [{"uuid": "rec2", "start_time": _ago(6)}]
+    stores.meeting_transcripts = {
+        "rec2": {
+            "can_download": True,
+            "download_url": "https://files.zoom.us/rec/download/mt-rec2",
+            "transcript_created_time": _ago(5),
+        }
+    }
+    asyncio.run(source_sync.run_sync())
+    second = "https://api.zoom.us/v2/meetings/rec2/recordings"
+    assert world.docs[second]["revision"] == 1
+    # rec1 is new and fills the source; rec2's cloud transcript replaces its meeting one.
+    stores.instances.insert(0, {"uuid": "rec1", "start_time": _ago(5)})
+    stores.recordings = {
+        u: {**_zoom_recording(), "topic": "Index review"} for u in ("rec1", "rec2")
+    }
+    stores.summaries = {"rec1": _summary()}
+    monkeypatch.setattr(settings, "knowledge_source_max_documents", 2)
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_turn", 2)
+    stores.requests.clear()
+    asyncio.run(source_sync.run_sync(full=True))
+    assert sorted(world.docs) == [TRANSCRIPT, second] and world.docs[second]["revision"] == 2
+    assert _asked(stores, "meeting_summary") == []
+    assert "pass bound reached" not in _detail(world, "calls")["error"]
+
+
 def test_a_full_turn_that_reads_a_meeting_transcript_again_asks_for_its_summary_once(
     world: _World,  # noqa: F811
     stores: _Stores,  # noqa: F811
@@ -991,6 +1029,34 @@ def test_a_listed_summary_with_no_change_time_is_read_once(
     store.requests.clear()
     asyncio.run(source_sync.run_sync())
     assert store.summary_listings() == [ADA] and store.asked("meeting_summary") == []
+
+
+# Fails when a summary the write refuses is left to be judged again: each turn whose
+# summaries listing names it then downloads and refuses it once more.
+def test_a_summary_the_write_refuses_is_not_read_again_while_it_stays_the_same(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    write_document = source_sync.write_document
+
+    async def refusing(src: KnowledgeSource, f: Any, uri: str, content: str, **kw: Any) -> bool:
+        if summary_address(transcript_address(uri) or "") == uri:
+            raise ValidationError("the secret policy refused it", reason="secret_refused")
+        return await write_document(src, f, uri, content, **kw)
+
+    monkeypatch.setattr(source_sync, "write_document", refusing)
+    world.sources = [_scoped()]
+    store.add_meeting(ADA, store.meeting("m-1", _ago(30)))
+    store.add_summary(ADA, "m-1", _ago(30), MARKDOWN)
+    asyncio.run(source_sync.run_sync())
+    assert store.asked("meeting_summary") == ["m-1"]
+    for _ in range(2):
+        asyncio.run(source_sync.run_sync())
+    store.requests.clear()
+    asyncio.run(source_sync.run_sync())
+    assert store.summary_listings() == [ADA] and store.asked("meeting_summary") == []
+    assert len(world.docs) == 1
 
 
 def test_a_meeting_one_person_s_summaries_name_gives_way_to_another_s_recording(

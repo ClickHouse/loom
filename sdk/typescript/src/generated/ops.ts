@@ -13658,13 +13658,13 @@ export interface ProfileAnswer {
 }
 
 export interface KnowledgeSourceTranscription {
-  /** Hours of audio the source transcribes in one window: every media file each time its copy is derived again (knowledge_source_rolling_margin_hours before the roll */
+  /** Hours of audio one window transcribes: a rolling Drive source's every media file each time its copy is derived again, no more than the daily quota over the wind */
   audio_hours_per_window?: number | null;
   /** The window in days: the source's rolling window, or the recording listing's 30 days; null when audio_hours_per_window is. */
   window_days?: number | null;
   /** Hours the namespace may transcribe a day (knowledge_stt_daily_audio_seconds). */
   daily_quota_hours: number;
-  /** Whether the daily quota keeps up: it transcribes every media file of a rolling Drive source within a copy's life (its window less 24 hours), or a recording wind */
+  /** Whether the daily quota transcribes every media file of a rolling Drive source within a copy's life (its window less 24 hours), or a recording window's hours wi */
   fits: boolean;
   /** The media files or meetings the projection counted; a Drive source counts no file its retention or exclusion rules keep out. */
   files_counted?: number;
@@ -13732,7 +13732,7 @@ export interface KnowledgeSourceAddOutput {
   profile?: ProfileAnswer | null;
   /** A dry run's projection of what transcribing the source's audio and video takes, for a Drive source including audio or video or a recording source with transcrib */
   transcription?: KnowledgeSourceTranscription | null;
-  /** On a dry run, true when the source transcribes audio or video but its projection could not be read (a listing the store refused, or an upstream budget that coul */
+  /** On a dry run, true when the source transcribes audio or video but its projection could not be read (a listing the store refused, or an upstream budget, the sour */
   transcription_unread?: boolean;
   /** The source's tier against this deployment's: unchecked, inherited, match or override. */
   tier_check?: TierCheckView | null;
@@ -13772,7 +13772,7 @@ export interface KnowledgeSourceCheckOutput {
   checks?: KnowledgeSourceCheck[];
   /** The projection of what transcribing the source's audio and video takes, for a Drive source including audio or video or a recording source with transcribe: the h */
   transcription?: KnowledgeSourceTranscription | null;
-  /** True when the source transcribes audio or video but its projection could not be read (a listing the store refused, or an upstream budget that could not be read) */
+  /** True when the source transcribes audio or video but its projection could not be read (a listing the store refused, or an upstream budget, the source's retention */
   transcription_unread?: boolean;
 }
 
@@ -14110,7 +14110,7 @@ export interface KnowledgeSourceSync {
   no_transcript?: number | null;
   /** Recording source that follows the store: meetings found in the store's trash or answered deleted there since the last full listing began, whose transcripts and  */
   store_deleted?: number | null;
-  /** Recording source that follows the store: store deletions held because they are more than knowledge_source_absent_share_max of the source's copies; none is remov */
+  /** Recording source that follows the store: copies (transcripts and summaries) of meetings the store deleted or trashed, held because they are more than knowledge_ */
   store_deleted_held?: number | null;
   /** Media items handed to transcription and not yet written as copies; null for a source that transcribes nothing. */
   pending_transcription?: number | null;

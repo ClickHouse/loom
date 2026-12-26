@@ -855,6 +855,43 @@ def test_an_account_listing_past_the_slice_s_time_reads_its_first_page_and_the_c
     assert world.verdicts == [("check", "missing"), ("check", "unknown")]
 
 
+# Fails when an account of exactly the users the slice's pages hold is listed from its
+# first page alone: the store's total then equals the budget and the listing stops there.
+def test_an_account_of_exactly_the_slice_s_pages_is_listed_whole(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(recording, "USERS_PAGE", 1)
+    others = (f"user{i}@example.com" for i in range(2))
+    src = _account_source(world, "ada@example.com", *others, "cy@example.com")
+    world.instances[MEETING] = recording.NotFound("no meeting", status=404)
+    world.transcript(src, "zoom://calls/1", host="id-cy@example.com", answer="not_found")
+    world.running(src)
+    # Half of the slice's time left reads four pages: the account's four users.
+    state, _ = world.check_slice(src, seconds=8 * PACE_S)
+    assert [r[2] for r in world.requests].count("users") == 4
+    assert world.missing("sc_1") == ["zoom://calls/1"] and state.state == "done"
+
+
+# Fails when a listing read in part that names no one the source reads fails the check as
+# one that sees no one: the people past its first page were not read, not found absent.
+def test_an_account_listing_read_in_part_that_names_no_one_lets_the_check_go_on(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(recording, "USERS_PAGE", 1)
+    others = (f"user{i}@example.com" for i in range(8))
+    src = _account_source(
+        world, "bo@example.com", *others, "cy@example.com", exclude=("bo@example.com",)
+    )
+    world.instances[MEETING] = recording.NotFound("no meeting", status=404)
+    world.transcript(src, "zoom://calls/1", host="id-cy@example.com", answer="not_found")
+    world.running(src)
+    # The first page names bo alone, whom the source excludes; cy is on a page not read.
+    state, _ = world.check_slice(src, seconds=8 * PACE_S)
+    assert [r[2] for r in world.requests].count("users") == 1
+    assert (state.state, state.error, state.checked) == ("done", "", 1)
+    assert world.verdicts == [("check", "unknown")]
+
+
 # Fails when each slice of one credential lists the account again, so a lane of many
 # sources spends its time on listings.
 def test_an_account_listed_whole_serves_the_lane_s_later_slices(world: World) -> None:
