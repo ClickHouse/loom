@@ -32,12 +32,14 @@ TEXT = "the on-call rota for the acme storefront"
 def _fleet_current(monkeypatch: pytest.MonkeyPatch) -> None:
     """This process sends no heartbeat, so every fleet gate reads the fleet as current."""
     from server.auth import machines
+    from server.core import instances
 
     async def current(*_: Any) -> bool:
         return True
 
-    for gate in ("fleet_at", "fleet_at_cached", "fleet_state"):
-        monkeypatch.setattr(machines, gate, current)
+    monkeypatch.setattr(machines, "fleet_at", current)
+    for gate in ("fleet_at_cached", "fleet_state"):
+        monkeypatch.setattr(instances, gate, current)
 
 
 @dataclass(frozen=True)

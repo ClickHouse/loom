@@ -217,6 +217,7 @@ from server.knowledge.store import (
 )
 from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import composites as composite_store
+from server.knowledge.store import decision_strata as decision_strata_store
 from server.knowledge.store import facet_query as facet_query_store
 from server.knowledge.store import field_classes as field_class_store
 from server.knowledge.store import group_members as identity_groups
@@ -2365,6 +2366,16 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "erasure release free waits": _sequential(
         lambda c: hold_waits.free_waiting_rows("org-a", "a", 10, ch=c)  # type: ignore[arg-type]
     ),
+    # The count after a release's rebuild: an address with no vector left finishes its row.
+    "erasure release vectors left": _sequential(
+        lambda c: hold_waits.released_vectors_left(
+            "org-a",
+            "a",
+            ["doc://held"],
+            user_id="ada",
+            ch=c,  # type: ignore[arg-type]
+        )
+    ),
     # The hold store's reads every deleting path asks, each a decision statement in the
     # hold read that asks it, and the check under a tombstone write, which calls them.
     "hold reads of a deleting path": _hold_reads_of_a_deleting_path,
@@ -3457,6 +3468,29 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # Who may label an assistant answer's run is decided on its answer row.
     "answer run lookup": lambda c: feedback_store.answer_by_run(
         "acme", "assistant-" + "0" * 32, retention=365
+    ),
+    # A draw of a decision sample is refused while the namespace's task is open.
+    "decision sample open task": lambda c: decision_strata_store.latest_task("acme", "policies"),
+    # A get or close of a named task answers 404 for a task of another namespace, and a
+    # close writes only over an open one.
+    "decision sample named task": lambda c: decision_strata_store.task("acme", "policies", "t1"),
+    # A labeller acts only on a set they hold a claim on, and a claim seats a labeller by
+    # the claims read after its own.
+    "decision label sets": lambda c: decision_strata_store.set_rows(
+        "acme", "policies", "t1", ["s1"]
+    ),
+    "decision label item": lambda c: decision_strata_store.item_set_rows(
+        "acme", "policies", "t1", "i1"
+    ),
+    "decision label held": lambda c: decision_strata_store.held_by(
+        "acme", "policies", "t1", "ana@example.com", "labelling", after="", limit=21
+    ),
+    "decision label scan": lambda c: decision_strata_store.claim_scan(
+        "acme", "policies", "t1", kind="labelling", labeller="ana@example.com", seed=7
+    ),
+    # Whether a close settles an answer report is decided on the label it reads.
+    "answer label lookup": lambda c: feedback_store.label_of(
+        "acme", "assistant-" + "0" * 32, "ada@example.com", retention=365
     ),
     # A grant of a collection to the public confirms only its caller's own dry run, and
     # never a collection whose directory row says restricted.

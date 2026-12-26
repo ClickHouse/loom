@@ -31,6 +31,7 @@ from typing import Any
 
 import pytest
 
+from server.core import instances
 from tests.integration._in_process import stores
 from tests.integration._mirrored_copy import document
 from tests.integration._resources import unique_org
@@ -47,7 +48,6 @@ ISSUE = 12
 async def widgets(ch_client: Any, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
     """`acme/widgets` registered under a fresh org with its code namespace, every live
     replica past the link gates (this process sends no heartbeat)."""
-    from server.auth import machines
     from server.code.app import closing
     from server.code.domain.index.repos import RepoConfig, set_registry_repos
     from server.knowledge.app import item_links_read, item_links_write, source_profile
@@ -61,8 +61,8 @@ async def widgets(ch_client: Any, monkeypatch: pytest.MonkeyPatch) -> AsyncItera
         (item_links_write, "may_hold_rows"),
         (item_links_read, "fleet_at_cached"),
         (closing, "fleet_at_cached"),
-        (source_profile.machines, "fleet_state_cached"),
-        (machines, "fleet_state"),
+        (source_profile.instances, "fleet_state_cached"),
+        (instances, "fleet_state"),
     ):
         monkeypatch.setattr(module, name, opened)
     monkeypatch.setattr(settings, "code_intel_enabled", True)

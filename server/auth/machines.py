@@ -28,6 +28,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, TypedDict
@@ -38,11 +39,10 @@ import jwt
 from server.auth import bot_flags, pg_machines
 from server.auth.dpop import thumbprint
 from server.auth.keyring import MIN_RSA_BITS
-from server.core import governance_journal, mode_steps, pg, pg_registry, star_patterns
+from server.core import governance_journal, instances, mode_steps, pg, pg_registry, star_patterns
 from server.core.ch import get_client, own_write_reads
 from server.core.errors import GrantBusyError, OverloadedError
 from server.core.repo_base import _CHClient
-from server.core.ttl_cache import MISS, TtlCache
 from server.core.versions import next_version
 
 log = logging.getLogger(__name__)
@@ -131,47 +131,9 @@ ROLLOUT_INCOMPLETE = "not every Loom server runs this version yet; try again in 
 
 
 async def fleet_at(ch: Any, migration: int) -> bool:
-    """Every live replica, in every deployment, runs `migration` or later. An unread
-    fleet answers False, so what it gates refuses."""
-    return await fleet_state(ch, migration) is True
-
-
-async def fleet_state(ch: Any, migration: int) -> bool | None:
-    """Whether every live replica, in every deployment, runs `migration` or later; None
-    when the heartbeats cannot be read or name no live replica. For a caller that must
-    tell a fleet that cannot be read from one that is behind: one that decides what to
-    retire."""
-    from server.core import instances
-
-    try:
-        live = await instances.read_live(ch, all_deployments=True)
-        return instances.every_row_at(live, migration) if live else None
-    except Exception as e:  # noqa: BLE001 — an unread fleet is an answer, never a failure
-        log.warning("fleet check for migration %d failed: %s", migration, type(e).__name__)
-        return None
-
-
-# How long a process keeps the fleet's answer for one migration: a gate asked on every
-# request reads the heartbeats once per period.
-FLEET_CACHE_S = 30.0  # not a setting: how long a process may lag the end of a rollout
-_fleet: TtlCache[int, bool] = TtlCache(FLEET_CACHE_S, name="auth.fleet_at", maxsize=64)
-
-
-async def fleet_state_cached(migration: int) -> bool | None:
-    """`fleet_state`, a True or False answer kept `FLEET_CACHE_S` per migration in this
-    process; None, a fleet that cannot be read, is kept for no later call."""
-    ready = _fleet.get(migration, MISS)
-    if ready is MISS:
-        ready = await fleet_state(get_client(), migration)
-        if ready is not None:
-            _fleet.put(migration, ready)
-    return ready
-
-
-async def fleet_at_cached(migration: int) -> bool:
-    """`fleet_at`, kept `FLEET_CACHE_S` per migration in this process. A fleet that cannot
-    be read answers False and is kept for no later call."""
-    return await fleet_state_cached(migration) is True
+    """Every live replica, in every deployment, runs `migration` or later
+    (`instances.fleet_state`). An unread fleet answers False, so what it gates refuses."""
+    return await instances.fleet_state(ch, migration) is True
 
 
 def rollout_refusal() -> OverloadedError:
@@ -188,8 +150,9 @@ async def require_fleet(ch: Any, migration: int) -> None:
 
 
 async def require_fleet_cached(migration: int) -> None:
-    """`require_fleet` on `fleet_at_cached`'s answer, for a gate asked on every request."""
-    if not await fleet_at_cached(migration):
+    """`require_fleet` on `instances.fleet_at_cached`'s answer, for a gate asked on
+    every request."""
+    if not await instances.fleet_at_cached(migration):
         raise rollout_refusal()
 
 
@@ -256,6 +219,18 @@ async def _stored(name: str, *, active_only: bool, ch: Any = None) -> dict[str, 
             params={"name": name},
         )
     return row
+
+
+async def orgs_of(names: Sequence[str], *, ch: Any = None) -> dict[str, str]:
+    """The org of each bot of `names` the registry holds, active or disabled."""
+    if pg.enabled():
+        return await pg_machines.orgs_of(names)
+    with own_write_reads():
+        rows = await (ch or get_client()).query_all(
+            f"SELECT name, org FROM {TABLE} FINAL WHERE name IN {{names:Array(String)}}",
+            params={"names": list(names)},
+        )
+    return {str(r["name"]): str(r["org"]) for r in rows}
 
 
 def _machine(row: dict[str, Any]) -> Machine:

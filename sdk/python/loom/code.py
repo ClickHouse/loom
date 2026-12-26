@@ -384,6 +384,7 @@ class CodeClient:
         include_body: bool = True,
         source_mode: Literal["inline", "numbered"] = "inline",
         include_history: bool = True,
+        include_relationships: bool = True,
         include_examples: bool = True,
         example_context_lines: int = 0,
         include_lessons: bool = True,
@@ -405,6 +406,8 @@ class CodeClient:
         PRs, tested usage examples, and lessons from the memory plane.
 
         Set `example_context_lines` to include retained source around usage examples.
+        Set `include_relationships=False` to skip citations, type hierarchy, registrations
+        and fan-in. The lead block and explicit uses requests remain independent.
 
         The answer starts with a `lead` block for the first function, method, class
         or type definition outside test files and documents: its callers through
@@ -457,6 +460,8 @@ class CodeClient:
         }
         if source_mode != "inline":
             body["source_mode"] = source_mode
+        if not include_relationships:
+            body["include_relationships"] = False
         if uses is not None:
             body["uses"] = bool(uses)
             if uses:

@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 
-from server.core.errors import BackendUnavailableError, ValidationError
+from server.core.errors import BackendUnavailableError, ScopeTooLargeError, ValidationError
 from server.knowledge.app import repo_docs
 from server.memory.api.models_loom_search import SearchInput
 from server.memory.app.loom_search import plan as loom_plan
@@ -514,6 +514,37 @@ async def test_a_refused_facet_refuses_the_request(
     # A request that does not run the knowledge section resolves nothing.
     plan = await loom_plan.build_plan(_input(sections=["memory"], facets={"nope": "x"}))
     assert plan.filters == {"facets"}
+
+
+@pytest.mark.parametrize(
+    "error",
+    [BackendUnavailableError("down"), ScopeTooLargeError("past the bound")],
+    ids=["unread", "too_large"],
+)
+async def test_fields_to_count_alone_that_cannot_be_read_leave_the_other_sections(
+    asked: _Asked, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    """Fails when `facet_counts` alone, which filters nothing, fails the call because the
+    declared fields or the scope could not be read, rather than leaving the knowledge
+    section unavailable beside the others; a facet filter, and a field the resolution
+    refuses, still refuse the request."""
+    from server.knowledge.app import knowledge_search
+
+    raised: list[Exception] = [error]
+
+    async def compile_facets(input: Any, **_k: Any) -> None:
+        raise raised[0]
+
+    monkeypatch.setattr(knowledge_search, "compile_facets", compile_facets)
+    plan = await loom_plan.build_plan(_input(facet_counts=["component"]))
+    assert plan.knowledge is not None and plan.knowledge[0] is error
+    assert asked.knowledge == [] and plan.filters == frozenset()
+    with pytest.raises(type(error)):
+        await loom_plan.build_plan(_input(facets={"component": "A"}))
+    raised[0] = ValidationError("unknown facet 'nope'", reason="unknown_facet", field="nope")
+    with pytest.raises(ValidationError) as got:
+        await loom_plan.build_plan(_input(facet_counts=["nope"]))
+    assert got.value is raised[0]
 
 
 @pytest.mark.parametrize(

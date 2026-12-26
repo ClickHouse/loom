@@ -502,7 +502,9 @@ settings:
   # of, a second call of the model reads the report and the text of the first three
   # picks and states the cause in one sentence. The provider's smallest model is the one
   # the pick was measured on. The coding-agent plugins ask for it on every issue-shaped
-  # prompt they search. "" = off: such a request keeps the plain ranking. [restart]
+  # prompt they search, and on none under their `LOOM_PROMPT_PLAN=compact`, where a
+  # search names `rerank: "none"` and a prompt gets at most one pointer. "" = off: such
+  # a request keeps the plain ranking. [restart]
   # code_search_pick_model: ""
 
   # code.bisect_candidates' one-call rerank of the fused top 20. [restart]
@@ -1280,9 +1282,10 @@ settings:
   # (Loom behind an aggregator). Deployment-specific; never hardcode. [restart]
   # dashboard_redirect_url: ""
 
-  # Comma-separated subjects allowed to send `X-Loom-On-Behalf-Of` (a trusted aggregator
-  # passing each end-user's identity under one service token). Empty disables the
-  # header. [restart]
+  # Comma-separated subjects allowed to send `X-Loom-On-Behalf-Of`: any subject a Loom
+  # token carries, a bot's or not. An op call or a download a caller carries for another
+  # subject shows a field class only where the caller's own grants list it too. Empty
+  # disables the header. [restart]
   # trusted_callers: ""
 
   # Comma-separated custom field classes, beside the built-in contact, customer_id and
@@ -1581,6 +1584,20 @@ settings:
   # The online answer judge's input token budget, which its fingerprint names
   # (`answer_judge.fingerprint_in_force`). [live]
   # answer_judge_max_input_tokens: 32000
+
+  # Share of finished, recorded answers the online answer judge grades, 0 to 1; 0 (off)
+  # starts no new judgment once the settings refresh adopts it. [live]
+  # answer_judge_sample_rate: 0.0
+
+  # The online answer judge's calibration, as bench/judge_calibration.py --mode snapshot
+  # writes it; empty, unparsable, another fingerprint's or failing judges nothing.
+  # [live]
+  # answer_judge_calibration: ""
+
+  # Share of a namespace's daily model cost cap the online answer judge may spend there,
+  # 0 to 1; an unreadable spend judges nothing; with no cap, the sample rate alone
+  # bounds the judge. [live]
+  # answer_judge_cap_share: 0.05
 
   # Characters one answer-feedback note may hold; a longer note is refused (422), never
   # cut, and 0 refuses every note. [live]
@@ -2087,8 +2104,7 @@ settings:
   # code_ingest_pass_budget_fraction: 0.75
 
   # Share of the ingest pass budget (`code_ingest_pass_budget_fraction` of the deadline)
-  # the commit phase leaves to the walk (reconcile heal, extractor re-chunk). 0 =
-  # commits may take it all. [restart]
+  # the commit phase leaves to the legs after it. 0 = commits may take it all. [restart]
   # code_ingest_walk_budget_share: 0.3
 
   # CPU-bound extraction jobs (call names, edge resolution, call guards, chunking)
@@ -2613,14 +2629,10 @@ settings:
   # [restart]
   # code_reconcile_interval_seconds: 3600
 
-  # Stale paths re-ingested per run; also the rows a retirement scan reads a page and
-  # the refused paths one ingest pass retires, with reconciliation on or off. [restart]
+  # Stale paths re-ingested per run; also the queued dependents an entry's drain leg
+  # re-extracts per ingest pass, the rows a retirement scan reads a page and the refused
+  # paths a pass retires, with reconciliation on or off. [restart]
   # code_reconcile_heal_per_pass: 200
-
-  # Share of `code_reconcile_heal_per_pass` a run keeps for its heal while paths are
-  # stale, missing or gone, up to the count owed; the queued dependents drain takes the
-  # rest. 0 = the drain may take the whole budget. [restart]
-  # code_reconcile_heal_reserve_share: 0.5
 
   # Max distinct chunk commits a run compares; past it the stale set is a floor
   # (`truncated`). [restart]
@@ -2703,10 +2715,10 @@ settings:
   # --- dependents, closure repair and call guards ---
 
   # Recompute edges for files that depend on changed symbols or import changed Python,
-  # JavaScript or TypeScript modules. Reconciliation drains the overflow. [restart]
+  # JavaScript or TypeScript modules. Each ingest pass drains the overflow. [restart]
   # code_ingest_dependents_enabled: true
 
-  # Dependent files re-extracted per commit; the overflow queues for reconcile.
+  # Dependent files re-extracted per commit; the overflow queues for the drain.
   # [restart]
   # code_ingest_dependents_max_files: 200
 
@@ -3964,10 +3976,12 @@ settings:
   # `method` row by it, and `hnsw` or `ivf` by the scan: no build begins from it. [live]
   # vector_method_default_documents: "hnsw"
 
-  # The default vector search method of memories: `exact` or `codes_first` (exact on a
-  # table without a codec). The main fact leg reads codes first unless it is `exact`,
-  # and the write-time conflict check's candidate read takes it for a namespace with no
-  # `method` row. [live]
+  # The default vector search method of memories: `exact`, `codes_first` (exact on a
+  # table without a codec) or `hnsw` (`hnsw` once every live process serves it). A
+  # memory search and the write-time conflict check's candidate read rank a scope with
+  # no `method` row by it, and `hnsw` by the scan: a graph is built only for a namespace
+  # whose `method` row says `hnsw`. The main fact leg reads codes first unless it is
+  # `exact`. [live]
   # vector_method_default_memory: "codes_first"
 
   # The default vector search method of a code branch's chunks, summaries and answers:
@@ -4866,6 +4880,16 @@ settings:
   # it the graph is cut with reason `nodes` and a `next` that reads on. [live]
   # knowledge_links_traverse_max_nodes: 2500
 
+  # The most hops one links read walks, 1 to 4; a deeper `depth` is read at this one and
+  # named in `applied`. [live]
+  # knowledge_links_traverse_max_hops: 3
+
+  # The most items one links read starts from, 1 to 200 (the wire bound of `items`); a
+  # `knowledge.get` with `links` and more `items` is refused with 422 `limit_exceeded`
+  # naming this setting. A step of a derived rule from more items stops the rule's walk
+  # with warning `seeds`. [live]
+  # knowledge_links_traverse_max_seeds: 50
+
   # The most linked items one search hit carries under `expand.links`, 0 to 100; a
   # larger request `limit` is served at this value and named in `applied`, and 0 turns
   # expansion off. [live]
@@ -4905,16 +4929,6 @@ settings:
   # Seconds the entity suggestion pass waits, instead of its interval, after a pass that
   # left a namespace a full window or stopped at its deadline (1 to 300). [restart]
   # knowledge_entity_resolution_behind_interval_seconds: 15
-
-  # The most hops one links read walks, 1 to 4; a deeper `depth` is read at this one and
-  # named in `applied`. [live]
-  # knowledge_links_traverse_max_hops: 3
-
-  # The most items one links read starts from, 1 to 200 (the wire bound of `items`); a
-  # `knowledge.get` with `links` and more `items` is refused with 422 `limit_exceeded`
-  # naming this setting. A step of a derived rule from more items stops the rule's walk
-  # with warning `seeds`. [live]
-  # knowledge_links_traverse_max_seeds: 50
 
   # The most relation steps a derived rule's path holds, 1 to 4; a longer path is
   # refused at register with 422 `derived_path_too_long`, and a rule stored longer
@@ -7423,7 +7437,8 @@ settings:
   # Comma-separated path regexes the FastAPI instrumentation opens no span for (health
   # polls). "" = instrument every path but the sign-in routes (/oauth/, /v1/connect/ and
   # /worker-connect/), which are always left out: their URLs carry codes. Call spans (an
-  # HTTP op or an MCP `tools/call`) are still recorded on an excluded path. [restart]
+  # HTTP op or an MCP `tools/call`) are still recorded on an excluded path; any other
+  # span that would start a trace there, such as an outbound call, is dropped. [restart]
   # otel_excluded_urls: "/v1/health"
 
   # Scales every op's p99 budget (OP_BUDGETS_P99_MS in server/settings/catalog.py, tuned

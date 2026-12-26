@@ -2963,6 +2963,7 @@ An answer whose check never came back (the connection was lost, or the page was 
 "Check didn't finish". Each question goes with the conversation's newest 50 messages.
 
 An answer's actions are small named icon buttons under it (44 px under a coarse pointer).
+**Good answer** and **Bad answer** label it ([answer feedback](#answer-feedback)).
 **Copy** copies a finished answer as stored, Markdown and citation markers included. The
 last answer offers **Ask again**, which answers its question again in its place with the
 page line it was asked with, after it ended or was stopped. An answer that failed says so in
@@ -3414,6 +3415,39 @@ the field; the other tab's answer appears here once it ends. Where the browser h
 Locks (a page served over plain HTTP, not from localhost), each tab answers on its own,
 every save keeps the turns another tab finished, and an answer still unfinished an hour
 after it started shows as stopped.
+
+#### Answer feedback
+
+A finished answer whose run takes a label shows two thumbs before **Copy**, **Good answer**
+and **Bad answer**, each named with the answer's number and pressed while it holds your
+label. A thumbs-up stores `correct`. A thumbs-down stores `unsure` first and then opens a
+dialog that says so and asks what was wrong: **Wrong** or **Partly correct**, and "What
+should it have said? (optional)", a note up to the length the server took when it answered
+(`answer_feedback_note_chars`, 2,000 characters by default; no note field when it takes
+none). **Send** replaces your label with the choice, or stores `unsure` with the note when
+nothing is chosen. Closing the dialog sends nothing, so `unsure` stays. Pressing the
+pressed thumbs-up withdraws your label. Pressing the pressed thumbs-down sends nothing and
+opens the dialog again with your choice selected: **Send** replaces your earlier label and
+note, and **Remove my label** withdraws it. While a label is saved both thumbs read
+"Saving…". While chat is set up, whatever keeps Ask AI from asking a question leaves the
+thumbs as they are: a label names the answer's run.
+
+A note goes to the namespace's admins with your name, whatever you chose: it waits as an
+answer report under Review queue → Reports → Answers, and only an admin who reads every
+namespace the answer read sees it
+([answer reports](../architecture/assistant.md#review-drafts-and-answer-reports)).
+**Wrong** also opens a review draft on each item the answer cited that you read, and
+"Sent." says how many. The dialog names the account that maintains the first document the
+answer cited that Loom verified, in the namespace the answer read it from, or the
+namespace's steward, when one is set. A note longer than the server
+takes now is said on the note field, which keeps the text, and **Send** waits until it
+fits. An answer the server no longer holds says "This answer can't take feedback."; any
+other failure says "Not recorded:" with the server's words and the request id. Your label
+is kept with the conversation in this browser, so a reload shows the pressed thumb; the
+note is not. An answer whose record the server did not keep, or from a server that records
+none, shows no thumbs ([answer feedback](../architecture/assistant.md#answer-feedback)).
+Nor does a conversation History opens while chat is not set up: it is read-only and keeps
+no label.
 
 ### A page's address and its namespace
 
@@ -4101,6 +4135,29 @@ related reports, each named by its kind and item, and what a maintainer decided.
 `/admin/review_queue?tab=reports&report=<id>` opens one report, and `/admin/review_queue?tab=reports&key=<target key>`, the key
 percent-encoded, lists the reports about one memory or document. A report that does not
 exist, or that is not the caller's to read, shows one notice and no dialog.
+
+**Answers**, offered to an admin of the namespace beside List and By revision, lists the
+namespace's labelled assistant answers ([answer
+feedback](../architecture/assistant.md#review-drafts-and-answer-reports)). Its name
+counts the answer reports that wait ("Answers (2 waiting)"): a person's thumbs-down with
+a note that no admin closed, which the tab's count and the sidebar badge count too. When
+the first count of a visit opens the Review queue on Reports, the first queue with
+something waiting, and only answer reports wait there, Reports opens on Answers.
+**Waiting** lists the answers that hold an answer report,
+over the whole retention; **All answers** lists the labelled answers of the last 30 days
+and filters them by label and by the labeler's kind. Each answer shows when it was
+answered, its run id, the label it counts, a Waiting badge, every labeler's latest label
+with its note (or "Note hidden: the answer read a namespace you can't read.") and the
+memories and documents it cited in namespaces the admin reads. After a person's `wrong`,
+which opens a review draft on each cited item, an item offers **Open its reports**, the
+Reports tab of the namespace that holds it filtered to its key; otherwise it offers
+**Report a problem…**. **Close** on a waiting label settles it; it is unavailable, with
+the reason, on a label whose note is hidden, since only an admin who reads the note may
+close it, and a refused close says "Not closed".
+`/admin/review_queue?tab=reports&reports_view=answers&answer_run=<run id>` opens one
+answer, under All answers with no filter, as the Ask AI worklist card's link does. A
+server that does not serve the answer labels shows "Answer labels are not available until
+the upgrade finishes".
 
 A person files a report with **Report a problem…**, which sits in a memory's **More**
 menu beside **This misled** and **Mark as wrong…**, under a document's preview on the
@@ -4821,15 +4878,21 @@ Where a person reaches each operation of this page that is not served the same w
 everywhere: the dashboard, the command line and MCP. HTTP and the five SDKs serve every
 operation.
 
+- `assistant.feedback.close` ([reference](../reference/operations/assistant.md#assistantfeedbackclose)):
+  in the dashboard, Review queue → Reports → Answers → Close;
+  `loom call assistant.feedback.close run_id=<run id> labeler=<labeler>`. Not served over
+  MCP: only a person settles a label
+  ([answer feedback](../architecture/assistant.md#review-drafts-and-answer-reports)).
 - `assistant.feedback.list` ([reference](../reference/operations/assistant.md#assistantfeedbacklist)):
-  the dashboard's client can list a namespace's answer labels, and no page shows them yet;
+  in the dashboard, Review queue → Reports → Answers;
   `loom call assistant.feedback.list namespace=<ns> include_notes=true`. Not served over
   MCP: an admin reads answer labels outside the chat
   ([answer feedback](../architecture/assistant.md#answer-feedback)).
 - `assistant.feedback.submit` ([reference](../reference/operations/assistant.md#assistantfeedbacksubmit)):
-  the dashboard's Ask AI client can send a label, and no control under an answer calls it
-  yet; `loom call assistant.feedback.submit`. Not served over MCP: only a person labels an
-  answer ([answer feedback](../architecture/assistant.md#answer-feedback)).
+  in the dashboard, the thumbs under an Ask AI answer and the feedback dialog
+  ([answer feedback](#answer-feedback));
+  `loom call assistant.feedback.submit run_id=<run id> label=wrong`. Not served over MCP:
+  only a person labels an answer ([answer feedback](../architecture/assistant.md#answer-feedback)).
 
 ## Operations the dashboard uses
 

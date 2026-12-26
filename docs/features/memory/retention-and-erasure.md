@@ -1903,13 +1903,14 @@ are not held: those that quote the person go at once, even from a held document.
    erasure started.
 5. Follow it with `loom erasure status ID`. Its record is the receipt: the counts, the
    documents a hold keeps, the namespaces it reached and the decisions and derived
-   records outside the namespaces this erasure could reach, which it records: an org-wide
-   admin's confirmation erases them, or a later preview of the person by an admin of their
-   namespace, which lists them; those left by an erasure that named the person by
-   upstream ids alone are listed only by a preview that matches one of those ids in a
-   namespace it searches. It ends with `user_erasure_sentence`, what a user erasure
-   erases, which no person erasure does. Find it later by email:
-   `loom erasure list --email ana@acme.com`.
+   records it found outside the namespaces this erasure could reach. It records each of
+   them, counted in `outside_left`, except a decision found there by its key alone, which
+   only `decisions_outside_scope` counts. An org-wide admin's confirmation erases the
+   recorded ones, or a later preview of the person by an admin of their namespace, which
+   lists them; those left by an erasure that named the person by upstream ids alone are
+   listed only by a preview that matches one of those ids in a namespace it searches. It
+   ends with `user_erasure_sentence`, what a user erasure erases, which no person erasure
+   does. Find it later by email: `loom erasure list --email ana@acme.com`.
 6. For a request that covers all of a Loom user's personal data, once every erasure of
    the person's words has completed and the person has been answered, an org admin also
    erases the user id (`scope_type` `user_id`): the memories, documents and agent
@@ -2015,39 +2016,41 @@ does with it:
 - left: covered by the preview's own selection, matched by a name only, or in a namespace
   this request may not erase.
 
-A key you cannot read and one that does not exist both answer "not found, or not
-readable by you", and so does a labelled row (one written from reads of other
-namespaces), which an erasure reaches through the sources it was derived from; a row
-whose current text names the person on no line is not added. A file that holds no search
-answer, or a value that is neither a `knowledge.grep` nor a `memory.list` answer, is
-refused with the same words in the CLI and the dashboard. Leave a row out with
-`--skip-document NS/ADDRESS` or `NS/MEMORY_ID` as its line ends (a token that names no
-added row is refused, nothing saved), or its checkbox on the tab. Leaving out a row the
-erasure leaves anyway changes nothing, so the tab shows no checkbox on one; a row covered
-by the preview's selection goes or stays with its document: the token leaves that
-document out of the selection too (an `--all-namespaces` preview, whose answer alone
-shows which namespaces it searches, runs again to do so), and on the tab you leave the
-document out in the preview's own list. An org-wide
-admin's erasure also erases added rows in namespaces the preview did not search that the
-admin administers; the receipt names them, and a confirmation by a caller who may not
-erase one of those namespaces is refused. The list of added rows shows only the rows you
-read: a row in a namespace you do not read, a copy withheld from every read and a row
-carrying a removal you do not hold are left out, as each is answered as not found when
-sent, and the receipt names none in a namespace you do not read or carrying a removal you do not
-hold. A key or a row whose grant could not be read is answered or left out the same way,
-and the answer's `degraded` notes say so; the CLI prints them and the dashboard shows
+A key you cannot read and one that does not exist both answer "not found, or not readable
+by you", and so does a labelled row (one written from reads of other namespaces), which an
+erasure reaches through the sources it was derived from; a row whose current text names
+the person on no line is not added. A file that holds no search answer, or a value that is
+neither a `knowledge.grep` nor a `memory.list` answer, is refused with the same words in
+the CLI and the dashboard. Leave a row out with `--skip-document NS/ADDRESS` or
+`NS/MEMORY_ID` as its line ends (a token that names no added row is refused, nothing
+saved), or its checkbox on the tab. Leaving out a row the erasure leaves anyway changes
+nothing, so the tab shows no checkbox on one; a row covered by the preview's selection
+goes or stays with its document: the token leaves that document out of the selection too
+(an `--all-namespaces` preview, whose answer alone shows which namespaces it searches,
+runs again to do so), and on the tab you leave the document out in the preview's own list.
+An org-wide admin's erasure also erases added rows in namespaces the preview did not
+search that the admin administers; the receipt names them, and a confirmation by a caller
+who may not erase one of those namespaces is refused. Where the admin grant of such a
+namespace could not be read, the preview labels its row `not_erased_outside` and its
+`degraded` notes say a grant went unread, and a confirmation answers 503 `grants_unread`,
+retryable, rather than a refusal: send it again. The list of added rows shows only the
+rows you read: a row in a namespace you do not read, a copy withheld from every read and a
+row carrying a removal you do not hold are left out, as each is answered as not found when
+sent, and the receipt names none in a namespace you do not read or carrying a removal you
+do not hold. A key or a row whose grant could not be read is answered or left out the same
+way, and the answer's `degraded` notes say so; the CLI prints them and the dashboard shows
 them beside the rows: send the call again. **Preview again** on the tab lists the
 preview's rows again, so it carries such a row once its grant reads; `--from-preview`
 carries only the rows its file lists and repeats the file's note: add the search's file
-again with `--add-rows`. Each line is shown as `knowledge.get` serves it: a line inside
-a passage the original file hid is erased with the row but not shown. A row changed
-since the preview refuses the erasure `preview_stale`, naming it, and so does, unnamed,
-a row the erasure would change that the list leaves out for you, such as one another
-admin added that carries a removal you do not hold: preview again, and your own preview
-lists only rows you read. A namespace a row needs a keep-out entry in counts toward
+again with `--add-rows`. Each line is shown as `knowledge.get` serves it: a line inside a
+passage the original file hid is erased with the row but not shown. A row changed since
+the preview refuses the erasure `preview_stale`, naming it, and so does, unnamed, a row
+the erasure would change that the list leaves out for you, such as one another admin added
+that carries a removal you do not hold: preview again, and your own preview lists only
+rows you read. A namespace a row needs a keep-out entry in counts toward
 `erasure_keep_out_max_entries`. An erasure stops with `preview_stale` before it erases
-anything when a row it would change was added to its preview, or changed there, after
-the confirmation.
+anything when a row it would change was added to its preview, or changed there, after the
+confirmation.
 
 The receipt lists each added row you can read with its outcome, in the same words in the
 CLI and the dashboard, and the source that holds a synced one upstream, counts those

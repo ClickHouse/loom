@@ -58,7 +58,7 @@ export interface LinkAudit {
   min_labels: number;
   /** More correct labels after which its links serve strong; null when they do already
    *  or no number of correct labels would. */
-  labels_to_pass?: number | null;
+  labels_to_promote?: number | null;
   samples: LinkAuditSample[];
 }
 

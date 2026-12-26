@@ -194,9 +194,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # code, and names the three fields in `ignored_args`.
     "namespace.tune": {"code_repos": "", "max_code_proposals": "", "sources": ""},
     # A server that stores a source's card answers it in `card`. A server a release behind
-    # stores no `discover_org_wide` and names it in `ignored_args`, and so for `profile`,
-    # which a dry run answers no `profile` for. A server that checks a source's tier
-    # answers `tier_check`.
+    # stores neither `discover_org_wide` nor `profile` and names each in `ignored_args`,
+    # which alone tells for `profile`: a dry run answers none. A server that checks a
+    # source's tier answers `tier_check`.
     "knowledge.source.add": {
         "repo": "",
         "members_notified": "",
@@ -486,10 +486,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind stores a one-off as a rule that applies everywhere, an
     # open idea as decided and a private note in the team's namespace, and names the fields
     # in `ignored_args`. Python raises `PrivateNotKept` for the note. A server that labels
-    # writes answers `label_checked` (true, or false with the reason); one a release behind
-    # names the label fields in `ignored_args` and stores the write unlabelled. It stores
-    # no entity type and names `entity_types` there too, as memory.update and
-    # memory.update_by_id do. memory.pin takes memory.set's fields.
+    # writes answers `label_checked`; one a release behind names the label fields in
+    # `ignored_args` and stores the write unlabelled. It stores no entity type and names
+    # `entity_types` there too, as memory.update and memory.update_by_id do. memory.pin
+    # takes memory.set's fields.
     "memory.pin": {
         **_LABEL_FIELDS,
         "entity_types": "",

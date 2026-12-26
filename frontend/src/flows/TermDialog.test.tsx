@@ -150,7 +150,11 @@ describe("TermDialog", () => {
     expect(screen.getByRole("dialog", { name: "Add term" })).toBeInTheDocument();
     expect(screen.getByLabelText("Name")).toHaveFocus();
     expect(screen.getByLabelText("Kind")).toHaveTextContent("Entity type");
-    expect(screen.getByText("Other names of this type, separated by commas. At most 16.")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Other names for this type, separated by commas; delivery, extraction and filters accept them. At most 16.",
+      ),
+    ).toBeInTheDocument();
     // An entity type has no graph rules.
     expect(screen.queryByRole("heading", { name: "Graph rules" })).toBeNull();
     await userEvent.type(screen.getByLabelText("Name"), "Customer");

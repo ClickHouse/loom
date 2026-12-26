@@ -31,6 +31,7 @@ from server.core.errors import (
 )
 from server.core.pg_lease import PublicationPending
 from server.embedding import EmbedderInputTooLarge
+from server.embedding.embedder import EmbedderKeyMissing
 from server.erasure.app import speaker_entries
 from server.knowledge.api.models_knowledge import _KnowledgeBulkEntry
 from server.knowledge.api.models_source_worker import (
@@ -67,6 +68,7 @@ from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import held_items
 from server.knowledge.store import sources as source_store
+from server.knowledge.store import vector_copy as copy_repo
 from server.memory.app import labels as write_labels
 from server.memory.domain.labels import LabelSet
 from server.settings import settings
@@ -226,6 +228,40 @@ def test_a_batch_stores_each_entry_as_its_put_would_in_one_write(
     (audit,) = [a for a in lane.audits if a["event_type"] == PUT_BATCH]
     assert audit["subject"]["source_id"] == src.source_id and audit["subject"]["stored"] == 3
     assert not any(u in json.dumps(audit, default=str) for u in uris)
+
+
+# The columns two writes of one copy stamp each their own: the row's id, its version and
+# when it was ingested.
+_PER_WRITE = frozenset({"doc_id", "ingested_at", "version"})
+
+
+@pytest.mark.parametrize("access", ["namespace", "mirrored"])
+def test_a_batch_stores_the_copy_a_put_of_its_entry_stores(
+    world: ops._World, lane: ops._Library, mirror: mirrored._Mirrors, access: str
+) -> None:
+    """Fails when any column of the copy a batch stores, its content, hash, list,
+    revision, tags and metadata among them, differs from the copy a put of the same entry
+    stores, but those each write stamps (`_PER_WRITE`)."""
+    if access == "mirrored":
+        src = mirrored._mirrored(world)
+        entry = _entry("page-1", access=mirrored._list())
+        uri = assigned_uri(src.source_id, "page-1") + mirror_uri_suffix(src.source_id)
+    else:
+        src = world.assign()
+        entry = _entry("page-1")
+        uri = assigned_uri(src.source_id, "page-1")
+    claim = ops._claim().claim
+    assert ops._put(claim, entry).status == "stored"
+    put = lane.docs.pop(uri)
+    lane.chunked.clear()
+    answer = _batch(claim, entry)
+    assert [(r.status, r.source_uri) for r in answer.results] == [("stored", uri)]
+    stored = lane.docs[uri]
+    assert stored.keys() == put.keys()
+    assert {k: v for k, v in stored.items() if k not in _PER_WRITE} == {
+        k: v for k, v in put.items() if k not in _PER_WRITE
+    }
+    assert (access == "mirrored") == bool(stored["access_json"])
 
 
 def test_each_answered_entry_counts_the_links_and_facets_its_copy_left_out(
@@ -614,22 +650,31 @@ def test_a_window_refused_as_too_long_splits_the_batch(
     assert lane.writes == 0
 
 
+@pytest.mark.parametrize(
+    ("failure", "code"),
+    [
+        (ProviderUnavailableError("the embedder did not answer"), "PROVIDER_UNAVAILABLE"),
+        (EmbedderKeyMissing("tide-embed", "compatible", "no key"), "PROVIDER_REFUSED"),
+    ],
+    ids=["unavailable", "key-missing"],
+)
 def test_a_provider_down_answers_its_code_with_a_wait(
-    world: ops._World, lane: ops._Library
+    world: ops._World, lane: ops._Library, failure: LoomServerError, code: str
 ) -> None:
-    """Fails when a provider that did not answer ends the batch without its code or
+    """Fails when an embedder a background pass holds on (`failures.dependency_of`),
+    one that did not answer or that has no key, ends the batch without its code or
     without a wait the worker can honour."""
     world.assign()
     claim = ops._claim().claim
 
     def down() -> None:
-        raise ProviderUnavailableError("the embedder did not answer")
+        raise failure
 
     lane.embedder.during = down
     answer = _batch(claim, _entry("page-1"), _entry("page-2"))
     assert _statuses(answer) == ["failed", "not_attempted"]
     failed = answer.results[0]
-    assert (failed.error_code, failed.retry_after_s) == ("PROVIDER_UNAVAILABLE", 30)
+    assert (failed.error_code, failed.retry_after_s) == (code, 30)
     assert lane.writes == 0
 
 
@@ -914,6 +959,51 @@ def test_the_texts_a_call_holds_are_bounded_however_far_they_inflate(
     assert _statuses(answer) == ["stored", "stored", "failed", "not_attempted"]
     assert answer.results[2].error_code == "BATCH_SPLIT"
     assert lane.copies(src.source_id) == _uris(src, "page-1", "page-2")
+
+
+@pytest.mark.parametrize("answered", ["unchanged", "too_large", "extracted"])
+def test_the_texts_a_call_inflates_count_against_the_bound_when_none_is_written(
+    world: ops._World,
+    lane: ops._Library,
+    extractor: _Extractor,
+    monkeypatch: pytest.MonkeyPatch,
+    answered: str,
+) -> None:
+    """Fails when a text the call inflates or extracts for an entry it answers without a
+    write, one the exclusion list names or one past the live bound, is not counted
+    against the bound: reading it costs the call as much as a text it writes, so a body
+    of small gzip payloads answered so would inflate without limit. The entry whose text
+    passes the bound must answer BATCH_SPLIT, and the entries after it not_attempted."""
+    src = world.assign()
+    claim = ops._claim().claim
+    monkeypatch.setattr(ingest_lane, "BATCH_TEXT_BYTES_MAX", 2_500)
+    texts = [f"# page-{n}\n\n" + "High water at the quay. " * 42 for n in range(1, 5)]
+    entries = [
+        _entry(f"page-{n}", text, payload=ops._gzip(text), payload_encoding="gzip")
+        for n, text in enumerate(texts, 1)
+    ]
+    if answered == "unchanged":
+        names = frozenset(assigned_uri(src.source_id, f"page-{n}") for n in range(1, 5))
+
+        async def excluded_addresses(turn: Any) -> frozenset[str]:
+            return names
+
+        monkeypatch.setattr(turns, "excluded_addresses", excluded_addresses)
+    elif answered == "too_large":
+        # Each text is past the live bound, and is inflated up to it.
+        for module in (turns, ingest_lane):
+            monkeypatch.setattr(module, "MAX_LIVE_TEXT_BYTES", 1_000)
+    else:
+        # Each extracted text is past the live bound, and counts up to it.
+        monkeypatch.setattr(ingest_lane, "MAX_LIVE_TEXT_BYTES", 20)
+        monkeypatch.setattr(ingest_lane, "BATCH_TEXT_BYTES_MAX", 50)
+        entries = [_document(f"file-{n}") for n in range(1, 5)]
+    answer = _batch(claim, *entries)
+    status = "too_large" if answered == "extracted" else answered
+    assert _statuses(answer) == [status, status, "failed", "not_attempted"]
+    assert answer.results[2].error_code == "BATCH_SPLIT"
+    assert lane.copies(src.source_id) == []
+    assert len(extractor.calls) == (3 if answered == "extracted" else 0)
 
 
 def test_a_wait_at_the_write_refuses_the_call_until_an_earlier_entry_is_answered(
@@ -1506,14 +1596,21 @@ def vectors(lane: ops._Library, monkeypatch: pytest.MonkeyPatch) -> _Vectors:
         return await insert_chunks(batch, **kw)
 
     async def vectors_by_input(
-        org: str, namespace: str, model: str, dim: int, shas: Any, *, source_uris: Any = None
+        org: str,
+        namespace: str,
+        model: str,
+        dim: int,
+        shas: Any,
+        *,
+        from_copy: bool,
+        source_uris: Any = None,
     ) -> dict[str, list[float]]:
         if source_uris is not None:
             fake.lookups.append(list(source_uris))
         return {sha: fake.stored[sha] for sha in shas if sha in fake.stored}
 
     monkeypatch.setattr(knowledge_repo, "insert_chunks", inserted)
-    monkeypatch.setattr(knowledge_repo, "vectors_by_input", vectors_by_input)
+    monkeypatch.setattr(copy_repo, "vectors_by_input", vectors_by_input)
     return fake
 
 

@@ -17,7 +17,8 @@ module ClickHouse
         "admin.users" => OpSpec.new("admin.users", "admin", "users", true, false, "org_admin", "experimental", %w[org namespace include_service_accounts limit cursor].freeze, %w[org].freeze, false),
         "agents.connected" => OpSpec.new("agents.connected", "agents", "connected", true, true, "viewer", "stable", %w[reply_chars reply_offset reply_item_offset reply_set org namespace window_hours count_only].freeze, %w[org].freeze),
         "assistant.ask" => OpSpec.new("assistant.ask", "assistant", "ask", false, false, "viewer", "stable", %w[audience org namespace question history answer_chars turn_key history_budget_chars effort namespaces live charts include_per_item].freeze, %w[org namespace question].freeze, false),
-        "assistant.feedback.list" => OpSpec.new("assistant.feedback.list", "assistant", "feedback_list", true, false, "admin", "experimental", %w[audience org namespace since until labels labeler_kind run_id include_notes limit cursor include_per_item].freeze, %w[org namespace].freeze, false),
+        "assistant.feedback.close" => OpSpec.new("assistant.feedback.close", "assistant", "feedback_close", true, false, "admin", "experimental", %w[org run_id labeler].freeze, %w[org run_id labeler].freeze),
+        "assistant.feedback.list" => OpSpec.new("assistant.feedback.list", "assistant", "feedback_list", true, false, "admin", "experimental", %w[audience org namespace since until labels labeler_kind run_id include_notes open_only limit cursor include_per_item].freeze, %w[org namespace].freeze, false),
         "assistant.feedback.submit" => OpSpec.new("assistant.feedback.submit", "assistant", "feedback_submit", true, false, "viewer", "stable", %w[org run_id label note].freeze, %w[org run_id label].freeze),
         "audit.list" => OpSpec.new("audit.list", "audit", "list", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace event_type resolver_memory_ids actor since until limit cursor fields document document_source document_day term_kind term_name mirror_purges].freeze, %w[org].freeze),
         "audit.reads" => OpSpec.new("audit.reads", "audit", "reads", true, true, "viewer", "experimental", %w[reply_chars org namespace actor bot person source_id item request_id run since until limit cursor].freeze, %w[org].freeze),
@@ -91,7 +92,7 @@ module ClickHouse
         "code.search" => OpSpec.new("code.search", "code", "search", true, true, "viewer", "stable", %w[audience reply_chars include_lessons lesson_namespaces focus_paths org namespace agent user_id consumer query delivered_ranges report top_k token_budget path_prefix cursor exclude_unit_ids rerank expand annotate bodies kind_prior pr_leg_before embedding_model fresh min_fan_in sort_by pattern regex case_sensitive path_globs exclude_globs langs connectivity legs track_path vector_model vector_shortlist llm_legs deadline_ms namespaces repo_group include_per_item].freeze, %w[query].freeze),
         "code.session_timeline" => OpSpec.new("code.session_timeline", "code", "session_timeline", true, true, "viewer", "stable", %w[audience reply_chars reply_offset reply_item_offset reply_set org session_id run_id client since_hours compare_with limit cursor include_per_item].freeze, [].freeze),
         "code.setting_facts" => OpSpec.new("code.setting_facts", "code", "setting_facts", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace agent user_id consumer name history_limit include_per_item].freeze, %w[name].freeze),
-        "code.symbol" => OpSpec.new("code.symbol", "code", "symbol", true, true, "viewer", "stable", %w[audience reply_chars reply_offset reply_item_offset reply_set working_files working_deleted working_diff org namespace agent user_id consumer name symbol_id include_body source_mode include_history include_examples test_examples_only example_context_lines include_lessons lesson_namespaces token_budget min_fan_in sort_by uses uses_limit uses_brief near_paths pr_number namespaces repo_group presence neighbours neighbour_k lead at_commit include_per_item].freeze, [].freeze),
+        "code.symbol" => OpSpec.new("code.symbol", "code", "symbol", true, true, "viewer", "stable", %w[audience reply_chars reply_offset reply_item_offset reply_set working_files working_deleted working_diff org namespace agent user_id consumer name symbol_id include_body source_mode include_history include_relationships include_examples test_examples_only example_context_lines include_lessons lesson_namespaces token_budget min_fan_in sort_by uses uses_limit uses_brief near_paths pr_number namespaces repo_group presence neighbours neighbour_k lead at_commit include_per_item].freeze, [].freeze),
         "code.symbol_history" => OpSpec.new("code.symbol_history", "code", "symbol_history", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace agent user_id consumer name symbol_id limit before include_per_item].freeze, [].freeze),
         "code.test_gate" => OpSpec.new("code.test_gate", "code", "test_gate", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace agent user_id consumer files diff depth limit at_commit include_per_item].freeze, [].freeze),
         "code.test_home" => OpSpec.new("code.test_home", "code", "test_home", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace agent user_id consumer file_stems settings engine symbols limit include_per_item].freeze, [].freeze),
@@ -313,6 +314,8 @@ module ClickHouse
         "knowledge.source.worker_resources" => OpSpec.new("knowledge.source.worker_resources", "knowledge", "source_worker_resources", true, false, "writer", "experimental", %w[audience org namespace worker_id profile_digest connection_id query cursor include_per_item].freeze, %w[org namespace worker_id profile_digest connection_id].freeze, false),
         "knowledge.source.worker_unlink" => OpSpec.new("knowledge.source.worker_unlink", "knowledge", "source_worker_unlink", true, false, "viewer", "experimental", %w[org namespace name reader].freeze, %w[org namespace name].freeze),
         "knowledge.suites.add_draft" => OpSpec.new("knowledge.suites.add_draft", "knowledge", "suites_add_draft", true, false, "writer", "experimental", %w[org namespace memory_key case].freeze, %w[org namespace memory_key case].freeze),
+        "knowledge.suites.decision_label" => OpSpec.new("knowledge.suites.decision_label", "knowledge", "suites_decision_label", true, false, "writer", "experimental", %w[org namespace task_id action item_kind count limit cursor item_id decisions revisions if_version].freeze, %w[org namespace action].freeze),
+        "knowledge.suites.decision_sample" => OpSpec.new("knowledge.suites.decision_sample", "knowledge", "suites_decision_sample", false, false, "admin", "experimental", %w[org namespace action task_id rule include_items limit cursor].freeze, %w[org namespace action].freeze),
         "knowledge.suites.dismiss_drafts" => OpSpec.new("knowledge.suites.dismiss_drafts", "knowledge", "suites_dismiss_drafts", true, false, "admin", "experimental", %w[org namespace suite case_ids].freeze, %w[org namespace suite case_ids].freeze),
         "knowledge.suites.get" => OpSpec.new("knowledge.suites.get", "knowledge", "suites_get", true, false, "admin", "experimental", %w[audience org namespace suite revision include_per_item].freeze, %w[org namespace suite].freeze),
         "knowledge.suites.list" => OpSpec.new("knowledge.suites.list", "knowledge", "suites_list", true, false, "admin", "experimental", %w[org namespace].freeze, %w[org namespace].freeze),
@@ -1143,6 +1146,12 @@ module ClickHouse
         # Required: org, namespace, question.
         def ask(body = nil, request_options: nil, **fields)
           call_op("assistant.ask", body, fields, request_options)
+        end
+
+        # `assistant.feedback.close` (admin, Idempotency-Key, experimental).
+        # Required: org, run_id, labeler.
+        def feedback_close(body = nil, request_options: nil, **fields)
+          call_op("assistant.feedback.close", body, fields, request_options)
         end
 
         # `assistant.feedback.list` (admin, Idempotency-Key, no replay, experimental).
@@ -3193,6 +3202,20 @@ module ClickHouse
         # Required: org, namespace, memory_key, case.
         def suites_add_draft(body = nil, request_options: nil, **fields)
           call_op("knowledge.suites.add_draft", body, fields, request_options)
+        end
+
+        # `knowledge.suites.decision_label` (writer, Idempotency-Key, experimental).
+        # Claim, read, label, adjudicate or give back the sampled items of a namespace's
+        # Required: org, namespace, action.
+        def suites_decision_label(body = nil, request_options: nil, **fields)
+          call_op("knowledge.suites.decision_label", body, fields, request_options)
+        end
+
+        # `knowledge.suites.decision_sample` (admin, experimental).
+        # Draw, read or close a namespace's measurement task of mined decisions.
+        # Required: org, namespace, action.
+        def suites_decision_sample(body = nil, request_options: nil, **fields)
+          call_op("knowledge.suites.decision_sample", body, fields, request_options)
         end
 
         # `knowledge.suites.dismiss_drafts` (admin, Idempotency-Key, experimental).

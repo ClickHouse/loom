@@ -126,15 +126,15 @@ export interface AssistantCitation {
   reason?: string;
   ref?: string;
   anchor?: string;
-  /** The cited item's title. */
+  /** The cited item's title; for a decision, the title of the source its quote is from, which a `search.query` hit serves. */
   title?: string;
-  /** The item's https link at its source. */
+  /** The item's https link at its source; for a decision, its quote's link, at the quote's offset when the read places the quote on the recording it opens. */
   link?: string;
-  /** The date to show, ISO UTC: the modified date, else the created one. */
+  /** The date to show, ISO UTC: the modified date (for a decision, its said time), else the created one. */
   date?: string;
-  /** Which date `date` is: created, modified, or '' for none. */
+  /** Which date `date` is: created, modified (for a decision, its said time), or '' for none. */
   date_kind?: "created" | "modified" | "";
-  /** When the item last changed at its source, ISO UTC. */
+  /** When the item last changed at its source, ISO UTC; for a decision, its `decision.said_at`. */
   modified_at?: string;
   /** When the item was created at its source, ISO UTC. */
   created_at?: string;
@@ -176,6 +176,8 @@ export interface AssistantCitation {
   fetched_at?: string | null;
   /** For live: how many rows the call's reply carried. */
   row_count?: number | null;
+  /** For a citation of a decision, where it came from, its quote, who decided it and owns it, and the line to show; null for any other. */
+  decision?: CitationDecision | null;
 }
 
 export interface CitationDocSet {
@@ -216,6 +218,37 @@ export interface DocSetWindow {
   until?: string;
   /** The date compared: modified or created. */
   date?: "modified" | "created";
+}
+
+export interface CitationDecision {
+  /** Where the decision came from: meeting, chat, document or recorded. */
+  origin: "meeting" | "chat" | "document" | "recorded";
+  /** The title of the source the decision's quote is from, on one line. */
+  source_title?: string;
+  /** Who said the decision's quote, as the source labels them. */
+  speaker?: string;
+  /** When the quote was said, else when the decision was made, ISO UTC. */
+  said_at?: string;
+  /** Milliseconds into the recording where the quote starts; null for none. */
+  offset_ms?: number | null;
+  /** The recording file `offset_ms` counts from, 1-based, when there are several; 0 for one file or none, and for file 1 when only a search hit gives the quote. */
+  recording_file?: number;
+  /** Who made the decision, as its row names them. */
+  decision_maker?: string;
+  /** How the decision maker is known: stated, field, asserted, reviewed or self; field and asserted are leads no person confirmed. Null with no decision maker. */
+  decision_maker_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  /** Whether the decision maker resolved to a person the reader can read; the line quotes a name that did not. */
+  decision_maker_resolved?: boolean;
+  /** Who carries the decision out, as its row names them. */
+  owner?: string;
+  /** How the owner is known: stated, field, asserted or reviewed; field and asserted are leads no person confirmed. Null with no owner. */
+  owner_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  /** Whether the owner resolved to a person the reader can read; the line quotes a name that did not. */
+  owner_resolved?: boolean;
+  /** The memory version the citation names, as a decimal string. */
+  version?: string;
+  /** The line every client shows; each name and title in it is folded to NFKC, without double quotes, semicolons or their look-alikes, and cut to 80 characters. */
+  line?: string;
 }
 
 export interface Coverage {
@@ -444,12 +477,24 @@ export interface AssistantAskOutput {
   live?: boolean | null;
 }
 
+export interface AssistantFeedbackCloseInput {
+  org: string;
+  /** The answer's run id. */
+  run_id: string;
+  /** The labeler of the label to close, as the list and the worklist name it. */
+  labeler: string;
+}
+
+export interface AssistantFeedbackCloseOutput {
+  closed: boolean;
+}
+
 export interface AssistantFeedbackListInput {
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
   org: string;
   namespace: string;
-  /** Answers finished at or after this time; default 30 days before `until`, or answer_feedback_retention_days before it when `run_id` is set. */
+  /** Answers finished at or after this time; default 30 days before `until`, or answer_feedback_retention_days before it when `run_id` or `open_only` is set. */
   since?: string | null;
   /** Answers finished before this time; default now. */
   until?: string | null;
@@ -461,6 +506,8 @@ export interface AssistantFeedbackListInput {
   run_id?: string;
   /** Return notes; a note shows only when you read every namespace the answer read, otherwise its label comes with note_withheld. */
   include_notes?: boolean;
+  /** Only answers with a waiting answer report; `since` then defaults to the retention window. */
+  open_only?: boolean;
   /** Answers per page, at most 200. */
   limit?: number;
   /** next_cursor of the previous page; empty for the first. */
@@ -492,6 +539,7 @@ export interface AnswerLabelItem {
   note?: string;
   note_withheld?: boolean;
   closed?: boolean;
+  waiting?: boolean;
 }
 
 export interface AnswerCitedItem {
@@ -522,6 +570,8 @@ export interface AssistantFeedbackSubmitOutput {
   label: "correct" | "partly_correct" | "wrong" | "unsure" | "retracted";
   labeler_kind: "person" | "automation";
   recorded_at: string; // date-time
+  drafts_opened?: number;
+  answer_report?: boolean;
 }
 
 export interface AuditListInput {
@@ -4287,6 +4337,8 @@ export interface CodeSymbolInput {
   /** Return raw bodies by default or prefix source lines with their numbers. */
   source_mode?: "inline" | "numbered";
   include_history?: boolean;
+  /** Include citations, type hierarchy, registrations and fan-in by default, keeping fan-in for filtering and sorting even when false. */
+  include_relationships?: boolean;
   include_examples?: boolean;
   /** Restrict usage examples to indexed tests. */
   test_examples_only?: boolean;
@@ -9625,10 +9677,8 @@ export interface DocumentChecksHeld {
 }
 
 export interface KnowledgeBulkEntryOutcome {
-  /** True when the server computed this write's label; false when stored without one (see label_unchecked_reason); null from a server that does not check labels. */
+  /** True when the server computed this write's label; null from a server that does not check labels. */
   label_checked?: boolean | null;
-  /** Why label_checked is false: derivation_required, the write declared no derivation and its run read nothing. */
-  label_unchecked_reason?: string;
   /** Namespaces the label of the stored row names; empty when the write stored it in the namespace itself, or stored no row (a merge, a restatement or a dry run). */
   input_namespaces?: string[];
   source_uri: string;
@@ -12495,7 +12545,7 @@ export interface KnowledgeLinksAuditOutput {
   upper_bound?: number | null;
   floor: number;
   min_labels: number;
-  labels_to_pass?: number | null;
+  labels_to_promote?: number | null;
   samples?: LinkAuditSample[];
 }
 
@@ -12919,8 +12969,8 @@ export interface KnowledgeReportDetail {
   remove_what?: string;
   /** For a removal request: what was done, or why it was declined; none while nothing was. */
   resolution_action?: ResolutionActionWire | null;
-  /** For a removal request: what its document is, meeting for a transcript, chat for a chat, issue, change request or email thread, or page for another page that nam */
-  target_discussion?: "" | "meeting" | "chat" | "page";
+  /** What a removal request's document, or a decision's cited one, is: meeting, chat (a chat, issue, change request or email thread) or page; '' where not served. */
+  removal_item?: "" | "meeting" | "chat" | "page";
   target_changed?: boolean;
   problem: string;
   suggested_correction?: string;
@@ -13034,8 +13084,8 @@ export interface KnowledgeReport {
   remove_what?: string;
   /** For a removal request: what was done, or why it was declined; none while nothing was. */
   resolution_action?: ResolutionActionWire | null;
-  /** For a removal request: what its document is, meeting for a transcript, chat for a chat, issue, change request or email thread, or page for another page that nam */
-  target_discussion?: "" | "meeting" | "chat" | "page";
+  /** What a removal request's document, or a decision's cited one, is: meeting, chat (a chat, issue, change request or email thread) or page; '' where not served. */
+  removal_item?: "" | "meeting" | "chat" | "page";
 }
 
 export interface KnowledgeReportTarget {
@@ -14118,7 +14168,7 @@ export interface ProfileAnswer {
 }
 
 export interface KnowledgeSourceTranscription {
-  /** Hours of audio one window transcribes. A rolling Drive source: every media file each time its copy is derived again, no more than the daily quota over the windo */
+  /** Hours of audio one window transcribes: for a rolling Drive source every media file each time its copy is derived again, no more than the daily quota over the wi */
   audio_hours_per_window?: number | null;
   /** The window in days: the source's rolling window, or the recording listing's 30 days; null when audio_hours_per_window is. */
   window_days?: number | null;
@@ -15485,7 +15535,7 @@ export interface SourceExtractor {
   serving?: "strong" | "lead" | null;
   labels?: number | null;
   lower_bound?: number | null;
-  labels_to_pass?: number | null;
+  labels_to_promote?: number | null;
 }
 
 export interface KnowledgeSourceUnresolved {
@@ -17687,6 +17737,125 @@ export interface KnowledgeSuitesAddDraftOutput {
   case_id: string;
 }
 
+export interface GoldDecisionIn {
+  ref: string;
+  support: SpanIn[];
+  maker?: SpanIn | null;
+  owner?: SpanIn | null;
+  due?: string | null;
+  same_as?: PointerIn[];
+}
+
+export interface SpanIn {
+  turn?: number;
+  start?: number;
+  end?: number;
+}
+
+export interface PointerIn {
+  item_id: string;
+  span: SpanIn;
+}
+
+export interface KnowledgeSuitesDecisionLabelInput {
+  org: string;
+  namespace: string;
+  task_id?: string;
+  action: "list" | "claim" | "get" | "label" | "adjudicate" | "release";
+  item_kind?: "labelling" | "precision";
+  count?: number;
+  limit?: number;
+  cursor?: string;
+  item_id?: string;
+  decisions?: GoldDecisionIn[];
+  revisions?: Record<string, number>;
+  if_version?: number;
+}
+
+export interface LabelItemOut {
+  item_id: string;
+  item_kind: "precision" | "labelling";
+  origin: "meeting" | "chat" | "email" | "issue" | "document";
+  namespace: string;
+  access: "namespace" | "per_item";
+  source_uri: string;
+  revision: number;
+  set_id: string;
+  memory_id?: string;
+  memory_key?: string;
+  state: "claimed" | "labelled" | "agreed" | "needs_adjudication" | "adjudicated" | "reviewed" | "drifted";
+  turns?: number;
+  label?: GoldDecisionIn[];
+  label_version?: number;
+  other_labels?: GoldDecisionIn[][];
+}
+
+export interface KnowledgeSuitesDecisionLabelOutput {
+  task_id?: string;
+  task_state: "open" | "closed" | "none";
+  items?: LabelItemOut[];
+  none_left?: boolean;
+  next_cursor?: string;
+}
+
+export interface SampleRuleIn {
+  origins?: Array<"meeting" | "chat" | "email" | "issue" | "document">;
+  precision_per_origin?: number;
+  documents_per_origin?: number;
+  linked?: boolean;
+  since?: string | null;
+  until?: string | null;
+  sources?: string[];
+  seed?: number | null;
+}
+
+export interface KnowledgeSuitesDecisionSampleInput {
+  org: string;
+  namespace: string;
+  action: "draw" | "get" | "close";
+  task_id?: string;
+  rule?: SampleRuleIn | null;
+  include_items?: boolean;
+  limit?: number;
+  cursor?: string;
+}
+
+export interface OriginProgress {
+  precision_drawn?: number;
+  documents_drawn?: number;
+  linked_drawn?: number;
+  claimed?: number;
+  labelled_twice?: number;
+  adjudicated?: number;
+  left?: number;
+  short?: number;
+}
+
+export interface SampledItemOut {
+  item_id: string;
+  item_kind: "precision" | "labelling";
+  origin: "meeting" | "chat" | "email" | "issue" | "document";
+  namespace: string;
+  access: "namespace" | "per_item";
+  source_uri: string;
+  revision: number;
+  set_id: string;
+  memory_id?: string;
+  memory_key?: string;
+}
+
+export interface KnowledgeSuitesDecisionSampleOutput {
+  task_id?: string;
+  state: "open" | "closed" | "none";
+  rule?: SampleRuleIn | null;
+  rule_text?: string;
+  drawn_at?: string | null;
+  origins?: Record<string, OriginProgress>;
+  items?: SampledItemOut[];
+  hidden_items?: number;
+  next_cursor?: string;
+}
+
 export interface KnowledgeSuitesDismissDraftsInput {
   org: string;
   namespace: string;
@@ -18046,10 +18215,8 @@ export interface KnowledgeUpsertOutput {
   draft_id?: string;
   content_sha256?: string;
   last_decision?: LastDecisionOut | null;
-  /** True when the server computed this write's label; false when stored without one (see label_unchecked_reason); null from a server that does not check labels. */
+  /** True when the server computed this write's label; null from a server that does not check labels. */
   label_checked?: boolean | null;
-  /** Why label_checked is false: derivation_required, the write declared no derivation and its run read nothing. */
-  label_unchecked_reason?: string;
   /** Namespaces the label of the stored row names; empty when the write stored it in the namespace itself, or stored no row (a merge, a restatement or a dry run). */
   input_namespaces?: string[];
   doc_id: string;
@@ -18145,7 +18312,7 @@ export interface VectorIvfStatus {
 }
 
 export interface ScopeWarning {
-  code: "below_min_size" | "budget_share" | "org_share" | "part_budget" | "scoped_graph" | "cold_load" | "no_reference" | "one_cluster" | "default_not_built" | "index_rows_expire";
+  code: "below_min_size" | "budget_share" | "org_share" | "part_budget" | "scoped_graph" | "cold_load" | "no_reference" | "one_cluster" | "default_not_built" | "index_rows_expire" | "kept_by_upgrade";
   text: string;
 }
 
@@ -18175,7 +18342,7 @@ export interface DryRun {
 }
 
 export interface DryRunWarning {
-  code: "below_min_size" | "budget_share" | "org_share" | "part_budget" | "scoped_graph" | "cold_load" | "no_reference" | "one_cluster" | "default_not_built" | "index_rows_expire";
+  code: "below_min_size" | "budget_share" | "org_share" | "part_budget" | "scoped_graph" | "cold_load" | "no_reference" | "one_cluster" | "default_not_built" | "index_rows_expire" | "kept_by_upgrade";
   setting?: string | null;
   text: string;
 }
@@ -18941,10 +19108,8 @@ export interface MemoryAppendBatchInput {
 }
 
 export interface BulkSetResult {
-  /** True when the server computed this write's label; false when stored without one (see label_unchecked_reason); null from a server that does not check labels. */
+  /** True when the server computed this write's label; null from a server that does not check labels. */
   label_checked?: boolean | null;
-  /** Why label_checked is false: derivation_required, the write declared no derivation and its run read nothing. */
-  label_unchecked_reason?: string;
   /** Namespaces the label of the stored row names; empty when the write stored it in the namespace itself, or stored no row (a merge, a restatement or a dry run). */
   input_namespaces?: string[];
   memory_key: string;
@@ -21441,10 +21606,8 @@ export interface MemoryImportTotals {
 }
 
 export interface MemoryImportResult {
-  /** True when the server computed this write's label; false when stored without one (see label_unchecked_reason); null from a server that does not check labels. */
+  /** True when the server computed this write's label; null from a server that does not check labels. */
   label_checked?: boolean | null;
-  /** Why label_checked is false: derivation_required, the write declared no derivation and its run read nothing. */
-  label_unchecked_reason?: string;
   /** Namespaces the label of the stored row names; empty when the write stored it in the namespace itself, or stored no row (a merge, a restatement or a dry run). */
   input_namespaces?: string[];
   index: number;
@@ -22305,10 +22468,8 @@ export interface OlderNote {
 
 export interface MemorySetOutput {
   audience?: string | null;
-  /** True when the server computed this write's label; false when stored without one (see label_unchecked_reason); null from a server that does not check labels. */
+  /** True when the server computed this write's label; null from a server that does not check labels. */
   label_checked?: boolean | null;
-  /** Why label_checked is false: derivation_required, the write declared no derivation and its run read nothing. */
-  label_unchecked_reason?: string;
   /** Namespaces the label of the stored row names; empty when the write stored it in the namespace itself, or stored no row (a merge, a restatement or a dry run). */
   input_namespaces?: string[];
   version: number;
@@ -26765,6 +26926,7 @@ export interface ProcedureEvolveOutput {
   strikes?: number;
   quarantined?: boolean;
   retention?: Record<string, number>;
+  source_class?: string;
 }
 
 export interface ProcedureForkInput {
@@ -26790,6 +26952,7 @@ export interface ProcedureForkOutput {
   name: string;
   steps?: string[];
   forked_from?: Record<string, unknown>;
+  source_class?: string;
 }
 
 export interface ProcedureListInput {
@@ -26816,6 +26979,7 @@ export interface ProcedureSummary {
   tags: string[];
   memory_key: string;
   created_at: string; // date-time
+  source_class?: string;
 }
 
 export interface ProcedureListOutput {
@@ -26861,6 +27025,7 @@ export interface ProcedureLocateOutput {
   rendered?: string;
   run_stats?: Record<string, number>;
   for_agent?: Record<string, number>;
+  source_class?: string;
 }
 
 export interface ProcedureMatchInput {
@@ -26912,6 +27077,7 @@ export interface ProcedureMatch {
   for_agent?: Record<string, number>;
   run_stats_by_agent?: Record<string, Record<string, number>>;
   actor?: string;
+  source_class?: string;
 }
 
 export interface ProcedureMatchOutput {
@@ -26968,6 +27134,7 @@ export interface ProcedureReviseOutput {
   digest: string;
   steps?: string[];
   outcome?: "opened" | "superseded" | "withdrawn";
+  source_class?: string;
 }
 
 export interface ProfileActivityInput {
@@ -30503,10 +30670,8 @@ export interface WorkingMemoryAppendInput {
 }
 
 export interface WorkingMemoryMutationOutput {
-  /** True when the server computed this write's label; false when stored without one (see label_unchecked_reason); null from a server that does not check labels. */
+  /** True when the server computed this write's label; null from a server that does not check labels. */
   label_checked?: boolean | null;
-  /** Why label_checked is false: derivation_required, the write declared no derivation and its run read nothing. */
-  label_unchecked_reason?: string;
   /** Namespaces the label of the stored row names; empty when the write stored it in the namespace itself, or stored no row (a merge, a restatement or a dry run). */
   input_namespaces?: string[];
   block_key: string;
@@ -30661,6 +30826,7 @@ export type OpName =
   | "admin.users"
   | "agents.connected"
   | "assistant.ask"
+  | "assistant.feedback.close"
   | "assistant.feedback.list"
   | "assistant.feedback.submit"
   | "audit.list"
@@ -30957,6 +31123,8 @@ export type OpName =
   | "knowledge.source.worker_resources"
   | "knowledge.source.worker_unlink"
   | "knowledge.suites.add_draft"
+  | "knowledge.suites.decision_label"
+  | "knowledge.suites.decision_sample"
   | "knowledge.suites.dismiss_drafts"
   | "knowledge.suites.get"
   | "knowledge.suites.list"
@@ -31282,6 +31450,7 @@ export interface OpMap {
   "admin.users": { input: AdminUsersInput; output: AdminUsersOutput };
   "agents.connected": { input: AgentsConnectedInput; output: AgentsConnectedOutput };
   "assistant.ask": { input: AssistantAskInput; output: AssistantAskOutput };
+  "assistant.feedback.close": { input: AssistantFeedbackCloseInput; output: AssistantFeedbackCloseOutput };
   "assistant.feedback.list": { input: AssistantFeedbackListInput; output: AssistantFeedbackListOutput };
   "assistant.feedback.submit": { input: AssistantFeedbackSubmitInput; output: AssistantFeedbackSubmitOutput };
   "audit.list": { input: AuditListInput; output: AuditListOutput };
@@ -31578,6 +31747,8 @@ export interface OpMap {
   "knowledge.source.worker_resources": { input: KnowledgeSourceWorkerResourcesInput; output: KnowledgeSourceWorkerResourcesOutput };
   "knowledge.source.worker_unlink": { input: KnowledgeSourceWorkerUnlinkInput; output: KnowledgeSourceWorkerUnlinkOutput };
   "knowledge.suites.add_draft": { input: KnowledgeSuitesAddDraftInput; output: KnowledgeSuitesAddDraftOutput };
+  "knowledge.suites.decision_label": { input: KnowledgeSuitesDecisionLabelInput; output: KnowledgeSuitesDecisionLabelOutput };
+  "knowledge.suites.decision_sample": { input: KnowledgeSuitesDecisionSampleInput; output: KnowledgeSuitesDecisionSampleOutput };
   "knowledge.suites.dismiss_drafts": { input: KnowledgeSuitesDismissDraftsInput; output: KnowledgeSuitesDismissDraftsOutput };
   "knowledge.suites.get": { input: KnowledgeSuitesGetInput; output: KnowledgeSuitesGetOutput };
   "knowledge.suites.list": { input: KnowledgeSuitesListInput; output: KnowledgeSuitesListOutput };
@@ -31903,6 +32074,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "admin.users", group: "admin", method: "users", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false, replays: false },
   { name: "agents.connected", group: "agents", method: "connected", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "assistant.ask", group: "assistant", method: "ask", idempotent: false, role: "viewer", maturity: "stable", budgetP99Ms: 30000, audit: false, readOnly: false, replays: false, appliedFields: {"live": "live", "namespaces": "namespaces_read", "audience": "audience"} },
+  { name: "assistant.feedback.close", group: "assistant", method: "feedbackClose", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "assistant.feedback.list", group: "assistant", method: "feedbackList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false, replays: false, appliedFields: {"audience": "audience"} },
   { name: "assistant.feedback.submit", group: "assistant", method: "feedbackSubmit", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "audit.list", group: "audit", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true, appliedFields: {"document": "", "document_day": "", "document_source": "", "mirror_purges": "", "term_kind": "", "term_name": "", "reply_offset": ""} },
@@ -32199,6 +32371,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.worker_resources", group: "knowledge", method: "sourceWorkerResources", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 8000, audit: false, readOnly: false, replays: false, appliedFields: {"audience": "audience"} },
   { name: "knowledge.source.worker_unlink", group: "knowledge", method: "sourceWorkerUnlink", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "knowledge.suites.add_draft", group: "knowledge", method: "suitesAddDraft", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
+  { name: "knowledge.suites.decision_label", group: "knowledge", method: "suitesDecisionLabel", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
+  { name: "knowledge.suites.decision_sample", group: "knowledge", method: "suitesDecisionSample", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.suites.dismiss_drafts", group: "knowledge", method: "suitesDismissDrafts", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "knowledge.suites.get", group: "knowledge", method: "suitesGet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "knowledge.suites.list", group: "knowledge", method: "suitesList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },

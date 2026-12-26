@@ -51,6 +51,9 @@ RUN_FILES: Final = {
 }
 Basis = Literal["measured", "estimated", "modelled"]
 BASES: Final = frozenset(get_args(Basis))
+# A row's hop class: a question that walks one link, two or more, or the links between items
+# that the linked multi-hop stratum walks.
+Hop = Literal["single", "multi", "linked_multi"]
 ReportKind = Literal["baseline", "replay", "after_cutover"]
 REPORT_KINDS: Final = get_args(ReportKind)
 # The broken reason of a trial the label judge could not grade: its question has gold.
@@ -245,7 +248,7 @@ class Row:
     status: Literal["ok", "broken"]
     broken_reason: str
     stratum: str
-    hop: Literal["single", "multi", "linked_multi"]
+    hop: Hop
     tokens_uncached: int
     tokens_cache_write: int
     tokens_cache_read: int

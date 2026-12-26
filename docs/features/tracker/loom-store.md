@@ -82,23 +82,23 @@ namespace the caller cannot read.
   namespaces the caller reads, at most 100 of them, the search's own limit; past it,
   `query.namespaces_unsearched` counts the ones left out. The query is the item's title
   and body, the caller's text and frames, at most 4,000 characters. The search keeps to
-  the families' source kinds and, with an item, to documents created no later than it.
-  It sends no literal pass, no query rewrite, no reranker, no preference and no
-  similarity floor, folds copies, keeps one hit per document and asks for twice the items
-  requested and one, at most `search_top_k_max`. The hits stay in their order when they
-  are items of a requested family in the binding's containers, other than the query item.
-  Each item's `why` is `["search"]` and its `distance` null; its `score` is 1 / (60 + its
+  the families' source kinds and, with an item, to documents created no later than it. It
+  sends no literal pass, no query rewrite, no reranker, no preference and no similarity
+  floor, folds copies, keeps one hit per document and asks for twice the items requested
+  and one, at most `search_top_k_max`. The hits stay in their order when they are items
+  of a requested family in the binding's containers, other than the query item. Each
+  item's `why` is `["search"]` and its `distance` null; its `score` is 1 / (60 + its
   rank), the score of the candidate at that rank of one tracker leg. In the fan-out of a
   repository that links this binding and another tracker, it compares with the other
   tracker's candidates that one leg found, and a candidate several legs found can
-  outscore it. `search_score` is the hit's own score. The one leg is `search`, which
-  runs whatever `legs` names (a request with `legs: ["vector"]` is answered from Loom's
-  search too), and `query.store` is `loom`. With an issue number, the record is read beside the search as
-  on any binding: each item's `relation` is what the tracker graph records between the
-  query item and it, and `query.record` is that read's status. A search that fails, that
-  its deadline cuts or that skips the knowledge section, or whose items cannot then be
-  read, answers `legs.search: tracker_unavailable` with `tracker_unavailable: true`,
-  never an empty result.
+  outscore it. `search_score` is the hit's own score. The one leg is `search`, which runs
+  whatever `legs` names (a request with `legs: ["vector"]` is answered from Loom's search
+  too), and `query.store` is `loom`. With an issue number, the record is read beside the
+  search as on any binding: each item's `relation` is what the tracker graph records
+  between the query item and it, and `query.record` is that read's status. A search that
+  fails, that its deadline cuts or that skips the knowledge section, or whose items
+  cannot then be read, answers `legs.search: tracker_unavailable` with
+  `tracker_unavailable: true`, never an empty result.
   `incident` is in no family: a request that names it is answered over the others, and
   `query.not_served` lists `incident`.
 

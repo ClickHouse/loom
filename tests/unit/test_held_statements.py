@@ -10,8 +10,9 @@ and the census gives them to the Postgres count, a user's scope with no user id 
 a user's erasable originals are their own that no held version names, their Postgres
 upload records among them, the held heads not yet published are read before the stored
 versions, the count of a user's upload records leaves out those of an original such a
-head names, and past one filter the originals run as pages of their own, before the
-pages of documents."""
+head names, past one filter the originals run as pages of their own, before the
+pages of documents, and the census leaves out a held document's rows of the index's
+staging table as of the index table."""
 
 from __future__ import annotations
 
@@ -335,6 +336,8 @@ def test_a_users_unpublished_held_heads_are_read_with_every_other_writers(
     sent: list[tuple[str, tuple[Any, ...]]] = []
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        if "octet_length(v)" in sql:
+            return []  # no stored name longer in bytes than in characters
         sent.append((sql, args))
         head = {"namespace": NS, "tags": [], "artifact_sha256": ""}
         return [
@@ -905,6 +908,20 @@ def test_a_count_that_reads_no_upload_record_reads_no_unpublished_held_head(
     assert "held_unpublished" not in steps_held.held_exclusion("loom.blob_uploads", "user_id", [NS])
 
 
+@pytest.mark.parametrize("scope_type", ["namespace", "user_id"])
+def test_a_census_leaves_out_a_held_documents_rows_of_the_index_staging_table(
+    scope_type: str,
+) -> None:
+    """The census count of `loom.chunk_vectors_staging` leaves out the rows a hold keeps,
+    as the count of `loom.chunk_vectors` does: the index step drops a held namespace's
+    partitions of both, and a build may fill the staging table again from the chunks the
+    hold kept before the census counts. Fails when the staging table takes no hold
+    condition, so the census of an erasure beside a hold counts those rows."""
+    index = steps_held.held_exclusion("loom.chunk_vectors", scope_type, [NS])
+    assert index.startswith(" AND NOT (")
+    assert steps_held.held_exclusion("loom.chunk_vectors_staging", scope_type, [NS]) == index
+
+
 def test_a_users_release_reads_the_originals_of_every_stored_version() -> None:
     """A user's release runner reads the originals of its documents, and the other
     documents that name them, from every stored version, so an older version's original
@@ -1189,6 +1206,8 @@ def test_a_replays_bound_reaches_the_read_of_the_heads_a_delivery_still_owes(
     sent: list[tuple[str, tuple[Any, ...]]] = []
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        if "octet_length(v)" in sql:
+            return []  # no stored name longer in bytes than in characters
         # A user's scope also reads the user's upload records; the heads are this case.
         if "FROM loom.knowledge_heads" in sql:
             sent.append((sql, args))
@@ -1220,7 +1239,7 @@ def test_a_replays_bound_reaches_the_read_of_the_heads_a_delivery_still_owes(
     at = f"({bound_at}::timestamptz AT TIME ZONE 'UTC')"
     written_before = f"(h.row->>'ingested_at')::timestamp < {at}"
     if spellings:
-        wrote = "lower(h.user_id) = ANY($6::text[])"
+        wrote = 'lower(h.user_id COLLATE "C") = ANY($6::text[])'
         named = [
             f"({steps_pg._pg_named_before(key, set_at, '$6', at)})"
             for key, set_at in PERSON_COLUMNS.items()
@@ -1510,6 +1529,8 @@ def test_another_writers_unpublished_held_head_is_a_users_where_their_delivery_i
     sent: list[str] = []
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        if "octet_length(v)" in sql:
+            return []  # no stored name longer in bytes than in characters
         sent.append(sql)
         head = {"namespace": NS, "tags": ["source:plans"], "blob_path": "", "artifact_sha256": ""}
         head |= {"mine": False, "theirs": True}
@@ -1543,7 +1564,7 @@ def test_another_writers_unpublished_held_head_is_a_users_where_their_delivery_i
     assert of_user == (
         "EXISTS (SELECT 1 FROM loom.knowledge_deliveries u WHERE u.org = h.org "
         "AND u.namespace = h.namespace AND u.source_uri = h.source_uri AND NOT u.settled "
-        f"AND (lower(u.user_id) = ANY($6::text[]) OR {' OR '.join(names)}))"
+        f'AND (lower(u.user_id COLLATE "C") = ANY($6::text[]) OR {" OR ".join(names)}))'
     )
     for key in PERSON_COLUMNS:
         assert of_user.count(f"u.row->>'{key}'") == 1

@@ -13,6 +13,9 @@ memory with a word of its own, and K holds a memory of one user too. Beside them
 writes to the memory namespaces M and N by grant: bob reads M by a grant of his own, and
 N no one but ana. M holds three memories and N one, written last. The same org without S
 is made apart (`with_s`).
+
+`person_accounts` and `scim_group` give any test's org the persons and the groups an
+audience names.
 """
 
 from __future__ import annotations
@@ -97,17 +100,41 @@ class World:
 
     def scim_group(self, group: str, *members: str, idp: str | None = None) -> None:
         """The group `group` of the org `idp` administers, with `members`."""
-        r = httpx.post(
-            f"{self.base}/scim/v2/Groups",
-            json={"externalId": group, "members": [{"value": m} for m in members]},
-            headers={"Authorization": f"Bearer {idp or self.idp}"},
-            timeout=30,
-        )
-        assert r.status_code == 201, r.text[:400]
-        acl_change_adopted()
+        scim_group(self.base, idp or self.idp, group, *members)
 
 
 _WORLDS: dict[tuple[str, bool], World] = {}
+
+
+def person_accounts(ch_client: Any, org: str, *persons: str) -> None:
+    """The accounts of `persons` in `org`, so `user:<person>` names a person of the org.
+    Seeded before any request names the org, so no cache holds its directory."""
+    seed_namespaces(
+        ch_client,
+        [
+            {
+                "org": org,
+                "namespace": f"person-{person}",
+                "owner_email": person,
+                "contact_email": f"{person}@example.com",
+                "password_hash": "",
+            }
+            for person in persons
+        ],
+    )
+
+
+def scim_group(base: str, idp: str, group: str, *members: str) -> None:
+    """The group `group`, with `members`, of the org whose identity provider token is
+    `idp`, once every replica adopted it."""
+    r = httpx.post(
+        f"{base}/scim/v2/Groups",
+        json={"externalId": group, "members": [{"value": m} for m in members]},
+        headers={"Authorization": f"Bearer {idp}"},
+        timeout=30,
+    )
+    assert r.status_code == 201, r.text[:400]
+    acl_change_adopted()
 
 
 def person_token(
@@ -135,21 +162,7 @@ def audience_world(
     if (base, with_s) in _WORLDS:
         return _WORLDS[base, with_s]
     org, tag = unique_org("audience"), uuid.uuid4().hex[:6]
-    # The accounts of ana and bob, so the audiences `user:ana` and `user:bob` name persons
-    # of the org.
-    seed_namespaces(
-        ch_client,
-        [
-            {
-                "org": org,
-                "namespace": f"person-{person}",
-                "owner_email": person,
-                "contact_email": f"{person}@example.com",
-                "password_hash": "",
-            }
-            for person in (READER, OTHER)
-        ],
-    )
+    person_accounts(ch_client, org, READER, OTHER)
     world = World(
         base=base,
         org=org,

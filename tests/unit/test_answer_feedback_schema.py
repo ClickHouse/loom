@@ -38,6 +38,7 @@ RECORD = AnswerRecord(
     answered_at=datetime(2026, 3, 1),
     answer_sha256="a" * 64,
     namespaces_read=("support", "policies"),
+    citations=ANSWER.citations,
     audience="group:support-leads",
     user_id="ada@example.com",
     actor="human:ada@example.com",
@@ -114,12 +115,26 @@ def test_a_label_keeps_neither_the_citations_nor_the_audience_of_its_answer() ->
 def test_every_read_keeps_a_row_within_both_retention_bounds() -> None:
     for sql in (
         feedback_store._ANSWER_BY_RUN_SQL,
+        feedback_store._LABEL_OF_SQL,
+        feedback_store._OPEN_REPORTS_FROM,
         feedback_store._PAGE_SELECT,
         feedback_store._RUN_ROWS_FROM,
     ):
         assert feedback_store.LIVE_ROWS_SQL in sql and "FINAL" in sql
     assert "toIntervalDay({retention:UInt16})" in feedback_store.LIVE_ROWS_SQL
     assert "toIntervalDay(retention_days) > now()" in feedback_store.LIVE_ROWS_SQL
+
+
+def test_a_prewhere_names_only_sort_key_columns() -> None:
+    """Fails when a statement's PREWHERE holds a column outside the sort key. PREWHERE is
+    read before FINAL merges, so a condition on a column the versions of a row differ in,
+    such as a close's `closed_at`, would let through the version a newer one replaces."""
+    [key] = re.findall(r"^ORDER BY \(([^)]*)\)", DDL, re.M)
+    sort_key = {c.strip() for c in key.split(",")}
+    for sql in (feedback_store._OPEN_REPORTS_FROM, feedback_store._PAGE_SELECT):
+        [prewhere] = re.findall(r"^PREWHERE (.*)$", sql, re.M)
+        columns = set(re.findall(r"\b(\w+) (?:=|IN) ", prewhere))
+        assert columns and columns <= sort_key, prewhere
 
 
 async def test_the_answer_lookup_is_a_sequential_decision_read(

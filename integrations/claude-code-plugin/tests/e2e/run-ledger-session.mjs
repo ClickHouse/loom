@@ -8,9 +8,11 @@
 //
 //   node run-ledger-session.mjs --plugin claude-code|codex --server <url>
 //     --org <org> --namespace <ns> --scenario ledger|overlap-a|overlap-b|questions|labels
-//     [--branch <name>] [--readns <ns> --readkey <key>] [--said <text>] --report <file>
+//     [--branch <name>] [--readns <ns> --readkey <key>] [--said <text>] [--end <reason>]
+//     [--toolset <listing>] --report <file>
 //
-// LOOM_API_KEY holds the token; the checkout is on `--branch` (default fix/f1).
+// LOOM_API_KEY holds the token; the checkout is on `--branch` (default fix/f1),
+// and Claude Code's MCP entry mounts `--toolset` (default coding).
 // Scenario `ledger`: a prompt, a permission
 // prompt, a test run that fails after it, the same run failing again and then
 // passing, a `git commit`, a `gh pr create` that prints a pull request of the
@@ -42,10 +44,12 @@
 // the agent reads it through its connection, under the run the helper names
 // (`read`, memory.get's answer); a reply; a second prompt and a second reply
 // that changes the working-memory note; with `--said`, a last prompt that is
-// only `loom: save "<text>"`, a rule the person keeps as typed. The report's
-// `prompts` holds, for each prompt, what each of its hooks printed ([{script,
-// stdout}]). Each request carries the `status` the server answered, and one
-// it refused its `answer`, in `requests`.
+// only `loom: save "<text>"`, a rule the person keeps as typed; with `--end`, the
+// session's end for that reason. The report's `prompts` holds, for each prompt, what
+// each of its hooks printed ([{script, stdout}]), and its `notes` each hook write
+// (working_memory.set, memory.set) with the `status` and `answer` the server gave.
+// Each request carries the `status` the server answered, and one it refused, or a
+// hook write, its `answer`, in `requests`.
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -65,10 +69,12 @@ export const ORIGIN = "https://github.com/loom-e2e/app.git";
 // A flusher job, or a payload handed to the recording launcher.
 const JOB_RE = /^loom-(?:record-\w+|flush)-\d+-\d+\.json$/;
 const SCENARIOS = ["ledger", "overlap-a", "overlap-b", "questions", "labels"];
+// The hook writes whose answers the `labels` report keeps.
+const HOOK_WRITES = new Set(["/v1/working_memory.set", "/v1/memory.set"]);
 const USAGE =
   "usage: run-ledger-session.mjs --plugin claude-code|codex --server <url> --org <org> --namespace <ns> " +
   "--scenario ledger|overlap-a|overlap-b|questions|labels [--branch <name>] [--readns <ns> --readkey <key>] " +
-  "[--said <text>] --report <file>";
+  "[--said <text>] [--end <reason>] [--toolset <listing>] --report <file>";
 // The question of the `questions` scenario and the label the person picks.
 const ASKED = {
   question: "Which retry policy should the export job use?",
@@ -90,7 +96,7 @@ function parseArgs(argv) {
   }
   const known = ["claude-code", "codex"].includes(out.plugin) && SCENARIOS.includes(out.scenario);
   if (!known || !out.server || !out.org || !out.namespace || !out.report) throw new Error(USAGE);
-  return { branch: "fix/f1", ...out };
+  return { branch: "fix/f1", toolset: "coding", ...out };
 }
 
 /** Logs each request as it arrives and forwards it to `target` unchanged. */
@@ -116,7 +122,9 @@ async function recorder(target) {
         });
         const answer = Buffer.from(await r.arrayBuffer());
         entry.status = r.status;
-        if (r.status >= 400) entry.answer = answer.toString("utf8");
+        if (r.status >= 400 || HOOK_WRITES.has(new URL(req.url, target).pathname)) {
+          entry.answer = answer.toString("utf8");
+        }
         res.writeHead(r.status, { "content-type": r.headers.get("content-type") || "application/json" });
         res.end(answer);
       } catch {
@@ -205,7 +213,7 @@ async function main() {
       ? {}
       : {
           CLAUDE_PLUGIN_ROOT: plugin,
-          CLAUDE_PLUGIN_OPTION_SERVER_URL: `${rec.url}/mcp?toolset=coding&schema_profile=plugin`,
+          CLAUDE_PLUGIN_OPTION_SERVER_URL: `${rec.url}/mcp?toolset=${encodeURIComponent(opts.toolset)}&schema_profile=plugin`,
         }),
   });
   const outputs = {};
@@ -377,6 +385,10 @@ async function main() {
         prompts.push(printed);
         await drained(box, rec);
       }
+      if (opts.end) {
+        await fire("SessionEnd", { reason: opts.end });
+        await drained(box, rec);
+      }
       return;
     }
     if (opts.scenario === "questions") {
@@ -474,6 +486,9 @@ async function main() {
         prompts,
         helper,
         read: served,
+        notes: rec.requests
+          .filter((r) => HOOK_WRITES.has(new URL(r.path, rec.url).pathname))
+          .map(({ path: at, status, answer }) => ({ path: at, status, answer })),
       }),
     );
     fs.rmSync(box.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });

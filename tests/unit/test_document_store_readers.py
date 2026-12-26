@@ -69,6 +69,7 @@ REASONS = {
 READS: dict[str, frozenset[str]] = {
     "knowledge.store.documents": frozenset(
         {
+            "admitted_at",
             "admitted_heads",
             "committed_lists",
             "copies_owed",
@@ -304,13 +305,16 @@ APPLIES = frozenset(
         "knowledge.app.covering.hook_documents",
         "knowledge.app.datasets._approve",
         "knowledge.app.datasets.handle_knowledge_dataset_get",
+        "knowledge.app.decision_strata._drawn_rows",
+        "knowledge.app.decision_strata._live_heads",
+        "knowledge.app.decision_strata.admitted",
         "knowledge.app.dedup.handle_knowledge_dedup_list",
         "knowledge.app.deleted_documents.list_deleted",
         "knowledge.app.discussion_reads.item_facts",
         "knowledge.app.discussion_reads.turn_texts",
         "knowledge.app.doc_set_resolve._Reads._keep",
         "knowledge.app.document_reads._ordinary_get_row",
-        "knowledge.app.document_reads._served_heads",
+        "knowledge.app.document_reads.served_heads",
         "knowledge.app.document_reads.document_heads",
         "knowledge.app.document_reads.document_heads_split",
         "knowledge.app.document_reads.handle_knowledge_outline",
@@ -777,6 +781,11 @@ TABLE_MODULES: dict[str, str] = {
     # a confirm and inspect count its transcripts, and inspect reads the precision of the
     # documents it lists; a recording or Drive source's copies are never withheld.
     "server/knowledge/store/discussion_turns.py": "retirement and sync, count",
+    # A decision sample's candidate and linked documents are read under its draw's
+    # withhold term.
+    "server/knowledge/store/decision_strata.py": (
+        "through: knowledge.app.decision_strata._drawn_rows"
+    ),
     # A page's keys and sizes are read under its withhold term, and its text for the
     # keys the sizes' statement returned.
     "server/knowledge/store/document_grep.py": "through: knowledge.app.grep.run_grep",
@@ -875,6 +884,11 @@ TABLE_MODULES: dict[str, str] = {
     # copy included: a copy withheld is not removed, so the decisions mined from it stay.
     # The fingerprints and the orphan check are figures over the namespace.
     "server/memory/store/decision_sources.py": "retirement and sync, count",
+    # A decision sample's precision candidates keep the decisions whose first document a
+    # read serves, under its draw's withhold term.
+    "server/memory/store/decision_sample.py": (
+        "through: knowledge.app.decision_strata._drawn_rows"
+    ),
     # The removal summary's upkeep counts the rows of a target and its shadow that carry
     # each removal entry, and reads which entries they carry; it answers no row.
     "server/memory/store/label_removals.py": "count",

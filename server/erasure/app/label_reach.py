@@ -43,7 +43,7 @@ from contextvars import ContextVar
 from typing import Any, Final
 
 from server.auth import machines
-from server.core import label_scope, pg
+from server.core import instances, label_scope, pg
 from server.core.ch import decision_reads
 from server.core.naming import is_reserved_name
 from server.core.vectors.index import state as index_state
@@ -107,7 +107,7 @@ async def plan_detail(org: str, names: Sequence[str]) -> str:
         return ""
     with decision_reads():
         reached = await labels.label_reached_rows(org, named, before=time.time_ns())
-        if reached and not await machines.fleet_at_cached(label_scope.DERIVED_LABEL_MIGRATION):
+        if reached and not await instances.fleet_at_cached(label_scope.DERIVED_LABEL_MIGRATION):
             raise machines.rollout_refusal()
         return json.dumps(await labels.reach_plan(org, reached))
 
