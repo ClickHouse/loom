@@ -53,10 +53,14 @@ async def scopes(ch_client: Any, monkeypatch: pytest.MonkeyPatch) -> tuple[str, 
     async def stored(org: str, namespace: str) -> list[str]:
         return [company, team] if namespace in (company, team) else []
 
+    async def stored_sets(org: str, namespaces: list[str]) -> dict[str, list[str]]:
+        return {ns: await stored(org, ns) for ns in namespaces}
+
     monkeypatch.setattr(item_links_write, "links_open", opened)
     monkeypatch.setattr(item_links_write, "may_hold_rows", opened)
     monkeypatch.setattr(decision_history, "fleet_at_cached", opened)
     monkeypatch.setattr(answer_defaults, "stored", stored)
+    monkeypatch.setattr(answer_defaults, "stored_sets", stored_sets)
     return unique_org("dchain"), company, team
 
 
