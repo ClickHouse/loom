@@ -98,18 +98,20 @@ def test_namespaces_are_cached_independently():
     )
 
 
-def test_state_fingerprint_uses_only_writer_watermarks():
+def test_counts_fingerprint_uses_the_head_and_compiler_watermarks():
     st = {
         "git_head": {"value": "abc"},
         "scip_commit": {"value": "def"},
-        "pr_cursor": {"value": "2026-09-11"},
+        "scip_commit_py": {"value": "py"},
+        "scip_commit_ts": {"value": "ts"},
+        "scip_commit_go": {"value": "go"},
         "calibration": {"value": "noise"},
         "reconcile": {"value": "1284"},
     }
-    fp = cr.state_fingerprint(st)
-    assert fp == "abc|def|||||2026-09-11"  # + scip_commit_py, _ts, _go, _jvm
+    fp = cr.counts_fingerprint(st)
+    assert fp == "abc|def|py|ts|go"
     st["reconcile"] = {"value": "0"}
-    assert cr.state_fingerprint(st) == fp, "read-only state keys never bust the cache"
+    assert cr.counts_fingerprint(st) == fp, "read-only state keys never bust the cache"
 
 
 # --- the shared row -----------------------------------------------------------------
