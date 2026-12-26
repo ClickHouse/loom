@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from server.code.workers import pr_history as w
+from server.knowledge.app.suppression import Suppressor
 from tests.unit.code_fixtures import repo_config
 
 
@@ -607,7 +608,7 @@ def _asked(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
 
     for name in ("merged_prs_since", "github_items_since", "pr_review_comments"):
         reads(name, [])
-    reads("pr_head_and_base", ("", ""))
+    reads("pr_head_and_base", ("", "", None))
     reads("merged_pr_assignees", {})
     reads("merged_pr", None)
 
@@ -696,3 +697,79 @@ def test_an_entry_not_read_from_github_keeps_its_name() -> None:
         repo="team/loom", git_remote="https://git.example.com/a/b.git", forge="forgejo"
     )
     assert (cfg.pr_source, cfg.remote_repo) == ("forgejo", "team/loom")
+
+
+# ---- a stored row of another repository's pull request of that number --------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stored", "written"),
+    [
+        (b"b" * 40, []),  # another merge commit: another repository's 4
+        (b"a" * 40, [["ann"]]),
+        (b"\x00" * 40, [["ann"]]),  # a row that names no merge commit
+    ],
+)
+async def test_assignees_are_written_only_on_the_row_of_the_pull_request_they_are_of(
+    monkeypatch: pytest.MonkeyPatch, stored: bytes, written: list[list[str]]
+) -> None:
+    from server.cli import code_prs
+
+    async def listed(url: str, *_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        merged = {"merged_at": "2026-11-02T10:00:00Z", "merge_commit_sha": "a" * 40}
+        return [{"number": 4, "assignees": [{"login": "ann"}], **merged}]
+
+    cfg = repo_config(org="o", namespace="code-x", repo="org/app", github_token="tok")
+    repo = AsyncMock()
+    repo._ch.query_all.return_value = [
+        {"org": "o", "namespace": "code-x", "pr_number": 4, "merge_commit_sha": stored}
+    ]
+    monkeypatch.setattr("server.clients.github._get_list", listed)
+    monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: repo)
+    monkeypatch.setattr(code_prs, "_repo_cfg", lambda _args: cfg)
+    monkeypatch.setattr(code_prs, "connect_code_plane", AsyncMock())
+    assert await code_prs._backfill_assignees(argparse.Namespace(pages=1)) == 0
+    rows = [r for call in repo.insert_rows.await_args_list for r in call.args[1]]
+    assert [r["assignees"] for r in rows] == written
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("same", [True, False])
+async def test_a_head_is_written_only_on_the_row_of_its_own_pull_request(
+    monkeypatch: pytest.MonkeyPatch, same: bool
+) -> None:
+    """The fill asks for the head of a stored open 7, and the items sync carries the head of
+    a stored 7 onto the answered one: neither for a 7 opened at another time."""
+    from datetime import datetime
+
+    from server.clients.github import GhItem
+
+    cfg = repo_config(org="o", namespace="code-x", repo="org/app", github_token="tok")
+    at, other = datetime(2026, 11, 2, 10), datetime(2026, 10, 1, 9)
+    held = {"number": 7, "opened_at": at if same else other, "updated_at": at}
+
+    async def answered(*_a: Any, **_k: Any) -> dict[str, Any]:
+        head, base = {"sha": "e" * 40}, {"sha": "b" * 40}
+        return {"number": 7, "created_at": "2026-11-02T10:00:00Z", "head": head, "base": base}
+
+    monkeypatch.setattr("server.clients.github._get_object", answered)
+    filled = await w._fill_from_github(cfg, [held], limit=1)
+    assert [r["head_sha"] for r in filled] == (["e" * 40] if same else [])
+
+    async def items(*_a: Any, **_k: Any) -> list[GhItem]:
+        return [GhItem(7, True, "open", "", "ben", "Seven", [], at, None, None, at)]
+
+    monkeypatch.setattr("server.clients.github.github_items_since", items)
+    monkeypatch.setattr(w.settings, "code_gh_items_enabled", True)
+    repo = AsyncMock()
+    repo.get_state.return_value = ""
+    repo.pr_heads_by_number.return_value = {
+        7: {**held, "head_sha": "d" * 40, "base_sha": "c" * 40, "files": ["old.py"]}
+    }
+    keep = w.KeepOut(cfg, w.WORKER_ACTOR, Suppressor.of("o", ()))
+    await w._sync_items(cfg, repo, w.CodePrHistoryResult(), keep)
+    [row] = repo.insert_rows.await_args.args[1]
+    assert (row.get("head_sha") or "", list(row.get("files") or [])) == (
+        ("d" * 40, ["old.py"]) if same else ("", [])
+    )

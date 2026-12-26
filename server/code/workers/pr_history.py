@@ -32,7 +32,7 @@ from server.code.app.index.entry_lock import EntryLockHeld, pass_lease
 from server.code.app.pr_keep_out import WORKER_ACTOR, KeepOut
 from server.code.domain.index import git_history
 from server.core import org_registry, pg
-from server.core.datetimes import naive_utc_now
+from server.core.datetimes import naive_utc_now, to_naive_utc_second
 from server.core.errors import caller_text
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
@@ -812,6 +812,8 @@ async def _sync_items(cfg: Any, repo: Any, result: CodePrHistoryResult, keep: Ke
     # files a previous pass filled ride along instead of being blanked; a
     # pushed head is refilled by _fill_pr_heads when the mirror's tip moves.
     heads = await _carried_heads(repo, org, ns, [it.number for it in items if it.is_pr])
+    opened = {it.number: it.opened_at for it in items}
+    heads = {n: h for n, h in heads.items() if _one_pr(h, opened[n])}
     rows = [
         build_row(
             "code_gh_items",
@@ -852,6 +854,16 @@ def _head_cols(prev: dict[str, Any] | None) -> dict[str, Any]:
         "base_sha": str(prev.get("base_sha") or ""),
         "files": [str(f) for f in (prev.get("files") or [])],
     }
+
+
+def _one_pr(row: dict[str, Any], opened_at: datetime | None) -> bool:
+    """Whether the stored `row` and the forge's answer for its number are of one PR: opened
+    at one time. An entry may hold another repository's PR of that number, read before by
+    the entry's name. A side without a time does not tell them apart."""
+    held = row.get("opened_at")
+    if not held or not opened_at:
+        return True
+    return to_naive_utc_second(held) == to_naive_utc_second(opened_at)
 
 
 async def _carried_heads(
@@ -929,7 +941,7 @@ async def _fill_from_github(
 ) -> list[dict[str, Any]]:
     """One `GET /pulls/N` per row the mirror lacks (head and base only; files
     follow once the ingest fetches the head), at most `limit`, paced; a rate
-    limit stops the batch."""
+    limit stops the batch. A row of another PR (`_one_pr`) is left as it is."""
     import asyncio
 
     from server.clients.github import (
@@ -942,7 +954,7 @@ async def _fill_from_github(
     out: list[dict[str, Any]] = []
     for it in [r for r in rows if not str(r.get("head_sha") or "")][: max(0, limit)]:
         try:
-            head, base = await pr_head_and_base(
+            head, base, opened_at = await pr_head_and_base(
                 cfg.remote_repo, cfg.github_token, int(it["number"])
             )
         except RateLimited:
@@ -953,7 +965,7 @@ async def _fill_from_github(
         except GitHubError as e:
             logger.debug("code_gh_items: PR head #%s: %s", it["number"], e)
             continue
-        if head:
+        if head and _one_pr(it, opened_at):
             out.append(
                 _row_from_item(cfg.org, cfg.namespace, it, head_sha=head, base_sha=base, files=[])
             )
