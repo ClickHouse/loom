@@ -295,8 +295,9 @@ async def nearest(
 def _multiplier(shortlist: float | None, limit: int) -> float | None:
     """The fetch multiplier under which a read of `limit` rows rescores `shortlist` rows;
     None for None. Half a row over survives ClickHouse's Float32 rounding of the
-    multiplier, and ClickHouse refuses one above 1000."""
-    return None if shortlist is None else min((shortlist + 0.5) / limit, 1000.0)
+    multiplier, ClickHouse refuses one above 1000, and one below 1 would fetch fewer rows
+    than the read's `LIMIT`."""
+    return None if shortlist is None else min(max((shortlist + 0.5) / limit, 1.0), 1000.0)
 
 
 def _first_of_each_key(rows: list[dict[str, Any]], places: int) -> list[dict[str, Any]]:

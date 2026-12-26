@@ -173,8 +173,9 @@ _LEGACY_METHODS: Final[Mapping[str, str]] = {"exact": vi.BRUTE_FORCE, "codes_fir
 # How long a filter count of a namespace plans the searches that send the same filters.
 # not a setting: a stale count costs a filtered read its refill or its scan, never a row.
 _SHARE_SECONDS: Final = 60.0
-# not a setting: the namespaces a plan counts at once, and the keyed statements one
-# group's read has in flight
+# not a setting: the namespaces a plan counts at once, and the keyed statements each of a
+# group's reads has in flight (the rewrite leg runs its row and distance reads side by
+# side, each at this bound)
 _READS_AT_ONCE: Final = 8
 # The setting a clamped probe set names, and what the answer's `applied` names: the
 # clustered read's probes, which no input field sets.
