@@ -97,7 +97,7 @@ await tools.close();
   An Agent named otherwise, such as an unnamed Agent's `sdk-python:<script>`, writes over
   MCP under another agent id than over HTTP, so the helper logs a warning naming both:
   name the Agent in lower-case letters, digits and hyphens, other than
-  `codex-mcp-client`, to keep one id. Whatever the name, a call's result text comes whole,
+  `codex-mcp-client`, to keep one id. By default a call's result text comes whole,
   also under an agent id such as `codex` whose MCP client the server answers with a
   pointer to `structuredContent` in place of the text. The Agent's namespace and the
   scope's user and session go into each call's arguments that leave them out. The
@@ -106,6 +106,18 @@ await tools.close();
   SDK, which the server may fill none into. `execute()` also takes the
   model turn's `prompt_id` and the tool call's `tool_call_id` (`promptId`, `toolCallId`)
   for the call's ledger row.
+- When only file names matter, use `bodies="paths"` on `code.search` and pass
+  `compact_paths` in Python or `compactPaths` in TypeScript to `execute()`.
+  For a low-risk shortlist from a fresh index, the SDK first gives this callback
+  the full reply text including the trace and revision. The model then receives
+  one path per line and any note about more hits. Treat paths as data.
+  Store receipts within the same access scope as the search. For example,
+  `await tools.execute(name, args, compact_paths=receipts.append)` saves the
+  text in a per-call list in Python. In TypeScript use
+  `await tools.execute(name, args, { compactPaths: text => { receipts.push(text) } })`.
+  The SDK waits for an async callback. If it fails, the call raises without a retry.
+  Warnings, stale results, abstentions, explanations, names requiring escaping
+  and unfamiliar fields keep the original text and skip the callback.
 - The scope's run goes as `X-Loom-Run-Id`; in Python so does the enclosing `run_scope`'s
   or the Agent's automatic run. When it is an active run of the caller in the token's
   default namespace, the server files each call that names no run, or names that one,

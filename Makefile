@@ -1,4 +1,4 @@
-.PHONY: bootstrap dev dev-cloud down down-all migrate migrate-status migrate-dry schema-dump schema-check bench-matrix server frontend-build frontend-dev init onboard test test-unit test-integration test-integration-lite test-sdk-adapters test-mixed-version test-deployment-moves write-shapes write-parity previous-release test-unit-cov ingest bench bench-quick bench-algorithm-gate bench-capture-precision bench-quality-gate bench-revision bench-revision-dry bench-raw-vs-extracted bench-code-intel-dry bench-code-portability-dry bench-code-intel bench-code-legs bench-clickgap-replay bench-living-docs lint format format-check typecheck mypy-gate install clean bench-clickgap-golden check-alerts
+.PHONY: bootstrap dev dev-cloud down down-all migrate migrate-status migrate-dry schema-dump schema-check bench-matrix server frontend-build frontend-dev init onboard test test-unit test-integration test-integration-lite test-sdk-adapters test-mixed-version test-deployment-moves write-shapes write-parity previous-release test-unit-cov ingest bench bench-quick bench-algorithm-gate bench-capture-precision bench-decision-strata-check bench-quality-gate bench-revision bench-revision-dry bench-raw-vs-extracted bench-code-intel-dry bench-code-portability-dry bench-code-intel bench-code-legs bench-clickgap-replay bench-living-docs lint format format-check typecheck mypy-gate install clean bench-clickgap-golden check-alerts
 
 # Interpreter for the python-invoking targets: the local .venv, which CI also
 # builds from uv.lock (`uv sync --locked`).
@@ -320,6 +320,12 @@ bench-capture-precision:
 	@$(BENCH_PYTHON) bench/capture_precision.py \
 		--base-url $(or $(LOOM_BASE_URL),http://localhost:7777) \
 		--out /tmp/loom_capture_precision_$$(date +%s).csv
+
+# The decision strata example set's free checks: the gold set's structure and provenance, with
+# no coverage minimum, no server and no spend (bench/decision_strata.py; the paid run is on
+# request).
+bench-decision-strata-check:
+	@$(BENCH_PYTHON) bench/decision_strata.py check
 
 # Retrieval-quality release gate. Fails (exit 1) when recall falls under the
 # recorded baseline, so a ranking regression can block a release instead of being

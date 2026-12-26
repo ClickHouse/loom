@@ -18346,6 +18346,10 @@ export interface LiveCallResult {
   generated?: boolean;
   rewrite?: Record<string, unknown> | null;
   receipt?: LiveReceipt | null;
+  composite?: CompositeRef | null;
+  params?: Record<string, unknown> | null;
+  coverage?: Coverage | null;
+  parts?: CompositePart[] | null;
 }
 
 export interface LiveCallSource {
@@ -18388,6 +18392,26 @@ export interface LiveReceipt {
   params: Record<string, unknown>;
   params_digest: string;
   rows: number;
+}
+
+export interface CompositeRef {
+  name: string;
+  digest: string;
+  receipt?: string | null;
+}
+
+export interface CompositePart {
+  id: string;
+  kind: "search" | "fetch" | "query" | "live";
+  status: "ok" | "partial" | "cut_off" | "rate_limited" | "refused" | "unavailable" | "not_found" | "skipped";
+  reason?: string | null;
+  rewrite?: Record<string, unknown> | null;
+  coverage: Coverage;
+  receipt?: string | null;
+  elapsed_ms?: number;
+  applied?: Applied[];
+  result?: Record<string, unknown> | null;
+  truncated?: boolean;
 }
 
 export interface LiveQueryOutput {

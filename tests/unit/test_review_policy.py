@@ -140,6 +140,22 @@ def test_new_served_content_from_a_non_person_is_refused_without_a_permit(writer
         assert _refused([_next(head, value="other")], _heads(head), writer, ON)
 
 
+def test_a_labelled_row_answers_to_the_rule_of_its_target() -> None:
+    """Fails when a row stored in the derived shadow is judged by the shadow's own rule, which
+    nobody can set, or when one that says what the target serves is refused. The reverse is
+    new content: the target's readers may not read the shadow's text."""
+    head, apart = _row(), _row(namespace="ns~derived")
+    labelled = _next(head, namespace="ns~derived", input_namespaces=["elsewhere"])
+    assert rp.compared(labelled, ON) and not rp.compared(labelled, OFF)
+    assert not _refused([labelled], _heads(head), BOT, ON)
+    assert _refused([labelled], {}, BOT, ON)
+    assert _refused([{**labelled, "value": '"new"'}], _heads(head), BOT, ON)
+    assert not _refused([_next(apart, pinned=True)], _heads(apart), BOT, ON)
+    unlabelled = _next(apart, namespace="ns")
+    assert not rp.compared(unlabelled, ON)
+    assert _refused([unlabelled], _heads(apart), BOT, ON)
+
+
 def test_an_unwired_writer_seam_is_not_a_person() -> None:
     before = review_gate._writer
     review_gate.use_writer(None)
