@@ -698,8 +698,8 @@ export function startReplay({
  * younger than CLAIM_STALE_MS (by ctime) is left to its owner, as replayWrites
  * leaves it. A file written within that time is taken too when a line of it is
  * older (a spool of another token mixes ages): its old lines are counted and
- * its fresh ones stay. One directory listing, a stat each and a read of each
- * spool and claim file.
+ * its fresh ones stay. It costs a few directory listings, a stat each and a read
+ * of each spool and claim file.
  * Returns how many old spool files it took; never throws.
  */
 export function sweepExpiredSpools({ tmp = os.tmpdir(), now = Date.now() } = {}) {
@@ -717,7 +717,7 @@ export function sweepExpiredSpools({ tmp = os.tmpdir(), now = Date.now() } = {})
       if (now - st.mtimeMs >= TMP_STALE_MS) removeFile(file);
     }
     // Across files: a spool and a claim can hold one write, which is one drop. Spools go
-    // first, so restoring a claim's fresh lines never has trim count a spool's expired ones.
+    // first: trim would count a spool's expired lines when a claim's fresh ones are restored.
     const counted = new Set();
     for (const { name, file, st } of [...ownFiles(tmp, SPOOL_RE), ...ownFiles(tmp, CLAIM_RE)]) {
       // A young claim (ctime, the rename's) is a live replayer's or trim's: taking it counts its lines twice.
