@@ -24539,6 +24539,8 @@ def test_a_labelled_write_answers_to_the_required_suite_of_its_target(
         queue.tokens["labelled"] = mint_test_token(**bot, namespaces=both, roles=["writer"])
         drawn = {"value": memory_suites.TEXT, "labels": ["elsewhere"]}
         free = {"agent": "helper", "memory_key": "notes/free", **drawn}
+        source = {**free, "memory_key": memory_suites.KEY, "namespace": "elsewhere", "labels": []}
+        queue.call("memory.set", source, "labelled")
         stored = queue.call("memory.set", free, "labelled")
         assert stored["input_namespaces"] == ["elsewhere"], stored
 
@@ -24549,9 +24551,73 @@ def test_a_labelled_write_answers_to_the_required_suite_of_its_target(
         [held] = queue.call("memory.bulk_set", batch, "labelled")["skipped_checks_required"]
         assert (held["memory_key"], held["state"]) == (memory_suites.KEY, "missing"), held
 
+        copy = {"from_org": queue.org, "from_namespace": "elsewhere", "from_agent": "helper"}
+        copy |= {"to_namespace": memory_suites.NS, "target_agent": "helper"}
+        copy |= {"memory_key": memory_suites.KEY}
+        r = queue.post("memory.copy_to", copy, "labelled")
+        assert (r.status_code, r.json()["detail"]["code"]) == (409, "CHECKS_REQUIRED"), r.text
+
         queue.record(sha256_value(memory_suites.TEXT))
         stored = queue.call("memory.set", covered, "labelled")
         assert stored["input_namespaces"] == ["elsewhere"], stored
+
+
+def test_a_labelled_write_that_changes_no_served_text_answers_to_no_suite(
+    control_plane_url, mint_test_token
+) -> None:
+    """Fails when a labelled pin or restatement of the text its key serves in the target is
+    held for want of results; or when a write that repeats a labelled version its writer is
+    not served is answered otherwise than one of any other text, which would tell that
+    writer the text."""
+    text, hidden = memory_suites.TEXT, "Net revenue leaves out shipping."
+    unread = memory_suites.PREFIX + "shipping"
+    with httpx.Client(base_url=control_plane_url, timeout=60) as http:
+        queue = memory_suites._Queue(http)
+        for name, other in (("first", "elsewhere"), ("second", "apart")):
+            bot = {"org": queue.org, "subject": f"sa:{name}", "is_service_account": True}
+            names = [memory_suites.NS, other]
+            queue.tokens[name] = mint_test_token(**bot, namespaces=names, roles=["writer"])
+        served = {"agent": "helper", "memory_key": memory_suites.KEY, "value": text}
+        queue.call("memory.set", {**served, "labels": []}, "first")
+        apart = {"agent": "helper", "memory_key": unread, "value": hidden}
+        queue.call("memory.set", {**apart, "labels": ["elsewhere"]}, "first")
+        queue.publish(required=True)
+
+        for op in ("memory.set", "memory.pin"):
+            out = queue.call(op, {**served, "labels": ["elsewhere"]}, "first")
+            assert out["input_namespaces"] == ["elsewhere"], out
+        queue.call("memory.set", {**apart, "labels": ["elsewhere"]}, "first")
+        said = []
+        for value in (hidden, "Net revenue leaves out tax."):
+            for more in ({}, {"dry_run": True}, {"labels": ["apart", "elsewhere"]}):
+                body = {**apart, "value": value, "labels": ["apart"], **more}
+                r = queue.post("memory.set", body, "second")
+                said.append((r.status_code, r.json()["detail"]["code"]))
+        assert said == [(409, "CHECKS_REQUIRED")] * 6, said
+
+
+def test_an_imports_dry_run_names_the_labelled_entry_a_required_suite_holds(
+    control_plane_url, mint_test_token
+) -> None:
+    """Fails when the dry run answers that a labelled entry would be written which the import
+    then refuses for want of results."""
+    from server.memory.domain.import_keys import import_key
+
+    text = memory_suites.TEXT
+    with httpx.Client(base_url=control_plane_url, timeout=60) as http:
+        queue = memory_suites._Queue(http)
+        queue.publish(required=True, keys=(import_key(text),), prefixes=())
+        bot = {"org": queue.org, "subject": "sa:labelled", "is_service_account": True}
+        both = [memory_suites.NS, "elsewhere"]
+        queue.tokens["labelled"] = mint_test_token(**bot, namespaces=both, roles=["writer"])
+        body = {"agent": "helper", "entries": [{"value": text, "labels": ["elsewhere"]}]}
+        answers = [
+            queue.call("memory.import", {**body, "dry_run": dry}, "labelled")
+            for dry in (True, False)
+        ]
+    for out in answers:
+        [entry] = out["results"]
+        assert (entry["outcome"], entry["reason"]) == ("refused", "checks_required"), out
 
 
 def test_the_other_ops_leave_a_protected_memory(

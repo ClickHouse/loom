@@ -24,9 +24,10 @@ from server.knowledge.domain.suite_pins import Current
 from server.memory import store
 from server.memory.app import suite_holds
 from server.memory.domain import suite_gate as gate
-from server.memory.domain.admission import admit
+from server.memory.domain.admission import admit, other_names
+from server.memory.domain.labels import Pair
 from server.memory.domain.suite_gate import Check, Held, SuiteAnswer
-from server.memory.store import refusals, write_fence
+from server.memory.store import early_admission, refusals, review_gate, write_fence
 from server.memory.store import suite_gate as gate_read
 from server.memory.store.rows import MemoryRow, identity_key
 from tests.unit.test_memory_admission_point import PG_MEMORY, WRITE_FENCE, calls, function
@@ -516,18 +517,19 @@ async def test_a_derived_shadow_answers_to_the_suites_of_its_target(
 ) -> None:
     """Fails when a row stored in a derived shadow, which has no suite of its own, is asked
     about there: the required suite of the target would not hold it."""
-    read: list[str] = []
+    read: list[tuple[str, str]] = []
 
     async def _selections(_org: str, namespace: str, **_k: Any) -> list[dict[str, Any]]:
-        read.append(namespace)
+        read.append(("selections", namespace))
         cover = {"memory_keys": ["deploy_window"], "memory_key_prefixes": []}
         return [{"suite": _SUITE, "revision": _REVISION, "required": 1, **cover}]
 
     async def _counts(_org: str, namespace: str, *_a: Any, **_k: Any) -> list[dict[str, Any]]:
-        read.append(namespace)
+        read.append(("counts", namespace))
         return []
 
-    async def _no_pins(*_a: Any, **_k: Any) -> dict[str, list[str]]:
+    async def _no_pins(_org: str, namespace: str, *_a: Any, **_k: Any) -> dict[str, list[str]]:
+        read.append(("pins", namespace))
         return {}
 
     monkeypatch.setattr(suite_checks.suite_stores.suites_repo, "selections", _selections)
@@ -537,8 +539,69 @@ async def test_a_derived_shadow_answers_to_the_suites_of_its_target(
     answer = await suite_holds.read_required("o", shadow, [pair], ch=None)
     assert answer.answered == {("o", shadow, *pair)}, "asked under the name the row has"
     assert answer.checks[("o", shadow, *pair)].state == "missing"
-    assert (await suite_checks.required_cover("o", shadow)).covers("deploy_window")
-    assert read == ["ns"] * 3
+    assert read == [("selections", "ns"), ("pins", "ns"), ("counts", "ns")]
+
+
+def test_a_labelled_row_that_says_what_its_target_serves_is_not_held() -> None:
+    """Fails when a labelled pin or restatement, stored in the derived shadow, is held for the
+    text its key serves in the target already; or when the target's head is read for a row the
+    suites pass, or for one of the target itself."""
+    head = _row(value=_OLD)
+    label = {"namespace": shadow_of(head.namespace), "input_namespaces": ["elsewhere"]}
+    same, new = _next(head, pinned=1, **label), _next(head, value=_NEW, **label)
+
+    def judged(row: dict[str, Any], *heads: MemoryRow, state: str | None = "missing") -> bool:
+        answer = _answer(row, state=state)
+        listed, unanswered = gate.held([row], _heads(*heads), answer)
+        assert not unanswered
+        return bool(listed)
+
+    assert not judged(same, head) and judged(same) and judged(new, head)
+    # The reverse is new text: the target's readers may not read the shadow's.
+    apart = _row(value=_NEW, **label)
+    assert judged(_next(head, value=_NEW), head, apart)
+
+    def beside(row: dict[str, Any], answer: SuiteAnswer) -> list[Any]:
+        return other_names([row], {}, frozenset(), answer)
+
+    for held_by in (_answer(same), SuiteAnswer()):
+        assert beside(same, held_by) == [identity_key(head)]
+    for passed in ("satisfied", None):
+        assert beside(same, _answer(same, state=passed)) == []
+    unlabelled = _next(head, value=_NEW)
+    assert beside(unlabelled, _answer(unlabelled)) == []
+
+
+@pytest.mark.suite_gate
+async def test_a_text_a_hidden_version_holds_is_refused_as_any_other(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a write that repeats a version its request is not served passes, which would
+    tell the writer that text; or when one that repeats a served version is refused, or a
+    write of another text costs a read of the suites."""
+    label = {"namespace": shadow_of("ns"), "input_namespaces": ["elsewhere"]}
+    hidden = _row(value=_NEW, **label)
+    row = _next(_row(value=_OLD), value=_NEW, **{**label, "input_namespaces": ["another"]})
+    asked: list[str] = []
+
+    async def reader(org: str, namespace: str, pairs: Any, _ch: Any) -> SuiteAnswer:
+        asked.append(namespace)
+        return _answer(row)
+
+    async def rules_for(*_a: Any, **_k: Any) -> review_gate.CommitRules:
+        return review_gate.CommitRules(RULE_OFF, frozenset())
+
+    monkeypatch.setattr(gate_read, "_reader", reader)
+    monkeypatch.setattr(review_gate, "rules_for", rules_for)
+    with pytest.raises(ChecksRequiredError):
+        await early_admission.refuse_hidden_text(row, Pair(None, (hidden,), (hidden,)))
+    assert asked == [shadow_of("ns")]
+    told = _row(value=_NEW)
+    await early_admission.refuse_hidden_text(row, Pair(told, (hidden,), (told, hidden)))
+    asked.clear()
+    await early_admission.refuse_hidden_text(row, Pair(None, (_row(**label),), (hidden,)))
+    await early_admission.refuse_hidden_text(row, Pair(hidden, (), (hidden,)))
+    assert asked == []
 
 
 async def test_the_store_reads_once_a_namespace_and_never_for_a_batch_that_serves_nothing(

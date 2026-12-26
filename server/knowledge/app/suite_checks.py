@@ -14,8 +14,8 @@ recorded for documents. A case whose pinned evidence drifted is left out of the
 deciding set's counts as `results` leaves it out (`server/knowledge/app/suite_pins.py`):
 when a key is covered, one more read of the suites finds the pins of the covering
 revisions, and when a case drifted the counts statement reads the deciding set's case
-ids too. A derived shadow has no suite of its own: each read answers for it as for its
-target. Nothing here checks a role: the caller's op does."""
+ids too. A derived shadow has no suite of its own: `for_keys` and `for_documents` answer
+for it as for its target. Nothing here checks a role: the caller's op does."""
 
 from __future__ import annotations
 
@@ -167,7 +167,7 @@ async def required_cover(org: str, namespace: str, *, ch: _CHClient | None = Non
     """Which memory keys of the namespace a required suite covers, from the one
     selections statement `for_keys` reads. No counts are read: the answer says a key is
     covered, never whether a content of it is checked."""
-    heads = await suite_stores.selections(org, target_of(namespace), ch=ch)
+    heads = await suite_stores.selections(org, namespace, ch=ch)
     return Cover(
         suites.coverage((h["suite"], h["memory_keys"], h["memory_key_prefixes"]) for h in heads),
         frozenset(str(h["suite"]) for h in heads if h["required"]),
