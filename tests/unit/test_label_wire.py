@@ -106,7 +106,7 @@ def test_the_mcp_refusal_names_only_the_fields_mcp_lists() -> None:
 
 def test_a_personal_agents_mcp_refusal_names_labels_alone() -> None:
     refusal = Refusal("derivation_required", setting="label_person_writes")
-    refused = labels._refused(refusal, 16, "derived_from_run")
+    refused = labels._derivation_refused(refusal, "derived_from_run")
     assert refused.to_detail()["message"] == labels.PERSONAL_AGENT_TEXT.format(
         fields="derived_from_run"
     )

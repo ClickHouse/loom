@@ -1623,6 +1623,47 @@ async def test_a_key_is_read_under_the_namespace_alone_when_no_shadow_set_is_ser
     assert [(h["memory_key"], h["namespace"], h["version"]) for h in got] == [("k", "c", 3)]
 
 
+async def test_a_key_is_judged_under_a_capped_shadow_as_a_read_admits_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an import leaves out a derived shadow whose label sets the loader capped,
+    or judges a version there without its `input_namespaces`: a read admits that version,
+    so a re-run would not find the entry an earlier run stored there and would write it
+    again."""
+    from server.core import label_scope
+
+    entries = ["r1#0"]
+    read: list[str] = []
+
+    async def key_heads(org: str, ns: str, *_: Any, **__: Any) -> list[dict[str, Any]]:
+        read.append(ns)
+        if ns != "c~derived":
+            return []
+        head = {"memory_key": "k", "deleted": False, "head_version": 5}
+        return [
+            {
+                **head,
+                "head_label_set_id": label_scope.label_identity(entries, 0),
+                "head_input_namespaces": entries,
+            }
+        ]
+
+    async def scope(org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(
+            targets=("c",),
+            capped=frozenset({"c~derived"}),
+            org="acme",
+            admit=label_scope.AdmitContext(allowed=frozenset(entries)),
+        )
+
+    monkeypatch.setattr(memory_repo, "key_heads_across_sessions", key_heads)
+    monkeypatch.setattr(label_scope, "scope", scope)
+    body = MemoryImportInput(org="acme", namespace="c", agent="a", entries=[{"value": "x"}])
+    got = await _import_mod._key_heads(body, ["k"], None)
+    assert read == ["c", "c~derived"]
+    assert [(h["memory_key"], h["namespace"], h["version"]) for h in got] == [("k", "c~derived", 5)]
+
+
 def test_a_refused_entry_says_why_as_its_write_does() -> None:
     """Fails when a refused import entry answers its reason alone, dropping the code or
     the text the bulk result carries (a quota, the namespaces a label names)."""

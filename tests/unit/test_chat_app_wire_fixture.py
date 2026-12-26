@@ -61,7 +61,8 @@ def test_the_fake_loom_s_members_in_answer_is_the_op_s_output() -> None:
 
 def test_a_question_s_loom_object_and_its_echo_are_the_chat_route_s() -> None:
     ask, echo = WIRE["ask"], WIRE["echo"]
-    assert AskOptions.model_validate(ask).namespaces == ask["namespaces"]
+    options = AskOptions.model_validate(ask)
+    assert options.namespaces == ask["namespaces"]
     # The route echoes the audience as sent, lower-cased: the form the app keeps.
     sent = parse_audience(ask["audience"]).sent
     assert sent == ask["audience"]
@@ -71,6 +72,8 @@ def test_a_question_s_loom_object_and_its_echo_are_the_chat_route_s() -> None:
             unread_count=echo["namespaces_unread_count"],
         ),
         audience=sent,
+        # The `live` option as the question sent it, as the stream sets it.
+        live=options.live,
     )
     assert read_echo(cast(Any, answer)) == echo
     assert AssistantAskOutput.model_validate(echo).model_dump(include=set(echo)) == echo

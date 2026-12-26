@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Final
 from loom_chat_app.adapters.testing.memory import (
     DIRECT,
     LIMITS,
+    MemoryFile,
     MemoryPlatform,
     MemoryPost,
     dm_conversation,
@@ -24,6 +25,7 @@ __all__ = [
     "DIRECT",
     "LIMITS",
     "REQUIRED_CREDENTIALS",
+    "MemoryFile",
     "MemoryPlatform",
     "MemoryPost",
     "dm_conversation",

@@ -7,32 +7,50 @@ import contextlib
 import hashlib
 import json
 import logging
+import time
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from server.auth import authz
 from server.auth.fail_closed import note_answered_unverified
 from server.auth.fanout import namespaces_to_search
+from server.clients._http_errors import (
+    ConfigurationRefused,
+    CredentialsRefused,
+    provider_refusal,
+    refused_key,
+)
+from server.clients._retry import last_failure
 from server.core import ch_params, governance_journal, pg
 from server.core.background import bounded_gather
 from server.core.cursors import decode_cursor as _decode_cursor
 from server.core.cursors import encode_cursor as _encode_cursor
 from server.core.datetimes import naive_utc_now, to_naive_utc
+from server.core.error_summary import error_summary
 from server.core.errors import (
     AuthInsufficientError,
+    EgressRefused,
+    GatewayRequiredError,
     NotFoundError,
     OverloadedError,
+    ProviderRefusedError,
+    ProviderUnavailableError,
+    RetryBudgetExhaustedError,
     ValidationError,
 )
+from server.core.hashing import sha256_text
 from server.core.listed_names import quoted_name
+from server.core.log_every import LogEvery
 from server.core.naming import SENTINEL, named
 from server.core.past_time import CLOCK_MARGIN_S
 from server.core.pg_lease import PublicationPending
 from server.core.read_envelope import CoverageView, fanout_coverage
 from server.embedding import get_embedder
-from server.embedding.documents import document_vector
+from server.embedding._provider import EmbedderInputTooLarge
+from server.embedding.documents import document_vectors
+from server.embedding.outage import PROBE_TEXT, refused_text
 from server.erasure.app import handlers as erasure_handlers
 from server.erasure.app import ledger_reads
 from server.erasure.app.saga_steps import SESSION_STEPS
@@ -107,6 +125,8 @@ from server.knowledge.domain.session_refs import (
     parse_ref,
 )
 from server.knowledge.store import pg_threads, session_lexical
+from server.llm import customer
+from server.memory.app import after_write
 from server.memory.app.provenance import session_owner, writer_actor
 from server.memory.domain.sensitivity import (
     listed_text,
@@ -114,7 +134,7 @@ from server.memory.domain.sensitivity import (
     without_high,
 )
 from server.observability.budget_shape import note_budget_shape
-from server.observability.genai import staged
+from server.observability.genai import staged, uncached
 from server.observability.otel import traced
 from server.operations.base import Role
 from server.operations.read_projection import project_rows
@@ -141,6 +161,9 @@ SaveRefusal = Literal[
 # Why search never embeds a turn ("" when it does): `ConversationAppendOutput.not_indexed`.
 NeverEmbedded = Literal["", "role", "high_sensitivity"]
 
+# How the repair walk's embed of a turn went (`finish_turn_embedding`).
+TurnEmbedding = Literal["embedded", "failed", "left"]
+
 
 async def _never_embedded_reason(role: str, content: str) -> NeverEmbedded:
     """Why search never embeds this turn: "role" for a system or tool turn,
@@ -163,10 +186,7 @@ class _LiveTurn(NamedTuple):
 
 
 async def _read_duplicate(
-    conversation_repo: Any,
-    input: ConversationAppendInput,
-    msg_id: str,
-    msg_ts: datetime,
+    conversation_repo: Any, key: TurnKey, user_id: str, msg_ts: datetime
 ) -> tuple[ConversationAppendOutput, _LiveTurn | None]:
     """The reply to a re-sent append or import of a msg_id that already landed, judged on
     the stored turn rather than the re-sent text, and that turn when it is live.
@@ -178,33 +198,72 @@ async def _read_duplicate(
     wrote it."""
     with traced("ch.query.conversation_message_state"):
         message = await conversation_repo.message_state(
-            input.org, input.namespace, input.agent, input.thread_id, msg_id, user_id=input.user_id
+            key.org, key.namespace, key.agent, key.thread_id, key.msg_id, user_id=user_id
         )
     if message is None or message.tombstoned:
         ts = msg_ts if message is None else to_naive_utc(message.ts)
-        return ConversationAppendOutput(msg_id=msg_id, ts=ts, stored=False, reason="deleted"), None
+        reply = ConversationAppendOutput(msg_id=key.msg_id, ts=ts, stored=False, reason="deleted")
+        return reply, None
     with traced("ch.query.conversation_embedding_state"):
         embedding = await conversation_repo.embedding_state(
-            input.org,
-            input.namespace,
-            input.agent,
-            input.thread_id,
-            msg_id,
+            key.org,
+            key.namespace,
+            key.agent,
+            key.thread_id,
+            key.msg_id,
             user_id=message.user_id,
             embedding_model=get_embedder().model_name,
             role=message.role,
-            content=message.content,
+            content_sha256=sha256_text(message.content),
         )
     never_embedded = await _never_embedded_reason(message.role, message.content)
     has_vector = embedding.key_current > 0 and embedding.key_other_agent == 0
     reply = ConversationAppendOutput(
-        msg_id=msg_id,
+        msg_id=key.msg_id,
         ts=to_naive_utc(message.ts),
         reason="duplicate",
         indexed=has_vector,
-        not_indexed="" if has_vector else (never_embedded or "embed_failed"),
+        not_indexed=(
+            ""
+            if has_vector
+            else (never_embedded or await _unindexed(key.org, embedding, message.ts))
+        ),
     )
     return reply, _LiveTurn(message, embedding, never_embedded)
+
+
+async def _unindexed(
+    org: str, embedding: StoredEmbedding, ts: datetime
+) -> Literal["pending", "embed_failed"]:
+    """Why an embeddable live turn holds no vector: "embed_failed" when it has a row under
+    the current embedder or a vector of another model (which a re-embed replaces, not the
+    walk); otherwise as a new turn's answer says (`_after_answer_state`), its own store
+    still due while it is younger than `STORE_GRACE_S`."""
+    if embedding.version_ts is not None or embedding.key_any_vector:
+        return "embed_failed"
+    young = to_naive_utc(ts) > naive_utc_now() - timedelta(seconds=STORE_GRACE_S)
+    return await _after_answer_state(org, ts, store_due=young)
+
+
+async def _after_answer_state(
+    org: str, ts: datetime, *, store_due: bool
+) -> Literal["pending", "embed_failed"]:
+    """What a turn stored at `ts` with no vector answers: `embed_failed` while `org`'s model
+    calls are switched off, which fails its embed and which the repair walk passes over;
+    otherwise `pending` while its own store after the answer may still land (`store_due`) or
+    the repair walk is on and `ts` is inside its window, and `embed_failed` past both."""
+    from server.settings import settings
+
+    try:
+        if await customer.switched_off(org):
+            return "embed_failed"
+    except customer.SwitchUnread:
+        pass  # an unread switch holds the repair walk, which embeds the turn once it is read
+    window = timedelta(seconds=settings.conversation_embed_repair_window_seconds)
+    reached = to_naive_utc(ts) > naive_utc_now() - window
+    if store_due or (settings.conversation_embed_repair_enabled and reached):
+        return "pending"
+    return "embed_failed"
 
 
 async def namespace_recording_enabled(org: str, namespace: str) -> bool:
@@ -334,134 +393,193 @@ def _raise_embedding_key_conflict(thread_id: str, msg_id: str) -> Any:
     )
 
 
+class _Stored(NamedTuple):
+    """A store's reply, and whether it wrote the turn's embedding row: not for a turn
+    deleted meanwhile, nor, for a store that guards one (`guard_existing_vector`), for a key
+    that already holds a vector of this model or another owner's row."""
+
+    reply: ConversationAppendOutput
+    wrote: bool
+
+
 async def _store_turn_embedding(
     conversation_repo: Any,
-    msg_row: Any,
-    input: ConversationAppendInput,
-    msg_id: str,
-    msg_ts: datetime,
+    msg_row: MessageInsert,
+    embedded: EmbeddedTurn,
+) -> _Stored:
+    """Persist `embedded`, the vector of turn `msg_row`, under the thread lock unless the
+    message was deleted mid-embed, and only where the key holds no vector of this model and
+    no other owner's row."""
+    lock = conversation_repo.saved_message_write_lock
+    async with lock(msg_row.org, msg_row.namespace, msg_row.thread_id):
+        return await _store_locked(
+            conversation_repo,
+            msg_row,
+            embedded,
+            guard_existing_vector=True,
+            content_sha256=sha256_text(msg_row.content),
+        )
+
+
+async def _store_locked(
+    conversation_repo: Any,
+    msg_row: MessageInsert,
     embedded: EmbeddedTurn,
     *,
-    guard_existing_vector: bool = False,
-) -> ConversationAppendOutput:
-    """Persist `embedded` under the thread lock unless the message was deleted mid-embed."""
-    async with conversation_repo.saved_message_write_lock(
-        input.org, input.namespace, input.thread_id
-    ):
-        with traced("ch.query.conversation_message_exists"):
-            live = await conversation_repo.message_exists(
-                input.org, input.namespace, input.agent, input.thread_id, msg_id, live_only=True
+    guard_existing_vector: bool,
+    content_sha256: str,
+) -> _Stored:
+    """`_store_turn_embedding` once its thread's lock is held; `content_sha256` is
+    `sha256_text` of the turn's content, which the guard compares."""
+    org, namespace, agent = msg_row.org, msg_row.namespace, msg_row.agent
+    thread_id, msg_id, msg_ts = msg_row.thread_id, msg_row.msg_id, msg_row.ts
+    assert msg_ts is not None, "a stored turn carries its own ts"
+    with traced("ch.query.conversation_message_exists"):
+        live = await conversation_repo.message_exists(
+            org, namespace, agent, thread_id, msg_id, live_only=True
+        )
+    if not live:
+        await conversation_repo.tombstone_embedding_if_message_gone(
+            org, namespace, agent, thread_id, msg_id
+        )
+        reply = ConversationAppendOutput(msg_id=msg_id, ts=msg_ts, stored=False, reason="deleted")
+        return _Stored(reply, wrote=False)
+    should_store = True
+    has_vector = embedded.dim > 0
+    if guard_existing_vector:
+        with traced("ch.query.conversation_embedding_state"):
+            existing = await conversation_repo.embedding_state(
+                org,
+                namespace,
+                agent,
+                thread_id,
+                msg_id,
+                user_id=msg_row.user_id,
+                embedding_model=embedded.model,
+                role=msg_row.role,
+                content_sha256=content_sha256,
             )
-        if not live:
-            await conversation_repo.tombstone_embedding_if_message_gone(
-                input.org, input.namespace, input.agent, input.thread_id, msg_id
+        if existing.key_other_agent > 0:
+            _raise_embedding_key_conflict(thread_id, msg_id)
+        should_store = (
+            existing.current == 0 and existing.key_current == 0 and existing.key_foreign == 0
+        )
+        if not should_store:
+            # A concurrent write stored this key's row first: report the vector it holds.
+            has_vector = existing.key_current > 0
+        if should_store and existing.version_ts is not None:
+            ver = to_naive_utc(existing.version_ts)
+            if to_naive_utc(msg_row.ts) < ver:
+                msg_row = msg_row.model_copy(update={"ts": ver})
+    # A save or unsave can finish while embedding runs. Read the live saved owner under the
+    # lock before writing so we never resurrect an unsaved row.
+    with traced("ch.query.conversation_saved_owner"):
+        owner = await conversation_repo.saved_message_owner(
+            org, namespace, agent, thread_id, msg_id
+        )
+    if msg_row.is_saved and owner is None:
+        msg_row = msg_row.model_copy(update={"is_saved": False, "saved_at": None})
+    if should_store:
+        await _store_embedding(msg_row, embedded)
+    if owner is not None:
+        key = TurnKey(org, namespace, agent, thread_id, msg_id)
+        await _mark_saved(key, owner, tables=("loom.conversation_embeddings",))
+        if pg.enabled():
+            # The head's ts rises to this row's, so the retention walk keeps it while the
+            # row lives; its publication changes nothing else, and the delivery pass lands
+            # it if this send does not.
+            held = await state_saves.claim(
+                key.org,
+                key.namespace,
+                (key.thread_id, key.agent, key.msg_id),
+                ts=msg_row.ts or msg_ts,
+                user_id=owner,
             )
-            return ConversationAppendOutput(
-                msg_id=msg_id, ts=msg_ts, stored=False, reason="deleted"
-            )
-        should_store = True
-        has_vector = embedded.dim > 0
-        if guard_existing_vector:
-            with traced("ch.query.conversation_embedding_state"):
-                existing = await conversation_repo.embedding_state(
-                    input.org,
-                    input.namespace,
-                    input.agent,
-                    input.thread_id,
-                    msg_id,
-                    user_id=msg_row.user_id,
-                    embedding_model=embedded.model,
-                    role=msg_row.role,
-                    content=msg_row.content,
-                )
-            if existing.key_other_agent > 0:
-                _raise_embedding_key_conflict(input.thread_id, msg_id)
-            should_store = (
-                existing.current == 0 and existing.key_current == 0 and existing.key_foreign == 0
-            )
-            if not should_store:
-                # A concurrent write stored this key's row first: report the vector it holds.
-                has_vector = existing.key_current > 0
-            if should_store and existing.version_ts is not None:
-                ver = to_naive_utc(existing.version_ts)
-                if to_naive_utc(msg_row.ts) < ver:
-                    msg_row = msg_row.model_copy(update={"ts": ver})
-        # A save or unsave can finish while embedding runs. Read the live saved
-        # owner under the lock before writing so we never resurrect an unsaved row.
-        with traced("ch.query.conversation_saved_owner"):
-            owner = await conversation_repo.saved_message_owner(
-                input.org, input.namespace, input.agent, input.thread_id, msg_id
-            )
-        if msg_row.is_saved and owner is None:
-            msg_row = msg_row.model_copy(update={"is_saved": False, "saved_at": None})
-        if should_store:
-            await _store_embedding(msg_row, embedded)
-        if owner is not None:
-            key = _TurnKey(input.org, input.namespace, input.agent, input.thread_id, msg_id)
-            await _mark_saved(key, owner, tables=("loom.conversation_embeddings",))
-            if pg.enabled():
-                # The head's ts rises to this row's, so the retention walk keeps it while
-                # the row lives; its publication changes nothing else, and the delivery
-                # pass lands it if this send does not.
-                held = await state_saves.claim(
-                    key.org,
-                    key.namespace,
-                    (key.thread_id, key.agent, key.msg_id),
-                    ts=msg_row.ts or msg_ts,
-                    user_id=owner,
-                )
-                with contextlib.suppress(PublicationPending):
-                    await state_publish.send(held or [])
-    return ConversationAppendOutput(
+            with contextlib.suppress(PublicationPending):
+                await state_publish.send(held or [])
+    reply = ConversationAppendOutput(
         msg_id=msg_id,
         ts=msg_ts,
         indexed=has_vector,
         not_indexed="" if has_vector else "embed_failed",
     )
+    return _Stored(reply, wrote=should_store)
 
 
 async def _replay_import_turn(
     conversation_repo: Any,
-    input: ConversationAppendInput,
-    msg_id: str,
+    key: TurnKey,
+    user_id: str,
     msg_ts: datetime,
     *,
     now: datetime,
     retention_days: int | None = None,
 ) -> ConversationAppendOutput:
-    """Finish any missing embedding when an imported turn already landed (e.g.
-    cancelled between message insert and embedding write), using stored content
-    and ownership while preserving deletion, retention, and sensitivity checks."""
-    reply, live = await _read_duplicate(conversation_repo, input, msg_id, msg_ts)
-    if live is None or live.never_embedded:
+    """Finish any missing embedding when a turn already landed (an import cancelled between
+    message insert and embedding write, an append whose embedding did not land after its
+    answer), using stored content and ownership while preserving deletion, retention, and
+    sensitivity checks."""
+    reply, owed = await _owed_vector(
+        conversation_repo, key, user_id, msg_ts, now=now, retention_days=retention_days
+    )
+    if owed is None:
         return reply
+    out = (await _embed_and_store(conversation_repo, key, owed)).reply
+    if not out.stored:
+        return out
+    return out.model_copy(update={"reason": "duplicate"})
+
+
+async def _owed_vector(
+    conversation_repo: Any,
+    key: TurnKey,
+    user_id: str,
+    msg_ts: datetime,
+    *,
+    now: datetime,
+    retention_days: int | None = None,
+) -> tuple[ConversationAppendOutput, StoredMessage | None]:
+    """The reply to a re-sent turn (`_read_duplicate`), and the stored turn when it still
+    owes its vector: live, of a kind that is embedded (not high, system or tool), inside
+    retention, and with no vector of this model and no other owner's row under its key."""
+    reply, live = await _read_duplicate(conversation_repo, key, user_id, msg_ts)
+    if live is None or live.never_embedded:
+        return reply, None
     stored, emb = live.message, live.embedding
-    stored_ts = to_naive_utc(stored.ts)
     if retention_days is None:
-        retention_days = await _conversation_retention_days(input.org, input.namespace)
-    if retention_days > 0 and stored_ts < now - timedelta(days=retention_days):
+        retention_days = await _conversation_retention_days(key.org, key.namespace)
+    if retention_days > 0 and to_naive_utc(stored.ts) < now - timedelta(days=retention_days):
         # Retention removes this turn, so a missing vector is not finished: no embedding
         # row may outlive the turn.
-        return reply
+        return reply, None
     if emb.key_other_agent > 0:
-        _raise_embedding_key_conflict(input.thread_id, msg_id)
+        _raise_embedding_key_conflict(key.thread_id, key.msg_id)
     if emb.current > 0 or emb.key_current > 0 or emb.key_foreign > 0:
         # The key already has its row; the reply says whether it holds a vector.
-        return reply
+        return reply, None
+    return reply, stored
 
+
+async def _embed_and_store(
+    conversation_repo: Any, key: TurnKey, stored: StoredMessage, *, hold: bool = False
+) -> _Stored:
+    """Embed the stored turn `stored` and store its row (`_store_turn_embedding`); `hold` as
+    `_embed_turns` takes it."""
     embedded = await _embed_turn(
         stored.content,
-        org=input.org,
-        namespace=input.namespace,
-        thread_id=input.thread_id,
-        msg_id=msg_id,
+        org=key.org,
+        namespace=key.namespace,
+        thread_id=key.thread_id,
+        msg_id=key.msg_id,
+        hold=hold,
     )
+    stored_ts = to_naive_utc(stored.ts)
     replay_row = conversation_repo.MessageInsert(
-        org=input.org,
-        namespace=input.namespace,
-        agent=input.agent,
-        thread_id=input.thread_id,
-        msg_id=msg_id,
+        org=key.org,
+        namespace=key.namespace,
+        agent=key.agent,
+        thread_id=key.thread_id,
+        msg_id=key.msg_id,
         role=stored.role,
         content=stored.content,
         user_id=stored.user_id,
@@ -471,18 +589,7 @@ async def _replay_import_turn(
         ts=stored_ts,
         writer=stored.writer,
     )
-    out = await _store_turn_embedding(
-        conversation_repo,
-        replay_row,
-        input,
-        msg_id,
-        stored_ts,
-        embedded,
-        guard_existing_vector=True,
-    )
-    if not out.stored:
-        return out
-    return out.model_copy(update={"reason": "duplicate"})
+    return await _store_turn_embedding(conversation_repo, replay_row, embedded)
 
 
 def _resolve_append_ts(ts: datetime | None, now: datetime) -> datetime:
@@ -555,6 +662,7 @@ async def _append_turn(
         writer=session_owner(),
     )
 
+    key = TurnKey(input.org, input.namespace, input.agent, input.thread_id, msg_id)
     # For identity-deduped imports, serialize check + insert under the thread
     # lock so two concurrent callers cannot both observe absent and both retry
     # with once_per_identity=False.
@@ -578,7 +686,7 @@ async def _append_turn(
                             user_id=input.user_id,
                             embedding_model=get_embedder().model_name,
                             role=input.role,
-                            content=input.content,
+                            content_sha256=sha256_text(input.content),
                         )
                     # Decided under the thread lock, before this turn is written: a
                     # peer's different turn whose vector is still on its way counts.
@@ -590,8 +698,8 @@ async def _append_turn(
         if already:
             return await _replay_import_turn(
                 conversation_repo,
-                input,
-                msg_id,
+                key,
+                input.user_id,
                 msg_ts,
                 now=now,
                 retention_days=retention_days,
@@ -608,7 +716,7 @@ async def _append_turn(
         if already:
             # A re-sent append writes nothing and repairs nothing; it answers at this
             # call's time.
-            reply, _ = await _read_duplicate(conversation_repo, input, msg_id, msg_ts)
+            reply, _ = await _read_duplicate(conversation_repo, key, input.user_id, msg_ts)
             return reply.model_copy(update={"ts": msg_ts})
         if expired:
             return ConversationAppendOutput(
@@ -622,40 +730,226 @@ async def _append_turn(
             )
         return ConversationAppendOutput(msg_id=msg_id, ts=msg_ts, not_indexed=never_embedded)
 
-    if once_per_identity:
-        embedded = await _embed_turn(
-            input.content,
-            org=input.org,
-            namespace=input.namespace,
-            thread_id=input.thread_id,
-            msg_id=msg_id,
+    if not once_per_identity:
+        # The answer waits for the message row alone; its vector follows it.
+        await _insert_message_row(
+            conversation_repo, msg_row, input, msg_id, once_per_identity=False
         )
-    else:
-        _, embedded = await asyncio.gather(
-            _insert_message_row(conversation_repo, msg_row, input, msg_id, once_per_identity=False),
-            _embed_turn(
-                input.content,
-                org=input.org,
-                namespace=input.namespace,
-                thread_id=input.thread_id,
-                msg_id=msg_id,
-            ),
-        )
-    return await _store_turn_embedding(
-        conversation_repo,
-        msg_row,
-        input,
-        msg_id,
-        msg_ts,
-        embedded,
-        guard_existing_vector=once_per_identity,
+        queued = _embed_after_answer(conversation_repo, msg_row)
+        state = await _after_answer_state(input.org, msg_ts, store_due=queued)
+        return ConversationAppendOutput(msg_id=msg_id, ts=msg_ts, not_indexed=state)
+    embedded = await _embed_turn(
+        input.content,
+        org=input.org,
+        namespace=input.namespace,
+        thread_id=input.thread_id,
+        msg_id=msg_id,
     )
+    return (await _store_turn_embedding(conversation_repo, msg_row, embedded)).reply
+
+
+# not a setting: how many times a thread's stores after the answer take its lock, each
+# waiting the lock's own wait (`LOCK_WAIT_S` of the conversation store), before they leave
+# their turns to the repair walk; no caller waits for them
+_STORE_LOCK_TAKES = 4
+# not a setting: the turns of one thread embedded together and stored under one take of its
+# lock; a turn's store sends about four statements, so a take holds the lock a few seconds
+# on a remote ClickHouse, and the lock is free while the next batch is embedded, where a
+# save, unsave or delete waiting on it can take it
+_STORE_BATCH = 10
+# not a setting: the turns this process holds for their vectors after the answer, over every
+# thread; a turn past it is left to the repair walk
+_QUEUED_MAX = 1_000
+# not a setting: how long after its first turn a thread's queue takes more; a later turn
+# starts a queue of its own, so no task carries a long run of turns on its first request's
+# context and write deadline
+_QUEUE_JOIN_S = 30.0
+# not a setting: the age by which a turn's own store after the answer has usually landed;
+# the repair walk takes a turn older than this, and a turn this young with no embedding row
+# answers `pending` while its org's model calls are on, whether the walk runs or not
+STORE_GRACE_S = 300
+
+
+class _Queued(NamedTuple):
+    """An appended turn waiting for its vector: its row, holding no more of its text than
+    the embed reads (`EMBEDDED_EXCERPT_CHARS`), and `sha256_text` of its whole content,
+    which the store of a failed embed compares."""
+
+    row: MessageInsert
+    content_sha256: str
+
+
+@dataclass(eq=False)
+class _ThreadQueue:
+    """The turns of one thread waiting for their vectors, when its first was queued
+    (`time.monotonic`), and the task storing them."""
+
+    turns: list[_Queued]
+    started: float = field(default_factory=time.monotonic)
+    task: asyncio.Task[Any] | None = None
+
+
+# The queue a turn may join: its thread's, for the identity its model call names, since one
+# call carries one identity (`customer.attribution`).
+_joinable: dict[tuple[str, str, str, customer.Attribution], _ThreadQueue] = {}
+# Every queue whose task has not ended, which `_QUEUED_MAX` counts.
+_live: set[_ThreadQueue] = set()
+# The turns `_QUEUED_MAX` turned away, logged at most once a minute.
+_turned_away = LogEvery(60.0)
+
+
+def _not_stored(row: MessageInsert, why: str) -> None:
+    """The line of a turn whose vector after the answer was not stored."""
+    log.warning(
+        "conversation turn (org=%s ns=%s thread=%s msg=%s): its vector was not stored: %s",
+        row.org,
+        row.namespace,
+        row.thread_id,
+        row.msg_id,
+        why,
+    )
+
+
+def _embed_after_answer(conversation_repo: Any, msg_row: MessageInsert) -> bool:
+    """Queue an appended turn for its vector after the answer; whether it was queued. One
+    task a queue (`after_write.schedule`) embeds its turns `_STORE_BATCH` at a time, one
+    provider call a batch, and stores each batch under one take of the thread's lock, so a
+    burst of turns on one thread takes the lock once a batch, not once a turn; a turn joins
+    its thread's queue for `_QUEUE_JOIN_S` after the queue's first. A turn whose vector does
+    not land, one past `_QUEUED_MAX` included, is left to the repair walk
+    (`server.knowledge.workers.conversation_embed_repair`)."""
+    if _queued() >= _QUEUED_MAX:
+        if (since := _turned_away.count("turned_away")) is not None:
+            turned_away = since["turned_away"]
+            _not_stored(
+                msg_row,
+                f"{_QUEUED_MAX} turns queued; {turned_away} turned away since the last line",
+            )
+        return False
+    excerpt = msg_row.content[:EMBEDDED_EXCERPT_CHARS]
+    turn = _Queued(
+        msg_row.model_copy(update={"content": excerpt, "reasoning": "", "metadata": "{}"}),
+        sha256_text(msg_row.content),
+    )
+    key = (msg_row.org, msg_row.namespace, msg_row.thread_id, customer.attribution())
+    queue = _joinable.get(key)
+    if queue is not None and _draining(queue) and time.monotonic() - queue.started < _QUEUE_JOIN_S:
+        queue.turns.append(turn)
+        return True
+    queue = _ThreadQueue([turn])
+    _joinable[key] = queue
+    _live.add(queue)
+    queue.task = after_write.schedule(
+        _store_queued(conversation_repo, key, queue), name="loom-conversation-embed"
+    )
+    return True
+
+
+def _draining(queue: _ThreadQueue) -> bool:
+    """Whether `queue`'s task is still running on this loop, so a turn it is given is
+    stored."""
+    task = queue.task
+    return task is not None and not task.done() and task.get_loop() is asyncio.get_running_loop()
+
+
+def _queued() -> int:
+    return sum(len(q.turns) for q in _live if _draining(q))
+
+
+async def _store_queued(
+    conversation_repo: Any, key: tuple[str, str, str, customer.Attribution], queue: _ThreadQueue
+) -> None:
+    """Embed `queue`'s turns, a batch in one provider call, and store each batch, until the
+    queue is empty."""
+    org, namespace, thread_id, _ = key
+    thread = (org, namespace, thread_id)
+    try:
+        while queue.turns:
+            # A batch stays queued until it is stored, so `_QUEUED_MAX` counts it.
+            batch = queue.turns[:_STORE_BATCH]
+            embedded = await _embed_turns(
+                [turn.row.content for turn in batch],
+                org=org,
+                namespace=namespace,
+                thread_id=thread_id,
+                msg_ids=[turn.row.msg_id for turn in batch],
+            )
+            await _store_batch(conversation_repo, thread, list(zip(batch, embedded, strict=True)))
+            del queue.turns[: len(batch)]
+    finally:
+        if queue.turns:  # the task stopped early: the repair walk stores the rest
+            log.warning(
+                "conversation thread (org=%s ns=%s thread=%s): %d turn(s) left without a "
+                "vector: the task stopped",
+                org,
+                namespace,
+                thread_id,
+                len(queue.turns),
+            )
+        _live.discard(queue)
+        if _joinable.get(key) is queue:
+            del _joinable[key]
+
+
+async def _store_batch(
+    conversation_repo: Any,
+    thread: tuple[str, str, str],
+    batch: list[tuple[_Queued, EmbeddedTurn]],
+) -> None:
+    """Store `batch`'s vectors under one take of the thread's lock, taken again while it
+    stays busy; a retake after a lost lease rewrites what the lost take wrote, which the
+    table's replacing key keeps once. A failed embed's row is stored only where no vector is
+    (`guard_existing_vector`), so it never replaces one the repair walk stored meanwhile; a
+    vector needs no such read. One turn's failure leaves the others to store; a lock still
+    busy after the last take, or one that fails otherwise, leaves the batch to the repair
+    walk."""
+    for take in range(1, _STORE_LOCK_TAKES + 1):
+        try:
+            async with conversation_repo.saved_message_write_lock(*thread):
+                for (row, content_sha256), embedded in batch:
+                    try:
+                        await _store_locked(
+                            conversation_repo,
+                            row,
+                            embedded,
+                            guard_existing_vector=embedded.dim == 0,
+                            content_sha256=content_sha256,
+                        )
+                    except Exception as e:  # noqa: BLE001 — one turn's failure leaves the rest
+                        _not_stored(row, error_summary(e))
+            return
+        except Exception as e:  # noqa: BLE001 — the lock failed: the repair walk embeds the batch
+            if isinstance(e, conversation_repo.ThreadLockBusy) and take < _STORE_LOCK_TAKES:
+                continue
+            for (row, _), _ in batch:
+                _not_stored(row, error_summary(e))
+            return
+
+
+async def finish_turn_embedding(key: TurnKey) -> TurnEmbedding:
+    """Embed a stored turn that holds no vector row under the current embedder, as a
+    replayed import does (`_replay_import_turn`): `embedded` when it stored the turn's
+    vector, `failed` when it stored a failed embed's row, and `left` when it stored nothing
+    (the turn deleted, expired or never embedded, or its key given a vector or another
+    owner's row meanwhile, before or during the embed). The repair walk's entry point: an
+    embed failure that is not the turn's own is raised (`EMBED_HOLDS`), not stored."""
+    from server.knowledge.store import conversations as conversation_repo
+
+    now = naive_utc_now()
+    _, owed = await _owed_vector(conversation_repo, key, user_id=SENTINEL, msg_ts=now, now=now)
+    if owed is None:
+        return "left"
+    done = await _embed_and_store(conversation_repo, key, owed, hold=True)
+    if not done.wrote:
+        return "left"
+    return "embedded" if done.reply.indexed else "failed"
 
 
 async def handle_conversation_append(
     input: ConversationAppendInput,
 ) -> ConversationAppendOutput:
-    """Insert one message row, then its embedding row once the message landed."""
+    """Insert one message row and answer; its vector is stored after the answer
+    (`_embed_after_answer`)."""
     return await _append_turn(input)
 
 
@@ -667,45 +961,171 @@ async def handle_conversation_import(
 
 
 class EmbeddedTurn(NamedTuple):
-    """One turn's embed: the text embedded, its vector, the model that built it, and
-    the error when it failed (no vector, `dim` 0)."""
+    """One turn's embed: the text embedded, its vector, the model that built it, the error
+    when it failed (no vector, `dim` 0), and whether, under `hold`, the failure is the
+    text's own (`_held_by`), which is not tried again (`own`)."""
 
     excerpt: str
     vector: list[float]
     dim: int
     model: str
     error: str
+    own: bool = False
 
 
 async def _embed_turn(
-    content: str, *, org: str, namespace: str, thread_id: str, msg_id: str
+    content: str,
+    *,
+    org: str,
+    namespace: str,
+    thread_id: str,
+    msg_id: str,
+    hold: bool = False,
 ) -> EmbeddedTurn:
-    """Embed a turn's first `EMBEDDED_EXCERPT_CHARS` characters. Fail-open: a failed
-    embed returns no vector and the error. The caller checks `reads_high` first: a
-    turn that reads as high is never embedded."""
+    """Embed one turn as `_embed_turns` does."""
+    (embedded,) = await _embed_turns(
+        [content], org=org, namespace=namespace, thread_id=thread_id, msg_ids=[msg_id], hold=hold
+    )
+    return embedded
+
+
+# The failures an embed with `hold` (the repair walk's) raises rather than store a failed
+# row: the walk stops on the turn, passes its org over (model calls switched off), or leaves
+# its identity or org for a later pass (`conversation_embed_repair._embed_once`).
+EMBED_HOLDS: tuple[type[Exception], ...] = (
+    ProviderUnavailableError,
+    ProviderRefusedError,
+    CredentialsRefused,
+    EgressRefused,
+    GatewayRequiredError,
+    *customer.HOLDS,
+)
+
+
+async def _held_by(e: Exception, embedder: Any) -> Exception | None:
+    """None when the turns' own texts are the cause of the embed's failure `e`: the embedder
+    refused one as too long, or the provider refused a text (`refused_text`) or did not
+    answer the call after its retries (one text can draw a 5xx or a timeout every time), and
+    then embeds a probe. Otherwise the failure to raise in its place: the probe's
+    (`_probe`), or `e` as every call meets it (`_hold`), with no probe for a provider
+    shedding calls (`_shedding`)."""
+    if isinstance(e, EmbedderInputTooLarge):
+        return None
+    if not _shedding(e) and (refused_text(e) or isinstance(e, ProviderUnavailableError)):
+        return await _probe(embedder)
+    return _hold(e)
+
+
+def _shedding(e: Exception) -> bool:
+    """Whether `e` says the provider is shedding calls: past this server's retry share
+    (`RetryBudgetExhaustedError`) or rate limited (a 429 after the retries). A probe it
+    answers then says nothing of the texts."""
+    status = getattr(getattr(last_failure(e), "response", None), "status_code", None)
+    return isinstance(e, RetryBudgetExhaustedError) or status == 429
+
+
+async def _probe(embedder: Any) -> Exception | None:
+    """None when the provider embeds `PROBE_TEXT`: the texts of the call it failed were the
+    cause. Otherwise the probe's failure as every call meets it (`_hold`)."""
+    try:
+        with uncached():  # a vector cached by an earlier probe would answer for it
+            await embedder.embed_many([PROBE_TEXT])
+    except Exception as e:  # noqa: BLE001 — a failed probe says nothing of the texts
+        return _hold(e)
+    return None
+
+
+def _hold(e: Exception) -> Exception:
+    """`e` as a failure every turn of a call meets, one of `EMBED_HOLDS`: a refused key
+    (`refused_key`), any other refusal of the deployment's key, model or account
+    (`provider_refusal`), `e` itself when it is one, or, for any other failure (a 401 for
+    the bearer mode's workload token, whose next call reads the token again; an answer with
+    no vector), the embedder unavailable."""
+    if refused := refused_key(e):
+        return CredentialsRefused(refused)
+    if isinstance(e, ConfigurationRefused):
+        return provider_refusal(e)
+    if isinstance(e, EMBED_HOLDS):
+        return e
+    # Named by its status or type alone: a provider's message can quote part of the key.
+    status = getattr(getattr(e, "response", None), "status_code", None)
+    what = f"HTTP {status}" if status else type(e).__name__
+    return ProviderUnavailableError(f"the embedder failed: {what}")
+
+
+async def _embed_turns(
+    contents: list[str],
+    *,
+    org: str,
+    namespace: str,
+    thread_id: str,
+    msg_ids: list[str],
+    hold: bool = False,
+) -> list[EmbeddedTurn]:
+    """Embed each of one thread's turns, up to its first `EMBEDDED_EXCERPT_CHARS`
+    characters, in one provider call. Fail-open: a failed call returns its turns with no
+    vector and the error, except that `hold` raises a failure that is not the turns' own
+    (`_held_by`), and a batch failed for the turns' own cause is embedded a turn at a time.
+    The caller checks `reads_high` first: a turn that reads as high is never embedded."""
     embedder = get_embedder()
-    excerpt = content[:EMBEDDED_EXCERPT_CHARS]
+    excerpts = [content[:EMBEDDED_EXCERPT_CHARS] for content in contents]
     try:
         with traced(
-            "embed.compute.conversation", model=embedder.model_name, excerpt_len=len(excerpt)
+            "embed.compute.conversation",
+            model=embedder.model_name,
+            turns=len(excerpts),
+            excerpt_len=sum(len(excerpt) for excerpt in excerpts),
         ):
-            vector = await document_vector(embedder, excerpt, path="conversation")
-        return EmbeddedTurn(excerpt, vector, embedder.dim, embedder.model_name, "")
-    except Exception as e:  # noqa: BLE001 — a failed embed is returned to the caller, not raised
+            vectors = await document_vectors(embedder, excerpts, path="conversation")
+    except Exception as e:
+        # A failed embed is returned to the caller, not raised, unless `hold` lets it out.
+        # Telling whose failure it is can cost a probe, sent only where the answer changes
+        # what happens: a held embed, or a batch that may be split.
+        held = None
+        if hold or len(contents) > 1:
+            held = await _held_by(e, embedder)
+        if hold and held is e:
+            raise
+        if hold and held is not None:
+            raise held from None
+        if len(contents) > 1 and held is None:
+            # One input the provider refuses or never answers fails the whole call: alone,
+            # it fails only itself.
+            return [
+                await _embed_turn(
+                    content,
+                    org=org,
+                    namespace=namespace,
+                    thread_id=thread_id,
+                    msg_id=msg_id,
+                    hold=hold,
+                )
+                for content, msg_id in zip(contents, msg_ids, strict=True)
+            ]
         log.warning(
-            "conversation embed failed (org=%s ns=%s thread=%s msg=%s): %s",
+            "conversation embed failed (org=%s ns=%s thread=%s msgs=%s): %s",
             org,
             namespace,
             thread_id,
-            msg_id,
+            ",".join(msg_ids),
             e,
         )
-        return EmbeddedTurn(excerpt, [], 0, embedder.model_name, f"{type(e).__name__}: {e}")
+        error = f"{type(e).__name__}: {e}"
+        # Under `hold` a failure every turn would meet was raised and a batch split above:
+        # this failure is the one turn's own.
+        return [
+            EmbeddedTurn(excerpt, [], 0, embedder.model_name, error, own=hold)
+            for excerpt in excerpts
+        ]
+    return [
+        EmbeddedTurn(excerpt, vector, embedder.dim, embedder.model_name, "")
+        for excerpt, vector in zip(excerpts, vectors, strict=True)
+    ]
 
 
 async def _store_embedding(msg: MessageInsert, embedded: EmbeddedTurn) -> None:
-    """Store the embedding row of message `msg` from `_embed_turn`'s result, with the
-    message's identity, user, writer, saved flag and `ts`, then re-check the message
+    """Store the embedding row of message `msg` from an `EmbeddedTurn`, with the message's
+    identity, user, writer, saved flag and `ts`, then re-check the message
     (`tombstone_embedding_if_message_gone`). A failed embed is stored too, with the
     dead-letter columns recording the error."""
     assert msg.ts is not None, "an embedded message carries its own ts"
@@ -725,7 +1145,8 @@ async def _store_embedding(msg: MessageInsert, embedded: EmbeddedTurn) -> None:
         "embedding": embedded.vector,
         "user_id": msg.user_id,
         "run_id": msg.run_id,
-        "embed_attempts": 1 if embedded.dim > 0 else 0,
+        # Neither a vector nor a failure its text caused is tried again (`turns_to_embed`).
+        "embed_attempts": 1 if embedded.dim > 0 or embedded.own else 0,
         "embed_last_error": embedded.error,
         "embed_failed_at": naive_utc_now() if embedded.error else None,
         "is_saved": msg.is_saved,
@@ -741,7 +1162,9 @@ async def _store_embedding(msg: MessageInsert, embedded: EmbeddedTurn) -> None:
 
 
 @dataclass(frozen=True)
-class _TurnKey:
+class TurnKey:
+    """One stored turn: its thread and message under the agent that wrote it."""
+
     org: str
     namespace: str
     agent: str
@@ -749,7 +1172,7 @@ class _TurnKey:
     msg_id: str
 
 
-async def _mark_saved(key: _TurnKey, user_id: str, *, tables: tuple[str, ...]) -> None:
+async def _mark_saved(key: TurnKey, user_id: str, *, tables: tuple[str, ...]) -> None:
     from server.knowledge.store import conversations as conversation_repo
 
     for table in tables:
@@ -790,7 +1213,7 @@ async def handle_conversation_save_message(
 
 
 async def _claim(
-    key: _TurnKey, stored: StoredMessage, user_id: str
+    key: TurnKey, stored: StoredMessage, user_id: str
 ) -> tuple[bool, PublicationPending | None]:
     """Save the stored turn for `user_id`: its rows' flags ClickHouse-only, and its head
     under the Postgres authority, whose publication is sent at once. Whether the head took
@@ -821,7 +1244,7 @@ async def _save_message(
     land, which the caller raises once the embedding rows are written."""
     from server.knowledge.store import conversations as conversation_repo
 
-    key = _TurnKey(input.org, input.namespace, input.agent, input.conversation_id, input.message_id)
+    key = TurnKey(input.org, input.namespace, input.agent, input.conversation_id, input.message_id)
     user_id = input.user_id
     changed = False
     embedded: EmbeddedTurn | None = None
@@ -844,7 +1267,7 @@ async def _save_message(
             user_id=user_id,
             embedding_model=get_embedder().model_name,
             role=stored.role if stored is not None else input.role,
-            content=stored.content if stored is not None else input.content,
+            content_sha256=sha256_text(stored.content if stored is not None else input.content),
         )
     # Ownership first: a row another user owns refuses the same way whatever turn
     # it holds.
@@ -942,7 +1365,7 @@ async def _save_message(
     return out, pending
 
 
-async def _stored_turn(key: _TurnKey, user_id: str) -> StoredMessage | None:
+async def _stored_turn(key: TurnKey, user_id: str) -> StoredMessage | None:
     from server.knowledge.store import conversations as conversation_repo
 
     with traced("ch.query.conversation_message_state"):
@@ -1039,7 +1462,7 @@ async def handle_conversation_unsave_message(
 async def _unsave_message(input: ConversationUnsaveMessageInput) -> ConversationUnsaveMessageOutput:
     from server.knowledge.store import conversations as conversation_repo
 
-    key = _TurnKey(input.org, input.namespace, input.agent, input.conversation_id, input.message_id)
+    key = TurnKey(input.org, input.namespace, input.agent, input.conversation_id, input.message_id)
     turn = (key.thread_id, key.agent, key.msg_id)
     now = naive_utc_now()
     headless = pg.enabled() and pg.unstorable_key((key.org, key.namespace, *turn, input.user_id))

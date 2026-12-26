@@ -207,6 +207,7 @@ async def test_an_anchor_row_carries_its_version_and_class(monkeypatch) -> None:
         resolved_dates=[],
         query_vec=[0.1],
         embedder=SimpleNamespace(model_name="m"),
+        type_scope=None,
     )
     await _run_anchor_pool(ctx)
     assert [(h._row_identity, h.version) for h in ctx.all_hits] == [(("a", "u", "s2"), 9)]
@@ -241,6 +242,7 @@ async def test_an_anchor_row_without_dates_is_served_undated(monkeypatch) -> Non
         resolved_dates=[],
         query_vec=[0.1],
         embedder=SimpleNamespace(model_name="m"),
+        type_scope=None,
     )
     await _run_anchor_pool(ctx)
     assert [(h.temporal_anchor, h.valid_at) for h in ctx.all_hits] == [
@@ -284,6 +286,7 @@ async def test_an_anchor_row_of_another_writer_joins_though_its_excerpt_matches(
         resolved_dates=[],
         query_vec=[0.1],
         embedder=SimpleNamespace(model_name="m"),
+        type_scope=None,
     )
     await _run_anchor_pool(ctx)
     assert [h._row_identity for h in ctx.all_hits[1:]] == [("a", "u2", "s1")]

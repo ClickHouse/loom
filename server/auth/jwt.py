@@ -986,9 +986,7 @@ async def authenticate_token(
             else await scim.refuses_auth(auth)
         )
     except login.SignInUnavailable as e:
-        # `provisioning`: MCP's open mode refuses this wait as it refuses a person SCIM
-        # refuses, never serving the call without a principal (`_served_without_token`).
-        raise AuthUnavailable(ACCOUNT_STATE_UNREAD, reason="provisioning") from e
+        raise AuthUnavailable(ACCOUNT_STATE_UNREAD) from e
     if refused:
         raise TokenError(
             "the person is not actively provisioned in this cell", reason="provisioning"

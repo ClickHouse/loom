@@ -156,7 +156,7 @@ const MARK_WORDS: Record<ChartMark, string> = { bar: "Bar", line: "Line", point:
 
 /** The chart's accessible name: "Bar chart of escalations by month, by region, 6 points.",
  *  counting the rows when `points` is 0. */
-function chartLabel(model: ChartModel, points: number): string {
+export function chartLabel(model: ChartModel, points: number): string {
   const n = points > 0 ? points : model.rows.length;
   const by = model.colorTitle === null ? "" : `, by ${model.colorTitle}`;
   return `${MARK_WORDS[model.mark]} chart of ${model.yTitle} by ${model.xTitle}${by}, ${n} ${n === 1 ? "point" : "points"}.`;
@@ -201,7 +201,7 @@ const MUTED = "var(--color-text-muted)";
 type Shape = "circle" | "square" | "triangle" | "diamond" | "cross" | "ring";
 // A line's or point's markers: circles for the first three series, then these shapes in
 // turn, so a series never differs from another by colour alone.
-const MARKERS: readonly Shape[] = ["square", "triangle", "diamond", "cross", "ring"];
+export const MARKERS: readonly Shape[] = ["square", "triangle", "diamond", "cross", "ring"];
 
 const shapeOf = (k: number): Shape => (k < 3 ? "circle" : MARKERS[(k - 3) % MARKERS.length]);
 const seriesColor = (k: number) => SERIES_COLORS[k % SERIES_COLORS.length];
@@ -443,9 +443,27 @@ function useWidth(el: HTMLElement | null): number {
   return width;
 }
 
-/** One series' marker at (x, y), filled in its colour (a cross and a ring are stroked). */
-function Marker({ shape, x, y, r, color }: { shape: Shape; x: number; y: number; r: number; color: string }) {
-  const tag = { "data-marker": shape };
+/** The value a mark draws, as the spec holds it, so a test reads each mark's row. */
+const rowData = (r: ChartRow) => ({ "data-x": text(r.x), "data-y": r.yText, "data-series": r.series });
+
+/** One series' marker at (x, y), filled in its colour (a cross and a ring are stroked); a
+ *  marker of a row carries that row's values. */
+function Marker({
+  shape,
+  x,
+  y,
+  r,
+  color,
+  row,
+}: {
+  shape: Shape;
+  x: number;
+  y: number;
+  r: number;
+  color: string;
+  row?: ChartRow;
+}) {
+  const tag = { "data-marker": shape, ...(row && rowData(row)) };
   switch (shape) {
     case "circle":
       return <circle {...tag} cx={x} cy={y} r={r} fill={color} />;
@@ -527,6 +545,7 @@ function Marks({ model, x, y }: { model: ChartModel; x: XAxis; y: (v: number) =>
         <rect
           key={i}
           data-mark="bar"
+          {...rowData(r)}
           x={round(left)}
           y={round(Math.min(top, base))}
           width={round(Math.max(width - (count > 1 ? 1 : 0), 0.5))}
@@ -544,7 +563,9 @@ function Marks({ model, x, y }: { model: ChartModel; x: XAxis; y: (v: number) =>
     return placed.map(({ r, at }, i) => {
       if (r.y === null) return null;
       const k = seriesOf.get(r.series) ?? 0;
-      return <Marker key={i} shape={shapeOf(k)} x={round(at)} y={round(y(r.y))} r={3.5} color={colorOf(k, count)} />;
+      return (
+        <Marker key={i} shape={shapeOf(k)} x={round(at)} y={round(y(r.y))} r={3.5} color={colorOf(k, count)} row={r} />
+      );
     });
   // A line per series, from left to right: in x order on a time or number scale, and in the
   // bands' order (the query's) over categories, a series listing them in another order
@@ -566,11 +587,11 @@ function Marks({ model, x, y }: { model: ChartModel; x: XAxis; y: (v: number) =>
     }
     const color = colorOf(k, count);
     return (
-      <g key={name} data-series={k + 1}>
+      <g key={name} data-line={k + 1}>
         <path data-mark="line" d={d} fill="none" stroke={color} strokeWidth={2} />
         {points.map(({ r, at }, i) =>
           r.y === null ? null : (
-            <Marker key={i} shape={shapeOf(k)} x={round(at)} y={round(y(r.y))} r={3} color={color} />
+            <Marker key={i} shape={shapeOf(k)} x={round(at)} y={round(y(r.y))} r={3} color={color} row={r} />
           ),
         )}
       </g>
@@ -654,6 +675,7 @@ const Pie = memo(function Pie({ model, label, width }: PlotProps) {
           <path
             key={i}
             data-mark="slice"
+            {...rowData(row)}
             d={slicePath(cx, cy, r, from, turned)}
             stroke="var(--color-surface)"
             {...areaPaint(i, seriesColor(i))}

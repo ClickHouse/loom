@@ -157,6 +157,7 @@ and any reranker that is not an LLM.
 | `include_duplicates`, `include_superseded`, `include_proposed` | Serve rows the default hides ([replaced facts](#replaced-facts)).                                                                                                  |
 | `reviewed_only`                                                | Only memory rows a person other than their writer attested at their current content ([reviewed rows only](#reviewed-rows-only)).                                   |
 | `since`, `until`                                               | Only rows dated inside the window: when what they state happened, else when they were written ([a date window](#a-date-window)).                                   |
+| `entity_type`                                                  | Only memory rows naming an entity of this accepted type or a subtype ([memories of one entity type](#memories-of-one-entity-type)).                                |
 | `known_as_of`, `as_of`, `as_of_basis`, `stated_dates_only`     | Search what was recorded at another time, in this namespace alone, with `coverage` ([past-time reads](./past-time-reads.md#search-and-ask)).                       |
 | `observation_date`                                             | `YYYY-MM-DD` anchor for relative dates in the query ("last week").                                                                                                 |
 | `top_k`                                                        | Window size, default 5, at most 500.                                                                                                                               |
@@ -390,6 +391,53 @@ names them in `ignored_args`: the Python and TypeScript SDKs raise `NotAppliedEr
 such an answer, and `loom memory-search --since <time> --until <time>` prints no hit and
 exits 1. `search.query` passes both to its memory and knowledge legs
 ([`loom_search`](../unified-search.md#a-date-window)).
+
+#### Memories of one entity type
+
+`entity_type` keeps a memory row only when one of the entities it names (its
+`entities`, not an entity named only as a relation end) is of that accepted type or
+of a subtype at any depth, as the [entity-type filters](../entity-graph.md#entity-type-filters)
+of the facts reads do. It takes a type's name or an alias. Each namespace the search
+reads resolves the type in its own vocabulary: one where it names no accepted type is
+not searched and `type_check.skipped` names it, and the request answers 422
+`entity_type_unknown` or `entity_type_pending` only when the type resolves in none of
+them.
+
+The legs read only the rows naming an entity the type rows give the type, under the
+request's agent, user and session. The namespaces the search reads share one read of the
+type rows, made while the query is embedded; the taken-up namespaces and the caller's
+home are each read beside it, the home across the caller's agents as its notes are.
+Where the type covers more than 10,000 entities, or that read passes its row cap, the
+legs read every row and the check below decides alone: `type_check.ranked_only` names
+the namespace, and fewer hits may show. Every hit is then checked on the ranked pool
+before the page is cut: the entities of each row are labelled by the type rows' vote,
+and a row with no entity of the type is dropped and counted in
+`retrieval_work.entity_type_dropped`. Hits that are not memory rows are not served:
+chunks, records, session digests, entity summaries, observations, computed rows,
+governed definitions and promoted shared rows. A search under the filter records no
+[knowledge gap](../../architecture/knowledge-gaps.md).
+
+The check fails closed. When the vote of a namespace passes its row cap, that
+namespace's hits are left out, `type_check.partial` is true and `degraded` names
+`entity_types_capped`; a vocabulary or type read that fails answers 503
+(`ontology_unread`, `entity_types_unread`). The match is on the names a row stores, so
+an entity typed only under another name of its identity cluster is missed here and found
+by a facts read that names it.
+
+`type_check` is in the answer only with the field: `{ranked_only, skipped, partial}`,
+and `explain=true` says the same in `score_explanation`. `taken_up_results` and
+`private_results` hold rows of the type only, each namespace resolving the type for
+itself, and `type_check` names those of them not searched or checked on their ranked
+hits alone; the caller's home is named only to its owner, as their private notes are. A
+request that combines the field with `scope: "shared"` answers 422 `entity_type_scope`
+(type rows exist for private rows only), and one with `recent_first`, `anchor_first`,
+`as_of` or `known_as_of` answers 422 naming the field. Every page of a typed search
+serves the rows its first call kept; a page call that sends another `entity_type`
+answers 422. A server that does not know the field answers hits of every type and names
+it in `ignored_args`: the Python and TypeScript SDKs raise `NotAppliedError`, and
+`loom memory-search --entity-type <type>` prints no hit and exits with status 1.
+`search.query` takes the field too and answers its memory section alone
+([`loom_search`](../unified-search.md#memories-of-one-entity-type)).
 
 #### Memories kept for one session, branch or person
 
@@ -760,8 +808,8 @@ from a terminal, `loom memory-search --namespace support --query "deploy window"
 cosine `distance` and `similarity`, `entity_boost`, `rank_score` and `rank`. It scores the
 vector leg alone: no fusion, assembly or reranker, so use it to inspect what the vector
 leg found. It scores today's vectors and refuses a time field (`PAST_TIME_UNSUPPORTED`).
-It runs no review or date check and refuses `reviewed_only: true`, `since` and `until`
-with 422.
+It runs no review, date or type check and refuses `reviewed_only: true`, `since`,
+`until` and `entity_type` with 422.
 When a hit you expected ranks below one you did not, run the search with
 `explain=true`: its `score_components` carry the ranking signals and, after a reranker,
 each row's move (`rerank_from`, `rerank_pos`, `rerank_delta`) and, when it changed the

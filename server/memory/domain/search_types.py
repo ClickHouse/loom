@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol
 
+from server.core.ch_params import any_one_of, has_one_of
 from server.core.label_scope import LabelScope
 from server.core.naming import target_of
 
@@ -58,6 +59,35 @@ class Overlay:
     documents: tuple[dict[str, Any], ...]
     replaced: Mapping[tuple[str, str, str, str], int]
     tables: OverlayTables
+
+
+# The most entity names a leg binds with `hasAny`, which the bloom filter index on
+# `entities` (1% false positives a name) prunes granules for: a granule passes falsely
+# with probability 1 - 0.99^n, about half at 64 names. A longer set is bound with
+# `arrayExists(v -> v IN names, ...)`, which builds one set where `hasAny` compares each
+# element with every name, and which the index cannot use, as it would prune nothing.
+SKIP_INDEX_NAMES = 64
+
+
+@dataclass(frozen=True)
+class TypeNames:
+    """The entity names a typed search's legs bind in one namespace (`type_check`), and
+    the term each column binds them in, made on its first use: cutting thousands of names
+    into parameters renders every name (`ch_params.any_one_of`), and a search binds the
+    same names in each of its legs."""
+
+    names: tuple[str, ...]
+    _terms: dict[str, tuple[str, dict[str, list[str]]]] = field(
+        default_factory=dict, compare=False, repr=False
+    )
+
+    def term(self, column: str) -> tuple[str, dict[str, list[str]]]:
+        """The term that keeps a row whose array `column` holds one of the names, and its
+        parameters: `hasAny` up to `SKIP_INDEX_NAMES` names, else `arrayExists`."""
+        if column not in self._terms:
+            bind = has_one_of if len(self.names) <= SKIP_INDEX_NAMES else any_one_of
+            self._terms[column] = bind(column, self.names, "etype")
+        return self._terms[column]
 
 
 @dataclass(frozen=True)
@@ -135,6 +165,10 @@ class SearchQuery:
     # decides on each row's head (`date_window`).
     since: datetime | None = None
     until: datetime | None = None
+    # Under `entity_type`, narrow every leg built on the query to rows whose search copy
+    # names one of these entities: a superset of the rows the search's type check serves
+    # (`type_check`). None reads unfiltered; no name reads no row.
+    entity_names: TypeNames | None = None
     category_soft: bool = False
     category_boost: float = 0.3
     confidence_weight: float = 0.1
@@ -471,17 +505,19 @@ class RecentNote(NamedTuple):
 
 class PageFilters(NamedTuple):
     """The filters a parked `memory.search` page's rows were kept by, which every later page
-    of the list checks again: `reviewed_only`, the date window and the hard tag filter, as
-    the page stores them."""
+    of the list checks again: `reviewed_only`, the date window, the hard tag filter and the
+    entity type, as the page stores them."""
 
     reviewed_only: bool
     date_window: list[str | None] | None
     tag_filter: list[Any] | None
+    entity_type: str | None
 
 
 # What became of the read of the caller's private notes: '' when the read looks for none,
-# `cut` when the section that reads them gave no answer.
-NotesRead = Literal["", "read", "failed", "cut"]
+# `cut` when the section that reads them gave no answer, `untyped` when the search's
+# `entity_type` names no accepted type in the caller's home, which it then did not read.
+NotesRead = Literal["", "read", "failed", "cut", "untyped"]
 
 
 @dataclass(slots=True)
@@ -494,6 +530,11 @@ class Looked:
     # The namespaces whose read failed or ran out of time.
     failed: list[str] = field(default_factory=list)
     notes: NotesRead = ""
+    # The caller's home when the search's `entity_type` left its notes unread (`notes` is
+    # `untyped`; their answer's `type_check.skipped` names it) or checked them on their
+    # ranked hits alone (`type_check.ranked_only` names it). The team's ledger row names
+    # it in neither.
+    home: str = ""
     # Whether the read of a code scope's repository, which joins the search, was dropped.
     # Apart from `failed`: the search may read the repository's namespace itself.
     repo_dropped: bool = False

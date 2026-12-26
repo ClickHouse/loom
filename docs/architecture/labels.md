@@ -342,9 +342,11 @@ behind its label and is made. With auth off nothing is refused.
 `authz.claims_reach` does not take the label step. The step asks it of the request's
 caller for each namespace a label names; `namespace_labels._gate_reads` asks it of a
 lapsed removal entry's namespace and then applies the label step itself; a copy rule asks
-it of its owner's kept claims ([copy rules](copy-rules.md#the-owners-standing)). An
-erasure's own check does not take the label step either: an org admin may erase the
-namespace.
+it of its owner's kept claims ([copy rules](copy-rules.md#the-owners-standing)). An org
+admin's erasure takes the label step: its org-wide view admits a namespace only where
+`namespace_labels.admits` does (`handlers._refuse_hidden_namespace`), and a speaker
+erasure's own check refuses one whose default label the admin does not hold
+([security](security.md)).
 
 A namespace taken out of the label leaves the removal entries its rows carry in place.
 They lapse at read (`label_scope.lapsed`), so a reader who does not read the removed
@@ -402,7 +404,7 @@ delegation token carries the bot's role in a claim only the rule reads (`ns_work
 ## Declassify role
 
 `declassify_role` names who may declassify the namespace's labelled rows: `admin`, its
-admins (the default), or, on a collection only, `group:<name>`, a group granted on it.
+admins (the default), or, on a collection only, `group:<id>`, a group granted on it.
 With `declassify_review` on, the labelled rows written there are listed for review by
 them. A namespace admin sets these two and `label_person_writes` ([person
 entries](#person-entries)) without a dry run. The governance journal reads a group as
@@ -859,27 +861,28 @@ insert: cleared with no row, live with its count otherwise. A cleared entry rows
 again is re-opened, and once a day per target the entries its rows carry and the summary
 lacks are added with their counts; each is counted in `loom.labels.summary_repaired`. An
 added entry moves the org's removal watermark, as a write's new entry does, since no
-process holds it yet, and so does a clear. A process writes no summary entry for a row
-that carries an entry its summary holds live, so a row written while a count ran is not
-counted and its write does not re-open the entry. Once every process reads the clear, a
-write that carries the entry re-opens it; a row written before that lands within a
-write's time, and the rechecks within `RECHECK_SECONDS` find it and re-open the entry. A
-recheck that finds no row writes nothing, so a write's re-open stands; a cleared entry is
-written again at its daily count. A count that fails or times out, or a read of what a
-target's rows carry that meets `CARRIED_MAX` (10,000) entries, leaves the target's
-entries as they were, and an org whose due entries cannot be read is left for the next
-pass; the pass goes on with the next target or org. Before it writes, the recount asks
-the erasure ledger for an erasure unfinished since it read the entries that may reach the
-target, and leaves such a target as it was: the erasure deletes its entries, and the
-write would bring them back. A target left as it was rests for an hour in the worker's
-process: the due read leaves its entries out, so they take no other entry's place and no
-pass time. A pass starts at the org the last one did not finish (the pass's resume
-cursor), so an org whose counts outlast a pass keeps no later org from its count. The
-recount moves `counted_at` at every count it writes, so an erasure replay does not date
-the summary's writes by it: each entry is written with the rows that carry it, which date
-the write. `label_upkeep.rebuild_target` recounts every entry of one target and every one
-its rows carry; a read at its bound, the summary's or the rows', refuses rather than
-recount a part.
+process holds it yet; a pass's clears move it once per org, after its last target of the
+org, since a clear decides no read, unless an added entry's move already followed them. A
+process writes no summary entry for a row that carries an entry its summary holds live, so
+a row written while a count ran is not counted and its write does not re-open the entry.
+Once every process reads the clear, a write that carries the entry re-opens it; a row
+written before that lands within a write's time, and the rechecks within `RECHECK_SECONDS`
+find it and re-open the entry. A recheck that finds no row writes nothing, so a write's
+re-open stands; a cleared entry is written again at its daily count. A count that fails or
+times out, or a read of what a target's rows carry that meets `CARRIED_MAX` (10,000)
+entries, leaves the target's entries as they were, and an org whose due entries cannot be
+read is left for the next pass; the pass goes on with the next target or org. Before it
+writes, the recount asks the erasure ledger for an erasure unfinished since it read the
+entries that may reach the target, and leaves such a target as it was: the erasure deletes
+its entries, and the write would bring them back. A target left as it was rests for an
+hour in the worker's process: the due read leaves its entries out, so they take no other
+entry's place and no pass time. A pass starts at the org the last one did not finish (the
+pass's resume cursor), so an org whose counts outlast a pass keeps no later org from its
+count. The recount moves `counted_at` at every count it writes, so an erasure replay does
+not date the summary's writes by it: each entry is written with the rows that carry it,
+which date the write. `label_upkeep.rebuild_target` recounts every entry of one target and
+every one its rows carry; a read at its bound, the summary's or the rows', refuses rather
+than recount a part.
 
 ## Computing a write's label
 
@@ -1070,13 +1073,17 @@ declaration: each entry sends its own.
   message. Over MCP that text and message, and those of a refused write alone (below),
   are the refusal's MCP text. A record or label state that cannot be read refuses the
   whole call 503 `derivation_pending` before any entry is written.
-- **Written apart.** An entry whose label names no namespace and drops none, over a key
-  with no version in the shadow and none hidden from the writer, is written with the rest
-  by the batch path, which reads a key's versions with no label scope. Any other entry,
-  and every entry of its key, is written alone, as a single write stores a labelled one:
-  its label stored first, then the row in the target's shadow (or the target, for a label
-  that only drops namespaces), over the one current version of its key, with the same
-  checks. The batch path has no shadow, so this keeps one way of storing a labelled row.
+- **Written apart.** In `memory.bulk_set` and `memory.import`, an entry whose label names
+  no namespace and drops none, over a key with no version in the shadow and none hidden
+  from the writer, is written with the rest by the batch path, which reads a key's
+  versions with no label scope. In `knowledge.bulk_add` the label alone decides, so such
+  an entry is written by the batch path whatever its address holds under the shadow. A
+  document there stays live beside the one written, and a reader admitted to both is
+  served the newer. Any other entry, and every entry of its key, is written alone, as a
+  single write stores a labelled one: its label stored first, then the row in the
+  target's shadow (or the target, for a label that only drops namespaces), over the one
+  current version of its key, with the same checks. The batch path has no shadow, so this
+  keeps one way of storing a labelled row.
   The entries of one key are written one after another in request order, and four keys
   at once (`labels.ALONE_AT_ONCE`), once the batch has stored its entries: an entry's
   checks see what the batch stored and what the call's writes alone of other keys stored
@@ -1152,7 +1159,8 @@ those reads label the item. When it stands, the label's declaration is `implicit
 `loom.write.label_declared_empty{declaration="implicit"}` counts once the copy is stored.
 An upload is labelled only where its copy is about to be written, so one answered
 `unchanged` or `over_cap` reads no run record, and one whose write is then refused
-(`over_budget`, a required suite) counts no declaration. Whether a mirror's upload stores
+(`over_budget`, a required suite) counts no declaration and stores no removal entry: its
+label's are stored once the write is judged and prepared. Whether a mirror's upload stores
 a copy depends on the copy the mirror holds, so its count is private work, which the
 mirror's scope keeps from every public metric to the end of the request. The token run's
 record is read for each copy written, never kept across uploads: a read recorded between
@@ -1256,7 +1264,10 @@ carry its head's label:
   is a shadow row or carries a label set or removals derives no link, facet or record: the
   rows its source wrote are tombstoned and its record reads `pending`, so the sync's
   catch-up derives it once the release is everywhere. Each such owner counts in
-  `loom.labels.derivation_skipped{worker="item_links"}`.
+  `loom.labels.derivation_skipped{worker="item_links"}`. While the fleet cannot be read,
+  a wave that holds such an owner refuses with `rollout_incomplete` before it writes, and
+  a board listing that holds one waits `pending`: a build that copies label columns may
+  have written the rows a held-back owner would lose.
 - A `resolves_source` table (`session_summaries`, `derived_facts`, the entity graph
   tables, `decision_sources`, the code and document link tables, `address_aliases`,
   `link_audit_labels`) holds no label column: a read serves its rows only to a reader of
@@ -1827,9 +1838,10 @@ that holds it:
   request's run. The session run is looked up only for a reply that may have served an
   item;
 - the reader's writer identity key, `wid:<identity>`, built only by `run_reads.writer_key`:
-  `ses:<sid>` for a sign-in session (a dashboard, CLI or OAuth client login), `bot:<bot>`
-  for a request that follows the bot rules (a bot's own, delegated and acting-for tokens
-  share it), and `tok:<jti>` for any other token.
+  `ses:<sid>` for a sign-in session (a dashboard, CLI or OAuth client login),
+  `bot:<family>` for a request that follows the bot rules, its run family being the bot's
+  subject (`bot:sa:<name>`; a bot's own, delegated and acting-for tokens share it), and
+  `tok:<jti>` for any other token.
 
 A row names the person the read was made as (`reader_person`: the caller's own person,
 the person a delegated or strict acting-for read reads as, `''` for a bot reading under its

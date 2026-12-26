@@ -24,6 +24,7 @@ from server.code.store.index.symbol_rank import (
     rank_named,
     return_type_from_signature,
 )
+from server.core.ch import decision_reads
 from server.core.ch_params import FIELD_BYTES, chunks, chunks_multi, rendered_width
 from server.core.final_reads import keyed_by_index
 
@@ -985,8 +986,10 @@ class SymbolsMixin(CodeRepoBase):
         limit: int = 25,
         path: str = "",
         tests_only: bool = False,
+        vote_only: bool = False,
     ) -> list[dict[str, Any]]:
         """Symbols whose name contains `needle`, case-insensitively.
+        A search vote needs only a single hit marker when a live symbol matches.
 
         The `lower(name) LIKE` gate is what the n-gram index
         on `lower(name)` answers per granule — the
@@ -995,9 +998,9 @@ class SymbolsMixin(CodeRepoBase):
         because the index on `name` is case-sensitive and
         `position` is not an indexed function. The position predicate stays
         for its exact semantics; the gate never excludes a row it accepts."""
-        rows = await self._ch.query_all(
+        matches = (
             """
-            SELECT * FROM loom.code_symbols FINAL
+            FROM loom.code_symbols FINAL
             WHERE org = {org:String} AND namespace = {ns:String}
               AND lower(name) LIKE {like:String}
               AND positionCaseInsensitive(name, {needle:String}) > 0
@@ -1005,19 +1008,24 @@ class SymbolsMixin(CodeRepoBase):
             """
             + ("AND path = {path:String}\n" if path else "")
             + ("AND match(path, {test_path_pattern:String})\n" if tests_only else "")
-            + """
-            ORDER BY tier DESC, length(name), qualified_name
-            LIMIT {limit:UInt32}
-            """,
-            {
-                "org": org,
-                "ns": ns,
-                "needle": needle,
-                "like": like_contains(needle.lower()),
-                "limit": limit,
-                "path": path,
-                **({"test_path_pattern": TEST_PATH_PATTERN} if tests_only else {}),
-            },
+        )
+        params = {
+            "org": org,
+            "ns": ns,
+            "needle": needle,
+            "like": like_contains(needle.lower()),
+            "path": path,
+            **({"test_path_pattern": TEST_PATH_PATTERN} if tests_only else {}),
+        }
+        if vote_only:
+            # Sorting and merging tiers cannot change whether the match set is empty.
+            with decision_reads():
+                return await self._ch.query_all("SELECT 1 AS hit " + matches + " LIMIT 1", params)
+        rows = await self._ch.query_all(
+            "SELECT * "
+            + matches
+            + " ORDER BY tier DESC, length(name), qualified_name LIMIT {limit:UInt32}",
+            {**params, "limit": limit},
         )
         return _prefer_scip(rows)
 
