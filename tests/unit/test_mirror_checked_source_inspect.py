@@ -407,9 +407,8 @@ def administered(owned, monkeypatch):
     monkeypatch.setattr(app.authz, "row_in_scope", owned.grant)
     # The card read, the rate read and the unread record ask the admin grant, and the
     # retirements read asks it or, for a mirrored source, the platform admin role, tested
-    # in test_catalog_admin.py, test_source_rate_views.py, test_source_unread_view.py and
-    # test_knowledge_sources.py: none here, so `grant` counts the owner and listing state
-    # checks alone.
+    # in test_catalog_admin.py, test_source_rate_views.py and test_knowledge_sources.py:
+    # none here, so `grant` counts the owner and listing state checks alone.
     monkeypatch.setattr(
         app.catalog_admin, "cards_of", AsyncMock(return_value=app.catalog_admin.Cards())
     )

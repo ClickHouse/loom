@@ -128,9 +128,9 @@ type Reader = tuple[str, str, tuple[str, ...]]
 # gives the namespace a new incarnation, and a user or session erasure moves the org's
 # watermark (`ERASED_KIND`), whose mark each key holds too.
 _SeenKey = tuple[str, str, str, int, str, Reader, int]
-# How long a process takes a row it stored under a run as still held.
-# not a setting: the erasure bound the runs page promises; a repeated read is recorded again
-# within it
+# How long a process takes a row it stored under a run as still held: once an erasure
+# deletes the row, a later read stores it again within this time.
+# not a setting: the bound the runs page states for a process that cannot read the watermark
 _REWRITE_S: Final = 300
 _seen: TtlCache[_SeenKey, bool] = TtlCache(
     _REWRITE_S, name="memory.run_reads_seen", maxsize=200_000
