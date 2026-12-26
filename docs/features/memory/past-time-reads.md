@@ -1098,11 +1098,13 @@ while True:
 
 `loom history list --namespace <ns> --known-as-of <time>` prints a page with its
 coverage, `--all` follows the cursor to the end, and `--fail-incomplete` exits 3 when
-the answer has a gap. Of the keys drawn from documents read through their own access
-lists, it lists only those you wrote; a line before the coverage sentence counts the
-others you may read (each page counts those of its own window, and `--all` adds the
-pages' counts up), and `--include-per-item` lists them too ([which reads serve
-per-item content](../../architecture/access-lists.md#which-reads-serve-per-item-content)).
+the answer has a gap. `--include-per-item` sends `include_per_item: true`, which asks for
+every key drawn from documents read through their own access lists that you may read
+([which reads serve per-item
+content](../../architecture/access-lists.md#which-reads-serve-per-item-content)). When
+an answer counts keys it left out for want of it, a line before the coverage sentence
+gives the count: each page counts those of its own window, and `--all` adds the pages'
+counts up.
 
 `search` and `ask` take `known_as_of`, `as_of` and `stated_dates_only`. The search
 result carries `coverage`, and each hit `matched_on`, `recorded_at` and `since`:

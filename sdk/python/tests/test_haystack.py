@@ -18,6 +18,7 @@ from haystack.dataclasses import ByteStream
 from haystack.document_stores.errors import DuplicateDocumentError, MissingDocumentError
 from haystack.document_stores.types import DuplicatePolicy
 from haystack.utils import Secret
+from loom import LoomPerItemWarning, per_item
 from loom.integrations.haystack import LoomDocumentStore, LoomRetriever
 from loom.session_protection import (
     AutomaticCaptureSuppressed,
@@ -178,12 +179,25 @@ def test_the_store_s_automatic_per_item_reaches_its_clients_and_its_serializatio
         assert client.transport.automatic_per_item is True
     assert db.to_dict()["init_parameters"]["automatic_per_item"] is True
     assert LoomDocumentStore.from_dict(db.to_dict()).automatic_per_item is True
-    # A store serialized before the setting existed reads only its own rows.
+    # A store serialized before the setting existed takes the default.
     older = db.to_dict()
     del older["init_parameters"]["automatic_per_item"]
     assert LoomDocumentStore.from_dict(older).automatic_per_item == "own"
     with pytest.raises(ValueError, match="automatic_per_item"):
         store(automatic_per_item="all")
+
+
+def test_the_retriever_s_warning_names_the_store_that_holds_the_setting(monkeypatch):
+    monkeypatch.setattr(per_item, "_WARNED", set())
+    left_out = {"field": "include_per_item", "reason": "left_out", "left_out": 2}
+    answer = {"results": [], "applied": [left_out]}
+    monkeypatch.setattr(LoomDocumentStore, "_read", lambda self, op, **fields: answer)
+    with pytest.warns(LoomPerItemWarning) as caught:
+        assert LoomRetriever(store()).run(query="seat") == {"documents": []}
+    assert str(caught[0].message).startswith(
+        "LoomRetriever left out 2 documents you may read: "
+        "set automatic_per_item=True on its LoomDocumentStore"
+    )
 
 
 def test_pipeline_serialization_keeps_environment_secret_not_token(fake, monkeypatch):

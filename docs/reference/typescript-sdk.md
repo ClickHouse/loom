@@ -199,11 +199,11 @@ call with a run through `X-Loom-Run-Id` and leaves its body as it is (a body
 `run_id` on a read filters to the run's own rows). An id that is not a header
 value (a character outside printable ASCII) is not sent.
 
-`automaticPerItem` is what a read the client makes on its own asks of per-item content
-(`agent.automaticRead`): `"own"`, the default, serves no document read through its own
-access list and only the per-item rows the caller wrote; `false` serves none; `true`
-serves every one the caller's per-item check admits, within each collection's
-`recall_per_item` limit. Any other value throws a `LoomError` of category `input` when
+`automaticPerItem` is what a read the client makes on its own sends as `include_per_item`
+(`agent.automaticRead`), `"own"` by default. At `"own"` and `false` a document search
+serves no document read through its own access list; at `true` it serves every one the
+caller's per-item check admits, within each collection's `recall_per_item` limit. Any
+other value throws a `LoomError` of category `input` when
 the client is built. A knowledge reader whose answer left out per-item documents the
 caller may read emits one process warning of type `LoomPerItemWarning` (`PER_ITEM_WARNING`)
 per reader class, or logs a warning where there is no `process`.

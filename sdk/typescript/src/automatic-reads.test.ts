@@ -3,11 +3,14 @@
  * of the TypeScript SDK sends through `Agent.automaticRead`, which sends the client's
  * `automaticPerItem` as `include_per_item` and `X-Loom-Read: automatic`, and a knowledge
  * reader whose answer left out per-item documents the caller may read warns once per process.
+ * Every other read of the integrations is classified in `NOT_AUTOMATIC`, so a new one fails
+ * until it is.
  */
 
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Agent } from "./agent.js";
+import { OPS } from "./generated/ops.js";
 import { LoomMemoryService } from "./integrations/google-adk.js";
 import { LoomKnowledgeRetriever, LoomMemoryRetriever } from "./integrations/langchain.js";
 import { leftOut, warnLeftOut } from "./per-item.js";
@@ -27,23 +30,69 @@ function harness(reply: unknown = { results: [] }, options: Partial<TransportOpt
   return { agent, sent };
 }
 
-// Every recall callback and knowledge reader, by file, with the reads it sends.
-const CALLBACKS: Record<string, string[]> = {
-  "integrations/langchain.ts": ["knowledge.search", "memory.search"],
-  "integrations/google-adk.ts": ["memory.search", "knowledge.search"],
+// The reads each integration makes on its own, through `automaticRead`, by file.
+const AUTOMATIC: Record<string, string[]> = {
+  "langchain.ts": ["knowledge.search", "memory.search"],
+  "google-adk.ts": ["memory.search", "knowledge.search"],
 };
-const CONTENT_READS = ["memory.search", "memory.list", "memory.get", "knowledge.search", "knowledge.get"];
+// Every other read of the integrations, by file, with how many places make it: a framework
+// store or session reads its own scope back, Claude's memory tool reads at the model's
+// choice, and `ops.capabilities` answers no content. A read anywhere else fails until it goes
+// through `automaticRead` or is listed here.
+const NOT_AUTOMATIC: Record<string, Record<string, number>> = {
+  "claude-memory.ts": { "knowledge.list": 1, "knowledge.get": 1 },
+  "langgraph.ts": { "memory.get": 1, "memory.list": 1, "memory.bulk_get": 1, "memory.search": 1 },
+  "mastra-memory.ts": { "memory.get": 1, "memory.list": 1 },
+  "openai-agents.ts": { "memory.list": 1, "memory.get": 1, "ops.capabilities": 1 },
+  "strands.ts": { "memory.search": 1 },
+};
+
+const READS = OPS.filter((spec) => spec.readOnly);
+const READ_NAMES = new Set<string>(READS.map((spec) => spec.name));
+// A group's typed method (`loom.memory.search(...)`) and the Agent's own reads.
+const GROUP_READS = new Map<string, string>(READS.map((spec) => [`${spec.group}.${spec.method}`, spec.name]));
+const AGENT_READS: Record<string, string> = { recall: "memory.search", ask: "memory.ask", contextPack: "context.pack" };
+
+/** The ops a source reads through `automaticRead`, and every other read it makes, by op. */
+function reads(source: string): { automatic: string[]; other: Record<string, number> } {
+  const automatic = [...source.matchAll(/\.automaticRead\(\s*"([a-z_.]+)"/g)].map((m) => m[1]);
+  const other: Record<string, number> = {};
+  const ops = [
+    ...[...source.matchAll(/\.(?:call|callRaw|callWithResponse)\(\s*"([a-z_.]+)"/g)].map((m) => m[1]),
+    ...[...source.matchAll(/\.([a-z][A-Za-z]*)\.([a-z][A-Za-z]*)\(/g)].map((m) => GROUP_READS.get(`${m[1]}.${m[2]}`)),
+    ...[...source.matchAll(/\.(recall|ask|contextPack)\(/g)].map((m) => AGENT_READS[m[1]]),
+  ];
+  for (const op of ops) if (op && READ_NAMES.has(op)) other[op] = (other[op] ?? 0) + 1;
+  return { automatic, other };
+}
+
+const SOURCES = readdirSync(new URL("./integrations/", import.meta.url)).filter(
+  (file) => file.endsWith(".ts") && !file.endsWith(".test.ts"),
+);
 
 describe("recall callbacks", () => {
-  it.each(Object.entries(CALLBACKS))("%s reads only through automaticRead", (file, ops) => {
-    const source = readFileSync(new URL(`./${file}`, import.meta.url), "utf8");
-    const automatic = [...source.matchAll(/\.automaticRead\(\s*"([a-z_.]+)"/g)].map((m) => m[1]);
-    expect(new Set(automatic)).toEqual(new Set(ops));
-    // A typed verb or a plain call of a content read sends no mark.
-    expect(source).not.toMatch(/\.recall\(/);
-    for (const op of CONTENT_READS) {
-      expect(source).not.toMatch(new RegExp(`\\.(call|callRaw|callWithResponse)\\(\\s*"${op.replace(".", "\\.")}"`));
-    }
+  it.each(SOURCES)("%s reads on its own only through automaticRead, and its other reads are listed", (file) => {
+    const { automatic, other } = reads(readFileSync(new URL(`./integrations/${file}`, import.meta.url), "utf8"));
+    expect(new Set(automatic)).toEqual(new Set(AUTOMATIC[file] ?? []));
+    expect(other).toEqual(NOT_AUTOMATIC[file] ?? {});
+  });
+
+  it("lists only files that exist", () => {
+    expect(SOURCES).toEqual(expect.arrayContaining([...Object.keys(AUTOMATIC), ...Object.keys(NOT_AUTOMATIC)]));
+  });
+
+  it("the scan sees a read by name, through a group and through the Agent", () => {
+    const source = [
+      'await this.agent.automaticRead("memory.search", {});',
+      'await this.agent.call(\n  "knowledge.search",\n  {},\n);',
+      "await this.client.memory.list({});",
+      "await this.agent.recall(query);",
+      'await this.agent.call("memory.set", {});',
+    ].join("\n");
+    expect(reads(source)).toEqual({
+      automatic: ["memory.search"],
+      other: { "knowledge.search": 1, "memory.list": 1, "memory.search": 1 },
+    });
   });
 
   it("the LangChain knowledge retriever sends the setting and the mark", async () => {

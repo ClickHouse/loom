@@ -16,6 +16,7 @@ from collections.abc import Mapping, Sequence
 from types import TracebackType
 from typing import Any, Literal, TypeVar, overload
 
+from loom import per_item
 from loom._address import op_path
 from loom._logging import logger
 from loom.account import AccountClient
@@ -54,13 +55,6 @@ from loom.live import LiveClient
 from loom.machine import MachineLogin
 from loom.memory import SENTINEL, MemoryClient
 from loom.namespace import NamespaceClient
-from loom.per_item import (
-    AUTOMATIC,
-    DEFAULT_AUTOMATIC_PER_ITEM,
-    FIELD,
-    READ_HEADER,
-    AutomaticPerItem,
-)
 from loom.policy import PolicyClient
 from loom.procedure import ProcedureClient
 from loom.profile import ProfileClient
@@ -131,7 +125,7 @@ class Agent:
         audience: str | None = None,
         membership_cache_s: float = DEFAULT_MEMBERSHIP_CACHE_S,
         require_write_labels: bool = False,
-        automatic_per_item: AutomaticPerItem = DEFAULT_AUTOMATIC_PER_ITEM,
+        automatic_per_item: per_item.AutomaticPerItem = per_item.DEFAULT_AUTOMATIC_PER_ITEM,
     ) -> None:
         """The options are described in docs/reference/python-sdk.md ("Construction").
         `auto_run` (None reads `LOOM_AUTO_RUN`) is off by default because a
@@ -512,7 +506,7 @@ class Agent:
             run_id=run_id,
             agent_id=agent_id,
             idempotency_key=None,
-            fields={FIELD: self.transport.automatic_per_item},
+            fields={per_item.FIELD: self.transport.automatic_per_item},
         )
         self._start_mentor_brief()
         result = await self.transport.post_with_meta(
@@ -520,7 +514,7 @@ class Agent:
             payload,
             key,
             timeout_s=timeout_s,
-            extra_headers={READ_HEADER: AUTOMATIC},
+            extra_headers={per_item.READ_HEADER: per_item.AUTOMATIC},
         )
         return result.data
 

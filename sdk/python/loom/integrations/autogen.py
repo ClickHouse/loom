@@ -142,8 +142,8 @@ class LoomMemory(Memory):
 
     async def update_context(self, model_context: ChatCompletionContext) -> UpdateContextResult:
         """Add the memories that match the latest user message as a system message,
-        read as the client's own read (``Agent.automatic_read``): per-item rows come
-        back as the client's ``automatic_per_item`` says (``loom.per_item``)."""
+        read as the client's own read (``Agent.automatic_read``), which sends the
+        client's ``automatic_per_item`` (``loom.per_item``)."""
         with self._protection.automatic(self._agent.transport.session_protection):
             messages = await model_context.get_messages()
             latest = next((m for m in reversed(messages) if isinstance(m, UserMessage)), None)

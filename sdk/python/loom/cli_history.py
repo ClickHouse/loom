@@ -67,11 +67,11 @@ next page, which is sent with the same times and filters. `--all` follows the cu
 the end: every page reads the record time of the first, and each is printed as it
 arrives, so a page the server refuses leaves those before it printed and the cursor to
 resume from.
-`--json` prints each page's answer on one line. Keys drawn from documents read through
-their own access lists are listed only when you wrote them; when the list left out
-others you may read, a line before the coverage sentence counts them (each page counts
-those of its own window, and `--all` adds the pages' counts up), and
-`--include-per-item` lists them too.
+`--json` prints each page's answer on one line. `--include-per-item` sends
+`include_per_item: true`, which asks for every key drawn from documents read through
+their own access lists that you may read. When an answer counts keys it left out for
+want of it, a line before the coverage sentence gives the count: each page counts those
+of its own window, and `--all` adds the pages' counts up.
 
 `loom history list --records SCHEMA` lists the typed records the schema held at
 `--known-as-of`, or with `--as-of` the record that applied then for each key, with
@@ -367,8 +367,8 @@ def _add_list(actions: Any) -> None:
     listed.add_argument(
         "--include-per-item",
         action="store_true",
-        help="also list the keys drawn from documents read through their own access "
-        "lists that you may read but did not write",
+        help="send include_per_item: true, which asks for every key drawn from documents "
+        "read through their own access lists that you may read",
     )
     _shared_options(listed)
 
@@ -681,13 +681,13 @@ def list_request(args: argparse.Namespace, cursor: str | None) -> dict[str, Any]
 
 
 def left_out_line(count: int) -> str:
-    """The line that counts the keys a list left out because it was not sent
-    `--include-per-item`, or '' when it left out none."""
+    """The line that counts the keys the answers say a list left out for want of
+    `--include-per-item`, or '' when they counted none."""
     if not count:
         return ""
     return (
         f"left out: {_plural(count, 'key')} you may read, drawn from documents read through "
-        "their own access lists (listed with --include-per-item)"
+        "their own access lists (ask for them with --include-per-item)"
     )
 
 
@@ -713,8 +713,8 @@ async def _list(args: argparse.Namespace, base_url: str | None) -> tuple[bool, s
     arrives: its entries and its gaps, or with `--json` its answer on one line. Returns
     whether any page was incomplete, the coverage sentence to end on (that of the last
     page that is not complete, else of the last page), the notes of the pages printed
-    as text and how many keys the pages left out that `--include-per-item` would list:
-    the sum of the pages' counts, each of which counts the keys of its own window.
+    as text and how many keys the pages say they left out for want of
+    `--include-per-item`: the sum of the pages' counts, each of the keys of its own window.
     Nothing else is kept of a page once it is printed, and a page that fails leaves the
     cursor it was asked with, then the notes of the pages before it."""
     incomplete, sentence = False, ""
@@ -1107,6 +1107,7 @@ def run_list_kind(args: argparse.Namespace, base_url: str | None) -> int:
             ("--cursor", args.cursor),
             ("--all", args.all),
             ("--stated-only", args.stated_only),
+            ("--include-per-item", args.include_per_item),
         )
         if given
     ]

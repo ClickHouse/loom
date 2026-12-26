@@ -5,10 +5,10 @@
 (``memory.search``). Both are LangChain ``BaseRetriever`` subclasses, so they
 run anywhere a retriever does: ``invoke`` / ``ainvoke``, a chain, or
 ``create_retriever_tool`` for an agent. Every search is a read the client makes on
-its own (``Agent.automatic_read``), also through ``create_retriever_tool``: per-item
-content comes back as the client's ``automatic_per_item`` says (``loom.per_item``),
-and a knowledge search that left out per-item documents the caller may read warns
-once per process (``loom.LoomPerItemWarning``).
+its own (``Agent.automatic_read``), also through ``create_retriever_tool``, and
+sends the client's ``automatic_per_item`` (``loom.per_item``); a knowledge search
+that left out per-item documents the caller may read warns once per process
+(``loom.LoomPerItemWarning``).
 
 Usage::
 
