@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -168,6 +169,22 @@ async def test_a_starter_adds_every_term_with_itself_as_the_source(
     clock[0] += timedelta(seconds=5)
     again = await _plan(starter="engineering@1")
     assert set(again.totals) <= {"same", "kept"}
+
+
+@pytest.mark.parametrize(
+    ("sources", "starter"),
+    [
+        ([], ""),
+        ([ENGINEERING, ENGINEERING], "engineering@1"),
+        (["file:acme/shop:ontology.yaml"], ""),
+        ([ENGINEERING, "starter:customer@1"], ""),
+    ],
+)
+def test_the_applied_starter_is_the_one_every_written_row_records(
+    sources: list[str], starter: str
+) -> None:
+    written: Any = [SimpleNamespace(row={"source": s}) for s in sources]
+    assert opa._written_starter(written) == starter
 
 
 async def test_a_term_the_namespace_holds_is_kept(

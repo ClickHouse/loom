@@ -2870,7 +2870,13 @@ async def _accept(args: argparse.Namespace, agent: Any) -> int:
 
 async def _accept_source(args: argparse.Namespace, agent: Any) -> int:
     """`accept --source LABEL`: one apply of every pending term an apply recorded as
-    LABEL, as accepted."""
+    LABEL, as accepted. A starter's label names its version, as each term records it."""
+    if args.source.startswith(_STARTER_SOURCE) and "@" not in args.source:
+        label = _line(args.source)
+        raise _Stop(
+            2,
+            f"--source {label} names no version; give the one its terms record, such as {label}@1",
+        )
     answer = await agent.call(LIST_OP, {"status": "pending"})
     keys = [
         (str(e["kind"]), str(e["name"]))

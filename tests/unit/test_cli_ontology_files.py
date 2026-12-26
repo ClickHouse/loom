@@ -968,3 +968,16 @@ def test_accept_source_with_nothing_pending_or_with_names_sends_no_plan(
         "loom ontology accept: give pending terms or --source\n",
     )
     assert server.bodies(PLAN) == []
+
+
+def test_accept_source_of_a_starter_without_its_version_is_a_usage_error(
+    server: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Every term a starter adds records `starter:<name>@<version>`: a bare name matches none.
+    assert _run(capsys, "accept", "--source", "starter:engineering", "--apply") == (
+        2,
+        "",
+        "loom ontology accept: --source starter:engineering names no version; give the one "
+        "its terms record, such as starter:engineering@1\n",
+    )
+    assert server.sent == []

@@ -1317,10 +1317,11 @@ def _written_starter(written: Sequence[_Write]) -> str:
     """The starter, as `name@version`, that every written row records as its source; ''
     for none written, or rows of another source or of several starters."""
     sources = {str(w.row["source"]) for w in written}
-    prefix = ontology_starters.SOURCE_PREFIX
-    if len(sources) != 1 or not (only := sources.pop()).startswith(prefix):
+    if len(sources) != 1:
         return ""
-    return only.removeprefix(prefix)
+    (only,) = sources
+    prefix = ontology_starters.SOURCE_PREFIX
+    return only.removeprefix(prefix) if only.startswith(prefix) else ""
 
 
 def _refuse_unresolved(input: NamespaceApplyOntologyInput, plan: _Plan) -> None:

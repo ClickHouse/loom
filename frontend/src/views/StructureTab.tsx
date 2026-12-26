@@ -976,6 +976,16 @@ function Vocabulary({
     (open[was.index]?.[1] ?? open[was.index - 1]?.[1] ?? filterChoice ?? heading())?.focus();
   }, [shown]);
 
+  // The first-run block leaves once a re-read lists a term the namespace sets, such as after
+  // an apply opened from one of its buttons. A focus that left with that button goes to
+  // More, where an apply opened from More leaves it.
+  const more = useRef<HTMLButtonElement>(null);
+  const wasFirstRun = useRef(false);
+  useLayoutEffect(() => {
+    if (wasFirstRun.current && !firstRun && document.activeElement === document.body) more.current?.focus();
+    wasFirstRun.current = firstRun;
+  }, [firstRun]);
+
   // A worklist link: its filter, and its row drawn past Show more with "What changed" open;
   // a term its filter does not list is said so. Find, and an Origin that hides the term, are
   // dropped.
@@ -1406,6 +1416,7 @@ function Vocabulary({
         origin={origin}
         onOrigin={changeOrigin}
         filterBox={filterBox}
+        more={more}
         registerReason={registerReason}
         onAdd={add}
         onStarter={() => setStarting(true)}

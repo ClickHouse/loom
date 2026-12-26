@@ -2,11 +2,13 @@ import { useEffect, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import {
   listStarters,
+  type OntologyApplied,
   type OntologyEntry,
   type OntologyPlan,
   type OntologyStarter,
   type PlanAction,
   type PlanRequest,
+  type PlanRow,
   planOntology,
   starterOf,
 } from "../../api/structure";
@@ -62,25 +64,32 @@ function appliedVersions(entries: readonly OntologyEntry[]): Map<string, number>
 }
 
 /** "engineering@2 is available: 3 new terms" for each starter whose latest version is newer
- *  than the one the listed terms record, counting its terms no listed term holds: what its
+ *  than the one the listed terms record and adds terms no listed term holds: what its
  *  create-only plan adds. */
 export function newerLines(starters: readonly OntologyStarter[], entries: readonly OntologyEntry[]): string[] {
   const applied = appliedVersions(entries);
   const held = new Set(entries.map(termKey));
-  return starters
-    .filter((s) => s.version === s.latest && (applied.get(s.name) ?? s.latest) < s.latest)
-    .map((s) =>
-      docsCount("ui.structure.starter.newer", s.terms.filter((t) => !held.has(termKey(t))).length, {
-        starter: label(s),
-      }),
-    );
+  return starters.flatMap((s) => {
+    if (s.version !== s.latest || (applied.get(s.name) ?? s.latest) >= s.latest) return [];
+    const n = s.terms.filter((t) => !held.has(termKey(t))).length;
+    return n > 0 ? [docsCount("ui.structure.starter.newer", n, { starter: label(s) })] : [];
+  });
 }
 
-/** The sentence the status line takes after an apply of a starter. */
-function addedWords(written: number, starter: string, status: Status, namespace: string): string {
+/** Whether a row adds one of the starter's own terms: a seed relation it puts in use moves
+ *  to `layer: follow`, and Pending writes it accepted. */
+const addsOwnTerm = (r: PlanRow) =>
+  r.action === "add" && !r.fields?.some((f) => f.field === "layer" && f.result === "follow");
+
+/** The sentence the status line takes after an apply of a starter: under Pending, how many
+ *  of the terms written wait for an accept. */
+function addedWords(answer: OntologyApplied, starter: string, status: Status, namespace: string): string {
+  const { written } = answer.applied;
   if (written === 0) return docsText("ui.structure.starter.nothing", { namespace, starter });
-  const key = status === "pending" ? "ui.structure.starter.added_pending" : "ui.structure.starter.added";
-  return docsCount(key, written, { starter });
+  const pending = status === "pending" ? answer.rows.filter(addsOwnTerm).length : 0;
+  if (pending === 0) return docsCount("ui.structure.starter.added", written, { starter });
+  if (pending === written) return docsCount("ui.structure.starter.added_pending", written, { starter });
+  return docsCount("ui.structure.starter.added_some_pending", pending, { starter, written: fmtInt(written) });
 }
 
 /**
@@ -182,7 +191,7 @@ export function StarterDialog({
     try {
       const answer = await applyRetried(scope, { starter: label(picked), status: addAs, only }, plan.expect);
       if (!mounted.current) return;
-      onApplied(addedWords(answer.applied.written, label(picked), addAs, namespace));
+      onApplied(addedWords(answer, label(picked), addAs, namespace));
       onClose();
     } catch (err) {
       if (!mounted.current) return;

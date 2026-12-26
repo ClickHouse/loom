@@ -1054,9 +1054,13 @@ export const DOCS_TEXT = {
     "Added {n} terms from {starter}. Extraction uses them within a minute; agents are told nothing new until a term has usage notes.",
   "ui.structure.starter.added_one":
     "Added 1 term from {starter}. Extraction uses it within a minute; agents are told nothing new until a term has usage notes.",
-  "ui.structure.starter.added_pending":
-    "Added {n} terms from {starter}; extraction uses the pending ones once they are accepted.",
+  "ui.structure.starter.added_pending": "Added {n} terms from {starter}; extraction uses them once they are accepted.",
   "ui.structure.starter.added_pending_one": "Added 1 term from {starter}; extraction uses it once it is accepted.",
+  // Under Pending, the seed relations a starter puts in use are written accepted.
+  "ui.structure.starter.added_some_pending":
+    "Added {written} terms from {starter}; {n} of them are pending, and extraction uses those once they are accepted.",
+  "ui.structure.starter.added_some_pending_one":
+    "Added {written} terms from {starter}; 1 of them is pending, and extraction uses it once it is accepted.",
   "ui.structure.bulk.pending": "{n} terms from {starter} are pending.",
   "ui.structure.bulk.pending_one": "1 term from {starter} is pending.",
   "ui.structure.bulk.accept": "Accept all {n}",
