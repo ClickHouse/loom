@@ -10168,8 +10168,14 @@ export interface KnowledgeCitationsCheckInput {
   org: string;
   /** The request's namespace; it holds a reference that names none. */
   namespace: string;
-  /** The citations to check, 1 to 50; each answers at the same position. */
-  citations: Citation[];
+  /** The citations to check, up to 50; each answers at the same position. Send this or `text`. */
+  citations?: Citation[];
+  /** A draft of up to 100,000 characters whose doc, memory and live markers and bare links are checked; send this or `citations`. */
+  text?: string;
+  /** The user whose memory a memory citation in `text` names; default '-'. */
+  user_id?: string;
+  /** The session of a memory citation in `text`; default '-'. */
+  session_id?: string;
   /** List every turn a found quote of a meeting or chat covers, up to 20, instead of the first and last; default false. */
   include_turns?: boolean;
   include_per_item?: boolean | "own" | null;
@@ -10186,11 +10192,30 @@ export interface CitationAnswer {
   text_sha256?: string;
   /** Who said the quoted words and when, for a `found` quote of a meeting or chat, each turn's char range in the document's text; null otherwise. */
   discussion?: DiscussionHit | null;
+  /** `resolved` when found, `quote_not_found` when not in the cited revision, `stale` when superseded, else `unresolved`. */
+  state?: "resolved" | "unresolved" | "stale" | "quote_not_found" | null;
+}
+
+export interface TextCitation {
+  /** Its shape: `doc`, `memory`, `live`, `link`, `help`, `code` or `sql`. */
+  kind: "doc" | "memory" | "live" | "link" | "help" | "code" | "sql";
+  /** Where the citation starts in `text`, in characters (code points). */
+  start: number;
+  /** Where it ends in `text`, exclusive. */
+  end: number;
+  /** What it names: the document's address, the memory key, the link, the live digest, or the help or code path; empty for sql. */
+  ref: string;
+  /** Whether it carries a quote. */
+  quoted?: boolean;
+  /** `resolved`, `unresolved`, `stale` or `quote_not_found`. */
+  state: "resolved" | "unresolved" | "stale" | "quote_not_found";
+  /** Why it is not `resolved`; empty when it is. */
+  reason?: string;
 }
 
 export interface KnowledgeCitationsCheckOutput {
   audience?: string | null;
-  /** One answer per input citation, in the same order. */
+  /** One answer per input citation, in the same order; empty for a draft. */
   citations: CitationAnswer[];
   /** How many citations got each verdict: always the three verdicts as keys, summing to the number of citations. */
   verdict_counts: Record<string, number>;
@@ -10198,6 +10223,12 @@ export interface KnowledgeCitationsCheckOutput {
   reason_counts?: Record<string, number>;
   /** What the verdicts mean and do not mean; fixed text. */
   note: string;
+  /** How many citations, or citations of the draft, got each state: always the four states as keys. */
+  state_counts?: Record<string, number>;
+  /** Each citation of `text` in the draft's order, up to 50; empty for `citations`. */
+  text_citations?: TextCitation[];
+  /** The citations of `text` found past the first 50, not checked. */
+  text_citations_over_limit?: number;
 }
 
 export interface KnowledgeCompositeApproveInput {

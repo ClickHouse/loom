@@ -3768,6 +3768,13 @@ class KnowledgeSettings(BaseModel):
     # fewer rows with a next_cursor. ClickHouse-only reads the namespace whole.
     knowledge_corrections_scan_cap: Annotated[int, LIVE] = Field(default=20_000, ge=1)
 
+    # ---- citation checks ----
+    # Rows a draft's citation check may read in one namespace to find the documents a bare
+    # link names; past it, a link that is no document's address reads `over_budget`.
+    knowledge_citation_link_rows_read: Annotated[int, LIVE] = Field(
+        default=2_000_000, ge=100_000, le=100_000_000
+    )
+
     # ---- chunking ----
     # Tokens of the serving embedder in one window of a prose document, context included;
     # at most the embedder's limit less 10% (docs/architecture/chunking.md).

@@ -892,6 +892,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.knowledge.api.models_citations:CitationAnswer.recheck": "hash",
     "server.knowledge.api.models_citations:KnowledgeCitationsCheckOutput.note": "server_text",
     "server.knowledge.api.models_citations:KnowledgeCitationsCheckOutput.reason_counts": "count",
+    "server.knowledge.api.models_citations:KnowledgeCitationsCheckOutput.state_counts": "count",
     "server.knowledge.api.models_citations:KnowledgeCitationsCheckOutput.verdict_counts": "count",
     "server.knowledge.api.models_composite:CompositeApproveOutput.digest": "hash",
     "server.knowledge.api.models_composite:CompositeApproveOutput.superseded": "hash",

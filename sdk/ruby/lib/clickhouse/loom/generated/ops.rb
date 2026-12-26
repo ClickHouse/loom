@@ -220,7 +220,7 @@ module ClickHouse
         "knowledge.bulk_add" => OpSpec.new("knowledge.bulk_add", "knowledge", "bulk_add", true, false, "writer", "stable", %w[audience org namespace entries agent session_id source_class replace include_per_item].freeze, %w[org namespace entries].freeze),
         "knowledge.bulk_delete" => OpSpec.new("knowledge.bulk_delete", "knowledge", "bulk_delete", true, false, "writer", "experimental", %w[org namespace source_uris].freeze, %w[org namespace source_uris].freeze),
         "knowledge.catalog" => OpSpec.new("knowledge.catalog", "knowledge", "catalog", true, true, "viewer", "stable", %w[audience reply_chars org namespace namespaces sources kinds fields include_items lint cursor include_per_item].freeze, %w[org namespace].freeze),
-        "knowledge.citations.check" => OpSpec.new("knowledge.citations.check", "knowledge", "citations_check", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace citations include_turns include_per_item].freeze, %w[org namespace citations].freeze),
+        "knowledge.citations.check" => OpSpec.new("knowledge.citations.check", "knowledge", "citations_check", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace citations text user_id session_id include_turns include_per_item].freeze, %w[org namespace].freeze),
         "knowledge.composite.approve" => OpSpec.new("knowledge.composite.approve", "knowledge", "composite_approve", true, false, "admin", "experimental", %w[org namespace name digest].freeze, %w[org namespace name digest].freeze),
         "knowledge.composite.list" => OpSpec.new("knowledge.composite.list", "knowledge", "composite_list", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace name include_pending].freeze, %w[org namespace].freeze),
         "knowledge.composite.remove" => OpSpec.new("knowledge.composite.remove", "knowledge", "composite_remove", false, false, "admin", "experimental", %w[org namespace name digest].freeze, %w[org namespace name].freeze),
@@ -2560,8 +2560,8 @@ module ClickHouse
         end
 
         # `knowledge.citations.check` (viewer, read-only, experimental).
-        # Check, without a model, whether each quote is in the document revision it cites.
-        # Required: org, namespace, citations.
+        # Check, without a model, each quote against its cited revision, or every citation of a draft.
+        # Required: org, namespace.
         def citations_check(body = nil, request_options: nil, **fields)
           call_op("knowledge.citations.check", body, fields, request_options)
         end

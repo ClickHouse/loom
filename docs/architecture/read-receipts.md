@@ -486,7 +486,8 @@ namespaces ([the op that lists receipts](#the-op-that-lists-receipts)).
   a handle are not left out: the call's leg names them ([live legs](#live-legs)).
 - **A check of a quote** (`knowledge.citations.check`). It compares the quote with the
   cited document's text and answers a verdict: the answer carries no part of the
-  document.
+  document. A draft's memory citations are the exception: each is read through
+  `memory.get`, which leaves its receipt.
 - **A read made while receipts are not written**: `read_receipts_enabled` is off, a
   live replica is older than the migration of the private store and the reader columns,
   or the process has no recent read of the replica list (see

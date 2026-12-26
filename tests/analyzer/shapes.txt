@@ -791,6 +791,7 @@
 1d76ec2cf28f	SELECT toUInt16(indexOf({sections:Array(Tuple(String, UInt64, String))}, (source_uri, section_idx, path_raw)) - ? + {offset:UInt32}) AS sec_ord, CAST(sumForEach(v) AS Array(Float32)) AS vector FROM (
 1d7844742e8e	DELETE FROM loom.chunk_ivf WHERE (org = {org:String} AND namespace IN {ns:Array(String)}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS lightweight_deletes_sync = ?
 1d78a97308f3	WITH ( SELECT groupArray(id) FROM ( SELECT toString(memory_id) AS id FROM loom.memory PREWHERE org = {org:String} AND (namespace, agent, user_id, session_id, memory_key) IN {page:Array(Tuple(String, S
+1d792f3d4d96	SELECT source_link, source_uri, version FROM loom.documents FINAL WHERE org = {org:String} AND (namespace = {ls_t0:String}) AND source_uri IN (SELECT source_uri FROM loom.documents WHERE org = {org:St
 1d846469230b	SELECT count() AS n FROM loom.memory_versions WHERE org = {org:String} AND match(source_trace, {resolver:String}) AND (namespace, memory_id) IN {memories:Array(Tuple(String, UUID))}
 1d885fbdf73c	WITH (SELECT (toFloat64(count()), sumMap(arrayFilter(s -> has({stems:Array(String)}, s), arrayDistinct(arrayMap( t -> stem(t, ?), splitByChar(?, translate(lower(memory_key), ?, ?))))) AS ks, arrayResi
 1d943807d826	DELETE FROM loom.knowledge_sources WHERE namespace = {ns:String} AND org = {org:String} AND (source_kind = ? OR kind = ? OR credential_mode = ?) AND owner_subject != ? AND connection_id IN {connection

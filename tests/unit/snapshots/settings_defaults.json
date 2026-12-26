@@ -741,6 +741,7 @@
  "knowledge_boards_per_source_max": 50,
  "knowledge_change_alias_commits_max": 50,
  "knowledge_chunk_terms_behind_interval_seconds": 10,
+ "knowledge_citation_link_rows_read": 2000000,
  "knowledge_composite_max_parts": 16,
  "knowledge_connected_lease_ttl_s": 60.0,
  "knowledge_connected_lease_wait_s": 5.0,

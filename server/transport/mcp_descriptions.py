@@ -1746,8 +1746,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     # The first sentence is the op's row in the help catalog: it carries the shape of one
     # citation, which the row's argument list cannot show for a list of objects.
     "knowledge.citations.check": (
-        "Verify document citations without a model: is each exact quote in the revision "
-        "it cites; citations=[{ref:{key,version},quote}]. "
+        "Verify citations without a model: citations=[{ref:{key,version},quote}], or "
+        "text with a draft to check each citation and link in it. "
         "Build `ref` from a knowledge hit: `key` is the hit's `source_uri`, `version` its "
         "`revision`, and `namespace` its `namespace` when the hit names one. One "
         'citation: {"ref": {"key": "runbooks/retention.md", "version": 3}, "quote": '
@@ -1763,6 +1763,14 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "a connected source's documents are not compared.\n"
         "Keep `recheck` and `text_sha256` of a `found` answer to check again without the "
         "quote: send `recheck` in place of `quote`, and `text_sha256` as `ref.sha256`.\n"
+        "With `text`, a draft's citations are found by shape: [doc:<address>], "
+        "[memory:<key>@v<version>] and [live:<digest>], each with an optional "
+        '| "<quote>", and bare http(s) links. Each answers in `text_citations` with its '
+        "`start` and `end` in the draft, a `state` and a `reason`; a draft's quote is "
+        "compared after case and markup are folded too. Send `user_id` for the memory "
+        "a memory citation names.\n"
+        "Every citation answers a `state`: `resolved`, `unresolved`, `stale` or "
+        "`quote_not_found`.\n"
         "Code citations go to code.verify_citations."
     ),
     "knowledge.bulk_add": (

@@ -380,10 +380,12 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         # agent — the shown side of a ledger-derived utility.
         "procedure_keys",
         "procedure_keys_withheld",
-        # knowledge.citations.check: how many citations got each verdict and each
-        # reason, as `name=count` pairs, so the verdict mix of a deployment is a query.
+        # knowledge.citations.check: how many citations got each verdict, each reason
+        # and each state, as `name=count` pairs, so the verdict mix of a deployment is a
+        # query.
         "verdict_counts",
         "reason_counts",
+        "state_counts",
         # memory.instructions_plan: whether the call only counted rules (the session-start
         # offer's refresh) and when the plugin last printed that offer, so offer → plan
         # conversion is one query.
@@ -568,6 +570,7 @@ UNPLACED_ROW_KEYS: frozenset[str] = frozenset(
         "count_recomputed",
         "verdict_counts",
         "reason_counts",
+        "state_counts",
     }
 )
 

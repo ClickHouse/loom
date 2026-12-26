@@ -1249,6 +1249,12 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | --- | --- | --- | --- | --- |
 | `LOOM_KNOWLEDGE_CORRECTIONS_SCAN_CAP` | `int` | `20000` | live | Under the Postgres authority, the most corrections one page of knowledge.corrections.list reads from its index before it applies the other filters; a page it cuts short holds fewer rows with a next_cursor. ClickHouse-only reads the namespace whole. |
 
+### Citation checks
+
+| Variable | Type | Default | Live | Meaning |
+| --- | --- | --- | --- | --- |
+| `LOOM_KNOWLEDGE_CITATION_LINK_ROWS_READ` | `int` | `2000000` | live | Rows a draft's citation check may read in one namespace to find the documents a bare link names; past it, a link that is no document's address reads `over_budget`. |
+
 ### Chunking
 
 | Variable | Type | Default | Live | Meaning |

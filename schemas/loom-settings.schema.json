@@ -4313,6 +4313,13 @@
           "type": "integer",
           "description": "Seconds knowledge_chunk_terms waits, instead of its 60, after a pass that stopped at its budget with postings left to write (1 to 60)."
         },
+        "knowledge_citation_link_rows_read": {
+          "default": 2000000,
+          "maximum": 100000000,
+          "minimum": 100000,
+          "type": "integer",
+          "description": "Rows a draft's citation check may read in one namespace to find the documents a bare link names; past it, a link that is no document's address reads `over_budget`."
+        },
         "knowledge_composite_max_parts": {
           "default": 16,
           "maximum": 64,

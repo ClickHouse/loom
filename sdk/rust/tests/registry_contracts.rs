@@ -9711,8 +9711,7 @@ fn knowledge_corrections_apply() {
 #[test]
 fn knowledge_citations_check() {
     let value: clickhouse_loom::KnowledgeCitationsCheckInput =
-        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"citations\":[]}")
-            .unwrap();
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     let value: clickhouse_loom::KnowledgeCitationsCheckOutput =
@@ -9729,6 +9728,21 @@ fn knowledge_citations_check() {
         encoded["reason_counts"],
         serde_json::from_str::<serde_json::Value>("{}").unwrap(),
         "knowledge.citations.check:reason_counts"
+    );
+    assert_eq!(
+        encoded["state_counts"],
+        serde_json::from_str::<serde_json::Value>("{}").unwrap(),
+        "knowledge.citations.check:state_counts"
+    );
+    assert_eq!(
+        encoded["text_citations"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.citations.check:text_citations"
+    );
+    assert_eq!(
+        encoded["text_citations_over_limit"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.citations.check:text_citations_over_limit"
     );
 }
 #[test]

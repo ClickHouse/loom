@@ -171,6 +171,7 @@
  "knowledge_bm25_prune_min_chunks",
  "knowledge_boards_per_source_max",
  "knowledge_change_alias_commits_max",
+ "knowledge_citation_link_rows_read",
  "knowledge_composite_max_parts",
  "knowledge_connected_sources_max_per_namespace",
  "knowledge_connected_sources_max_per_person",

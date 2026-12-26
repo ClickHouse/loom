@@ -4230,6 +4230,13 @@ settings:
   # namespace whole. [live]
   # knowledge_corrections_scan_cap: 20000
 
+  # --- citation checks ---
+
+  # Rows a draft's citation check may read in one namespace to find the documents a bare
+  # link names; past it, a link that is no document's address reads `over_budget`.
+  # [live]
+  # knowledge_citation_link_rows_read: 2000000
+
   # --- chunking ---
 
   # Tokens of the serving embedder in one window of a prose document, context included;

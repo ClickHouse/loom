@@ -1917,10 +1917,60 @@ def test_a_citation_from_own_namespace_into_namespace_a_is_unreadable(
             "recheck": "",
             "text_sha256": "",
             "discussion": None,
+            "state": "unresolved",
         }
     ]
     assert out["reason_counts"] == {"unreadable": 1}
     assert not seed.leaked(r.text), f"{who}: {seed.leaked(r.text)}"
+
+
+@pytest.mark.parametrize("who", ["b_writer", "b_viewer", "b_scoped"])
+def test_a_draft_citing_namespace_a_reads_as_an_address_never_written(
+    control_plane_url, seed, tokens, who
+) -> None:
+    """A draft checked in B's own namespace that cites A's canary document and memory
+    answers each exactly as an address no one wrote: the draft check reads the
+    request's namespace alone. The same draft sent to A is refused as any call there."""
+    never = f"canary://{uuid.uuid4().hex[:6]}"
+    quote = "the canary runbook keeps these words"
+    # The canary memory is cited at the version it holds, so a check that read A would
+    # answer it `resolved`.
+    held = _post(
+        control_plane_url,
+        tokens["a_writer"],
+        "memory.get",
+        {"org": seed.org, "namespace": seed.ns_a, "agent": "a", "memory_key": seed.keys[0]},
+    )
+    assert held.status_code == 200 and held.json()["found"] is True, held.text[:200]
+    version = held.json()["version_text"]
+
+    def draft(address: str, key: str) -> str:
+        return f'[doc:{address}] [doc:{address} | "{quote}"] [memory:{key}@v{version}]'
+
+    def answers(text: str) -> list[tuple[str, str, str]]:
+        r = _post(
+            control_plane_url,
+            tokens[who],
+            "knowledge.citations.check",
+            {"org": seed.org, "namespace": seed.ns_b, "text": text},
+        )
+        assert r.status_code == 200, r.text
+        assert not seed.leaked(r.text), f"{who}: {seed.leaked(r.text)}"
+        return [(c["kind"], c["state"], c["reason"]) for c in r.json()["text_citations"]]
+
+    cited = answers(draft(seed.document_uri, seed.keys[0]))
+    assert cited == answers(draft(never, f"never-{uuid.uuid4().hex[:6]}"))
+    assert [kind for kind, _, _ in cited] == ["doc", "doc", "memory"]
+    assert {state for _, state, _ in cited} == {"unresolved"}
+    assert cited[0][2] == cited[1][2] == "missing"
+    in_a = _post(
+        control_plane_url,
+        tokens[who],
+        "knowledge.citations.check",
+        {"org": seed.org, "namespace": seed.ns_a, "text": draft(seed.document_uri, seed.keys[0])},
+    )
+    assert in_a.status_code == 403, in_a.text[:200]
+    assert not seed.leaked(in_a.text), f"{who}: {seed.leaked(in_a.text)}"
 
 
 @pytest.mark.parametrize("who", ["b_writer", "b_viewer", "b_scoped", "b_bot"])

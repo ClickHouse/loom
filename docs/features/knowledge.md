@@ -9780,7 +9780,8 @@ async with Agent("dev", "local", "docs-bot", base_url="http://localhost:7777") a
         {"citations": [{"ref": ref, "quote": "keeps every pinned row"}]}
     )
     answer = out["citations"][0]
-    # {"verdict": "found", "reason": "", "recheck": "29:22:6707…", "text_sha256": "c052…"}
+    # {"verdict": "found", "reason": "", "recheck": "29:22:6707…", "text_sha256": "c052…",
+    #  "state": "resolved"}
 
     # Later: the token and the text hash stand in for the quote and the revision.
     kept = {"namespace": ref["namespace"], "key": ref["key"], "sha256": answer["text_sha256"]}
@@ -9809,9 +9810,15 @@ characters are in the cited text and every place they stand starts or ends insid
 longer word: the quote was cut inside a word, and the same quote in whole words may be
 found. Its reason is empty when the characters are not there at all.
 
+Each answer also carries a `state`, the word a [draft's](#checking-a-draft) citations
+answer in: `resolved` for `found`, `quote_not_found` for `not_in_cited_revision`, `stale`
+for `unchecked` with the reason `superseded`, and `unresolved` for every other
+`unchecked` answer.
+
 `verdict_counts` holds the three verdicts as keys, a verdict that no citation got at 0,
 and sums to the number of citations. `reason_counts` counts each reason that occurred.
-`note` repeats in words what the verdicts do and do not mean.
+`state_counts` holds the four states as keys. `note` repeats in words what the verdicts
+do and do not mean.
 
 **The match is exact, on whole words.** Both the quote and the document go through one
 compared form, and the quote must then stand in the document, starting and ending on
@@ -9916,20 +9923,123 @@ show a reviewer the passage, use the hit's `content` and, for an ingested file, 
 | `over_budget`           | The request already read 2 MiB of text, named 4 namespaces, or filled one namespace's list of keys, which holds 100,000 bytes.                                                                           | Send this citation again in another call. A key that does not fit the list by itself stays unchecked.                                                       |
 | `kind_not_checked`      | The reference's `kind` is not `document`.                                                                                                                                                                | None. The citation is counted, so the counts cover every citation sent.                                                                                     |
 
-A request is refused whole only for its own shape or its own namespace: a citation that
-carries both `quote` and `recheck`, or neither, is a 422, and a request namespace the
-caller cannot read is a 403. A reference may name another namespace than the request's
-(`ref.namespace`; `@me` is the caller's personal namespace). Each namespace a request
-names is checked as a viewer read by the caller, and a citation into one the caller
-cannot read answers `unreadable` with no token and no text hash, whether the document
-exists or not. A check leaves one `namespace.restricted_access` audit row for each
+A request is refused whole only for its own shape or its own namespace: a request that
+sends both `citations` and `text`, or neither, is a 422 with the reason
+`citations_or_text`, a citation that carries both `quote` and `recheck`, or neither, is
+a 422, and a request namespace the caller cannot read is a 403. A reference may name
+another namespace than the request's (`ref.namespace`; `@me` is the caller's personal
+namespace). Each namespace a request names is checked as a viewer read by the caller,
+and a citation into one the caller cannot read answers `unreadable` with no token and
+no text hash, whether the document exists or not. A check leaves one
+`namespace.restricted_access` audit row for each
 [restricted](../architecture/security.md#restricted-namespaces) namespace it reads: the
 row of the request's own namespace is the one every request to it leaves, and the check
 writes the row of any other namespace its references name.
 
+### Checking a draft
+
+In place of `citations`, a request may send `text`: a draft of up to 100,000
+characters, such as an answer an agent is about to give. The check finds the draft's
+citations by their shape and answers each one in `text_citations`, in the order they
+stand in the draft:
+
+- `[doc:<address>]`, with an optional ` § <section>` and `, revision <n>` after the
+  address;
+- `[memory:<key>@v<version>]`, the key and the `version_text` a memory read returned;
+- `[live:<digest>]`, the start of a `live.query` receipt digest;
+- any of the three with `| "<quote>"` before its closing bracket;
+- a bare `http` or `https` link outside every marker, its trailing punctuation left out;
+  a link written twice is answered once;
+- `[help:<page>]`, `[code:<path>:<line>]` and a fenced `sql` block, which are found and
+  not checked.
+
+A marker stays on one line. An address, a section, a memory key and a path hold no
+square bracket, so a marker left open is not a citation and the next marker is found on
+its own.
+
+Each entry holds `kind` (`doc`, `memory`, `live`, `link`, `help`, `code` or `sql`),
+`start` and `end` (the citation's place in `text`), `ref` (the address, memory key,
+link, live digest, or help or code path; empty for `sql`), `quoted`, `state` and
+`reason`. The offsets count characters as Python does, one per Unicode code point; a
+JavaScript string counts UTF-16 units, so a character such as an emoji counts two
+there. The first 50 citations are checked, and `text_citations_over_limit` counts the
+rest. `citations` is empty, `verdict_counts` holds zeros, and `reason_counts` and
+`state_counts` count the draft's citations.
+
+| `state`           | Meaning                                                                                                                         |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `resolved`        | The namespace holds what the citation names, and the quote when it carries one.                                                 |
+| `stale`           | It holds a newer version than the one cited: `superseded` for a document revision, `changed` or `deleted` for a memory version. |
+| `quote_not_found` | It holds the cited source, and the source's text does not hold the quote.                                                       |
+| `unresolved`      | Nothing confirmed the citation; `reason` says why.                                                                              |
+
+| `reason`                                        | Why a citation is `unresolved`                                                                                                                                                                     |
+| ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `missing`                                       | The namespace holds no live document at the address, no live document carries the link, or the user's memory key held nothing at that version. An address the caller cannot read answers the same. |
+| `over_budget`                                   | A link that is no document's address, when the lookup by source link passed its row bound; or, as in the structured form, an address past what one check reads.                                    |
+| `quote_length`                                  | The quote is under 20 or over 600 characters once whitespace, case and markup are folded, as written and as the text it encodes. Nothing is read for it.                                           |
+| `kind_not_checked`                              | A help, code or sql citation, or a memory citation of a chunk (`chunk:` key), which keeps no version history.                                                                                      |
+| `live_not_retained`                             | A live citation: Loom keeps no live result to check it against.                                                                                                                                    |
+| `withheld`                                      | The memory version's text matches a deletion and is not served.                                                                                                                                    |
+| `redacted`, `withdrawn`, `not_retained`         | What `memory.get` answers for the cited version.                                                                                                                                                   |
+| `too_large`, `revision_not_recorded`, and so on | A quoted document citation, as the [structured form](#why-a-citation-is-unchecked) answers it.                                                                                                     |
+
+**Documents and links.** One read takes the head of every cited address and every link:
+a link that is a document's address resolves there. The links left are looked up by the
+`source_link` of the namespace's documents, at most 4 documents a link, and a link
+resolves when the head read confirms one of them is live; a document deleted since
+does not resolve it. Under the ClickHouse authority the lookup sees the caller's own
+acknowledged write, as the head read does. Under the
+[Postgres authority](../architecture/storage-authority.md) it finds
+links in ClickHouse alone, and a document's head newer than the row it found decides
+whether the document still carries the link: the link a write just replaced no longer
+resolves, and the new one reads `missing` until the ClickHouse replica that answers
+holds that write. A doc citation without a quote resolves on a live document, and one
+whose `revision` is not the live one reads `stale`. A doc citation with a quote is then
+compared with the live text as a structured citation is, with three differences: the
+comparison folds case and markup (Markdown emphasis, headings and table marks, HTML
+tags, a link's target) as well as whitespace and compatibility forms, the quote may
+stand anywhere in the text, not only on whole words, and a quote that reads as the body
+of a JSON string is also compared as the text it encodes (a line break copied as `\n` is
+a line break), as an assistant answer's quote is. A link whose target holds unbalanced
+parentheses, or parentheses nested inside parentheses, stays as written. A section in a
+doc citation is not checked, since the op keeps no index of sections.
+
+**Memory.** Each memory citation is read as `memory.get` reads one version of a key, for
+the request's `user_id` and `session_id` and under any agent of that user: send
+`user_id` for a memory written for a user. The read leaves the read receipt, the
+sensitive-read audit row and the exposure-ledger row a `memory.get` leaves, and does not
+change the key's read counts. A version the key has moved past reads `stale` with
+`changed`, or `deleted` when the key is gone. A quote is looked for in the version's
+value, folded as a document's is; a value that is an object is compared as its JSON
+text.
+
+**Live.** A live citation always reads `unresolved` with `live_not_retained`.
+
+The draft check reads the request's namespace alone, since a marker names no namespace,
+and a citation of an address only another namespace holds answers `missing`. So does a
+document the caller's [labels](../architecture/labels.md#reading-labelled-rows) leave
+out, whether it is cited or carries the cited link. The lookup by source link reads
+every document row of the namespace, because a source link is not part of the table's
+key: `knowledge_citation_link_rows_read` (2,000,000 by default) bounds the rows it
+reads, and past it each link that is no document's address reads `over_budget`. No
+link, no lookup.
+
+```python
+draft = open("answer.md").read()
+out = await agent.client.knowledge.citations_check({"text": draft, "user_id": "ada"})
+for c in out["text_citations"]:
+    print(c["kind"], draft[c["start"] : c["end"]], c["state"], c["reason"])
+```
+
+```bash
+loom call knowledge.citations.check --namespace local text=@answer.md user_id=ada
+```
+
 ### Running the check
 
-There is nothing to turn on and no setting. The op is
+There is nothing to turn on. The one setting, `knowledge_citation_link_rows_read`,
+bounds a draft's lookup by source link. The op is
 [experimental](../reference/status.md): no MCP toolset lists it, and `loom_op` calls it
 by name. One call reads at most 2 MiB of document text, from at most 4 namespaces, and
 skips any document whose stored text is over 512 KiB; a citation past a bound answers
@@ -9951,8 +10061,9 @@ Postgres authority, when it meets a head whose document row ClickHouse does not 
 confirms that with one more read and leaves the document out of its answer, as it does
 for every caller; it writes nothing to Postgres. A call leaves only its ledger row and
 the audit rows above. It leaves no
-[read receipt](../architecture/read-receipts.md): its answer carries a verdict and no
-part of the document.
+[read receipt](../architecture/read-receipts.md) for a document: its answer carries a
+verdict and no part of the document. A draft's memory citations leave the rows a
+`memory.get` leaves.
 
 Those bounds are on the text Loom compares. ClickHouse reads a cited document together
 with the granule that holds its key, up to 64 documents, in each data part that covers
@@ -9960,9 +10071,10 @@ its key, as it does for `knowledge.get`. A call that cites 50 documents scattere
 large namespace therefore reads many times the text it compares; a call that cites one
 document, or neighbours, does not.
 
-Each call's row in `loom.agent_events` carries `out_verdict_counts` and
-`out_reason_counts` in `args`, as `name=count` pairs, and a digest of the citations in
-place of the quotes. No quote and no document text is stored. The share of
+Each call's row in `loom.agent_events` carries `out_verdict_counts`,
+`out_reason_counts` and `out_state_counts` in `args`, as `name=count` pairs, and a
+digest of the citations, or of the draft, in place of the quotes. No address a draft
+cites is on the row. No quote and no document text is stored. The share of
 `not_in_cited_revision` and of each reason shows whether the check is useful or noisy
 in a deployment:
 

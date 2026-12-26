@@ -790,7 +790,7 @@ Fields for every `knowledge` op: [operations/knowledge.md](operations/knowledge.
 | [`knowledge.bulk_add`](operations/knowledge.md#knowledgebulk_add) | Batched ingestion: many documents in one CH round-trip. | writer | idempotent | yes |  |
 | [`knowledge.bulk_delete`](operations/knowledge.md#knowledgebulk_delete) | Soft-delete multiple documents by source_uri, in one commit. | writer | idempotent | no | yes |
 | [`knowledge.catalog`](operations/knowledge.md#knowledgecatalog) | Each source's card in the namespaces you read: what it holds, its items, how it is read and how current it is, then the repository and pushed document sets. | viewer | read | yes |  |
-| [`knowledge.citations.check`](operations/knowledge.md#knowledgecitationscheck) | Check, without a model, whether each quote is in the document revision it cites. | viewer | read | no |  |
+| [`knowledge.citations.check`](operations/knowledge.md#knowledgecitationscheck) | Check, without a model, each quote against its cited revision, or every citation of a draft. | viewer | read | no |  |
 | [`knowledge.composite.approve`](operations/knowledge.md#knowledgecompositeapprove) | Approve a pending composite read by its digest: it serves to every reader of the namespace and its catalogue card is published. | admin | idempotent | hidden | yes |
 | [`knowledge.composite.list`](operations/knowledge.md#knowledgecompositelist) | List the namespace's approved composite reads with their parameters and parts. | viewer | read | no |  |
 | [`knowledge.composite.remove`](operations/knowledge.md#knowledgecompositeremove) | Discard a pending version of a composite read by its digest, which leaves the approved one serving; or, without a digest, retire the name and its card. | admin | write | no | yes |

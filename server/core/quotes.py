@@ -15,8 +15,15 @@ QUOTE_MIN_CHARS: Final = 20
 QUOTE_MAX_CHARS: Final = 600
 
 # An HTML tag, a run of Markdown emphasis, heading, quote or table marks, or a Markdown
-# link, whose label (group 1) is kept.
-_MARKUP = re.compile(r"<[^>\n]{1,200}>|[*_`~#>|]+|\[([^\]\n]*)\]\([^)\n]*\)")
+# link, whose label (group 1) is kept and whose target may hold one level of balanced
+# parentheses. A tag holds no `<`, a label no `[` and a target's runs no parenthesis, each
+# taken whole and never given back, so a scan from one opener stops at the next, a nested
+# group is scanned again at most once, and a stored document folds in time linear in its
+# length.
+_MARKUP = re.compile(
+    r"<[^<>\n]{1,200}>|[*_`~#>|]+"
+    r"|\[([^\[\]\n]*+)\]\((?:[^()\n]++|\([^()\n]*+\))*+\)"
+)
 _SPACE = re.compile(r"\s+")
 
 

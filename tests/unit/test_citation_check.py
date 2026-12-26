@@ -23,6 +23,7 @@ from server.core.ratelimit import DEFAULT_LIMITS, op_class_for
 from server.identity.app import restricted_access
 from server.knowledge.api.models_citations import (
     MAX_CITATIONS,
+    MAX_DRAFT_CHARS,
     MAX_QUOTE_CHARS,
     MIN_QUOTE_CHARS,
     Citation,
@@ -33,7 +34,14 @@ from server.knowledge.api.models_citations import (
 from server.knowledge.api.models_query import MAX_LIST_BYTES
 from server.knowledge.app import citations as app
 from server.knowledge.domain import citations as matcher
-from server.knowledge.domain.citations import compared_text, holds, locate_each, text_sha256
+from server.knowledge.domain.citations import (
+    CITATION_STATES,
+    compared_text,
+    holds,
+    locate_each,
+    state_of,
+    text_sha256,
+)
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
 from server.operations import toolsets
 from server.operations.base import Role
@@ -432,8 +440,9 @@ def test_the_descriptions_carry_the_bounds_the_handler_holds() -> None:
 
 def test_the_wire_bounds() -> None:
     assert _input(*[_cite()] * MAX_CITATIONS)
+    # No citation is a draft's request, or neither, which the handler refuses.
+    assert _input().citations == []
     for body in (
-        [],
         [_cite()] * (MAX_CITATIONS + 1),
         [_cite(quote="q" * (MAX_QUOTE_CHARS + 1))],
         [_cite(key="")],
@@ -444,6 +453,11 @@ def test_the_wire_bounds() -> None:
     ):
         with pytest.raises(pydantic.ValidationError):
             _input(*body)
+    draft = {"org": ORG, "namespace": NS, "text": "t" * MAX_DRAFT_CHARS}
+    assert KnowledgeCitationsCheckInput.model_validate(draft)
+    for bad in ({"text": "t" * (MAX_DRAFT_CHARS + 1)}, {"user_id": "u" * 257}):
+        with pytest.raises(pydantic.ValidationError):
+            KnowledgeCitationsCheckInput.model_validate({**draft, **bad})
 
 
 # ---- the handler ------------------------------------------------------------------
@@ -537,6 +551,8 @@ def docs() -> Documents:
 
 
 async def _check(*citations: dict[str, Any]) -> list[dict[str, Any]]:
+    """The answers without their state, which is checked here against the verdict and
+    reason of each."""
     out = await app.handle_knowledge_citations_check(_input(*citations))
     assert len(out.citations) == len(citations)
     assert set(out.verdict_counts) == {"found", "not_in_cited_revision", "unchecked"}
@@ -546,7 +562,15 @@ async def _check(*citations: dict[str, Any]) -> list[dict[str, Any]]:
     assert not any(c.reason for c in out.citations if c.verdict == "found")
     assert out.reason_counts == Counter(c.reason for c in out.citations if c.reason)
     assert out.note == app.NOTE
-    return [c.model_dump(exclude_defaults=True) for c in out.citations]
+    assert [c.state for c in out.citations] == [
+        state_of(c.verdict, c.reason) for c in out.citations
+    ]
+    assert out.state_counts == {
+        **dict.fromkeys(CITATION_STATES, 0),
+        **Counter(c.state for c in out.citations),
+    }
+    assert out.text_citations == [] and out.text_citations_over_limit == 0
+    return [c.model_dump(exclude_defaults=True, exclude={"state"}) for c in out.citations]
 
 
 FOUND = {"verdict": "found", "recheck": TOKEN, "text_sha256": TEXT_SHA}
@@ -584,6 +608,43 @@ async def test_one_true_and_one_altered_citation(
     assert answers == [FOUND, NOT_FOUND]
 
 
+async def test_each_answer_reports_its_state(
+    docs: Documents, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A found quote is `resolved`, a quote the cited text lacks is `quote_not_found`
+    with either reason, a superseded reference is `stale`, and every other unchecked one
+    is `unresolved`; the counts hold the four states and sum to the citations."""
+    docs.put("doc")
+    docs.put("old", revision=2)
+    docs.install(monkeypatch)
+    out = await app.handle_knowledge_citations_check(
+        _input(
+            _cite(),
+            _cite(quote="keeps every locked row. It drops"),
+            _cite(quote="eeps every pinned row. It drops"),
+            _cite("old"),
+            _cite("absent"),
+        )
+    )
+    assert [(c.verdict, c.reason, c.state) for c in out.citations] == [
+        ("found", "", "resolved"),
+        ("not_in_cited_revision", "", "quote_not_found"),
+        ("not_in_cited_revision", "partial_word", "quote_not_found"),
+        ("unchecked", "superseded", "stale"),
+        ("unchecked", "missing", "unresolved"),
+    ]
+    assert out.state_counts == {"resolved": 1, "unresolved": 1, "stale": 1, "quote_not_found": 2}
+
+
+def test_the_state_of_every_verdict_and_reason() -> None:
+    assert state_of("found", "") == "resolved"
+    assert state_of("not_in_cited_revision", "") == "quote_not_found"
+    assert state_of("not_in_cited_revision", "partial_word") == "quote_not_found"
+    assert state_of("unchecked", "superseded") == "stale"
+    for reason in ("missing", "unreadable", "revision_not_recorded", "too_large", "over_budget"):
+        assert state_of("unchecked", reason) == "unresolved"
+
+
 async def test_a_quote_cut_inside_a_word_says_so(
     docs: Documents, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -604,7 +665,7 @@ async def test_a_quote_cut_inside_a_word_says_so(
             _cite(),
         )
     )
-    answers = [c.model_dump(exclude_defaults=True) for c in out.citations]
+    answers = [c.model_dump(exclude_defaults=True, exclude={"state"}) for c in out.citations]
     assert answers == [PARTIAL_WORD, PARTIAL_WORD, NOT_FOUND, NOT_FOUND, FOUND]
     assert out.verdict_counts == {"found": 1, "not_in_cited_revision": 4, "unchecked": 0}
     assert out.reason_counts == {"partial_word": 2}
@@ -635,7 +696,7 @@ async def test_the_document_hash_is_not_a_wire_field(
     found, altered = out.citations
     assert (found.verdict, found._doc_sha256) == ("found", "d" * 64)
     assert (altered.verdict, altered._doc_sha256) == ("not_in_cited_revision", "")
-    assert found.model_dump() == FOUND | {"reason": "", "discussion": None}
+    assert found.model_dump() == FOUND | {"reason": "", "discussion": None, "state": "resolved"}
     assert "d" * 64 not in out.model_dump_json()
     assert set(CitationAnswer.model_json_schema()["properties"]) == {
         "verdict",
@@ -643,6 +704,7 @@ async def test_the_document_hash_is_not_a_wire_field(
         "recheck",
         "text_sha256",
         "discussion",
+        "state",
     }
     # A body cannot set it: the answer model reads no private attribute from input.
     assert CitationAnswer.model_validate({"verdict": "found", "_doc_sha256": "x"})._doc_sha256 == ""
@@ -684,7 +746,7 @@ async def test_a_kept_reference_is_checked_again_for_the_reader(
     assert len(ch.statements(HEADS_SQL)) == len(ch.statements(TEXT_SQL)) == 1
 
     [again] = await app.recheck_pointers(ORG, "elsewhere", references)
-    assert again.model_dump(exclude_defaults=True) == FOUND
+    assert again.model_dump(exclude_defaults=True) == FOUND | {"state": "resolved"}
     assert len(ch.statements(HEADS_SQL)) == len(ch.statements(TEXT_SQL)) == 2
     # No token, no check.
     assert await app.recheck_pointers(ORG, NS, references[1:]) == []
@@ -692,7 +754,10 @@ async def test_a_kept_reference_is_checked_again_for_the_reader(
     # Under a reader the gate refuses, the same reference answers as an absent one.
     _refuse(monkeypatch, NS)
     [refused] = await app.recheck_pointers(ORG, NS, references)
-    assert refused.model_dump(exclude_defaults=True) == _unchecked("unreadable")
+    assert refused.model_dump(exclude_defaults=True) == {
+        **_unchecked("unreadable"),
+        "state": "unresolved",
+    }
 
 
 async def test_input_only_reasons_issue_no_statement(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -797,6 +862,7 @@ async def test_unreadable_citation_returns_no_token_and_no_hash(
             "recheck": "",
             "text_sha256": "",
             "discussion": None,
+            "state": "unresolved",
         }
     ] * 2
     assert out.citations[2].verdict == "found"
@@ -1487,9 +1553,12 @@ def test_help_row_requires_citations_and_purpose_fits() -> None:
 
     op = OPERATIONS_BY_NAME[OP]
     row = mcp_op._row(op, mcp_op._purpose(op))
-    assert row["required"] == ["citations"] and row["optional"] == ["audience", "include_turns"]
+    # One of `citations` and `text`, which the handler holds to exactly one.
+    assert row["required"] == []
+    assert {"citations", "text", "include_turns"} <= set(row["optional"])
     purpose = row["purpose"]
-    assert purpose.endswith("citations=[{ref:{key,version},quote}].")
+    assert "citations=[{ref:{key,version},quote}]" in purpose and "text" in purpose
+    assert not purpose.endswith("…")
     assert TOOL_DESCRIPTIONS[OP].startswith(purpose + " ")
     # The example in the description is a call the model can send as written.
     example = {
@@ -1503,7 +1572,7 @@ def test_help_row_requires_citations_and_purpose_fits() -> None:
 def test_help_lists_both_citation_ops_with_distinct_purposes() -> None:
     rows = {row["op"]: row for row in mcp_op.catalog("verify citations")["ops"]}
     assert OP in rows and "code.verify_citations" in rows
-    assert rows[OP]["purpose"].startswith("Verify document citations")
+    assert rows[OP]["purpose"].startswith("Verify citations")
     assert "document" not in rows["code.verify_citations"]["purpose"]
 
 
@@ -1515,17 +1584,24 @@ async def test_lean_result_keeps_zero_counts_and_drops_empty_fields(
     docs.put("doc")
     docs.install(monkeypatch)
     out = await app.handle_knowledge_citations_check(_input(_cite()))
+    states = dict.fromkeys(CITATION_STATES, 0)
     assert lean_result(out.model_dump(mode="json"), {}) == {
-        "citations": [FOUND],
+        "citations": [{**FOUND, "state": "resolved"}],
         "verdict_counts": {"found": 1, "not_in_cited_revision": 0, "unchecked": 0},
         "note": app.NOTE,
+        "state_counts": {**states, "resolved": 1},
+        "text_citations": [],
+        "text_citations_over_limit": 0,
     }
     out = await app.handle_knowledge_citations_check(_input(_cite("absent")))
     assert lean_result(out.model_dump(mode="json"), {}) == {
-        "citations": [_unchecked("missing")],
+        "citations": [{**_unchecked("missing"), "state": "unresolved"}],
         "verdict_counts": {"found": 0, "not_in_cited_revision": 0, "unchecked": 1},
         "reason_counts": {"missing": 1},
         "note": app.NOTE,
+        "state_counts": {**states, "unresolved": 1},
+        "text_citations": [],
+        "text_citations_over_limit": 0,
     }
 
 

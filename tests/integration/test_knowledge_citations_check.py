@@ -1,6 +1,7 @@
 """knowledge.citations.check against a live server: a quote of a live document is found,
 an altered one is not, and every state in which the check cannot compare text (an edited,
-deleted, unreadable or unnumbered document) answers `unchecked` with its reason.
+deleted, unreadable or unnumbered document) answers `unchecked` with its reason. A draft's
+memory, link and quoted document citations answer their states.
 
 A reference is built the way a client builds one: from a `knowledge.search` hit, or from
 the `recheck` token and `text_sha256` an earlier `found` answer returned.
@@ -38,6 +39,7 @@ NOT_THERE = {
     "recheck": "",
     "text_sha256": "",
     "discussion": None,
+    "state": "quote_not_found",
 }
 
 
@@ -48,6 +50,7 @@ def _unchecked(reason: str) -> dict[str, Any]:
         "recheck": "",
         "text_sha256": "",
         "discussion": None,
+        "state": "stale" if reason == "superseded" else "unresolved",
     }
 
 
@@ -717,3 +720,93 @@ async def test_the_generated_client_serves_the_op(kb: Kb) -> None:
         )
     assert out["verdict_counts"] == {"found": 1, "not_in_cited_revision": 0, "unchecked": 0}
     assert out["citations"][0]["verdict"] == "found"
+
+
+def _draft(kb: Kb, text: str, **body: Any) -> dict[str, Any]:
+    """The draft check's answer, read again while a memory version just written is not
+    yet in the history a read by version answers from."""
+
+    def answered() -> dict[str, Any] | None:
+        r = kb.post(OP, {"text": text, **body})
+        if r.status_code == 503 and r.json()["detail"]["code"] == "PROJECTION_BEHIND":
+            return None
+        assert r.status_code == 200, f"{OP}: {r.status_code} {r.text}"
+        return r.json()
+
+    return wait_until(answered, description="the draft check")
+
+
+def test_a_draft_resolves_its_memory_link_and_quoted_document(kb: Kb) -> None:
+    """A memory version, a document's source link and a quote of the document resolve; the
+    memory citation goes stale once the key is written again."""
+    nonce = _nonce()
+    written = kb.ok(
+        "memory.set",
+        {
+            "agent": "w",
+            "user_id": "ada",
+            "memory_key": f"retention-{nonce}",
+            "value": f"The sweep of {nonce} keeps every pinned row.",
+        },
+    )
+    link = f"https://wiki.example.com/{nonce}"
+    uri = f"runbooks/{nonce}.md"
+    kb.ok(
+        "knowledge.add",
+        {"source_uri": uri, "content": _runbook(nonce), "title": "Runbook", "source_link": link},
+    )
+    memory = f"[memory:retention-{nonce}@v{written['version']}]"
+    text = (
+        f"The sweep keeps pinned rows {memory}, as the runbook says ({link}). "
+        f'[doc:{uri} | "KEEPS every pinned row of {nonce}"]'
+    )
+    out = _draft(kb, text, user_id="ada")
+    assert [(c["kind"], c["state"], c["reason"]) for c in out["text_citations"]] == [
+        ("memory", "resolved", ""),
+        ("link", "resolved", ""),
+        ("doc", "resolved", ""),
+    ]
+    assert [text[c["start"] : c["end"]] for c in out["text_citations"]] == [
+        memory,
+        link,
+        f'[doc:{uri} | "KEEPS every pinned row of {nonce}"]',
+    ]
+    assert out["state_counts"] == {"resolved": 3, "unresolved": 0, "stale": 0, "quote_not_found": 0}
+    assert out["citations"] == [] and out["text_citations_over_limit"] == 0
+    # No source text: the memory's value and the runbook's other words are not served.
+    assert "nothing else until" not in json.dumps(out)
+
+    kb.ok(
+        "memory.update_by_id",
+        {"memory_id": written["memory_id"], "value": f"The sweep of {nonce} keeps nothing."},
+    )
+    [again] = _draft(kb, memory, user_id="ada")["text_citations"]
+    assert (again["state"], again["reason"]) == ("stale", "changed")
+
+
+def test_a_quote_the_document_lacks_is_not_found_in_both_forms(kb: Kb) -> None:
+    nonce = _nonce()
+    uri = kb.add(_runbook(nonce))
+    absent = f"keeps every locked row of {nonce}"
+    [structured] = kb.check(_cite(uri, absent, version=1))
+    assert structured == NOT_THERE
+    [drafted] = _draft(kb, f'[doc:{uri} | "{absent}"]')["text_citations"]
+    assert (drafted["state"], drafted["reason"]) == ("quote_not_found", "")
+
+
+def test_a_request_of_citations_alone_answers_as_before(kb: Kb) -> None:
+    """A client that knows only the structured form still reads its verdicts and
+    reasons, beside the state each answer gains."""
+    nonce = _nonce()
+    uri = kb.add(_runbook(nonce))
+    out = kb.ok(OP, {"citations": [_cite(uri, f"keeps every pinned row of {nonce}", version=1)]})
+    [answer] = out["citations"]
+    assert (answer["verdict"], answer["reason"], answer["state"]) == ("found", "", "resolved")
+    assert out["text_citations"] == [] and out["state_counts"]["resolved"] == 1
+
+
+def test_both_forms_or_neither_is_refused(kb: Kb) -> None:
+    for body in ({}, {"text": "[doc:a.md]", "citations": [_cite("a.md", "x" * 20, version=1)]}):
+        r = kb.post(OP, body)
+        assert r.status_code == 422, r.text
+        assert r.json()["detail"]["reason"] == "citations_or_text", r.text

@@ -6,6 +6,8 @@ of one live call in any format it answered in."""
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from server.assistant.domain.citation_fields import read_text
@@ -18,6 +20,7 @@ from server.core.quotes import (
     quote_in,
     unescaped,
 )
+from server.knowledge.api.models_citations import MAX_DOCUMENT_BYTES
 
 
 def test_fold_removes_markup_keeps_a_link_label_collapses_whitespace_and_casefolds() -> None:
@@ -29,6 +32,31 @@ def test_fold_removes_markup_keeps_a_link_label_collapses_whitespace_and_casefol
 
 def test_fold_reads_compatibility_forms_as_their_plain_letters() -> None:
     assert fold("ﬁnal  SALE") == "final sale"
+
+
+def test_a_link_whose_target_holds_parentheses_folds_to_its_label() -> None:
+    text = "the [Foo article](https://example.com/wiki/Foo_(bar)) is"
+    assert fold(text) == "the foo article is"
+    assert quote_in("the Foo article is", text)
+
+
+def test_a_link_with_a_long_target_folds_to_its_label() -> None:
+    assert fold("see [chart](data:image/png;base64," + "A" * 5000 + ") here") == "see chart here"
+
+
+@pytest.mark.parametrize(
+    "unit",
+    ["<", "[", "[](", "[a](", "[](()", "[](x(x", "[](()(", "[" + "x" * 500, "[](" + "x" * 2000],
+)
+def test_a_stored_document_of_unclosed_markup_folds_quickly(unit: str) -> None:
+    """A document at its stored bound that repeats one markup opener on one line: a scan
+    from each opener stops at the next, and a target's parenthesized group is scanned
+    again at most once, so it folds in linear time, not in the minutes a scan to the end
+    of the line from every opener would take."""
+    text = (unit * (MAX_DOCUMENT_BYTES // len(unit) + 1))[:MAX_DOCUMENT_BYTES]
+    began = time.perf_counter()
+    fold(text)
+    assert time.perf_counter() - began < 0.5
 
 
 @pytest.mark.parametrize("quote", ["", "   ", "**", "<b></b>"])

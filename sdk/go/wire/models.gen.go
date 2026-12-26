@@ -2031,6 +2031,7 @@ type CitationAnswer struct {
 	Recheck    *string                 `json:"recheck,omitempty"`
 	TextSHA256 *string                 `json:"text_sha256,omitempty"`
 	Discussion Optional[DiscussionHit] `json:"discussion,omitempty"`
+	State      Optional[string]        `json:"state,omitempty"`
 }
 
 // CitationDecision is a model used by Loom operations.
@@ -12508,22 +12509,28 @@ type KnowledgeCitationsCheckInput struct {
 	ReplySet        Optional[string] `json:"reply_set,omitempty"`
 	Org             string           `json:"org"`
 	Namespace       string           `json:"namespace"`
-	Citations       []Citation       `json:"citations"`
+	Citations       *[]Citation      `json:"citations,omitempty"`
+	Text            *string          `json:"text,omitempty"`
+	UserID          *string          `json:"user_id,omitempty"`
+	SessionID       *string          `json:"session_id,omitempty"`
 	IncludeTurns    *bool            `json:"include_turns,omitempty"`
 	IncludePerItem  json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // KnowledgeCitationsCheckOutput is the response from knowledge.citations.check.
 type KnowledgeCitationsCheckOutput struct {
-	IgnoredArgs   *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean    *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored      *bool              `json:"mirrored,omitempty"`
-	Degraded      *[]string          `json:"degraded,omitempty"`
-	Audience      Optional[string]   `json:"audience,omitempty"`
-	Citations     []CitationAnswer   `json:"citations"`
-	VerdictCounts map[string]int64   `json:"verdict_counts"`
-	ReasonCounts  *map[string]int64  `json:"reason_counts,omitempty"`
-	Note          string             `json:"note"`
+	IgnoredArgs            *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean             *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored               *bool              `json:"mirrored,omitempty"`
+	Degraded               *[]string          `json:"degraded,omitempty"`
+	Audience               Optional[string]   `json:"audience,omitempty"`
+	Citations              []CitationAnswer   `json:"citations"`
+	VerdictCounts          map[string]int64   `json:"verdict_counts"`
+	ReasonCounts           *map[string]int64  `json:"reason_counts,omitempty"`
+	Note                   string             `json:"note"`
+	StateCounts            *map[string]int64  `json:"state_counts,omitempty"`
+	TextCitations          *[]TextCitation    `json:"text_citations,omitempty"`
+	TextCitationsOverLimit *int64             `json:"text_citations_over_limit,omitempty"`
 }
 
 // KnowledgeCompositeApproveInput is the request to knowledge.composite.approve.
@@ -31064,6 +31071,17 @@ type TermsView struct {
 type TestedHypothesis struct {
 	Key     string `json:"key"`
 	Outcome string `json:"outcome"`
+}
+
+// TextCitation is a model used by Loom operations.
+type TextCitation struct {
+	Kind   string  `json:"kind"`
+	Start  int64   `json:"start"`
+	End    int64   `json:"end"`
+	Ref    string  `json:"ref"`
+	Quoted *bool   `json:"quoted,omitempty"`
+	State  string  `json:"state"`
+	Reason *string `json:"reason,omitempty"`
 }
 
 // TextOwner is a model used by Loom operations.

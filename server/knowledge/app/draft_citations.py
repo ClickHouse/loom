@@ -1,0 +1,245 @@
+"""knowledge.citations.check on a draft: each citation the draft holds
+(`server.knowledge.domain.draft_citations`) gets a state and a reason, read in the
+request's namespace alone, as the current principal.
+
+A document citation and a link resolve when the namespace holds a live document at the
+address, or, for a link, a live document whose source link it is, that the request's
+label scope admits; a quoted one is then checked by `check_citations` on the folded
+text. A memory citation is read as memory.get reads one version of a key, so it leaves
+the receipt, the audit row and the exposure row that read leaves. Everything the check
+cannot read answers as an address that holds nothing. No source text is returned and
+nothing is stored.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Iterable, Sequence
+from itertools import chain
+
+from server.assistant.domain.citation_fields import read_text
+from server.core import quotes
+from server.core.errors import KnownAsOfInFutureError
+from server.knowledge.api.models_citations import (
+    MAX_CITATIONS,
+    Citation,
+    CitationRef,
+    KnowledgeCitationsCheckOutput,
+    TextCitation,
+)
+from server.knowledge.app import copy_freshness
+from server.knowledge.app.citations import VERDICTS, check_citations, keys_that_fit
+from server.knowledge.domain import draft_citations
+from server.knowledge.domain.citations import CITATION_STATES, CitationState, quote_held
+from server.knowledge.domain.draft_citations import DraftCitation
+from server.knowledge.store import documents as documents_repo
+from server.knowledge.store.documents import RevisionHead
+from server.memory.api.models_common import version_number
+from server.memory.api.models_crud import MemoryGetInput, MemoryGetOutput
+from server.memory.app.handlers import handle_memory_get
+from server.memory.app.read_receipts import records_receipts
+
+TEXT_NOTE = (
+    "Citations are found by shape. A quote is compared after whitespace, case and markup "
+    "are folded, anywhere in the cited text. `resolved` means the source holds the "
+    "citation and its quote, not that it supports the claim. A document citation's "
+    "section is not checked, and a live citation reads `unresolved`: Loom keeps no live "
+    "result to check it against."
+)
+
+# memory.get as its op serves it, receipt included.
+_memory_get = records_receipts()(handle_memory_get)
+
+_Answer = tuple[CitationState, str]
+_MISSING: _Answer = ("unresolved", "missing")
+_OVER_BUDGET: _Answer = ("unresolved", "over_budget")
+_RESOLVED: _Answer = ("resolved", "")
+
+
+async def check_text(
+    org: str, namespace: str, text: str, *, user_id: str, session_id: str
+) -> KnowledgeCitationsCheckOutput:
+    """Every citation of `text` with its place, state and reason, the first
+    `MAX_CITATIONS` checked and the rest counted. Memory citations name `user_id` and
+    `session_id`. A store error fails the request."""
+    found = draft_citations.extract(text)
+    checked = found[:MAX_CITATIONS]
+    answers: dict[int, _Answer] = {}
+    for n, c in enumerate(checked):
+        if (decided := _decided_by_input(c)) is not None:
+            answers[n] = decided
+    pending = [(n, c) for n, c in enumerate(checked) if n not in answers]
+    await _documents(
+        org,
+        namespace,
+        [(n, c) for n, c in pending if c.kind == "doc"],
+        [(n, c) for n, c in pending if c.kind == "link"],
+        answers,
+    )
+    memories = [(n, c) for n, c in pending if c.kind == "memory"]
+    await _memories(org, namespace, memories, answers, user_id=user_id, session_id=session_id)
+
+    cited = [
+        TextCitation(
+            kind=c.kind,
+            start=c.start,
+            end=c.end,
+            ref=c.ref,
+            quoted=bool(c.quote),
+            state=answers[n][0],
+            reason=answers[n][1],
+        )
+        for n, c in enumerate(checked)
+    ]
+    state_counts: dict[str, int] = dict.fromkeys(CITATION_STATES, 0)
+    state_counts.update(Counter(c.state for c in cited))
+    return KnowledgeCitationsCheckOutput(
+        citations=[],
+        verdict_counts=dict.fromkeys(VERDICTS, 0),
+        reason_counts=dict(Counter(c.reason for c in cited if c.reason)),
+        note=TEXT_NOTE,
+        state_counts=state_counts,
+        text_citations=cited,
+        text_citations_over_limit=len(found) - len(checked),
+    )
+
+
+def _decided_by_input(c: DraftCitation) -> _Answer | None:
+    """What the citation alone decides, with no read."""
+    if c.kind in ("help", "code", "sql"):
+        return ("unresolved", "kind_not_checked")
+    if c.kind == "live":
+        return ("unresolved", "live_not_retained")
+    if c.quote and not quotes.quote_forms(c.quote):
+        return ("unresolved", "quote_length")
+    if c.kind == "memory" and c.ref.startswith("chunk:"):
+        # A chunk keeps no version history to read the cited version from.
+        return ("unresolved", "kind_not_checked")
+    if c.kind == "memory":
+        try:
+            # A version memory.get refuses (non-ASCII digits, past 2**64) names nothing.
+            version_number(c.version)
+        except ValueError:
+            return _MISSING
+    return None
+
+
+async def _documents(
+    org: str,
+    namespace: str,
+    docs: Sequence[tuple[int, DraftCitation]],
+    links: Sequence[tuple[int, DraftCitation]],
+    answers: dict[int, _Answer],
+) -> None:
+    """Answers the document citations and the links: one head read of every address
+    cited and every link, then, for the links no head answered, one lookup by source
+    link and one head read of the documents it found. The quoted document citations
+    whose heads match are compared in one `check_citations` call, which reads their
+    heads again before their text, as it does for the structured form."""
+    if not docs and not links:
+        return
+    listed = keys_that_fit(chain((c.ref for _, c in docs), (c.ref for _, c in links)))
+    heads = await _heads(org, namespace, listed)
+    # The links no document's address answers: looked up by the documents' source links.
+    unmatched = [c.ref for _, c in links if c.ref not in heads]
+    looked_up = keys_that_fit(unmatched)
+    try:
+        by_link = await documents_repo.uris_by_link(org, namespace, list(looked_up), own_write=True)
+        overflowed = False
+    except documents_repo.LinkScanTooLarge:
+        by_link, overflowed = {}, True
+    candidates = keys_that_fit(u for u in chain.from_iterable(by_link.values()) if u not in heads)
+    heads.update(await _heads(org, namespace, candidates))
+
+    for n, c in links:
+        named = by_link.get(c.ref, [])
+        if c.ref in heads or any(u in heads for u in named):
+            answers[n] = _RESOLVED
+            continue
+        # A read that could have resolved the link did not run for it: the lookup passed
+        # its row bound, or the link or a document it names did not fit a statement's list.
+        unread = (
+            overflowed
+            or c.ref not in listed
+            or c.ref not in looked_up
+            or any(u not in candidates for u in named)
+        )
+        answers[n] = _OVER_BUDGET if unread else _MISSING
+
+    quoted: list[tuple[int, Citation]] = []
+    for n, c in docs:
+        head = heads.get(c.ref)
+        if c.ref not in listed:
+            answers[n] = _OVER_BUDGET
+        elif head is None:
+            answers[n] = _MISSING
+        elif c.revision is not None and c.revision != head.revision:
+            answers[n] = ("stale", "superseded")
+        elif not c.quote:
+            answers[n] = _RESOLVED
+        else:
+            ref = CitationRef(kind="document", key=c.ref, version=head.revision)
+            quoted.append((n, Citation(ref=ref, quote=c.quote)))
+    if quoted:
+        compared = await check_citations(org, namespace, [q for _, q in quoted], folded=True)
+        for (n, _), answer in zip(quoted, compared.citations, strict=True):
+            assert answer.state is not None  # check_citations sets every answer's
+            answers[n] = (answer.state, answer.reason)
+
+
+async def _heads(org: str, namespace: str, addresses: Iterable[str]) -> dict[str, RevisionHead]:
+    """The live head of each address a read of the namespace serves; an address that
+    holds nothing, that the read leaves out or whose head the request's label condition
+    leaves out (`revision_heads`) is absent."""
+    served = await copy_freshness.served(org, namespace, addresses)
+    return await documents_repo.revision_heads(org, namespace, served, own_write=True)
+
+
+async def _memories(
+    org: str,
+    namespace: str,
+    memories: Sequence[tuple[int, DraftCitation]],
+    answers: dict[int, _Answer],
+    *,
+    user_id: str,
+    session_id: str,
+) -> None:
+    """Answers the memory citations: one read of each cited version, in text order, under
+    any agent of the user. A read for a version leaves the key's usage counters as they
+    are. A version memory.get refuses as stamped after now names nothing yet."""
+    # None for a version memory.get refused.
+    read: dict[tuple[str, str], MemoryGetOutput | None] = {}
+    for n, c in memories:
+        cited = (c.ref, c.version)
+        if cited not in read:
+            try:
+                read[cited] = await _memory_get(
+                    MemoryGetInput(
+                        org=org,
+                        namespace=namespace,
+                        agent="-",
+                        user_id=user_id,
+                        session_id=session_id,
+                        memory_key=c.ref,
+                        version=c.version,
+                    )
+                )
+            except KnownAsOfInFutureError:
+                read[cited] = None
+        got = read[cited]
+        answers[n] = _MISSING if got is None else _memory_answer(got, c.quote)
+
+
+def _memory_answer(got: MemoryGetOutput, quote: str) -> _Answer:
+    """The state of a memory citation from memory.get's answer for the cited version."""
+    if got.withheld == "refused":
+        return ("unresolved", "withheld")
+    if got.verdict in (None, "no_recorded_assertion"):
+        return _MISSING
+    if got.verdict != "value":
+        return ("unresolved", got.verdict)
+    if quote and not quote_held(quote, quotes.fold(read_text({"value": got.value}))):
+        return ("quote_not_found", "")
+    if got.since in ("changed", "deleted"):
+        return ("stale", got.since)
+    return _RESOLVED

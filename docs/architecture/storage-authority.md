@@ -3333,7 +3333,11 @@ absent or an earlier row. So when a read finds such a source live, it reads that
 again with sequential consistency; the text read does so in the statement that already
 confirms a head ClickHouse does not show. For a head still owed above ClickHouse's row
 the text read first reads the `purged` privacy removal records at its address, with
-sequential consistency, as `knowledge.get` does (above).
+sequential consistency, as `knowledge.get` does (above). A draft's lookup of documents
+by source link reads without sequential consistency too, and a document's head newer
+than the row it found answers whether the document still carries the link, so a link a
+write replaced no longer resolves; a link only a head carries is found once the replica
+that answers holds its commit.
 
 Every document read that must see the caller's own write reads the same way (`own_write`
 in `server/knowledge/store/documents.py`), inside the op's own sequential scope too: a

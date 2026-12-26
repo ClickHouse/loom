@@ -26,7 +26,7 @@ import pytest
 
 from server.core import pg
 from tests.integration._eventually import overrides_adopted, within_cache_life
-from tests.integration._resources import past_rate_limit
+from tests.integration._resources import past_rate_limit, past_rate_limit_sync
 from tests.integration.test_knowledge_source_expiry import (
     _assign,
     _bound,
@@ -411,6 +411,38 @@ async def test_explain_counts_a_withheld_copy_for_no_reader(
     withheld = {"reads": False, "codes": ["namespace_grant", "copy_withheld"]}
     assert await within_cache_life(lambda: explained() == withheld)
     assert item not in _listed(control_plane_url, _reader(mint_test_token, org), org)
+
+
+@pytest.mark.asyncio
+async def test_a_draft_citing_a_withheld_copy_reads_as_an_address_never_written(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when the draft form of `knowledge.citations.check` answers a citation of a
+    copy nobody verified within the bound otherwise than a citation of an address no one
+    wrote, quoted or not, or does not resolve it while its source is verified."""
+    from server.knowledge.domain.assigned_source import assigned_uri
+
+    org, worker = _assigned(
+        control_plane_url, mint_test_token, ch_client, worker_source_org, "withhold-draft"
+    )
+    source_id = _imported(control_plane_url, worker, org, {"notes"})["notes"]
+    reader = _reader(mint_test_token, org)
+
+    def answers(address: str) -> list[tuple[str, str]]:
+        text = f'[doc:{address}] [doc:{address} | "Stack the shelves before dusk."]'
+        body = {"org": org, "namespace": HOME, "text": text}
+        checked = past_rate_limit_sync(
+            lambda: _post(control_plane_url, reader, "knowledge.citations.check", body)
+        )
+        assert checked.status_code == 200, checked.text[:300]
+        return [(c["state"], c["reason"]) for c in checked.json()["text_citations"]]
+
+    copy = assigned_uri(source_id, "page-1")
+    assert answers(copy) == [("resolved", "")] * 2
+    _left(ch_client, org, "notes", "ok", TWO_DAYS)
+    never = answers(f"ledgers/{uuid.uuid4().hex[:8]}.md")
+    assert never == [("unresolved", "missing")] * 2
+    assert await within_cache_life(lambda: answers(copy) == never)
 
 
 @pytest.mark.parametrize("leg", sorted(LEGS))
