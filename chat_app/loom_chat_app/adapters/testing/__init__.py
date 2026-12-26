@@ -35,4 +35,5 @@ REQUIRED_CREDENTIALS: Final[tuple[str, ...]] = ()
 
 
 def factory(cfg: ChatAppConfig) -> MemoryPlatform:
-    return MemoryPlatform()
+    # The CLI reads the workspace directory at startup. An empty one fails that read.
+    return MemoryPlatform(people={"member-1": member("member-1")})
