@@ -1845,6 +1845,56 @@ async def test_a_whole_purge_at_a_closing_owner_keeps_a_record_written_after_its
     assert await residue() == {}
 
 
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("source_name", ["", pr_links.CODE_SOURCE_KEY])
+async def test_a_whole_purge_at_a_closing_owner_keeps_a_record_written_where_it_read_none(
+    world: _World, tmp_path: Path, source_name: str
+) -> None:
+    """The closing owner holds no derivation record when the purge reads the records, and
+    one is written before the deletes: the document's, by an earlier build's wave, or the
+    change's, by the closing catch-up. Fails when the purge deletes it, as a bound for an
+    address the read did not name would: it stays. The residue counts the document's,
+    which the next pass deletes, and not the change's, which every pass keeps."""
+    kept = _linked(tmp_path)
+    owner = pr_links.owner_of(pr_links.change_address("o/n", 5))
+    links = item_link_rows
+    await links.insert(kept, "loom.item_links", [links.link(owner, "kb://b.md", ns=NS)])
+    record = links.derivation(owner, ns=NS, revision=107, version=3, source_name=source_name)
+    world.heads = {owner: _head(1, "A", live=False)}
+    removed = _removed({owner: {"A"}})
+    read = document_purge._closing_records
+
+    async def then_written(*args: Any) -> Any:
+        out = await read(*args)
+        assert out == {}  # the owner held no record when read
+        await links.insert(kept, "loom.item_derivations", [record])
+        return out
+
+    def purge() -> Any:
+        return document_purge.purge_documents(
+            ORG, NS, [owner], **removed, vectors="window", ch=_client(world, links=tmp_path)
+        )
+
+    def residue() -> Any:
+        return document_purge.residue_by_uri(
+            ORG, NS, [owner], **removed, ch=_residue_client({}, links=tmp_path)
+        )
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(document_purge, "_closing_records", then_written)
+        await purge()
+    assert await _rows_of(kept, owner) == {
+        **dict.fromkeys(_LINK_TABLES, 0),
+        "loom.item_derivations": 1,
+    }
+    document = source_name == ""
+    assert await residue() == ({owner: {"loom.item_derivations": 1}} if document else {})
+    await purge()
+    left = await kept.query_all("SELECT source_name, version FROM loom.item_derivations")
+    assert left == ([] if document else [{"source_name": source_name, "version": 3}])
+    assert await residue() == {}
+
+
 async def _seed_retracted(kept: KeptCH) -> None:
     """a.md at revision 3: a live link K1; a link K2, a `person:` link, an alias and a
     facet value each tombstoned at revision 3; a live facet value; its derivation record;

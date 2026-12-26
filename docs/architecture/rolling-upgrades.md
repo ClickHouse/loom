@@ -21553,8 +21553,8 @@ in ClickHouse as before.
      rather than serve the change's older record, which the catch-up would read as
      derived. It deletes only the versions at or below the newest one it read, so a record
      N-1's wave writes after that read stays, and the next pass, whose residue counts it,
-     deletes it with the change's versions. Nothing is stored, so a rollback needs no step:
-     N-1 then stores at the address again.
+     deletes it, and the change's versions too while it is still the newest. Nothing is
+     stored, so a rollback needs no step: N-1 then stores at the address again.
      `tests/unit/test_code_closing_address.py`, `tests/unit/test_code_closing.py` and
      `tests/unit/test_document_purge_store.py` check N's side; the mixed-version gate does
      not check this rule.
