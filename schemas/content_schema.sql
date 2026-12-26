@@ -11,13 +11,13 @@ CREATE TABLE access_groups
     `group_index` UInt32,
     `source_id` UUID,
     `access_json` String DEFAULT '',
-    `namespace_wide` UInt8 DEFAULT 0,
     `org` LowCardinality(String),
     `namespace` LowCardinality(String),
     `agent` LowCardinality(String) DEFAULT '-',
     `user_id` String DEFAULT '-',
     `session_id` String DEFAULT '-',
-    `ins_time` DateTime64(3) DEFAULT now64(3)
+    `ins_time` DateTime64(3) DEFAULT now64(3),
+    `namespace_wide` UInt8 DEFAULT 0
 )
 ENGINE = ReplacingMergeTree(ins_time)
 ORDER BY (org_id, ns_id, access_group, bucket)
@@ -30,13 +30,13 @@ CREATE TABLE access_members
     `access_group` FixedString(16),
     `principal` FixedString(16),
     `source_id` UUID,
-    `fetch_only` UInt8 DEFAULT 0,
     `org` LowCardinality(String),
     `namespace` LowCardinality(String),
     `agent` LowCardinality(String) DEFAULT '-',
     `user_id` String DEFAULT '-',
     `session_id` String DEFAULT '-',
-    `ins_time` DateTime64(3) DEFAULT now64(3)
+    `ins_time` DateTime64(3) DEFAULT now64(3),
+    `fetch_only` UInt8 DEFAULT 0
 )
 ENGINE = ReplacingMergeTree(ins_time)
 ORDER BY (org_id, ns_id, access_group, principal)
@@ -737,7 +737,6 @@ CREATE TABLE heads
     `source_link` String DEFAULT '',
     `source_id` UUID DEFAULT toUUID('00000000-0000-0000-0000-000000000000'),
     `access_group` FixedString(16),
-    `access_checked_at` String DEFAULT '',
     `title` String DEFAULT '',
     `tags` Array(LowCardinality(String)) DEFAULT [],
     `revision` UInt64 DEFAULT 0,
@@ -766,6 +765,7 @@ CREATE TABLE heads
     `reach_removed` Array(String) DEFAULT [],
     `derived_from_run` String DEFAULT '',
     `ins_time` DateTime64(3) DEFAULT now64(3),
+    `access_checked_at` String DEFAULT '',
     INDEX ins_time_minmax ins_time TYPE minmax GRANULARITY 1
 )
 ENGINE = ReplacingMergeTree(head_version)

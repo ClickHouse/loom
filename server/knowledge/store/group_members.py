@@ -23,6 +23,11 @@ GROUPS = "loom.knowledge_group_members"
 # The members as a mirror read compares them: the expression the table's bloom filter index
 # `members_spelled_bloom` holds, which a term must repeat to use it.
 MEMBER_SPELLINGS = "arrayMap(m -> lowerUTF8(trimBoth(m)), members)"
+# Sent, not left to the server's defaults, for the FINAL read by member.
+_BY_MEMBER_SETTINGS = {
+    "use_skip_indexes_if_final": 1,  # FINAL reads no skip index without it
+    "use_skip_indexes_if_final_exact_mode": 1,  # FINAL sees every version of a kept key
+}
 # The longest the over-cap count may run: it scans every membership of the source.
 OVER_CAP_SECONDS = 60  # not a setting: bounds the last page of an identity turn
 
@@ -166,7 +171,7 @@ async def groups_naming(
     lower-cased as a mirror read compares it (`source_access.group_members`): the
     upstream groups a reader's principals carry, the org identity source's among them.
     Read by member across the org's mirrors through the members' bloom filter index on
-    that spelling, which skips the parts of the org's rows that name none of `emails`,
+    that spelling, which skips the granules of the org's rows that name none of `emails`,
     past every committed write, and not capped: a reader in more groups than
     `knowledge_identity_max_groups_per_reader` keeps them all. The over-cap rows and the
     org identity source's direct rows are left out."""
@@ -185,5 +190,6 @@ async def groups_naming(
                 "direct": DIRECT_SOURCE_ID,
                 "emails": wanted,
             },
+            settings=_BY_MEMBER_SETTINGS,
         )
     return [(str(r["source_id"]), str(r["group"])) for r in rows]

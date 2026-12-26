@@ -196,7 +196,10 @@ member rows; both pass for every reader of the namespace. A mirror namespace has
 so a mirrored head with no group, or with an unread list, admits nobody. A permission change
 writes a new head row for the same content version with the new group: the version's
 segments and vectors stay, its code rows and postings are inserted again under the new
-group's index, and the masking pass deletes its postings under the old index.
+group's index, and the masking pass deletes its postings under the old index. A new read of
+an unchanged list also writes a new head row, with the new `access_checked_at` under the
+same group and index, and inserts nothing else again: a head left at the older time is
+judged by the older read's age.
 
 The head check's access term (`access_groups.access_sql`) passes a head whose group, in the
 caller's org and namespaces, has a member row naming one of the caller's principals, or is
