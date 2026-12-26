@@ -870,6 +870,7 @@ async def _verdict_on(
         and (p.canonical != new_canonical or covers(p))
         and not compatible_bounds(new_value, p.value)
         and not separate_facts_reason(new_value, p.value)
+        and not restates_current(new_value, p.value)
     ]
     foreign_pins = [p for p in foreign if p.pinned and p.similarity >= threshold]
     if not peers and not foreign_pins:
@@ -903,11 +904,7 @@ async def _verdict_on(
         """The same fact in another repository, which the write does not contradict."""
         return not covers(p) and (p.canonical == new_canonical or same_fact(p))
 
-    # The duplicate threshold still decides whether to link the rows.
-    # An identical current claim below that threshold needs no dispute.
-    disputed = [
-        p for p in disputed if not said_elsewhere(p) and not restates_current(new_value, p.value)
-    ]
+    disputed = [p for p in disputed if not said_elsewhere(p)]
     if key_identified:
         return _disputed_verdict(disputed, threshold)
 

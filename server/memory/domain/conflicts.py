@@ -338,7 +338,9 @@ _MEASURE = re.compile(
     r"\b(?:is|are|costs?|equals?)\s+(?:(?:now|currently)\s+)?(?:(?:set\s+)?(?:at|for|to)\s+)?$",
     re.I,
 )
-_CHANGE_DATE = re.compile(rf"{_OLD_VALUE}(?P<date>\s+on\s+{_CALENDAR_DAY}[.!?]?\s*$)", re.I)
+_CHANGE_DATE = re.compile(
+    rf"(?P<value>{_MEASURED_VALUE.pattern})(?P<date>\s+on\s+{_CALENDAR_DAY}[.!?]?\s*$)", re.I
+)
 _CURRENT = re.compile(r"\b(?:is|are)\s+(?:now|currently)\s+(?P<where>[^.!?]+)$", re.I)
 _PLACE = re.compile(r"\b(?:office|headquarters|address|location|region|site|city|country)\b", re.I)
 
@@ -451,9 +453,14 @@ def _stated_values(text: str) -> tuple[str, list[str]]:
         current = _stated_change(match)
         if current != match[0]:
             previous.append(match["old"])
-            # “12 to 40 on March 12” repeats 12. Only a date on this value
-            # describes the change. Keep a deadline in a later sentence.
-            if dated := _CHANGE_DATE.match(match.string, match.end()):
+            # A limit of 40 on March 12 can repeat the old limit of 12.
+            # In a schedule the day belongs to the new value itself.
+            subject = match["subject"] or match.string[: match.start()]
+            if (
+                _QUANTITY.search(subject)
+                and (dated := _CHANGE_DATE.match(match.string, match.end()))
+                and not _TIME.search(dated["value"])
+            ):
                 date = dated["date"]
         return current
 
@@ -636,26 +643,34 @@ def compatible_bounds(a: str, b: str) -> bool | None:
     return Decimal(low["number"].replace("−", "-")) <= Decimal(high["number"].replace("−", "-"))
 
 
-_LOCATION = r"(?:latitude|longitude|station|sensor|probe)"
+_LOCATION = (
+    r"(?:latitude|longitude|(?:station|sensor|probe|site)"
+    r"(?:[\s_-]+(?:id|identifier|number|code|key))?)"
+)
+_SITE_VALUE = r"[+−-]?[0-9]{1,18}(?:\.[0-9]{1,12})?"
 _FIELD = r"(?:\b(?:is|are|was|were|equals)\s+(?:now\s+)?|[:=]\s*)"
 # “Probe reads −15” gives a measurement, while “probe: −15” can name the site.
 _VALUE_PREFIX = rf"(?:{_FIELD}|\breads\s+(?:now\s+)?)"
 _LOCATION_FIELD = re.compile(rf'\b{_LOCATION}"?\s*{_FIELD}', re.I)
-_LOCATION_SIGN = re.compile(rf"(\bat\s+{_LOCATION}\s+|{_LOCATION_FIELD.pattern})-(?=\d)", re.I)
+_COORDINATE = re.compile(r"\b(?:latitude|longitude)\s*$", re.I)
 _READING = re.compile(rf"{_VALUE_PREFIX}[-−]?[$€£]?\d", re.I)
 
 
 _PLACE_NUMBER = re.compile(
     rf'(?:\bat\s+(?P<at>{_LOCATION})\s+|\b(?P<field>{_LOCATION})"?\s*{_FIELD})'
-    r"(?P<number>[+−-]?[0-9]{1,18}(?:\.[0-9]{1,12})?)(?!\w|\.\d)",
+    rf"(?P<number>{_SITE_VALUE})(?!\w|\.\d)",
     re.I,
 )
+
+
+def _has_other_reading(text: str) -> bool:
+    return bool(_READING.search(_LOCATION_FIELD.sub(" ", text)))
 
 
 def _locations(text: str) -> dict[str, set[Decimal]]:
     """A coordinate can itself be the disputed value. Treat it as a site only
     alongside another reading in the same statement."""
-    if first_statement(text) != text or not _READING.search(_LOCATION_FIELD.sub(" ", text)):
+    if first_statement(text) != text or not _has_other_reading(text):
         return {}
     sites: dict[str, set[Decimal]] = {}
     for match in _PLACE_NUMBER.finditer(text):
@@ -683,13 +698,28 @@ def separate_facts_reason(a: str, b: str) -> str:
 
 
 _READING_SIGN = re.compile(rf"({_VALUE_PREFIX})[-−](?=[$€£]?\d)", re.I)
+_AT_SITE = re.compile(rf"\bat\s+{_LOCATION}\s+{_SITE_VALUE}\s*$", re.I)
+_READING_NAME = re.compile(r"\b(?:pressure|reading)\s*$", re.I)
 
 
 def _reading_subject(text: str) -> str:
     """A coordinate can be the reading itself, or locate another reading."""
-    if _READING.search(_LOCATION_FIELD.sub(" ", text)):
-        text = _LOCATION_SIGN.sub(r"\1minus", text.replace("−", "-"))
-    return canonical(_READING_SIGN.sub(r"\1", text))
+    coordinate_is_reading = not _has_other_reading(text)
+
+    def reading(match: re.Match[str]) -> str:
+        # A field like “record ID is −5” names a different object. Only
+        # discard a sign when the predicate or subject identifies a reading.
+        subject = _AT_SITE.sub("", text[: match.start()])
+        if (
+            match[1].lower().startswith("reads")
+            or _QUANTITY.search(subject)
+            or _READING_NAME.search(subject)
+            or (coordinate_is_reading and _COORDINATE.search(subject))
+        ):
+            return match[1]
+        return match[0]
+
+    return canonical(_READING_SIGN.sub(reading, text))
 
 
 def different_readings(a: str, b: str) -> bool:
