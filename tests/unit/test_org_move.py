@@ -670,7 +670,7 @@ def test_the_fences_narrowing_writes_and_the_revocation_calls_agree() -> None:
     """Fails when the fence passes a narrowing write no revocation call makes, or when a
     revocation call is classed otherwise than `narrows`, so the gate would refuse a call
     whose writes the fence passes, or admit one no list names."""
-    text = (PG_MIGRATIONS_DIR / "174_org_move.sql").read_text()
+    text = (PG_MIGRATIONS_DIR / "175_org_move.sql").read_text()
     narrowing = text.split("-- The narrowing writes", 1)[1].split("ELSE false", 1)[0]
     assert set(re.findall(r"WHEN '(\w+)'", narrowing)) == set(_NARROWING_WRITERS)
     calls = set().union(*_NARROWING_WRITERS.values()) | _NARROWING_UNFENCED
@@ -900,7 +900,7 @@ _MOVE_TABLES = ("cell_move_dirty", "cell_move_claimed", "cell_move_objects", "ce
 
 
 def test_every_text_key_column_of_the_move_tables_is_collated_c() -> None:
-    sql = (PG_MIGRATIONS_DIR / "174_org_move.sql").read_text()
+    sql = (PG_MIGRATIONS_DIR / "175_org_move.sql").read_text()
     for table in _MOVE_TABLES:
         m = re.search(rf"CREATE TABLE IF NOT EXISTS loom\.{table} \((.*?)\n\);", sql, re.DOTALL)
         assert m, table

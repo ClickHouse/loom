@@ -865,7 +865,7 @@ async def test_restore_trigger_backstop_refuses_a_mode_it_did_not_write(is_first
         )
 
 
-# The move's fence (`tenancy_fence`, migration 174): a move puts it on its cell's tables
+# The move's fence (`tenancy_fence`, migration 175): a move puts it on its cell's tables
 # with no WHEN; a boot puts it on none.
 
 

@@ -1,4 +1,4 @@
-"""A move's store fence against a real Postgres (`loom.tenancy_fence`, migration 174,
+"""A move's store fence against a real Postgres (`loom.tenancy_fence`, migration 175,
 server/core/cell_triggers.py), put on the tables a test writes as a move puts it: its
 verdict by the org's tenancy state, table and operation, its refusal answered as 503
 `ORG_MOVING`, the rows it marks dirty, and the waits a move relies on: a writer whose

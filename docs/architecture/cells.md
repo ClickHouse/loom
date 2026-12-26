@@ -1805,7 +1805,7 @@ migration `166_org_registry_gate.sql` (`org_registry.GATE_MIGRATION`) marks it, 
 ## Moving an org
 
 A cell's processes read the state of an org move on the cell's own `loom.tenancy` row
-(`server/core/org_move.py`, Postgres migration `174_org_move.sql`). This build writes no
+(`server/core/org_move.py`, Postgres migration `175_org_move.sql`). This build writes no
 state but `held`, the default every row reads, so it answers every org as before; the states
 below are what a cell answers once a move writes them.
 
@@ -1892,7 +1892,7 @@ below are what a cell answers once a move writes them.
   issuers leave the routing table, `loom cell each` and the fingerprint reservations skip
   it, and its name is never registered again.
 
-The ClickHouse migration `444_org_move_readers.sql` (`org_move.READER_MIGRATION`) marks the
+The ClickHouse migration `448_org_move_readers.sql` (`org_move.READER_MIGRATION`) marks the
 build that reads these states: a step of a move that writes one waits until every live
 process of both cells reports that version or later. It waits as well for the build that
 sends every mutation of an org's rows through `ch.mutate_org`

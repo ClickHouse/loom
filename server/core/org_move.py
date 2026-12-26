@@ -21,7 +21,7 @@ from collections.abc import Callable, Collection, Iterator
 # The ClickHouse migration whose build reads a tenancy row's move state: every step of a
 # move that writes a state waits for every live process of both cells at it or later
 # (`instances.every_live_replica_at`). Tied to the file by tests/unit/test_org_move.py.
-READER_MIGRATION = 444
+READER_MIGRATION = 448
 # The ClickHouse migration whose build sends every mutation of an org's rows through
 # `ch.mutate_org`, which a move also waits for: neither the mutation check nor the in-flight
 # count sees a mutation a process sends itself. None while a module still does (the census

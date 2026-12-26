@@ -121,7 +121,7 @@ _HOLDS = "SELECT 1 FROM loom.tenancy WHERE org = $1 AND state = 'held'"
 # The states in which this cell serves an org a move lists.
 _SERVED = frozenset({"draining", "moving"})
 # The request paths that only take access away, served while an org's writes are fenced.
-# The store's fence passes their writes there (schemas/pg_migrations/174_org_move.sql),
+# The store's fence passes their writes there (schemas/pg_migrations/175_org_move.sql),
 # and refuses the widening a call of them may also ask for (a model-call switch-on).
 REVOCATIONS = frozenset(
     {

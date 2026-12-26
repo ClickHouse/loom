@@ -11,7 +11,7 @@ itself, `tenancy_record` with `loom.tenancy_refuse_unmarked()` (migration 012), 
 unmarked session's tenancy row in every state but a first cell still recording: a tenancy
 row makes an org held.
 
-A move's fence, `tenancy_fence` with `loom.tenancy_fence()` (migration 174), judges every
+A move's fence, `tenancy_fence` with `loom.tenancy_fence()` (migration 175), judges every
 session's write of an org's row, marked or not, by the state of the org's tenancy row
 (docs/architecture/cells.md, "Moving an org"). A move puts it on its cell's tables for its
 length (`create_statement`), so no cell pays for it outside a move; `missing` names an
