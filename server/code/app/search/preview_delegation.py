@@ -22,10 +22,13 @@ _MIN_DOC_CHARS = 80  # not a setting: short summaries often repeat across unrela
 
 def preview_terms(st: _SearchState, query: str, report: str) -> frozenset[str]:
     """Only plain questions about an implementation can trade a wrapper for another file."""
+    return plain_preview(st, query, report) if st.shape == "hybrid" else frozenset()
+
+
+def plain_preview(st: _SearchState, query: str, report: str) -> frozenset[str]:
     result = st.result
     if (
-        st.shape != "hybrid"
-        or result.route != "hybrid"
+        result.route != "hybrid"
         or str(st.work.get("question_kind")) != RESPONSIBILITY
         or result.path_prefix
         or st.constrained
