@@ -41,7 +41,6 @@ import dataclasses
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from functools import partial
 from types import MappingProxyType
 from typing import Any, Final, Literal, cast
 
@@ -900,8 +899,10 @@ def _among[R](row: R, rows: Sequence[R]) -> bool:
 
 
 def on_kept_side(row: Any, scope: LabelScope) -> bool:
-    """Whether `row` is a kept version: its label set is one `scope.kept` holds for its
-    shadow, whoever reads it."""
+    """Whether `row` is a kept version (`holds_kept`), decided by its label set id: one
+    `scope.kept` holds for its shadow, whoever reads it. A pair reader makes `scope.kept`
+    whole for the heads it splits first (`labels.with_capped_kept`), so this answers as
+    `holds_kept` over the row's own entries does."""
     label = int(column(row, "label_set_id", 0) or 0)
     return bool(label) and label in scope.kept.get(str(column(row, "namespace") or ""), ())
 
@@ -931,15 +932,19 @@ def pair_of[R](
             kept_side.append(row)
             ok = ok and per_item != Rows.NONE and _kept_for(row, person)
         (admitted if ok else hidden).append(row)
-    newest = partial(max, key=lambda r: int(column(r, "version", 0) or 0), default=None)
     return Pair(
-        served=newest(admitted),
+        served=_newest(admitted),
         hidden=tuple(hidden),
         live=tuple(rows),
-        kept=newest(r for r in admitted if _among(r, kept_side)),
-        shared=newest(r for r in admitted if not _among(r, kept_side)),
+        kept=_newest(r for r in admitted if _among(r, kept_side)),
+        shared=_newest(r for r in admitted if not _among(r, kept_side)),
         kept_side=tuple(kept_side),
     )
+
+
+def _newest[R](rows: Iterable[R]) -> R | None:
+    """The version of `rows` with the highest `version`; None for none."""
+    return max(rows, key=lambda r: int(column(r, "version", 0) or 0), default=None)
 
 
 def _kept_for(row: Any, person: str) -> bool:
@@ -958,10 +963,11 @@ def labelled(label: RowLabel) -> bool:
 
 
 def holds_kept(row: Any) -> bool:
-    """Whether a stored row's label holds a kept entry, its person's or its writer
-    identity's: a kept version, which sits beside the key's shared version and never
-    replaces it, nor is replaced by it."""
-    return any(label_scope.is_kept_entry(e) for e in row_label(row)[0])
+    """Whether a stored row is a kept version (`label_scope.holds_kept` over its label's
+    entries, which a row carries): it sits beside the key's shared version and never
+    replaces it, nor is replaced by it. A row's label set is of those entries, so a pair
+    reader's `on_kept_side` answers the same."""
+    return label_scope.holds_kept(row_label(row)[0])
 
 
 def union(replaced: RowLabel, new: LabelSet) -> LabelSet:

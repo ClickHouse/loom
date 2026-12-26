@@ -1,13 +1,17 @@
 """memory.update_by_id's share of a row kept in its person's own scope
-(`per_item_outcome: labelled`): the row's next version, with or without a new value,
-carries its items and its namespace label without its kept entry, so every reader of its
-target that each item's list admits reads it, and it replaces the key's shared version
-under the other name. Only the row's person shares it, with write access on its target;
-a row of a personal collection, one past `write_label_max_items` and one that carries a
-person entry from an audience read are refused, with nothing stored."""
+(`per_item_outcome: labelled`): the row's next version, as it is, carries its items and
+its namespace label without its kept entry, so every reader of its target that each
+item's list admits reads it, and it replaces the key's shared version under the other
+name. Only the row's person shares it, with write access on its target; a share that
+also changes what the row says, a row of a personal collection, one past
+`write_label_max_items` and one that carries a person entry from an audience read are
+refused, with nothing stored, and so is one that would replace a shared version a person
+stands behind. A share sent again over a row it shared and stopped before replacing the
+other name's versions replaces them."""
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Final
 
@@ -17,12 +21,14 @@ from server.core.errors import (
     AudiencePersonEntryError,
     AuthInsufficientError,
     PerItemLabelOverLimitError,
+    ValidationError,
 )
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.app import labels
 from server.memory.app import provenance as app_provenance
 from server.memory.domain import labels as rules
 from server.memory.domain.labels import LabelSet, Resolved, RevisedRow
+from server.memory.store import protection_gate
 from server.memory.store.rows import Identity
 from server.settings import settings
 
@@ -38,6 +44,13 @@ SHARE_PERSONAL_TEXT: Final = (
     "A row kept in your personal collection is not shared with a target: disclose it "
     "instead. Nothing was stored."
 )
+SHARE_CHANGES_TEXT: Final = (
+    "A share stores the row as it is, so it takes no {field}: revise the row first, then "
+    "share it. Nothing was stored."
+)
+# The fields of a revision that change what the row says, which a share's label, the kept
+# row's items, says nothing of.
+_CHANGES: Final = ("value", "tags", "concepts", "entities", "relations", "entity_types")
 
 
 class NotShared(LookupError):
@@ -48,16 +61,32 @@ class NotShared(LookupError):
 @dataclass(frozen=True, slots=True)
 class Share:
     """A share the checks let through: the label the row's next version stores, how its
-    answer reads (`resolved`), and the key's versions under the other name it replaces."""
+    answer reads (`resolved`), the key's versions under the other name it replaces, and
+    the label columns the revision stores in place of the kept row's (`columns`; None for
+    a row shared already, which keeps its own)."""
 
     label: LabelSet
     resolved: Resolved
     replaced: tuple[MemoryRow, ...]
+    columns: Mapping[str, Any] | None
 
 
 def asks_share(input: MemoryUpdateByIdInput) -> bool:
     """Whether a revision by id asks to share the row it revises."""
     return input.per_item_outcome == "labelled"
+
+
+def refuse_changes(input: MemoryUpdateByIdInput) -> None:
+    """Refuse a share that also changes what the row says (422 `VALIDATION_FAILED`, reason
+    `share_changes`, with `field` naming the first such field sent): the shared row
+    carries the kept row's items, which name no read the new content came from. A field
+    sent empty adds nothing and passes; a value is a change whatever it holds. Nothing is
+    stored."""
+    for name in _CHANGES:
+        sent = getattr(input, name)
+        if (sent is not None) if name == "value" else bool(sent):
+            text = SHARE_CHANGES_TEXT.format(field=name)
+            raise ValidationError(text, reason="share_changes", field=name)
 
 
 async def refuse_unwritten(org: str, memory_id: str) -> None:
@@ -88,25 +117,22 @@ async def refuse_unwritten(org: str, memory_id: str) -> None:
 
 async def planned(input: MemoryUpdateByIdInput, existing: MemoryRow) -> Share | None:
     """The share of `existing`, read by a caller with write access on its target, as the
-    revision `input` asks it; None for a row that is not kept, which the revision writes
-    as any other. Its checks, in order: the row is kept for the caller's person
-    (`NotShared` otherwise); its target is no personal collection (403
+    revision `input` asks it; None for a row that carries no item, which the revision
+    writes as any other. Its checks over a kept row, in order: the row is kept for the
+    caller's person (`NotShared` otherwise); its target is no personal collection (403
     `personal_collection`); its items are within `write_label_max_items` (422
     `per_item_label_over_limit`, cause `share_width`); its label carries no person entry
-    from an audience read (422 `audience_person_entry`). The label set the next version
-    carries is stored here, before the row, and `input` takes its columns."""
+    from an audience read (422 `audience_person_entry`). Then, over any row, no version it
+    replaces is one a person stands behind, as memory.set refuses (`protection_gate`). The
+    label set the next version of a kept row carries is stored here, before the row. A row
+    that carries items and no kept entry is shared already: the share replaces what the
+    other name still holds of its key, and writes it again under its own label."""
     revised, item_set = await labels.revised_with_set(input.org, existing)
-    if not revised.kept:
+    if revised.kept:
+        _refuse_unshareable(revised, existing)
+    elif not revised.items:
         return None
-    if not _callers(revised):
-        raise NotShared()
-    if sharing.is_personal(revised.home):
-        raise AuthInsufficientError(SHARE_PERSONAL_TEXT, reason="personal_collection")
-    if len(revised.items) > int(settings.write_label_max_items):
-        raise PerItemLabelOverLimitError(cause="share_width")
     entries, removed = rules.row_label(existing)
-    if any(label_scope.is_person_entry(e) and not label_scope.is_kept_entry(e) for e in entries):
-        raise AudiencePersonEntryError()
     label = LabelSet(
         tuple(sorted(e for e in entries if not label_scope.is_kept_entry(e))),
         removed,
@@ -123,10 +149,30 @@ async def planned(input: MemoryUpdateByIdInput, existing: MemoryRow) -> Share | 
         scope=WHOLE_NAMESPACE,
         own_actor=own,
     )
-    resolved = await labels.shared_outcome(input.org, revised.home, revised.items, revised.person)
+    replaced = pair.others(existing.namespace)
+    await protection_gate.refuse_early(replaced, "text")
+    # A row shared already names no person: its answer is the caller's.
+    person = revised.person or labels.request_person()
+    resolved = await labels.shared_outcome(input.org, revised.home, revised.items, person)
+    if not revised.kept:
+        return Share(label, resolved, replaced, None)
     await labels.record_write(input.org, revised.home, label, actor=own)
-    input._relabel = {"input_namespaces": list(label.entries), "label_set_id": label.label_set_id}
-    return Share(label, resolved, pair.others(existing.namespace))
+    columns = {"input_namespaces": list(label.entries), "label_set_id": label.label_set_id}
+    return Share(label, resolved, replaced, columns)
+
+
+def _refuse_unshareable(revised: RevisedRow, existing: MemoryRow) -> None:
+    """`planned`'s checks of a kept row, in order, each storing nothing and naming no
+    item."""
+    if not _callers(revised):
+        raise NotShared()
+    if sharing.is_personal(revised.home):
+        raise AuthInsufficientError(SHARE_PERSONAL_TEXT, reason="personal_collection")
+    if len(revised.items) > int(settings.write_label_max_items):
+        raise PerItemLabelOverLimitError(cause="share_width")
+    entries = rules.row_label(existing)[0]
+    if any(label_scope.is_person_entry(e) and not label_scope.is_kept_entry(e) for e in entries):
+        raise AudiencePersonEntryError()
 
 
 async def finished(share: Share, op: str) -> dict[str, Any]:

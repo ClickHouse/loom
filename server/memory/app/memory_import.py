@@ -152,7 +152,7 @@ async def handle_memory_import(input: MemoryImportInput) -> MemoryImportOutput:
 
 async def _key_heads(input: MemoryImportInput, keys: list[str], scope: Any) -> list[dict[str, Any]]:
     """The newest version of each key across the identity's sessions that the request is
-    served, under the namespace or its derived shadow (`labels.served_of` under the
+    served, under the namespace or its derived shadow (`labels.served_by` under the
     request's label scope of the namespace), as a keyed write compares against it. A key
     with no live version the request is served answers the namespace's deleted head, if
     any: a version the request is not served is never compared, so no entry is skipped
@@ -173,11 +173,14 @@ async def _key_heads(input: MemoryImportInput, keys: list[str], scope: Any) -> l
     for ns, found in zip(names, held, strict=True):
         for r in found:
             versions.setdefault(str(r["memory_key"]), []).append(_labelled_head(ns, r))
+    # Every key's live versions at once: a capped shadow's unknown sets take one read.
+    served = await labels.served_by(
+        {key: [r for r in rows if not r["deleted"]] for key, rows in versions.items()}, label
+    )
     heads: list[dict[str, Any]] = []
-    for rows in versions.values():
-        served = await labels.served_of([r for r in rows if not r["deleted"]], label)
+    for key, rows in versions.items():
         own = next((r for r in rows if r["namespace"] == input.namespace), None)
-        head = served or (own if own is not None and own["deleted"] else None)
+        head = served[key] or (own if own is not None and own["deleted"] else None)
         if head is not None:
             heads.append(head)
     return heads

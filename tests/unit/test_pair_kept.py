@@ -3,7 +3,9 @@ served to that person alone, under a per-item mode other than `none`, and is nev
 the versions a write or a delete removes in passing (`Pair.others`, `Pair.unserved`),
 whoever writes and whatever its `user_id`. In a shadow whose label sets the loader read
 short, the heads' unknown sets are read by id before the pair is split
-(`labels.with_capped_kept`), and an AST check holds every pair reader to that."""
+(`labels.with_capped_kept`), a failed read refusing the call, and inside a transaction
+they are judged by the heads' own entries (`labels.held_kept`); an AST check holds every
+pair reader to one of the two."""
 
 from __future__ import annotations
 
@@ -209,13 +211,34 @@ async def test_a_capped_shadow_reads_the_heads_unknown_sets_by_id_once(
     assert by_id.calls == [(SHADOW, (KEPT_SET,))] * 3
 
 
-async def test_a_capped_shadow_whose_sets_cannot_be_read_by_id_counts_them_kept(
+async def test_a_capped_shadow_whose_sets_cannot_be_read_by_id_refuses_the_call(
     loaded: Any, by_id: _SetsById, shared: Any, kept: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A head the write cannot prove kept or not is neither removed in passing nor taken
+    for a kept one, which would hide a shared version from its person and refuse their
+    write 422: the call answers a retryable 503 and writes nothing."""
+    from server.auth.namespace_labels import LabelStateUnavailable
+
     await _loaded_scope(monkeypatch, cap=1)
     by_id.fail = True
-    for pair in await _pairs(monkeypatch, shared, kept):
-        assert pair.kept_side == (kept,) and pair.others(T) == ()
+    with pytest.raises(LabelStateUnavailable) as raised:
+        await _pairs(monkeypatch, shared, kept)
+    assert raised.value.extra["reason"] == "label_state_unavailable"
+    assert raised.value.extra["retry_after_s"] == 5
+    assert str(raised.value) == labels.KEPT_SETS_UNREAD_TEXT
+
+
+async def test_many_keys_unknown_sets_take_one_read(
+    loaded: Any, by_id: _SetsById, shared: Any, kept: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read that takes the served version of many keys or addresses (`labels.served_by`:
+    memory.import's key heads, the documents a source claims) reads a capped shadow's
+    unknown sets once for all of them."""
+    scope = await _loaded_scope(monkeypatch, cap=1)
+    other = _row(SHADOW, 7, set_id=44, entries=("r2#0",))
+    served = await labels.served_by({"k": [shared, kept], "j": [shared, other]}, scope)
+    assert served == {"k": shared, "j": shared}
+    assert by_id.calls == [(SHADOW, (KEPT_SET, 44))]
 
 
 async def test_a_shadow_loaded_whole_takes_no_statement(
@@ -240,17 +263,26 @@ async def test_an_unknown_set_that_holds_no_kept_entry_stays_on_the_shared_side(
     assert by_id.calls == [(SHADOW, (33,))]
 
 
-def test_inside_a_transaction_every_unknown_set_counts_kept(kept: Any, shared: Any) -> None:
+def test_inside_a_transaction_an_unknown_set_is_judged_by_its_heads_entries(
+    kept: Any, shared: Any
+) -> None:
+    """No statement runs while a block's row is locked: a set the loader did not reach is
+    kept exactly when the head that carries it holds a kept entry, so a labelled shared
+    block still goes with a write of the shared one and a kept block never does."""
     scope = LabelScope(targets=(T,), capped=frozenset({SHADOW}))
     pair = labels.held_block_pair([shared, kept], scope)
     assert pair.kept_side == (kept,) and pair.others(T) == ()
+    labelled = _row(SHADOW, 9, set_id=33, entries=("r2#0",))
+    pair = labels.held_block_pair([shared, labelled], scope)
+    assert pair.kept_side == () and pair.others(T) == (labelled,)
+    assert labels.held_kept(scope, [shared, labelled]) is scope
 
 
 # --- every pair reader knows the kept sets -----------------------------------------------
 
 # The helpers that make a scope's kept sets whole before a pair is split: by a read of the
-# unknown sets, or, inside a transaction where no statement runs, by counting them kept.
-_KEPT_WHOLE = {"with_capped_kept", "unknown_as_kept"}
+# unknown sets, or, inside a transaction where no statement runs, by the heads' entries.
+_KEPT_WHOLE = {"with_capped_kept", "held_kept"}
 # The modules that may call the domain's `pair_of`: the domain itself and the pair readers.
 _PAIR_READERS = {"server/memory/domain/labels.py", "server/memory/app/labels.py"}
 
@@ -305,9 +337,7 @@ def test_every_pair_reader_makes_the_kept_sets_whole_before_it_splits() -> None:
                 callers.setdefault(rel, []).append(fn.name)
                 assert called & _KEPT_WHOLE, f"{rel}:{fn.name} splits a pair unknown sets aside"
     assert set(callers) <= _PAIR_READERS, callers
-    assert {"key_pairs", "record_pair", "document_pair", "_split"} <= set(
-        callers["server/memory/app/labels.py"]
-    )
+    assert {"_split_all", "held_block_pair"} <= set(callers["server/memory/app/labels.py"])
 
 
 def test_a_pair_reader_that_skips_the_kept_sets_fails_the_check() -> None:
@@ -376,16 +406,23 @@ def test_a_compare_and_set_naming_the_shared_hash_revises_the_shared_version(
     from server.memory.app import write
 
     shared.value, kept.value = "the team's plan", "my plan"
-    pair = rules.pair_of([shared, kept], _scope(KEPT_SET), person=X)
     body = MemorySetInput(org=ORG, namespace=T, agent="a", memory_key="k", value="v")
-    for sha, served in (
-        (served_content_sha256("the team's plan"), shared),
-        (served_content_sha256("my plan"), kept),
-        ("absent", kept),
-        ("", kept),
-    ):
+    team, mine = served_content_sha256("the team's plan"), served_content_sha256("my plan")
+    pair = rules.pair_of([shared, kept], _scope(KEPT_SET), person=X)
+    for sha, served in ((team, shared), (mine, kept), ("absent", kept), ("", kept)):
         body.if_match_sha256 = sha
         assert write._compared(body, pair).served is served, sha
+    # The shared version newer than the kept one: the hash of either still names it.
+    newer = _row(T, 12)
+    newer.value = "the team's plan"
+    pair = rules.pair_of([newer, kept], _scope(KEPT_SET), person=X)
+    for sha, served in ((team, newer), (mine, kept), ("absent", newer)):
+        body.if_match_sha256 = sha
+        assert write._compared(body, pair).served is served, sha
+    # A reader served one version alone compares against that one.
+    other = rules.pair_of([shared, kept], _scope(KEPT_SET), person="y@example.com")
+    body.if_match_sha256 = mine
+    assert write._compared(body, other).served is shared
 
 
 def test_a_kept_rows_answer_names_the_shared_version_it_left(shared: Any) -> None:

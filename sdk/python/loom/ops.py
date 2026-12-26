@@ -42280,7 +42280,7 @@ class MemoryUpdateByIdInput(TypedDict, total=False):
     relations: NotRequired[list[tuple[str, str, str]]]
     entity_types: NotRequired[Optional[dict[str, str]]]
     evidence_class: NotRequired[Optional[Literal["", "firsthand", "reported", "inferred"]]]
-    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
+    per_item_outcome: NotRequired[Literal["auto", "labelled"]]
 
 
 class MemoryUpdateByIdBody(TypedDict, total=False):
@@ -42298,7 +42298,7 @@ class MemoryUpdateByIdBody(TypedDict, total=False):
     relations: NotRequired[list[tuple[str, str, str]]]
     entity_types: NotRequired[Optional[dict[str, str]]]
     evidence_class: NotRequired[Optional[Literal["", "firsthand", "reported", "inferred"]]]
-    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
+    per_item_outcome: NotRequired[Literal["auto", "labelled"]]
 
 
 class MemoryUpdateByIdOutput(TypedDict, total=False):

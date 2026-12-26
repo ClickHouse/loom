@@ -24314,8 +24314,8 @@ export interface MemoryUpdateByIdInput {
   relations?: Array<[string, string, string]>;
   entity_types?: Record<string, string> | null;
   evidence_class?: "" | "firsthand" | "reported" | "inferred" | null;
-  /** labelled shares a memory kept in your own scope with the target's readers its items admit; auto and kept leave its label as it is. Default auto. */
-  per_item_outcome?: "auto" | "labelled" | "kept";
+  /** labelled shares a memory kept in your own scope with the target's readers its items admit; auto leaves its label as it is. Default auto. */
+  per_item_outcome?: "auto" | "labelled";
 }
 
 export interface MemoryUpdateByIdOutput {

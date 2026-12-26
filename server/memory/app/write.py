@@ -549,6 +549,11 @@ class _KeyReads(NamedTuple):
     pair: Pair[Any]
     # The label the row stores (`labels.stored_label`), None for an unlabelled row.
     label: LabelSet | None
+    # The key as the request read it under the user it named, when a kept row filed under
+    # its person read the key again under that person's user (`_kept_beside`): its served
+    # version is the one `if_match_sha256` is matched against. None when the row stays
+    # under the user the request named.
+    asked: Pair[Any] | None
 
 
 async def _set_fetch_existing(input: MemorySetInput, ch: Any) -> _KeyReads:
@@ -602,13 +607,14 @@ async def _set_fetch_existing(input: MemorySetInput, ch: Any) -> _KeyReads:
     stored = await labels.with_revised_items(input.org, stored, pair.served, ctx=ctx)
     if stored is not None:
         labels.held_to_width(stored, replaced)
-    heads, pair, stored = await _kept_beside(input, ctx, heads, pair, stored)
+    heads, kept_pair, stored = await _kept_beside(input, ctx, heads, pair, stored)
+    asked, pair = (None if kept_pair is pair else pair), kept_pair
     stored_in = _stored_in(input, stored)
     head = next((h for h in heads if h.namespace == stored_in), None)
     labels.refuse_over_other_side(pair, head, stored)
     if head is not None and is_sweep_tombstone(head):
         blacklist_guard.read_again()
-    return _KeyReads(_cfg_task, head, holder, pair, stored)
+    return _KeyReads(_cfg_task, head, holder, pair, stored, asked)
 
 
 def _live(heads: Sequence[Any]) -> list[Any]:
@@ -616,16 +622,16 @@ def _live(heads: Sequence[Any]) -> list[Any]:
 
 
 def _compared(input: MemorySetInput, pair: Pair[Any]) -> Pair[Any]:
-    """`pair` as the write's `if_match_sha256` reads it: a person served their kept version
-    who names the hash of the shared one revises the shared one, so either version they
-    read can be the one a compare-and-set names."""
+    """`pair` as the write's `if_match_sha256` reads it: a person who reads both their kept
+    version and the shared one revises whichever of the two the hash names, the older one
+    too, so either version they read can be the one a compare-and-set names."""
     sha = input.if_match_sha256
-    shared = pair.shared
-    if not sha or sha == "absent" or not pair.serves_kept or shared is None:
+    if not sha or sha == "absent" or pair.kept is None or pair.shared is None:
         return pair
-    if served_sha256(pair.served) == sha or served_sha256(shared) != sha:
+    other = pair.shared if pair.serves_kept else pair.kept
+    if served_sha256(pair.served) == sha or served_sha256(other) != sha:
         return pair
-    return dataclasses.replace(pair, served=shared)
+    return dataclasses.replace(pair, served=other)
 
 
 async def _kept_beside(
@@ -841,11 +847,14 @@ async def _set_check_if_match(w: _SetWrite) -> None:
     holds from that read to its insert: the hash, the stored label and the versions the
     write supersedes come from that one read. `absent` holds when the request is served no
     version, or one that expired. A version the request is not served is never compared,
-    so a key whose only version is hidden answers as a key with none. Under Postgres the
-    commit holds the write to the served version under whichever name it is stored
+    so a key whose only version is hidden answers as a key with none. A kept row filed
+    under its person is checked against the version served under the user the request
+    named (`_SetWrite.asked`), the one it read. Under Postgres the commit holds the write
+    to the served version under whichever name it is stored, and to that version
     (`commit_set_rows`). Absence keeps an expired physical row for exact commit admission.
     """
-    input, existing = w.input, w.existing
+    input = w.input
+    existing = w.existing if w.asked is None else w.asked.served
     if not input.if_match_sha256:
         return
     if input.if_match_sha256 == "absent" and _absent(existing):
@@ -1182,7 +1191,7 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     version = next_version()
 
     input, resolved_memory_type, retyped_from = await _set_resolve_type(input)
-    _cfg_task, head, holder, pair, stored_label = await _set_fetch_existing(input, ch)
+    _cfg_task, head, holder, pair, stored_label, asked = await _set_fetch_existing(input, ch)
     existing = pair.served
     input, holder = await _over_note(input, existing, holder, ch)
     if existing is None and not input.dry_run:
@@ -1240,6 +1249,7 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
         policy=policy,
         pair=pair,
         label=stored_label,
+        asked=asked,
     )
     review = await _review_outcome(w, ch)
     pin_step = await _agents_pin_step(w, ch)

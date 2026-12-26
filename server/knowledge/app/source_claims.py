@@ -296,8 +296,9 @@ async def served_documents(
         for uri, row in found.items():
             held.setdefault(uri, []).append(row)
     out: dict[str, dict[str, Any]] = {}
-    for uri, rows in held.items():
-        if (served := await write_labels.served_of(rows, scope)) is not None:
+    # Every address at once: a capped shadow's unknown sets take one read.
+    for uri, served in (await write_labels.served_by(held, scope)).items():
+        if served is not None:
             out[uri] = served
             audit_label.note({**served, "org": org, "source_uri": uri})
     return out

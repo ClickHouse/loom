@@ -6,7 +6,10 @@ The share stores the row's next version without x's kept entry and with `P`'s it
 reads it, r does not, and the answer counts r. Beside a shared version of the key under
 x's user, the share becomes the key's one current version. A revision with no option
 keeps the row kept. Past `write_label_max_items` the share is refused `share_width` with
-nothing stored, and from a token of x's that cannot write `eng` it is refused 403.
+nothing stored, and from a token of x's that cannot write `eng` it is refused 403. A share
+that also sends a value is refused `share_changes`, and one into `eng` once an agent may
+read it, whose readers no list names, answers `withheld` with the labelled message and
+counts none.
 """
 
 from __future__ import annotations
@@ -15,8 +18,11 @@ from typing import Any
 
 import pytest
 
+from server.core.datetimes import naive_utc_now
 from server.core.errors import PER_ITEM_SHARE_TOO_WIDE_NEXT, PER_ITEM_SHARE_TOO_WIDE_TEXT
+from server.memory.api.models_labels import WITHHELD_MESSAGES
 from server.settings import settings
+from tests.integration._resources import grant_rows
 from tests.integration.per_item_writes import (  # noqa: F401 — fixture reuse
     AGENT,
     ENG,
@@ -137,3 +143,39 @@ async def test_a_share_from_a_token_that_cannot_write_the_target_is_refused(
     r = await _share(writes, memory_id, who="r")
     assert r.status_code == 200 and r.json()["updated"] is False, r.text
     assert await _sides(writes) == before
+
+
+async def test_a_share_that_also_sends_a_value_is_refused_and_stores_nothing(
+    writes: Writes,  # noqa: F811
+) -> None:
+    memory_id = await _kept(writes, beside=True)
+    before = await _sides(writes)
+    r = await _share(writes, memory_id, value=f"{KEPT} Checked.")
+    assert r.status_code == 422, r.text
+    assert (detail(r)["reason"], detail(r)["field"]) == ("share_changes", "value")
+    assert writes.w.item_p.source_uri not in r.text
+    assert await _sides(writes) == before
+    assert await _value(writes, "r") == SHARED
+
+
+async def test_a_share_whose_readers_cannot_be_counted_answers_withheld(
+    writes: Writes,  # noqa: F811
+) -> None:
+    """An agent's grant on `eng` leaves its readers uncounted: the share is stored for the
+    readers `P`'s list admits and answers the labelled `withheld`, with no count."""
+    memory_id = await _kept(writes)
+    granted = {"status": "active", "granted_at": naive_utc_now(), "granted_by": "ops"}
+    agent = {"namespace": ENG, "subject": "agent:helper", "role": "viewer", "version": 1}
+    await grant_rows(
+        writes.w.store, [{"org": writes.w.org, **agent, **granted, "revoked_at": None}]
+    )
+    r = await _share(writes, memory_id)
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert out["updated"] and out["withheld_from_readers"] is None, out
+    held = out["withheld"]
+    assert held["message"] == WITHHELD_MESSAGES[("labelled", "derived_from_mirror")], out
+    assert held["kept_in"] is None
+    assert await _sides(writes) == [(SHADOW, KEPT, False)]
+    assert await _value(writes, "l") == KEPT
+    assert await _value(writes, "r") is None

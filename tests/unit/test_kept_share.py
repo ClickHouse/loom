@@ -1,7 +1,9 @@
 """A person shares a row kept in their own scope through `memory.update_by_id` with
 `per_item_outcome: labelled` (`server.memory.app.share`): its checks run in order, each
 refusal names no item and stores nothing, and a share stores the row's next version
-without its kept entry, replacing the key's version under the other name."""
+without its kept entry, replacing the key's version under the other name unless a person
+stands behind that version. A share sent again over a row it shared finishes replacing
+what the other name holds, and a share takes no change of what the row says."""
 
 from __future__ import annotations
 
@@ -18,11 +20,14 @@ from server.core.errors import (
     AudiencePersonEntryError,
     AuthInsufficientError,
     PerItemLabelOverLimitError,
+    ValidationError,
 )
 from server.core.label_scope import ItemRef
 from server.memory.api.models_crud import MemoryUpdateByIdInput
 from server.memory.app import labels, share
 from server.memory.domain.labels import Pair, Resolved, RevisedRow
+from server.memory.domain.protection import MemoryProtectedError
+from server.memory.store import protection_gate
 from server.settings import settings
 
 ORG = "acme"
@@ -57,6 +62,8 @@ class World:
         self.superseded: list[Any] = []
         self.shared_head = _row(T, "r1#0")
         self.outside: int | None = 2
+        self.judged: list[tuple[tuple[Any, ...], str]] = []
+        self.protected = False
 
 
 @pytest.fixture
@@ -90,6 +97,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     async def supersede_other_name(rows: Any, op: str) -> None:
         w.superseded.append((tuple(rows), op))
 
+    async def refuse_early(heads: Any, action: str) -> None:
+        w.judged.append((tuple(heads), action))
+        if w.protected and heads:
+            raise MemoryProtectedError("k", "pin", action, memory_id="m-shared", version=5)
+
     monkeypatch.setattr(labels, "revised_with_set", revised_with_set)
     monkeypatch.setattr(labels, "revised_row", lambda org, row: _first(revised_with_set(org, row)))
     monkeypatch.setattr(labels, "request_person", lambda: w.person)
@@ -97,6 +109,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(labels, "shared_outcome", shared_outcome)
     monkeypatch.setattr(labels, "record_write", record_write)
     monkeypatch.setattr(labels, "supersede_other_name", supersede_other_name)
+    monkeypatch.setattr(protection_gate, "refuse_early", refuse_early)
     return w
 
 
@@ -119,11 +132,13 @@ async def test_a_share_stores_the_row_without_its_kept_entry_and_replaces_the_sh
     assert planned.label.reach_removed == ("r9#1:bot",) and planned.label.item_set_id == 70
     # The label set is stored before the row, which takes its columns.
     assert world.recorded == [(T, planned.label)]
-    assert body._relabel == {
+    assert planned.columns == {
         "input_namespaces": ["r1#0"],
         "label_set_id": planned.label.label_set_id,
     }
     assert planned.replaced == (world.shared_head,)
+    # The version it replaces is judged as memory.set judges a row over it.
+    assert world.judged == [((world.shared_head,), "text")]
     parts = await share.finished(planned, "memory.update_by_id")
     assert world.superseded == [((world.shared_head,), "memory.update_by_id")]
     assert parts == {"withheld": None, "withheld_from_readers": 2}
@@ -139,11 +154,77 @@ async def test_a_share_whose_readers_cannot_be_counted_answers_withheld(world: W
     assert withheld.kept_in is None and withheld.items is None
 
 
-async def test_a_row_that_is_not_kept_is_revised_as_any_other(world: World) -> None:
+async def test_a_row_that_carries_no_item_is_revised_as_any_other(world: World) -> None:
+    world.revised = RevisedRow(items=(), kept=False, person="", home=T)
+    assert await share.planned(_input(), _row(T, "r1#0")) is None
+    assert world.recorded == [] and world.judged == []
+
+
+async def test_a_share_sent_again_over_a_row_it_shared_replaces_what_the_other_name_holds(
+    world: World,
+) -> None:
+    """A share stopped after its revision landed and before the other name's versions
+    were retired: the row carries its items and no kept entry, and the resend retires
+    them, storing no label set and keeping the row's own label."""
     world.revised = RevisedRow(items=(ITEM,), kept=False, person="", home=T)
-    body = _input()
-    assert await share.planned(body, _row(SHADOW, "r1#0")) is None
-    assert world.recorded == [] and body._relabel is None
+    world.person = "y@example.com"
+    planned = await share.planned(_input(), _row(SHADOW, "r1#0"))
+    assert planned is not None and planned.columns is None
+    assert planned.label.entries == ("r1#0",) and planned.label.items == (ITEM,)
+    assert planned.replaced == (world.shared_head,) and world.recorded == []
+    parts = await share.finished(planned, "memory.update_by_id")
+    assert world.superseded == [((world.shared_head,), "memory.update_by_id")]
+    assert parts == {"withheld": None, "withheld_from_readers": 2}
+
+
+async def test_a_share_over_a_version_a_person_stands_behind_is_refused(world: World) -> None:
+    """A shared version a person pinned or verified is never replaced by a share an agent
+    reading as the row's person sends, as memory.set would not replace it: nothing is
+    stored, not the label set either."""
+    world.protected = True
+    with pytest.raises(MemoryProtectedError):
+        await share.planned(_input(), _row())
+    assert world.judged == [((world.shared_head,), "text")]
+    assert world.recorded == [] and world.superseded == []
+
+
+@pytest.mark.parametrize(
+    ("field", "sent"),
+    [
+        ("value", "Invoices close on the fifth working day."),
+        ("value", []),
+        ("tags", ["finance"]),
+        ("concepts", ["close_books"]),
+        ("entities", ["invoices"]),
+        ("entity_types", {"invoices": "topic"}),
+    ],
+)
+def test_a_share_that_also_changes_what_the_row_says_is_refused(field: str, sent: Any) -> None:
+    """The shared row carries the kept row's items, which say nothing of a read the new
+    content came from: a share stores the row as it is."""
+    body = MemoryUpdateByIdInput(
+        org=ORG, memory_id="m-kept", per_item_outcome="labelled", **{field: sent}
+    )
+    with pytest.raises(ValidationError) as raised:
+        share.refuse_changes(body)
+    assert raised.value.extra == {"reason": "share_changes", "field": field}
+    assert str(raised.value) == share.SHARE_CHANGES_TEXT.format(field=field)
+
+
+def test_a_share_with_a_field_sent_empty_passes() -> None:
+    body = MemoryUpdateByIdInput(
+        org=ORG, memory_id="m-kept", per_item_outcome="labelled", tags=[], entities=[]
+    )
+    share.refuse_changes(body)
+
+
+def test_a_revision_by_id_takes_no_kept_outcome() -> None:
+    """`kept` is no outcome a revision by id acts on: it is refused, never read as
+    `auto`."""
+    import pydantic
+
+    with pytest.raises(pydantic.ValidationError):
+        MemoryUpdateByIdInput(org=ORG, memory_id="m-kept", per_item_outcome="kept")  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("person", ["y@example.com", ""])

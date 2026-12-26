@@ -2397,9 +2397,8 @@ async def _labelled(
     refused as a write over it is, but a kept write removes none and no write removes a
     kept document (`Pair.others`), and a write that would land on the other side of the
     address under its own name is refused (`labels.refuse_over_other_side`); a label that
-    names a namespace addresses the body to
-    the target's derived shadow (`_apart`, which refuses `replaces`), and the label's
-    columns go on the body (`_label_columns`)."""
+    names a namespace addresses the body to the target's derived shadow (`_apart`, which
+    refuses `replaces`), and the label's columns go on the body (`_label_columns`)."""
     stamp = authorship(input)
     if person := await write_labels.person_user(ctx, label, stamp["user_id"]):
         stamp["user_id"] = person
@@ -2407,7 +2406,9 @@ async def _labelled(
     store_in = write_labels.store_namespace(input.namespace, label)
     # A kept document leaves the shared one as it was, and no document removes a kept one.
     head = next((d for d in pair.live if d.namespace == store_in), None)
-    write_labels.refuse_over_other_side(pair, head, label)
+    write_labels.refuse_over_other_side(
+        pair, head, label, text=write_labels.KEPT_DOCUMENT_BESIDE_SHARED_TEXT
+    )
     elsewhere = pair.others(store_in, kept=write_labels.is_kept(label))
     await _judge_removed(input.org, pair.admitted(elsewhere), ctx.op.name)
     body = _apart(input, label) if store_in != input.namespace else input.model_copy()

@@ -124997,8 +124997,6 @@ pub enum MemoryUpdateByIdInputPerItemOutcome {
     Auto,
     #[serde(rename = "labelled")]
     Labelled,
-    #[serde(rename = "kept")]
-    Kept,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -308,6 +308,42 @@ async def test_a_labelled_copy_a_caller_asks_for_is_stored_in_the_shadow(
     assert len(stored["recorded"]) == 1 and superseded == []
 
 
+async def test_a_kept_copy_and_a_copy_beside_a_kept_version_supersede_nothing(
+    stored: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy kept for its person leaves the key's shared version under the other name as
+    it was, and a shared copy leaves a person's kept version there live
+    (`Pair.others`)."""
+    src = _every_column_row()
+    kept = LabelSet(("k#0", label_scope.kept_entry("x@example.com")), (), "person", "person")
+    row, superseded = await copy_ops._shared_row(src, kept, "-", **_fields(src))
+    assert row["namespace"] == shadow_of("u") and superseded == []
+
+    beside = SimpleNamespace(namespace=shadow_of("u"), memory_key="k2", pinned=False)
+
+    async def key_pair(identity: Any, key: str, **_: Any) -> Pair[Any]:
+        return Pair(served=None, hidden=(beside,), live=(beside,), kept_side=(beside,))
+
+    monkeypatch.setattr(labels, "key_pair", key_pair)
+    row, superseded = await copy_ops._shared_row(src, None, "-", **_fields(src))
+    assert row["namespace"] == "u" and superseded == []
+
+
+def test_a_copy_rules_copy_supersedes_no_kept_version_under_the_other_name() -> None:
+    """`copy_one`'s head under the other name: the live one goes with the copy, but a
+    person's kept version, and any beside a kept copy, stays."""
+    kept_entry = label_scope.kept_entry("x@example.com")
+    plain = SimpleNamespace(tombstoned_at=None, input_namespaces=[])
+    kept_head = SimpleNamespace(tombstoned_at=None, input_namespaces=["k#0", kept_entry])
+    kept = LabelSet(("k#0", kept_entry), (), "person", "person")
+    assert copy_ops._superseded(None, plain) == [plain]
+    assert copy_ops._superseded(LabelSet(("k#0",), (), "person", "person"), plain) == [plain]
+    assert copy_ops._superseded(None, kept_head) == []
+    assert copy_ops._superseded(kept, plain) == []
+    assert copy_ops._superseded(None, SimpleNamespace(tombstoned_at="gone")) == []
+    assert copy_ops._superseded(None, None) == []
+
+
 async def test_a_bot_copy_of_a_persons_row_is_filed_under_the_person(
     world: Any, stored: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:

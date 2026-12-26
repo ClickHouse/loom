@@ -2746,12 +2746,18 @@ shadow whose sets could not be read is loaded not at all, so its scope can miss 
 set. `labels.with_capped_kept` closes that gap before any pair is split: it reads the
 entries of the heads' set ids the scope neither loaded nor knows kept, in one primary-key
 statement (`namespace_labels.sets_by_id`), and adds each kept one to the pair's scope. A
-failed read counts every such set as kept, so a head no write could prove unkept is never
-removed in passing. A shadow loaded whole takes no statement. A Postgres working-memory
-transaction, where no statement may run, counts every set it does not know as kept
-(`labels.unknown_as_kept`). `key_pair`, `key_pairs`, `record_pair`, `document_pair` and the
-working-memory block pairs all go through one of these two, and a unit test fails a pair
-reader of `server/memory/app/labels.py` that calls `pair_of` without either.
+failed read refuses the call 503 `label_state_unavailable` (`retry_after_s` 5) with
+nothing changed: a version no read proved unkept is neither removed in passing nor
+refused as kept. A shadow loaded whole takes no statement, and a call over many keys
+(`key_pairs`, `served_by`: `memory.import`'s key heads, the documents a source claims)
+reads all their heads' unknown sets in one statement. A Postgres working-memory
+transaction, where no statement may run, judges a set it does not know by the entries
+its head row carries (`labels.held_kept`), the entries the set was made from. So
+`on_kept_side`, which reads the set id, answers as `label_scope.holds_kept` over the
+row's own entries does, the one predicate copy, snapshot and person checks use.
+`key_pair`, `key_pairs`, `record_pair`, `document_pair`, `served_by` and the
+working-memory block pairs all go through one of these two, and a unit test fails any
+function under `server/` that calls `pair_of` without either.
 
 - **Serve.** A request whose person is the kept version's person is served the newer of
   that version and the shared one, under any per-item mode but `none`; a read sent with
@@ -2771,11 +2777,15 @@ reader of `server/memory/app/labels.py` that calls `pair_of` without either.
   version, or any row over a kept version other than the request's own, is refused 422
   `kept_beside_shared` with nothing stored: `memory.set`, `knowledge.upsert` and
   `working_memory.set` alike. A person's own kept version takes their kept revision and
-  their labelled one, which drops its kept entry. A Postgres
-  working-memory write that keeps a version beside the shared one drops only the
-  placeholder its transaction holds, never the shared version.
-- **Compare-and-set.** A person served their kept version may name either version's hash
-  in `memory.set`'s `if_match_sha256`. Naming the kept one revises it, and the revision
+  their labelled one, which drops its kept entry. A knowledge document is one row at its
+  address whatever its user, so a kept revision over a labelled shared document under the
+  shadow is refused with a message that names another `source_uri` instead of another
+  `user_id`.
+- **Compare-and-set.** A person who reads both versions may name either one's hash in
+  `memory.set`'s `if_match_sha256`, whichever is served. A kept write filed under its
+  person's `user_id` is compared against the version it was served under the `user_id` the
+  request named, and under Postgres its commit is held to that version too, so a write to
+  it in between sends the call back. Naming the kept one revises it, and the revision
   stays kept unless `labelled` is sent. Naming the shared one revises the shared one: a
   write the person's reads attribute becomes their newer kept version, and the shared one
   stays current for everyone else; an unattributed write becomes the key's current version
@@ -2789,22 +2799,32 @@ reader of `server/memory/app/labels.py` that calls `pair_of` without either.
 row's label, so a revision of a kept row stays kept and a revision of a shared row stays
 shared.
 
-A person shares a kept row with `memory.update_by_id` and `per_item_outcome: labelled`,
-with or without a new value (`server.memory.app.share`). Its checks run in order, and each
-refusal names no item and stores nothing:
+A person shares a kept row with `memory.update_by_id` and `per_item_outcome: labelled`
+(`server.memory.app.share`); `per_item_outcome` there takes `auto`, the default, which
+leaves the row's label as it is, or `labelled`, and refuses `kept` as a value the op does
+not act on. A share stores the row as it is. Its checks run in order, and each refusal
+names no item and stores nothing:
 
-1. The row is kept for the person the request reads as; for any other caller, and a row
+1. The call changes nothing the row says: a `value`, or `tags`, `concepts`, `entities`,
+   `relations` or `entity_types` that are not empty, is refused 422 `VALIDATION_FAILED`
+   with `reason: share_changes` and the field, since the shared row carries the kept
+   row's items, which name no read new content came from. Revise the row, then share it.
+2. The row is kept for the person the request reads as; for any other caller, and a row
    kept for a writer identity, the call answers as for a missing row (`updated: false`).
-2. The caller writes the row's target: 403 `AUTH_INSUFFICIENT` with `reason:
-   writer_required` otherwise, a writer grant revoked since the row was kept included. A
-   row kept in a personal collection is refused 403 `personal_collection` whatever the
-   caller's grants: its target is that collection, so sharing it would be a move, which
-   only a disclosure makes.
-3. Its items are within `write_label_max_items`: 422 `per_item_label_over_limit` with
+3. The caller writes the row's target: 403 `AUTH_INSUFFICIENT` with reason
+   `writer_required` otherwise, a writer grant revoked since the row was kept included.
+   This is the one org-wide id refusal that is not answered as for a missing row: only
+   the row's own person, who already reads the row by its id, is told, so it confirms
+   nothing the caller does not hold. A row kept in a personal collection is refused 403
+   `personal_collection` whatever the caller's grants: its target is that collection, so
+   sharing it would be a move, which only a disclosure makes.
+4. Its items are within `write_label_max_items`: 422 `per_item_label_over_limit` with
    `cause: share_width` and a `next_step` pointing to a disclosure otherwise.
-4. Its label carries no person entry other than its kept entry (`user:<P>` or
+5. Its label carries no person entry other than its kept entry (`user:<P>` or
    `user:<P>/<bot>` from a read made for one person): 422 `audience_person_entry`
    otherwise, since no share, disclosure or publication request removes such an entry.
+6. No version it replaces under the other name is one a person pinned or verified: 423
+   `LOCKED`, as `memory.set` over such a version answers (`protection_gate.refuse_early`).
 
 The shared row is the kept row's next version, with the same items and namespace entries
 and without the kept entry: its label set is stored before it, and it is served to every
@@ -2812,7 +2832,11 @@ reader of the target whom each item's list admits. It becomes the key's one curr
 version under its identity, so the versions under the other name are superseded, and
 readers the lists do not admit read no version of the key there. The answer counts those
 readers in `withheld_from_readers`, only for a caller every item's list admits, or answers
-`withheld` with the labelled message when they cannot be counted.
+`withheld` with the labelled message when they cannot be counted. The shared version is
+stored before the other name's versions are retired, so a share cut off between the two
+leaves both live; the same share sent again finds the row shared already (items and no
+kept entry), runs the protection check, retires what the other name still holds, and
+writes the row again under its own label.
 
 A build without kept sides serves a person the newest version they are admitted to and
 still supersedes a kept version under the other name when it writes the shared one, until
@@ -2828,47 +2852,58 @@ lease (`labels.label_for_write`). Its label set is stored once the write passes 
 an `append` or `replace` past the block's limit, or of a missing block or substring,
 leaves the set stored with no row. A block whose label names a namespace is stored in
 the target's shadow, so a hook's note written after a restricted read reaches only
-readers of that read, `context.pack` included. A block has one head across the two names:
+readers of that read, `context.pack` included. A block has one head across the two names,
+but a person's kept block, which stands in the shadow beside the shared one
+([kept versions and sharing](#kept-versions-and-sharing)):
 
 - **Read.** A get reads the block's newest row under each name (`_block_rows`, the pair
-  read that does not take the label condition) and serves the newest one the request's
-  scope admits, a live row before a tombstone of the same version; a tombstone served
-  reads as a missing block. A render and the scratchpad reads keep, per block, the newest
-  row the condition admits (`LIMIT 1 BY` after `FINAL`, `DISTINCT ON` under Postgres)
-  before their limit, and drop it when it is a tombstone. Each block an answer carries is
-  noted with its label columns, so a run that reads a labelled block carries its label
-  into its record, and no reply names the shadow. A get and a render note the blocks they
-  answer. `context.pack` notes the blocks its section keeps: not a block whose key a
-  narrower layer holds, another project's bookmark or a block past the section's cut. The
-  run scratchpad of `memory.search` and `memory.ask` likewise leaves out a session block
-  whose key a run block holds, and a block past its cut.
-- **Write.** Under the block's lease a write reads both rows and builds on the served
-  head alone. `set` stores its own label; `append` and `replace` keep the head's text, so
-  they store the head's label with theirs (`labels.union`), refused 422 `label_too_wide`
-  where the union names more namespaces than `write_label_max_namespaces` and than the
-  head (`labels.held_to_width`), as a revision of a memory is; a label set that union
-  makes is stored before the row. The row lands under the name its label selects,
-  and once it is stored a live row under the other name is tombstoned at the row's
-  version in a second insert; a reader admitted to one name alone then reads the block
-  as missing. The row goes first because ClickHouse commits each partition of an insert
-  on its own: a send that fails between them leaves two live rows, the newer served,
-  and never a block with neither. A hidden head is tombstoned, never merged: a writer
-  who cannot read it starts from the head it is served. Unlike a memory key's, the row's
-  version is drawn above every row of the block under both names, a hidden one included:
-  the tombstone that retires a row under the other name carries the new row's version, so
-  it must outrank that row under `FINAL`, and a reader of both names must find the live
-  row at the top. A version is a write time, so after a hidden row from a clock running
-  ahead the answer's version follows that row's and names nothing it holds.
-- **Delete.** `working_memory.delete` tombstones the block under both names. With no
-  head served it still removes a hidden one and answers `deleted: false`, as for a missing
-  block.
+  read that does not take the label condition) and serves the newest live one the
+  request's scope admits. A tombstone retires the row of its own name alone, as a Postgres
+  delete removes it, so a person whose kept block is deleted reads the shared one again,
+  and a block with no live row the scope admits reads as missing. A render and the
+  scratchpad reads keep, per block, the newest live row the condition admits (`LIMIT 1 BY`
+  after `FINAL`, `DISTINCT ON` under Postgres) before their limit. Each block an answer
+  carries is noted with its label columns, so a run that reads a labelled block carries
+  its label into its record, and no reply names the shadow. A get and a render note the
+  blocks they answer. `context.pack` notes the blocks its section keeps: not a block whose
+  key a narrower layer holds, another project's bookmark or a block past the section's
+  cut. The run scratchpad of `memory.search` and `memory.ask` likewise leaves out a
+  session block whose key a run block holds, and a block past its cut.
+- **Write.** Under the block's lease a write reads both rows and builds on the served head
+  alone. `set` stores its own label; `append` and `replace` keep the head's text, so they
+  store the head's label with theirs (`labels.union`), refused 422 `label_too_wide` where
+  the union names more namespaces than `write_label_max_namespaces` and than the head
+  (`labels.held_to_width`), as a revision of a memory is; a label set that union makes is
+  stored before the row. The row lands under the name its label selects, and once it is
+  stored a live row under the other name is tombstoned at the row's version in a second
+  insert; a reader admitted to one name alone then reads the block as missing. A kept row
+  tombstones nothing, and no row tombstones a kept one (`Pair.others`), so a person's kept
+  block and the shared one each stay as the other is written. The row goes first because
+  ClickHouse commits each partition of an insert on its own: a send that fails between
+  them leaves two live rows, the newer served, and never a block with neither. A hidden
+  head is tombstoned, never merged: a writer who cannot read it starts from the head it is
+  served. Unlike a memory key's, the row's version is drawn above every row of the block
+  under both names, a hidden one included: the tombstone that retires a row under the
+  other name carries the new row's version, so it must outrank that row under `FINAL`. A
+  version is a write time, so after a hidden row from a clock running ahead the answer's
+  version follows that row's and names nothing it holds.
+- **Delete.** `working_memory.delete` served a person's kept block tombstones that one
+  alone, and the shared block stays for every other reader. Any other delete tombstones
+  every live row of the block but a kept one, which stays its person's; with no head
+  served it still removes a hidden one and answers `deleted: false`, as for a missing
+  block. A delete that would remove no row, of a block whose only live row is a kept one
+  the caller is not served, answers as for a missing block and writes nothing.
 - **Postgres.** A write locks the block's row under the target first, so writes under
-  either name queue on one row, then stores the row under its name and deletes the
-  other name's row in the same transaction; a label set the union makes commits with the
-  row. The boot copy from ClickHouse carries the label columns, and leaves out a shadow's
-  blocks while an erasure of its namespace is unfinished, as it does the namespace's. A
-  block's key is checked against the index bound under the name it is stored under, so
-  a labelled write of a key that fits only under the namespace is refused 422.
+  either name queue on one row (a placeholder for a missing block), then stores the row
+  under its name and deletes the other name's row in the same transaction, but a row the
+  decision spares (`Decided.spared`): a person's kept row, and the shared one beside a
+  kept row. A delete removes the rows a ClickHouse delete would tombstone and spares the
+  rest. A label set the union makes commits with the row. The heads carry their entries,
+  so a person is served their kept block. The boot copy from ClickHouse carries the label
+  columns, and leaves out a shadow's blocks while an erasure of its namespace is
+  unfinished, as it does the namespace's. A block's key is checked against the index bound
+  under the name it is stored under, so a labelled write of a key that fits only under the
+  namespace is refused 422.
 
 A label that holds a person's entry makes the block that person's, as for a memory write,
 so a user erasure of the person removes it. A block is read by its exact identity, so the

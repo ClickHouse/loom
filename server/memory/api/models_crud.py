@@ -80,7 +80,7 @@ from server.memory.domain.graph_quality import (
     canonical_relation,
     fits_entity,
 )
-from server.memory.domain.labels import LabelSet, Outcome
+from server.memory.domain.labels import LabelSet
 from server.memory.domain.memory_stage import MemoryStage, SaidBy
 from server.memory.domain.redaction_lineage import caller_redaction_reason
 from server.memory.domain.review_state import CallerReview
@@ -2029,21 +2029,18 @@ class MemoryUpdateByIdInput(BaseModel):
     evidence_class: EvidenceClass | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
     # `labelled` shares a row kept in its person's own scope with the readers of its target
     # that every item's list admits (`share.planned`). Not in the MCP listing.
-    per_item_outcome: Outcome = Field(
+    per_item_outcome: Literal["auto", "labelled"] = Field(
         default="auto",
         json_schema_extra=MCP_HIDDEN,
         description=(
             "labelled shares a memory kept in your own scope with the target's readers "
-            "its items admit; auto and kept leave its label as it is. Default auto."
+            "its items admit; auto leaves its label as it is. Default auto."
         ),
     )
     # Not on the wire: the pairs of `entity_types` that name an accepted type, by canonical
     # entity (`write_notes.for_writes`), which the revision stores; None when it sent none
     # or its namespace's vocabulary is unread or accepts no type.
     _types: dict[str, str] | None = PrivateAttr(default=None)
-    # Not on the wire: the label columns a share stores in place of the row's
-    # (`share.planned`).
-    _relabel: dict[str, Any] | None = PrivateAttr(default=None)
 
 
 class MemoryUpdateByIdOutput(PerItemRow):

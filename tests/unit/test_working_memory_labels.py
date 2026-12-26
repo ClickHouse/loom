@@ -434,9 +434,8 @@ async def test_a_get_answers_a_hidden_head_as_missing(
 async def test_a_render_resolves_each_key_once_and_notes_the_shadow_set(
     monkeypatch: pytest.MonkeyPatch, served: list[tuple[str, int]]
 ) -> None:
-    """The newest row per key decides after the label condition, a live row before a
-    tombstone of its version, and a tombstone drops the key; each served block is noted
-    with its set."""
+    """The newest live row per key decides after the label condition, a tombstone retiring
+    the row of its own name alone; each served block is noted with its set."""
     ch = _CH([], [_row(SHADOW, 7, "secret", entries=R1)])
     _env(monkeypatch, ch, admitted=True)
 
@@ -446,8 +445,8 @@ async def test_a_render_resolves_each_key_once_and_notes_the_shadow_set(
 
     assert out.rendered == '<working-memory block="notes">secret</working-memory>'
     (sql,) = ch.listing
-    assert "ORDER BY block_key, version DESC, isNull(tombstoned_at) DESC" in sql
-    assert "LIMIT 1 BY block_key" in sql and "WHERE tombstoned_at IS NULL" in sql
+    assert "AND tombstoned_at IS NULL\n" in sql and "ORDER BY block_key, version DESC" in sql
+    assert sql.index("tombstoned_at IS NULL") < sql.index("LIMIT 1 BY block_key")
     # The names come from the label scope alone, the shadow's with its readable sets.
     assert "{ns:String}" not in sql and "label_set_id IN {ls_l0:Array(UInt64)}" in sql
     assert served == [(SHADOW, R1_SET)]
@@ -457,7 +456,7 @@ async def test_the_scratchpad_reads_keep_one_row_per_block(
     monkeypatch: pytest.MonkeyPatch, served: list[tuple[str, int]]
 ) -> None:
     """Fails when a scratchpad read keeps more than one row of a block, lets a tombstone
-    outrank a live row of its version or stand as a block, or notes a block before the
+    stand as a block or hide the live row of the other name, or notes a block before the
     rendering picks the blocks it serves."""
     ch = _CH([], [_row(SHADOW, 7, "secret", entries=R1)])
     _env(monkeypatch, ch, admitted=True)
@@ -469,8 +468,8 @@ async def test_the_scratchpad_reads_keep_one_row_per_block(
     assert [r["content"] for r in ran] == ["secret"]
     block = "agent, user_id, session_id, run_id, block_key"
     for sql in ch.listing:
-        assert f"ORDER BY {block}, version DESC, isNull(tombstoned_at) DESC" in sql
-        assert f"LIMIT 1 BY {block}" in sql and "WHERE tombstoned_at IS NULL" in sql
+        assert f"ORDER BY {block}, version DESC" in sql and "isNull(tombstoned_at)" not in sql
+        assert sql.index("AND tombstoned_at IS NULL") < sql.index(f"LIMIT 1 BY {block}")
         assert "label_set_id IN {ls_l0:Array(UInt64)}" in sql
     assert len(ch.listing) == 2 and served == []
 
@@ -688,3 +687,123 @@ async def test_a_replace_refused_over_a_labelled_head_makes_its_request_touch_on
         assert refused.value.detail["code"] == "SUBSTRING_NOT_FOUND"
         assert request_work.touched_labelled()
     assert ch.events == []
+
+
+# --- a person's kept block beside the shared one ---------------------------------------------
+
+X = "x@example.com"
+KEPT = ("r1#0", label_scope.kept_entry(X))
+KEPT_SET = set_id(KEPT)
+
+
+def _kept_env(monkeypatch: pytest.MonkeyPatch, ch: _CH, *, person: str) -> None:
+    """`_env` with a label scope of `c` whose shadow holds x's kept set, readable by x
+    alone, and a request that reads as `person` under per-item rows."""
+    from server.core.per_item_scope import Rows
+
+    _env(monkeypatch, ch, admitted=True)
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(
+            targets=targets,
+            shadows={SHADOW: (KEPT_SET,) if person == X else ()},
+            kept={SHADOW: frozenset({KEPT_SET})},
+        )
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(labels, "_reader", lambda: (person, Rows.ADMITTED))
+
+
+async def _get(ch: _CH, monkeypatch: pytest.MonkeyPatch, person: str) -> str | None:
+    _kept_env(monkeypatch, ch, person=person)
+    got = await wm.handle_working_memory_get(WorkingMemoryGetInput(**IDENTITY))
+    return got.content if got.found else None
+
+
+async def test_a_kept_block_is_stored_beside_the_shared_one_and_never_retires_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """x's kept write tombstones nothing; a teammate's write of the shared block leaves
+    x's kept block live. x reads the newer of the two, the teammate the shared one."""
+    ch = _CH([_row("c", 10, "the team's plan")])
+    _kept_env(monkeypatch, ch, person=X)
+    await wm.handle_working_memory_set(
+        WorkingMemorySetInput(**IDENTITY, content="my plan"), label=_label(*KEPT)
+    )
+    (row,) = ch.inserted
+    assert (row["namespace"], row["content"], row["tombstoned_at"]) == (SHADOW, "my plan", None)
+    assert row["label_set_id"] == KEPT_SET
+
+    ch = _CH([_row("c", 10, "the team's plan"), _row(SHADOW, 12, "my plan", entries=KEPT)])
+    _kept_env(monkeypatch, ch, person="y@example.com")
+    await wm.handle_working_memory_set(
+        WorkingMemorySetInput(**IDENTITY, content="the team's new plan"), label=_label()
+    )
+    (row,) = ch.inserted
+    assert (row["namespace"], row["content"]) == ("c", "the team's new plan")
+    assert await _get(ch, monkeypatch, X) == "my plan"
+    assert await _get(ch, monkeypatch, "y@example.com") == "the team's plan"
+
+
+async def test_a_delete_of_a_kept_block_leaves_the_shared_one_and_the_reverse(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """x, served their kept block, deletes it alone: the shared block stays for every
+    reader, x included. A teammate served the shared block deletes it alone: x's kept
+    block stays, and x reads it."""
+    shared, kept = _row("c", 10, "the team's plan"), _row(SHADOW, 12, "my plan", entries=KEPT)
+    ch = _CH([shared, kept])
+    _kept_env(monkeypatch, ch, person=X)
+    out = await wm.handle_working_memory_delete(WorkingMemoryDeleteInput(**IDENTITY))
+    (gone,) = ch.inserted
+    assert out.deleted and (gone["namespace"], gone["tombstoned_at"] is not None) == (SHADOW, True)
+    after = _CH([shared, gone])
+    assert await _get(after, monkeypatch, X) == "the team's plan"
+    assert await _get(after, monkeypatch, "y@example.com") == "the team's plan"
+
+    ch = _CH([shared, kept])
+    _kept_env(monkeypatch, ch, person="y@example.com")
+    out = await wm.handle_working_memory_delete(WorkingMemoryDeleteInput(**IDENTITY))
+    (gone,) = ch.inserted
+    assert out.deleted and (gone["namespace"], gone["tombstoned_at"] is not None) == ("c", True)
+    after = _CH([gone, kept])
+    assert await _get(after, monkeypatch, X) == "my plan"
+    assert await _get(after, monkeypatch, "y@example.com") is None
+
+
+async def test_a_delete_that_would_remove_only_a_kept_block_it_is_not_served_removes_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ch = _CH([_row(SHADOW, 12, "my plan", entries=KEPT)])
+    _kept_env(monkeypatch, ch, person="y@example.com")
+    out = await wm.handle_working_memory_delete(WorkingMemoryDeleteInput(**IDENTITY))
+    assert out.deleted is False and ch.events == []
+
+
+async def test_a_write_over_another_persons_kept_block_under_its_name_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A teammate's labelled write would land on x's kept block under the shadow: 422
+    `kept_beside_shared`, nothing stored."""
+    ch = _CH([_row("c", 10, "the team's plan"), _row(SHADOW, 12, "my plan", entries=KEPT)])
+    _kept_env(monkeypatch, ch, person="y@example.com")
+    with pytest.raises(ValidationError) as raised:
+        await wm.handle_working_memory_set(
+            WorkingMemorySetInput(**IDENTITY, content="ours"), label=_label(*R1)
+        )
+    assert raised.value.extra == {"reason": "kept_beside_shared"}
+    assert ch.events == []
+
+
+async def test_a_declassified_kept_block_leaves_the_shared_one_live(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A declassification's rewrite of x's kept block, which stays kept and in the
+    shadow, retires no shared block under the namespace."""
+    ch = _CH([_row("c", 10, "the team's plan"), _row(SHADOW, 12, "my plan", entries=KEPT)])
+    _kept_env(monkeypatch, ch, person=X)
+    block = wm.BlockAt(**IDENTITY)
+    kept_only = _label(label_scope.kept_entry(X))
+    assert await wm.relabel_block(block, at=(SHADOW, 12), label=kept_only)
+    (row,) = ch.inserted
+    assert (row["namespace"], row["content"], row["tombstoned_at"]) == (SHADOW, "my plan", None)

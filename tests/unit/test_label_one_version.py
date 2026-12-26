@@ -633,7 +633,9 @@ async def test_under_postgres_a_set_is_held_to_the_head_it_is_not_served(
     monkeypatch.setattr(mr, "get_by_key", scoped)
     monkeypatch.setattr(conflicts, "start_write_config", lambda *_a: None)
     monkeypatch.setattr(write, "_key_holder", no_holder)
-    _cfg, head, _holder, pair, label = await write._set_fetch_existing(_body("mine"), None)
+    _cfg, head, _holder, pair, label, _compared = await write._set_fetch_existing(
+        _body("mine"), None
+    )
     assert (pair.served, pair.hidden, label) == (None, (hidden,), None)
     assert head is hidden
     row = {"pinned": False, "version": hidden.version + 1, "content_sha256": "b" * 64}

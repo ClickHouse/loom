@@ -10,6 +10,11 @@ naming the kept version revises it and stays kept; naming the shared version, it
 newer kept version, or, from a session of x's that read nothing, the key's current version
 for every reader, with x's kept version left live. The same revision sent `labelled`
 becomes the key's one current version, which r reads none of.
+
+A document and a working-memory block take the same sides: x's kept `knowledge.upsert`
+leaves the shared document served to r, and bot w's later upsert from outside Loom revises
+the shared one and leaves x's; x's kept block stands beside the shared one until x deletes
+it, which leaves the shared block.
 """
 
 from __future__ import annotations
@@ -164,3 +169,72 @@ async def test_the_same_revision_sent_labelled_is_the_keys_one_current_version(
     assert await _sides(writes, "close") == [(SHADOW, "x", f"{KEPT} Shared.", False)]
     assert await _value(writes, "l", "close", user_id="x") == f"{KEPT} Shared."
     assert await _value(writes, "r", "close", user_id="x") is None
+
+
+DOC = "notes/close.md"
+
+
+async def _document(ws: Writes, who: str) -> str:
+    """The content `who`'s `knowledge.get` of `DOC` in `eng` serves, '' for none."""
+    got = await ws.w.ok(who, "knowledge.get", {"namespace": ENG, "source_uri": DOC})
+    return str(got["content"]) if got["found"] else ""
+
+
+async def _documents(ws: Writes) -> list[tuple[str, bool]]:
+    """The live documents at `DOC`: namespace, and whether its label holds a kept entry."""
+    rows = await ws.w.store.query_all(
+        "SELECT namespace, input_namespaces AS entries FROM loom.documents FINAL"
+        " WHERE org = {org:String} AND source_uri = {uri:String} AND superseded_at IS NULL"
+        " SETTINGS select_sequential_consistency = 1",
+        {"org": ws.w.org, "uri": DOC},
+    )
+    return sorted((r["namespace"], bool(kept_entries(r["entries"]))) for r in rows)
+
+
+async def test_a_kept_document_stays_beside_the_shared_one_and_a_later_upsert_leaves_it(
+    writes: Writes,  # noqa: F811
+) -> None:
+    w = writes.w
+    address = {"namespace": ENG, "source_uri": DOC}
+    await w.ok("xw", "knowledge.upsert", {**address, "content": SHARED})
+    await writes.read(w.item_p)
+    out = await w.ok("xw", "knowledge.upsert", {**address, "content": KEPT})
+    assert out["withheld"]["kept_in"] == {"namespace": ENG, "user_id": "x"}, out
+    assert await _documents(writes) == [(ENG, False), (SHADOW, True)]
+    assert SHARED in await _document(writes, "r")
+    assert KEPT in await _document(writes, "xw")
+    # Bot w's content comes from outside Loom: no item attributes it.
+    later = "Invoices close on the second working day."
+    await w.ok("w", "knowledge.upsert", {**address, "content": later, "labels": []})
+    assert await _documents(writes) == [(ENG, False), (SHADOW, True)]
+    assert later in await _document(writes, "r")
+
+
+async def _blocks(ws: Writes) -> list[tuple[str, str, bool]]:
+    """x's live rows of the block `close`: namespace, content and whether its label holds a
+    kept entry."""
+    rows = await ws.w.store.query_all(
+        "SELECT namespace, content, input_namespaces AS entries"
+        " FROM loom.working_memory FINAL"
+        " WHERE org = {org:String} AND block_key = 'close' AND user_id = 'x'"
+        " AND tombstoned_at IS NULL"
+        " SETTINGS select_sequential_consistency = 1",
+        {"org": ws.w.org},
+    )
+    return sorted((r["namespace"], r["content"], bool(kept_entries(r["entries"]))) for r in rows)
+
+
+async def test_a_kept_block_stands_beside_the_shared_one_until_its_person_deletes_it(
+    writes: Writes,  # noqa: F811
+) -> None:
+    w = writes.w
+    block = {"namespace": ENG, "agent": AGENT, "user_id": "x", "block_key": "close"}
+    await w.ok("xw", "working_memory.set", {**block, "content": SHARED})
+    await writes.read(w.item_p)
+    out = await w.ok("xw", "working_memory.set", {**block, "content": KEPT})
+    assert out["withheld"]["kept_in"] == {"namespace": ENG, "user_id": "x"}, out
+    assert await _blocks(writes) == [(ENG, SHARED, False), (SHADOW, KEPT, True)]
+    assert (await w.ok("xw", "working_memory.get", block))["content"] == KEPT
+    assert (await w.ok("xw", "working_memory.delete", block))["deleted"]
+    assert await _blocks(writes) == [(ENG, SHARED, False)]
+    assert (await w.ok("xw", "working_memory.get", block))["content"] == SHARED

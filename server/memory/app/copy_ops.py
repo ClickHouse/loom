@@ -316,10 +316,7 @@ async def copy_one(
     # `exact`: the key is held to the head read, under the fences every memory insert
     # takes (a deleted value's refusal, an unfinished erasure, the review fence).
     await memory_repo.insert_versions_over_heads([row], [head], ch=ch, exact=True)
-    # A kept version under the other name, and any for a kept copy, stays beside it.
-    beside = labels.is_kept(label) or (other is not None and label_rules.holds_kept(other))
-    if other is not None and other.tombstoned_at is None and not beside:
-        await labels.supersede_other_name([other], "memory.copy_rule.run")
+    await labels.supersede_other_name(_superseded(label, other), "memory.copy_rule.run")
     # The copy is stored without a vector: its stub queues it for the embedding worker.
     await queue_written([row], ch=ch)
     await audit.emit(
@@ -670,6 +667,15 @@ async def _shared_row(
             await labels.record_write(org, namespace, label, actor=actor)
     # A kept copy leaves the key's shared version as it was.
     return row, list(pair.others(stored, kept=labels.is_kept(label)))
+
+
+def _superseded(label: LabelSet | None, other: MemoryRow | None) -> list[MemoryRow]:
+    """The key's head under the other name than a copy of `label` lands in that the copy
+    supersedes: the live one, unless either is a person's kept version
+    (`label_rules.holds_kept`), which stays beside the other."""
+    if other is None or other.tombstoned_at is not None:
+        return []
+    return [] if labels.is_kept(label) or label_rules.holds_kept(other) else [other]
 
 
 async def _refuse_held(row: dict[str, Any], pair: Pair[MemoryRow], op: str, *, ch: Any) -> None:

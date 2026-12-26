@@ -1400,12 +1400,10 @@ def _kept_sets(sets: Mapping[str, ShadowSets]) -> dict[str, frozenset[int]]:
     return {
         shadow: ids
         for shadow, held in sets.items()
-        if (ids := frozenset(s.label_set_id for s in held.sets if _holds_kept(s.entries)))
+        if (
+            ids := frozenset(s.label_set_id for s in held.sets if label_scope.holds_kept(s.entries))
+        )
     }
-
-
-def _holds_kept(entries: Iterable[str]) -> bool:
-    return any(label_scope.is_kept_entry(e) for e in entries)
 
 
 async def sets_by_id(org: str, shadow: str, ids: Collection[int]) -> dict[int, tuple[str, ...]]:

@@ -273,6 +273,13 @@ def is_kept_entry(entry: str) -> bool:
     return is_person_entry(entry) and entry.endswith(KEPT_SUFFIX)
 
 
+def holds_kept(entries: Iterable[str]) -> bool:
+    """Whether a label of `entries` is a kept one: it holds a kept entry, its person's or a
+    writer identity's. A row of such a label is its person's own version of its key,
+    beside the version every other reader reads."""
+    return any(is_kept_entry(e) for e in entries)
+
+
 # The writer identities a kept entry names in place of a person, for a write whose writer
 # has none: a bot's family (`bot:<family>`), a token alone (`tok:<jti>`), or a sign-in
 # session that reads as nobody (`ses:<sid>`).

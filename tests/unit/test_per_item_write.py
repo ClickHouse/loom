@@ -1104,6 +1104,51 @@ async def test_a_write_its_own_reads_keep_reads_the_key_under_its_persons_user(
     assert reads.label.resolved.shared_unchanged == ("m-shared", "k")
 
 
+@pytest.mark.parametrize("sent", ["shared", "absent"])
+async def test_a_kept_write_filed_under_its_person_checks_the_hash_it_was_served(
+    world: World,
+    person_read: Any,
+    revising: dict[str, Any],
+    key_reads: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    sent: str,
+) -> None:
+    """A compare-and-set over the version stored under `-`, settled kept by that version's
+    items, is filed under its person's user and reads the key again there, where it is
+    served none: its hash is still matched against the version it was served under `-`,
+    so naming that version passes and `absent` is refused 409."""
+    from fastapi import HTTPException
+
+    from server.memory.api.models_crud import MemorySetInput
+    from server.memory.app import write
+
+    shared = SimpleNamespace(**revising, value="the team's plan", sensitivity="normal")
+    _serve(monkeypatch, lambda user: shared if user == "-" else None)
+    monkeypatch.setattr(
+        labels.WriteContext,
+        "current",
+        classmethod(lambda cls, org, target, op, **kw: _ctx(PERSON, op, **kw)),
+    )
+    person_read()
+    world.admitted = frozenset()
+    sha = write.served_sha256(shared) if sent == "shared" else "absent"
+    body = MemorySetInput(
+        org=ORG, namespace="team", agent="a", memory_key="k", value="v", if_match_sha256=sha
+    )
+    body._label = await write._write_label(body, "memory.set")
+    assert body.user_id == "-"
+    reads = await write._set_fetch_existing(body, None)
+    assert key_reads == ["-", P1] and body.user_id == P1 and reads.pair.served is None
+    assert reads.asked is not None and reads.asked.served is shared
+    w = SimpleNamespace(input=body, existing=reads.pair.served, asked=reads.asked)
+    if sent == "shared":
+        await write._set_check_if_match(w)  # type: ignore[arg-type]
+        return
+    with pytest.raises(HTTPException) as raised:
+        await write._set_check_if_match(w)  # type: ignore[arg-type]
+    assert raised.value.status_code == 409
+
+
 async def test_a_kept_write_answers_the_handle_it_is_stored_under(
     world: World, person_read: Any, key_reads: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1200,6 +1245,124 @@ async def test_a_kept_document_revision_answers_the_user_it_is_stored_under(
     out = await writes.handle_knowledge_upsert_op(body)
     assert out.withheld is not None and out.withheld.kept_in == KeptIn(namespace="team", user_id=P1)
     assert stamps == [{"agent": "a", "user_id": P1, "session_id": "-", "actor": P1}]
+
+
+def _doc(namespace: str, version: int, **label: Any) -> SimpleNamespace:
+    return SimpleNamespace(
+        namespace=namespace,
+        source_uri="a.md",
+        version=version,
+        tags=[],
+        tombstoned_at=None,
+        label_set_id=label.get("label_set_id", 0),
+        input_namespaces=list(label.get("entries", ())),
+    )
+
+
+@pytest.mark.parametrize("later", ["its person", "another reader"])
+async def test_a_kept_document_revision_stays_beside_the_shared_one(
+    world: World, person_read: Any, monkeypatch: pytest.MonkeyPatch, later: str
+) -> None:
+    """A person's kept knowledge.upsert revision of a document the target holds for every
+    reader is stored under the shadow beside it and removes nothing. A later upsert that
+    read no item, stored under the target, revises the shared document there and leaves
+    the kept one, whether its writer is served the kept one (its person) or not (another
+    reader). A kept revision that would land on a labelled shared document under the
+    shadow, one row at its address, is refused and names another source_uri."""
+    from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
+    from server.knowledge.app import writes
+    from server.memory.domain.labels import Pair
+
+    def authorship(_: Any) -> dict[str, str]:
+        return {"agent": "a", "user_id": "-", "session_id": "-", "actor": P1}
+
+    monkeypatch.setattr(writes, "authorship", authorship)
+    body = KnowledgeUpsertInput(org=ORG, namespace="team", source_uri="a.md", content="text")
+    person_read(1)
+    world.admitted = frozenset()
+    ctx = _ctx(PERSON, "knowledge.upsert")
+    label = await labels.label_for_write(ctx, labels.Declared())
+    assert labels.is_kept(label)
+    shared = _doc("team", 1)
+    first = Pair(served=shared, hidden=(), live=(shared,), shared=shared)
+    kept = await writes._labelled(ctx, body, label, first)
+    assert (kept.stored_in, kept.elsewhere) == ("team~derived", ())
+    assert kept.stamp is not None and kept.stamp["user_id"] == P1
+
+    held = _doc("team~derived", 2, label_set_id=label.label_set_id, entries=label.entries)
+    both = (shared, held)
+    if later == "its person":
+        pair = Pair(served=held, hidden=(), live=both, kept=held, shared=shared, kept_side=(held,))
+    else:
+        pair = Pair(served=shared, hidden=(held,), live=both, shared=shared, kept_side=(held,))
+    world.records.clear()
+    plain_ctx = _ctx(PERSON, "knowledge.upsert")
+    plain = await labels.label_for_write(plain_ctx, labels.Declared())
+    assert not labels.is_kept(plain)
+    revised = await writes._labelled(plain_ctx, body, plain, pair)
+    assert (revised.stored_in, revised.elsewhere) == ("team", ())
+
+    labelled = _doc("team~derived", 1, label_set_id=7, entries=("team",))
+    over = Pair(served=labelled, hidden=(), live=(labelled,), shared=labelled)
+    with pytest.raises(ValidationError) as raised:
+        await writes._labelled(ctx, body, label, over)
+    assert raised.value.extra == {"reason": "kept_beside_shared"}
+    assert str(raised.value) == labels.KEPT_DOCUMENT_BESIDE_SHARED_TEXT
+
+
+@pytest.mark.parametrize("serves_kept", [True, False], ids=["served kept", "served shared"])
+async def test_a_document_delete_removes_the_served_side_alone(
+    monkeypatch: pytest.MonkeyPatch, serves_kept: bool
+) -> None:
+    """knowledge.delete served a person's kept document deletes that one alone: the
+    shared document under the other name stays for every other reader. Served the shared
+    one, it deletes that and leaves the kept document, which no delete removes in passing,
+    served or hidden."""
+    from contextlib import asynccontextmanager
+
+    from server.knowledge.api.models_knowledge import KnowledgeDeleteInput
+    from server.knowledge.app import writes
+    from server.memory.domain.labels import Pair
+
+    shared = _doc("team", 1)
+    held = _doc("team~derived", 2, label_set_id=5, entries=(label_scope.kept_entry(P1),))
+    both = (shared, held)
+    if serves_kept:
+        pair = Pair(served=held, hidden=(), live=both, kept=held, shared=shared, kept_side=(held,))
+    else:
+        pair = Pair(served=shared, hidden=(held,), live=both, shared=shared, kept_side=(held,))
+    deleted: list[str] = []
+    removed: list[Any] = []
+
+    async def nothing(*_: Any, **__: Any) -> None:
+        return None
+
+    @asynccontextmanager
+    async def holding(*_: Any) -> Any:
+        yield
+
+    async def document_pair(*_: Any) -> Pair[Any]:
+        return pair
+
+    async def delete(input: Any, route: str, namespace: str) -> Any:
+        deleted.append(namespace)
+        return SimpleNamespace(outcome="deleted")
+
+    async def gone(org: str, docs: Sequence[Any], *_: Any) -> None:
+        removed.extend(docs)
+
+    monkeypatch.setattr(writes, "require_live_card_writer", lambda *_: None)
+    monkeypatch.setattr(writes.label_scope, "scope", nothing)
+    monkeypatch.setattr(writes.legal_holds, "assert_not_held", nothing)
+    monkeypatch.setattr(writes.source_claims, "holding_source", holding)
+    monkeypatch.setattr(writes.source_claims, "document_pair", document_pair)
+    monkeypatch.setattr(writes, "_delete", delete)
+    monkeypatch.setattr(writes, "_judge_removed", gone)
+    monkeypatch.setattr(writes, "_remove_unserved", gone)
+    body = KnowledgeDeleteInput(org=ORG, namespace="team", source_uri="a.md")
+    out = await writes.handle_knowledge_delete(body)
+    assert out.outcome == "deleted" and removed == []
+    assert deleted == (["team~derived"] if serves_kept else ["team"])
 
 
 @pytest.mark.parametrize(
