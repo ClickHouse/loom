@@ -366,7 +366,9 @@ def _same_measure(claim: str, previous: str) -> bool:
 
 
 def _unit(value: str) -> str:
-    return "clock" if _TIME.search(value) else re.sub(r"[\d.,\s−-]", "", value.lower())
+    if _TIME.search(value) and _VALUE_RE.fullmatch(value):
+        return "clock"
+    return re.sub(r"[\d.,\s−-]", "", value.lower())
 
 
 def _ambiguous_change(text: str) -> bool:
@@ -443,6 +445,30 @@ def _stated_change(m: re.Match[str]) -> str:
     return subject + "is " if _same_attribute(m) else m[0]
 
 
+def _previous_value(claim: str, tail: re.Match[str]) -> str:
+    """Only the old value can be omitted. A day or service after it can qualify the claim."""
+    previous = tail["previous"]
+    if tail["was"] or tail["movement"]:
+        if tail["movement"] and _current_place(claim):
+            return previous if all(w[0].isupper() for w in previous.split()) else ""
+        return previous if _same_measure(claim, previous) else ""
+    if _same_prior_attribute(claim, previous):
+        return previous
+    if tail["attribute"]:
+        return ""
+    if amount := _VALUE_RE.match(previous):
+        # "10:00 instead of 09:00 on Tuesday" still refers to Tuesday.
+        # A different unit, as in "order 25, previously 15 days", is ambiguous.
+        suffix = previous[amount.end() :]
+        if not suffix or re.match(
+            r"\s+(?:on|in|at|for|by|during|after|before|until|with)\s+\S", suffix, re.I
+        ):
+            return amount[0]
+        return ""
+    # An alternative action on the same object, such as "instead of stopping it".
+    return previous if re.fullmatch(r"\w+ing (?:it|them)", previous, re.I) else ""
+
+
 def _stated_values(text: str) -> tuple[str, list[str]]:
     """The current claim and the values explicitly named as earlier ones."""
     previous: list[str] = []
@@ -471,16 +497,9 @@ def _stated_values(text: str) -> tuple[str, list[str]]:
     tail = _HISTORY_END.search(value)
     if tail is not None:
         claim = value[: tail.start()]
-        if tail["attribute"] and not _same_prior_attribute(claim, tail["previous"]):
-            return value, previous
-        if tail["was"] and not _same_measure(claim, tail["previous"]):
-            return value, previous
-        if tail["movement"] and not (
-            _current_place(claim) or _same_measure(claim, tail["previous"])
-        ):
-            return value, previous
-        previous.append(tail["previous"])
-        value = claim
+        if old := _previous_value(claim, tail):
+            previous.append(old)
+            value = claim + tail["previous"][len(old) :]
     return value, previous
 
 
@@ -745,6 +764,25 @@ def first_statement(text: str) -> str:
     return re.split(r"(?<=[.!?])\s+", text, maxsplit=1)[0]
 
 
+_SCHEDULE = re.compile(
+    rf"\b(?:is|are)\s+(?:on\s+)?{_CALENDAR_DAY}\s+at\s+"
+    r"(?P<time>\d{1,2}:\d\d(?:\s*(?:am|pm))?)$",
+    re.I,
+)
+
+
+def _same_time_new_day(a: str, b: str) -> bool:
+    """A quoted date can change even when the final clock time is shared."""
+    left, right = _SCHEDULE.search(a), _SCHEDULE.search(b)
+    return bool(
+        left
+        and right
+        and left.start()
+        and a[: left.start()] == b[: right.start()]
+        and left["time"] == right["time"]
+    )
+
+
 def explicit_replacement(
     a: str, b: str, left: str, right: str, *, old_key: str, new_key: str
 ) -> bool:
@@ -760,7 +798,10 @@ def explicit_replacement(
         b, right = first_statement(b), first_statement(right)
     return (
         (quotes_old_value(left, a, b) or quotes_old_value(right, b, a))
-        and object_substitution(_MINUS.sub("minus", a), _MINUS.sub("minus", b)) is not None
+        and (
+            object_substitution(_MINUS.sub("minus", a), _MINUS.sub("minus", b)) is not None
+            or _same_time_new_day(a, b)
+        )
         and not _keys_name_their_values(a, b, old_key, new_key)
     )
 

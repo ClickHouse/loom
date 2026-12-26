@@ -361,6 +361,15 @@ def test_a_change_is_not_a_restatement_of_its_previous_value(old: str, new: str)
             "The queue uses 8 retries. It changed from 5 retries to 8 retries.",
         ),
         ("The gate is open.", "The gate was closed, now open."),
+        (
+            "The meeting is at 10:00 on 2025-04-12.",
+            "The meeting is now at 10:00 instead of 09:00 on 2025-04-12.",
+        ),
+        (
+            "The retry limit is 40 for billing.",
+            "The retry limit is 40 instead of 12 for billing.",
+        ),
+        ("The timeout is 200 ms.", "The timeout is 200 ms, up from 100 ms."),
         ("The timer is 40 seconds.", "The timer was 20 seconds. It is now 40 seconds."),
         (
             "The temperature at station 5 is -5 degrees.",
@@ -550,6 +559,65 @@ async def test_an_inverted_or_ambiguous_range_still_reaches_review(env: NS, othe
     assert result.verdict == "conflict"
 
 
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("distance", [0.01, 0.14, 0.30])
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        (
+            "The meeting is now at 10:00 instead of 09:00 on 2025-04-12.",
+            "The meeting is now at 10:00 instead of 09:00 on 2025-04-18.",
+        ),
+        (
+            "The retry limit is 40 instead of 12 for billing.",
+            "The retry limit is 40 instead of 12 for shipping.",
+        ),
+        (
+            "The alarm is at 10:00 instead of 09:00 tomorrow.",
+            "The alarm is at 10:00 instead of 09:00 today.",
+        ),
+        (
+            "The retry limit is 40, up from 12 in Asia.",
+            "The retry limit is 40, up from 12 in Europe.",
+        ),
+        (
+            "The timeout is 12, down from 20 for uploads.",
+            "The timeout is 12, down from 20 for downloads.",
+        ),
+        (
+            "The office is now in Rome. It moved from Paris in June.",
+            "The office is now in Rome. It moved from Paris in July.",
+        ),
+        (
+            "The guide is enabled instead of disabled for writer.",
+            "The guide is enabled instead of disabled for reader.",
+        ),
+        (
+            "Use the backup instead of the primary overnight.",
+            "Use the backup instead of the primary today.",
+        ),
+    ],
+)
+async def test_a_qualifier_after_an_old_value_stays_in_the_comparison(
+    env: NS,
+    reverse: bool,
+    distance: float,
+    first: str,
+    second: str,
+) -> None:
+    from server.memory.domain.conflicts import restates_current, same_content_words
+
+    old, new = (second, first) if reverse else (first, second)
+    rows = [_row(_P1, "records/first", json.dumps(old), distance)]
+    result = await _check(json.dumps(new), resolved_policy="manual_review", candidate_rows=rows)
+    assert result.review
+    if distance == 0.01:
+        assert result.verdict == "conflict"
+    assert not result.duplicate_of_id
+    assert not same_content_words(old, new)
+    assert not restates_current(old, new)
+
+
 async def test_a_weak_match_against_the_prior_limit_still_owes_a_judgement(env: NS) -> None:
     peers = [_row(_P1, "records/first", json.dumps("The retry limit is 12."), 0.19)]
     result = await _check(
@@ -567,6 +635,15 @@ async def test_a_weak_match_against_the_prior_limit_still_owes_a_judgement(env: 
     ("a", "b"),
     [
         ("The gate is open.", "The gate was closed, now open."),
+        (
+            "The meeting is at 10:00 on 2025-04-12.",
+            "The meeting is now at 10:00 instead of 09:00 on 2025-04-12.",
+        ),
+        (
+            "The retry limit is 40 for billing.",
+            "The retry limit is 40 instead of 12 for billing.",
+        ),
+        ("The timeout is 200 ms.", "The timeout is 200 ms, up from 100 ms."),
         ("The timer is 40 seconds.", "The timer was 20 seconds. It is now 40 seconds."),
         (
             "The temperature at station 5 is -5 degrees.",

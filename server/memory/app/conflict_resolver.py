@@ -1068,12 +1068,18 @@ def _reads_high(value: Any, memory_key: Any) -> bool:
 def _action(
     v: cr.PeerVerdict, policy: str, new: cr.Note, peer: cr.Note | None, *, cross_session: bool
 ) -> str:
-    from server.memory.domain.conflicts import canonical, opposing_decisions, updates_value
+    from server.memory.domain.conflicts import (
+        canonical,
+        current_claims,
+        explicit_replacement,
+        opposing_decisions,
+        updates_value,
+    )
 
-    # The model can call a decision a contradiction but miss that the
-    # property is the same. A change of one value can only ask for review.
+    # A judge can recognize a change and miss the shared property.
+    # The words in the two claims can only ask for review.
     if (
-        v.verdict == cr.CONTRADICTION
+        v.verdict in (cr.CONTRADICTION, cr.UPDATE)
         and not (v.same_entity and v.same_attribute)
         and not cross_session
         and peer is not None
@@ -1083,12 +1089,18 @@ def _action(
             settings.memory_conflict_resolver_clear_confidence,
         )
     ):
-        if opposing_decisions(
+        a, b = current_claims(peer.value, new.value)
+        if explicit_replacement(
+            a, b, peer.value, new.value, old_key=peer.memory_key, new_key=new.memory_key
+        ):
+            return cr.FLAG
+        if v.verdict == cr.CONTRADICTION and opposing_decisions(
             peer.value, new.value, old_key=peer.memory_key, new_key=new.memory_key
         ):
             return cr.FLAG
         if (
-            v.same_entity
+            v.verdict == cr.CONTRADICTION
+            and v.same_entity
             and canonical(peer.value).rpartition(" ")[0] == canonical(new.value).rpartition(" ")[0]
             and updates_value(
                 peer.value, new.value, old_key=peer.memory_key, new_key=new.memory_key

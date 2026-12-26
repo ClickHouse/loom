@@ -907,6 +907,10 @@ For example, one note names Taylor as lead. Another names Dana and says that Dan
 over from Taylor. If the statements describe the same property, name the previous
 value and meet the confidence threshold for a flag, the pair can appear in
 **Conflicts** with `reason: different_values`. A person decides which dates apply.
+The same check applies if the judge recognizes an update or contradiction but
+misses the shared subject or property. “The meeting is now at 10:00 instead of
+09:00 on Tuesday” can flag a note that still says 09:00 on Tuesday.
+
 A second case is a pair that differs in one value, such as a report marked approved
 in one note and rejected in the other. A confident contradiction about the same
 subject can flag the pair even when the judge missed the shared property. Neither

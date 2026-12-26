@@ -647,8 +647,22 @@ describe("ReviewQueue", () => {
   it.each([
     [null, /No recorded comparison was found for this pair/],
     [{ action: "clear", verdict: "related" }, /last comparison found no update/],
-    [{ action: "nothing", reason: "different_values" }, /values differ for the same fact/],
-    [{ action: "flag", verdict: "unrelated", reason: "different_values" }, /values differ for the same fact/],
+    [{ action: "nothing", reason: "different_values" }, /apply in different situations, you can keep both/],
+    [{ action: "flag", verdict: "unrelated", reason: "different_values" }, /Check the subject and dates/],
+    [
+      { action: "flag", verdict: "update", same_entity: false, same_attribute: false, reason: "different_values" },
+      /Check the subject and dates/,
+    ],
+    [
+      {
+        action: "flag",
+        verdict: "contradiction",
+        same_entity: false,
+        same_attribute: false,
+        reason: "different_values",
+      },
+      /Check the subject and dates/,
+    ],
     [{ action: "nothing", reason: "different_measures" }, /a count and a duration/],
     [{ action: "flag", reason: "inverted_bounds" }, /minimum exceeds the maximum/],
     [{ action: "nothing", reason: "inverted_bounds" }, /minimum exceeds the maximum/],

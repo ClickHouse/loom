@@ -1628,7 +1628,7 @@ const REVIEW_REASON = {
   retry: "The last decision needs another look. Check the current memories before deciding.",
   protected: "A pinned or sensitive memory needs an individual decision.",
   unchanged: "The last comparison found no update to apply. Check whether both claims can be true.",
-  values: "The values differ for the same fact. Check which value applies, or keep both if their scopes differ.",
+  values: "Check the subject and dates. If the claims apply in different situations, you can keep both.",
   measures: "These memories describe a count and a duration. Choose Allow both if both apply.",
   locations: "These readings refer to different locations. Check the signs and choose Allow both if both apply.",
   compatible: "The minimum and maximum can both apply. Choose Allow both if they define the same range.",
