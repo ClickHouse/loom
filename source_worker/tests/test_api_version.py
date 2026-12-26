@@ -257,8 +257,8 @@ def test_a_tool_mapping_reads_its_version_in_server_info(version: dict[str, Any]
 
 @pytest.mark.parametrize("bound", ["fetch", "list", None])
 def test_the_version_is_read_in_the_call_its_binding_names(bound: str | None) -> None:
-    """Fails when the call a binder reads the version in is another than the one the
-    mapping's validation checked reports it."""
+    """Fails when `version_call`, which both the validation and the HTTP binder read,
+    names another call than the one the binding names."""
     version = {"value": "2", "path": "$.api", "binding": bound} if bound else _HEADER
     mapping = load(json.dumps({**HTTP_MAPPING, "api_version": version}).encode())
     assert mapping.listing is not None

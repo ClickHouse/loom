@@ -1363,10 +1363,10 @@ class MappedSite(ABC):
     "credential"?, "mapping"}`, whose every call goes by its subclass's `kind`. Its
     credential is a token read from `credential_file`, or one the worker mints with the
     client credentials the `credential` block names, authenticated by a client secret
-    (`client_secret`) or a signed assertion (`private_key_jwt`; `client_credentials`).
-    `own_keys` are the reader keys the subclass's profile takes beside `mapping`, which
-    its `_admit` reads, and `binder` the binder of one turn, whose calls go to the
-    profile's origin with its credential. A profile it does not admit raises
+    (`client_secret`) or a signed assertion (`private_key_jwt`); the `client_credentials`
+    module mints it. `own_keys` are the reader keys the subclass's profile takes beside
+    `mapping`, which its `_admit` reads, and `binder` the binder of one turn, whose calls
+    go to the profile's origin with its credential. A profile it does not admit raises
     `ValueError`. `transport`, `resolve` and `sleep` are what each request is sent with,
     the origin's name resolved with and a wait of the mapping's pacing waited with, on
     `clock`; `call_timeout_s` bounds each call. One `spacing` paces every reader, session

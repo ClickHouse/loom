@@ -35,7 +35,7 @@ from server.transport.lean_results import (
 )
 from server.transport.mcp_config import TOOL_EXEC_FAILED, _err, _ok
 from server.transport.mcp_identity import default_namespace_note
-from server.transport.mcp_op import person_field_refusal
+from server.transport.mcp_op import person_field_instead
 from server.transport.mcp_runs import caller_session
 from server.transport.mcp_tools import _emit_mcp_event
 from server.transport.next_render import (
@@ -600,8 +600,8 @@ def _handler_failed(
     a task state, BLACKLISTED, NOT_FOUND, 429 — not 401) is an `isError`
     result carrying its structured body, recorded under its own code; a call its `next`
     names is rendered for the connection's `listing`, as a reply's is, and an
-    OP_NOT_ON_MCP refusal of fields only a person may give says what to do instead as
-    the transport's own check of them does (`person_field_refusal`). A 401 or a 5xx
+    OP_NOT_ON_MCP refusal of a field only a person may give says what to do instead as
+    the transport's own check of it does (`person_field_instead`). A 401 or a 5xx
     the server named (a LoomServerError such as OVERLOADED or BACKEND_TIMEOUT, or an
     HTTPException whose detail has a code) stays a JSON-RPC error that carries
     HTTP's body and is recorded under its code. An unexpected exception is
@@ -611,8 +611,13 @@ def _handler_failed(
     from server.transport.mcp_refusals import refusal_body, refusal_text, server_failure, step_of
 
     refused = refusal_body(e)
-    if refused is not None and refused["code"] == "OP_NOT_ON_MCP" and refused.get("fields"):
-        refused["instead"] = person_field_refusal(op.name, tuple(refused["fields"]))["instead"]
+    if (
+        refused is not None
+        and refused["code"] == "OP_NOT_ON_MCP"
+        and refused.get("fields")
+        and (instead := person_field_instead(op.name, refused["fields"][0]))
+    ):
+        refused["instead"] = instead
     failure = server_failure(e) if refused is None else None
     if failure is not None:
         status = failure["status"]

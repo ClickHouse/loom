@@ -154,7 +154,8 @@ class WorkerProfileChoice(BaseModel):
         description="What the profile's spec is proven to do, from the newest qualification "
         "report of its digest on a source of this collection, its ceiling judged for that "
         "source. Null when no source here holds one, and when the reports could not be "
-        "read: the profiles are listed without them.",
+        "read: the profiles are listed without them, and the answer's `degraded` names "
+        "spec_unread.",
     )
 
 

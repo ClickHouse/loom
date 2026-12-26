@@ -169,6 +169,20 @@ def test_a_handlers_person_field_refusal_says_what_to_do_instead_as_the_gate_doe
     assert events[0]["error_code"] == "OP_NOT_ON_MCP"
 
 
+def test_a_handlers_refusal_of_a_field_with_no_way_forward_stays_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a handler's OP_NOT_ON_MCP refusal of a field no person-field text names
+    is lost to an error raised while the failure path looks the text up."""
+    e = AuthInsufficientError("not here", code="OP_NOT_ON_MCP", fields=["unnamed_field"])
+    out, events = _fail(monkeypatch, e)
+    shown = out["result"]["structuredContent"]
+    assert (shown["code"], shown["fields"]) == ("OP_NOT_ON_MCP", ["unnamed_field"])
+    assert "instead" not in shown
+    assert out["result"]["content"][0]["text"] == "OP_NOT_ON_MCP: not here"
+    assert events[0]["error_code"] == "OP_NOT_ON_MCP"
+
+
 def test_a_bug_stays_a_json_rpc_error_recorded_as_internal(monkeypatch: pytest.MonkeyPatch) -> None:
     out, events = _fail(monkeypatch, ValueError("oops"))
     assert out["error"]["code"] == -32000 and "result" not in out
