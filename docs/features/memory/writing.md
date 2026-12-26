@@ -1824,9 +1824,10 @@ id from it.
 
 `source.state_changed` is sent when a source's sync state moves between `ok` and a failing
 status (`failed`, `credential_invalid`, `needs_reconnect`, `blocked` and the others) or
-from one failing status to another, as a sync turn or a worker source's commit writes it;
-a status set by another write, such as a governance block, is sent when a turn next
-writes the source's state. A rate-limited turn, a first import and a turn that never ran
+from one failing status to another, as a sync turn, a worker source's commit or an edit
+of the source's sync state between turns writes it; a status set by a write outside
+these, such as a governance block, is sent when one of them next writes the source's
+state. A rate-limited turn, a first import and a turn that never ran
 read as `ok`. The event names the source by `source_id`, which `knowledge.source.list`
 answers beside its name, and carries the state it left, the one it entered and the
 `actor` of the write that moved it; no name, error text, memory, agent, user or session. A

@@ -122,10 +122,13 @@ def test_the_record_keeps_only_the_transitions_sent_within_the_spacing() -> None
     _write(detail, "failed", T0)
     _write(detail, "ok", T0 + timedelta(seconds=SPACING_S - 10))
     assert set(detail[NOTIFIED]["sent"]) == {"ok>failed", "failed>ok"}
+    read = dict(detail)
     # A write that sends nothing still prunes what the spacing left behind.
     assert _write(detail, "ok", T0 + timedelta(seconds=SPACING_S + 1)) is None
     assert set(detail[NOTIFIED]["sent"]) == {"failed>ok"}
     assert detail[NOTIFIED]["state"] == "ok"
+    # The pruned record is a new one: the detail the write copied keeps the record it read.
+    assert set(read[NOTIFIED]["sent"]) == {"ok>failed", "failed>ok"}
 
 
 @pytest.mark.parametrize(

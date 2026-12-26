@@ -11,7 +11,6 @@ namespace, and POSTs to a receiver on 127.0.0.1, as `test_memory_webhooks.py` ru
 
 from __future__ import annotations
 
-import asyncio
 import json
 import uuid
 from collections.abc import AsyncIterator
@@ -28,9 +27,10 @@ from tests.integration._resources import unique_org
 from tests.integration._sources import CONFIG, NAME, put_source
 from tests.integration.test_memory_webhooks import (  # noqa: F401 — fixture reuse
     SECRET,
-    STARTED_WITH_ALLOWLIST,
     Receiver,
+    _assert_registered,
     _ch_connected,
+    _deliver_until,
     _verify,
     receiver,
 )
@@ -126,12 +126,7 @@ class Place:
             },
             headers={"authorization": f"Bearer {self.token}"},
         )
-        if r.status_code == 422 and "url refused" in r.text and not STARTED_WITH_ALLOWLIST:
-            pytest.skip(
-                "the server refuses http to 127.0.0.1: start it and the tests with "
-                "LOOM_MEMORY_WEBHOOK_ALLOW_HTTP=true LOOM_MEMORY_WEBHOOK_PRIVATE_HOSTS=127.0.0.1"
-            )
-        assert r.status_code == 200, r.text
+        _assert_registered(r)
         webhooks.forget_registry()
 
     def add_source(self, ch: Any) -> None:
@@ -165,14 +160,7 @@ class Place:
 
     async def deliver(self, receiver: Receiver, n: int) -> None:
         """The worker's pass over the namespace until the receiver holds `n` requests."""
-        for _ in range(40):
-            await webhook_deliver.deliver_once(
-                env={_ref(self.org): SECRET}, org=self.org, namespace=self.ns
-            )
-            if len(receiver.requests) >= n:
-                return
-            await asyncio.sleep(0.25)
-        raise AssertionError(f"{len(receiver.requests)} of {n} deliveries arrived")
+        await _deliver_until(receiver, self.ns, n, org=self.org, ref=_ref(self.org))
 
     async def source_events(self) -> list[dict[str, Any]]:
         listed = await self.call("webhook.deliveries", limit=500)

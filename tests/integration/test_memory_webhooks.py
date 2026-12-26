@@ -106,6 +106,18 @@ async def _ch_connected() -> Any:
     await ch.disconnect()
 
 
+def _assert_registered(r: httpx.Response) -> None:
+    """A `webhook.register` of the receiver's URL answered 200. A server that refuses the
+    http URL skips the test, unless this process was started with the allowlist, as CI
+    starts it and the server: then the refusal can only be a regression, and fails."""
+    if r.status_code == 422 and "url refused" in r.text and not STARTED_WITH_ALLOWLIST:
+        pytest.skip(
+            "the server refuses http to 127.0.0.1: start it and the tests with "
+            "LOOM_MEMORY_WEBHOOK_ALLOW_HTTP=true LOOM_MEMORY_WEBHOOK_PRIVATE_HOSTS=127.0.0.1"
+        )
+    assert r.status_code == 200, r.text
+
+
 class Ops:
     def __init__(self, client: httpx.AsyncClient, token: str, ns: str) -> None:
         self.client, self.token, self.ns = client, token, ns
@@ -126,14 +138,7 @@ class Ops:
             json={"org": ORG, "namespace": self.ns, "url": url, "secret_ref": REF, **body},
             headers={"authorization": f"Bearer {self.token}"},
         )
-        # A run configured as CI is (the allowlist in this process's environment, shared
-        # with the server) fails on a refusal: it can only be a regression.
-        if r.status_code == 422 and "url refused" in r.text and not STARTED_WITH_ALLOWLIST:
-            pytest.skip(
-                "the server refuses http to 127.0.0.1: start it and the tests with "
-                "LOOM_MEMORY_WEBHOOK_ALLOW_HTTP=true LOOM_MEMORY_WEBHOOK_PRIVATE_HOSTS=127.0.0.1"
-            )
-        assert r.status_code == 200, r.text
+        _assert_registered(r)
         hook = r.json()["webhook"]
         listed = await self("webhook.list")
         assert hook["webhook_id"] in [h["webhook_id"] for h in listed["webhooks"]]
@@ -179,11 +184,14 @@ async def ops(control_plane_url: str, mint_test_token: Any) -> Any:
         yield Ops(client, token, ns)
 
 
-async def _deliver_until(receiver: Receiver, ns: str, n: int) -> None:
-    """Run the worker's pass over the namespace until the receiver holds `n`
-    requests (a row written a moment ago can take a moment to read back)."""
+async def _deliver_until(
+    receiver: Receiver, ns: str, n: int, *, org: str = ORG, ref: str = REF
+) -> None:
+    """Run the worker's pass over the org's namespace, with the secret under `ref`, until
+    the receiver holds `n` requests (a row written a moment ago can take a moment to read
+    back)."""
     for _ in range(40):
-        await webhook_deliver.deliver_once(env={REF: SECRET}, org=ORG, namespace=ns)
+        await webhook_deliver.deliver_once(env={ref: SECRET}, org=org, namespace=ns)
         if len(receiver.requests) >= n:
             return
         await asyncio.sleep(0.25)

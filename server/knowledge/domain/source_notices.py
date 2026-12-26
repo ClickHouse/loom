@@ -67,7 +67,8 @@ def noted(after: dict[str, Any], now: datetime, interval_s: int) -> Notice | Non
     previous = previous if isinstance(previous, str) and previous else OK
     sent = _recent(record.get("sent"), now - timedelta(seconds=interval_s))
     if record:
-        record["sent"] = sent
+        # A new record, never the stored one: `after` may be a shallow copy that shares it.
+        after[NOTIFIED] = {**record, "sent": sent}
     transition = f"{previous}>{state}"
     if state == previous or transition in sent:
         return None
