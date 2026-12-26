@@ -4,8 +4,9 @@ metadata kept beside the posts rather than on them, error codes of its own and n
 status anywhere. The core suite runs on both.
 
 Tests drive it as they drive the first: `messages`, `thread_of`, `people`,
-`person_error`, `conversations`, `members_of`, `now`, `posts`, `updates`, `deleted`,
-`marks`, `statuses`, `calls`, `fail` and `acks`. Its links name a message its own way.
+`person_error`, `conversations`, `members_of`, `members_error`, `now`, `posts`,
+`updates`, `deleted`, `marks`, `statuses`, `homes`, `prompts`, `calls`, `fail` and
+`acks`. Its links name a message its own way.
 Importing the module registers it under its name.
 """
 
@@ -14,7 +15,8 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import itertools
-from collections.abc import AsyncIterator, Callable, Mapping
+import re
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import ClassVar
@@ -30,6 +32,7 @@ from loom_chat_app.adapters.base import (
     PlatformError,
     PlatformEvent,
     Posted,
+    Prompt,
     SessionState,
     Target,
     ThreadMessage,
@@ -39,20 +42,39 @@ from loom_chat_app.adapters.testing import DIRECT, MemoryPost, member, target_co
 from loom_chat_app.adapters.testing.memory import in_thread, kept_post, since
 from loom_chat_app.config import ChatAppConfig
 from loom_chat_app.renderer import ir
+from loom_chat_app.renderer.split import Limits
 
 NAME = "second"
 TEXT_MAX = 500
 
 
+# Small messages, and no table but as code.
+LIMITS = Limits(
+    blocks_per_message=10,
+    chars_per_block=TEXT_MAX,
+    chars_per_message=TEXT_MAX,
+    table_rows=20,
+    table_cols=10,
+    table_chars_per_message=TEXT_MAX,
+    tables_per_message=0,
+)
+
+
 def render(doc: ir.Document) -> ir.Payload:
-    """Every node with text as one paragraph, cut at the platform's limit, and each
+    """The document's plain text as one paragraph, cut at the platform's limit, and each
     button as an action under it."""
-    text = "\n\n".join(n.text for n in doc.nodes if n.text and not isinstance(n, ir.Button))
+    text = ir.plain(doc)
     kept = text[:TEXT_MAX]
     body: dict[str, object] = {"content": kept, "format": "plain"}
-    if actions := {n.action: n.value for n in doc.nodes if isinstance(n, ir.Button)}:
+    buttons = [b for n in doc.nodes if isinstance(n, ir.Actions) for b in n.buttons]
+    if actions := {b.action: b.value for b in buttons}:
         body["actions"] = actions
     return ir.Payload(body, kept, len(text) - len(kept))
+
+
+def plain_mentions(text: str) -> str:
+    """Its mention syntax, `{@user}`, as `@user`."""
+    return re.sub(r"\{@([^{}]+)\}", r"@\1", text)
 
 
 @dataclass
@@ -60,6 +82,7 @@ class SecondPlatform:
     SETTLED: ClassVar[frozenset[str]] = frozenset({"absent"})
     GONE: ClassVar[frozenset[str]] = frozenset({"closed"})
     name: str = NAME
+    limits: Limits = LIMITS
     messages: dict[MessageRef, ThreadMessage] = field(default_factory=dict)
     thread_of: dict[MessageRef, str] = field(default_factory=dict)
     now: Callable[[], datetime] = lambda: datetime.now(UTC)
@@ -67,11 +90,14 @@ class SecondPlatform:
     person_error: PlatformError | None = None
     conversations: dict[str, ConversationInfo] = field(default_factory=dict)
     members_of: dict[str, list[str]] = field(default_factory=dict)
+    members_error: PlatformError | None = None
     posts: list[MemoryPost] = field(default_factory=list)  # what the test reads
     updates: list[MemoryPost] = field(default_factory=list)
     deleted: list[Posted] = field(default_factory=list)
     marks: list[tuple[MessageRef, str]] = field(default_factory=list)
     statuses: list[tuple[ThreadRef, SessionState, str]] = field(default_factory=list)
+    homes: list[tuple[str, ir.Rendered]] = field(default_factory=list)
+    prompts: list[tuple[ThreadRef, tuple[Prompt, ...]]] = field(default_factory=list)
     calls: list[str] = field(default_factory=list)
     fail: dict[str, list[PlatformError]] = field(default_factory=dict)
     acks: list[PlatformEvent] = field(default_factory=list)
@@ -122,6 +148,8 @@ class SecondPlatform:
         return self.conversations.get(ref.conversation, DIRECT)
 
     async def members(self, ref: ConversationRef) -> list[str]:
+        if self.members_error is not None:
+            raise self.members_error
         return list(self.members_of.get(ref.conversation, ()))
 
     async def everyone(self) -> list[Person]:
@@ -129,6 +157,9 @@ class SecondPlatform:
 
     def render(self, doc: ir.Document) -> ir.Payload:
         return render(doc)
+
+    async def plain_mentions(self, text: str) -> str:
+        return plain_mentions(text)
 
     async def post(
         self, target: Target, payload: ir.Rendered, *, metadata: Mapping[str, str]
@@ -199,6 +230,17 @@ class SecondPlatform:
         self._call("set_status")
         self.statuses.append((ref, state, title))
 
+    async def publish_home(self, user_id: str, view: ir.Rendered) -> None:
+        inventory.check_payload(view)
+        if view.place != "home":
+            raise ValueError("a Home view is an entry rendered for home")
+        self._call("publish_home")
+        self.homes.append((user_id, view))
+
+    async def set_prompts(self, ref: ThreadRef, prompts: Sequence[Prompt]) -> None:
+        self._call("set_prompts")
+        self.prompts.append((ref, tuple(prompts)))
+
     async def find_post(self, target: Target, turn_id: str) -> list[FoundPost]:
         if not target.conversation:
             return []
@@ -215,4 +257,4 @@ def factory(cfg: ChatAppConfig) -> SecondPlatform:
     return SecondPlatform()
 
 
-adapters.register(NAME, factory, render)
+adapters.register(NAME, factory, render, LIMITS)

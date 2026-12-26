@@ -412,6 +412,17 @@
               "title": "Date Kind",
               "type": "string"
             },
+            "discussion": {
+              "default": "",
+              "description": "chat or meeting when the cited document is a discussion; '' otherwise.",
+              "enum": [
+                "",
+                "chat",
+                "meeting"
+              ],
+              "title": "Discussion",
+              "type": "string"
+            },
             "doc_sets": {
               "description": "For sql: the document sets an insights.query statement read, in name order; empty for a knowledge.query read.",
               "items": {
@@ -574,6 +585,12 @@
               "default": "",
               "description": "The cited item's title.",
               "title": "Title",
+              "type": "string"
+            },
+            "topic": {
+              "default": "",
+              "description": "A discussion's topic as its store names it, such as a channel; '' when none.",
+              "title": "Topic",
               "type": "string"
             },
             "verified": {
@@ -2712,6 +2729,7 @@
             "created_at": "",
             "date": "",
             "date_kind": "",
+            "discussion": "",
             "doc_sets": [],
             "fetched_at": null,
             "kind": "sql",
@@ -2734,6 +2752,7 @@
             "tags": [],
             "text": "```sql\nSELECT weekday, count() AS n FROM docs_freezes GROUP BY weekday ORDER BY weekday\n```",
             "title": "",
+            "topic": "",
             "verified": true
           }
         ],
@@ -3292,6 +3311,7 @@
             "created_at": "",
             "date": "2026-03-02T09:30:00+00:00",
             "date_kind": "modified",
+            "discussion": "",
             "doc_sets": [],
             "fetched_at": null,
             "kind": "doc",
@@ -3316,6 +3336,7 @@
             ],
             "text": "[doc:handbook/deploys.md \u00a7 Deploys > Freeze]",
             "title": "Deploy handbook",
+            "topic": "",
             "verified": true
           }
         ],
@@ -3676,6 +3697,7 @@
             "created_at": "",
             "date": "2026-03-02T09:30:00+00:00",
             "date_kind": "modified",
+            "discussion": "",
             "doc_sets": [],
             "fetched_at": null,
             "kind": "doc",
@@ -3700,6 +3722,7 @@
             ],
             "text": "[doc:handbook/deploys.md \u00a7 Deploys > Freeze]",
             "title": "Deploy handbook",
+            "topic": "",
             "verified": true
           }
         ],

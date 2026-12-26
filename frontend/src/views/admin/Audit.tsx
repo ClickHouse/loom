@@ -131,6 +131,16 @@ export function summarize(event_type: string, subject: Record<string, unknown>, 
     }
     case "namespace.leave":
       return `Left ${s("namespace")}`;
+    case "governance.declassified": {
+      if (subject["reviewed"] === true) {
+        const run = s("run");
+        return `Marked the Declared complete writes of ${run ? `run ${run}` : "no run"} in ${s("target")} reviewed`;
+      }
+      const dropped = Array.isArray(subject["dropped"])
+        ? subject["dropped"].filter((d): d is string => typeof d === "string")
+        : [];
+      return `Declassified ${s("count") || "0"} rows in ${s("target")} (dropped ${dropped.join(", ") || "none"})`;
+    }
     case "namespace.cancel_request": {
       const ns = s("namespace");
       const cleared = s("cleared_role");

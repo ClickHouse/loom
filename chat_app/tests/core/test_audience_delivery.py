@@ -26,6 +26,7 @@ from loom_chat_app.adapters.base import (
 from loom_chat_app.adapters.testing import MemoryPlatform, dm_conversation, member
 from loom_chat_app.lifecycle import Runner
 from loom_chat_app.readiness import Failure, State
+from loom_chat_app.renderer import ir
 from loom_chat_app.store.base import Store, turn_id
 
 from core.turns import DM, TTL, both_passes, in_channel, mention, placed, put, turn
@@ -60,11 +61,11 @@ async def test_a_mapped_conversation_whose_members_are_in_its_group_is_answered_
     assert (done.state, done.outcome, done.delivery) == ("posted", "ok", "thread")
     assert placed(platform) == [("answer", THREAD, "")]
     assert fake_loom.options[-1]["audience"] == "group:eng"
-    # One check, kept for both passes and the check before the answer is posted, and one
-    # read of the members, which the read for guests finds kept.
-    [asked] = fake_loom.members_asked
-    assert asked["persons"] == ["member-1@example.com", "member-2@example.com"]
-    assert len(reads) == 1
+    # One check, kept for both passes, and one made again just before the answer is
+    # posted, each reading the members once: the read for guests finds them kept.
+    persons = ["member-1@example.com", "member-2@example.com"]
+    assert [asked["persons"] for asked in fake_loom.members_asked] == [persons, persons]
+    assert len(reads) == 2
 
 
 async def test_a_mapped_conversation_with_a_member_outside_its_group_answers_the_asker(
@@ -171,6 +172,25 @@ async def test_a_conversation_whose_members_cannot_be_read_is_refused_before_loo
     # Read once: a mapped conversation's membership check that failed to read them
     # refuses the turn, and no read repeats it.
     assert len(reads) == 1
+    assert (fake_loom.requests, fake_loom.members_asked) == ([], [])
+
+
+@pytest.mark.parametrize("listed", [[], ["gone-1"]])
+async def test_a_conversation_listed_with_no_reader_is_refused_before_loom(
+    store: Store,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+    listed: list[str],
+) -> None:
+    """The asker is a reader of the conversation, so a member list that holds none is no
+    answer: a guest it left out would read an answer posted for the workspace."""
+    in_channel(platform, "public")
+    platform.members_of["channel-1"] = listed
+    platform.people["gone-1"] = member("gone-1", deactivated=True)
+    done = await mention(store, platform, make_runner(identity=OWNER))
+    assert (done.state, done.outcome, done.reason) == ("failed", "refused", "conversation_lookup")
+    assert placed(platform) == [("check_failed", THREAD, "member-1")]
     assert (fake_loom.requests, fake_loom.members_asked) == ([], [])
 
 
@@ -331,15 +351,15 @@ async def test_a_resumed_turn_finds_the_answer_it_sent_to_the_asker(
     tid = await put(store, platform, conversation="channel-1", thread_key="m1", kind="mention")
     assert await store.pick_stored("replica-gone", TTL) is not None
     # The earlier attempt sent the answer and recorded where it landed, then stopped.
-    sent = await make_runner("replica-gone").post(
+    [sent] = await make_runner("replica-gone").post_parts(
         await turn(store, tid),
         DM,
         "answer",
-        {"answer": "Fridays.", "omitted": "", "sources": ""},
-        part="answer",
+        [(ir.Paragraph((ir.Text("Fridays."),)),)],
+        {"answer": "Fridays."},
+        run_id="",
         place="dm",
     )
-    assert sent is not None
     assert await store.set_delivery(tid, "replica-gone", "asker", dm_conversation=sent.conversation)
     await backend.lapse_leases()
     assert await store.reap(max_attempts=5) == [(tid, "stored")]

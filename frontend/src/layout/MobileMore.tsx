@@ -78,7 +78,7 @@ export default function MoreSheet({ onClose }: { onClose: () => void }) {
   const badges = useStore((s) => s.adminBadges);
   const roleRead = useNamespaceRoleRead(namespace || undefined);
   const role = roleRead.role;
-  const review = reviewEntry(whoami, roleRead, namespace, roleRead.rows);
+  const review = reviewEntry(whoami, roleRead, isMemoryNamespace(namespace, roleRead.rows));
   // The sidebar reads the deployment's policy mode; the sheet lists Policies as it does.
   const policiesOn = useStore((s) => s.policiesOn);
   const groups = mobileMoreItems(whoami, myNamespaces, namespace, badges, review, policiesOn);

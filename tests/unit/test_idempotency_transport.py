@@ -205,6 +205,10 @@ def test_a_committed_update_by_id_is_served_on_the_namespace_that_holds_its_row(
         "memory_id": "22222222-2222-2222-2222-222222222222",
         "version": 120,
         "content_sha256": "a" * 64,
+        # the label columns of the journal's row: a plain row of `team`
+        "has_row": True,
+        "label_set_id": None,
+        "reach_removed": None,
     }
     conn = Mock(fetch=AsyncMock(return_value=[revision]))
     asked: list[tuple[str, str, Role, bool]] = []

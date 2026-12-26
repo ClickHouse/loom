@@ -639,8 +639,8 @@ class NamespaceListOntologyOutput(AudienceEcho):
     # accepted than extraction offers per input.
     section_warnings: list[TermWarning] = Field(default_factory=list)
     # With `counts`, the entities of each accepted entity type, approximate (each entity
-    # under the type most of its rows give it); null without `counts` or when the count
-    # failed.
+    # under the type most of its rows give it by their latest typing); null without
+    # `counts` or when the count failed.
     type_counts: dict[str, int] | None = None
 
 

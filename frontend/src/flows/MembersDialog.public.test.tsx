@@ -343,6 +343,18 @@ describe("A grant to the public in the members list", () => {
     expect(within(row).queryByRole("button", { name: /Field classes/ })).toBeNull();
   });
 
+  it("offers no Remove the end date on a public grant that ends, which only its own dry run changes", async () => {
+    signIn("admin_org_admin");
+    const ends = { expires_at: "2099-01-01T00:00:00Z" };
+    vi.mocked(api.listGrants).mockResolvedValue({
+      rows: [grant("ada", "admin"), { ...grant("carol"), ...ends }, { ...grant("public"), ...ends }],
+    } as never);
+    render(dialog());
+    expect(await screen.findByRole("button", { name: "Remove the end date of carol's access" })).toBeInTheDocument();
+    const row = screen.getByText("Public: readable outside the org").closest("li") as HTMLElement;
+    expect(within(row).queryByRole("button", { name: /Remove the end date/ })).toBeNull();
+  });
+
   it("asks what its removal hides first, and revokes without a dry run on Confirm", async () => {
     signIn("admin_org_admin");
     const user = userEvent.setup();

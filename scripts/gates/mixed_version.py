@@ -227,6 +227,12 @@ Then it writes from each build and reads from the other, and checks:
   `ignored_args` and not stored; while N-1 serves, N refuses it with a 503, a 30-second
   retry and reason `rollout_incomplete`, and registers an entry with no relation field
   (skipped where N-1 declares the field);
+- a writer's `entity_types` sent to `memory.set` on N-1, and `with_entity_types` sent to
+  `memory.get`, are named in `ignored_args`, the write stored; N serves the type of a type
+  row N-1 wrote (`typed_at` 0), then the type a write of the same value stores over it,
+  clears it for a write of that value with `{}`, and N-1 reads the type rows N wrote,
+  clears among them, taking a row's first type by name (skipped where N-1 declares the
+  field);
 - a record schema's `link` sent to `memory_schema.register` on N-1 is named in
   `ignored_args` and not stored; while N-1 serves, N refuses it with a 503, a 30-second
   retry and reason `rollout_incomplete`, and writes a record of a schema without `link`
@@ -416,6 +422,9 @@ Then it writes from each build and reads from the other, and checks:
   and neither build then lists a source of the name;
 - a revoke dry run sent to each build is refused with a 422 `UNKNOWN_ARGUMENT` or
   answered as a dry run, and both builds then list the grant active;
+- a one-document Remove, confirmed with the document's address, is refused by an N-1
+  that does not know `address` with a 422 `CONFIRM_REQUIRED`, its entry still keeping
+  the document out, and N then lets the document back while the entry stays active;
 - a bot's row N writes into a place from a collection everyone in the org reads carries
   a removal of the collection, which each build serves to a reader of the place alone;
   once N revokes `everyone`, each build withholds the row from that reader within a
@@ -1307,6 +1316,7 @@ class Scenario:
         self.answer_sets_across()
         self.workstream_briefs_across()
         self.relation_fields_across()
+        self.entity_types_across()
         self.vocabulary_fields_across()
         self.seed_layers_wait_for_the_fleet()
         self.branch_access_across()
@@ -1352,7 +1362,9 @@ class Scenario:
         self.withheld_copy_across()
         self.private_channels_across()
         self.assignment_preview_unknown_to_base()
+        self.labelled_outputs_unknown_to_base()
         self.revoke_dry_run_across()
+        self.one_document_remove_on_the_base()
         self.removal_lapse_across()
         self.public_grant_across()
         self.link_check_across()
@@ -4881,6 +4893,79 @@ class Scenario:
             "N registers an entry with no relation field while N-1 serves",
         )
 
+    def entity_types_across(self) -> None:
+        """A writer's entity types, in a namespace that accepts `service` and `team`. N-1
+        does not know `entity_types`: it stores the write and names the field in
+        `ignored_args`, as it names `with_entity_types` beside the read it serves. A type
+        row N-1 writes carries `typed_at` 0: N serves its type, then the type a write of the
+        same value stores, which outvotes it though N-1's sorts first, and clears it for a
+        write of that value with `{}`. N-1 then reads the type rows N wrote, `typed_at` and
+        the clears among them: it leaves the clears out and takes a row's first type by
+        name (rule 890). Skipped where N-1 declares the field. A namespace of its own: each
+        build caches a namespace's vocabulary for a minute, so one N-1 read before the
+        types are registered would serve none."""
+        tag = uuid.uuid4().hex[:8]
+        typed, other = f"billing {tag}", f"ledger {tag}"
+        scope = {"org": self.org, "namespace": f"mixed-types-{tag}"}
+        token = mint(self.org, scope["namespace"])
+        for name in ("service", "team"):
+            body = {**scope, "kind": "entity_type", "name": name}
+            self.call("N", "namespace.register_ontology", body, token)
+        ident = {**self.ident, **scope}
+        write = {
+            **ident,
+            "memory_key": "types",
+            "value": f"{typed} reads from {other}.",
+            "entities": [typed, other],
+            "entity_types": {typed: "team"},
+        }
+        read = {**ident, "memory_key": "types", "with_entity_types": True}
+        old = self.call("N-1", "memory.set", write, token)
+        if "entity_types" not in (old.get("ignored_args") or []):
+            print("  skip  a writer's entity types on N-1: N-1 declares the field")
+            return
+        self.check(bool(old.get("memory_id")), "N-1 stores a write whose entity_types it ignores")
+        got = self.call("N-1", "memory.get", read, token)
+        self.check(
+            "with_entity_types" in (got.get("ignored_args") or []) and "entity_types" not in got,
+            "N-1 names with_entity_types in ignored_args and answers no entity_types",
+        )
+        # The type row an N-1 extraction writes for the row: its named columns, no typed_at.
+        sql(
+            self.ch_port,
+            "INSERT INTO loom.entity_type_rows (org, namespace, memory_id, user_id,"
+            " content_sha256, agent, session_id, memory_key, entity, entity_type)"
+            " SELECT org, namespace, memory_id, user_id, content_sha256, agent, session_id,"
+            " memory_key, {entity:String}, 'service' FROM loom.memory FINAL"
+            " WHERE org = {org:String} AND namespace = {ns:String} AND memory_key = {key:String}"
+            " AND tombstoned_at IS NULL",
+            {"org": self.org, "ns": scope["namespace"], "key": "types", "entity": typed},
+        )
+        got = self.call("N", "memory.get", read, token)
+        self.check(
+            got.get("entity_types") == {typed: "service"},
+            f"N serves the type of a row N-1 typed at typed_at 0 ({got.get('entity_types')})",
+        )
+        self.call("N", "memory.set", write, token)
+        got = self.call("N", "memory.get", read, token)
+        self.check(
+            got.get("entity_types") == {typed: "team"},
+            "N serves the type a write of the same value stores over N-1's earlier one"
+            f" ({got.get('entity_types')})",
+        )
+        self.call("N", "memory.set", {**write, "entity_types": {}}, token)
+        got = self.call("N", "memory.get", read, token)
+        self.check(
+            got.get("entity_types") == {},
+            f"N clears the type for the same value written with {{}} ({got.get('entity_types')})",
+        )
+        related = self.call("N-1", "facts.related", {**scope, "entity": typed}, token)
+        self.check(
+            related.get("entity_type") == "service",
+            "N-1 reads the type rows N wrote, clears among them, and takes the row's first"
+            f" type by name ({related.get('entity_type')!r})",
+        )
+
     def branch_access_across(self) -> None:
         """A branch's `inherits_trunk_access` sent to `code.repo.set_access`, on a standard
         repository whose trunk and branch rows the gate writes, the branch set not to take
@@ -7296,6 +7381,34 @@ class Scenario:
             "the preview sent to N-1 answers 404 and neither build lists a source of the name",
         )
 
+    def labelled_outputs_unknown_to_base(self) -> None:
+        """The labelled outputs' list and a declassify dry run sent to each build. A base
+        build that does not serve them answers 404, which the dashboard's tab shows as
+        unavailable; N answers both. A base build that serves them is not checked."""
+        scope = {"org": self.org, "namespace": "mixed-labelled"}
+        token = mint(self.org, scope["namespace"], subject="gate-admin@example.com", person=True)
+        calls: dict[str, dict[str, Any]] = {
+            "governance.labelled_list": {**scope, "view": "namespaces"},
+            "governance.declassify": {**scope, "filter": {"lapsed": True}, "dry_run": True},
+        }
+        for op, body in calls.items():
+            try:
+                self.call("N-1", op, body, token)
+            except AssertionError as refusal:
+                if not _no_such_op(refusal, op):
+                    print(f"  note  N-1 serves {op}: {str(refusal).partition(chr(10))[0][:200]}")
+                    continue
+            else:
+                print(f"  note  N-1 serves {op}")
+                continue
+            try:
+                self.call("N", op, body, token)
+                served = True
+            except AssertionError as e:
+                print(f"  {e}")
+                served = False
+            self.check(served, f"N-1 answers {op} as an unknown op, and N answers it")
+
     def revoke_dry_run_across(self) -> None:
         """A revoke dry run sent to each build. N answers `dry_run: true`; N-1, whose
         revoke may have no `dry_run`, refuses it with 422 UNKNOWN_ARGUMENT or answers it the
@@ -7346,6 +7459,81 @@ class Scenario:
                 ),
                 f"{label} lists the grant active after the dry runs",
             )
+
+    def one_document_remove_on_the_base(self) -> None:
+        """A one-document Remove of an entry that keeps one document out whole, its
+        address sent as `address` and as `confirm`. A base build that does not know
+        `address` refuses it 422 `CONFIRM_REQUIRED`, and the entry still holds the
+        address; this build then lets the document back, and the entry, still active,
+        holds it no more (rule 891; the base build's part skipped where it knows
+        `address`). The entry is inserted as a speaker erasure writes one."""
+        from server.erasure.app.speaker_entries import entry_id_of
+        from server.knowledge.app.removal_audit import address_sha256
+
+        scope = {"org": self.org, "namespace": "mixed-keep-out"}
+        token = mint(self.org, scope["namespace"])
+        erasure_id = str(uuid.uuid4())
+        entry_id = entry_id_of(erasure_id, scope["namespace"])
+        address = "doc://gate/kept-out-page"
+        at = address_sha256(address)
+        row = {
+            **scope,
+            "entry_id": entry_id,
+            "erasure_id": erasure_id,
+            "reference": "T-891",
+            # Hashes no write of the gate holds: the entry keeps nothing else out.
+            "email_sha256": ["0" * 64],
+            "slack_id_sha256": [],
+            "name_sha256": [],
+            "title_token_sha256": [],
+            "added_sha256": [at],
+            "form_sha256": ["1" * 64],
+            "state": "active",
+            "version": time.time_ns(),
+        }
+        asyncio.run(StoreRows(self.ch_port).insert("loom.speaker_suppressions", [row]))
+
+        def held() -> tuple[str, bool]:
+            """The entry's state, and whether it still holds the address."""
+            got = sql(
+                self.ch_port,
+                "SELECT state, has(added_sha256, {at:String}) FROM loom.speaker_suppressions"
+                " FINAL WHERE org = {org:String} AND namespace = {ns:String}"
+                " AND entry_id = {id:String}",
+                {"org": self.org, "ns": scope["namespace"], "id": entry_id, "at": at},
+            )
+            state, _, has = got.partition("\t")
+            return state, has == "1"
+
+        body = {**scope, "entry_id": entry_id, "confirm": address, "address": address}
+        op = "erasure.suppressions_remove"
+        base = self.builds["N-1"].tree / "server" / "erasure" / "app" / "suppressions.py"
+        if base.is_file() and "confirm_is_entry_id" in base.read_text(encoding="utf-8"):
+            print("  skip  a one-document Remove on N-1: N-1 knows address")
+        else:
+            status, detail = self.answer("N-1", op, body, token=token)
+            self.check(
+                (status, detail.get("code")) == (422, "CONFIRM_REQUIRED"),
+                "N-1 refuses a one-document Remove with a 422 CONFIRM_REQUIRED "
+                f"({status} {detail.get('code')})",
+            )
+            self.check(
+                held() == ("active", True),
+                "the entry keeps the document out after N-1 refused the one-document Remove",
+            )
+        try:
+            done = self.call("N", op, body, token)
+        except AssertionError as e:
+            print(f"  {e}")
+            done = {}
+        self.check(
+            (done.get("removed"), done.get("address")) == (True, address),
+            "N lets the one document back",
+        )
+        self.check(
+            held() == ("active", False),
+            "the entry N let the document out of stays active and holds its address no more",
+        )
 
     def removal_lapse_across(self) -> None:
         """A bot's row N writes into the place `t` from the collection `n`, which everyone

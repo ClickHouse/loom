@@ -85,6 +85,10 @@ export interface AssistantCitation {
    *  its kind. */
   source: string;
   sourceKind: string;
+  /** `chat` or `meeting` when the cited document is a discussion; '' otherwise. */
+  discussion: "chat" | "meeting" | "";
+  /** A discussion's topic as its store names it, such as a channel; '' when none. */
+  topic: string;
   /** The item's tags, at most 20. */
   tags: string[];
   /** The passage of the cited item that a provider citation points at, else the start of its text, at most 200 characters. */
@@ -660,6 +664,8 @@ function citationOf(c: Record<string, unknown>): AssistantCitation {
     namespace: text(c.namespace),
     source: text(c.source),
     sourceKind: text(c.source_kind),
+    discussion: c.discussion === "chat" || c.discussion === "meeting" ? c.discussion : "",
+    topic: text(c.topic),
     tags: texts(c.tags),
     snippet: text(c.snippet),
     sqlDigest: text(c.sql_digest),

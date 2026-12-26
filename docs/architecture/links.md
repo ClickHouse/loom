@@ -1965,11 +1965,14 @@ erasure deletes them. A privacy purge of such a document deletes every row the d
 owns and keeps the closing extractor's links, their ends and their targets' checks
 (`document_purge._KEEPS_CLOSING`), which the catch-up wrote from the change's ledger row
 and which hold no text of the document. It keeps the change's record only while that
-record is the newest version at the owner (`document_purge._closing_records`): the
-derivation table keeps one row per address, so where the document's own record is
-newer, as a wave of an earlier build writes it, the purge deletes the change's versions
-too, and the next catch-up that reads the records derives the change again rather than
-read an older version the merge would bring back. Where a
+record is the newest version at the owner when the purge reads the records
+(`document_purge._closing_records`): the derivation table keeps one row per address, so
+where the document's own record is newer, as a wave of an earlier build writes it, the
+purge deletes the change's versions too, and the next catch-up that reads the records
+derives the change again rather than read an older version the merge would bring back.
+The deletes take only the versions at or below the newest one that read found, so a
+record either build writes after it stays: the residue counts the document's, and the
+next pass reads it as the newest and deletes it with the change's. Where a
 `github` source stores the change's own document in the same namespace, its derive,
 its record, a retraction and a purge of that document act on the document's address and
 never meet these rows, and the record's source name `code.closing` is no source's key,

@@ -170,6 +170,10 @@ address argument, one naming an org or namespace other than the answer's own, or
 with an input the tool's schema does not offer, ends the answer with
 `tool_outside_plan`, and nothing is sent for it
 ([injected instructions](security.md#injected-instructions-and-the-red-team-gate)).
+An answer that goes beyond its asker hands its model no result holding an item its
+audience may not read: such a result is withheld whole and counted in the answer's
+coverage under `withheld.audience`
+([sinks for shared destinations](security.md#sinks-for-shared-destinations)).
 
 ### Support
 
@@ -324,6 +328,7 @@ same fields.
 | `date`, `date_kind`         | The modified date, else the created one, and which one it is. |
 | `synced_at`                 | When its source last confirmed the copy current.              |
 | `source`, `source_kind`     | The source that wrote the copy, and its kind.                 |
+| `discussion`, `topic`       | `chat` or `meeting` for a discussion, and its topic, if any.  |
 | `status`                    | Its lifecycle status, as its read served it.                  |
 | `authority`                 | How far readers may rely on its source, as graded.            |
 | `complete`                  | Whether the read covered the item whole.                      |
@@ -347,8 +352,14 @@ each prefix stripped and named once), each empty or false when not sent: `predic
 when it sent neither bound). From the answer it has `documents`, `truncated` and `cut`
 (the cut's reason).
 
+A citation of a discussion takes `discussion` and `topic`, such as a channel, from the
+hit's `discussion` block, so a client can show a chat citation as a conversation rather
+than a document. A server one release behind sends neither, and such a citation reads as
+a document.
+
 A document citation whose read carried no title, link or date, such as a
 `knowledge.grep` line, takes them from the document's live row, in one read per answer.
+The row also says whether the document is a discussion, but names no topic.
 That read runs only at addresses a verified receipt named and only in the answer's
 namespace, which is never a mirror's, so no mirror row is read. A failed read leaves the
 fields the receipt gave and notes the degradation; the citation stays verified. Nothing
@@ -759,6 +770,25 @@ a value, and `loom.assistant.charts_dropped` counts each dropped chart by reason
 ([telemetry](../features/observability/telemetry.md)). The three settings are live and
 read once when an answer starts, so a change applies from the next answer.
 
+Ask AI draws each chart under the answer's text as SVG, with no chart library
+(`frontend/src/views/assistant/AnswerChart.tsx`). It checks the spec where it draws it, a
+chart kept in the browser's copy of a conversation included: a spec holding anything
+outside the shape above (a key the host does not write, a data URL, a named dataset, a
+transform, another schema, more than 10,000 values, or a `y` that is no number) reads
+"This chart could not be shown." and draws nothing, and a value is only ever drawn as
+text, a list or an object (an array, map or tuple column's value) as its JSON text.
+Categories keep the result's order, every line runs from left to right, and a pie starts
+at 12 o'clock. A time axis is labelled in UTC: by month or by day, or by the time of day
+when the times fall inside days, with the day as well when they span more than one. The
+chart is drawn in CSS pixels at the panel's width, so its labels keep the dashboard's type
+size. One series takes the accent; several take the dashboard's chart colours, and from
+the fourth series a line's or point's markers change shape, and from the eighth a bar or
+slice is drawn pale inside an outline, so colour is never the only cue. A chart is named
+for a screen reader as "Bar chart of escalations by month, by region, 6 points.", and
+**Show data** opens its values as a table. Each `charts_dropped` entry reads "A chart was
+left out:" and its reason in words. When a stored conversation is over its size, the
+oldest answers' charts go before any turn, and the answer says how many were not kept.
+
 ### Steps
 
 A streamed answer says what it is doing as steps: one per tool call, in call order (a
@@ -777,12 +807,12 @@ carries no steps. An `insights.query` or `knowledge.query` step also carries
 the SQL headed by one comment line per document set, or the SQL itself for a call with
 none; for `knowledge.query` the `receipt.sql` its plan compiled to; none for a failed
 call, such as one the tool refused. A person can read how a count was made: an
-`insights.query` statement holds its values, and a `knowledge.query` statement holds what
-its plan grouped and counted, with each value a parameter its text does not show. The
-step never carries the result's rows, and no other step carries the field. An
-`insights.query` statement is at most the SQL's 20,000 characters and one comment line
-per set, and like the rest of a step a statement is neither logged nor stored by the
-server.
+`insights.query` statement holds its values, and a `knowledge.query` statement holds its
+plan's shape, how many groups and which counts, with each field it grouped or filtered on
+and each value a parameter its text does not show. The step never carries the result's
+rows, and no other step carries the field. An `insights.query` statement is at most the
+SQL's 20,000 characters and one comment line per set, and like the rest of a step a
+statement is neither logged nor stored by the server.
 
 The phase is `searching`, `reading`, `counting`, `querying`, `charting`, `answering` or
 `wrapping_up`, and each op of the assistant's toolset has one, with fixed words for its
@@ -1985,10 +2015,14 @@ reply returns nothing of the row. So a person can still label an answer they ask
 after their role changes, and an answer read for an audience they belong to, which was
 served to them. The call's ledger row is filed under the home namespace, and that
 namespace's history rules judge the call before the label is stored, only once a viewer
-check of the caller on the home namespace passed. That check runs last, after the caller
-was admitted: an asker or audience member it refuses still labels, and the call is filed
-under no namespace and judged by no namespace's rules. A team's ledger and rules so see
-only the calls of callers its namespace admits.
+check of the caller on the home namespace passed. That check runs last, after the asker,
+audience or other-namespace checks admitted the caller: an asker or audience member it
+refuses still labels, and the call is filed under no namespace and judged by no
+namespace's rules. An asker or audience member whose check there cannot be verified,
+because a grant read failed, is refused with a retry (503): filed under no namespace,
+the label would skip the rules that may deny it there. Any other caller whose check
+cannot be verified gets the 404 of a missing run. So a team's ledger and rules see only
+the calls of callers its namespace admits.
 
 Each labeler keeps one label per run:
 a newer label replaces the earlier one, and `retracted` takes no note. The label copies
