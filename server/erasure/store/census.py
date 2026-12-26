@@ -1791,6 +1791,11 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "server defines, counts, severities and rule versions; no key, value, user, "
         "agent or sample."
     ),
+    "loom.stored_advice": (
+        "context.pack's advice per (org, namespace, kind, agent, window): counts, shares, "
+        "flags and the server's own codes and texts; no key, value, user or sample; expires "
+        "7 days after it was computed."
+    ),
     "loom.agent_turn_usage": "token counts and cost per turn; no text.",
     "loom.namespace_write_marks": "last-write marks per plane (AggregatingMergeTree).",
     "loom.namespace_write_keys": "each namespace's last-write time as a Keeper key.",
