@@ -55,6 +55,9 @@ env:
 
 jobs:
   plan:
+    # Branch protection matches a required check by its name alone, so the name is one no
+    # other workflow's job uses (the instructions template has a job `plan` too).
+    name: loom-ontology plan
     if: github.event_name == 'pull_request'
     # The newest event names the head and the body to plan, so an edit that cancels a
     # synchronize run still plans the new head.
@@ -87,6 +90,10 @@ jobs:
           fi
           if [ -z "$LOOM_NAMESPACE" ]; then
             echo "::error::set LOOM_NAMESPACE, the namespace whose vocabulary the file is"
+            exit 2
+          fi
+          if [ -z "$LOOM_BASE_URL" ]; then
+            echo "::error::set the repository variable LOOM_BASE_URL, the Loom server's URL"
             exit 2
           fi
       # The pull request's merge commit: the file as merging it would apply it.
@@ -133,7 +140,9 @@ jobs:
       - name: install
         if: steps.gate.outputs.plan == 'true'
         run: |
-          python3 -m venv "$RUNNER_TEMP/loom-venv"
+          # -P on every Python call: the working directory is the repository's checkout, and
+          # no module in it runs, here or through the venv, beside a token.
+          python3 -P -m venv "$RUNNER_TEMP/loom-venv"
           "$RUNNER_TEMP/loom-venv/bin/pip" install --quiet --disable-pip-version-check "clickhouse-loom==$LOOM_VERSION"
           echo "$RUNNER_TEMP/loom-venv/bin" >> "$GITHUB_PATH"
       - name: plan
@@ -146,22 +155,23 @@ jobs:
           # Every Loom call that fails still gets its comment: the exit code is render.py's.
           set +e
           out="$RUNNER_TEMP/loom-ontology"
-          mkdir -p "$out"
+          mkdir -p "$out/commits"
           # No Loom call without the file: render.py names it.
           [ -f "$ONTOLOGY_PATH" ]
           rc=$?
           if [ "$rc" = 0 ]; then
-            python -m loom ontology applied --namespace "$LOOM_NAMESPACE" \
+            python -P -m loom ontology applied --namespace "$LOOM_NAMESPACE" \
               --source "$GITHUB_REPOSITORY:$ONTOLOGY_PATH" --json > "$out/applied.json"
             rc=$?
           fi
           if [ "$rc" = 0 ]; then
-            recorded=$(python "$RENDER" recorded "$out/applied.json")
+            recorded=$(python -P "$RENDER" recorded "$out/applied.json")
             rc=$?
           fi
           arc=$rc
           base=()
           no_base=none
+          commits="" # with no base, the apply reads this pull request's lines alone
           if [ "$rc" = 0 ] && [ -n "$recorded" ]; then
             if ! git cat-file -e "$recorded^{commit}" 2> /dev/null; then
               no_base=missing
@@ -170,19 +180,30 @@ jobs:
               no_base=""
               base=(--base "$out/base.yaml")
               if [ "$ONTOLOGY_PRUNE" = true ]; then base+=(--prune); fi
+              # The default branch's commits no apply has landed yet: HEAD is the merge
+              # commit, its first parent the default branch.
+              commits=$(git log --first-parent --reverse --format=%H "$recorded..HEAD^1") || exit 1
             fi
           fi
           if [ "$rc" = 0 ]; then
-            python "$RENDER" resolutions "$out/flags"
+            # As in apply: the lines of each of those commits, then this body's, so the plan
+            # resolves what merging would apply.
+            n=0
+            for sha in $commits; do
+              n=$((n + 1))
+              gh api "repos/$GITHUB_REPOSITORY/commits/$sha/pulls" > "$out/commits/$n.$sha.pulls.json" || exit 1
+              git log -1 --format=%B "$sha" > "$out/commits/$n.$sha.message" || exit 1
+            done
+            python -P "$RENDER" resolutions "$out"
             rc=$?
           fi
           if [ "$rc" = 0 ]; then
             mapfile -d '' flags < "$out/flags"
-            python -m loom ontology apply "$ONTOLOGY_PATH" --namespace "$LOOM_NAMESPACE" \
+            python -P -m loom ontology apply "$ONTOLOGY_PATH" --namespace "$LOOM_NAMESPACE" \
               "${base[@]}" "${flags[@]}" --json > "$out/plan.json"
             rc=$?
           fi
-          python "$RENDER" plan --rc "$rc" --applied-rc "$arc" --no-base "$no_base" --dir "$out"
+          python -P "$RENDER" plan --rc "$rc" --applied-rc "$arc" --no-base "$no_base" --dir "$out"
           code=$?
           ids=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate --jq "$OWN_COMMENT") || exit 1
           if [ -n "$ids" ]; then
@@ -234,6 +255,10 @@ jobs:
             echo "::error::set LOOM_NAMESPACE, the namespace whose vocabulary the file is"
             exit 2
           fi
+          if [ -z "$LOOM_BASE_URL" ]; then
+            echo "::error::set the repository variable LOOM_BASE_URL, the Loom server's URL"
+            exit 2
+          fi
       - name: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -249,7 +274,9 @@ jobs:
           persist-credentials: false
       - name: install
         run: |
-          python3 -m venv "$RUNNER_TEMP/loom-venv"
+          # -P on every Python call: the working directory is the repository's checkout, and
+          # no module in it runs, here or through the venv, beside a token.
+          python3 -P -m venv "$RUNNER_TEMP/loom-venv"
           "$RUNNER_TEMP/loom-venv/bin/pip" install --quiet --disable-pip-version-check "clickhouse-loom==$LOOM_VERSION"
           echo "$RUNNER_TEMP/loom-venv/bin" >> "$GITHUB_PATH"
       - name: apply
@@ -271,12 +298,12 @@ jobs:
           [ -f "$ONTOLOGY_PATH" ]
           rc=$?
           if [ "$rc" = 0 ]; then
-            python -m loom ontology applied --namespace "$LOOM_NAMESPACE" \
+            python -P -m loom ontology applied --namespace "$LOOM_NAMESPACE" \
               --source "$GITHUB_REPOSITORY:$ONTOLOGY_PATH" --json > "$out/applied.json"
             rc=$?
           fi
           if [ "$rc" = 0 ]; then
-            recorded=$(python "$RENDER" recorded "$out/applied.json")
+            recorded=$(python -P "$RENDER" recorded "$out/applied.json")
             rc=$?
           fi
           arc=$rc
@@ -306,14 +333,14 @@ jobs:
               gh api "repos/$GITHUB_REPOSITORY/commits/$sha/pulls" > "$out/commits/$n.$sha.pulls.json" || exit 1
               git log -1 --format=%B "$sha" > "$out/commits/$n.$sha.message" || exit 1
             done
-            python "$RENDER" resolutions "$out/flags" "$out/commits" || exit 1
+            python -P "$RENDER" resolutions "$out" || exit 1
             mapfile -d '' flags < "$out/flags"
-            python -m loom ontology apply "$ONTOLOGY_PATH" --namespace "$LOOM_NAMESPACE" \
+            python -P -m loom ontology apply "$ONTOLOGY_PATH" --namespace "$LOOM_NAMESPACE" \
               "${base[@]}" "${flags[@]}" --source "$GITHUB_REPOSITORY:$ONTOLOGY_PATH" \
               --commit "$GITHUB_SHA" --apply --json > "$out/answer.json"
             rc=$?
           fi
-          python "$RENDER" apply --rc "$rc" --applied-rc "$arc" --no-base "$no_base" --dir "$out"
+          python -P "$RENDER" apply --rc "$rc" --applied-rc "$arc" --no-base "$no_base" --dir "$out"
           code=$?
           if [ -s "$out/comment.md" ]; then
             # A refused term or a conflict: once on the pull request that merged this commit.
@@ -329,12 +356,19 @@ jobs:
             fi
           elif [ -s "$out/applied.md" ]; then
             # Applied: a comment a blocked run left on a pull request this run applied says
-            # so, and its conflicts no longer stand. No pull request gets a new comment.
+            # so, and its conflicts no longer stand. No pull request gets a new comment. A
+            # failed edit only warns: Loom applied and recorded the commit, so the job's status
+            # stays the apply's, and a re-run would stop at "Already applied".
             while read -r pr; do
-              ids=$(gh api "repos/$GITHUB_REPOSITORY/issues/$pr/comments" --paginate --jq "$OWN_COMMENT") || exit 1
-              if [ -n "$ids" ]; then
+              ids=$(gh api "repos/$GITHUB_REPOSITORY/issues/$pr/comments" --paginate --jq "$OWN_COMMENT")
+              edited=$?
+              if [ "$edited" = 0 ] && [ -n "$ids" ]; then
                 gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/comments/${ids%%$'\n'*}" \
-                  -F "body=@$out/applied.md" > /dev/null || exit 1
+                  -F "body=@$out/applied.md" > /dev/null
+                edited=$?
+              fi
+              if [ "$edited" != 0 ]; then
+                echo "::warning::Pull request $pr may still show a blocked run's comment: editing it failed."
               fi
             done < "$out/pulls"
           fi

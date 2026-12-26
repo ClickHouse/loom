@@ -6,14 +6,20 @@ namespace's team vocabulary as a `loom-ontology/1` file
 default branch that changes the file, it comments what merging would apply and fails the
 check while a term is refused or a conflict is unresolved. On a push to the default branch
 it applies the file, one run at a time, and Loom records the commit, which the next run
-compares against.
+compares against. It plans and applies one namespace's file; an org vocabulary file is not
+supported.
 
-The jobs run `python -m loom ontology applied` and `python -m loom ontology apply` from the
-`clickhouse-loom` package, and `render.py` here (standard library only) writes the comment,
-the job summary and the flags the resolution lines ask for.
-`namespace.plan_ontology` and `namespace.apply_ontology`, the ops behind them, are
-experimental. `tests/unit/test_ontology_ci.py` runs each job's steps against a local git
-origin, a stub gh and a stub Loom server.
+The jobs run `python -P -m loom ontology applied` and `python -P -m loom ontology apply`
+from the `clickhouse-loom` package, and `render.py` here (standard library only) writes the
+comment, the job summary and the flags the resolution lines ask for.
+
+Experimental: the template needs a `clickhouse-loom` release whose CLI has
+`loom ontology apply --base` and `loom ontology applied --source`, and a Loom server of that
+release, which serves `namespace.plan_ontology`, `namespace.apply_ontology` and the
+`files_source` field of `namespace.list_ontology`. No release up to 1.4.2 has them, and with
+one of those every run fails with "No plan: the call to Loom failed (exit 2)". The template
+is tested by `tests/unit/test_ontology_ci.py`, which runs each job's steps against a local
+git origin, a stub gh, the CLI from this repository and a stub Loom server.
 
 ## Setup
 
@@ -28,9 +34,10 @@ origin, a stub gh and a stub Loom server.
      namespace whose vocabulary it is. Export the namespace's vocabulary to start the file:
      `loom ontology export --namespace billing -o ontology.yaml`.
    - `ONTOLOGY_PRUNE: "true"` to retire the terms the file drops (off by default).
-3. Add the repository variables `LOOM_BASE_URL`, the server, and `LOOM_SCOPE_KEY`, a name
-   for the namespace such as `acme/billing`: it names the apply's concurrency group, so
-   applies to the namespace from this repository run one at a time.
+3. Add the repository variables `LOOM_BASE_URL`, the server (the jobs refuse to run
+   without it), and `LOOM_SCOPE_KEY`, a name for the namespace such as `acme/billing`: it
+   names the apply's concurrency group, so applies to the namespace from this repository
+   run one at a time.
 4. Add a repository secret `LOOM_VIEWER_TOKEN`, a viewer token of the namespace:
 
    ```bash
@@ -46,14 +53,17 @@ origin, a stub gh and a stub Loom server.
    loom mint-token --subject loom-ontology-apply --org <org> --namespaces <ns> --roles admin
    ```
 
-   **Required reviewers** on the environment make every apply wait for a person's
-   approval.
+   **Required reviewers** on the environment make every push to the default branch wait
+   for a person's approval, a push that leaves the file alone included: the push trigger
+   has no paths filter, since a commit message can carry a resolution line.
 
-6. To block merges on the plan, add the `plan` check to the default branch's protection
-   rule.
+6. To block merges on the plan, add the `loom-ontology plan` check to the default branch's
+   protection rule. Branch protection matches a check by its name alone, so the job's name
+   is one no other workflow's job uses.
 
 A Loom server the GitHub-hosted runners cannot reach needs a self-hosted runner with
-Python 3.11 or later, git and gh.
+Python 3.11 or later, bash 4.4 or later (the jobs read the flags with `mapfile -d ''`), git
+and gh.
 
 ## How the tokens are kept apart
 
@@ -71,6 +81,10 @@ Python 3.11 or later, git and gh.
 - Pull requests from forks get no secrets, so they get no plan: the job writes "Pull
   requests from forks get no secrets, so no plan." to its summary and passes. The push
   after the merge plans and applies.
+- Every Python call runs with `-P`, so Python never puts the working directory, the
+  repository's checkout, on its module path. Without it, a `json.py` or a `loom/`
+  directory merged into the repository's root would run in the apply step beside
+  `LOOM_ADMIN_TOKEN`, with no change under `.github/workflows/`.
 
 ## On a pull request
 
@@ -104,9 +118,14 @@ Loom-Ontology: keep-loom entity_type/customer
 `take-file` writes the file's version, `keep-loom` keeps Loom's. Editing the body plans
 again. The term is `KIND/NAME` as the comment prints it, and a name with a space is
 written in double quotes (`entity_type/"Sales Order"`). The last line for a term wins. Any
-other line that starts `Loom-Ontology:`, a bare `NAME` among them, is ignored with a
-warning that names its line number and the body or commit it is in: a pushed commit
-message cannot be edited, so no line in one may stop a later apply.
+other line that starts `Loom-Ontology:`, a bare `NAME` among them, is ignored, and the
+comment and the job summary name its line number and the body or commit it is in: a
+pushed commit message cannot be edited, so no line in one may stop a later apply.
+
+The plan reads the lines the apply will read, in the same order: those of every default
+branch commit since the one Loom holds, then the pull request body's. A resolution merged
+with another pull request whose apply has not landed yet (it waits for a reviewer, or
+failed) therefore still resolves its conflict here.
 
 With no base, a change over a value Loom holds shows who set it, and the comment prints
 the line that keeps Loom's value, `Loom-Ontology: keep-loom entity_type/deal`, under it.
@@ -173,7 +192,7 @@ Every action is pinned to a full commit SHA, with its version in a comment. The 
 grants no permission at the top; each job reads the repository and writes pull request
 comments, nothing more. The jobs run for `pull_request`, never `pull_request_target`. Event
 values, the pull request body and the dispatch inputs among them, reach the scripts only
-through `env:`; the bodies and messages the apply job fetches go to files. `render.py`
+through `env:`; the bodies and messages the jobs fetch go to files. `render.py`
 alone reads them: it keeps only lines that match the resolution form, with no control
 character, and writes the flags NUL-separated to a file that bash reads into an array, so no
 name is split or evaluated. In the comment, each value from the file or Loom is a code span

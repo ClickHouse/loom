@@ -3,13 +3,15 @@ and the term flags its `Loom-Ontology:` lines ask for. Standard library only, so
 runs it with the Python the CLI is installed in.
 
     render.py recorded APPLIED          the commit in `loom ontology applied --json`
-    render.py resolutions OUT [DIR]     the --take-file and --keep-loom flags, NUL-separated
+    render.py resolutions DIR           the --take-file and --keep-loom flags
     render.py plan --rc N --applied-rc N --no-base WHY --dir DIR
     render.py apply --rc N --applied-rc N --no-base WHY --dir DIR
 
-`plan` and `apply` read DIR/applied.json and DIR/plan.json (DIR/answer.json for apply),
-write DIR/comment.md for the pull request, append the summary to $GITHUB_STEP_SUMMARY and
-exit with the job's code: 1 while a term is refused or a conflict unresolved, or while
+`resolutions` reads the commits the job fetched to DIR/commits, writes the flags
+NUL-separated to DIR/flags and each line it ignored to DIR/ignored. `plan` and `apply` read
+DIR/applied.json, DIR/plan.json (DIR/answer.json for apply) and DIR/ignored, write
+DIR/comment.md for the pull request, append the summary to $GITHUB_STEP_SUMMARY and exit
+with the job's code: 1 while a term is refused or a conflict unresolved, or while
 ONTOLOGY_PATH is not a file. A written apply instead writes DIR/applied.md and DIR/pulls,
 the pull requests it applied, one number per line, whose earlier comment the job edits.
 
@@ -52,6 +54,11 @@ _KIND = r"((?:entity_type|relation_verb|attribute)/)"
 TERM = re.compile(_KIND + _NAME)
 LINE = re.compile(r"Loom-Ontology: (take-file|keep-loom) " + _KIND + _NAME)
 FLAG = {"take-file": "--take-file", "keep-loom": "--keep-loom"}
+LINE_FORM = (
+    "'Loom-Ontology: take-file|keep-loom KIND/NAME', such as "
+    "'Loom-Ontology: take-file entity_type/customer'"
+)
+INPUT_FORM = "one KIND/NAME per line, such as entity_type/customer"
 
 ACTION_WORDS = {
     "add": "Add",
@@ -164,9 +171,9 @@ def ago(at: Any, now: datetime) -> str:
 # --- resolutions --------------------------------------------------------------------------
 
 
-def resolution_lines(body: str, where: str) -> Iterator[tuple[str, str]]:
-    """The (flag, term) of each `Loom-Ontology:` line in `body`; a warning on standard error
-    names each line that starts so and does not match, by number only."""
+def resolution_lines(body: str, where: str, ignored: list[str]) -> Iterator[tuple[str, str]]:
+    """The (flag, term) of each `Loom-Ontology:` line in `body`; each line that starts so
+    and does not match is named in `ignored`, by number only."""
     for number, line in enumerate(body.splitlines(), 1):
         line = line.rstrip()
         if not line.lower().startswith("loom-ontology"):
@@ -174,10 +181,10 @@ def resolution_lines(body: str, where: str) -> Iterator[tuple[str, str]]:
         if match := LINE.fullmatch(line):
             yield FLAG[match[1]], match[2] + match[3].removeprefix('"').removesuffix('"')
         else:
-            _ignored(number, where, "'Loom-Ontology: take-file|keep-loom KIND/NAME'")
+            ignored.append(f"Ignored line {number} of {where}: write {LINE_FORM}.")
 
 
-def input_terms(value: str, flag: str, where: str) -> Iterator[tuple[str, str]]:
+def input_terms(value: str, flag: str, where: str, ignored: list[str]) -> Iterator[tuple[str, str]]:
     """The terms of a dispatch input, one per line."""
     for number, line in enumerate(value.splitlines(), 1):
         if not (line := line.strip()):
@@ -185,14 +192,7 @@ def input_terms(value: str, flag: str, where: str) -> Iterator[tuple[str, str]]:
         if match := TERM.fullmatch(line):
             yield flag, match[1] + match[2].removeprefix('"').removesuffix('"')
         else:
-            _ignored(number, where, "KIND/NAME, such as entity_type/customer")
-
-
-def _ignored(number: int, where: str, form: str) -> None:
-    print(
-        f"::warning::Ignored line {number} of {where}: write {form}, one term per line",
-        file=sys.stderr,
-    )
+            ignored.append(f"Ignored line {number} of {where}: write {INPUT_FORM}.")
 
 
 def pulls_files(directory: Path) -> list[Path]:
@@ -231,20 +231,23 @@ def applied_pulls(directory: Path) -> list[int]:
     return list(dict.fromkeys(int(pr["number"]) for pr in merged if pr))
 
 
-def resolutions(directory: Path | None) -> list[str]:
-    """The flags, the last line per term winning: each commit's lines oldest first, then the
-    pull request body, then the dispatch inputs."""
+def resolutions(commits: Path) -> tuple[list[str], list[str]]:
+    """The flags, the last line per term winning: the lines of each commit fetched to
+    `commits`, oldest first, then the pull request body's, then the dispatch inputs; and
+    the lines ignored."""
     found: list[tuple[str, str]] = []
-    for body, where in commit_texts(directory) if directory else ():
-        found += resolution_lines(body, where)
-    found += resolution_lines(os.environ.get("PR_BODY", ""), "the pull request body")
-    found += input_terms(os.environ.get("TAKE_FILE", ""), "--take-file", "the take_file input")
-    found += input_terms(os.environ.get("KEEP_LOOM", ""), "--keep-loom", "the keep_loom input")
+    ignored: list[str] = []
+    for body, where in commit_texts(commits):
+        found += resolution_lines(body, where, ignored)
+    found += resolution_lines(os.environ.get("PR_BODY", ""), "the pull request body", ignored)
+    take_file, keep_loom = os.environ.get("TAKE_FILE", ""), os.environ.get("KEEP_LOOM", "")
+    found += input_terms(take_file, "--take-file", "the take_file input", ignored)
+    found += input_terms(keep_loom, "--keep-loom", "the keep_loom input", ignored)
     last: dict[str, str] = {}
     for flag, term in found:
         last.pop(term, None)  # the term moves to where its last line stands
         last[term] = flag
-    return [part for term, flag in last.items() for part in (flag, term)]
+    return [part for term, flag in last.items() for part in (flag, term)], ignored
 
 
 # --- answers ------------------------------------------------------------------------------
@@ -255,6 +258,14 @@ def read_json(path: Path) -> Any:
         return json.loads(path.read_text())
     except (OSError, ValueError):
         return None
+
+
+def read_lines(path: Path) -> list[str]:
+    """The lines of `path`, none when the job never wrote it."""
+    try:
+        return path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
 
 
 def recorded(answer: Any) -> str:
@@ -377,7 +388,10 @@ def field_words(name: Any) -> str:
 
 def change_cell(row: Mapping[str, Any], with_base: bool, now: datetime) -> str:
     """What the row changes, one field per line: base and file for the file's change,
-    Loom with who changed it last for a conflict and for a plan with no base."""
+    Loom with who changed it last for a conflict and for a plan with no base. A new term's
+    cell is a dash: its fields are every value the file gives it, over none in Loom."""
+    if row.get("action") == "add":
+        return "—"
     if row.get("action") == "refused":
         refusal = row.get("refusal") or {}
         named = [f for f in row.get("fields") or () if f.get("field") == refusal.get("field")]
@@ -440,8 +454,16 @@ def plan_notes(row: Mapping[str, Any], with_base: bool) -> list[str]:
     return []
 
 
-def report(verb: str, answer: Mapping[str, Any], applied: Any, why: str, now: datetime) -> Report:
-    """The rows of a plan or a blocked apply, under its headline."""
+def report(
+    verb: str,
+    answer: Mapping[str, Any],
+    applied: Any,
+    why: str,
+    now: datetime,
+    ignored: Sequence[str] = (),
+) -> Report:
+    """The rows of a plan or an apply, under its headline, then the resolution lines it
+    ignored, so a line pasted in the wrong form is not mistaken for one Loom read."""
     with_base = not why
     head = [headline(verb, answer, base_words(applied, why, now))]
     for line in (answer.get("first_types"), answer.get("scope_mismatch")):
@@ -452,7 +474,8 @@ def report(verb: str, answer: Mapping[str, Any], applied: Any, why: str, now: da
         (table_row(r, with_base, now), plan_notes(r, with_base) if verb == "plan" else [])
         for r in rows
     ]
-    tail = [PRUNE_SKIPPED[why]] if why and os.environ.get("ONTOLOGY_PRUNE") == "true" else []
+    tail = [text(said) for said in ignored]
+    tail += [PRUNE_SKIPPED[why]] if why and os.environ.get("ONTOLOGY_PRUNE") == "true" else []
     return Report(head, listed, totals(answer["rows"]), tail)
 
 
@@ -489,9 +512,11 @@ def head_commit() -> str:
     return code(os.environ.get("GITHUB_SHA", "")[:COMMIT_CHARS])
 
 
-def applied_report(answer: Mapping[str, Any], applied: Any, why: str, now: datetime) -> Report:
+def applied_report(
+    answer: Mapping[str, Any], applied: Any, why: str, now: datetime, ignored: Sequence[str]
+) -> Report:
     """A written apply: its rows, and the commit Loom now holds."""
-    done = report("apply", answer, applied, why, now)
+    done = report("apply", answer, applied, why, now, ignored)
     done.tail.append(f"Recorded {head_commit()} as the applied version.")
     return done
 
@@ -518,27 +543,31 @@ def write_summary(body: str) -> None:
         sys.stdout.write(body)
 
 
-Heard = Literal["comment", "applied", ""]
+# What the pull request is told of a run: "comment", the report as its comment, posted or
+# edited; "applied", an edit of the comments earlier blocked runs left; "", nothing.
+PullRequestNote = Literal["comment", "applied", ""]
 
 
 def outcome(
     verb: str, rc: int, applied_rc: int, why: str, directory: Path, now: datetime
-) -> tuple[Report, int, Heard]:
-    """The report of a run, its exit code, and what the pull request hears of it: a
-    comment, posted or edited; applied, an edit of an earlier comment only; or nothing."""
-    failed: Heard = "comment" if verb == "plan" else ""
+) -> tuple[Report, int, PullRequestNote]:
+    """The report of a run, its exit code, and what the pull request is told of it."""
+    # A plan that cannot be made still comments, so no earlier plan stands; a push that
+    # cannot apply has no pull request of its own to tell.
+    on_failure: PullRequestNote = "comment" if verb == "plan" else ""
     path = os.environ.get("ONTOLOGY_PATH", "")
     if not Path(path).is_file():  # first: without the file the job calls no Loom op
-        return Report([NO_FILE.format(path=code(path))]), 1, failed
+        return Report([NO_FILE.format(path=code(path))]), 1, on_failure
     applied = read_json(directory / "applied.json") if applied_rc == 0 else None
     name = "plan.json" if verb == "plan" else "answer.json"
     answer = plan_answer(read_json(directory / name)) if applied_rc == 0 else None
     if answer is None:
-        return Report([NO_PLAN.format(rc=rc)]), rc or 1, failed
+        return Report([NO_PLAN.format(rc=rc)]), rc or 1, on_failure
+    ignored = read_lines(directory / "ignored")
     if verb == "apply" and isinstance(answer.get("applied"), dict):
-        return applied_report(answer, applied, why, now), rc, "applied"
+        return applied_report(answer, applied, why, now, ignored), rc, "applied"
     stop = blocked(answer)
-    done = report(verb, answer, applied, why, now)
+    done = report(verb, answer, applied, why, now, ignored)
     if verb == "apply":
         done.tail += apply_tail(answer)
     return done, 1 if stop else rc, "comment" if verb == "plan" or stop else ""
@@ -558,9 +587,7 @@ def main(argv: Sequence[str] | None = None, now: datetime | None = None) -> int:
     parser = argparse.ArgumentParser(prog="render.py")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("recorded").add_argument("applied", type=Path)
-    resolving = commands.add_parser("resolutions")
-    resolving.add_argument("out", type=Path)
-    resolving.add_argument("commits", type=Path, nargs="?")
+    commands.add_parser("resolutions").add_argument("dir", type=Path)
     for verb in ("plan", "apply"):
         rendering = commands.add_parser(verb)
         rendering.add_argument("--rc", type=int, required=True)
@@ -576,17 +603,20 @@ def main(argv: Sequence[str] | None = None, now: datetime | None = None) -> int:
             return 1
         return 0
     if args.command == "resolutions":
-        flags = resolutions(args.commits)
-        args.out.write_bytes(b"".join(part.encode() + b"\0" for part in flags))
+        flags, ignored = resolutions(args.dir / "commits")
+        (args.dir / "flags").write_bytes(b"".join(part.encode() + b"\0" for part in flags))
+        (args.dir / "ignored").write_text("".join(f"{said}\n" for said in ignored), "utf-8")
+        for said in ignored:
+            print(f"::warning::{said}", file=sys.stderr)
         return 0
-    done, exit_code, heard = outcome(
+    done, exit_code, note = outcome(
         args.command, args.rc, args.applied_rc, args.no_base, args.dir, now or datetime.now(UTC)
     )
     write_summary(done.summary())
-    if heard == "comment":
+    if note == "comment":
         marker = PLAN_MARKER if args.command == "plan" else APPLY_MARKER
         (args.dir / "comment.md").write_text(done.comment(marker, run_url()), encoding="utf-8")
-    elif heard == "applied":
+    elif note == "applied":
         write_applied(args.dir)
     return exit_code
 

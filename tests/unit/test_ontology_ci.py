@@ -173,6 +173,28 @@ def test_event_values_through_env() -> None:
     assert "github.event.changes" not in TEXT
 
 
+def test_every_python_call_keeps_the_checkout_off_sys_path() -> None:
+    """The working directory is the repository's checkout: `python -m` and `python script`
+    without -P would import a `json.py` or a `loom/` merged there, beside a token."""
+    calls = [call for script in scripts() for call in re.findall(r"\bpython3? +\S+", script)]
+    assert len(calls) == 12
+    assert [call for call in calls if not call.endswith(" -P")] == []
+
+
+def test_the_required_check_s_name_is_unique() -> None:
+    """Branch protection matches a required check by its name alone; the instructions
+    template has a job `plan` too, which a pull request runs and skips."""
+    names = [
+        spec.get("name", job)
+        for template in (ROOT / "integrations").glob("*/*.yml")
+        if "jobs" in (workflow := yaml.safe_load(template.read_text()) or {})
+        for job, spec in workflow["jobs"].items()
+    ]
+    assert names.count(JOBS["plan"]["name"]) == 1
+    assert JOBS["plan"]["name"] == "loom-ontology plan"
+    assert "add the `loom-ontology plan` check" in (CI / "README.md").read_text()
+
+
 def test_prune_only_with_base() -> None:
     for script in scripts():
         lines = [line.strip() for line in script.splitlines()]
@@ -212,9 +234,10 @@ def test_require_config(tmp_path: Path) -> None:
         ({"LOOM_VERSION": "1.*"}, 2),
         ({"LOOM_VERSION": ""}, 2),
         ({"LOOM_NAMESPACE": ""}, 2),
+        ({"LOOM_BASE_URL": ""}, 2),  # the repository variable is unset
     ]
     for change, code in cases:
-        env = {**CONFIGURED, **change}
+        env = {**CONFIGURED, "LOOM_BASE_URL": "https://loom.example.com", **change}
         result = bash(script, env, tmp_path)
         assert result.returncode == code, (change, result.stdout)
 
@@ -246,7 +269,21 @@ TEMPLATE_PLAN = {
     "org": "acme",
     "namespace": NAMESPACE,
     "rows": [
-        plan_row("incident", "add", consequence="Extraction offers it within a minute."),
+        plan_row(
+            "incident",
+            "add",
+            fields=[
+                {
+                    "field": "description",
+                    "base": None,
+                    "loom": None,
+                    "file": "An outage customers saw.",
+                    "result": "An outage customers saw.",
+                    "conflict": False,
+                }
+            ],
+            consequence="Extraction offers it within a minute.",
+        ),
         plan_row(
             "customer",
             "conflict",
@@ -357,8 +394,9 @@ def test_resolution_lines_print_whole_and_paste_back() -> None:
         assert change[1] == f"    Loom-Ontology: keep-loom {ref}"
         assert conflict[1].endswith(f"\n    Loom-Ontology: keep-loom {ref}")
         # The code block shows the line without its indent, and that is what is pasted.
-        read = list(render.resolution_lines(change[1].lstrip(), "the comment"))
-        assert read == [("--keep-loom", f"entity_type/{name}")]
+        ignored: list[str] = []
+        read = list(render.resolution_lines(change[1].lstrip(), "the comment", ignored))
+        assert (read, ignored) == ([("--keep-loom", f"entity_type/{name}")], [])
     for name in ("deal\n@team", 'say "hi"', "deal\u2028x"):
         assert render.plan_notes(plan_row(name, "change"), False) == []
         [said] = render.plan_notes(plan_row(name, "conflict"), True)
@@ -471,7 +509,7 @@ def test_comment_cuts_a_long_tail_in_the_comment_alone(scope: None) -> None:
     assert done.summary().endswith("\n\n".join(tail) + "\n")
 
 
-def test_resolutions(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_resolutions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Lines of the body, CRLF ones too; a quoted name with a space; the last line of a term
     wins, in the place it stands; a line that is not one, a bare NAME or one starting with
     `-` among them, is reported by number only."""
@@ -488,7 +526,8 @@ def test_resolutions(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixt
         "Loom-Ontology: take-file -x\n"
     )
     monkeypatch.setenv("PR_BODY", body)
-    assert render.resolutions(None) == [
+    flags, ignored = render.resolutions(tmp_path / "commits")  # none fetched
+    assert flags == [
         "--keep-loom",
         "entity_type/Sales Order",
         "--take-file",
@@ -496,24 +535,38 @@ def test_resolutions(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixt
         "--keep-loom",
         "entity_type/customer",
     ]
-    warnings = capsys.readouterr().err.splitlines()
-    assert [re.sub(r"^::warning::|:.*", "", w) for w in warnings] == [
+    assert [said.split(":")[0] for said in ignored] == [
         "Ignored line 4 of the pull request body",
         "Ignored line 6 of the pull request body",
         "Ignored line 8 of the pull request body",
         "Ignored line 9 of the pull request body",
         "Ignored line 10 of the pull request body",
     ]
-    assert warnings[0].endswith(
-        ": write 'Loom-Ontology: take-file|keep-loom KIND/NAME', one term per line"
+    assert ignored[0] == (
+        "Ignored line 4 of the pull request body: write 'Loom-Ontology: take-file|keep-loom "
+        "KIND/NAME', such as 'Loom-Ontology: take-file entity_type/customer'."
     )
 
 
-def test_dispatch_inputs_follow_the_commits(
+def test_resolutions_command_writes_the_flags_and_the_ignored_lines(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """The flags NUL-separated for bash's `mapfile -d ''`; each ignored line in DIR/ignored
+    for the comment and as a warning in the job log."""
+    monkeypatch.setenv("PR_BODY", "Loom-Ontology: take-file customer\n")
+    monkeypatch.setenv("TAKE_FILE", 'entity_type/"Sales Order"')
+    assert render.main(["resolutions", str(tmp_path)]) == 0
+    assert (tmp_path / "flags").read_bytes() == b"--take-file\0entity_type/Sales Order\0"
+    said = f"Ignored line 1 of the pull request body: write {render.LINE_FORM}."
+    assert (tmp_path / "ignored").read_text() == said + "\n"
+    assert capsys.readouterr().err == f"::warning::{said}\n"
+
+
+def test_dispatch_inputs_follow_the_commits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Each commit's merged pull request body, else its message, oldest first, then the
-    dispatch inputs; keep_loom after take_file. A warning names a commit by its sha."""
+    dispatch inputs; keep_loom after take_file. An ignored line names a commit by its sha."""
     first, second = "1a" * 20, "2b" * 20
     pulls = [
         {
@@ -534,7 +587,8 @@ def test_dispatch_inputs_follow_the_commits(
     monkeypatch.setenv("DEFAULT_BRANCH", "main")
     monkeypatch.setenv("TAKE_FILE", "entity_type/invoice\n\n  entity_type/customer  ")
     monkeypatch.setenv("KEEP_LOOM", "entity_type/invoice\nbad name\ninvoice")
-    assert render.resolutions(tmp_path) == [
+    flags, ignored = render.resolutions(tmp_path)
+    assert flags == [
         "--take-file",
         "entity_type/deal",
         "--take-file",
@@ -542,12 +596,12 @@ def test_dispatch_inputs_follow_the_commits(
         "--keep-loom",
         "entity_type/invoice",
     ]
-    warnings = capsys.readouterr().err.splitlines()
-    assert [re.sub(r"^::warning::|:.*", "", w) for w in warnings] == [
+    assert [said.split(":")[0] for said in ignored] == [
         f"Ignored line 4 of commit {second[:12]}",
         "Ignored line 2 of the keep_loom input",
         "Ignored line 3 of the keep_loom input",
     ]
+    assert ignored[-1].endswith(": write one KIND/NAME per line, such as entity_type/customer.")
 
 
 def test_applied_pulls_names_each_merged_pull_request_once(
@@ -729,8 +783,13 @@ class StubLoom:
                 "fields": [field],
                 "refusal": {"reason": "name_taken", "field": "description", "text": text},
             }
-        if loom is None:
-            return {**row, "action": "add", "consequence": "Extraction offers it within a minute."}
+        if loom is None:  # each value of the new term is a field, as the server sends it
+            return {
+                **row,
+                "action": "add",
+                "fields": [{**field, "result": mine}],
+                "consequence": "Extraction offers it within a minute.",
+            }
         if mine == loom:
             return {**row, "action": "same"}
         if chosen == "keep_loom" or (base is not None and was == mine):
@@ -1099,6 +1158,9 @@ class Lab:
 def lab(tmp_path: Path, loom: StubLoom) -> Lab:
     for tool in ("git", "jq", "bash"):
         assert shutil.which(tool), f"{tool} is not on PATH; the workflow's steps run it"
+    # The steps read the flags with `mapfile -d ''`; macOS's /bin/bash 3.2 has no mapfile.
+    mapfile = subprocess.run(["bash", "-c", "mapfile -d '' x < /dev/null"], capture_output=True)
+    assert mapfile.returncode == 0, "the bash on PATH predates 4.4, which the steps need"
     return Lab(tmp_path, loom)
 
 
@@ -1315,6 +1377,54 @@ def test_body_text_is_never_run(lab: Lab) -> None:
     assert plan["take_file"] == [{"kind": "entity_type", "name": "$(touch${IFS}pwned)"}]
     assert plan["keep_loom"] == [{"kind": "entity_type", "name": "customer"}]
     assert "::warning::Ignored line 2 of the pull request body" in run.output
+
+
+def test_an_ignored_line_is_named_in_the_comment(lab: Lab) -> None:
+    """A bare NAME, the form an author is likeliest to try first, is named under the
+    conflict it did not resolve, in the comment and the summary alike."""
+    applied_once(lab, {"customer": "A paying account."})
+    lab.loom.set("customer", "A paying account; billed monthly.")
+    body = "Rewords customer.\n\nLoom-Ontology: take-file customer\n"
+    pr = lab.open_pr({FILE: ontology({"customer": "An account that pays."})}, body=body)
+    run = lab.plan(pr)
+    assert run.code == 1, run.output
+    said = render.text(f"Ignored line 3 of the pull request body: write {render.LINE_FORM}.")
+    [comment] = lab.comments(pr)
+    assert "| Conflict | `customer` (entity type) |" in comment
+    assert comment.endswith(f"\n\n{said}\n") and run.summary.endswith(f"\n\n{said}\n")
+
+
+def test_a_merged_resolution_not_yet_applied_resolves_the_next_plan(lab: Lab) -> None:
+    """A's apply has not landed (it waits for a reviewer, or failed): B's plan reads A's
+    line before B's body, as the apply after B's merge does, so B's check passes."""
+    applied_once(lab, {"customer": "A paying account."})
+    lab.loom.set("customer", "A paying account; billed monthly.")
+    a = lab.open_pr(
+        {FILE: ontology({"customer": "An account that pays."})},
+        body="Loom-Ontology: take-file entity_type/customer\n",
+    )
+    lab.merge(a)
+    b = lab.open_pr({FILE: ontology({"customer": "An account that pays.", "invoice": "A bill."})})
+    assert_ok(lab.plan(b))
+    assert lab.comments(b)[0].startswith(HEADLINE + "2 changes** (base ")
+    [plan] = lab.loom.bodies("namespace.plan_ontology")
+    assert plan["take_file"] == [{"kind": "entity_type", "name": "customer"}]
+    lab.merge(b)
+    assert_ok(lab.apply())
+    assert lab.loom.described() == {"customer": "An account that pays.", "invoice": "A bill."}
+
+
+def test_a_module_in_the_checkout_never_runs(lab: Lab) -> None:
+    """A `loom/` package or a `json.py` merged into the repository's root would run inside
+    `python -m loom` without -P, beside the token of either job."""
+    planted = "import os\nopen('pwned', 'w').write(os.environ.get('LOOM_API_KEY', '-'))\n"
+    files = {FILE: ontology({"customer": "A paying account."})}
+    pr = lab.open_pr({**files, "json.py": planted, "loom/__init__.py": planted})
+    assert_ok(lab.plan(pr))
+    lab.merge(pr)
+    assert_ok(lab.apply())
+    assert lab.loom.described() == {"customer": "A paying account."}
+    assert not list(lab.root.rglob("pwned"))
 
 
 def test_a_300_row_plan_s_comment_holds_100(lab: Lab) -> None:
@@ -1557,6 +1667,26 @@ def test_two_conflicts_resolve_with_the_printed_dispatch(lab: Lab) -> None:
         {"kind": "entity_type", "name": "deal"},
     ]
     assert lab.loom.described() == {"customer": "An account that pays.", "deal": "A signed sale."}
+    assert lab.loom.files[SOURCE]["commit"] == head
+
+
+def test_a_failed_comment_edit_after_a_written_apply_only_warns(lab: Lab) -> None:
+    """Loom applied and recorded the commit, so the job passes, and a warning names the
+    pull request whose blocked comment could not be edited."""
+    applied_once(lab, {"customer": "A paying account."})
+    lab.loom.set("customer", "A paying account; billed monthly.")
+    pr = lab.open_pr({FILE: ontology({"customer": "An account that pays."})})
+    head = lab.merge(pr)
+    assert lab.apply().code == 1
+    blocked = lab.comments(pr)
+    state = lab.read_gh()
+    state["fail"] = [["--method", "PATCH"]]
+    lab.write_gh(state)
+    run = lab.apply(take_file="entity_type/customer")
+    assert_ok(run)
+    warning = f"::warning::Pull request {pr} may still show a blocked run's comment: editing it"
+    assert warning in run.output
+    assert lab.comments(pr) == blocked
     assert lab.loom.files[SOURCE]["commit"] == head
 
 
