@@ -34,12 +34,14 @@ export function dayAt(time: string): string {
   return `${String(at.getFullYear()).padStart(4, "0")}-${two(at.getMonth() + 1)}-${two(at.getDate())}`;
 }
 
-/** A date range as two native date fields (Click UI's `DatePicker` takes no label). A
- *  refusal of the range shows under them and is each field's description. */
+/** A date range as two native date fields (Click UI's `DatePicker` takes no label). A hint
+ *  and a refusal of the range show under them, in that order, and are each field's
+ *  description. */
 export function DateRange({
   label,
   value,
   onChange,
+  hint,
   error = null,
   disabled = false,
 }: {
@@ -47,11 +49,14 @@ export function DateRange({
   label: string;
   value: DayRange;
   onChange: (next: DayRange) => void;
+  /** What the range takes, such as what an empty field stands for. */
+  hint?: string;
   error?: string | null;
   /** Both fields read-only, as while what the range names is being read. */
   disabled?: boolean;
 }) {
-  const errorId = useId();
+  const id = useId();
+  const describedBy = [hint && `${id}hint`, error && `${id}error`].filter(Boolean).join(" ");
   const field = (key: keyof DayRange, text: string) => (
     <label className="flex items-center gap-1.5 text-sm">
       <span className="text-text-muted">{text}</span>
@@ -59,7 +64,7 @@ export function DateRange({
         type="date"
         value={value[key]}
         aria-invalid={error ? true : undefined}
-        aria-describedby={error ? errorId : undefined}
+        aria-describedby={describedBy || undefined}
         onChange={(e) => onChange({ ...value, [key]: e.target.value })}
       />
     </label>
@@ -70,8 +75,13 @@ export function DateRange({
         {field("from", "From")}
         {field("to", "To")}
       </div>
+      {hint && (
+        <p id={`${id}hint`} className="mt-1 text-xs text-text-muted">
+          {hint}
+        </p>
+      )}
       {error && (
-        <p id={errorId} role="alert" className="mt-1 text-xs text-danger">
+        <p id={`${id}error`} role="alert" className="mt-1 text-xs text-danger">
           {error}
         </p>
       )}

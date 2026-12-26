@@ -36,7 +36,7 @@ export function useSuitesScope(): SuitesScope {
 }
 
 /** The key of the Review queue's address that names the shared collection whose decision
- *  sample the Decisions tab's Sample mode reads. */
+ *  sample the Meetings and chat tab's Sample mode reads. */
 export const SAMPLE_OF = "sample_of";
 
 /** The Review queue's query for `rest`, with the collection first when Sample mode reads

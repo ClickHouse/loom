@@ -3814,33 +3814,34 @@ can open a queue when work arrives on an empty page. A list you already
 opened stays open.
 
 Conflicts, Duplicates, Definitions and Reports also show history. Meetings and chat lists
-decisions marked wrong and holds the decision sample's Sample mode. While a queue has history to browse and nothing to decide,
-its tab appears under **Browse** without a count for a role that reads it. A tab that
-held something to decide while it was open stays under **To decide** after its last
-decision, with no count, until another tab or namespace is opened. A count that
-moves the open tab to the other group is announced to a screen reader: "Nothing waits in
-Reports: it is under Browse.", or "Reports has something to decide: it is under To
-decide." when its count is above 0 and "Reports may have something to decide: it is
-under To decide." when its count is not known or was cut short before it found any. A
-namespace switch opens the first queue of the new namespace where something waits. The
-counts come from `namespace.worklist` calls with `count_only`, each naming at most 20
-kinds (what one call takes), the counts the rail's badge sums, read again after each
-decision taken in the Review queue, a draft review or a skill's page with `fresh`, so the
-count holds that decision. Those calls leave out the kinds and links Loom suggested: the
-page counts them in a `namespace.worklist` read of the `link_suggestion` kind alone, with
-`count_only`, again each time a worklist answer arrives, the rail's included, so it moves
-with the other counts, with `fresh` after a decision; the rail's badge leaves them out.
-Conflicts are counted as a person decides them: two memories that are flagged against each
-other are one conflict, not two. A tab combines the visible counts of its queues. When at least one
-item is known to wait and another count is missing or cut short, a plus sign marks
-the total as a lower bound. If no items are known to wait and a count is missing or
-cut short, the tab appears without a count for a role that can read it. The page
-opens on it only if no queue has a positive count. A queue of kinds the caller's role is not shown has no tab,
-and where the role reads a queue it does not decide, a line under the tabs names who does
-("An admin of team decides these."), or who decides the rest where the role decides some
-of it: a writer its own captured sessions' proposals, an opener its correction, a
-participant a meeting's decisions ("An admin of team decides the rest."). The strip
-scrolls the open tab into view.
+decisions marked wrong and holds the decision sample's Sample mode. While a queue has
+history to browse and nothing to decide, its tab appears under **Browse** without a count
+for a role that reads it. A tab that held something to decide while it was open stays
+under **To decide** after its last decision, with no count, until another tab or
+namespace is opened. A count that moves the open tab to the other group is announced to a
+screen reader: "Nothing waits in Reports: it is under Browse.", or "Reports has something
+to decide: it is under To decide." when its count is above 0 and "Reports may have
+something to decide: it is under To decide." when its count is not known or was cut short
+before it found any. A namespace switch opens the first queue of the new namespace where
+something waits. The counts come from `namespace.worklist` calls with `count_only`, each
+naming at most 20 kinds (what one call takes), the counts the rail's badge sums, read
+again after each decision taken in the Review queue, a draft review or a skill's page
+with `fresh`, so the count holds that decision. Those calls leave out the kinds and links
+Loom suggested: the page counts them in a `namespace.worklist` read of the
+`link_suggestion` kind alone, with `count_only`, again each time a worklist answer
+arrives, the rail's included, so it moves with the other counts, with `fresh` after a
+decision; the rail's badge leaves them out. Conflicts are counted as a person decides
+them: two memories that are flagged against each other are one conflict, not two. A tab
+combines the visible counts of its queues. When at least one item is known to wait and
+another count is missing or cut short, a plus sign marks the total as a lower bound. If
+no items are known to wait and a count is missing or cut short, the tab appears without a
+count for a role that can read it. The page opens on it only if no queue has a positive
+count. A queue of kinds the caller's role is not shown has no tab, and where the role
+reads a queue it does not decide, a line under the tabs names who does ("An admin of team
+decides these."), or who decides the rest where the role decides some of it: a writer its
+own captured sessions' proposals, an opener its correction, a participant a meeting's
+decisions ("An admin of team decides the rest."). The strip scrolls the open tab into
+view.
 
 The To decide tabs, in order:
 

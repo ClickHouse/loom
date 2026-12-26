@@ -119,7 +119,7 @@ const page = () =>
   );
 
 // The meeting's two turns; the second starts with an emoji, one code point and two UTF-16
-// units. Its stored turns come in two pages.
+// units. Its stored turns come in two pages, the second its turns alone, as the form asks.
 const TURNS = [
   { speaker: "Ana", text: "We pick the blue plan." },
   { speaker: "Ben", text: "🎉 We ship on Friday." },
@@ -134,15 +134,14 @@ function meetingPage(cursor: string | undefined, text = TURNS): KnowledgeDocumen
     start = end;
     return turn;
   });
+  const page = { found: true, source_uri: "meet://weekly-planning" };
+  if (cursor)
+    return { ...page, discussion: { turns: turns.slice(1), next_turns_cursor: null } } as unknown as KnowledgeDocument;
   return {
-    found: true,
-    source_uri: "meet://weekly-planning",
+    ...page,
     content: text.map((t) => t.text).join(""),
     revision: 3,
-    discussion: {
-      turns: cursor ? turns.slice(1) : turns.slice(0, 1),
-      next_turns_cursor: cursor ? null : "c2",
-    },
+    discussion: { turns: turns.slice(0, 1), next_turns_cursor: "c2" },
   } as unknown as KnowledgeDocument;
 }
 
@@ -364,8 +363,10 @@ describe("Decision labelling, writer", () => {
     const { container } = page();
     await openForm(user);
     // Both pages of the stored turns were read, of the current document with its hidden
-    // passages, the text the server counts spans in.
+    // passages, the text the server counts spans in; the second page asks for its turns
+    // alone, not the text again.
     expect(vi.mocked(getKnowledge).mock.calls.map((c) => c[2]?.turnsCursor)).toEqual([undefined, "c2"]);
+    expect(vi.mocked(getKnowledge).mock.calls.map((c) => c[2]?.fields)).toEqual([undefined, ["discussion"]]);
     for (const [, , opts] of vi.mocked(getKnowledge).mock.calls)
       expect(opts).toMatchObject({ includeTurns: true, includeHidden: true });
     const ana = await passage("Turn 1 · Ana");

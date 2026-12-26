@@ -1,10 +1,10 @@
-// The Review queue's Decisions tab in Sample mode, and what Regression suites' Decision
-// labelling shares with it: the reads both make of one measurement task (`useStrata`),
-// the dialog that draws a task, each origin's progress and Close task. Both read the
-// task's namespace by one rule: the shared collection their own address key names
-// (`sample_of` here, `suites_of` there), else the header's namespace. On a collection the
-// dashboard knows no role, so both reads go out and the server decides; on the picked
-// namespace a known role gates each control.
+// The Review queue's Meetings and chat tab in Sample mode, and what Regression suites'
+// Decision labelling shares with it: the reads both make of one measurement task
+// (`useStrata`), the dialog that draws a task, each origin's progress and Close task. Both
+// read the task's namespace by one rule: the shared collection their own address key
+// names (`sample_of` here, `suites_of` there), else the header's namespace. On a
+// collection the dashboard knows no role, so both reads go out and the server decides; on
+// the picked namespace a known role gates each control.
 import { type ReactNode, useId, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
@@ -26,11 +26,13 @@ import {
   type StratumOrigin,
 } from "../../api/decisionStrata";
 import { confirmAction } from "../../components/ConfirmDialog";
+import { DateRange, type DayRange, dayBound } from "../../components/DateRange";
 import { TableSkeleton } from "../../components/Skeleton";
 import { toast, toastError } from "../../components/Toast";
 import { Alert, described, fieldError, Unavailable } from "../../components/ui";
 import { ListState } from "../../components/ui/ListState";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
+import { parseChTime } from "../../lib/chTime";
 import { useScopeTitle } from "../../lib/collectionPlaces";
 import { ORIGIN_NAMES, originName, SAMPLES_ABSENT } from "../../lib/decisionStrataWords";
 import { errorLine } from "../../lib/errorWords";
@@ -247,13 +249,12 @@ const DAY_MS = 86_400_000;
 const WINDOW_DAYS_MAX = 366;
 const WINDOW_DAYS_DEFAULT = 90;
 
-/** What is wrong with a window of `since` and `until` (dates, '' for the server's
- *  default) as the draw sends it, from the start of `since` to the end of `until`, `now`
- *  in place of an empty `until` and the 90 days before it in place of an empty `since`;
- *  null when the server takes it. */
+/** What is wrong with a window from `since` to `until`, the instants the draw sends ("" for
+ *  the server's default: `now` in place of `until`, the 90 days before it in place of
+ *  `since`); null when the server takes it. */
 function windowProblem(since: string, until: string, now: number): string | null {
-  const end = until ? Date.parse(`${until}T23:59:59Z`) : now;
-  const start = since ? Date.parse(`${since}T00:00:00Z`) : end - WINDOW_DAYS_DEFAULT * DAY_MS;
+  const end = parseChTime(until)?.getTime() ?? now;
+  const start = parseChTime(since)?.getTime() ?? end - WINDOW_DAYS_DEFAULT * DAY_MS;
   if (start >= end) return "The window ends before it starts.";
   return end - start > WINDOW_DAYS_MAX * DAY_MS ? `The window spans at most ${WINDOW_DAYS_MAX} days.` : null;
 }
@@ -274,8 +275,7 @@ export function DrawSampleDialog({
   const [origins, setOrigins] = useState<Set<StratumOrigin>>(() => new Set(STRATUM_ORIGINS));
   const [precision, setPrecision] = useState("100");
   const [documents, setDocuments] = useState("30");
-  const [since, setSince] = useState("");
-  const [until, setUntil] = useState("");
+  const [days, setDays] = useState<DayRange>({ from: "", to: "" });
   const [linked, setLinked] = useState(true);
   const [sources, setSources] = useState("");
   const [seed, setSeed] = useState("");
@@ -288,6 +288,10 @@ export function DrawSampleDialog({
   const perDecisions = wholeIn(precision, 0, 500);
   const perDocuments = wholeIn(documents, 0, 200);
   const seedValue = seed.trim() === "" ? null : wholeIn(seed, 0, SEED_MAX);
+  // A picked day is the person's own day, from its start to its end, as the Documents page
+  // bounds one; the window check runs on the instants sent.
+  const since = dayBound(days.from);
+  const until = dayBound(days.to, true);
   const errors = {
     origins: origins.size === 0 ? "Pick at least one origin." : null,
     precision: perDecisions === null ? "A whole number from 0 to 500." : null,
@@ -296,12 +300,6 @@ export function DrawSampleDialog({
     window: windowProblem(since, until, Date.now()),
   };
   const valid = Object.values(errors).every((e) => e === null);
-  // The window's hint, and its error once shown, describe both of its dates.
-  const windowError = checked ? errors.window : null;
-  const windowDescribed = {
-    "aria-describedby": windowError ? `${id}w-hint ${id}w-error` : `${id}w-hint`,
-    "aria-invalid": windowError ? true : undefined,
-  };
 
   const draw = async () => {
     setChecked(true);
@@ -315,8 +313,8 @@ export function DrawSampleDialog({
         .split(",")
         .map((s) => s.trim())
         .filter(Boolean),
-      ...(since ? { since: `${since}T00:00:00Z` } : {}),
-      ...(until ? { until: `${until}T23:59:59Z` } : {}),
+      ...(since ? { since } : {}),
+      ...(until ? { until } : {}),
       ...(seedValue === null ? {} : { seed: seedValue }),
     };
     setBusy(true);
@@ -403,27 +401,13 @@ export function DrawSampleDialog({
               {...fieldError(`${id}d-error`, checked && errors.documents)}
             />
           </div>
-          <fieldset className="m-0 min-w-0 border-0 p-0">
-            <legend className="mb-2 p-0 text-sm font-semibold">Window</legend>
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-              <label className="flex items-center gap-1.5 text-sm">
-                <span className="text-text-muted">From</span>
-                <input type="date" value={since} onChange={(e) => setSince(e.target.value)} {...windowDescribed} />
-              </label>
-              <label className="flex items-center gap-1.5 text-sm">
-                <span className="text-text-muted">To</span>
-                <input type="date" value={until} onChange={(e) => setUntil(e.target.value)} {...windowDescribed} />
-              </label>
-            </div>
-            <p id={`${id}w-hint`} className="m-0 mt-1 text-xs text-text-muted">
-              Empty: the last {WINDOW_DAYS_DEFAULT} days. At most {WINDOW_DAYS_MAX} days.
-            </p>
-            {windowError && (
-              <p id={`${id}w-error`} className="m-0 mt-1 text-xs text-danger">
-                {windowError}
-              </p>
-            )}
-          </fieldset>
+          <DateRange
+            label="Window"
+            value={days}
+            onChange={setDays}
+            hint={`Empty: the last ${WINDOW_DAYS_DEFAULT} days. At most ${WINDOW_DAYS_MAX} days.`}
+            error={checked ? errors.window : null}
+          />
           <Switch
             label="Draw linked documents with each sampled document"
             checked={linked}
@@ -575,11 +559,11 @@ function WriterSample({
   );
 }
 
-/** Sample mode of the Decisions tab: the measurement owner draws a sample and follows its
- *  progress, and writers take sampled decisions and review them with the tab's own review
- *  actions (`render`: the tab's row read on its scope, or the memory drawer). It reads the
- *  scope `sample_of` names, else the header's namespace, and sends that namespace on every
- *  call. */
+/** Sample mode of the Meetings and chat tab: the measurement owner draws a sample and
+ *  follows its progress, and writers take sampled decisions and review them with the tab's
+ *  own review actions (`render`: the tab's row read on its scope, or the memory drawer). It
+ *  reads the scope `sample_of` names, else the header's namespace, and sends that namespace
+ *  on every call. */
 export function DecisionSampleMode({
   render,
 }: {

@@ -6,6 +6,7 @@ import { reviewDecision, type ReviewResult } from "../../api/decisionReview";
 import { decisionLabel, decisionSample, type LabelItem } from "../../api/decisionStrata";
 import { listReviewQueue, type ReviewQueuePage } from "../../api/reviewQueue";
 import { ConfirmViewport } from "../../components/ConfirmDialog";
+import { dayBound } from "../../components/DateRange";
 import { ToastViewport } from "../../components/Toast";
 import { invalidateSharedCollections } from "../../lib/collectionPlaces";
 import { SAMPLES_ABSENT } from "../../lib/decisionStrataWords";
@@ -16,9 +17,9 @@ import { labelItem, labels, NO_SAMPLE_DRAWN, NO_TASK, sample } from "../../test/
 import { queueRow } from "../../test/reviewQueue";
 import { DiscussionReviewTab } from "./DiscussionReview";
 
-// The Decisions tab's Sample mode. These fail when a role is offered a mode or a control
-// it cannot use (or refused one the server would serve, on a collection), when a call
-// goes to the header's namespace while the mode reads a collection, when a claimed
+// The Meetings and chat tab's Sample mode. These fail when a role is offered a mode or a
+// control it cannot use (or refused one the server would serve, on a collection), when a
+// call goes to the header's namespace while the mode reads a collection, when a claimed
 // decision is reviewed anywhere but through the tab's own row or, for one the queue does
 // not list, the memory drawer, when a link drops the collection or carries a key of this
 // page, or when a draw or a close skips its dialog or mangles its seed.
@@ -339,6 +340,29 @@ describe("Sample mode on the picked namespace", () => {
     fireEvent.change(within(dialog).getByLabelText("To"), { target: { value: "2026-01-01" } });
     expect(within(dialog).getByLabelText("From")).toHaveAccessibleDescription(
       "Empty: the last 90 days. At most 366 days.",
+    );
+  });
+
+  // Fails if a picked day is bounded in UTC rather than as the person's own day, as the
+  // Documents page bounds it: west of UTC, the evening of To would not be drawn.
+  it("a picked window is sent from the start of From's day to the end of To's", async () => {
+    seed("admin");
+    vi.mocked(decisionSample).mockImplementation(async (_s, action) =>
+      action === "draw" ? sample() : NO_SAMPLE_DRAWN,
+    );
+    vi.mocked(decisionLabel).mockResolvedValue(NO_TASK);
+    const user = userEvent.setup();
+    show();
+    await user.click(await screen.findByRole("button", { name: "Draw a sample" }));
+    const dialog = await screen.findByRole("dialog", { name: "Draw a sample" });
+    fireEvent.change(within(dialog).getByLabelText("From"), { target: { value: "2026-12-01" } });
+    fireEvent.change(within(dialog).getByLabelText("To"), { target: { value: "2026-12-10" } });
+    await user.click(within(dialog).getByRole("button", { name: "Draw" }));
+    await waitFor(() =>
+      expect(vi.mocked(decisionSample).mock.calls.find((c) => c[1] === "draw")?.[2]?.rule).toMatchObject({
+        since: dayBound("2026-12-01"),
+        until: dayBound("2026-12-10", true),
+      }),
     );
   });
 

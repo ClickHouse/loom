@@ -163,8 +163,9 @@ async function readText(scope: SuitesScope, item: LabelItem, signal: AbortSignal
   const read = { includeHidden: true, includeTurns: true, signal };
   const stored = await getKnowledge(at, item.source_uri, read);
   const turns = [...(stored.discussion?.turns ?? [])];
+  // Each later page is its turns alone: the first read holds the text and its hidden passages.
   for (let cursor = stored.discussion?.next_turns_cursor ?? null; cursor; ) {
-    const page = await getKnowledge(at, item.source_uri, { ...read, turnsCursor: cursor });
+    const page = await getKnowledge(at, item.source_uri, { ...read, turnsCursor: cursor, fields: ["discussion"] });
     turns.push(...(page.discussion?.turns ?? []));
     cursor = page.discussion?.next_turns_cursor ?? null;
   }
