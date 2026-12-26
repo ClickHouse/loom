@@ -26,7 +26,7 @@ import contextlib
 import hashlib
 import re
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -268,15 +268,25 @@ class _Mismatch(Exception):
     pass
 
 
-async def clear_pg(target: Any, move: Move, name: str, *, batch: int = 5000) -> int:
-    """Delete the org's rows of `name` at C2 in batches, each its own transaction; its
-    children's go by their cascade. Returns the rows deleted."""
+async def clear_pg(
+    target: Any,
+    move: Move,
+    name: str,
+    *,
+    batch: int = 5000,
+    before: Callable[[], Awaitable[None]] | None = None,
+) -> int:
+    """Delete the org's rows of `name` at a cell (C2, or C1 at removal) in batches, each
+    its own transaction and each after `before()` when given; its children's go by their
+    cascade. Returns the rows deleted."""
     sql = (
         f"DELETE FROM loom.{_pg_ident(name)} WHERE (tableoid, ctid) IN ("
         f"SELECT tableoid, ctid FROM loom.{_pg_ident(name)} WHERE org = $1 LIMIT $2)"
     )
     deleted = 0
     while True:
+        if before is not None:
+            await before()
         async with target.transaction():
             await as_move(target, move)
             status = await target.execute(sql, move.org, batch)

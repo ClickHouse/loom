@@ -8,6 +8,12 @@ the source's row is `moved` naming the target and the target's is `held`, the ta
 registry and audit trail hold the org, a token the source minted before the move answers
 409 `WRONG_CELL` there naming the target's host, and `apply` again finds the flip done.
 
+A second org moves without a writer, and `remove` refuses until `backed-up` records the
+target's backups, then empties the source of it, a refresh target's fold of it included:
+the source keeps its `moved` row and gains one `org.move_out` audit row digesting the org's
+earlier audit day, the target's row is `held` with no move, and the router records the
+move `done` with its cells freed.
+
 `LOOM_MOVE_ROWS` sets the org's rows (default 2,000, nine in ten in ClickHouse); the
 window the run reports is printed, the measurement docs/architecture/cells.md cites.
 
@@ -26,6 +32,7 @@ import time
 import uuid
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -174,7 +181,7 @@ async def _prepare(fleet: dict[str, Any], org: str) -> None:
 
 
 async def _move(
-    fleet: dict[str, Any], org: str, command: str, *extra: str
+    fleet: dict[str, Any], org: str, command: str, *extra: str, source: bool = True
 ) -> tuple[int, Any, float]:
     """`loom cell move <command>` with C2's configuration: its exit code, its printed
     answer and its seconds."""
@@ -184,7 +191,9 @@ async def _move(
         "LOOM_ROUTER_OPERATOR_TOKEN": fleet["operator"],
         "SSL_CERT_FILE": str(fleet["ca"]),
     }
-    args = ["--org", org, "--to", "beta", "--source-env", str(fleet["env_file"]), *extra]
+    args = ["--org", org, "--to", "beta", *extra]
+    if source:
+        args += ["--source-env", str(fleet["env_file"])]
     started = time.monotonic()
     proc = await asyncio.create_subprocess_exec(
         sys.executable,
@@ -403,3 +412,108 @@ def _assert_wrong_cell(fleet: dict[str, Any], token: str, host: str) -> None:
     detail = answer.json()["detail"]
     assert (detail["code"], detail["cell"], detail["reason"]) == ("WRONG_CELL", "beta", "moved")
     assert detail["host"] == host
+
+
+def test_removal_empties_the_source_and_ends_the_move(tmp_path: Path) -> None:
+    org = _org_name()
+    with _cells(tmp_path / "cells", org) as fleet:
+        asyncio.run(_remove_and_check(fleet, org))
+
+
+async def _remove_and_check(fleet: dict[str, Any], org: str) -> None:
+    import asyncpg
+
+    await _prepare(fleet, org)
+    ch = ch_client_from_env(database=fleet["alpha"]["database"])
+    try:
+        ch.command(
+            "INSERT INTO audit_log (ts, event_type, org, namespace, actor, subject, "
+            f"request_id, row_hash) VALUES (now64(3) - INTERVAL 1 DAY, 'test.event', '{org}', "
+            "'ns0', 'tester', '{}', 'r1', repeat('a', 64))"
+        )
+        # A refresh target's fold of the org, which no refresh removes.
+        ch.command(
+            "INSERT INTO subject_last_seen (org, subject, last_seen) "
+            f"SELECT '{org}', 'u1', maxState(now64(3))"
+        )
+    finally:
+        ch.close()
+    for command in ("precopy", "apply"):
+        assert (await _move(fleet, org, command))[0] == 0
+    # No backup of the target is recorded yet.
+    assert (await _move(fleet, org, "remove"))[0] == 2
+
+    router = await asyncpg.connect(fleet["router_dsn"])
+    try:
+        # The flip two hours back, so a backup an hour past it has started by now.
+        async with router.transaction():
+            await router.execute("SET LOCAL session_replication_role = replica")
+            await router.execute(
+                "UPDATE loom_router.placement_moves SET flipped_at = flipped_at - "
+                "interval '2 hours' WHERE org = $1",
+                org,
+            )
+        flipped = await router.fetchval(
+            "SELECT flipped_at FROM loom_router.placement_moves WHERE org = $1", org
+        )
+    finally:
+        await router.close()
+    early = (flipped + timedelta(minutes=30)).isoformat()
+    late = (flipped + timedelta(minutes=61)).isoformat()
+    for start, code in ((early, 2), (late, 0)):
+        backups = ["--postgres-start", late, "--postgres-backup", "base-1"]
+        got = await _move(
+            fleet, org, "backed-up", *backups, "--clickhouse-start", start, source=False
+        )
+        assert got[0] == code
+
+    code, removed, _ = await _move(fleet, org, "remove")
+    assert code == 0 and removed["state"] == "done" and removed["anchor_written"] is True
+    assert await _pg_rows(fleet["alpha"]["dsn"], org) == []
+    assert _ch_fingerprint(fleet["alpha"]["database"], org).startswith("0:")
+    assert await _pg_rows(fleet["beta"]["dsn"], org) != []
+
+    c1 = await asyncpg.connect(fleet["alpha"]["dsn"])
+    c2 = await asyncpg.connect(fleet["beta"]["dsn"])
+    router = await asyncpg.connect(fleet["router_dsn"])
+    try:
+        row = await c1.fetchrow(
+            "SELECT state, move_id, peer_cell FROM loom.tenancy WHERE org = $1", org
+        )
+        assert tuple(row) == ("moved", None, "beta")
+        assert await c1.fetchval("SELECT count(*) FROM loom.orgs WHERE org = $1", org) == 0
+        row = await c2.fetchrow(
+            "SELECT state, move_id, source_residue FROM loom.tenancy WHERE org = $1", org
+        )
+        assert tuple(row) == ("held", None, False)
+        move = await router.fetchrow(
+            "SELECT move_id, state, removing_at FROM loom_router.moves WHERE org = $1", org
+        )
+        assert move["state"] == "done" and move["removing_at"] is not None
+        held = await router.fetchval(
+            "SELECT count(*) FROM loom_router.move_cells WHERE move_id = $1", move["move_id"]
+        )
+        assert held == 0
+    finally:
+        for conn in (c1, c2, router):
+            await conn.close()
+    for name, expected in (("alpha", 1), ("beta", 0)):
+        ch = ch_client_from_env(database=fleet[name]["database"])
+        try:
+            anchors = ch.query(
+                f"SELECT subject FROM audit_log WHERE org = '{org}' AND event_type = 'org.move_out'"
+            ).result_rows
+            folds = ch.command(f"SELECT count() FROM subject_last_seen WHERE org = '{org}'")
+        finally:
+            ch.close()
+        if name == "alpha":
+            assert int(folds) == 0
+        assert len(anchors) == expected
+        if expected:
+            subject = json.loads(anchors[0][0])
+            assert subject["move_id"] == move["move_id"] and subject["to_cell"] == "beta"
+            assert [d["rows"] for d in subject["days"]] == [1]
+
+    # A second run finds the move done.
+    code, again, _ = await _move(fleet, org, "remove")
+    assert code == 0 and again["state"] == "done"

@@ -4,8 +4,9 @@ sessions and on every session, the defects of the org triggers and the `loom.ten
 guard (`cell_triggers.missing`), and the point-in-time reads attach makes, run again on
 every doctor run: the login roles that can make an org held or lower the mode, and the
 role and database settings and subscriptions that pass an unchecked writer
-(`cell_attach_pg`), and the org registry's (`_registry_reads`). `--stray-orgs` also reads
-the orgs the cell's stores hold without a tenancy row (`stray_org_checks`).
+(`cell_attach_pg`), the org registry's (`_registry_reads`) and the org moves' (`_move_reads`).
+`--stray-orgs` also reads the orgs the cell's stores hold without a tenancy row
+(`stray_org_checks`).
 
 A refusal (LOOM_STORAGE_AUTHORITY not postgres, ClickHouse access denied, no LOOM_PG_DSN,
 another recorded authority or a Postgres of another deployment) fails the doctor's exit and
@@ -200,12 +201,86 @@ async def _checks(ch: Any, allowed_roles: tuple[str, ...] = ()) -> list[tuple[st
             for name in ("cell_tenancy_privilege", "cell_unchecked_writers")
         ]
     registry = await _registry_reads(ch)
+    try:
+        move_lines: list[tuple[str, str, str]] = await _bounded(_move_reads(ch))
+    except Exception as e:  # noqa: BLE001 — unread move rows are named, not a failed run
+        move_lines = [("cell_moves", WARN, f"not read: {_reason(e)}")]
     return (
         _grades(state, marked, marks_all, defects)
         + reads
         + registry
+        + move_lines
         + [_doctor_scim_token_check(settings, first)]
     )
+
+
+# How long a row may stay in a move's step before doctor names it: a sealed row past the
+# longest `apply` window, and a flipped move's removal past the backups it waits for.
+_SEALED_S = 3600  # not a setting: a diagnostic threshold
+_REMOVAL_S = 3 * 86400  # not a setting: a diagnostic threshold
+_MOVE_ROWS = (
+    "SELECT org, state, move_id, source_residue, "
+    "extract(epoch FROM now() - state_at)::bigint AS age FROM loom.tenancy "
+    "WHERE state <> 'held' OR move_id IS NOT NULL OR source_residue ORDER BY org"
+)
+
+
+async def _move_reads(ch: Any) -> list[tuple[str, str, str]]:
+    """The org moves' leftovers at this cell (docs/operations/cell-move.md): a sealed row
+    past an `apply` window (a restore stopped the move, or `apply` stopped in its window),
+    a removal not finished days after the flip at either cell, and a ClickHouse constraint
+    of a move no row here names."""
+    from server.cli import cell_move_fence as fence
+    from server.core import ch_names, pg
+    from server.settings import settings
+
+    async with pg.dedicated(statement_timeout_ms=_STATEMENT_MS) as conn:
+        rows = await conn.fetch(_MOVE_ROWS)
+    sealed = [r["org"] for r in rows if r["state"] == "sealed" and r["age"] > _SEALED_S]
+    removal = [
+        r["org"]
+        for r in rows
+        if r["age"] > _REMOVAL_S
+        and (
+            (r["state"] == "moved" and r["move_id"])
+            or (r["state"] == "held" and r["source_residue"])
+        )
+    ]
+    side = await fence.side(ch, str(settings.ch_cluster or ""))
+    shown = await fence.moves_shown(side, [ch_names.database(), ch_names.telemetry_database()])
+    named = {str(r["move_id"])[:12] for r in rows if r["move_id"]}
+    leftover = sorted(shown - named)
+    out = [
+        _move_line(
+            "cell_move_sealed",
+            sealed,
+            "sealed past an apply window: a restore stopped its move, or apply stopped; read "
+            "`loom cell move status` and run `apply`, `abort` or `recover`",
+        ),
+        _move_line(
+            "cell_move_removal",
+            removal,
+            "flipped days ago with the earlier cell's copy not removed: record the backups "
+            "(`loom cell move backed-up`) and run `loom cell move remove`",
+        ),
+    ]
+    out.append(
+        (
+            "cell_move_constraints",
+            WARN if leftover else PASS,
+            f"constraints of moves {_named(leftover)} remain with no row naming them: run "
+            "`loom cell restore` or the move's `abort` or `remove` again"
+            if leftover
+            else "no constraint of an ended move",
+        )
+    )
+    return out
+
+
+def _move_line(name: str, orgs: list[str], advice: str) -> tuple[str, str, str]:
+    if not orgs:
+        return (name, PASS, "none")
+    return (name, WARN, f"{_named(orgs)}: {advice}")
 
 
 # Held rows only: a move's `incoming` row can precede the org's registry row here, and a

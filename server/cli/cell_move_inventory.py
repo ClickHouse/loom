@@ -24,6 +24,12 @@ The classes, and what a move does with X's rows in each:
   change_seq after the flip begins, and a copy would land C1's seq there.
 - `refused`: tables whose rows stop a move at `plan`.
 
+Removal (`loom cell move remove`) empties the source of X's rows in every table of a
+copied class, refresh targets included, whose appending refreshes fold only newer source
+rows and so never remove X's, and in the `drained`, `coord` and `cache` tables, which no
+reader of X there is served; the source keeps `kept`, `cell`, `scim` and `registry` tables
+and ClickHouse's erasure ledgers (`KEPT_AT_SOURCE`) to their own expiry.
+
 A table's `rule` names how its copy differs from a plain one. `staged`: a view's source
 or target, copied into a staging table and moved into place by partition, so the target's
 views do not fire again. `refresh`: a refreshable view's target, which the target's next
@@ -553,4 +559,40 @@ def cleared(store: Mapping[str, Table]) -> list[str]:
         name
         for name, t in store.items()
         if t.klass in COPIED and t.rule != REFRESH and not t.parent and t.finder == BY_ORG
+    )
+
+
+# Removed at the source as well as the copied classes: nothing of X there is served.
+REMOVED = frozenset({"drained", "coord", "cache"})
+# Copied tables the source keeps after removal: ClickHouse's erasure ledgers, which expire
+# by their own TTL and record what C1 erased of X while it served X.
+KEPT_AT_SOURCE = frozenset(
+    {"loom.erasure_requests", "loom.erasure_reversals", "loom.speaker_erasure_items"}
+)
+# Deleted last by removal, once every other table is empty of X: what the source's own
+# erasures of X recorded.
+LEDGER = "erasure_ledger"
+
+
+def removed(store: Mapping[str, Table]) -> list[str]:
+    """The tables removal empties of X at the source, found by org, a cascading child left
+    to its parent's delete and the Postgres ledger to removal's last step."""
+    return sorted(
+        name
+        for name, t in store.items()
+        if (t.klass in COPIED or t.klass in REMOVED)
+        and not t.parent
+        and t.finder == BY_ORG
+        and name not in KEPT_AT_SOURCE
+        and name != LEDGER
+    )
+
+
+def refused(store: Mapping[str, Table]) -> list[str]:
+    """The tables whose rows of X stop a move at `plan`, found by org: removal deletes
+    nothing there, and its proof reads that X still holds none."""
+    return sorted(
+        name
+        for name, t in store.items()
+        if t.klass == "refused" and not t.parent and t.finder == BY_ORG
     )

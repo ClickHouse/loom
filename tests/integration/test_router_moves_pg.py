@@ -5,6 +5,9 @@ current owner only, an abort that gives the count back, the release of both cell
 placement that changes only under a `flipping` move whose owner the transaction names, and
 the flip: `flipping` only while the org is active, then the placement moved once, the
 source's count given back and the org in the cells' feed, or an abort while flipping.
+After the flip: backups recorded only an hour past it, removal under a `remove` owner, the
+end that frees the cells, a restore that stops the move until a `recover` settles its
+record, a copy again's W, and the placement and arrival reads a restore settles rows by.
 
 Needs LOOM_ROUTER_PG_DSN: a database of its own, never a cell's."""
 
@@ -278,5 +281,150 @@ async def test_a_flipping_move_aborts_and_keeps_its_placement(dsn: str) -> None:
         assert (await _placed(conn, a), await _placed(conn, b)) == (1, 0)
         with pytest.raises(moves.MoveRefused):
             await moves.flipped(move.move_id, owner.owner)
+        # A restore of the target stops the aborted move; `recover` ends it and settles the
+        # record, copying nothing again.
+        restorer = _owner("restore")
+        assert await moves.recovery(b, restorer) is not None
+        found = {"cell": b, "row": None, "postgres_point": None, "clickhouse_point": None}
+        await moves.restored(move.move_id, restorer.owner, found)
+        recoverer = _owner("recover")
+        await moves.take_over(move.move_id, restorer.owner, recoverer)
+        with pytest.raises(moves.MoveRefused, match="aborted with nothing copied again"):
+            await moves.recovered(move.move_id, recoverer.owner, ["postgres"])
+        settled = await moves.recovered(move.move_id, recoverer.owner, [])
+        assert settled.settled == 1 and not settled.postgres_copied_at
+        waited = await moves.waited(move.move_id, recoverer.owner, list(settled.unwaited))
+        assert not waited.stopped()
+    finally:
+        await conn.close()
+
+
+async def _flipped(conn: Any, a: str, b: str, org: str) -> tuple[moves.Move, moves.Owner]:
+    await _cell(conn, a)
+    await _cell(conn, b)
+    await _org(conn, org, a)
+    owner = _owner()
+    move = await moves.open_move(org, a, b, owner)
+    await moves.flipping(move.move_id, owner.owner)
+    return await moves.flipped(move.move_id, owner.owner), owner
+
+
+async def _backdate(conn: Any, move_id: str, hours: int) -> Any:
+    async with conn.transaction():
+        await conn.execute("SET LOCAL session_replication_role = replica")
+        await conn.execute(
+            "UPDATE loom_router.placement_moves SET flipped_at = flipped_at - "
+            "make_interval(hours => $2) WHERE move_id = $1",
+            move_id,
+            hours,
+        )
+    return await conn.fetchval(
+        "SELECT flipped_at FROM loom_router.placement_moves WHERE move_id = $1", move_id
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_flipped_move_is_backed_up_removed_and_done(dsn: str) -> None:
+    from datetime import timedelta
+
+    import asyncpg
+
+    a, b = (f"it-{uuid.uuid4().hex[:8]}" for _ in range(2))
+    conn = await asyncpg.connect(dsn)
+    try:
+        move, run = await _flipped(conn, a, b, "x")
+        flipped_at = await _backdate(conn, move.move_id, 2)
+        early = moves.Backups(flipped_at + timedelta(minutes=30), "b1", flipped_at)
+        with pytest.raises(moves.MoveRefused, match="an hour or more after the flip"):
+            await moves.backed_up(move.move_id, early)
+        remover = _owner("remove")
+        taken = await moves.take_over(move.move_id, run.owner, remover)
+        with pytest.raises(moves.MoveRefused, match="records no backup"):
+            await moves.removing(move.move_id, remover.owner)
+        late = flipped_at + timedelta(minutes=61)
+        recorded = await moves.backed_up(move.move_id, moves.Backups(late, "b1", late))
+        assert recorded.backups == moves.Backups(late, "b1", late).record()
+        assert taken.flipped_at == flipped_at.isoformat()
+        with pytest.raises(moves.MoveRefused, match="it ends once removal has run"):
+            await moves.done(move.move_id, remover.owner)
+        started = await moves.removing(move.move_id, remover.owner)
+        assert started.removing_at
+        assert (
+            await moves.removing(move.move_id, remover.owner)
+        ).removing_at == started.removing_at
+        with pytest.raises(moves.MoveRefused, match="removal has started"):
+            await moves.backed_up(move.move_id, moves.Backups(late, "b2", late))
+        ended = await moves.done(move.move_id, remover.owner)
+        assert ended.state == "done"
+        assert await conn.fetchval("SELECT count(*) FROM loom_router.move_cells") == 0
+        assert (await moves.done(move.move_id, remover.owner)).state == "done"
+        # A restore of the source may empty it of the org; one of the target holds it.
+        assert await moves.placed(a, ["x", "nobody"]) == {
+            "x": {"cell": b, "left": True},
+            "nobody": {"cell": None, "left": False},
+        }
+        assert await moves.placed(b, ["x"]) == {"x": {"cell": b, "left": False}}
+        # The arrival: a restore of the target before an hour past the flip may lack it.
+        found = await moves.arrivals(b, flipped_at + timedelta(minutes=59))
+        assert [(r["org"], r["move_id"]) for r in found] == [("x", move.move_id)]
+        assert await moves.arrivals(b, flipped_at + timedelta(minutes=61)) == []
+        assert await moves.arrivals(a, None) == []
+        assert len(await moves.arrivals(b, None)) == 1
+    finally:
+        await conn.close()
+
+
+@pytest.mark.asyncio
+async def test_a_restore_stops_the_move_until_recover_takes_it(dsn: str) -> None:
+    from datetime import UTC, datetime
+
+    import asyncpg
+
+    a, b = (f"it-{uuid.uuid4().hex[:8]}" for _ in range(2))
+    conn = await asyncpg.connect(dsn)
+    try:
+        move, run = await _flipped(conn, a, b, "x")
+        # The flip two hours back, so only the copy again's W refuses a backup started now.
+        await _backdate(conn, move.move_id, 2)
+        assert await moves.recovery(f"it-{uuid.uuid4().hex[:8]}", _owner("restore")) is None
+        with pytest.raises(moves.MoveRefused, match="a restore's owner"):
+            await moves.recovery(b, _owner("run"))
+        restorer = _owner("restore")
+        stopped = await moves.recovery(b, restorer)
+        assert stopped is not None and stopped.owner == restorer.owner
+        assert stopped.stopped() and stopped.unwaited == (run.owner,)
+        row = {"state": "incoming", "move_id": move.move_id, "owner": run.owner}
+        found = {"cell": b, "row": row, "postgres_point": None, "clickhouse_point": None}
+        recorded = await moves.restored(move.move_id, restorer.owner, found)
+        assert recorded.restores == ({**found, "owner": restorer.owner},)
+        # Nothing but `recover` takes the move from the restore's owner.
+        for kind in ("run", "abort", "remove"):
+            with pytest.raises(moves.MoveRefused, match="recover"):
+                await moves.take_over(move.move_id, restorer.owner, _owner(kind))
+        with pytest.raises(moves.MoveRefused, match="a restore's owner"):
+            await moves.take_over(move.move_id, restorer.owner, _owner("restore"))
+        now = datetime.now(UTC)
+        with pytest.raises(moves.MoveRefused, match="recover"):
+            await moves.backed_up(move.move_id, moves.Backups(now, "b1", now))
+        recoverer = _owner("recover")
+        taken = await moves.take_over(move.move_id, restorer.owner, recoverer)
+        assert taken.owner == recoverer.owner and taken.stopped()
+        waited = await moves.waited(move.move_id, recoverer.owner, list(taken.unwaited))
+        # The record waits for a recover's end, so a recover that stopped partway runs
+        # again.
+        assert waited.stopped() and waited.answer()["stopped"]
+        again = _owner("recover")
+        await moves.take_over(move.move_id, recoverer.owner, again)
+        with pytest.raises(moves.MoveRefused, match="another run took it over"):
+            await moves.recovered(move.move_id, recoverer.owner, [])
+        settled = await moves.recovered(move.move_id, again.owner, ["clickhouse"])
+        assert not settled.stopped() and settled.settled == 1
+        assert settled.clickhouse_copied_at and not settled.postgres_copied_at
+        with pytest.raises(moves.MoveRefused, match="no restore stopped"):
+            await moves.take_over(move.move_id, again.owner, _owner("recover"))
+        # The copy again moved ClickHouse's W: its backup starts an hour past it.
+        copied = datetime.fromisoformat(settled.clickhouse_copied_at)
+        with pytest.raises(moves.MoveRefused, match="the ClickHouse backup started"):
+            await moves.backed_up(move.move_id, moves.Backups(copied, "b1", copied))
     finally:
         await conn.close()
