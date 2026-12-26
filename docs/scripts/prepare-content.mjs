@@ -390,8 +390,7 @@ function prepareContent() {
   for (const file of contentFiles(content)) {
     let text = readFileSync(file, "utf8")
       .replaceAll("({name, value})", "(`{name, value}`)")
-      .replaceAll("({name, clear: true})", "(`{name, clear: true}`)")
-      .replaceAll("SQL <-> C++", "SQL ↔ C++");
+      .replaceAll("({name, clear: true})", "(`{name, clear: true}`)");
     text = rewriteSourceLinks(text, relative(content, file));
     writeFileSync(file, text);
   }
@@ -401,7 +400,7 @@ function prepareContent() {
  *  MDX and translated pages stay Markdown (`stageLocales`), so they keep the header's search. */
 function prepareLandingSearch() {
   const source = join(content, "index.md");
-  writeFileSync(join(content, "index.mdx"), landingWithSearch(escapeMdxPlaceholders(readFileSync(source, "utf8"))));
+  writeFileSync(join(content, "index.mdx"), landingWithSearch(readFileSync(source, "utf8")));
   rmSync(source);
 }
 
@@ -518,7 +517,7 @@ function promoteProcedurePages() {
     if (locales.includes(relative(content, file).split("/", 1)[0])) continue;
     const prepared = procedureMdx(text);
     if (prepared === text) continue;
-    writeFileSync(file, escapeMdxPlaceholders(prepared));
+    writeFileSync(file, prepared);
     renameSync(file, `${file.slice(0, -3)}.mdx`);
   }
 }
@@ -557,25 +556,6 @@ function procedureHeadingId(number, title) {
     .replace(/[^\p{L}\p{N}\s-]/gu, "")
     .trim()
     .replace(/\s+/g, "-");
-}
-
-/** Escape uppercase Markdown placeholders that MDX would otherwise parse as JSX tags. */
-export function escapeMdxPlaceholders(text) {
-  let fenced = false;
-  return text
-    .split("\n")
-    .map((line) => {
-      if (/^\s*(```|~~~)/.test(line)) fenced = !fenced;
-      if (fenced) return line;
-      return line
-        .split(/(`[^`]*`)/)
-        .map((part, index) => {
-          if (index % 2) return part;
-          return part.replace(/<([A-Z][A-Z0-9_-]*)>/g, "&lt;$1&gt;");
-        })
-        .join("");
-    })
-    .join("\n");
 }
 
 /** Move a generated translation's title into front matter for Blume to render once. */

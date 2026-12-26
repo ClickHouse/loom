@@ -24,7 +24,7 @@ SELECT namespace, memory_key,
   groupUniqArrayArray(arrayFilter(t -> has({tags:Array(String)}, t), tags)) AS matched
 FROM loom.memory FINAL
 WHERE org = {org:String}
-  AND /*names*/
+  AND /*label*/
   AND memory_type = 'decision'
   AND tombstoned_at IS NULL
   AND hasAny(tags, {tags:Array(String)})

@@ -46,7 +46,9 @@ async def test_cancelled_marked_call_commits_once_without_losing_admitted_identi
         assert world.rows == []
         await request_tail.settle(tail)
         await request_tail.settle(tail)
-        assert_row(world, transport, success=stage == "post_rows")
+        # The success row follows the post-handler rows and the reply fit: a call cancelled
+        # in either has not answered, and is interrupted.
+        assert_row(world, transport)
     finally:
         world.release.set()
         world.insert_release.set()

@@ -9,7 +9,8 @@ from pydantic import Field
 from server.code.api.models_common import _CodeIdentity
 from server.core.content_tag import CONTENT
 from server.core.read_envelope import AudienceEcho, AudienceInput
-from server.operations.reply_shape import ReplyChars
+from server.operations.arguments import PerItemInput
+from server.operations.reply_shape import ReplyResume
 
 # The most paths `code.changed_paths` lists; a longer diff answers `capped`.
 CHANGED_PATHS_CAP = 5_000  # not a setting: the op's wire reference states it (reason `capped`)
@@ -17,7 +18,7 @@ CHANGED_PATHS_CAP = 5_000  # not a setting: the op's wire reference states it (r
 ChangedPathsReason = Literal["", "base_unknown", "no_mirror", "capped", "as_of_unknown"]
 
 
-class CodeChangedPathsInput(_CodeIdentity, ReplyChars, AudienceInput):
+class CodeChangedPathsInput(_CodeIdentity, ReplyResume, PerItemInput, AudienceInput):
     """Paths that differ between a commit the checkout holds and the indexed commit.
     Read from this host's mirror of the repository."""
 

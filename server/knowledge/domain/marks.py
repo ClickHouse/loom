@@ -211,6 +211,7 @@ class PartChange:
     repo_id: str = ""
     code_namespace: str = ""
     def_kind: str = ""
+    first_commit: str = ""  # code: the first commit that changed it, '' for `commit`
     # the version of the row the change was read from under the claim (the anchor row,
     # or for a write-path open the published document row)
     row_version: int = 0
@@ -305,7 +306,7 @@ def _new_part(c: PartChange, at: datetime) -> Part:
         anchored_commit=c.anchored_commit,
         state=c.state,
         change_kind=c.change_kind,
-        first_commit=c.commit,
+        first_commit=c.first_commit or c.commit,
         latest_commit=c.commit,
         latest_author=c.author,
         place=c.place,
@@ -372,14 +373,16 @@ def raise_parts(
     section_sha256: str,
     at: datetime,
     mark_id: str,
+    first_commit: str = "",
 ) -> Mark | None:
     """Open the section's mark (as `mark_id` when none is open) or advance it: a new part
     per new key, a known open part takes the new state, latest commit and place; a part
     whose code returned gets `returned_at` and stays open. Callers pass `changes` oldest
-    first. None when nothing changed."""
+    first. A mark opens at `first_commit`, '' for its first change's commit. None when
+    nothing changed."""
     current = mark if mark is not None and mark.open else None
     parts = list(current.parts) if current else []
-    first = current.first_commit if current else ""
+    first = current.first_commit if current else first_commit
     latest = current.latest_commit if current else ""
     author = current.latest_commit_author if current else ""
     changed = False

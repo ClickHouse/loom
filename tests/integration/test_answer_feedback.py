@@ -183,19 +183,27 @@ async def test_the_asker_labels_the_run_and_a_newer_label_replaces_the_earlier(
         return rows if [r["label"] for r in rows] == ["", "correct"] else []
 
     stored, label = await eventually(labelled, description="the newer label to replace")
+    # The label shares its answer's time, so it stays in the run's partition and expires
+    # with it.
+    answered_ms = stored.pop("answered_ms")
+    assert answered_ms > 0 and label.pop("answered_ms") == answered_ms
     assert stored == {
         "kind": "answer",
         "labeler": "",
         "labeler_kind": "",
         "label": "",
+        "criteria": {},
         "note": "",
         "answer_sha256": answer.answer_sha256,
         "fingerprint": "",
         "namespaces_read": [w.home, w.read],
-        "cited": 1,
+        "citations": [cited.as_tuple()],
         "audience": "",
+        "closed_ms": 0,
+        "agent": "-",
         "namespace": w.home,
         "user_id": w.asker,
+        "session_id": "-",
         "actor": seeded["actor"],
         "source_class": "observed",
         "retention_days": RETENTION_DAYS,
@@ -206,13 +214,17 @@ async def test_the_asker_labels_the_run_and_a_newer_label_replaces_the_earlier(
         "labeler": w.asker,
         "labeler_kind": "person",
         "label": "correct",
+        "criteria": {},
         "note": "",
         "answer_sha256": answer.answer_sha256,
         "namespaces_read": [w.home, w.read],
-        "cited": 0,
+        "citations": [],
         "audience": "",
+        "closed_ms": 0,
+        "agent": "-",
         "namespace": w.home,
         "user_id": w.asker,
+        "session_id": "-",
         "actor": seeded["actor"],
         "source_class": "asserted",
         "retention_days": RETENTION_DAYS,

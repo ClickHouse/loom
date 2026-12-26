@@ -134,7 +134,7 @@ It answers the first of these that holds:
 | 4     | The owner's grants, read past every cache: viewer on the source and writer on the destination.                                                                                                                          | `owner_lost_access` |
 | 5     | Nothing more.                                                                                                                                                                                                           | `ok`                |
 
-Step 4 is the check every request goes through, made by `authz.claims_reach` on claims built for the owner: the owner's subject and org, no namespace and no role, issued at the consent. Nothing a token carries admits such claims: a grant does, under any spelling of the owner that the directory verifies, and so does the rule that opens an org-readable repository to the members of its org, as for any request. A read that fails in steps 2 to 4 answers `unverified`, never a refusal that names a cause: an outage is a retry.
+Step 4 is the caller's own check a request takes, made by `authz.claims_reach` on claims built for the owner: the owner's subject and org, no namespace and no role, issued at the consent. Nothing a token carries admits such claims: a grant does, under any spelling of the owner that the directory verifies, and so does the rule that opens an org-readable repository to the members of its org, as for any request. A read that fails in steps 2 to 4 answers `unverified`, never a refusal that names a cause: an outage is a retry.
 
 A save asks for the owner's standing when it stores a new consent time, whatever `enabled` says: a `schedule_hours` of 1 to 720 whose interval or revision differs from the stored schedule. The consent time is the time of the save, to the second, so a revocation cutoff before it does not refuse an owner who signed in again since. Any answer but `ok` stores nothing, the rest of the body included, and the refusal carries the answer as `reason` in its detail:
 
@@ -162,7 +162,7 @@ Then it reads memory three times: the candidates, the destination's rows at thei
 
 ### Candidates
 
-One statement reads the source: the live memories of `from_namespace` that meet every condition, are filed under no user and lie inside the caller's read scope, ordered by key, agent and session. At most 1,000 are evaluated. When more match, the answer says `truncated: true` and covers the first 1,000. Under the Postgres memory authority each row read is replaced by the authority's head, and a head that no longer meets the conditions is dropped.
+One statement reads the source: the live memories of `from_namespace` that meet every condition, are filed under no user and lie inside the caller's read scope and label scope, ordered by key, agent and session. A memory of the source whose removal lapsed for the caller is no candidate, as for a missing memory, so no answer names it. A memory of the source's derived shadow is never one: a rule never copies it, and the worker's scheduled run, which has no caller, reads none, so every run counts the same memories ([labels](labels.md#columns)). At most 1,000 are evaluated. When more match, the answer says `truncated: true` and covers the first 1,000. Under the Postgres memory authority each row read is replaced by the authority's head, and a head that no longer meets the conditions is dropped.
 
 A memory filed under a user (`user_id` other than `-`) is never a candidate: its copy would be filed under no user, outside that user's erasure.
 
@@ -192,7 +192,7 @@ A match selects a memory for a proposal. It approves nothing and grants nothing.
 
 ### Exclusions
 
-A candidate that a rule never copies is reported `refused`, with the first code that applies:
+A candidate that a rule never copies is reported `refused`, with the first code that applies. An excluded candidate is refused before the bound of undecided proposals counts the new matches, so it takes none of the rule's 25 slots:
 
 | Code              | The source memory                                                                                                                                            |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -271,7 +271,7 @@ The evaluation is the preview's. A rule that selects more than 1,000 memories is
 
 Each `would_apply` candidate is written by itself, in candidate order, through the function `memory.copy_to` builds its row with. Before the write:
 
-1. The source memory is read again in the read scope of the run: the caller's for the owner's run, the whole namespace for a run with nobody present. A source that is gone, holds another text, is now excluded or no longer meets the conditions is `refused` with `changed`.
+1. The source memory is read again in the read scope of the run: the caller's for the owner's run, the whole namespace for a run with nobody present. A source that is gone, or another row than the one evaluated (another id, or the same id in the source's shadow), is `refused` with `changed`, and so is one that holds another text, is now excluded or no longer meets the conditions.
 2. The copy's label is computed from the source row ([the copy's label](#the-copys-label)). A label that cannot be stored refuses the write.
 3. The heads at the copy's identity under both names are read with sequential consistency and judged again by the outcome table. An outcome that writes nothing is the row's outcome.
 4. The destination's blacklist is applied to the value.
@@ -285,13 +285,13 @@ The insert holds the key to the head it read under the name it stores the copy i
 
 ### The copy's label
 
-A run's copy carries no label column of its source's as stored: it computes its own, as a workload's write that cites the source row would (`labels.label_for_copy`, [labels](labels.md#lapsed-removals)). Its evidence is the source namespace and the namespaces its default label names, every entry of the source row's label, and the namespace of every removal the row carries, lapsed or not. The removal rules of the destination decide what becomes a removal: a namespace its default label names, one granted to the public, or one granted to everyone in the org while the public does not reach the destination.
+A run's copy carries no label column of its source's as stored: it computes its own (`labels.label_for_copy`, [labels](labels.md#lapsed-removals)). The rule runs on its owner's standing, whoever asked for the run, so the copy is labelled as the owner's `memory.copy_to` of the source row would be: under the person rules, with the destination's facts as the owner's `memory.set` reads them. Its evidence is every entry of the source row's label, the namespace of every removal the row carries, lapsed or not, and the namespaces the source's default label names. The source namespace itself joins them only where the destination labels people's writes (`label_person_writes`); elsewhere the owner's own reach of the source stands in for it, as for any write of theirs. The removal rules of the destination decide what becomes a removal: a namespace its default label names, one granted to the public, or one granted to everyone in the org while the public does not reach the destination.
 
-- A copy whose label names no namespace is stored in the destination with the removals it computed.
-- A copy whose label names a namespace is stored in the destination's derived shadow with its label columns, after its label set and removal entries are written. A reader of the destination who cannot read every namespace of the label, the source among them unless a removal rule drops it, is not served the copy, in the proposals listing or by key.
+- A copy whose label names no namespace is stored in the destination with the removals it computed. A copy of an unlabelled row of a namespace with no default label, into a destination that does not label people's writes, is such a copy: it is served to the destination's readers and reviewers as any proposal there.
+- A copy whose label names a namespace is stored in the destination's derived shadow with its label columns, after its label set and removal entries are written. A reader of the destination who cannot read every namespace of the label is not served the copy, in the proposals listing or by key.
 - A label that names an access mirror, or more namespaces than `write_label_max_namespaces`, cannot be stored: the row is `refused` with `derived_from_mirror` or `label_too_wide`.
 
-`memory.copy_to` and `memory.cross_promote` compute their copy's label the same way, as the caller's write into the destination: under its writer rules and the destination's facts as its `memory.set` reads them. A person's own reach stands in for what it reads where the destination does not label people's writes, so a person's copy there leaves the source namespace itself out; every other copy, a bot's among them, names it. What a reader of the row needs beside it always travels.
+`memory.copy_to` and `memory.cross_promote` compute their copy's label the same way, as the caller's write into the destination: under its writer rules and the destination's facts as its `memory.set` reads them. A person's copy leaves the source namespace itself out where the destination does not label people's writes; every other copy, a bot's among them, names it. What a reader of the row needs beside it always travels.
 
 Each written copy leaves a `memory.copy_to` audit row with the source and copy ids, `proposed: true`, `copy_rule: <rule_id>@<revision>`, the run's `trigger`, `executed_as` (the copy's `source_trace`) and `authorized_by` (the owner). The run's own audit row lists the same copies.
 

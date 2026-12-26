@@ -746,10 +746,13 @@ export function noteLineSpans(sessionId, turns, view, { env = process.env } = {}
 
 /** Whether recall and file context skip `event` of this payload: a
  *  `loom: no-recall` prompt, a switch-only prompt, the prompt a pending
- *  no-recall is bound to, and the tool calls before the next prompt. */
+ *  no-recall is bound to, and the tool calls before the next prompt. The
+ *  launcher hands a prompt on without its switch line and says so
+ *  (`loom_no_recall`). */
 export function noRecallNow(payload, view, event) {
   const nr = view.noRecall;
   if (event === "UserPromptSubmit") {
+    if (payload?.loom_no_recall === true) return true;
     const sw = parseSwitch(payload?.prompt);
     if (sw.kind === "no-recall" || (sw.kind && !sw.rest)) return true;
     if (sw.kind) return false;

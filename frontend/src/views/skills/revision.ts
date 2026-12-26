@@ -40,7 +40,7 @@ export const lowerFirst = (line: string) => line.charAt(0).toLowerCase() + line.
 /** The page's word for each state of a revision, and what the two less plain ones mean. A
  *  rejected revision reads "Sent back", as the button that rejects it does. */
 const REVISION_STATE: Record<string, { label: string; means?: string }> = {
-  draft: { label: "Waiting for review" },
+  draft: { label: "Draft" },
   published: { label: "Published" },
   rejected: { label: "Sent back" },
   superseded: { label: "Superseded", means: "Replaced by a newer published revision." },
@@ -56,7 +56,7 @@ export function revisionState(state: string): { label: string; means?: string } 
  *  that was sent back, which the server's notice calls rejected. The rest stands as the
  *  server wrote it: what the namespace token in the text names is said nowhere else. */
 export function revisionNotice(detail: SkillDetail): string {
-  return detail.notice.replace(/^(Revision \d+) was rejected:/, "$1 was sent back:");
+  return detail.notice.replace(/^(Revision \d+) was rejected\b/, "$1 was sent back");
 }
 
 /** The page's word for each act of a skill's history. */
@@ -123,11 +123,9 @@ export interface Lineage {
 export function lineageLine(detail: SkillDetail): Lineage | null {
   const original = detail.forked_from ?? null;
   if (original === null)
-    return detail.forked
-      ? { lead: "A fork. The original is in a namespace you cannot read.", original, changed: false }
-      : null;
+    return detail.forked ? { lead: "The original is in a namespace you cannot read.", original, changed: false } : null;
   const changed = detail.content_sha256 !== original.content_sha256;
-  return { lead: changed ? "Changed since it was forked from" : "Forked from", original, changed };
+  return { lead: changed ? "Changed since it was copied from" : "Copied from", original, changed };
 }
 
 /** The single user of a server only this machine reaches, with sign-in off: the one person
@@ -164,16 +162,17 @@ export function reviewLine(whoami: WhoAmI | null, namespace: string): string {
   if (signInOff(whoami)) return STAYS_DRAFT;
   if (singleUser(whoami))
     return "You publish this draft yourself: this server has one user, so no other administrator reviews it.";
-  return `The revision becomes visible to the writers of ${namespace}. It is served once an administrator of ${namespace}, signed in as a person, publishes it.`;
+  return `Writers in ${namespace} can review the draft. An administrator can publish it or approve it so you can publish it yourself.`;
 }
 
 /** The toast of a save that stored a draft, after `lead` ("Saved revision 2 of x as a
  *  draft"): it is not served yet, and who may publish it, as the server answered it. */
 export function draftSavedLine(lead: string, answer: SkillSaveResponse, namespace: string): string {
-  if (answer.self_publish) return `${lead}, not served yet. You can publish it now.`;
   const names = (answer.publishers ?? []).map(displaySubject);
+  if (answer.self_publish && names.length === 0) return `${lead}, not served yet. You can publish it now.`;
   if (names.length > 0) {
     const either = names.length > 1 ? `${names.slice(0, -1).join(", ")} or ${names.at(-1)}` : names[0];
+    if (answer.self_publish) return `${lead} in the review queue. You or ${either} can publish it.`;
     return `${lead}, not served yet; ${either} can publish it.`;
   }
   const none = noPublisherLine(answer.no_publisher, namespace);

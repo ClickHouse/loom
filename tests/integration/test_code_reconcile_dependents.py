@@ -502,3 +502,308 @@ async def test_a_cli_heal_killed_before_its_dependents_leaves_them_to_the_next_r
     )
     assert await _declined(repo, cfg, "src/caller0.cpp") == [], "the declined site is retired"
     assert await dependents.read_owed(repo, cfg.org, cfg.namespace) == {}
+
+
+def _reexport_files(lang: str, target: str) -> dict[str, bytes]:
+    if lang == "py":
+        return {
+            "src/lib/a.py": b"def save():\n    return 1\n",
+            "src/lib/b.py": b"def save():\n    return 2\n",
+            "src/lib/__init__.py": f"from .{target} import save as save\n".encode(),
+            "src/app.py": b"from lib import save\n\ndef run():\n    return save()\n",
+        }
+    return {
+        "src/lib/a.ts": b"export function save() { return 1 }\n",
+        "src/lib/b.ts": b"export function save() { return 2 }\n",
+        "src/lib/index.ts": f'export {{ save }} from "./{target}";\n'.encode(),
+        "src/app.ts": b'import { save } from "./lib";\nexport function run() { return save() }\n',
+    }
+
+
+async def _importer_edges(repo: Any, cfg: Any, path: str, target: str) -> set[tuple[Any, ...]]:
+    """The live graph, excluding write times and the revision of each unchanged edge."""
+    rows = await repo.live_edges_for_path(cfg.org, cfg.namespace, path, "treesitter")
+    assert [r["to_qualified_name"] for r in rows if r["edge_kind"] == "calls"] == [
+        f"src.lib.{target}::save"
+    ]
+    assert await _declined(repo, cfg, path) == []
+    fields = (*_EDGE_FIELDS[:-1], "from_symbol_id")
+    return {tuple(row[key] for key in fields) for row in rows}
+
+
+@pytest.mark.parametrize("lang", ["ts", "py"])
+async def test_repointing_a_reexport_matches_a_clean_index_and_survives_a_revert(
+    env,
+    monkeypatch: pytest.MonkeyPatch,
+    lang: str,
+) -> None:
+    from dataclasses import replace
+
+    from server.code.app.index import dependents
+    from server.code.app.index.pass_budget import git_text_source
+    from server.settings import settings
+
+    repo, cfg, work, embedder = env
+    monkeypatch.setattr(settings, "code_reconcile_interval_seconds", 0)
+    first_files = _reexport_files(lang, "a")
+    caller = f"src/app.{lang}"
+    first = _commit(work, first_files)
+    with git_text_source(cfg.git_dir, first):
+        await _index(repo, cfg, embedder, first, list(first_files))
+    original = await _importer_edges(repo, cfg, caller, "a")
+
+    # The only changed file forwards a name. Both declarations and the caller stay put.
+    final_files = _reexport_files(lang, "b")
+    head = _commit(work, final_files)
+    clean = replace(cfg, namespace=f"{cfg.namespace}-clean")
+    with git_text_source(cfg.git_dir, head):
+        await _index(repo, clean, embedder, head, list(final_files))
+    expected = await _importer_edges(repo, clean, caller, "b")
+    result = await _reconcile(repo, cfg, head)
+    assert await _importer_edges(repo, cfg, caller, "b") == expected
+    assert (result.healed, result.dependents_reingested) == (1, 1)
+
+    revert = _commit(work, first_files)
+    monkeypatch.setattr(settings, "code_ingest_dependents_max_files", 0)
+    queued = await _reconcile(repo, cfg, revert)
+    assert (queued.dependents_reingested, queued.dependents_queued) == (0, 1)
+    assert (await dependents.read_pending(repo, cfg.org, cfg.namespace))[0] == [caller]
+    assert await _importer_edges(repo, cfg, caller, "b") == expected
+    drained = await _reconcile(repo, cfg, revert)
+    assert drained.dependents_drained == 1
+    assert (await dependents.read_pending(repo, cfg.org, cfg.namespace))[0] == []
+    assert await _importer_edges(repo, cfg, caller, "a") == original
+    assert await _importer_edges(repo, clean, caller, "b") == expected
+
+
+async def test_same_line_ranges_follow_an_edit_and_retire_with_their_key(env: Any) -> None:
+    repo, cfg, work, embedder = env
+    path = "src/shape.py"
+    header = b"def double(x): return x + x\ndef f():\n    "
+    for count, expression in (
+        (2, b"double(1); double(2); missing(1); missing(2)"),
+        (1, b"double(3); missing(3)"),
+        (0, b"pass"),
+    ):
+        source = header + expression + b"\n"
+        sha = _commit(work, {path: source})
+        await _index(repo, cfg, embedder, sha, [path])
+        scope = (cfg.org, cfg.namespace)
+        calls = [
+            e
+            for e in await repo.live_edges_for_path(*scope, path, "treesitter")
+            if e["edge_kind"] == "calls"
+        ]
+        misses = await repo.live_call_misses_for_path(*scope, path)
+        assert len(calls) == len(misses) == int(bool(count))
+        if count:
+            edge, miss = calls[0], misses[0]
+            for row, target in ((edge, b"double"), (miss, b"missing")):
+                assert _text(row["indexed_commit"]) == sha
+                assert len(row["site_ranges"]) == count
+                assert all(
+                    source[a:b].startswith(target + b"(") and source[b - 1 : b] == b")"
+                    for a, b in row["site_ranges"]
+                )
+            assert (await repo.live_edges_for_paths(*scope, [path], "treesitter"))[path][0][
+                "site_ranges"
+            ] == edge["site_ranges"]
+            assert (await repo.live_call_misses_for_paths(*scope, [path]))[path][0][
+                "site_ranges"
+            ] == miss["site_ranges"]
+            totals = await repo.callee_site_counts(
+                *scope, [edge["from_symbol_id"]], min_confidence=0.5, limit=5
+            )
+            assert totals == {edge["to_symbol_id"]: count}
+            assert not await repo.live_edges_for_path(
+                cfg.org, cfg.namespace + "-other", path, "treesitter"
+            )
+
+
+async def test_line_only_writer_and_two_tiers_share_one_site_count(env: Any) -> None:
+    from server.code.store.index.rows import build_row
+    from server.core.ch import get_client
+
+    repo, cfg, _, _ = env
+    scope = (cfg.org, cfg.namespace)
+    common = dict(
+        org=cfg.org,
+        namespace=cfg.namespace,
+        from_symbol_id="source",
+        to_symbol_id="sink",
+        path="src/old.py",
+        line=2,
+        from_qualified_name="source",
+        to_qualified_name="sink",
+        indexed_commit="e" * 40,
+    )
+
+    async def count() -> int:
+        totals = await repo.callee_site_counts(*scope, ["source"], min_confidence=0.5, limit=1)
+        return int(totals.get("sink", 0))
+
+    # A writer that predates site ranges omits the column on the wire.
+    legacy = build_row("code_edges", **common, tier="scip")
+    legacy.pop("site_ranges")
+    await get_client().insert("loom.code_edges", [legacy])
+    assert await count() == 1
+    parser = build_row("code_edges", **common, site_ranges=[(12, 18), (20, 26)])
+    await repo.insert_rows("code_edges", [parser])
+    assert await count() == 2
+    await repo.insert_rows("code_edges", [repo.tombstone_of("code_edges", parser)])
+    assert await count() == 1
+    await repo.insert_rows("code_edges", [repo.tombstone_of("code_edges", legacy)])
+    assert await count() == 0
+
+
+async def test_grouped_miss_rechecks_each_qualifier_against_a_clean_index(env: Any) -> None:
+    from dataclasses import replace
+
+    repo, cfg, work, embedder = env
+    path, lib = "src/run.cpp", "src/lib.cpp"
+    source = b"void run() { Alpha::invoke(); Beta::invoke(); }\n"
+    first = _commit(work, {lib: _LIB, path: source})
+    await _index(repo, cfg, embedder, first, [lib, path])
+    (miss,) = await repo.live_call_misses_for_path(cfg.org, cfg.namespace, path)
+    assert miss["call_text"] == "Alpha::invoke"
+    assert len(miss["site_ranges"]) == 2
+    head = _commit(work, {lib: b"namespace Alpha {\nvoid invoke() {}\n}\n"})
+    await _reconcile(repo, cfg, head)
+    clean = replace(cfg, namespace=f"{cfg.namespace}-clean")
+    await _index(repo, clean, embedder, head, [lib, path])
+    for ns in (clean.namespace, cfg.namespace):
+        (missing,) = await repo.live_call_misses_for_path(cfg.org, ns, path)
+        assert missing["call_text"] == "Beta::invoke"
+        assert missing["site_ranges"] == [(30, 44)]
+        (bound,) = [
+            e
+            for e in await repo.live_edges_for_path(cfg.org, ns, path, "treesitter")
+            if e["edge_kind"] == "calls"
+        ]
+        assert bound["to_qualified_name"] == "Alpha::invoke"
+        assert bound["site_ranges"] == [(13, 28)]
+
+
+async def test_jsx_reference_and_calls_keep_one_stable_row(env: Any) -> None:
+    repo, cfg, work, embedder = env
+    path = "src/app.tsx"
+    source = (
+        b"function Label() {return null;}\nfunction App() { Label(); Label(); return <Label/>; }\n"
+    )
+    head = _commit(work, {path: source})
+    versions = []
+    for _ in range(2):
+        await _index(repo, cfg, embedder, head, [path])
+        (bound,) = [
+            e
+            for e in await repo.live_edges_for_path(cfg.org, cfg.namespace, path, "treesitter")
+            if e["edge_kind"] == "calls"
+        ]
+        assert [source[a:b] for a, b in bound["site_ranges"]] == [b"Label()", b"Label()"]
+        versions.append(bound["max_version"])
+    assert versions[0] == versions[1]
+
+
+async def test_many_edges_in_one_path_do_not_hide_another_importer(env: Any) -> None:
+    from server.code.store.index.rows import build_row
+
+    repo, cfg, _, _ = env
+    scope = cfg.org, cfg.namespace
+    rows = [
+        build_row(
+            "code_edges",
+            org=cfg.org,
+            namespace=cfg.namespace,
+            edge_kind="includes",
+            from_symbol_id="file",
+            to_symbol_id="lib",
+            path="src/first.ts" if i <= 5000 else "src/last.ts",
+            line=i,
+            indexed_commit="d" * 40,
+        )
+        for i in range(1, 5002)
+    ]
+    await repo.insert_rows("code_edges", rows)
+    live = await repo.live_edges_to_symbols(*scope, ["lib"], edge_kinds=["includes"])
+    assert {row["path"] for row in live} == {"src/first.ts", "src/last.ts"}
+    assert len(live) == 2
+    await repo.insert_rows("code_edges", [repo.tombstone_of("code_edges", rows[-1])])
+    assert (
+        await repo.live_edges_to_symbols(
+            *scope, ["lib"], edge_kinds=["includes"], after="src/first.ts"
+        )
+        == []
+    )
+
+
+async def test_an_interrupted_repair_past_the_queue_limit_matches_a_clean_index(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dataclasses import replace
+
+    from server.code.app.index import dependents, ingest_pass
+    from server.code.app.index.pass_budget import CodeIngestResult, git_text_source
+    from server.settings import settings
+
+    repo, cfg, work, embedder = env
+    monkeypatch.setattr(settings, "code_reconcile_interval_seconds", 0)
+    monkeypatch.setattr(settings, "code_ingest_dependents_max_files", 1)
+    monkeypatch.setattr(settings, "code_ingest_dependents_pending_max", 1)
+    monkeypatch.setattr(settings, "code_reconcile_heal_per_pass", 1)
+    files = _reexport_files("ts", "a")
+    body = files.pop("src/app.ts")
+    callers = [f"src/app{i}.ts" for i in range(4)]
+    files.update(dict.fromkeys(callers, body))
+    first = _commit(work, files)
+    with git_text_source(cfg.git_dir, first):
+        await _index(repo, cfg, embedder, first, list(files))
+    for path in callers:
+        await _importer_edges(repo, cfg, path, "a")
+
+    files["src/lib/index.ts"] = _reexport_files("ts", "b")["src/lib/index.ts"]
+    head = _commit(work, files)
+    clean = replace(cfg, namespace=f"{cfg.namespace}-clean")
+    with git_text_source(cfg.git_dir, head):
+        await _index(repo, clean, embedder, head, list(files))
+    result = await _reconcile(repo, cfg, head)
+    assert (result.dependents_reingested, result.dependents_queued) == (1, 1)
+    assert (await _reconcile(repo, cfg, head)).dependents_drained == 1
+
+    async def interrupted(*_a: Any, **_kw: Any) -> None:
+        raise _Killed
+
+    with monkeypatch.context() as m:
+        m.setattr(dependents, "reextract_paths", interrupted)
+        m.setattr(settings, "code_reconcile_enabled", False)
+        with pytest.raises(_Killed):
+            await ingest_pass._drain_pending_unscheduled(repo, cfg, head, CodeIngestResult())
+    for _ in range(2):
+        assert (await _reconcile(repo, cfg, head)).dependents_drained == 1
+    assert (await _reconcile_detail(repo, cfg))["dependents_scans"] == 0
+    assert (await _reconcile(repo, cfg, head)).dependents_drained == 0
+    for path in callers:
+        expected = await _importer_edges(repo, clean, path, "b")
+        assert await _importer_edges(repo, cfg, path, "b") == expected
+
+
+async def test_a_full_closure_read_repairs_the_remaining_callers(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.settings import settings
+
+    repo, cfg, work, embedder = env
+    callers = [f"src/caller{i}.cpp" for i in range(3)]
+    files = {"src/lib.cpp": _LIB} | {path: _caller(i) for i, path in enumerate(callers)}
+    first = _commit(work, files)
+    await _index(repo, cfg, embedder, first, list(files))
+    monkeypatch.setattr(settings, "code_closure_repair_max_sites", 1)
+
+    head = _commit(work, {"src/lib.cpp": _LIB_HELPER})
+    result = await _reconcile(repo, cfg, head)
+    assert result.closure_resolved == 1
+    assert result.dependents_reingested == 2
+    helper = await _helper_id(repo, cfg)
+    for path in callers:
+        (edge,) = await _edges_to(repo, cfg, path, helper)
+        assert _text(edge["indexed_commit"]) == head
+        assert await _declined(repo, cfg, path) == []

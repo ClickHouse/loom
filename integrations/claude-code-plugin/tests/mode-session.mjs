@@ -162,15 +162,17 @@ export function runHook(hook, plugin, env, cwd, stdin) {
   });
 }
 
-/** Every detached job is done and the stub has heard nothing for half a second. */
-async function settled(box, server, timeoutMs = 45000) {
+/** Every detached job of the sessions in `tmp` is done, and `requests()`, how many the stub
+ *  has had, has not changed for half a second. */
+export async function settled(tmp, requests, timeoutMs = 45000) {
   const deadline = Date.now() + timeoutMs;
   let seen = -1;
   let quietSince = 0;
   for (;;) {
-    const jobs = fs.readdirSync(box.tmp).filter((name) => JOB_RE.test(name));
-    const quiet = jobs.length === 0 && server.ops.length === seen;
-    seen = server.ops.length;
+    const jobs = fs.readdirSync(tmp).filter((name) => JOB_RE.test(name));
+    const heard = requests();
+    const quiet = jobs.length === 0 && heard === seen;
+    seen = heard;
     if (!quiet) quietSince = 0;
     else if (!quietSince) quietSince = Date.now();
     if (quietSince && Date.now() - quietSince >= 500) return;
@@ -368,11 +370,11 @@ export async function runSession({
       });
       await fire("Stop", { stop_hook_active: false, last_assistant_message: reply });
       // Let the detached prompt and recording jobs finish before the next prompt or the run's close.
-      await settled(box, server);
+      await settled(box.tmp, () => server.ops.length);
       rounds.push(server.requests.slice(from).filter((q) => q.op !== "health"));
     }
     await fire("SessionEnd", { reason: "exit" });
-    await settled(box, server);
+    await settled(box.tmp, () => server.ops.length);
     return {
       // A bug report's reads of the command conventions row and of the command
       // cost row are left out of `ops`: they are not sent on Windows

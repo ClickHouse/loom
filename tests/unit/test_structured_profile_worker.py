@@ -4,6 +4,7 @@ which orgs and users it passes over, and what it never writes."""
 from __future__ import annotations
 
 import json
+import re
 import sys
 from collections.abc import Callable, Iterator
 from typing import Any
@@ -34,6 +35,10 @@ _SCHEMA_JSON = ps.stored_form(
 
 def _schema(org: str, ns: str) -> w.ActiveSchema:
     return w.ActiveSchema(org=org, namespace=ns, props=_PROPS, sha256="h" * 64)
+
+
+# A fact's namespace and label columns as `profile_sources.user_facts` reads them: plain.
+_PLAIN = {"namespace": "ns", "label_set_id": 0, "reach_removed": []}
 
 
 def _row(org: str, ns: str, schema_json: str = _SCHEMA_JSON) -> dict[str, Any]:
@@ -104,7 +109,6 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
     w._namespace_backoff.clear()
     w._refused.clear()
     w._scans.clear()
-    pass_context.clear()
 
 
 def _cfg(only: tuple[str, str] | None = None) -> w.StructuredProfileConfig:
@@ -224,6 +228,42 @@ async def test_a_slow_pass_stops_taking_users_halfway_to_its_deadline(
     await w.run_pass(_cfg(("o2", "a")))
     assert world["built"][2:] == [("o2", "a", "u2"), ("o2", "a", "u3")]
     assert world["scans"] == 1
+
+
+@pytest.mark.asyncio
+async def test_none_taking_effect_mid_pass_builds_no_more_and_records_no_failure(
+    world: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    settings_override: Callable[..., None],
+) -> None:
+    from server.llm import client as llm_client
+
+    real_build = w.build_profile
+
+    async def build(schema: w.ActiveSchema, user_id: str) -> int | None:
+        if user_id == "u1" and not settings.llm_disabled():
+            # A configuration that sets none is applied during this build: its model
+            # step asks a factory, which refuses. A build under none that makes no model
+            # call (a user with no facts) would write.
+            monkeypatch.setattr(settings, "llm_provider", "none")
+            monkeypatch.setattr(settings, "llm_model", "")
+            llm_client.reset()
+            llm_client.get_llm_client()
+        return await real_build(schema, user_id)
+
+    monkeypatch.setattr(w, "build_profile", build)
+    settings_override(structured_profile_max_users_per_pass=5)
+    ctx = pass_context.begin("structured_profile")
+    result = await w.run_pass(_cfg(("o2", "a")))
+    assert world["built"] == [("o2", "a", "u0")]
+    # No failure, no wait: the refused user goes back with the others, for the next pass.
+    assert (result.errors, ctx.count, w._backoff) == (0, 0, {})
+    assert [b.user_id for b in w._scans[("o2", "a")].behind] == ["u1", "u2", "u3", "u4"]
+
+    # A pass under none takes no user, and the list stays as it is.
+    await w.run_pass(_cfg(("o2", "a")))
+    assert world["built"] == [("o2", "a", "u0")]
+    assert [b.user_id for b in w._scans[("o2", "a")].behind] == ["u1", "u2", "u3", "u4"]
 
 
 @pytest.mark.asyncio
@@ -350,8 +390,8 @@ def _one_user(
 
     async def user_facts(**kw: Any) -> list[dict[str, Any]]:
         return [
-            {"memory_id": "m1", "value": '"My tz is UTC."', "since": "2026-01-01"},
-            {"memory_id": "m2", "value": '"I speak en."', "since": "2026-01-02"},
+            {"memory_id": "m1", "value": '"My tz is UTC."', "since": "2026-01-01", **_PLAIN},
+            {"memory_id": "m2", "value": '"I speak en."', "since": "2026-01-02", **_PLAIN},
         ]
 
     async def ask(*a: Any) -> dict[str, Any]:
@@ -419,7 +459,7 @@ async def test_a_build_reads_only_the_facts_the_authority_serves(
     asked: list[Any] = []
 
     async def user_facts(**kw: Any) -> list[dict[str, Any]]:
-        return [{"memory_id": "m1", "value": '"My tz is UTC."', "since": "2026-01-01"}]
+        return [{"memory_id": "m1", "value": '"My tz is UTC."', "since": "2026-01-01", **_PLAIN}]
 
     async def ask(*a: Any) -> dict[str, Any]:
         asked.append(a)
@@ -766,6 +806,7 @@ async def test_an_answer_cut_off_at_the_cap_is_refused_not_retried(
     refusal held until the user's memories or the schema change, never a backoff."""
     from server.llm import customer
     from server.llm.client import LLMResult
+    from server.settings.budgets import llm_max_tokens
 
     class CutOff:
         async def complete(self, system: str, user: str, max_tokens: int = 1024, **kw: Any) -> Any:
@@ -774,13 +815,16 @@ async def test_an_answer_cut_off_at_the_cap_is_refused_not_retried(
     monkeypatch.setattr(settings, "structured_profile_model", "")
     monkeypatch.setattr(w.llm_client, "get_llm_client", CutOff)
     monkeypatch.setattr(w, "emit_worker_cost_event_for", lambda **kw: None)
-    with customer.for_org("o"), pytest.raises(w.CutOff):
+    cap = llm_max_tokens("structured_profile") + ps.answer_tokens(_PROPS)
+    # The error names the cap the worker asked for; the client may send another.
+    said = f"the answer was cut off at the client's output cap (the worker asked for {cap} tokens)"
+    with customer.for_org("o"), pytest.raises(w.CutOff, match=f"^{re.escape(said)}$"):
         await w._ask("o", "n", _PROPS, "- [2026-01-01] My tz is Europe/Berlin.")
 
     written = _one_user(monkeypatch)
 
     async def ask(*a: Any) -> dict[str, Any]:
-        raise w.CutOff("the answer was cut off at 32 tokens")
+        raise w.CutOff(said)
 
     monkeypatch.setattr(w, "_ask", ask)
     with pytest.raises(w.Refused, match="cut off"):

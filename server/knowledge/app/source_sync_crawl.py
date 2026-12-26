@@ -76,7 +76,7 @@ async def observe(
         if not listing.whole or listing.lost_item or listing.walk_cut:
             raise ValueError("crawl listing is incomplete")
         for note in listing.notes:
-            mirror_sync._note(result, note)
+            mirror_sync.note(result, note)
         if not await sync._items_visible(token, source.items, result, run.budget.exhausted):
             if sync.TurnMark.PASS_BOUND in result.marks:
                 raise TimeoutError("crawl union exceeds the pass budget")
@@ -124,7 +124,7 @@ async def _read_permissions(
             raise
         except gdrive.VendorError:
             file["permissions"] = None
-            mirror_sync._note(result, "permissions: a file's list could not be read")
+            mirror_sync.note(result, "permissions: a file's list could not be read")
         permissions_of[seen] = file["permissions"]
         await token.check()
         await asyncio.sleep(mirror_sync.PERMISSIONS_PACE_S)
@@ -135,7 +135,10 @@ async def turn(
     state: dict[str, str],
     run: sync.Pass,
 ) -> sync.TurnResult:
-    """Publish only a complete observation under the exact retained registration."""
+    """Publish only a complete observation under the exact retained registration. A
+    rolling source's due copies are derived again as the listing reaches them
+    (`sync.rolling_turn`), and the versions below each address the turn wrote are purged
+    (`sync.purging`)."""
     set_query_tag("knowledge.crawl.sync")
     # The pass stops new work at its budget; the authority lasts a little longer, so the
     # checks that close a cut turn and its listing guard still run.
@@ -146,7 +149,7 @@ async def turn(
     )
     asked = json_object(state.get("detail", ""))
     known = await mirrors.live_mirror(source.org, source.namespace)
-    detail = await mirror_sync._own_state(source, known, asked)
+    detail = await mirror_sync.own_state(source, known, asked)
     result = sync.TurnResult(full=bool(detail.get("full")) or sync.full_due(detail))
     sync.start_waits(result, detail)
     observations: dict[str, items.Listing] = {}
@@ -182,22 +185,26 @@ async def turn(
             still_current=functools.partial(sync.require_current, source),
         )
         if mirror != known:
-            detail = await mirror_sync._own_state(source, "", asked)
+            detail = await mirror_sync.own_state(source, "", asked)
             result.full = bool(detail.get("full")) or sync.full_due(detail)
             sync.start_waits(result, detail)
         source = dataclasses.replace(source, mirror=mirror)
         result.mirror = mirror
-        async with private_sync.mirror_costs(source.org, mirror, sync.WORKER):
-            await _publish(
-                source,
-                authority,
-                expansion,
-                files,
-                observations,
-                started,
-                run,
-                result,
-            )
+        await sync.rolling_turn(source, detail, result)
+        async with private_sync.mirror_costs(
+            source.org, mirror, sync.WORKER, source_id=source.source_id
+        ):
+            async with sync.purging(source, result):
+                await _publish(
+                    source,
+                    authority,
+                    expansion,
+                    files,
+                    observations,
+                    started,
+                    run,
+                    result,
+                )
     return result
 
 
@@ -239,34 +246,42 @@ async def _publish(
     result: sync.TurnResult,
 ) -> None:
     result.documents_seen = len(files)
+    # The union is complete: a removed revision of a file it lacks says nothing any more.
+    revisions = {file.id: str(file.metadata.get("modifiedTime") or "") for file in files}
+    sync.prune_expired(result, revisions, trusted=True)
     # A head ClickHouse does not have yet is not among the copies read, so one owed when
     # they are read leaves the listing vouching for nothing.
     suffix = mirror_uri_suffix(source.source_id)
     owed = await documents.publications_owed(source.org, source.mirror, suffix)
     with sequential_reads():
         copies = await store.every_copy(source.org, *home(source))
+    await sync.mark_refetch(source, copies)
     stored = sync.index_with_room(result, copies)
     people = {person.id: person for person in expansion.people}
+    # Newest first, as every kind's turn writes: a turn cut at its bound leaves the oldest.
     listed = {
-        mirror_uri(sync.source_uri_of(file.metadata), source.source_id): file for file in files
+        mirror_uri(sync.source_uri_of(file.metadata), source.source_id): file
+        for file in sync.newest_first(files, key=lambda f: f.metadata)
     }
     # Narrow every old ACL before fresh content or a complete-listing proof can land,
     # against the list the storage authority holds, a commit not yet published included.
     held = {copy["source_uri"]: copy["access_json"] for copy in copies}
     held |= await documents.committed_lists(source.org, source.mirror, list(held))
-    if unwritten := await mirror_sync._write_lists(source, _changed_lists(copies, listed, held)):
+    if unwritten := await mirror_sync.write_lists(source, _changed_lists(copies, listed, held)):
         result.fail("failed", mirror_sync.unwritten_note(unwritten))
         return
     for uri, file in listed.items():
         prior = stored.get(file.id)
-        if (
-            prior is not None
-            and prior["source_revision"] == str(file.metadata.get("modifiedTime") or "")
-            and prior["source_uri"] == uri
+        revision = str(file.metadata.get("modifiedTime") or "")
+        if sync.unchanged_copy(prior, revision, uri) and not sync.rederive_due(
+            result, prior, uri, revision
         ):
-            # Unchanged: `sync_item` would skip it, so it needs no checkout or Drive grant.
+            # Unchanged, and not due to be derived again: `sync_item` would skip it, so it
+            # needs no checkout or Drive grant.
             result.waits.pop(file.id, None)
             continue
+        if sync.expired_skip(result, file.id, revision):
+            continue  # removed at its window's end in strict mode: no checkout either
         selected = tuple(people[person_id] for person_id in file.presenters)
         async with authority.using(selected):
             token = await authority.drive(selected[0])
@@ -282,6 +297,9 @@ async def _publish(
                 read_access=read_access,
             ):
                 break
+    # A dependency failure is charged or held before the turn's completeness decides what
+    # it retires and whether its listing is recorded, as in a mirrored folder turn.
+    await sync.resolve_uncharged(source, result)
     if run.budget.exhausted():
         result.mark(sync.TurnMark.PASS_BOUND, bound=CUT_TIME)
         return
@@ -302,10 +320,16 @@ async def _publish(
         return
     held_back = await documents.publications_owed(source.org, source.mirror, suffix) or owed
     if held_back:
-        mirror_sync._note(result, mirror_sync._HELD_BACK[held_back], first=True)
+        mirror_sync.note(result, mirror_sync._HELD_BACK[held_back], first=True)
         return
     async with crawl_authority.current(source).publication_guard(fresh=True):
-        await crawl_publication.groups(source, expansion, started, maximum=authority.bounds.groups)
+        await crawl_publication.groups(
+            source,
+            expansion,
+            started,
+            maximum=authority.bounds.groups,
+            cap=int(settings.knowledge_identity_max_groups_per_reader),
+        )
         await mirror_store.record_listing(
             source.org,
             source.mirror,

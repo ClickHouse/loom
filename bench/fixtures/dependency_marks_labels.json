@@ -1,0 +1,877 @@
+{
+ "seed": 0,
+ "size": 50,
+ "of": 145,
+ "marks": [
+  {
+   "repository": "https://github.com/golang/tools.git",
+   "agent": "history",
+   "memory_key": "commit/2c549680fcf7/0",
+   "path": "gopls/internal/golang/move_decl.go",
+   "symbol": "addImport",
+   "commit": "b960c4cb1af8e5626be487320337a54137473dca",
+   "language": "go",
+   "linked_code": [
+    {
+     "path": "gopls/internal/golang/move_decl.go",
+     "symbol": "gopls.internal.golang.golang::updateSrcDestImports"
+    }
+   ],
+   "worth_a_look": false,
+   "why": "addImport now takes several positions instead of one, which does not touch the note's point that imports of every source file of the moving declarations must be considered."
+  },
+  {
+   "repository": "https://github.com/golang/tools.git",
+   "agent": "history",
+   "memory_key": "commit/477e0ab10b91/0",
+   "path": "gopls/internal/filewatcher/filewatcher.go",
+   "symbol": "Watcher.isWatchedDir",
+   "commit": "5ac454bee4fa066a66c869c59088d24ba4055c68",
+   "language": "go",
+   "linked_code": [
+    {
+     "path": "gopls/internal/filewatcher/filewatcher.go",
+     "symbol": "gopls.internal.filewatcher.filewatcher::Watcher::convertEvent"
+    }
+   ],
+   "worth_a_look": false,
+   "why": "isWatchedDir reads its answer from another map under the same lock; convertEvent stays a plain conversion with concurrency left to its caller."
+  },
+  {
+   "repository": "https://github.com/ClickHouse/loom.git",
+   "agent": "history",
+   "memory_key": "commit/27dacb416022/0",
+   "path": "server/core/datetimes.py",
+   "symbol": "naive_utc_now_ms",
+   "commit": "bdae80013b1ea0e994302712037a3be9dfaa72a6",
+   "language": "python",
+   "linked_code": [
+    {
+     "path": "server/knowledge/app/writes.py",
+     "symbol": "server.knowledge.app.writes::store_edits"
+    }
+   ],
+   "worth_a_look": false,
+   "why": "The millisecond truncation moved into a helper with the same result, and the note is about when store_edits runs its effects."
+  },
+  {
+   "repository": "https://github.com/ClickHouse/loom.git",
+   "agent": "history",
+   "memory_key": "commit/d09f208eec2c/29",
+   "path": "server/auth/consent.py",
+   "symbol": "revoke",
+   "commit": "0b41bffd46dbddea964e1d7e3d020cc295664619",
+   "language": "python",
+   "linked_code": [
+    {
+     "path": "server/auth/consent.py",
+     "symbol": "server.auth.consent::revoke_each"
+    }
+   ],
+   "worth_a_look": true,
+   "why": "revoke now also ends group consents, whose key has an empty person and whose claim is per group, so the note's account of failures by (bot, person) pair stopping only that person's later consents no longer covers every key."
+  },
+  {
+   "repository": "https://github.com/golang/tools.git",
+   "agent": "history",
+   "memory_key": "commit/e46644d61437/0",
+   "path": "gopls/internal/golang/completion/format.go",
+   "symbol": "completer.item",
+   "commit": "b42ff969be2cd2364aaf8870b807712d7d224330",
+   "language": "go",
+   "linked_code": [
+    {
+     "path": "gopls/internal/golang/completion/deep_completion.go",
+     "symbol": "gopls.internal.golang.completion.completion::completer::addCandidate"
+    }
+   ],
+   "worth_a_look": false,
+   "why": "item now fills label details for display; which alias types get a function literal candidate in addCandidate is unchanged."
+  },
+  {
+   "repository": "https://github.com/golang/tools.git",
+   "agent": "history",
+   "memory_key": "commit/da29aa0c0940/1",
+   "path": "gopls/internal/golang/completion/completion.go",
+   "symbol": "completer.lexical",
+   "commit": "ba9339289d1cdbdc1ef619895e4c0456f0f6f5c6",
+   "language": "go",
+   "linked_code": [
+    {
+     "path": "gopls/internal/golang/completion/completion.go",
+     "symbol": "gopls.internal.golang.completion.completion::completer::collectCompletions"
+    }
+   ],
+   "worth_a_look": false,
+   "why": "lexical iterates a constraint's type set through a new helper; the inferSelector call and the inferred selector path the note describes are not touched."
+  },
+  {
+   "repository": "https://github.com/golang/tools.git",
+   "agent": "history",
+   "memory_key": "commit/3d7b5fba016c/0",
+   "path": "internal/modindex/index.go",
+   "symbol": "Read",
+   "commit": "8d57844e45f64edbd53d04aa3c3f884b35e4058f",
+   "language": "go",
+   "linked_code": [
+    {
+     "path": "internal/modindex/index.go",
+     "symbol": "internal.modindex.modindex::readIndexFrom"
+    }
+   ],
+   "worth_a_look": false,
+   "why": "Read now keeps a parsed index in memory and stores only a successful parse, so the bounds checks and the error of readIndexFrom hold as noted."
+  },
+  {
+   "repository": "https://github.com/ClickHouse/loom.git",
+   "agent": "history",
+   "memory_key": "commit/e44cb8d9e0a6/17",
+   "path": "server/memory/app/decision_cascade_acts.py",
+   "symbol": "_tombstone",
+   "commit": "863f8cea0a82e158bde02f2a86705f76d50767f8",
+   "language": "python",
+   "linked_code": [
+    {
+     "path": "server/memory/app/decision_cascade_acts.py",
+     "symbol": "server.memory.app.decision_cascade_acts::_leave_reads"
+    }
+   ],
+   "worth_a_look": false,
+   "why": "_tombstone runs the retirement of derived rows inside a marker for unjournalled writes; the note's statements on _leave_reads, the purge counts and the mutations stay true."
+  },
+  {
+   "repository": "https://github.com/golang/tools.git",
+   "agent": "history",
+   "memory_key": "commit/c05436a85a60/0",
+   "path": "gopls/internal/cache/load.go",
+   "symbol": "Snapshot.load",
+   "commit": "aaa2972921ea64d4aae07fc82773e937f31516af",
+   "language": "go",
+   "linked_code": [
+    {
+     "path": "gopls/internal/cache/snapshot.go",
+     "symbol": "gopls.internal.cache.cache::Snapshot::MetadataForFile"
+    }
+   ],
+   "worth_a_look": false,
+   "why": "load reads a file through ReadFile instead of FindFile, which has no bearing on the parameter added to MetadataForFile."
+  },
+  {
+   "repository": "https://github.com/ClickHouse/loom.git",
+   "agent": "history",
+   "memory_key": "commit/f68b5808dcc7/10",
+   "path": "server/observability/metrics.py",
+   "symbol": "_init_embed_input_instruments",
+   "commit": "5f331301a3da62c543666f36cfc07e6980e6af0c",
+   "language": "python",
+   "linked_code": [
+    {
+     "path": "server/observability/metrics.py",
+     "symbol": "server.observability.metrics::init_domain_metrics"
+    }
+   ],
+   "worth_a_look": false,
+   "why": "Only the description text of an embedding counter changed; the note is about how the audit instruments are grouped and about CLI help."
+  },
+  {
+   "repository": "https://github.com/ClickHouse/loom.git",
+   "agent": "history",
+   "memory_key": "commit/b8744e44347e/14",
+   "path": "server/cli/hygiene.py",
+   "symbol": "_document_people_left",
+   "commit": "9365c92d75f1ad20540a6febba3874df7188cd7a",
+   "language": "python",
+   "linked_code": [
+    {
+     "path": "server/cli/hygiene.py",
+     "symbol": "server.cli.hygiene::_re_verify_completed"
+    }
+   ],
+   "worth_a_look": false,
+   "why": "The document people check now reads the held scope again before its rewrites; the journal path, the quorum writes and the number of checks the note states are not changed by that."
+  },
+  {
+   "repository": "https://github.com/golang/tools.git",
+   "agent": "history",
+   "memory_key": "commit/dbca0bb22f13/3",
+   "path": "go/ssa/emit.go",
+   "symbol": "emitConv",
+   "commit": "02c9e4cb4c2fc8297ae9ea343a46e6f2da019f05",
+   "language": "go",
+   "linked_code": [
+    {
+     "path": "go/ssa/builder.go",
+     "symbol": "go.ssa.ssa::builder::compLit"
+    }
+   ],
+   "worth_a_look": false,
+   "why": "emitConv computes its conversion cases through type sets; the removal of isZero and storebuf from compLit is unaffected."
+  },
+  {
+   "repository": "https://github.com/ClickHouse/loom.git",
+   "agent": "history",
+   "memory_key": "commit/6d312ec1cdf4/9",
+   "path": "server/transport/mcp_schemas.py",
+   "symbol": "_fenced_fields",
+   "commit": "e2f075b4faa23e366ca7f07791649d425f6d97b7",
+   "language": "python",
+   "linked_code": [
+    {
+     "path": "server/transport/mcp_schemas.py",
+     "symbol": "server.transport.mcp_schemas::full_descriptor"
+    }
+   ],
+   "worth_a_look": false,
+   "why": "The set of names that count as fenced now comes from another constant, while the note speaks only of following references under a fenced field; close because the fields covered may differ, but the note lists none."
+  },
+  {
+   "repository": "https://github.com/ClickHouse/loom.git",
+   "agent": "history",
+   "memory_key": "commit/e1468a3dc5f2/0",
+   "path": "server/code/app/anchor_follow.py",
+   "symbol": "unparsed_after_cursor",
+   "commit": "3ca2f3e81ed8ed5d6a04c5740e910f78bc139bfb",
+   "language": "python",
+   "linked_code": [
+    {
+     "path": "server/code/app/anchor_follow.py",
+     "symbol": "server.code.app.anchor_follow::retry_unparsed"
+    }
+   ],
+   "worth_a_look": false,
+   "why": "Only the way the cursor's key is built changed; the deadline and parked path behaviour of retry_unparsed stays as noted."
+  },
+  {
+   "repository": "https://github.com/golang/tools.git",
+   "agent": "history",
+   "memory_key": "commit/e88c5a40c317/0",
+   "path": "internal/mcp/client.go",
+   "symbol": "paginate",
+   "commit": "82ee0fd1228b85b95daadd1901e83a9200d661e6",
+   "language": "go",
+   "linked_code": [
+    {
+     "path": "internal/mcp/client.go",
+     "symbol": "internal.mcp.mcp::ClientSession"
+    }
+   ],
+   "worth_a_look": false,
+   "why": "paginate's constraints were made unexported and a type parameter renamed; the session constraint the note asks for is a different one."
+  },
+  {
+   "repository": "https://github.com/ClickHouse/loom.git",
+   "agent": "history",
+   "memory_key": "commit/437d7c95dc8f/8",
+   "path": "server/core/governance_journal.py",
+   "symbol": "governed_write",
+   "commit": "2a760f036795bae8630bce9a05c4eca3262c59c9",
+   "language": "python",
+   "linked_code": [
+    {
+     "path": "server/auth/namespace_rows.py",
+     "symbol": "server.auth.namespace_rows::write"
+    }
+   ],
+   "worth_a_look": false,
+   "why": "The change drops an unused argument from a field check; the registry write's wait, its error and the replay's landing scope are as noted."
+  },
+  {
+   "repository": "https://github.com/ClickHouse/loom.git",
+   "agent": "history",
+   "memory_key": "commit/bcec23fbc3ff/8",
+   "path": "server/erasure/store/mutations.py",
+   "symbol": "delete_scoped",
+   "commit": "89c1cbe378ea63e52df8ded151747b11426347c2",
+   "language": "python",
+   "linked_code": [
+    {
+     "path": "server/erasure/store/steps_memory.py",
+     "symbol": "server.erasure.store.steps_memory::delete_document_blobs_by_namespace"
+    }
+   ],
+   "worth_a_look": false,
+   "why": "delete_scoped gained an optional hook between the count and the delete, off by default; close because a hook could do more than delete rows, but nothing here makes the namespace step touch a bucket."
+  },
+  {
+   "repository": "https://github.com/ClickHouse/loom.git",
+   "agent": "history",
+   "memory_key": "commit/7dc7012654f1/11",
+   "path": "server/knowledge/app/item_links_write.py",
+   "symbol": "retract_source",
+   "commit": "66ca764c8b27952cbebf8b97b28a5c6cb74b7418",
+   "language": "python",
+   "linked_code": [
+    {
+     "path": "server/knowledge/app/item_links_write.py",
+     "symbol": "server.knowledge.app.item_links_write::retract_late"
+    }
+   ],
+   "worth_a_look": false,
+   "why": "Only the query tag helper changed; when the late retraction runs and where it is cut are the same."
+  },
+  {
+   "repository": "https://github.com/ClickHouse/loom.git",
+   "agent": "history",
+   "memory_key": "commit/8712c8351400/5",
+   "path": "server/code/domain/index/remote.py",
+   "symbol": "identity_parts",
+   "commit": "3f106ff99912d56593304c771451e28f5e853c3f",
+   "language": "python",
+   "linked_code": [
+    {
+     "path": "server/code/domain/index/remote.py",
+     "symbol": "server.code.domain.index.remote::written_ref"
+    }
+   ],
+   "worth_a_look": false,
+   "why": "More references now count as having no identity (a first part with a colon outside brackets); close because the refusal text of those values changes, but the note's rule already says a value with no identity is named without a reference."
+  },
+  {
+   "repository": "https://github.com/ClickHouse/loom.git",
+   "agent": "history",
+   "memory_key": "commit/27dacb416022/0",
+   "path": "server/knowledge/app/chunk_writes.py",
+   "symbol": "copy_revisions",
+   "commit": "c10e1cfb45c22698970a3a06c4c0b7ad7356b4ee",
+   "language": "python",
+   "linked_code": [
+    {
+     "path": "server/knowledge/app/writes.py",
+     "symbol": "server.knowledge.app.writes::store_edits"
+    }
+   ],
+   "worth_a_look": false,
+   "why": "copy_revisions now writes copy rows before index rows; the note is about store_edits running its effects after its rows are in, which still holds."
+  },
+  {
+   "repository": "https://github.com/ClickHouse/loom.git",
+   "agent": "history",
+   "memory_key": "commit/ff4f687c49bd/6",
+   "path": "server/knowledge/store/sources.py",
+   "symbol": "_source",
+   "commit": "49439c43ad695630bc8662fb406e58d6d2b2b800",
+   "language": "python",
+   "linked_code": [
+    {
+     "path": "server/knowledge/store/sources.py",
+     "symbol": "server.knowledge.store.sources::retired_since"
+    }
+   ],
+   "worth_a_look": false,
+   "why": "The row builder now also reads a mapping option; the lease expiry, the drain order and retired_since's read are not affected."
+  },
+  {
+   "repository": "https://github.com/ClickHouse/loom.git",
+   "agent": "history",
+   "memory_key": "commit/25ca131d32fb/13",
+   "path": "server/knowledge/app/source_sync.py",
+   "symbol": "sync_item",
+   "commit": "2e1460a2505314ec858c5a12572d5a083126fe1c",
+   "language": "python",
+   "linked_code": [
+    {
+     "path": "server/knowledge/app/source_sync_linear.py",
+     "symbol": "server.knowledge.app.source_sync_linear::_project_turn"
+    }
+   ],
+   "worth_a_look": false,
+   "why": "sync_item now records address moves before the fetch; the note lists merged changes and a moved Linear timeout, none of which this alters."
+  },
+  {
+   "repository": "https://github.com/golang/tools.git",
+   "agent": "history",
+   "memory_key": "commit/88448a87db88/0",
+   "path": "gopls/internal/server/diagnostics.go",
+   "symbol": "server.diagnoseChangedViews",
+   "commit": "b95f84ccac2dcc7bb6d79ea13825dca2cecec995",
+   "language": "go",
+   "linked_code": [
+    {
+     "path": "gopls/internal/server/text_synchronization.go",
+     "symbol": "gopls.internal.server.server::server::didModifyFiles"
+    }
+   ],
+   "worth_a_look": false,
+   "why": "An error log is now skipped when the session is shut down; the place of the generated file warning inside didModifyFiles is unchanged."
+  },
+  {
+   "repository": "https://github.com/golang/tools.git",
+   "agent": "history",
+   "memory_key": "commit/4d4fb92b593b/0",
+   "path": "internal/mcp/shared.go",
+   "symbol": "callNotificationHandler",
+   "commit": "845000b76ebd98f68f6a7820138451b86d3a8f8f",
+   "language": "go",
+   "linked_code": [
+    {
+     "path": "internal/mcp/server.go",
+     "symbol": "internal.mcp.mcp::ServerSession"
+    }
+   ],
+   "worth_a_look": false,
+   "why": "The notification helper's return type was narrowed; the note only says a ServerSession method implements the spec method."
+  },
+  {
+   "repository": "https://github.com/ClickHouse/loom.git",
+   "agent": "history",
+   "memory_key": "commit/ee3ef647091f/5",
+   "path": "server/core/hashing.py",
+   "symbol": "hash_text",
+   "commit": "86fc5166f80b95f0d7c722996ad105b337c3df3b",
+   "language": "python",
+   "linked_code": [
+    {
+     "path": "server/memory/store/embeddings.py",
+     "symbol": "server.memory.store.embeddings::published_vectors"
+    }
+   ],
+   "worth_a_look": false,
+   "why": "hash_text now strips NUL padding from text as it did from bytes; the note's cases for missing rows, stubs and placeholder hashes are decided the same way."
+  },
+  {
+   "repository": "https://github.com/ClickHouse/loom.git",
+   "agent": "history",
+   "memory_key": "commit/91e32de46215/5",
+   "path": "server/core/instances.py",
+   "symbol": "every_live_replica_at",
+   "commit": "c10e1cfb45c22698970a3a06c4c0b7ad7356b4ee",
+   "language": "python",
+   "linked_code": [
+    {
+     "path": "server/memory/app/read_receipts.py",
+     "symbol": "server.memory.app.read_receipts::recording"
+    }
+   ],
+   "worth_a_look": false,
+   "why": "The replica check can take a caller's own list of live replicas; with the default it answers as before, so when receipts are recorded is as noted."
+  },
+  {
+   "repository": "https://github.com/ClickHouse/loom.git",
+   "agent": "history",
+   "memory_key": "commit/ba4cb413a2b6/57",
+   "path": "server/memory/app/log_once.py",
+   "symbol": "LogOnce.first",
+   "commit": "897cce48127354bf697afff08f52d66863b0c4c1",
+   "language": "python",
+   "linked_code": [
+    {
+     "path": "server/memory/app/rerank.py",
+     "symbol": "server.memory.app.rerank::get_namespace_rerank_config"
+    }
+   ],
+   "worth_a_look": false,
+   "why": "Only whether a log line is written changed; the namespace alias still reads as no reranker and the reason still goes to the degraded field."
+  },
+  {
+   "repository": "https://github.com/ClickHouse/loom.git",
+   "agent": "history",
+   "memory_key": "commit/e1468a3dc5f2/0",
+   "path": "server/code/app/anchor_follow.py",
+   "symbol": "progress_cursor",
+   "commit": "3ca2f3e81ed8ed5d6a04c5740e910f78bc139bfb",
+   "language": "python",
+   "linked_code": [
+    {
+     "path": "server/code/app/anchor_follow.py",
+     "symbol": "server.code.app.anchor_follow::follow_to"
+    }
+   ],
+   "worth_a_look": false,
+   "why": "Only the way the progress cursor's key is built changed; follow_to still resumes from that cursor after a cut."
+  },
+  {
+   "repository": "https://github.com/golang/tools.git",
+   "agent": "history",
+   "memory_key": "commit/da29aa0c0940/1",
+   "path": "gopls/internal/golang/completion/completion.go",
+   "symbol": "completer.populateCommentCompletions",
+   "commit": "51597d9e315b967c425fd6123eb654667bc8249d",
+   "language": "go",
+   "linked_code": [
+    {
+     "path": "gopls/internal/golang/completion/completion.go",
+     "symbol": "gopls.internal.golang.completion.completion::completer::collectCompletions"
+    }
+   ],
+   "worth_a_look": false,
+   "why": "Comment completion finds the receiver's named type through another helper; the inferred selector path in the note is not involved."
+  },
+  {
+   "repository": "https://github.com/ClickHouse/loom.git",
+   "agent": "history",
+   "memory_key": "commit/9cdb704ba96d/5",
+   "path": "server/core/org_names.py",
+   "symbol": "label_refusal",
+   "commit": "fb9680045d89527650a09aa077deadaf9e1dce79",
+   "language": "python",
+   "linked_code": [
+    {
+     "path": "server/auth/revocation.py",
+     "symbol": "server.auth.revocation::scim_org"
+    }
+   ],
+   "worth_a_look": false,
+   "why": "Only the quoting of the name in the refusal text changed; which names are DNS labels, and so which orgs scim_org names, is the same."
+  },
+  {
+   "repository": "https://github.com/golang/tools.git",
+   "agent": "history",
+   "memory_key": "commit/e88c5a40c317/2",
+   "path": "internal/mcp/client.go",
+   "symbol": "paginate",
+   "commit": "82ee0fd1228b85b95daadd1901e83a9200d661e6",
+   "language": "go",
+   "linked_code": [
+    {
+     "path": "internal/mcp/client.go",
+     "symbol": "internal.mcp.mcp::ClientSession"
+    }
+   ],
+   "worth_a_look": false,
+   "why": "paginate's list constraints became unexported and a type parameter was renamed; the Session constraint on the exported types is another matter."
+  },
+  {
+   "repository": "https://github.com/ClickHouse/loom.git",
+   "agent": "history",
+   "memory_key": "commit/87fc309736f5/10",
+   "path": "server/code/domain/declaration.py",
+   "symbol": "_own",
+   "commit": "ba19076c09d943b6abc9434d0a980c92c6685bd2",
+   "language": "python",
+   "linked_code": [
+    {
+     "path": "server/code/domain/declaration.py",
+     "symbol": "server.code.domain.declaration::Declarations::_member"
+    }
+   ],
+   "worth_a_look": false,
+   "why": "A constant for the string statement's quote was renamed; when a class has its own print and which strings flag the term are unchanged."
+  },
+  {
+   "repository": "https://github.com/ClickHouse/loom.git",
+   "agent": "history",
+   "memory_key": "commit/e44cb8d9e0a6/17",
+   "path": "server/memory/app/decision_purge.py",
+   "symbol": "_purge_group",
+   "commit": "e2a759fceb9ba7e6a42b83610f97b4b582522a68",
+   "language": "python",
+   "linked_code": [
+    {
+     "path": "server/memory/app/decision_purge.py",
+     "symbol": "server.memory.app.decision_purge::purge_derived"
+    }
+   ],
+   "worth_a_look": true,
+   "why": "The group purge now also waits for projections and prunes names before and after the fenced deletes, a step outside the fence that the note's account of the derived purge lacks; close because no single sentence of the note is contradicted."
+  },
+  {
+   "repository": "https://github.com/ClickHouse/loom.git",
+   "agent": "history",
+   "memory_key": "commit/e74ced8449c6/10",
+   "path": "server/observability/event_args.py",
+   "symbol": "read_args",
+   "commit": "d14ab58cf28eec903227af172fc1e2437e289f02",
+   "language": "python",
+   "linked_code": [
+    {
+     "path": "server/observability/event_args.py",
+     "symbol": "server.observability.event_args::project_args"
+    }
+   ],
+   "worth_a_look": true,
+   "why": "read_args now leaves out fields marked hidden from the ledger because other records hold them only as a keyed hash, which can close the unkeyed digest hole the note describes as open."
+  },
+  {
+   "repository": "https://github.com/ClickHouse/loom.git",
+   "agent": "history",
+   "memory_key": "commit/4afeb862f031/14",
+   "path": "server/memory/app/decision_lineage.py",
+   "symbol": "restore_row",
+   "commit": "65160d8fad89ef66a77bc4d86af4f5b91dde594d",
+   "language": "python",
+   "linked_code": [
+    {
+     "path": "server/memory/app/decision_cascade_acts.py",
+     "symbol": "server.memory.app.decision_cascade_acts::_revive"
+    }
+   ],
+   "worth_a_look": false,
+   "why": "restore_row now also answers None for a pinned conflict; the note is about the control state's insert read-back and the sweep budget."
+  },
+  {
+   "repository": "https://github.com/ClickHouse/loom.git",
+   "agent": "history",
+   "memory_key": "commit/d6a1f1872e7a/8",
+   "path": "server/core/instances.py",
+   "symbol": "read_live",
+   "commit": "7ebe1feb82443332b5f4b8d5d09e27e02d443f60",
+   "language": "python",
+   "linked_code": [
+    {
+     "path": "server/live/app/broker.py",
+     "symbol": "server.live.app.broker::leg_states"
+    }
+   ],
+   "worth_a_look": false,
+   "why": "The replica list query gained a clause so that it is not cut short; the privacy of live leg rows and what leg_states leaves out are unaffected."
+  },
+  {
+   "repository": "https://github.com/ClickHouse/loom.git",
+   "agent": "history",
+   "memory_key": "commit/bcec23fbc3ff/7",
+   "path": "server/erasure/app/saga_steps.py",
+   "symbol": "beside_holds",
+   "commit": "9365c92d75f1ad20540a6febba3874df7188cd7a",
+   "language": "python",
+   "linked_code": [
+    {
+     "path": "server/erasure/app/replay.py",
+     "symbol": "server.erasure.app.replay::_beside_holds"
+    }
+   ],
+   "worth_a_look": false,
+   "why": "beside_holds can take a held scope its caller already read; the replay's binding of rows_only before the wrapper is as noted."
+  },
+  {
+   "repository": "https://github.com/ClickHouse/loom.git",
+   "agent": "history",
+   "memory_key": "commit/b8744e44347e/14",
+   "path": "server/erasure/app/saga_steps.py",
+   "symbol": "erased_scope",
+   "commit": "9571aef7e87fc4f778eb1c0ec763b7c329cb8605",
+   "language": "python",
+   "linked_code": [
+    {
+     "path": "server/cli/hygiene.py",
+     "symbol": "server.cli.hygiene::_re_verify_completed"
+    },
+    {
+     "path": "server/erasure/app/replay.py",
+     "symbol": "server.erasure.app.replay::_run_steps"
+    }
+   ],
+   "worth_a_look": false,
+   "why": "The erased scope now also lists shadow namespaces; the note states the journal path, quorum writes and records of the steps, which do not depend on the namespaces listed."
+  },
+  {
+   "repository": "https://github.com/golang/tools.git",
+   "agent": "history",
+   "memory_key": "commit/f28cf99f74a9/0",
+   "path": "gopls/internal/golang/definition.go",
+   "symbol": "builtinDecl",
+   "commit": "da22a7bb2f9a909d2663362e582cf97771eeefab",
+   "language": "go",
+   "linked_code": [
+    {
+     "path": "gopls/internal/golang/hover.go",
+     "symbol": "gopls.internal.golang.golang::parseFull"
+    }
+   ],
+   "worth_a_look": false,
+   "why": "builtinDecl finds the unsafe package's metadata by path and guards an empty file list; parseFull still takes an object and supports built-ins."
+  },
+  {
+   "repository": "https://github.com/ClickHouse/loom.git",
+   "agent": "history",
+   "memory_key": "commit/65ee0fa2d414/3",
+   "path": "server/live/app/fresh.py",
+   "symbol": "_reread",
+   "commit": "9e5f55661b2b7f101abef54fb94cb5630208c8af",
+   "language": "python",
+   "linked_code": [
+    {
+     "path": "server/live/app/fresh.py",
+     "symbol": "server.live.app.fresh::verify"
+    }
+   ],
+   "worth_a_look": false,
+   "why": "The fresh read's leg now carries the source's declared budget; the lock, refusal and access rules in the note are not changed."
+  },
+  {
+   "repository": "https://github.com/ClickHouse/loom.git",
+   "agent": "history",
+   "memory_key": "commit/245098dcc45b/3",
+   "path": "server/knowledge/app/speaker_documents.py",
+   "symbol": "_removed_row",
+   "commit": "6f6adcbbc44f6dc1829b9e294127c0ecbdae3834",
+   "language": "python",
+   "linked_code": [
+    {
+     "path": "server/knowledge/app/speaker_documents.py",
+     "symbol": "server.knowledge.app.speaker_documents::purge_deleted"
+    }
+   ],
+   "worth_a_look": false,
+   "why": "Only the type annotation of the cause parameter changed; the row purge_deleted writes and its missing older_versions are as noted."
+  },
+  {
+   "repository": "https://github.com/golang/tools.git",
+   "agent": "history",
+   "memory_key": "commit/f055343eb1f9/1",
+   "path": "gopls/internal/telemetry/cmd/stacks/stacks.go",
+   "symbol": "writeStackComment",
+   "commit": "de18b0bf1345e2dda43ba4fa57605b4ccbbe67ab",
+   "language": "go",
+   "linked_code": [
+    {
+     "path": "gopls/internal/telemetry/cmd/stacks/stacks.go",
+     "symbol": "gopls.internal.telemetry.cmd.stacks.main::updateIssues"
+    }
+   ],
+   "worth_a_look": false,
+   "why": "The stack is split with an iterator instead of a slice, with the same output; the note only asks for a test of updateIssues."
+  },
+  {
+   "repository": "https://github.com/golang/tools.git",
+   "agent": "history",
+   "memory_key": "commit/512c56d51b40/4",
+   "path": "gopls/internal/mcp/mcp.go",
+   "symbol": "checkForFileChanges",
+   "commit": "841309a8411bd9a08f7fdc78d4f026533c294d4a",
+   "language": "go",
+   "linked_code": [
+    {
+     "path": "gopls/internal/mcp/mcp.go",
+     "symbol": "gopls.internal.mcp.mcp::handler::fileOf"
+    }
+   ],
+   "worth_a_look": false,
+   "why": "The visited set uses a set type with the same behaviour; fileOf's direct change of the session snapshot is untouched."
+  },
+  {
+   "repository": "https://github.com/ClickHouse/loom.git",
+   "agent": "history",
+   "memory_key": "commit/0b37df131572/21",
+   "path": "server/memory/app/loom_search/parked.py",
+   "symbol": "_next",
+   "commit": "f2da00c64d67ee096381e8ae859957434302c0a9",
+   "language": "python",
+   "linked_code": [
+    {
+     "path": "server/memory/app/loom_search/parked.py",
+     "symbol": "server.memory.app.loom_search.parked::parker::factory"
+    }
+   ],
+   "worth_a_look": false,
+   "why": "The next page call now carries the request's audience; the note lists tests of held embeddings and synthesis in code search and code answers."
+  },
+  {
+   "repository": "https://github.com/ClickHouse/loom.git",
+   "agent": "history",
+   "memory_key": "commit/27dacb416022/0",
+   "path": "server/embedding/embedder.py",
+   "symbol": "get_embedder",
+   "commit": "c74b6c4d9cfcc71be01acbd744d1016d742f99c8",
+   "language": "python",
+   "linked_code": [
+    {
+     "path": "server/knowledge/app/writes.py",
+     "symbol": "server.knowledge.app.writes::store_edits"
+    }
+   ],
+   "worth_a_look": false,
+   "why": "get_embedder now raises on a missing key or package instead of using a fake embedder; the note makes no claim about the embedder, only about when store_edits runs its effects."
+  },
+  {
+   "repository": "https://github.com/ClickHouse/loom.git",
+   "agent": "history",
+   "memory_key": "commit/f68b5808dcc7/10",
+   "path": "server/observability/metrics.py",
+   "symbol": "_init_memory_instruments",
+   "commit": "722281cd779c0c1a1bb756c939a56077c8c6c271",
+   "language": "python",
+   "linked_code": [
+    {
+     "path": "server/observability/metrics.py",
+     "symbol": "server.observability.metrics::init_domain_metrics"
+    }
+   ],
+   "worth_a_look": false,
+   "why": "A counter for links reads cut short was added to the memory instruments; the grouping of the audit instruments in the note stays true."
+  },
+  {
+   "repository": "https://github.com/ClickHouse/loom.git",
+   "agent": "history",
+   "memory_key": "commit/a7fbfd7755af/11",
+   "path": "server/erasure/app/replay.py",
+   "symbol": "replay",
+   "commit": "5c53a2c66d48971eca4e3ca326ec652585c9f6a4",
+   "language": "python",
+   "linked_code": [
+    {
+     "path": "server/cli/restore.py",
+     "symbol": "server.cli.restore::_erasures"
+    }
+   ],
+   "worth_a_look": false,
+   "why": "The replay now passes a time from which holds count; the note is about the restore command's tally and count and a guide's list of steps."
+  },
+  {
+   "repository": "https://github.com/ClickHouse/loom.git",
+   "agent": "history",
+   "memory_key": "commit/f378a355ebc5/5",
+   "path": "server/core/datetimes.py",
+   "symbol": "naive_utc_now_ms",
+   "commit": "bdae80013b1ea0e994302712037a3be9dfaa72a6",
+   "language": "python",
+   "linked_code": [
+    {
+     "path": "server/live/app/sources.py",
+     "symbol": "server.live.app.sources::recheck"
+    }
+   ],
+   "worth_a_look": false,
+   "why": "The millisecond truncation moved into a helper with the same result; the re-check's refusal until the hosts are read is unaffected."
+  },
+  {
+   "repository": "https://github.com/ClickHouse/loom.git",
+   "agent": "history",
+   "memory_key": "commit/ee3ef647091f/1",
+   "path": "server/core/hashing.py",
+   "symbol": "hash_text",
+   "commit": "86fc5166f80b95f0d7c722996ad105b337c3df3b",
+   "language": "python",
+   "linked_code": [
+    {
+     "path": "server/memory/store/embeddings.py",
+     "symbol": "server.memory.store.embeddings::published_vectors"
+    }
+   ],
+   "worth_a_look": false,
+   "why": "hash_text now strips NUL padding from text too, which keeps the comparison with the row's real content hash that the note relies on."
+  },
+  {
+   "repository": "https://github.com/ClickHouse/loom.git",
+   "agent": "history",
+   "memory_key": "commit/e6aa70de7cdc/9",
+   "path": "server/knowledge/app/source_access.py",
+   "symbol": "prepare",
+   "commit": "f2da00c64d67ee096381e8ae859957434302c0a9",
+   "language": "python",
+   "linked_code": [
+    {
+     "path": "server/knowledge/app/document_reads.py",
+     "symbol": "server.knowledge.app.document_reads::handle_knowledge_get"
+    }
+   ],
+   "worth_a_look": false,
+   "why": "A read cut to an audience now gets no mirrored copies; how served items are fenced and measured against the reply budget is unchanged."
+  }
+ ],
+ "replays": [
+  {
+   "repository": "https://github.com/golang/tools.git",
+   "head": "d0483fd67e762fc4b10453bf266a5980040e3439",
+   "commits": 2000,
+   "notes": 798,
+   "notes_refused": 0
+  },
+  {
+   "repository": "https://github.com/ClickHouse/loom.git",
+   "head": "749c0d0d2c6b6c9813ca587ddf606f1afdede9a1",
+   "commits": 1000,
+   "notes": 1496,
+   "notes_refused": 0
+  }
+ ]
+}

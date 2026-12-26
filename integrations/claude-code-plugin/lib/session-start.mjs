@@ -18,8 +18,15 @@ import { WEEK_MS, durableStateDir, markWeekly, noticeLineOf, tokensOf, weeklySho
 import { CHANGED_PATHS_CAP, LOCAL_DIFF_CAP } from "./code-contract.mjs";
 import { hookClient } from "./hook-client.mjs";
 import { hostText } from "./host-text.mjs";
-import { envNumber, envSwitch, planeEnabled, pluginDefaults, promptRecallMode } from "./loom-client.mjs";
-import { recalledDataBlock } from "./prompt-recall.mjs";
+import {
+  envNumber,
+  envSwitch,
+  planeEnabled,
+  pluginDefaults,
+  promptRecallMode,
+  vocabularyMode,
+} from "./loom-client.mjs";
+import { neutraliseTagName, recalledDataBlock } from "./prompt-recall.mjs";
 import { indexStanding } from "./repo-scope.mjs";
 import { sessionRunId } from "./run-hook.mjs";
 import { blockKeyFor, noteBranch } from "./working-memory.mjs";
@@ -92,7 +99,10 @@ export function scopedEndedAnswered(scopeKey, scopedEnded, { now = Date.now(), d
  *  `endedSince` (ms, 0 for none) asks for the count of `scopedEndedSince`.
  *  `attentionSlot` asks for the user's out-of-date memories, which this hook
  *  prints in slot 1 of the attention section, and lets the server take them
- *  out of the pack's sections; false where the section has no room for them. */
+ *  out of the pack's sections; false where the section has no room for them.
+ *  The pack also returns the team vocabulary's manifest, which the prompt and file
+ *  hooks match with (lib/vocabulary.mjs); with the vocabulary off it serves no
+ *  vocabulary at all, its startup index included. */
 export function startPackBody(
   scope,
   payload,
@@ -133,6 +143,7 @@ export function startPackBody(
     ...(sessionId ? { session_id: String(sessionId), run_id: sessionRunId(sessionId) } : {}),
     ...(endedSince ? { scoped_ended_since: new Date(endedSince).toISOString() } : {}),
     attention_slot: attentionSlot,
+    ...(vocabularyMode(env) === "off" ? { include_vocabulary: false } : { vocabulary_manifest: true }),
   };
   if (wantsRuns(env)) {
     body.include_runs = true;
@@ -147,6 +158,10 @@ export function startPackBody(
 // How the pack renders its taken-up rows: a section inside its tags, after a blank line.
 const TAKEN_UP_OPEN = "\n<taken_up_memories>\n";
 const TAKEN_UP_CLOSE = "\n</taken_up_memories>";
+// The lines that open and close a section's text copied from outside Loom, which the
+// pack fences as data under a nonce (`context_layout.fence_section`).
+const FENCE_OPEN = /^<<data \S+ ([0-9a-f]{8})>>$/;
+const FENCE_CLOSE = /^<<\/data ([0-9a-f]{8})>>$/;
 
 /** The pack's text as the primer prints it: its `taken_up_memories` section without
  *  the rows its `other_namespaces` section printed. Both read the namespaces the user
@@ -156,9 +171,9 @@ const TAKEN_UP_CLOSE = "\n</taken_up_memories>";
  *  `#<resource>` for a row read from a source resource, which a pin does not. Any other
  *  line stays: an opening sentence explains labels for the sections after it too. A
  *  key can hold a `#`, so a hit at key `a#b` goes too when `a` is pinned: only the
- *  server knows its rows exactly. A section with no line left goes with its tags. The
- *  section is found from the end: every section after it escapes stored text, which
- *  cannot write its tag. */
+ *  server knows its rows exactly. A fence around the section's text with no line left
+ *  goes, and a section with no line left goes with its tags. The section is found from
+ *  the end: every section after it escapes stored text, which cannot write its tag. */
 export function primerPackText(result) {
   const rendered = typeof result?.rendered === "string" ? result.rendered : "";
   const pins = result?.section_meta?.other_namespaces?.citations || [];
@@ -179,6 +194,8 @@ export function primerPackText(result) {
     else if (!line.startsWith(" ")) dropped = false;
     return !dropped;
   });
+  const fence = kept.length === 2 && FENCE_OPEN.exec(kept[0]);
+  if (fence && kept[1] === `<</data ${fence[1]}>>`) kept.length = 0;
   if (kept.length) return `${rendered.slice(0, body)}${kept.join("\n")}${rendered.slice(end)}`;
   const after = close < 0 ? rendered.length : close + TAKEN_UP_CLOSE.length;
   return rendered.slice(0, rendered[start - 1] === "\n" ? start - 1 : start) + rendered.slice(after);
@@ -242,6 +259,10 @@ export function renderPrimer(parts) {
   );
 }
 
+/** Whether `primer`, renderPrimer's text, holds `text` of the pack to its end: a cut drops
+ *  lines, and what is left is rewritten (recalledDataBlock, hostText). */
+export const primerHolds = (primer, text) => primer.includes(hostText(neutraliseTagName(text)));
+
 /** The primer as it is built, before its escapes. `textMax` counts it as printed. */
 function primerText({
   notices = [],
@@ -292,13 +313,24 @@ function primerText({
 }
 
 /** Remove the last line of `lines`, then any blank line or heading left at
- *  the end with nothing under it: a markdown heading, or a pack section's
- *  opening tag (`<procedures>`). Returns the lines removed, in their order. */
+ *  the end with nothing under it: a markdown heading, a pack section's opening
+ *  tag (`<procedures>`) or a fence's opening marker (`FENCE_OPEN`). A fence's
+ *  closing marker at the end stays while a line of its text does: the line
+ *  before it goes, so no cut leaves a fence open. Returns the lines removed, in
+ *  their order. */
 function dropLastLine(lines) {
-  const gone = [lines.pop()];
-  while (lines.length && (lines.at(-1).trim() === "" || /^(#{1,6}\s|<[a-z_]+>$)/.test(lines.at(-1)))) {
+  const closing = FENCE_CLOSE.exec(lines.at(-1) ?? "") ? lines.pop() : "";
+  const gone = lines.length ? [lines.pop()] : [];
+  while (
+    lines.length &&
+    (lines.at(-1).trim() === "" || /^(#{1,6}\s|<[a-z_]+>$)/.test(lines.at(-1)) || FENCE_OPEN.test(lines.at(-1)))
+  ) {
     gone.unshift(lines.pop());
   }
+  if (!closing) return gone;
+  const opening = FENCE_OPEN.exec(lines[lines.findLastIndex((line) => FENCE_OPEN.test(line))] ?? "");
+  if (opening && closing === `<</data ${opening[1]}>>`) lines.push(closing);
+  else gone.push(closing);
   return gone;
 }
 

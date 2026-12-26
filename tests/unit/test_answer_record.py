@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 
 from server.assistant.api.models import AssistantAskInput
-from server.assistant.app import agent, answer_record, ask, evidence, routes, runtime
+from server.assistant.app import agent, answer_record, ask, completion, evidence, routes, runtime
 from server.assistant.app.feedback import Labeler
 from server.assistant.app.tools import Receipt
 from server.assistant.domain.answer_set import AnswerSet
@@ -26,6 +26,7 @@ from server.assistant.store import feedback as feedback_store
 from server.auth.context import current_auth_var
 from server.auth.jwt import AuthInfo
 from server.core import instances
+from server.llm.agent import CitationSpan, SearchResult
 from server.observability import metrics
 from server.operations.base import Role
 from server.settings import settings
@@ -73,16 +74,21 @@ def _ticket(**kw: Any) -> runtime.Ticket:
         "slot": 1,
         "asker": "",
         "answer_set": AnswerSet(HOME, (HOME, READ), audience="group:support-leads"),
+        "reader_digest": "reader",
         "asker_labeler": ASKER,
     }
     return runtime.Ticket(**{**base, **kw})
 
 
 def _answer(text: str = TEXT, receipts: list[Receipt] | None = None, **kw: Any) -> runtime.Answer:
+    """An answer that streamed `text` after `receipts`, its citations checked as the
+    answer's checks check them unless `kw` gives them."""
     read = list(RECEIPTS if receipts is None else receipts)
     # The record reads the receipts its final text was checked against.
     checked = evidence.Checked(citations=[], failures=[], unknown_names=[], receipts=tuple(read))
     state = agent.State(receipts=read, checked=checked)
+    kw.setdefault("citations", evidence.verify(text, read))
+    kw.setdefault("answer_set", AnswerSet(HOME, (HOME, READ)))
     return runtime.Answer(run_id=state.run_id, text=[text], state=state, **kw)
 
 
@@ -135,8 +141,22 @@ def test_an_unverified_citation_is_not_kept_and_the_items_are_bounded() -> None:
     assert event.citations[0] == CitedItem("memory", HOME, "k0", 1, -1, True)
 
 
+def test_a_citation_whose_quote_failed_is_not_kept() -> None:
+    """A provider span that quotes text its document does not hold leaves its citation
+    unverified though a read holds what it names, so the record keeps only the rest."""
+    doc = "[doc:kb://acme/refunds.md § Window, revision 4]"
+    result = SearchResult("kb://acme/refunds.md", "Refunds", ("Returns close in 30 days.",), doc)
+    span = CitationSpan(result, result.source, "Returns never close.", 0, 1)
+    answer = _answer(citations=evidence.verify(TEXT, RECEIPTS, [span]))
+    assert [c.verified for c in answer.citations] == [True, False]
+    assert answer_record.finished_answer(_ticket(), answer).citations == (
+        CitedItem("memory", READ, "refunds/window", 3, -1, True),
+    )
+
+
 def test_an_answer_alone_reads_its_home_and_has_no_audience() -> None:
-    event = answer_record.finished_answer(_ticket(answer_set=None), _answer("Nothing cited."))
+    alone = AnswerSet(HOME, (HOME,))
+    event = answer_record.finished_answer(_ticket(answer_set=alone), _answer("Nothing cited."))
     assert (event.namespaces_read, event.audience, event.citations) == ((HOME,), "", ())
 
 
@@ -188,7 +208,7 @@ async def test_no_row_is_written_while_a_live_replica_lacks_the_table(
 async def test_a_citation_outside_the_reads_writes_nothing(
     ch: RecordingCH, fleet: list[bool]
 ) -> None:
-    event = answer_record.finished_answer(_ticket(answer_set=AnswerSet.alone(HOME)), _answer())
+    event = answer_record.finished_answer(_ticket(answer_set=AnswerSet(HOME, (HOME,))), _answer())
     with pytest.raises(ValueError, match="did not read") as refused:
         await answer_record.record_answer(event, asker=ASKER, answered_at=ANSWERED)
     assert READ not in str(refused.value)
@@ -272,39 +292,48 @@ async def test_the_last_event_says_whether_the_run_takes_a_label(
     async def filled(*_: Any) -> None:
         return None
 
-    async def known(_text: str) -> list[str]:
+    async def known(_text: str, _receipts: Any) -> list[str]:
         return []
 
     monkeypatch.setattr(runtime.citation_rows, "fill", filled)
     monkeypatch.setattr(evidence.citation_names, "unknown_names", known)
     fleet[0] = ready
-    answer = _answer()
+    ticket, answer = _ticket(), _answer()
     # The final text's checks, as the answer's last model turn took them.
     assert answer.state is not None
     answer.state.checked = await evidence.check(TEXT, answer.state.receipts, require_quotes=False)
-    event = json.loads((await runtime._checked(_ticket(), answer)).decode().removeprefix("data: "))
+    checked = await runtime._checked(ticket, answer, require_quotes=False)
+    ended = runtime._ended(ticket, answer, checked, live=True)
+    event = json.loads((await anext(ended)).decode().removeprefix("data: "))
+    await ended.aclose()
     assert (event["object"], event["id"]) == ("loom.citations", answer.run_id)
     assert (event["feedback_recorded"], event["feedback_note_chars"]) == (recorded, note_chars)
     assert len(ch.inserted(feedback_store.TABLE)) == int(recorded)
 
 
 def _recorded_answer() -> runtime.Answer:
-    return runtime.Answer(
-        run_id="assistant-" + "d" * 32,
+    state = agent.State()
+    answer = runtime.Answer(
+        AnswerSet(HOME, (HOME,)),
+        run_id=state.run_id,
         text=["The window is 30 days."],
+        state=state,
         feedback_recorded=True,
         feedback_note_chars=1200,
     )
+    answer.completion = completion.build(answer)
+    return answer
 
 
 async def test_the_whole_chat_response_says_whether_the_run_takes_a_label() -> None:
     async def streamed() -> AsyncIterator[bytes]:
         yield b"data: [DONE]\n\n"
 
+    async def close(_error: BaseException | None) -> None:
+        return None
+
     held = SimpleNamespace(
-        answer=_recorded_answer(),
-        row=SimpleNamespace(request_id="req-1"),
-        close=lambda error: None,
+        answer=_recorded_answer(), row=SimpleNamespace(request_id="req-1"), close=close
     )
     body = json.loads((await routes._whole(streamed(), held)).body)
     assert (body["feedback_recorded"], body["feedback_note_chars"]) == (True, 1200)

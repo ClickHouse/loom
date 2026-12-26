@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
-from server.core import lease_writes
+from server.core import lease_writes, request_work
 from server.core.ch import sequential_reads_active
 from server.core.errors import BackendUnavailableError
 from server.memory.api.models_working_memory import (
@@ -24,7 +24,11 @@ from server.memory.api.models_working_memory import (
     WorkingMemorySetInput,
 )
 from server.memory.app import working_memory as wm_handlers
+from server.memory.domain.labels import LabelSet
 from server.settings import settings
+
+# The label of a write that read nothing restricted.
+UNLABELLED = LabelSet((), (), "person", "person")
 
 # Taken before the autouse `memory_insert_keeper` fixture replaces it with a zero wait.
 _SETTING_WAIT = wm_handlers._admission_wait_s
@@ -82,7 +86,7 @@ async def test_working_memory_set_inserts_table_row_identity(monkeypatch) -> Non
     ch = StubCH()
     _patch_ch(monkeypatch, ch)
 
-    out = await wm_handlers.handle_working_memory_set(_set_input(char_limit=512))
+    out = await wm_handlers.handle_working_memory_set(_set_input(char_limit=512), label=UNLABELLED)
 
     assert out.block_key == "scratchpad"
     assert out.char_limit == 512
@@ -124,7 +128,8 @@ async def test_working_memory_append_preserves_existing_char_limit(monkeypatch) 
             run_id="r",
             block_key="scratchpad",
             addition="two",
-        )
+        ),
+        label=UNLABELLED,
     )
 
     assert out.value_length == len("one\ntwo")
@@ -184,7 +189,8 @@ async def test_working_memory_append_missing_block_creates_it(monkeypatch) -> No
             session_id="s",
             run_id="r",
             addition="first",
-        )
+        ),
+        label=UNLABELLED,
     )
 
     row = ch.insert_calls[0][1][0]
@@ -220,7 +226,8 @@ async def test_working_memory_replace_missing_substring_returns_422(monkeypatch)
                 session_id="s",
                 old="absent",
                 new="new",
-            )
+            ),
+            label=UNLABELLED,
         )
 
     assert excinfo.value.status_code == 422
@@ -351,19 +358,40 @@ def _record_lease(monkeypatch: pytest.MonkeyPatch, ch: StubCH) -> None:
 
 def _call(op: str) -> Any:
     if op == "set":
-        return wm_handlers.handle_working_memory_set(_set_input(content="new"))
+        return wm_handlers.handle_working_memory_set(_set_input(content="new"), label=UNLABELLED)
     if op == "append":
         return wm_handlers.handle_working_memory_append(
-            WorkingMemoryAppendInput(**_IDENTITY, addition="more")
+            WorkingMemoryAppendInput(**_IDENTITY, addition="more"), label=UNLABELLED
         )
     if op == "replace":
         return wm_handlers.handle_working_memory_replace(
-            WorkingMemoryReplaceInput(**_IDENTITY, old="old", new="new")
+            WorkingMemoryReplaceInput(**_IDENTITY, old="old", new="new"), label=UNLABELLED
         )
     return wm_handlers.handle_working_memory_delete(WorkingMemoryDeleteInput(**_IDENTITY))
 
 
 _OPS = ["set", "append", "replace", "delete"]
+
+
+@pytest.mark.parametrize("fails", [False, True])
+@pytest.mark.parametrize("op", _OPS)
+async def test_a_block_write_is_accepted_once_its_insert_returns(monkeypatch, op, fails) -> None:
+    """loom.write_trace's acceptance: stamped when the insert returns, never for a send that
+    failed."""
+    ch = StubCH()
+    ch.block_rows.append([_head()])
+    ch.insert_raises = RuntimeError("send failed") if fails else None
+    _patch_ch(monkeypatch, ch)
+    _record_lease(monkeypatch, ch)
+    with request_work.http_owner({}):
+        bag = request_work.begin()
+        if fails:
+            with pytest.raises(BackendUnavailableError):
+                await _call(op)
+        else:
+            await _call(op)
+    assert (bag.accepted_at is None) is fails
+    assert {"working_memory.head", "working_memory.insert"} <= set(bag.span_ms)
 
 
 @pytest.mark.parametrize("op", _OPS)
@@ -474,11 +502,12 @@ async def test_a_failed_check_sends_nothing_inside_the_lease(monkeypatch, op) ->
     with pytest.raises(HTTPException) as refused:
         if op == "replace":
             await wm_handlers.handle_working_memory_replace(
-                WorkingMemoryReplaceInput(**_IDENTITY, old="absent", new="new")
+                WorkingMemoryReplaceInput(**_IDENTITY, old="absent", new="new"), label=UNLABELLED
             )
         else:
             await wm_handlers.handle_working_memory_append(
-                WorkingMemoryAppendInput(**_IDENTITY, addition="y" * DEFAULT_CHAR_LIMIT)
+                WorkingMemoryAppendInput(**_IDENTITY, addition="y" * DEFAULT_CHAR_LIMIT),
+                label=UNLABELLED,
             )
 
     assert refused.value.status_code == 422
@@ -491,7 +520,7 @@ async def test_a_set_over_its_own_limit_is_refused_before_the_lease(monkeypatch)
     _record_lease(monkeypatch, ch)
 
     with pytest.raises(HTTPException) as refused:
-        await wm_handlers.handle_working_memory_set(_set_input(content="x" * 9, char_limit=8))
+        await wm_handlers.handle_working_memory_set_op(_set_input(content="x" * 9, char_limit=8))
 
     assert refused.value.detail["code"] == "WORKING_MEMORY_LIMIT_EXCEEDED"
     assert ch.events == []

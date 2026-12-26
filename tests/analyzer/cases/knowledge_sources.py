@@ -1,4 +1,6 @@
-"""Checked source metadata, discovery and exact-identity read statements."""
+"""Checked source metadata, discovery and exact-identity read statements, the item
+link reads, a writer's read-back of its own rows at an end and a source's board state,
+the reads of field-class masking, and the one-column card reads."""
 
 from __future__ import annotations
 
@@ -8,16 +10,25 @@ from datetime import date, datetime
 from typing import Any
 from unittest.mock import patch
 
+from server.auth.context import collections_where
 from server.core import pg
+from server.core.principals import COLLECTION_PREFIX
 from server.erasure.store import census
 from server.knowledge.app.search import HybridSearchQuery, _common_where
 from server.knowledge.domain.date_range import DateRange
+from server.knowledge.domain.item_links import AuthorityTerms, LinkPosition
 from server.knowledge.domain.serving import Serving
 from server.knowledge.store import (
+    catalog,
+    field_classes,
+    group_members,
+    item_links,
     slack_removals,
     source_access,
+    source_boards,
     source_candidates,
     source_documents,
+    source_passes,
     sources,
 )
 from tests.analyzer.cases._common import MODEL, NS, ORG, SMALL_VEC, rows_by_substring
@@ -35,9 +46,45 @@ async def _access(ch: RecordingCH, _c: dict[str, Any]) -> None:
     await source_access.active_sources(ORG, [NS], ch=ch)
     await source_access.listings(ORG, [(_MIRROR, _SOURCE)], ch=ch)
     await source_access.metadata(ORG, [(_MIRROR, _URI)], ch=ch)
-    await source_access.group_members(ORG, [(_MIRROR, _SOURCE, "group")], ch=ch)
+    await source_access.group_members(
+        ORG, [(_MIRROR, _SOURCE, "group"), (_MIRROR, _SOURCE, "")], frozenset({"a@b.c"}), ch=ch
+    )
     # The sources of the org's collections, which a user erasure's status examines.
     await sources.collection_sources(ORG, hidden=[NS], limit=1001, ch=ch)
+    # The sources that map a bot's identity labels: by label alone, as the bots listing
+    # reads them, and with each whole mapping, as a reader takes it.
+    scope, scope_params = collections_where([COLLECTION_PREFIX + "research"])
+    for with_principals in (False, True):
+        await sources.reads_as_rows(
+            ORG,
+            ["support"],
+            hidden=[NS],
+            scope=scope,
+            scope_params=scope_params,
+            limit=1001,
+            with_principals=with_principals,
+            ch=ch,
+        )
+
+
+async def _field_classes(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    await field_classes.declarations(ORG, ch=ch)
+    await field_classes.item_values(ORG, [(NS, _URI)], [(NS, "customer")], limit=1001, ch=ch)
+
+
+async def _card_columns(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    """A source card's grade, and whether its source's documents are produced from Loom
+    reads, which a put of a table or push source reads."""
+    await catalog.card_authority(ORG, NS, "notes", _SOURCE, ch=ch)
+    await catalog.card_derived(ORG, NS, "notes", _SOURCE, ch=ch)
+
+
+async def _identity_groups(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    """An identity turn's statements on a source's memberships: whether it holds its
+    over-cap row, the groups a whole turn retires, and the readers past the cap."""
+    await group_members.holds_cap(ORG, _MIRROR, _SOURCE, ch=ch)
+    await group_members.older_than(ORG, _MIRROR, _SOURCE, _DATED, limit=1000, ch=ch)
+    await group_members.over_cap_members(ORG, _MIRROR, _SOURCE, cap=2000, bound=20_001, ch=ch)
 
 
 async def _chunks(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -143,9 +190,69 @@ async def _slack_removals(ch: RecordingCH, c: dict[str, Any]) -> None:
         await slack_removals.retention_removed_days(ORG, NS, "eng-slack", after=after, ch=ch)
 
 
+async def _links(ch: RecordingCH, c: dict[str, Any]) -> None:
+    # A walk's end read: live now or as of a time, holding then or not, by relation or
+    # direction, from a key's start and past a position, under the downgrade rule.
+    at = _DATED if c["as_of"] else None
+    terms = AuthorityTerms(
+        "authority = 'strong' AND NOT (startsWith(asserter, 'extractor:') AND NOT "
+        "((namespace, asserter) IN {strong:Array(Tuple(String, String))}))",
+        "toString(authority)",
+        {"strong": [(NS, "extractor:a")]},
+    )
+    await item_links.end_rows(
+        ORG,
+        [1, 2],
+        [NS],
+        pairs=[("cites", "out")] if c["pairs"] else [],
+        direction="out",
+        terms=terms,
+        after={2: LinkPosition(0, 0, "cites", 1, 3)},
+        per_end=11,
+        at=at,
+        valid_at=at,
+        ch=ch,
+    )
+    await item_links.alias_rows(ORG, [1], [NS], ch=ch)
+    await item_links.owned_alias_addresses(ORG, {(NS, _PUBLIC_URI): [_PUBLIC_URI]}, ch=ch)
+    # a writer outside the derive reads its own owners' derivation records back, and counts them
+    await item_links.derivations_by_prefix(ORG, NS, "code:closing/", ch=ch)
+    await item_links.derivation_totals(ORG, NS, "code:closing/", ["closing=0f"], ch=ch)
+
+
+async def _passes(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    # A page's last good passes and its write rate, in its namespace and a mirror.
+    await source_passes.last_good(ORG, [NS, _MIRROR], [_SOURCE], _DATED, ch=ch)
+    await source_passes.written_since(ORG, [NS, _MIRROR], [_SOURCE], _DATED, ch=ch)
+
+
+async def _owned_ends(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    # A board listing's read-back of its own rows at the board, then the source's state.
+    await item_links.owned_end_rows(
+        ORG,
+        NS,
+        ["github://acme/projects/7"],
+        relation="member_of",
+        direction="in",
+        prefixes=["board:widgets/acme/7"],
+        authority="strong",
+        limit=100,
+        ch=ch,
+    )
+    await source_boards.read(ORG, NS, "widgets", _SOURCE, ch=ch)
+
+
 def cases() -> list[Case]:
     return [
+        Case("item_link_owned_ends", item_links.__name__, _owned_ends, {}),
+        Case(
+            "item_link_reads",
+            item_links.__name__,
+            _links,
+            {"as_of": (False, True), "pairs": (False, True)},
+        ),
         Case("slack_retention_removed_days", slack_removals.__name__, _slack_removals, {}),
+        Case("source_pass_reads", source_passes.__name__, _passes, {}),
         Case(
             "connected_source_history",
             sources.__name__,
@@ -154,6 +261,15 @@ def cases() -> list[Case]:
             rows=rows_by_substring({"SELECT count() AS n": [{"n": 0}]}),
         ),
         Case("mirror_access_reads", source_access.__name__, _access, {}),
+        Case("field_class_reads", field_classes.__name__, _field_classes, {}),
+        Case("source_card_column_reads", catalog.__name__, _card_columns, {}),
+        Case(
+            "identity_stream_groups",
+            group_members.__name__,
+            _identity_groups,
+            {},
+            rows=rows_by_substring({"SELECT count() AS n": [{"n": 0}]}),
+        ),
         Case(
             "mirror_chunk_reads",
             source_candidates.__name__,

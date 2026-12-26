@@ -94,7 +94,8 @@ async def test_render_run_blocks_scopes_by_run_and_formats_newest_first() -> Non
     text = await render_run_blocks("o", "ns", "run-1", ch=ch)
     assert text == "## scratchpad\nGoal: fix CI\n\n## plan\nstep 2"
     sql, params = ch.calls[0]
-    assert "run_id = {run:String}" in sql and "agent =" not in sql and params["run"] == "run-1"
+    assert "run_id = {run:String}" in sql and params["run"] == "run-1"
+    assert not {"agent", "uid", "sid"} & params.keys()  # the run id is the scope
     assert await render_run_blocks("o", "ns", "-", ch=ch) == "" and len(ch.calls) == 1
     assert (await render_run_blocks("o", "ns", "run-1", ch=ch, max_chars=8)) == "## scrat"
 

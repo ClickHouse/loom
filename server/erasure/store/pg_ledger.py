@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Final
 from uuid import UUID
 
 from server.core import election_fence, pg
@@ -28,6 +28,7 @@ from server.erasure.domain.ledger_sql import (
     LIVE_LEDGER_DAYS,
     PG_FENCE_SCOPE_VALUE,
 )
+from server.erasure.domain.owner_notices import without_notices
 from server.erasure.store.ledger import LIVE_LEDGER
 from server.settings import settings
 
@@ -44,12 +45,16 @@ _COLUMNS = (
     "abandoned_at",
     "mirror_marked",
 )
+# The scope types whose request row's `detail` this ledger keeps: a namespace erasure's
+# reach plan, which its `label_reached.erase` step erases by. Another saga's detail is its
+# run's progress, which ClickHouse's ledger alone keeps.
+_PLANNED_SCOPES: Final = frozenset({"namespace", "namespace_list"})
 # ClickHouse's ledger rows in this ledger's shape: a terminal state only when it is one.
 # `abandoned_at` names the column by its table: a bare `completed_at` there reads the
 # alias before it, which is NULL for a failed row.
 _CH_ROWS = (
     "SELECT org, id, scope_type, scope_value, purge, requester, toString(urgency) AS urgency, "
-    "requested_at, mirror_marked, "
+    "requested_at, mirror_marked, detail, "
     "if(status = 'completed', completed_at, NULL) AS completed_at, "
     "if(status = 'failed' AND startsWith(failure_reason, {abandoned:String}), "
     "erasure_requests.completed_at, NULL) AS abandoned_at FROM loom.erasure_requests FINAL "
@@ -59,15 +64,35 @@ _CH_ROWS = (
 _OPEN_CHECK_AFTER = timedelta(minutes=10)
 
 
+def _kept_detail(row: Mapping[str, Any]) -> str:
+    """The `detail` of `row` this ledger keeps: a namespace erasure's ('' for none),
+    without the owner notices its run records, which are progress too."""
+    if row["scope_type"] not in _PLANNED_SCOPES:
+        return ""
+    return without_notices(str(row.get("detail") or ""))
+
+
+# On a conflict, a privacy mark is promoted, and an empty `detail` takes the one given: a
+# row copied in before its saga recorded the plan, or by a build that copied none, gets it.
+_CONFLICT_SET = (
+    "mirror_marked = l.mirror_marked OR EXCLUDED.mirror_marked, "
+    "detail = CASE WHEN l.detail = '' THEN EXCLUDED.detail ELSE l.detail END"
+)
+_CONFLICT_WHEN = (
+    "(NOT l.mirror_marked AND EXCLUDED.mirror_marked) OR (l.detail = '' AND EXCLUDED.detail <> '')"
+)
+
+
 async def record(row: Mapping[str, Any]) -> None:
-    """The ledger row of a saga being registered (`saga.begin_erasure`); a second
-    registration keeps its fields and can only promote its privacy mark."""
+    """The ledger row of a saga being registered (`saga.begin_erasure`), with a namespace
+    erasure's `detail`, its reach plan, which a replay after a ClickHouse restore runs its
+    `label_reached.erase` step by; a second registration keeps its fields but can promote
+    its privacy mark and fill an empty `detail` (`_CONFLICT_SET`)."""
     await pg.execute(
         "INSERT INTO loom.erasure_ledger AS l (org, id, scope_type, scope_value, purge, requester, "
-        "urgency, requested_at, mirror_marked) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) "
-        "ON CONFLICT (org, id) DO UPDATE SET "
-        "mirror_marked = l.mirror_marked OR EXCLUDED.mirror_marked "
-        "WHERE NOT l.mirror_marked AND EXCLUDED.mirror_marked",
+        "urgency, requested_at, mirror_marked, detail) "
+        "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) "
+        f"ON CONFLICT (org, id) DO UPDATE SET {_CONFLICT_SET} WHERE {_CONFLICT_WHEN}",
         row["org"],
         UUID(str(row["id"])),
         row["scope_type"],
@@ -77,6 +102,7 @@ async def record(row: Mapping[str, Any]) -> None:
         str(row.get("urgency") or "normal"),
         as_aware_utc(row["requested_at"]),
         bool(row.get("mirror_marked")),
+        _kept_detail(row),
     )
 
 
@@ -90,6 +116,50 @@ async def mark_step(conn: Any, org: str, erasure_id: str, step: str) -> None:
         org,
         UUID(erasure_id),
         step,
+    )
+
+
+# Whether saga $2's deletes in org $1 are out of Postgres's files: every content key it
+# deleted sits under a wrap its org has retired and rewritten out of the wraps table
+# (`cleared_through`), every answer key its fence deleted is out of a rewrite of their table
+# (`covered`), and `pg_statistic` owes no rewrite where it deleted either or was requested
+# before migration 154 marked the catalog owed (`owed_since`, kept until the one rewrite),
+# whose keys were stored plain. NULL without a ledger row, and for keys of an org whose
+# deletion deleted its retirement row, wraps and all.
+_KEYS_RETIRED = """
+SELECT CASE WHEN l.key_generation IS NOT NULL AND r.org IS NULL THEN NULL ELSE
+       (l.key_generation IS NULL OR l.key_generation <= r.cleared_through)
+   AND (l.answer_key_seq IS NULL OR l.answer_key_seq <= coalesce(a.covered, 0))
+   AND (s.relation IS NULL OR s.deletes <= s.covered
+        OR l.key_generation IS NULL AND l.answer_key_seq IS NULL
+           AND l.requested_at >= s.owed_since)
+END
+FROM loom.erasure_ledger l
+LEFT JOIN loom.content_key_retirements r ON r.org = l.org
+LEFT JOIN loom.content_key_rewrites a ON a.relation = 'loom.answer_keys'
+LEFT JOIN loom.content_key_rewrites s ON s.relation = 'pg_catalog.pg_statistic'
+WHERE l.org = $1 AND l.id = $2
+"""
+
+
+async def keys_retired(org: str, erasure_id: str) -> bool | None:
+    """Whether the keys saga `erasure_id` deleted can no longer be read from Postgres's
+    files (`erasure.status`'s `keys_retired`); None when it has no ledger row, or its org's
+    deletion took the retirement row of the keys it deleted."""
+    retired = await pg.fetchval(_KEYS_RETIRED, org, UUID(erasure_id))
+    return None if retired is None else bool(retired)
+
+
+async def pin_person_hashes(org: str, erasure_id: str, hashes: Sequence[str]) -> None:
+    """Record the person hashes user saga `erasure_id` pins (`saga_steps.pin_person_hashes`),
+    keeping the first ones recorded: a replay after a ClickHouse restore keys the user's
+    entity rows by them, once the directory no longer ties the user's emails."""
+    await pg.execute(
+        "UPDATE loom.erasure_ledger SET person_hashes = $3 "
+        "WHERE org = $1 AND id = $2 AND person_hashes IS NULL",
+        org,
+        UUID(erasure_id),
+        list(hashes),
     )
 
 
@@ -236,22 +306,23 @@ async def _copy(limit: int, ch: _CHClient) -> int:
 
 async def _upsert(rows: Sequence[Mapping[str, Any]]) -> int:
     """ClickHouse's `rows` written here: a terminal state fills an open row, a completion
-    replaces an abandonment, and a privacy mark is promoted."""
+    replaces an abandonment, a privacy mark is promoted, and a namespace erasure's
+    `detail` fills an empty one, so a row copied before its saga recorded it keeps the
+    plan a replay after a ClickHouse restore runs by."""
     if not rows:
         return 0
     cols = [[r[c] for r in rows] for c in _COLUMNS]
     done = await pg.execute(
         "INSERT INTO loom.erasure_ledger AS l (org, id, scope_type, scope_value, purge, "
-        "requester, urgency, requested_at, completed_at, abandoned_at, mirror_marked) "
+        "requester, urgency, requested_at, completed_at, abandoned_at, mirror_marked, detail) "
         "SELECT * FROM unnest($1::text[], $2::uuid[], $3::text[], $4::text[], $5::bool[], "
         "$6::text[], $7::text[], $8::timestamptz[], $9::timestamptz[], $10::timestamptz[], "
-        f"$11::bool[]) WHERE {election_fence.fence(12, 13)} "
+        f"$11::bool[], $12::text[]) WHERE {election_fence.fence(13, 14)} "
         "ON CONFLICT (org, id) DO UPDATE SET "
         "completed_at = COALESCE(l.completed_at, EXCLUDED.completed_at), "
         "abandoned_at = CASE WHEN COALESCE(l.completed_at, EXCLUDED.completed_at) IS NULL "
         "THEN COALESCE(l.abandoned_at, EXCLUDED.abandoned_at) END, "
-        "mirror_marked = l.mirror_marked OR EXCLUDED.mirror_marked "
-        "WHERE (NOT l.mirror_marked AND EXCLUDED.mirror_marked) OR "
+        f"{_CONFLICT_SET} WHERE {_CONFLICT_WHEN} OR "
         "(l.completed_at IS NULL AND (EXCLUDED.completed_at IS NOT NULL "
         "OR (l.abandoned_at IS NULL AND EXCLUDED.abandoned_at IS NOT NULL)))",
         cols[0],
@@ -265,6 +336,7 @@ async def _upsert(rows: Sequence[Mapping[str, Any]]) -> int:
         [as_aware_utc(v) for v in cols[8]],
         [as_aware_utc(v) for v in cols[9]],
         [bool(v) for v in cols[10]],
+        [_kept_detail(r) for r in rows],
         *election_fence.fence_args(),
     )
     return int(done.split()[-1])
@@ -425,7 +497,8 @@ async def open_namespace_erasures(org: str) -> list[dict[str, Any]]:
 
 async def _rows(where: str, *args: Any) -> list[dict[str, Any]]:
     rows = await pg.fetch(
-        f"SELECT {', '.join(_COLUMNS)}, pg_steps FROM loom.erasure_ledger WHERE {where} "
+        f"SELECT {', '.join(_COLUMNS)}, pg_steps, person_hashes, detail FROM loom.erasure_ledger "
+        f"WHERE {where} "
         "ORDER BY requested_at, org, id",
         *[as_aware_utc(a) for a in args],
     )

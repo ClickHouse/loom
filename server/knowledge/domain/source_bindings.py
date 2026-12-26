@@ -2,8 +2,32 @@
 
 from __future__ import annotations
 
+from server.knowledge.domain.sources import MIRRORED_ACCESS, NAMESPACE_ACCESS
+
 # Inventory and restore must notice a damaged worker row even if only one marker survived.
 WORKER_HISTORY = "(source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker')"
+
+# Matches a row with shared credentials and no worker marker.
+_SHARED_NATIVE = f"credential_mode = 'shared' AND NOT {WORKER_HISTORY}"
+
+# Matches a source shown to every reader of its namespace (`sources.served`): shared
+# credentials, namespace access and no worker marker. Postgres reads the same text.
+SERVED_ROW = f"access = '{NAMESPACE_ACCESS}' AND {_SHARED_NATIVE}"
+
+# `SERVED_ROW`, or a shared Slack source whose copies sit in its namespace's mirror: what
+# the notice-waiting reads cover. Postgres reads the same text.
+SERVED_OR_MIRRORED_SLACK_ROW = (
+    f"(access = '{NAMESPACE_ACCESS}' OR (access = '{MIRRORED_ACCESS}' AND source_kind = 'slack'))"
+    f" AND {_SHARED_NATIVE}"
+)
+
+# A row's kind as `sources._source` merges it from the two kind columns: `source_kind`, or
+# `kind` where a build without that column wrote the row. Postgres reads the same text.
+MERGED_KIND = "(CASE WHEN source_kind = '' THEN kind ELSE source_kind END)"
+
+# The kind a listing answers for a row (`sources.wire_kind`): `mcp` for any worker marker,
+# else `MERGED_KIND`. Postgres reads the same text.
+WIRE_KIND = f"CASE WHEN {WORKER_HISTORY} THEN 'mcp' ELSE {MERGED_KIND} END"
 
 # Matches a native connected row bound to `{kind:String}`, never a worker row; callers
 # add the organization and owner predicates.

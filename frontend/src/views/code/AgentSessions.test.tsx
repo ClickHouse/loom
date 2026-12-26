@@ -91,7 +91,9 @@ describe("the session list", () => {
     expect(id).toHaveTextContent(/^sess-mine-00$/);
     expect(id).toHaveClass("font-mono", "text-xs");
     expect(row).toHaveTextContent("12 checked · 9 answered · 3 re-ran or worked around · 4 code tool calls");
-    expect(screen.getByText("As a maintainer, you see everyone's sessions.")).toBeInTheDocument();
+    expect(
+      screen.getByText("As a maintainer, you see everyone's sessions that used the code index."),
+    ).toBeInTheDocument();
     expect(screen.getByText("main, dev")).toBeInTheDocument();
     expect(await axeViolations(container)).toEqual([]);
   });
@@ -114,7 +116,7 @@ describe("the session list", () => {
     show();
     expect(
       await screen.findByText(
-        "You see your own sessions. The counts above include everyone's; this repository's maintainers see every session.",
+        "You see your own sessions, and those that used only memory in a namespace you administer. The counts above include everyone's; this repository's maintainers see every session that used the code index.",
       ),
     ).toBeInTheDocument();
     cleanup();
@@ -124,7 +126,9 @@ describe("the session list", () => {
     );
     show();
     expect(
-      await screen.findByText("None of your sessions in this window. A maintainer of this repository sees everyone's."),
+      await screen.findByText(
+        "None of your sessions in this window. A maintainer of this repository sees everyone's that used the code index.",
+      ),
     ).toBeInTheDocument();
     cleanup();
 
@@ -136,7 +140,7 @@ describe("the session list", () => {
   it("opens a session's timeline with Enter, from its first activity, with the way back to the tab", async () => {
     const user = userEvent.setup();
     show();
-    await screen.findByText("As a maintainer, you see everyone's sessions.");
+    await screen.findByText("As a maintainer, you see everyone's sessions that used the code index.");
     act(() => openButton(mine.session_id).focus());
     await user.keyboard("{Enter}");
     expect(navigate).toHaveBeenCalledWith("code", {
@@ -149,7 +153,7 @@ describe("the session list", () => {
   it("toggles a row's checkbox with Space, not opening it", async () => {
     const user = userEvent.setup();
     show();
-    await screen.findByText("As a maintainer, you see everyone's sessions.");
+    await screen.findByText("As a maintainer, you see everyone's sessions that used the code index.");
     act(() => openButton(dana.session_id).focus());
     await user.keyboard(" ");
     expect(checkbox(/^Select the session of dana/)).toBeChecked();
@@ -159,7 +163,7 @@ describe("the session list", () => {
   it("compares exactly two sessions, the first in list order compared with the second", async () => {
     const user = userEvent.setup();
     show();
-    await screen.findByText("As a maintainer, you see everyone's sessions.");
+    await screen.findByText("As a maintainer, you see everyone's sessions that used the code index.");
     await user.click(checkbox(/^Select the session of dana/));
     const compare = () => screen.getByRole("button", { name: "Compare" });
     expect(compare()).toHaveAttribute("aria-disabled", "true");
@@ -176,6 +180,56 @@ describe("the session list", () => {
       back: "Agent use of acme/app",
       focusKey: "code-session:sess-mine-0001-xyz",
     });
+  });
+
+  it("a memory-only row says only what it was served, and is not compared", async () => {
+    const user = userEvent.setup();
+    const recalled = sessionRow({
+      session_id: "sess-recalled-4",
+      actor: "kim@acme.dev",
+      namespaces: [],
+      memories_served: 1,
+    });
+    vi.mocked(codeAgentSessions).mockResolvedValue(sessionsPage([{ ...mine, memories_served: 9 }, dana, recalled]));
+    show();
+    const line = async (who: RegExp) =>
+      (await screen.findByRole("button", { name: who })).lastElementChild?.textContent;
+    expect(await line(/^Open the session of kim/)).toBe("1 memory served");
+    expect(await line(/^Open the session of you/)).toMatch(/ · 4 code tool calls · 9 memories served$/);
+    expect(await line(/^Open the session of dana/)).toMatch(/ code tool calls$/);
+    await user.click(checkbox(/^Select the session of you/));
+    await user.click(checkbox(/^Select the session of kim/));
+    const compare = screen.getByRole("button", { name: "Compare" });
+    expect(compare).toHaveAttribute("aria-disabled", "true");
+    expect(compare).toHaveAccessibleDescription("A session that used only memory has no code step to compare.");
+  });
+
+  // Fails when a run's own word for its client, or none, reads as an older plugin.
+  it("names a memory-only session's client as its run did", async () => {
+    const recalled = { namespaces: [], memories_served: 1 };
+    vi.mocked(codeAgentSessions).mockResolvedValue(
+      sessionsPage([
+        sessionRow({ ...recalled, session_id: "sess-none", client: "" }),
+        sessionRow({ ...recalled, session_id: "sess-prod", client: "production" }),
+      ]),
+    );
+    show();
+    const none = await screen.findByRole("button", { name: /^Open the session of dana@acme\.dev, Client not named,/ });
+    expect(none).toHaveTextContent("Client not named");
+    const named = screen.getByRole("button", { name: /^Open the session of dana@acme\.dev, production,/ });
+    expect(named).toHaveTextContent("production");
+    expect(screen.queryByText(/Older plugin/)).toBeNull();
+  });
+
+  it("keeps Load more under a page with no session on it", async () => {
+    const user = userEvent.setup();
+    vi.mocked(codeAgentSessions)
+      .mockResolvedValueOnce(sessionsPage([], { next_cursor: "c2" }))
+      .mockResolvedValueOnce(sessionsPage([lee]));
+    show();
+    await user.click(await screen.findByRole("button", { name: "Load more" }));
+    expect(await screen.findByText("1 session")).toBeInTheDocument();
+    expect(asked()[1]).toMatchObject({ cursor: "c2" });
   });
 
   it("loads the next page by its cursor and appends it", async () => {

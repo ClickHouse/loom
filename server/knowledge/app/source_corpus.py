@@ -214,7 +214,8 @@ async def load(
             if ordinary:
                 document = _Document(ordinary, hidden_omitted=omitted)
             # The existing resolver arbitrates heads, older builds and pending publications.
-            # A withheld copy is not read: it goes to the mirrored leg as a missing one.
+            # A withheld document is not read: it goes to the mirrored leg as a missing
+            # one.
             elif (
                 not await copy_freshness.hidden(plan.org, namespace, uri)
                 and await documents.get_one(plan.org, namespace, uri) is not None

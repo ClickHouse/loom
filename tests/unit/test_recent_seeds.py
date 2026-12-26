@@ -13,7 +13,6 @@ from server.memory.app import recent_seeds as R
 def test_query_is_scoped_to_the_identity_and_bounded() -> None:
     sql, params = R.build_query(
         org="acme",
-        namespace="shop",
         agent="bot",
         user_id="u1",
         session_id="s9",
@@ -36,7 +35,6 @@ def test_query_is_scoped_to_the_identity_and_bounded() -> None:
     }
     sql, params = R.build_query(
         org="acme",
-        namespace="shop",
         agent="*",
         user_id="-",
         session_id=None,

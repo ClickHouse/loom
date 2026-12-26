@@ -7,8 +7,8 @@ import { StaleBadges, StaleMeanings, staleLabel } from "./stale";
 
 afterEach(cleanup);
 
-const CHANGED = "The skill this one was forked from now serves another revision.";
-const GONE = "The skill this one was forked from is no longer published.";
+const CHANGED = "The original skill now serves another revision.";
+const GONE = "The original skill is no longer published.";
 
 describe("stale labels", () => {
   it("labels the two fork codes and says what to do", () => {
@@ -23,7 +23,7 @@ describe("stale labels", () => {
     expect(screen.getByText("Original gone")).toBeInTheDocument();
     expect(
       screen.getByText(
-        `Original changed: ${CHANGED} Fork it again to take the new text, or keep this skill as the namespace's own.`,
+        `Original changed: ${CHANGED} Copy it again to take the new text, or keep this skill as the namespace's own.`,
       ),
     ).toBeInTheDocument();
     expect(screen.getByText(`Original gone: ${GONE} This skill stays as the namespace's own.`)).toBeInTheDocument();

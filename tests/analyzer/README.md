@@ -22,17 +22,25 @@ cases/               one module per plane; each exposes cases() -> list[Case]
                      fetches, memory store readers/finders/worker scans, deep evidence
   code.py            CodeRepo: search legs, edges, PR readers, point readers
   erasure.py         every saga step (namespace / list / user, lightweight /
-                     rewrite), census, exports, ledger reads
+                     rewrite), census, exports, ledger reads, a person's entity
+                     rows (the plan's reads, the step's deletes and counts)
   planes.py          handlers through their Input models (`filled` axis fills every
                      optional field with a typed dummy) + the plane repositories
   knowledge_sources.py
                      checked sources: mirror access reads, chunk and search-candidate
-                     statements, document reads and discovery, source history
+                     statements, document reads and discovery, source history,
+                     item link end and alias reads, field-class declarations and the
+                     values items hold under a hidden field, and the one-column card
+                     reads
   workers.py         pure *_sql builders and constants, recall builder, worker passes,
-                     admin readers, boot reads
-  tracker.py         tracker links, daily roll-up, backport report and record-vector readers
+                     admin readers, boot reads, the instance export's shadow probe
+  tracker.py         tracker links, daily roll-up, backport report and record-vector
+                     readers, and the projections of a tracker binding on Loom's store
   auth.py            server/auth/: grant and revocation reads, the sign-in state's
-                     compare-and-set, the JIT registry reads, SCIM reads
+                     compare-and-set, the JIT registry reads, SCIM reads, the
+                     namespace label state reads
+  labels.py          the memory read cases again under a label scope that leaves rows
+                     out (a lapsed removal not held, an unread removal summary)
 shapes.txt           committed shape list: <shape12>\t<200-char head, literals masked>
 test_corpus.py       the tests CI runs
 ```
@@ -50,7 +58,9 @@ test_corpus.py       the tests CI runs
    one shape; a different SELECT list, join or predicate is a new one.
 3. `check()` hands each unique shape to `EXPLAIN QUERY TREE` with typed
    parameters (the builder's where they fit the placeholder type, a dummy
-   otherwise). `INSERT … SELECT` contributes its SELECT; `ALTER … UPDATE a = x
+   otherwise). If the builder attached an external table to the statement,
+   the check sends that table with the request. The digest and the file of
+   shapes contain no table data. `INSERT … SELECT` contributes its SELECT; `ALTER … UPDATE a = x
    WHERE p` becomes `SELECT (x) AS a FROM t WHERE p` and a DELETE its
    predicate as `SELECT count()`; DDL, `SYSTEM`, `OPTIMIZE` and VALUES inserts
    are listed as unchecked. A vector-ranked read is rendered with the
@@ -98,7 +108,7 @@ python -m server.cli migrate
 pytest tests/analyzer -q                              # what CI runs
 python -m tests.analyzer.corpus --report              # coverage table, no ClickHouse
 python -m tests.analyzer.corpus --check               # every shape through the analyzer
-python -m tests.analyzer.corpus --write               # regenerate shapes.txt (review the diff)
+LOOM_ENV_FILE= python -m tests.analyzer.corpus --write   # regenerate shapes.txt (review the diff)
 python -m tests.analyzer.corpus --case erasure --errors   # one plane, with drive errors
 ```
 
@@ -136,8 +146,9 @@ Add an `async def drive(ch, combo)` and a `Case(...)` to the plane's module
 (or a new module listed in `cases/__init__.py`). Import the server modules
 the drive needs at module scope or inside the drive — but a *handler* module
 must be imported before any drive runs (see `planes._handler_drive`), or its
-`from server.core.ch import get_client` binds the stub. Then `--write`, review
-the new lines in `shapes.txt`, and commit both.
+`from server.core.ch import get_client` binds the stub. Then
+`LOOM_ENV_FILE= python -m tests.analyzer.corpus --write`, review the new lines in
+`shapes.txt`, and commit both.
 
 ## What is not here
 

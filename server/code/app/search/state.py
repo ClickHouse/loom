@@ -75,6 +75,10 @@ class CodeSearchResult:
     # partial.
     budget: code_deadline.Budget | None = None
 
+    connectivity_gap: str = ""
+    # Only a cursor for an order changed by verified delivery uses this head.
+    delivery_head: str = ""
+
     @property
     def failure_reason(self) -> str:
         unavailable = [
@@ -95,7 +99,7 @@ class CodeSearchResult:
 
     @property
     def partial(self) -> bool:
-        return bool(self.failure_reason or self.legs_timed_out) or (
+        return bool(self.failure_reason or self.legs_timed_out or self.connectivity_gap) or (
             self.budget is not None and self.budget.partial
         )
 
@@ -104,7 +108,9 @@ class CodeSearchResult:
         deadline = self.budget.reason() if self.budget is not None else ""
         if not deadline and self.legs_timed_out:
             deadline = "retrieval timed out: " + ", ".join(self.legs_timed_out)
-        return "; ".join(reason for reason in (deadline, self.failure_reason) if reason)
+        return "; ".join(
+            reason for reason in (deadline, self.failure_reason, self.connectivity_gap) if reason
+        )
 
 
 # Ranked units kept for continuation past the served page.

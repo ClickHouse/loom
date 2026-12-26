@@ -116,38 +116,51 @@ def split_statements(sql: str) -> list[str]:
 
 
 _OBJECT_DDL = re.compile(
-    r"\b(CREATE)\s+(?:OR\s+REPLACE\s+)?(?:TABLE|MATERIALIZED\s+VIEW|VIEW|DICTIONARY)\s+"
+    r"\b(CREATE)\s+(?:OR\s+REPLACE\s+)?(TABLE|MATERIALIZED\s+VIEW|VIEW|DICTIONARY)\s+"
     r"(?:IF\s+NOT\s+EXISTS\s+)?(?:`?(\w+)`?\.)?`?([A-Za-z_]\w*)`?"
-    r"|\b(DROP)\s+(?:TABLE|VIEW|DICTIONARY)\s+(?:IF\s+EXISTS\s+)?(?:`?(\w+)`?\.)?`?([A-Za-z_]\w*)`?",
+    r"|\b(DROP)\s+(TABLE|VIEW|DICTIONARY)\s+(?:IF\s+EXISTS\s+)?(?:`?(\w+)`?\.)?`?([A-Za-z_]\w*)`?",
     re.IGNORECASE,
 )
 
 
-def object_ddl(sql: str) -> Iterator[tuple[str, str]]:
-    """`("create" | "drop", name)` for each object `sql` creates or drops, in
-    order, comment lines skipped. A `loom` object is named bare; one in
-    another database keeps its qualifier (`loom_telemetry.sli_minute`)."""
+def object_ddl(sql: str) -> Iterator[tuple[str, str, str]]:
+    """`("create" | "drop", kind, name)` for each object `sql` creates or drops,
+    in order, comment lines skipped; `kind` is `table`, `view` (a materialized
+    one too) or `dictionary`. A `loom` object is named bare; one in another
+    database keeps its qualifier (`loom_telemetry.sli_minute`)."""
     for m in _OBJECT_DDL.finditer(without_comments(sql)):
-        op, db, name = (
-            ("create", m.group(2), m.group(3)) if m.group(1) else ("drop", m.group(5), m.group(6))
+        op, kind, db, name = m.group(1, 2, 3, 4) if m.group(1) else m.group(5, 6, 7, 8)
+        yield (
+            op.lower(),
+            kind.split()[-1].lower(),
+            name if db is None or db == "loom" else f"{db}.{name}",
         )
-        yield op, name if db is None or db == "loom" else f"{db}.{name}"
 
 
 def created_objects(sql: str) -> tuple[str, ...]:
     """The objects `sql` creates, first mention first."""
-    return tuple(dict.fromkeys(name for op, name in object_ddl(sql) if op == "create"))
+    return tuple(dict.fromkeys(name for op, _, name in object_ddl(sql) if op == "create"))
+
+
+def _replay(files: Iterable[Path]) -> dict[str, str]:
+    """The kind of each object a replay of `files` leaves (named as `object_ddl`
+    names them): each statement's CREATE or DROP applied in migration order (a
+    migration may drop an insert-time view)."""
+    live: dict[str, str] = {}
+    for path in sorted_migrations(files):
+        for op, kind, name in object_ddl(path.read_text("utf-8")):
+            if op == "create":
+                live[name] = kind
+            else:
+                live.pop(name, None)
+    return live
 
 
 def live_objects(files: Iterable[Path]) -> set[str]:
-    """The objects a replay of `files` leaves (named as `object_ddl` names
-    them): each statement's CREATE or DROP applied in migration order (a
-    migration may drop an insert-time view)."""
-    names: set[str] = set()
-    for path in sorted_migrations(files):
-        for op, name in object_ddl(path.read_text("utf-8")):
-            if op == "create":
-                names.add(name)
-            else:
-                names.discard(name)
-    return names
+    """The objects a replay of `files` leaves, named as `object_ddl` names them."""
+    return set(_replay(files))
+
+
+def live_tables(files: Iterable[Path]) -> set[str]:
+    """The `loom` tables, views left out, that a replay of `files` leaves, named bare."""
+    return {name for name, kind in _replay(files).items() if kind == "table" and "." not in name}

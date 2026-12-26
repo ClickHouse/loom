@@ -251,7 +251,7 @@ const bare = (word) => !word.startsWith("-") && !word.includes(".") && !word.inc
  *  line, the opener stands inside quotes or after a `#` that starts a word
  *  on its line (a `<<` in a string or a comment opens no body), or its line
  *  ends inside quotes. */
-function withoutBodies(text) {
+export function withoutBodies(text) {
   const lines = text.split("\n");
   const kept = [];
   let quote = "";
@@ -289,7 +289,7 @@ function withoutBodies(text) {
 /** `text` without its comments: from a `#` that starts a word outside quotes
  *  to the line's end. A call whose quotes this misreads holds a backslash,
  *  and is not read. */
-function withoutComments(text) {
+export function withoutComments(text) {
   let out = "";
   let quote = "";
   for (let i = 0; i < text.length; i++) {

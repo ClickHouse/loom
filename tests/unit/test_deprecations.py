@@ -56,3 +56,9 @@ def test_the_extraction_report_moves_off_knowledge_gets_coverage() -> None:
     (row,) = [r for r in DEPRECATIONS if (r.op, r.field) == ("knowledge.get", "coverage")]
     assert (row.side, row.status) == ("output", "changed")
     assert "extraction" in OPERATIONS_BY_NAME["knowledge.get"].output_model.model_fields
+
+
+def test_the_unset_explain_and_bodies_of_memory_search_are_announced() -> None:
+    rows = {r.field: r for r in DEPRECATIONS if r.op == "memory.search"}
+    assert set(rows) == {"explain", "bodies"}
+    assert all((r.side, r.status) == ("input", "changed") for r in rows.values())

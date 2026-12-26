@@ -511,6 +511,16 @@ def _input(org: str = "o", query: str = "q") -> MemorySearchInput:
     )
 
 
+async def _settled(input: MemorySearchInput) -> tuple[MemorySearchInput, int]:
+    """`past_time._settled`: the request as sent, under a `top_k` ceiling of 100."""
+    return input, 100
+
+
+def _constant_score(q: Any, params: dict[str, Any], *, stored_json: bool = False) -> str:
+    """`_lexical_score_expr` with a constant score: the words leg's statement is a stand-in."""
+    return "1"
+
+
 async def _search(inp: MemorySearchInput) -> Any:
     from server.memory.app.search import handle_memory_search
 
@@ -590,7 +600,7 @@ async def test_a_search_with_a_time_field_answers_429_before_embedding(
     async def embedded(*args: Any) -> Any:
         pytest.fail("the query was embedded")
 
-    monkeypatch.setattr(past_time, "_settled", lambda inp: (inp, 100))
+    monkeypatch.setattr(past_time, "_settled", _settled)
     monkeypatch.setattr(pg_validation, "admit", admitted)
     monkeypatch.setattr(past_time, "_query_vector", embedded)
     monkeypatch.setitem(tenant_slots._VECTOR_SCANS, "o", 2)  # the org's share is in use
@@ -669,7 +679,7 @@ async def test_a_words_only_search_with_a_time_field_is_not_refused(
     async def no_vector(*args: Any) -> None:
         raise _Searched
 
-    monkeypatch.setattr(past_time, "_settled", lambda inp: (inp, 100))
+    monkeypatch.setattr(past_time, "_settled", _settled)
     monkeypatch.setattr(pg_validation, "admit", admitted)
     monkeypatch.setattr(past_time, "_query_vector", no_vector)
     monkeypatch.setitem(tenant_slots._VECTOR_SCANS, "o", 2)  # the org's share is in use
@@ -705,7 +715,7 @@ async def test_a_refused_time_field_vector_leg_stops_its_words_leg(
     monkeypatch.setattr(store, "words_leg", lambda *args, **kwargs: ("SELECT 2", {}))
     monkeypatch.setattr(store, "codes_settings", no_settings)
     monkeypatch.setattr(store, "candidates", candidates)
-    monkeypatch.setattr(past_time, "_lexical_score_expr", lambda q, params: "1")
+    monkeypatch.setattr(past_time, "_lexical_score_expr", _constant_score)
     monkeypatch.setitem(tenant_slots._VECTOR_SCANS, "o", 2)  # filled since the check
     instants = SimpleNamespace(world=None, record_ns=0)
     with tenant_slots.hold("o"), pytest.raises(RateLimitedError):
@@ -740,7 +750,7 @@ async def test_a_refused_time_field_shared_vector_leg_stops_its_words_leg(
     monkeypatch.setattr(store, "shared_words_leg", lambda *args: ("SELECT 2", {}))
     monkeypatch.setattr(store, "codes_settings", no_settings)
     monkeypatch.setattr(store, "shared_candidates", candidates)
-    monkeypatch.setattr(past_time, "_lexical_score_expr", lambda q, params: "1")
+    monkeypatch.setattr(past_time, "_lexical_score_expr", _constant_score)
     monkeypatch.setitem(tenant_slots._VECTOR_SCANS, "o", 2)  # filled since the check
     search = SimpleNamespace(memory_type=None, excluded_types=())
     shared = history.SharedSet({"k": history.SharedCopy("k", 300, "current", None)}, 100)
@@ -2183,15 +2193,15 @@ async def test_search_query_drops_its_memory_leg_on_a_refusal_and_names_it(
     from server.memory.api.models_search import MemorySearchOutput
     from server.memory.app.loom_search import fanout
 
-    async def resolve(inp: Any) -> knowledge_search.SearchRequest:
+    async def resolve(inp: Any, *, scope: Any = None) -> knowledge_search.SearchRequest:
         return knowledge_search.SearchRequest(inp.model_copy(deep=True), (inp.namespace,), ())
 
-    kept: list[bool] = []
+    kept: list[tuple[bool, bool]] = []
 
     async def prepare(
-        org: str, namespaces: Any, *, keeps_stale: bool = False
+        org: str, namespaces: Any, *, keeps_stale: bool = False, counts_left_out: bool = False
     ) -> source_access.ReadPlan:
-        kept.append(keeps_stale)
+        kept.append((keeps_stale, counts_left_out))
         return source_access.ReadPlan(org, keeps_stale=keeps_stale)
 
     async def leaf(request: Any, plan: Any) -> knowledge_search.CheckedSearch:
@@ -2253,5 +2263,7 @@ async def test_search_query_drops_its_memory_leg_on_a_refusal_and_names_it(
     assert payload["memory"]["results"] == []
     assert payload["memory"]["error"].startswith("RATE_LIMITED")
     assert payload["knowledge"]["results"] == [] and "error" not in payload["knowledge"]
-    assert kept == [True]  # the knowledge section counts the copies a stale list holds back
+    # The knowledge section counts the copies a stale list holds back, and those the
+    # request's per-item scope leaves out.
+    assert kept == [(True, True)]
     assert any("loom_search: memory_leg_dropped" in d for d in degradations.current())

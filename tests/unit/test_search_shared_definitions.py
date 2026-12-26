@@ -61,7 +61,7 @@ def _parked(key: str, agent: str) -> dict[str, Any]:
         version=1,
     )
     hit._row_identity = (agent, "-", "-")
-    return search_pages._parked(hit)
+    return search_pages.parked_row(hit)
 
 
 @pytest.fixture
@@ -185,9 +185,9 @@ async def test_the_check_runs_after_the_last_pool_and_before_fusion(
         lambda ctx: fused.append([h.memory_key for h in ctx.all_hits]),
     )
     monkeypatch.setattr(handler, "_apply_chronological_sort", lambda _ctx: None)
-    monkeypatch.setattr(handler, "_dedup_redundant_chunks", lambda hits: hits)
+    monkeypatch.setattr(handler, "_dedup_redundant_chunks", lambda hits, **_kw: hits)
     ctx = SimpleNamespace(
-        input=SimpleNamespace(org="o", namespace="n", recipe=""),
+        input=SimpleNamespace(org="o", namespace="n", recipe="", _serve_line=None),
         actual_work={},
         clock=SimpleNamespace(mark=lambda *_a: None),
         all_hits=[_hit("note")],
@@ -196,6 +196,7 @@ async def test_the_check_runs_after_the_last_pool_and_before_fusion(
         effective_entity_filter=None,
         entity_filter_by_ns={},
         resolved_dates=None,
+        audience_count=None,
     )
     await handler._run_retrieval_stages(ctx, None, None, None, None, None)  # type: ignore[arg-type]
     assert fused == [["note"]]

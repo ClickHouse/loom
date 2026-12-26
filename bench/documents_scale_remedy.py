@@ -1418,6 +1418,15 @@ INDEX_WORKER: Final = "knowledge_vector_index"
 POLL_S: Final = 30
 
 
+def documents_scope(status: dict[str, Any]) -> dict[str, Any]:
+    """The documents whole-namespace scope of a `knowledge.vector_search_status` answer;
+    {} when the answer lists none."""
+    for block in status.get("classes") or []:
+        if block.get("vector_class") == "documents":
+            return next((s for s in block.get("scopes") or [] if s.get("scope") == ""), {})
+    return {}
+
+
 def index_row(run: ds.Run, workers: set[str]) -> dict[str, Any]:
     """Whether an unfiltered search of `a` reads `a`'s graph: `a`'s method set to `hnsw`,
     its status polled until it serves, then the `semantic` case at one a second for
@@ -1430,8 +1439,12 @@ def index_row(run: ds.Run, workers: set[str]) -> dict[str, Any]:
         status = http.post("/v1/knowledge.vector_search_status", json=scope)
         if status.status_code != 200:
             return {"not_built": f"the status answered {status.status_code}: {status.text[:200]}"}
-        if not status.json().get("eligible") and status.json().get("method") != "hnsw":
-            return {"not_built": status.json().get("refusal") or "a is not eligible for a graph"}
+        held = documents_scope(status.json())
+        if not held:
+            return {"not_built": "the status lists no documents scope of a"}
+        refusal = (held.get("refused") or {}).get("hnsw")
+        if refusal and held.get("configured") != "hnsw":
+            return {"not_built": refusal}
         r = http.post("/v1/knowledge.vector_search_set", json={**scope, "method": "hnsw"})
         if r.status_code != 200:
             return {"not_built": f"the set answered {r.status_code}: {r.text[:200]}"}
@@ -1448,14 +1461,15 @@ def _index_window(run: ds.Run, http: httpx.Client, scope: dict[str, str]) -> dic
     waited = 0.0
     while True:
         status = http.post("/v1/knowledge.vector_search_status", json=scope).json()
-        if status.get("serving"):
+        held = documents_scope(status)
+        if held.get("serving") == "hnsw":
             break
         if waited >= run.permissioned.index_wait_s:
             return {
                 "status": status,
                 "misses": [
                     f"a's graph did not serve within {waited:,.0f} s "
-                    f"(state {status.get('state')}, reason {status.get('reason') or '-'})"
+                    f"(phase {held.get('phase')}, reason {held.get('reason') or '-'})"
                 ],
             }
         time.sleep(POLL_S)

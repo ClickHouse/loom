@@ -43,8 +43,10 @@ from server.code.domain.extract.py_notebooks import is_notebook_path
 from server.code.domain.scope import current_code_scope
 from server.code.domain.symbol_documentation import description_repeats_body
 from server.code.domain.units import estimate_json_tokens
+from server.core import request_work
 from server.core.invisible_chars import json_literal
 from server.settings import settings
+from server.transport.weak_search import weak_search_note
 
 # Accounting counters and ranking internals no agent acts on.
 _DROP_KEYS: frozenset[str] = frozenset(
@@ -725,11 +727,36 @@ def _places_budget(arguments: dict[str, Any]) -> int:
         return settings.code_search_places_token_budget
 
 
+def _lessons_within(out: dict[str, Any], room: int) -> dict[str, tuple[int, int, int]]:
+    """The longest run of `out`'s lessons, best-ranked first, that fits `room` tokens, the
+    others added to `lessons_left_out`; what the reply then carries of them, if any is left
+    out. The read receipts follow a span of the list (`request_work.note_reply_carried`), so
+    a lesson after one that does not fit is left out too."""
+    lessons = out.get("lessons")
+    if not isinstance(lessons, list) or not lessons:
+        return {}
+    kept, spent = 0, 0
+    for lesson in lessons:
+        spent += estimate_json_tokens(lesson)
+        if spent > room:
+            break
+        kept += 1
+    if kept == len(lessons):
+        return {}
+    if kept:
+        out["lessons"] = lessons[:kept]
+    else:
+        out.pop("lessons")
+    out["lessons_left_out"] = int(out.get("lessons_left_out") or 0) + len(lessons) - kept
+    return {"lessons": (0, kept, len(lessons))}
+
+
 def _search_places(out: dict[str, Any], served: Any, arguments: dict[str, Any]) -> None:
-    """The reply as places within the budget. Matching lines leave the last places
-    first, then the last places do and `has_more` says so. A call that pages keeps
-    its cursor and every place, because the cursor continues after the op's page.
-    A fresh index is named by its commit alone."""
+    """The reply as places within the budget. Matching lines leave the last places first,
+    then the last places do and `has_more` says so. A call that pages keeps its cursor and
+    every place, because the cursor continues after the op's page. The lessons take what the
+    places leave of a budget the call names (`_lessons_within`). A fresh index is named by
+    its commit alone."""
     rows = [row for row in served or [] if isinstance(row, dict)]
     paging = bool(arguments.get("cursor"))
     if rows:
@@ -753,6 +780,13 @@ def _search_places(out: dict[str, Any], served: Any, arguments: dict[str, Any]) 
             places.pop()
             out["has_more"] = True
         out["results"] = places
+        carried = {"results": (0, len(places), len(rows))} if len(places) < len(rows) else {}
+        if arguments.get("token_budget") is not None and budget:
+            carried |= _lessons_within(out, budget - estimate_json_tokens(places))
+        if carried:
+            # The ledger counts the places the reply carries, and the read receipts follow
+            # its places and lessons, as the fit narrows them (`note_reply_carried`).
+            request_work.note_reply_carried("code.search", carried)
     if not paging:
         out.pop("next_cursor", None)
     as_of = out.get("as_of")
@@ -959,9 +993,17 @@ def lean_code(
     fn = _PER_OP.get(op_name)
     if fn is not None:
         fn(out)
-    if op_name == "code.search" and search_as_places(arguments):
-        _search_places(out, payload.get("results"), arguments or {})
-        return out
+    if op_name == "code.search":
+        # From every place, before the budget cut of `_search_places` hides their spread.
+        path_prefix = str((arguments or {}).get("path_prefix") or "")
+        note = weak_search_note(
+            payload, path_prefix=path_prefix, names_symbol="loom_code_symbol" in followups
+        )
+        if note:
+            out["search_note"] = note
+        if search_as_places(arguments):
+            _search_places(out, payload.get("results"), arguments or {})
+            return out
     if op_name == "code.edit_context" and out.get("edit_targets") and out.get("definitions"):
         out = _share_edit_test_source(out)
     _hoist_defaults(out)

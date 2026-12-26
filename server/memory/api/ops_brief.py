@@ -8,6 +8,7 @@ from server.memory.app.brief import (
 )
 from server.memory.app.read_receipts import brief_items, records_receipts
 from server.operations.base import Operation, Role
+from server.operations.reply_shape import ReplyShape
 
 memory_brief = Operation(
     name="memory.brief",
@@ -17,6 +18,9 @@ memory_brief = Operation(
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
+    # Cut where the reply is largest, with no continuation: it answers through
+    # `memory.ask`, which a replay would run again.
+    reply_shape=ReplyShape(kind="items", narrow=("top_k",)),
 )
 
 

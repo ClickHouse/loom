@@ -81,6 +81,9 @@ import {
  * annotated chain, or "no path within N hops" stated), edge selection with the rows
  * behind it, and a full keyboard outline.
  *
+ * The Type facet's picks walk only through nodes of those entity types (`node_types`), and
+ * one pick also filters Expand (`neighbor_type`); path mode takes no type.
+ *
  * Nothing reads before a gesture except a `?seed=` / `?path=` link.
  * Every read carries an AbortSignal and is dropped when its effect moves
  * on. A facet change never clears the selection.
@@ -106,6 +109,8 @@ import {
 
 /** An expand's toast stays 4 s. */
 const EXPAND_TOAST_MS = 4000;
+/** No Type pick: one empty set, so a render without picks reads no new walk. */
+const NO_PICKS: ReadonlySet<string> = new Set();
 
 interface GraphHistoryState {
   graphSeed: string;
@@ -278,6 +283,13 @@ export function Explorer() {
   const [dateCoverage, setDateCoverage] = useState<Coverage | null>(null);
   const [filters, setFilters] = useState<EdgeFilters>(emptyFilters);
   const [memoryTypes, setMemoryTypes] = useState<Set<string>>(new Set());
+  // The Type facet's picks, kept with the namespace they were made in: types are accepted per
+  // namespace, so another namespace starts with none.
+  const scope = `${identity.org}/${identity.namespace}`;
+  const [typePicks, setTypePicks] = useState({ scope, names: new Set<string>() });
+  const nodeTypes = typePicks.scope === scope ? typePicks.names : NO_PICKS;
+  const onNodeTypes = useCallback((names: Set<string>) => setTypePicks({ scope, names }), [scope]);
+  const nodeTypeList = useMemo(() => [...nodeTypes].sort(), [nodeTypes]);
   const [tags, setTags] = useState<Set<string>>(new Set());
   const [model, setModel] = useState<WalkModel | null>(null);
   const [pathRes, setPathRes] = useState<PathResponse | null>(null);
@@ -497,6 +509,7 @@ export function Explorer() {
           as_of: asOfInstant(asOf),
           max_nodes: NODE_CAP,
           relations: f.relations.size ? [...f.relations] : undefined,
+          node_types: nodeTypeList,
           signal,
         });
         if (!live()) return;
@@ -520,7 +533,7 @@ export function Explorer() {
         }
       }
     },
-    [mode, seed, hops, perHop, typed, asOf, identity.org, identity.namespace, reread],
+    [mode, seed, hops, perHop, typed, asOf, identity.org, identity.namespace, reread, nodeTypeList],
   );
 
   // After a decision the canvas reads the walk or the path again, nodes being keyed by name
@@ -718,6 +731,8 @@ export function Explorer() {
       relatedFacts({ org: identity.org, namespace: identity.namespace }, entity, {
         top_k: perHop,
         as_of: asOfInstant(asOf),
+        // One pick filters the neighbours; `facts.related` takes one type, so more read them all.
+        neighbor_type: nodeTypeList.length === 1 ? nodeTypeList[0] : undefined,
         signal: ctl.signal,
       })
         .then((r) => {
@@ -741,7 +756,7 @@ export function Explorer() {
           if (!ctl.signal.aborted) setExpanding(null);
         });
     },
-    [model, expanding, identity.org, identity.namespace, perHop, asOf, announce],
+    [model, expanding, identity.org, identity.namespace, perHop, asOf, announce, nodeTypeList],
   );
 
   const togglePin = useCallback((entity: string) => {
@@ -910,6 +925,9 @@ export function Explorer() {
             onLabels={setLabels}
             onWalk={walkFrom}
             patternsNote={binding && binding.kind === "none" ? "Patterns are available on QA-bound namespaces." : null}
+            identity={identity}
+            nodeTypes={nodeTypes}
+            onNodeTypes={onNodeTypes}
           />
 
           <div className="min-w-0 min-h-0 flex flex-col">

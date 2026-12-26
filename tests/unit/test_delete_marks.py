@@ -167,3 +167,19 @@ def test_the_cascade_traces_are_reserved_and_not_carried() -> None:
     # A new version of a row the cascade tombstoned (a restore) carries no cascade trace.
     assert dm.carried_trace("decision_cascade:privacy:retention") == ""
     assert dm.carried_trace("decision_cascade:moved") == ""
+
+
+def test_a_withdrawals_trace_is_its_own_reserved_and_not_carried() -> None:
+    """A withdrawal's tombstone names the version it removed under a prefix of its own.
+    Fails when the prefix sits under the delete's (a build that knows only the delete's
+    would read the tombstone as a delete of a version it cannot parse), when a caller may
+    write it, or when a later version of the row, a restored one included, carries it."""
+    trace = dm.delete_version_trace(7, withdrawn=True)
+    assert trace == "memory.withdraw_version:7"
+    assert dm.delete_version_trace(7) == "memory.delete_version:7"
+    assert not trace.startswith(dm.DELETE_VERSION_TRACE)
+    assert dm.removes_a_version(trace) and dm.removes_a_version(dm.delete_version_trace(7))
+    assert not dm.removes_a_version("conversation:t1") and not dm.removes_a_version(None)
+    with pytest.raises(ValueError, match="memory.withdraw_version:"):
+        dm.caller_trace(trace)
+    assert dm.carried_trace(trace) == "" and dm.copied_trace(trace) == ""

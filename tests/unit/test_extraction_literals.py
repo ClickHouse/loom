@@ -13,7 +13,11 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-MODULES = ("server/knowledge/domain/reference_rules.py",)
+MODULES = (
+    "server/knowledge/domain/reference_rules.py",
+    "server/knowledge/domain/extraction.py",
+    "server/knowledge/app/source_profile.py",
+)
 SAMPLES = ROOT / "tests" / "fixtures" / "links" / "profile_samples"
 FORMS = {
     "a URL scheme": re.compile(r"://"),

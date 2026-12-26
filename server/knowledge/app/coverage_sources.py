@@ -24,7 +24,7 @@ and a connected or crawled source's while its owner's or operator's authority ho
 listing is per source, as `knowledge.source.list` names every source of the namespace: a
 viewer whose access list admits none of a mirrored source's copies is still told the
 source's state, since its mirror was searched for them and the answer's completeness
-rests on it.
+rests on it. A search filtered by source lists the sources it selected alone.
 """
 
 from __future__ import annotations
@@ -32,10 +32,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
+from typing import TYPE_CHECKING
 
 from server.auth.context import org_quota_key
 from server.core.ch import set_query_tag, set_quota_key
@@ -51,6 +52,9 @@ from server.knowledge.domain.sources import NAMESPACE_ACCESS
 from server.knowledge.store import sources as store
 from server.observability import degradations
 from server.settings import settings
+
+if TYPE_CHECKING:
+    from server.knowledge.app.source_filter import SourceSelection
 
 log = logging.getLogger(__name__)
 
@@ -131,6 +135,7 @@ async def beside[T](
     namespaces: Sequence[str],
     *,
     mirrors: Mapping[tuple[str, str], str] | None = None,
+    selection: SourceSelection | None = None,
     left: Callable[[], float] | None = None,
 ) -> tuple[T, Sources]:
     """What `work` answers and the `coverage_sources` of `namespaces`, read while it
@@ -139,7 +144,9 @@ async def beside[T](
     answers `SourcesUnread`, so the states add at most that to a search, never cost it
     its answer, and the read runs on to fill the cache for the next one. `work` raising
     stops the wait, not the read."""
-    sources = asyncio.ensure_future(coverage_sources(org, namespaces, mirrors=mirrors))
+    sources = asyncio.ensure_future(
+        coverage_sources(org, namespaces, mirrors=mirrors, selection=selection)
+    )
     try:
         found = await work
         grace = GRACE_S if left is None else max(0.0, min(GRACE_S, left()))
@@ -159,18 +166,21 @@ async def coverage_sources(
     namespaces: Sequence[str],
     *,
     mirrors: Mapping[tuple[str, str], str] | None = None,
+    selection: SourceSelection | None = None,
 ) -> Sources:
     """The active sources of `namespaces` with their sync states, those that are not
     current first, then by name. `mirrors` is the request's discovery scope
     (`{(mirror, source id): namespace}`): a mirrored source is listed only when it is
-    there. Never raises: a failed read answers `SourcesUnread` and is noted
-    `coverage_sources_unread`."""
+    there. Under a source filter (`selection`) only the selected sources are listed: no
+    other could serve a hit, so its state does not judge the answer. Never raises: a
+    failed read answers `SourcesUnread` and is noted `coverage_sources_unread`."""
     asked = _asked(namespaces)
     try:
         found = await _judged(org, asked)
     except Exception as e:  # noqa: BLE001 — unread source states leave the leg partial, never fail the read
         return _unread(e)
     searched = {(namespace, source) for (_mirror, source), namespace in (mirrors or {}).items()}
+    selected = None if selection is None else {s.source_id for s in selection.sources}
     listed = [
         SourceCoverage(
             name=src.name,
@@ -181,19 +191,27 @@ async def coverage_sources(
         )
         for namespace in asked
         for src in found[namespace]
-        if src.shown_to_all or (namespace, src.source_id) in searched
+        if (selected is None or src.source_id in selected)
+        and (src.shown_to_all or (namespace, src.source_id) in searched)
     ]
     listed.sort(key=lambda s: (s.state == "current", s.name))
     return listed
 
 
-async def live_sources(org: str, namespaces: Sequence[str]) -> dict[tuple[str, str], str]:
-    """`{(namespace, name): source id}` of the active sources of `namespaces`, from the
-    read `coverage_sources` makes and keeps. Raises what that read raised:
-    `SourcesOverBound` past `SOURCE_READ_ROWS` sources."""
+async def live_sources(
+    org: str, namespaces: Sequence[str], *, kinds: Collection[str] = ()
+) -> dict[tuple[str, str], str]:
+    """`{(namespace, name): source id}` of the active sources of `namespaces`, those of
+    `kinds` alone when it names any, from the read `coverage_sources` makes and keeps.
+    Raises what that read raised: `SourcesOverBound` past `SOURCE_READ_ROWS` sources."""
     asked = _asked(namespaces)
     found = await _judged(org, asked)
-    return {(ns, src.name): src.source_id for ns in asked for src in found[ns]}
+    return {
+        (ns, src.name): src.source_id
+        for ns in asked
+        for src in found[ns]
+        if not kinds or src.kind in kinds
+    }
 
 
 def _asked(namespaces: Sequence[str]) -> list[str]:

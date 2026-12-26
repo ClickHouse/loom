@@ -10,6 +10,7 @@ from typing import Annotated, Any, Literal
 from pydantic import (
     BaseModel,
     Field,
+    PrivateAttr,
     SerializerFunctionWrapHandler,
     field_validator,
     model_serializer,
@@ -28,14 +29,16 @@ from server.code.domain.index.remote import RepoReference
 from server.code.domain.index.symbol_history import PR_WINDOW
 from server.core.content_tag import CONTENT
 from server.core.read_envelope import AudienceEcho, AudienceInput
-from server.operations.reply_shape import ReplyChars
+from server.operations.arguments import PerItemInput
+from server.operations.base import MCP_HIDDEN
+from server.operations.reply_shape import ReplyChars, ReplyResume
 from server.tasks.api.models_run import LinkedRun
 
 # What may bound a frameless bisect scan
 _WIDENERS = frozenset({"patterns", "component", "fix_candidate"})
 
 
-class CodeBisectCandidatesInput(_CodeIdentity, ReplyChars, AudienceInput):
+class CodeBisectCandidatesInput(_CodeIdentity, ReplyChars, PerItemInput, AudienceInput):
     """Rank PRs that may have introduced a bug; Loom does not test or reproduce it.
 
     This is candidate prioritization, not automated reproduction or `git bisect`:
@@ -68,9 +71,9 @@ class CodeBisectCandidatesInput(_CodeIdentity, ReplyChars, AudienceInput):
     # only touched the file; a rare one outranks a common one (IDF over the
     # issue corpus).
     patterns: list[str] = Field(default_factory=list, max_length=12)
-    # A tracker issue number: Loom reads but does not verify its previously recorded
-    # triage observations for the release range, its text for patterns, and its
-    # `caused_by` / `fixes` edges for the named culprit and fix. 0 = none.
+    # A tracker issue number: Loom reads but does not verify its recorded triage
+    # observations for the release range, its text for patterns, its `caused_by` links
+    # and edges for culprits and leads, and its `fixes` edges for the fix. 0 = none.
     issue_number: int = Field(default=0, ge=0)
     # The report's own words (title, body, error) when there is no tracker
     # issue to read them from — they feed the fusion's vector and lexical
@@ -81,9 +84,12 @@ class CodeBisectCandidatesInput(_CodeIdentity, ReplyChars, AudienceInput):
     # without asking
     rerank: bool = False
     # Answer within this many milliseconds with the best candidates found so far. The
-    # optional stages (fix blame, marks, the duplicate check's wait, the rerank) wait no
-    # longer than what is left and are skipped when too little is; the scan always runs.
-    # The answer names what was cut in `partial` / `partial_reason`. None or 0 = none.
+    # optional stages (the read of the issue's `caused_by` links, fix blame, marks, the
+    # duplicate check's wait, the rerank) wait no longer than what is left and are
+    # skipped when too little is; the scan always runs. A cut link read (`cause_links`)
+    # leaves the tracker's edges as leads, so the scan runs where a strong link would have
+    # named the culprit. The answer names what was cut in `partial` / `partial_reason`.
+    # None or 0 = none.
     deadline_ms: int | None = Field(default=None, ge=0, le=60000)
     # The PR that fixed the regression, when one exists — its rewritten lines, blamed at
     # its parent, name the change that broke them. With `issue_number` the
@@ -121,8 +127,10 @@ class CodeBisectCandidatesInput(_CodeIdentity, ReplyChars, AudienceInput):
         default_factory=lambda: ["patterns", "component", "fix_candidate"], max_length=3
     )
     # Run the scan even when the record already names the culprit (an introducing commit
-    # or a `caused_by` edge) — to check a pin; `introduced_commit` / `named_by_graph`
-    # still say what the record holds
+    # or a strong `caused_by` link) — to check a pin; `introduced_commit` still says what
+    # the record holds, and a PR a strong link names carries `named_by: caused_by_edge`
+    # where the scan ranks it, or last at score 0 when the scan does not reach it
+    # (`named_by_graph` stays empty: the scan ran)
     rescan: bool = False
     # At most this many candidates (1–25).
     limit: int = Field(default=10, ge=1, le=25)
@@ -130,6 +138,11 @@ class CodeBisectCandidatesInput(_CodeIdentity, ReplyChars, AudienceInput):
     # whitespace / rename-only, touches_symbol, named); false returns the
     # ranked candidate dicts unmarked
     marks: bool = True
+    # A page an earlier answer's `cut.next` names: the candidates a reply budget left out
+    # of it, each read again by its PR number under the caller's access now, with no scan,
+    # rerank or model call. Empty runs the bisect. An unknown or expired page answers
+    # `unknown` with the cause `page_expired`.
+    page: str = Field(default="", max_length=120, json_schema_extra=MCP_HIDDEN)
     # "name at least one of symbols, paths, issue_number" is the handler's
     # check, raised after the namespace gate
 
@@ -183,7 +196,9 @@ class CodeBisectCandidatesOutput(AudienceEcho):
     # no changed files), or `none`
     candidates_from: str = "tracker"
     # Why the answer is thin or empty: tracker_unbound | tracker_unavailable |
-    # no_failing_version | no_resolved_paths | introduced_commit_known | caused_by_edge.
+    # no_failing_version | no_resolved_paths | introduced_commit_known | caused_by_edge; on
+    # a page, page_expired (the page is gone: run the bisect again) | changed_since_page (a
+    # candidate's PR is no longer read where the bisect read it, and is left out).
     causes: list[str] = Field(default_factory=list)
     # always lower_bound: the upstream file list and the diff text are what
     # was searched; an empty answer excludes nothing
@@ -191,7 +206,9 @@ class CodeBisectCandidatesOutput(AudienceEcho):
     # {pr_number, title, author, merged_at, minor_version, matched_paths,
     #  matched_symbols, matched_patterns, added_patterns, kind change|meta,
     #  has_test, url, score, merge_commit_sha, merge_sha_source stored|mirror|"",
-    #  named_by?}; with `marks`:
+    #  named_by?: caused_by_edge|caused_by_lead, why?[] (what ranked it: the cause that
+    #  names it first, caused_by_edge|caused_by_lead, then llm_rerank and the fusion's
+    #  signals; none on a `graph_named` answer)}; with `marks`:
     #  demoted? (backport|revert|reverted|whitespace_only|rename_only|meta_title),
     #  promoted?[] (touches_symbol|names_symbol|reland_inherits_symbol),
     #  touches_symbol? (true|named|false), reland_of?, reland_via?, relanded_by?
@@ -199,8 +216,9 @@ class CodeBisectCandidatesOutput(AudienceEcho):
     # what the marks stage did: {status ok|skipped|ledger_failed,
     # git_calls, demoted, promoted, relands}
     marks: dict[str, Any] = Field(default_factory=dict)
-    # PR numbers the tracker graph's `caused_by` edges name for the issue;
-    # when set, the candidates are these and no scan ran
+    # PR numbers a strong `caused_by` link names when no scan ran: the candidates are
+    # then these (`named_by: caused_by_edge`). Empty when the scan ran, which ranks a PR
+    # a lead names below the hits it ties (`named_by: caused_by_lead`)
     named_by_graph: list[int] = Field(default_factory=list)
     # What blaming the fix's rewritten lines found — the fix, its parent, the ranges
     # blamed and the PRs they name; absent without a fix
@@ -256,7 +274,7 @@ class CodeBisectCandidatesOutput(AudienceEcho):
     issue: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
     # The introducing commit the issue record holds; "" when none.
     introduced_commit: str = ""
-    # The issue's probable fix from the link pass when no `caused_by` edge and no
+    # The issue's probable fix from the link pass when no strong `caused_by` link and no
     # introducing commit exist (score above the floor) — or the record's own `fixes`
     # edge (`source: record`); `paths_used` on it when its source files became the
     # scan's paths because no frame resolved to a file; absent otherwise
@@ -278,9 +296,15 @@ class CodeBisectCandidatesOutput(AudienceEcho):
     # The window's lower bound (ISO-8601 UTC); "" when releases bounded the scan or no
     # lower bound was given.
     after: str = ""
+    # The tracker namespace each candidate's PR was read from, by PR number, "" for the
+    # repository's own PR ledger: where a page reads a candidate a reply budget cut
+    # (`code.app.parked_reads`). Private, never on the wire.
+    _read_in: dict[int, str] = PrivateAttr(default_factory=dict)
+    # Where a reply budget's cut of a page continues in its parked list (`parked.park`).
+    _parked_page: tuple[str, list[int], int | None] | None = PrivateAttr(default=None)
 
 
-class CodeBackportGapInput(_CodeIdentity, ReplyChars, AudienceInput):
+class CodeBackportGapInput(_CodeIdentity, ReplyResume, PerItemInput, AudienceInput):
     """Which release branches still carry the bug this fix removed, and the exact PR to
     cherry-pick there? Name the merged fix (`pr_number`) or the issue it closes
     (`issue_number`: the tracker graph's `fixes` edges name the PR). Per release-branch
@@ -389,7 +413,7 @@ class CodeBackportGapOutput(AudienceEcho):
     trace_run_id: str = ""
 
 
-class CodeBackportGapsInput(_CodeIdentity, ReplyChars, AudienceInput):
+class CodeBackportGapsInput(_CodeIdentity, ReplyResume, PerItemInput, AudienceInput):
     """The set-wide backport report: which merged fixes labelled for
     backport does a release branch still owe? Rows come from
     loom.code_backport_gaps, written nightly by the `code_backport_gaps`
@@ -448,7 +472,7 @@ class CodeBackportGapsOutput(AudienceEcho):
     ms: int = 0
 
 
-class CodeBlameRangeInput(_CodeIdentity, ReplyChars, AudienceInput):
+class CodeBlameRangeInput(_CodeIdentity, ReplyResume, PerItemInput, AudienceInput):
     """Which merged PRs last touched these lines, between release A and B?
     `path` and a line range (at the upper end of the window, at most 400
     lines), the window as release versions (`26.3` → the release-branch
@@ -589,7 +613,7 @@ class CodeBlameRangeOutput(AudienceEcho):
     trace_run_id: str = ""
 
 
-class CodeWhyInput(_NamedNamespace, ReplyChars, AudienceInput):
+class CodeWhyInput(_NamedNamespace, ReplyResume, PerItemInput, AudienceInput):
     """Why these lines exist: the merged pull requests that last changed them, the runs that
     made each one, with their goal, summary, decisions, checks and requirement coverage,
     and the decisions linked to the file. Needs PR history; `verdict` says what is missing.
@@ -683,7 +707,7 @@ class CodeWhyOutput(AudienceEcho):
     trace_run_id: str = ""
 
 
-class CodeCatchUpInput(_NamedNamespace, ReplyChars, AudienceInput):
+class CodeCatchUpInput(_NamedNamespace, ReplyResume, PerItemInput, AudienceInput):
     """What merged in an area since you last caught up there: the merged pull requests,
     oldest first and grouped by module, each with its stored review brief's headline, the
     changed definitions others call most, the runs you can read or see as presence
@@ -836,7 +860,8 @@ class CodeCatchUpOutput(AudienceEcho):
     # Why it is not: `not_requested` (no `remember`), `receipts_off`, `replicas_behind`
     # (a replica one release behind cannot erase it yet; run again later),
     # `nothing_returned` (no pull request listed), `already_past` (your position here is
-    # past it and stays) or `write_failed` (the list is served all the same).
+    # past it and stays) or `write_failed` (the position could not be confirmed and may
+    # have been kept; the list is served all the same).
     remember_cause: Literal[
         "",
         "not_requested",
@@ -856,9 +881,14 @@ class CodeCatchUpOutput(AudienceEcho):
     namespace: str = ""
     # Id of this call's trace row; pass it to `code.outcome`.
     trace_run_id: str = ""
+    # Off the wire: each run decision the listed pull requests list, by the (run id,
+    # namespace, key) its `via: run` ref names, as (the namespace that holds the row, the
+    # version of the head its record was read with), kept as it is listed, for the refs'
+    # read receipts: a pull request's runs are listed without their decisions.
+    _run_decisions: dict[tuple[str, str, str], tuple[str, int]] = PrivateAttr(default_factory=dict)
 
 
-class CodeSymbolHistoryInput(_CodeIdentity, ReplyChars, AudienceInput):
+class CodeSymbolHistoryInput(_CodeIdentity, ReplyResume, PerItemInput, AudienceInput):
     """The regression history of one function: the merged PRs that touched it (with
     linked issues, reverts, inline review comments inside its span), and — through the
     tracker namespace bound to this code namespace — which of those diffs name the
@@ -923,7 +953,7 @@ class CodeSymbolHistoryOutput(AudienceEcho):
     trace_run_id: str = ""
 
 
-class CodeFirstBuildInput(_CodeIdentity, ReplyChars, AudienceInput):
+class CodeFirstBuildInput(_CodeIdentity, ReplyResume, PerItemInput, AudienceInput):
     """Which CI build first carried this commit? One subject — a commit sha (7–40 hex)
     or a merged PR's number (the ledger supplies its merge commit and time). The tracker
     namespace bound to this code namespace supplies `version_history`: runs naming the
@@ -956,11 +986,12 @@ class CodeFirstBuildOutput(AudienceEcho):
     pr_number: int = 0
     # When the PR merged, from the ledger (ISO-8601); "" when the ledger has no row.
     merged_at: str = ""
-    # The commit's time on the mirror (ISO-8601); "" when the mirror lacks the sha.
+    # The commit's time on the mirror (ISO-8601); "" when the mirror lacks the sha or
+    # cannot date the commit.
     commit_time: str = ""
     # True when the PR ledger knows the subject.
     ledger_known: bool = False
-    # True when the code mirror holds the commit.
+    # True when the code mirror holds the commit and dates it.
     mirror_known: bool = False
     # {kind named|carrier|own, check_start_time, version, docker_tag, minor_version,
     #  git_ref, pull_request_number, commit_sha, base_sha}
@@ -993,7 +1024,7 @@ class CodeFirstBuildOutput(AudienceEcho):
     trace_run_id: str = ""
 
 
-class CodeHistoryInput(_CodeIdentity, ReplyChars, AudienceInput):
+class CodeHistoryInput(_CodeIdentity, ReplyResume, PerItemInput, AudienceInput):
     # A symbol name or `path:line`; the PRs over its definitions' files are returned.
     name: str = ""
     # An index symbol id; wins over `name`.

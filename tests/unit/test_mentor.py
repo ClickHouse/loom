@@ -12,23 +12,29 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import contextvars
+import dataclasses
 import inspect
 import json
 import logging
 import re
 import textwrap
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
+from server.auth import aliases, fail_closed, namespace_labels, reach, sharing
 from server.auth.context import current_auth_var
 from server.auth.jwt import AuthInfo
-from server.core import ttl_cache
+from server.core import label_scope, ttl_cache
+from server.core.label_scope import LabelScope
+from server.core.naming import shadow_of
 from server.insights.app import mentor as m
 from server.insights.app import mentor_brief as handler
 from server.insights.app import mentor_rules
@@ -40,6 +46,7 @@ from server.transport.mcp_op import OP_MENTION
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 from tests.unit.loom_op_marks import assert_marked_once_outside_parentheses
 from tests.unit.mentor_seed import seed_profile
+from tests.unit.principals import acting_as
 
 # The requests the plugin's hooks send for their two rows (the plugin's tests hold the hooks
 # to them).
@@ -82,6 +89,7 @@ M_USAGE = "GROUP BY operation ORDER BY n DESC LIMIT 400"
 M_SESS = "uniqExact(session_id) AS sessions"
 M_FIRST = "AS first_op"
 M_OUT = "AS dup_sets"
+M_LATE_DUP = "AS late_dup_sets"
 M_HOT = "maxIf(n, op_class = 'set')"
 M_PREFIX = "AS top_prefix_sets"
 M_NSLEDGER = "AS conflict_ops"
@@ -114,6 +122,7 @@ def _store(usage: list[dict[str, Any]], sessions: int, **facts: Any) -> dict[str
     f = {
         "pack_first": 0,
         "dup_sets": 0,
+        "late_dup_sets": 0,
         "abstains": 0,
         "large_sets": 0,
         "huge_sets": 0,
@@ -165,6 +174,7 @@ def _store(usage: list[dict[str, Any]], sessions: int, **facts: Any) -> dict[str
                 )
             }
         ],
+        M_LATE_DUP: [{"late_dup_sets": f["late_dup_sets"]}],
         M_HOT: [
             {
                 k: f[k]
@@ -393,6 +403,15 @@ def test_duplicates_need_five_and_a_tenth_of_the_writes(monkeypatch: pytest.Monk
     assert "duplicates_written" not in _codes(_profile())
 
 
+def test_duplicates_count_the_writes_marked_after_their_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A new key answers `pending` and its check marks it a duplicate after the answer: the
+    # ledger holds no `duplicate_of` for it, the row's status says it.
+    _wire(monkeypatch, _store(_usage(memory__set=100), 4, dup_sets=3, late_dup_sets=27))
+    assert "duplicates_written" in _codes(_profile())
+
+
 def test_every_other_rule_fires_on_its_fact_and_the_profile_keeps_eight(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -540,26 +559,26 @@ def test_reliance_rules_stay_quiet_below_their_floors(monkeypatch: pytest.Monkey
     assert not ({"relied_on_chunk_ids", "relied_on_missing_keys", "reads_miss"} & codes)
 
 
-def _ledger_call(operation: str, key: str = "", **args: str) -> str:
+def _ledger_call(operation: str, key: str = "", *, session: str = "-", **args: str) -> str:
     """One call of the agent `claude-code`, as an insert into the ledger."""
     # A request id of its own: the table drops a repeat of an identical insert.
     pairs = ", ".join(f"'{k}', '{v}'" for k, v in args.items())
     return (
-        "INSERT INTO loom.agent_events (org, namespace, agent, operation, memory_key, "
-        f"kind, success, args, request_id, ts) VALUES ('o', 'ns', 'claude-code', "
+        "INSERT INTO loom.agent_events (org, namespace, agent, session_id, operation, memory_key, "
+        f"kind, success, args, request_id, ts) VALUES ('o', 'ns', 'claude-code', '{session}', "
         f"'{operation}', '{key}', 'request', 1, map({pairs}), generateUUIDv4(), now())"
     )
 
 
 class _LocalLedger:
     """A client that runs each statement by clickhouse-local over the ledger's two tables
-    holding these calls (inserts)."""
+    and `loom.memory`, holding these calls and rows (inserts)."""
 
     def __init__(self, rows: list[str]) -> None:
         self.rows = rows
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> Any:
-        tables = [ddl("agent_events"), ddl("agent_events_private")]
+        tables = [ddl("agent_events"), ddl("agent_events_private"), ddl("memory")]
         return run([*tables, *self.rows], sql, params)
 
     async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
@@ -567,8 +586,11 @@ class _LocalLedger:
         return found[0] if found else None
 
 
-def _ledger_reads(rows: list[str], sets: tuple[str, ...] = ()) -> Any:
-    """The profile reads of `claude-code` over those calls, run by clickhouse-local."""
+def _ledger_reads(
+    rows: list[str], sets: tuple[str, ...] = (), scope: LabelScope | None = None
+) -> Any:
+    """The profile reads of `claude-code` over those calls, run by clickhouse-local, for a
+    caller with `scope` (the plain filter of `ns` unless given)."""
     from server.insights.store import mentor as store
 
     return store.ProfileReads(
@@ -578,8 +600,95 @@ def _ledger_reads(rows: list[str], sets: tuple[str, ...] = ()) -> Any:
         7 * 86400,
         ops={"sets": sets, "gets": mentor_rules.GETS, "searches": (), "packs": (), "reads": ()},
         limits=dict.fromkeys(("ttl", "large", "huge", "advisory", "clip", "episodic_chars"), 1),
+        scope=scope or LabelScope(targets=("ns",)),
         ch=_LocalLedger(rows),
     )
+
+
+def _memory_row(
+    key: str,
+    status: str,
+    *,
+    agent: str = "claude-code",
+    created_at: str = "now()",
+    namespace: str = "ns",
+    label_set_id: int = 0,
+    removed: tuple[str, ...] = (),
+) -> str:
+    return (
+        "INSERT INTO loom.memory (org, namespace, agent, session_id, memory_key, memory_id, "
+        f"version, status, created_at, label_set_id, reach_removed) VALUES ('o', '{namespace}', "
+        f"'{agent}', '-', '{key}', generateUUIDv4(), 1, '{status}', {created_at}, "
+        f"{label_set_id}, {list(removed)})"
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_a_pending_write_its_check_marked_a_duplicate_is_counted_once() -> None:
+    """Fails when a write answered `pending` and marked a duplicate after its answer is not
+    counted, or when one left active, one answered `duplicate` on the request (the ledger's
+    `duplicate_of` counts it), another agent's row under the key, a row of another session,
+    a row written before the window, or a key a later write answered `duplicate` counts."""
+    call = _ledger_call
+    rows = [
+        call("memory.set", "team/late", out_conflict_verdict="pending"),
+        call("memory.set", "team/kept", out_conflict_verdict="pending"),
+        call("memory.set", "team/answered", out_conflict_verdict="duplicate"),
+        call("memory.set", "team/revised", out_conflict_verdict="pending"),
+        call("memory.set", "team/revised", out_duplicate_of="m-1"),
+        call("memory.set", "team/old", out_conflict_verdict="pending"),
+        call("memory.set", "team/elsewhere", session="s-1", out_conflict_verdict="pending"),
+        _memory_row("team/late", "duplicate"),
+        _memory_row("team/late", "duplicate", agent="another"),
+        _memory_row("team/kept", "active"),
+        _memory_row("team/answered", "duplicate"),
+        _memory_row("team/revised", "duplicate"),
+        _memory_row("team/old", "duplicate", created_at="now() - INTERVAL 30 DAY"),
+        _memory_row("team/elsewhere", "duplicate"),
+    ]
+    assert asyncio.run(_ledger_reads(rows).late_duplicates()) == 1
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_late_duplicate_statement_takes_the_label_condition() -> None:
+    """Pins the late-duplicate statement under a scope that leaves rows out. Fails when it
+    takes a row carrying a removal that lapsed for the scope, or a shadow row of a label set
+    the scope does not read, or leaves out a shadow row of a set it reads, whose write the
+    ledger files under the namespace."""
+    entry = "finance#0:default_label"
+    scope = LabelScope(targets=("ns",), unheld={"ns": (entry,)}, shadows={shadow_of("ns"): (7,)})
+    call = _ledger_call
+    keys = ("team/seen", "team/removed", "team/removed-among", "team/labelled", "team/unread")
+    rows = [
+        *(call("memory.set", key, out_conflict_verdict="pending") for key in keys),
+        _memory_row("team/seen", "duplicate"),
+        _memory_row("team/removed", "duplicate", removed=(entry,)),
+        _memory_row("team/removed-among", "duplicate", removed=("legal#0:default_label", entry)),
+        _memory_row("team/labelled", "duplicate", namespace=shadow_of("ns"), label_set_id=7),
+        _memory_row("team/unread", "duplicate", namespace=shadow_of("ns"), label_set_id=8),
+    ]
+    # `team/seen` and `team/labelled`; the namespace filter alone counts the first three.
+    assert asyncio.run(_ledger_reads(rows, scope=scope).late_duplicates()) == 2
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_a_writes_length_is_read_from_its_withheld_entry_or_an_earlier_builds_digest() -> None:
+    """Fails when the large and huge `memory.set` counts miss a value the ledger withheld,
+    whose length is its `value=<chars>` entry under `_withheld`, or a value a row an
+    earlier build wrote keeps as `sha256:<hex>/<chars>`, or count a row that holds
+    neither."""
+    call = _ledger_call
+    rows = [
+        call("memory.set", "team/withheld", _withheld="value=390"),
+        call("memory.set", "team/related", _withheld="value=21000,relations=91"),
+        call("memory.set", "team/earlier", value="sha256:8195821edab0060c/390"),
+        call("memory.set", "team/neither"),
+        call("memory.set", "team/short", _withheld="value=12"),
+    ]
+    reads = _ledger_reads(rows, sets=mentor_rules.SETS)
+    reads.params.update(large=300, huge=20_000)
+    counted = asyncio.run(reads.outcomes())
+    assert (counted["large_sets"], counted["huge_sets"]) == (3, 1)
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -621,6 +730,45 @@ def test_a_hooks_reads_of_its_rows_are_not_among_the_agents_exact_key_reads() ->
     assert {"recall_by_key_only", "reads_miss"} <= codes
 
 
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_a_hooks_reads_of_its_rows_are_not_among_the_calls_of_the_session_it_declares(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A hook's read is filed under the conversation it declares, with the code of the hint
+    its miss was answered with. The agent made one call, a write, in one of the sessions."""
+    from server.insights.store import mentor as store
+
+    cost = "repo:315f533aed/test-cost/pytest"
+    rows = [
+        _ledger_call("memory.set", "team/fact", session="s1"),
+        *(
+            _ledger_call("memory.get", cost, session=s, out_hint_code="get_miss")
+            for s in ("s1", "s1", "s1", "s2")
+        ),
+    ]
+
+    def by_session() -> tuple[dict[str, Any], int, int, set[str], set[str]]:
+        reads = _ledger_reads(rows, sets=mentor_rules.SETS)
+        who = ("o", "ns", "claude-code", 7 * 86400)
+        shown = asyncio.run(store.hints_shown(*who, cap=10, ch=reads.ch))
+        later = asyncio.run(store.last_calls(*who, sessions=["s1", "s2"], ch=reads.ch))
+        return (
+            asyncio.run(reads.hot_keys()),
+            asyncio.run(reads.named_sessions()),
+            asyncio.run(reads.session_openings())["sessions"],
+            {r["session_id"] for r in shown},
+            {r["operation"] for r in later},
+        )
+
+    hot = {"max_sets_one_key": 1, "hot_set_key": "team/fact"}
+    own = {**hot, "max_gets_one_key": 0, "hot_get_key": ""}
+    assert by_session() == (own, 1, 0, set(), {"memory.set"})
+    # Counted, the same rows are the agent's reads of one key and a hint it was shown.
+    monkeypatch.setattr(store, "HOOK_READ_KEYS", "no/such/key")
+    counted = {**hot, "max_gets_one_key": 3, "hot_get_key": cost}
+    assert by_session() == (counted, 2, 1, {"s1", "s2"}, {"memory.set", "memory.get"})
+
+
 def _calls(
     n: int, agent: str, subject: str, operation: str, namespace: str = "ns", args: str = "map()"
 ) -> str:
@@ -639,12 +787,13 @@ def _read_on_ledger(
     """Agent `a`'s calls, its reads of every agent and its outcomes over these calls, run
     by clickhouse-local, and the codes of the hints they fire."""
     monkeypatch.setattr("server.core.ch.get_client", lambda: _LocalLedger(list(rows)))
-    read = m._Read("o", "ns", "a", 7 * 86400)
+    read = m._Read("o", "ns", "a", 7 * 86400, LabelScope(targets=("ns",)))
 
     async def steps() -> None:
         await read.usage_by_op()
         await read.every_agent_reads()
         await read.outcomes()
+        await read.late_duplicates()
 
     asyncio.run(steps())
     hints = mentor_rules.evaluate_rules(read.usage, read.sessions, read.facts, agent="a")
@@ -743,7 +892,7 @@ def test_a_hooks_write_of_its_row_is_not_a_write_about_tests(name: str) -> None:
 
     def profile(body: dict[str, Any]) -> tuple[int, set[str]]:
         # The ledger's row of the request: its key, and its arguments as the ledger keeps them.
-        rows = [_ledger_call("memory.set", body["memory_key"], **project_args(body))]
+        rows = [_ledger_call("memory.set", body["memory_key"], **project_args(body, None))]
         reads = _ledger_reads(rows, sets=mentor_rules.SETS)
         usage, counted = asyncio.run(reads.op_counts()), asyncio.run(reads.outcomes())
         facts = {"tracker_tagged_sets": counted["tracker_tagged_sets"], "tracker_sources": ["qa"]}
@@ -865,6 +1014,734 @@ def test_ttl_zero_turns_the_mentor_off(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
+# --- the caller's label scope ---------------------------------------------------
+
+# A removal entry the hidden readers do not hold, and the readers the scopes are for.
+_ENTRY = "finance#0:default_label"
+HIDDEN_A, HIDDEN_B, PLAIN, BOT = (
+    AuthInfo(subject=s, org="o", namespaces=("ns",), roles=(), is_service_account=False)
+    for s in ("hidden-a@o.test", "hidden-b@o.test", "plain@o.test", "bot-of-p@o.test")
+)
+# A token bound by its claim to read for one group.
+CLAIMED = AuthInfo(
+    subject="claimed@o.test",
+    org="o",
+    namespaces=("ns",),
+    roles=(),
+    is_service_account=False,
+    aud_principal="group:x",
+)
+# The statements over labelled rows, and the facts they fill.
+_LABELLED_READS = (M_LATE_DUP, M_RELY, M_HOTCHARS, M_NSROWS, M_DOCS, M_RECS, M_SHAPES)
+_LABELLED_STEPS = (
+    "late_duplicates",
+    "credited_keys",
+    "hot_keys",
+    "namespace_rows",
+    "documents",
+    "records",
+    "row_shapes",
+)
+_LABELLED_FACTS = (
+    "late_dup_sets",
+    "credited_keys",
+    "credited_unresolvable",
+    "max_gets_one_key",
+    "hot_get_key_chars",
+    "live_rows",
+    "entity_rows",
+    "conflicted_rows",
+    "documents",
+    "records",
+    "shape_oversized_values",
+    "shape_episodic_blobs",
+)
+# The agent's calls, and its namespace with rows only the plain readers read: a document,
+# two records, entity-bearing and conflicted rows, rows this agent wrote that are
+# documents and checkpoints, late duplicates and the rows six credited keys name. The
+# hot read key is short wherever a row holds it.
+_OWN: tuple[list[dict[str, Any]], int] = (_usage(memory__set=40, memory__search=10), 3)
+_SHARED: dict[str, Any] = {"credited_keys": 20, "max_gets_one_key": 30, "hot_get_key": "lease/x"}
+_WITH_HIDDEN: dict[str, Any] = {
+    **_SHARED,
+    "documents": 1,
+    "records": 2,
+    "entity_rows": 60,
+    "conflicted_rows": 3,
+    "live_rows": 150,
+    "oversized": 2,
+    "episodic_blobs": 1,
+    "late_dup_sets": 8,
+    "hot_key_chars": 40,
+}
+_WITHOUT_HIDDEN: dict[str, Any] = {**_SHARED, "credited_unresolvable": 6}
+
+
+class _Labelled(_CH):
+    """A store whose rows carrying `_ENTRY` are left out of a statement whose condition
+    leaves that entry out (it binds the entry under an `ls_u…` parameter), which answers
+    as `admitted`; every other statement answers as `everyone`. Notes the principal bound
+    when each statement over labelled rows is sent."""
+
+    def __init__(self, everyone: dict[str, Any], admitted: dict[str, Any]) -> None:
+        super().__init__(everyone)
+        self.admitted = _CH(admitted)
+        self.bound: list[AuthInfo | None] = []
+
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+        if any(marker in sql for marker in _LABELLED_READS):
+            self.bound.append(current_auth_var.get())
+        unheld = any(k.startswith("ls_u") and _ENTRY in v for k, v in (params or {}).items())
+        # With the removals unread, a row is kept only when it carries none the scope holds.
+        if unheld or re.search(r"empty\((\w+\.)?reach_removed\)", sql):
+            self.sqls.append(sql)
+            self.params.append(params or {})
+            return await self.admitted.query_one(sql, params)
+        return await super().query_one(sql, params)
+
+    def labelled_reads(self) -> int:
+        """How many agent reads counted labelled rows: one namespace rows statement each."""
+        return sum(M_NSROWS in sql for sql in self.sqls)
+
+
+def _labels(
+    monkeypatch: pytest.MonkeyPatch, load: Any = None, hides: Callable[[], bool] | None = None
+) -> list[AuthInfo | None]:
+    """Installs a loader that leaves `_ENTRY` out for the hidden readers, or wherever
+    `hides()`, given, says the request in hand does, and gives the others a plain scope
+    that still names what they hold; returns the principal bound at each load.
+    `load(scope)`, given, answers in its place."""
+    seen: list[AuthInfo | None] = []
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        auth = current_auth_var.get()
+        seen.append(auth)
+        if hides() if hides is not None else auth in (HIDDEN_A, HIDDEN_B):
+            scope = LabelScope(targets=targets, unheld={"ns": (_ENTRY,)})
+        else:
+            scope = LabelScope(targets=targets, allowed=frozenset({"legal#0"}), org=org)
+        return await load(scope) if load is not None else scope
+
+    async def no_code(auth: Any, org: str) -> tuple[list[str], int]:
+        return [], 0
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    monkeypatch.setattr(m, "_readable_code", no_code)
+    return seen
+
+
+def _labelled_store(monkeypatch: pytest.MonkeyPatch) -> _Labelled:
+    _wire(monkeypatch, {})
+    ch = _Labelled(_store(*_OWN, **_WITH_HIDDEN), _store(*_OWN, **_WITHOUT_HIDDEN))
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    return ch
+
+
+def _profile_as(
+    auth: AuthInfo | None, under: reach.Reach | None = None
+) -> mentor_rules.MentorProfile:
+    """The profile `auth` is told, in a request bound to the reach `under` when given."""
+    with acting_as(auth), reach.bound(under) if under is not None else nullcontext():
+        profile = asyncio.run(m.mentor_profile("o", "ns", "a", auth=auth))
+    assert profile is not None
+    return profile
+
+
+def _cached_as(auth: AuthInfo, under: reach.Reach) -> mentor_rules.MentorProfile | None:
+    with acting_as(auth), reach.bound(under):
+        return m.cached_profile("o", "ns", "a", auth=auth)
+
+
+def _audience() -> str:
+    """The audience the request in hand reads for ('' for the caller alone)."""
+    bound = reach.current()
+    return bound.audience.wire() if bound is not None else ""
+
+
+def _for(auth: AuthInfo, audience: str) -> reach.Reach:
+    """The reach of a request of `auth` that reads for `audience`."""
+    kind, _, name = audience.partition(":")
+    sent = reach.Audience(kind, name=name, sent=audience)  # type: ignore[arg-type]
+    return dataclasses.replace(reach.for_token(auth, "o"), audience=sent)
+
+
+def _documents(profile: mentor_rules.MentorProfile) -> bool | None:
+    return {p.plane: p.available for p in handler._planes(profile)}["documents"]
+
+
+def _claim_token(claim: str, **pins: str) -> AuthInfo:
+    return AuthInfo(
+        subject="claimed@o.test",
+        org="o",
+        namespaces=("ns",),
+        roles=(),
+        is_service_account=False,
+        aud_principal=claim,
+        **pins,  # type: ignore[arg-type]
+    )
+
+
+def _code_by_audience(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """`code.repos` lists two repositories to the caller alone and one to group `x`, as a
+    direct grant on the second that the group lacks would; returns the audience of each
+    listing."""
+    listed: list[str] = []
+
+    async def readable(auth: Any, org: str) -> tuple[list[str], int]:
+        listed.append(_audience())
+        return (["code-a"], 1) if _audience() == "group:x" else (["code-a", "code-b"], 2)
+
+    monkeypatch.setattr(m, "_readable_code", readable)
+    return listed
+
+
+def test_a_caller_whose_labels_hide_rows_is_counted_as_in_a_namespace_without_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a fact over labelled rows, a hint it fires or a plane's `available`
+    counts a row the caller's label scope leaves out: the agent's read is shared by every
+    caller, so it would reach the caller through each outlet."""
+    _labels(monkeypatch)
+    _labelled_store(monkeypatch)
+    hidden = _profile_as(HIDDEN_A)
+    everyone = _profile_as(PLAIN)
+    m.reset_cache()
+    _wire(monkeypatch, _store(*_OWN, **_WITHOUT_HIDDEN))
+    without = _profile_as(None)
+
+    assert hidden.facts == without.facts and hidden.hints == without.hints
+    assert handler._planes(hidden) == handler._planes(without)
+    planes = {p.plane: p.available for p in handler._planes(hidden)}
+    assert [planes[p] for p in ("documents", "records", "graph", "conflicts")] == [False] * 4
+    # The plain reader reads those rows, and is told so.
+    assert {k: everyone.facts[k] for k in ("documents", "records", "entity_rows")} == {
+        "documents": 1,
+        "records": 2,
+        "entity_rows": 60,
+    }
+    only_everyone = {
+        "facts_graph_unused",
+        "conflicts_pending",
+        "documents_as_memories",
+        "checkpoints_as_memory",
+        "duplicates_written",
+    }
+    assert only_everyone <= _codes(everyone) and not only_everyone & _codes(hidden)
+    assert "relied_on_missing_keys" in _codes(hidden) - _codes(everyone)
+
+
+def test_callers_share_the_agents_read_only_under_one_label_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when callers whose label scopes render different conditions share one read
+    of the agent, when callers under one scope (every plain one among them, whatever else
+    it names) read the agent apart, or when the scope is resolved for another principal
+    than the caller's or inside the agent's read, which binds no caller."""
+    seen = _labels(monkeypatch)
+    ch = _labelled_store(monkeypatch)
+    hidden = _profile_as(HIDDEN_A)
+    assert ch.labelled_reads() == 1
+    # Not bound: the scope is still the token's own.
+    assert asyncio.run(m.mentor_profile("o", "ns", "a", auth=HIDDEN_B)) is not hidden
+    assert m.cached_profile("o", "ns", "a", auth=HIDDEN_B).facts == hidden.facts  # type: ignore[union-attr]
+    assert ch.labelled_reads() == 1
+    plain = _profile_as(PLAIN)
+    assert ch.labelled_reads() == 2 and plain.facts["documents"] == 1
+    assert _profile_as(None).facts == plain.facts
+    assert ch.labelled_reads() == 2
+    assert seen == [HIDDEN_A, HIDDEN_B, PLAIN, None]
+    # Two reads of the agent: the plain scopes' and the hidden readers'.
+    scopes = [key[-1] for key in m._reads.keys_where(lambda key: True)]
+    assert len(scopes) == 2 and () in scopes and None not in scopes
+    assert set(ch.bound) == {None}
+
+
+@pytest.mark.parametrize(
+    "unread", ["loader_raises", "removals_unread", "label_sets_unread", "grant_unverified"]
+)
+def test_an_unresolved_label_scope_counts_no_labelled_row_and_the_profile_answers(
+    monkeypatch: pytest.MonkeyPatch, unread: str
+) -> None:
+    """Fails when a caller whose label scope could not be resolved, or rests on label state
+    or a grant that could not be read, is counted under the plain namespace filter or a
+    narrower scope, is told a fact or a hint over labelled rows, or keeps that profile past
+    `FAILURE_TTL_SECONDS`; or when its profile fails."""
+    if unread == "removals_unread":
+        # The org's removals failed to read, not past `label_removals_max`.
+        monkeypatch.setitem(namespace_labels._unread_at, "o", 0.0)
+
+    async def failing(scope: LabelScope) -> LabelScope:
+        if unread == "loader_raises":
+            raise RuntimeError("label state unread")
+        if unread == "grant_unverified":
+            fail_closed.note_answered_unverified()
+            return scope
+        if unread == "removals_unread":
+            return dataclasses.replace(scope, summary_unread=True)
+        return dataclasses.replace(scope, shadows_unread=True)
+
+    clock = [1000.0]
+    monkeypatch.setattr(ttl_cache, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(m, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    _labels(monkeypatch, failing)
+    ch = _labelled_store(monkeypatch)
+    told = _profile_as(PLAIN)
+
+    assert not any(marker in sql for sql in ch.sqls for marker in _LABELLED_READS)
+    assert not set(_LABELLED_FACTS) & set(told.facts)
+    assert {f"{step}: LabelScopeUnresolved" for step in _LABELLED_STEPS} <= set(told.skipped)
+    assert told.usage == {"memory.set": 40, "memory.search": 10}
+    assert told.facts["writers"] == 1 and told.facts["keys_asked"] == 0
+    planes = {p.plane: p.available for p in handler._planes(told)}
+    assert [planes[p] for p in ("documents", "records", "graph", "conflicts")] == [None] * 4
+    assert not _codes(told) & {
+        "facts_graph_unused",
+        "conflicts_pending",
+        "documents_as_memories",
+        "checkpoints_as_memory",
+        "duplicates_written",
+        "relied_on_missing_keys",
+        "coordination_loop",
+    }
+    # Kept briefly: once the label state reads again, the facts are counted.
+    _labels(monkeypatch)
+    clock[0] += m.FAILURE_TTL_SECONDS - 1
+    assert _profile_as(PLAIN) is told
+    clock[0] += 2
+    assert _profile_as(PLAIN).facts["documents"] == 1
+
+
+def test_a_scope_the_request_memo_answers_after_an_unverified_grant_counts_no_labelled_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the mentor counts labelled rows under a scope its request resolved
+    earlier on a grant it could not verify: the request's memo answers that scope again
+    with no note, and only the request's work bag remembers it."""
+    from server.core import request_work
+
+    _labels(monkeypatch)
+    monkeypatch.setattr(label_scope, "_loader", namespace_labels.request_scope)
+    ch = _labelled_store(monkeypatch)
+
+    async def told() -> mentor_rules.MentorProfile | None:
+        with request_work.bind(request_work.begin()):
+            # Earlier in the request: the scope was resolved, and a grant was unverified.
+            key = ("o", ("ns",), label_scope.lets_in_per_item())
+            namespace_labels.scope_memo.set((PLAIN, {key: LabelScope(targets=("ns",))}))
+            fail_closed.note_answered_unverified()
+            with reach.bound(reach.for_token(PLAIN, "o")):
+                return await m.mentor_profile("o", "ns", "a", auth=PLAIN)
+
+    with acting_as(PLAIN):
+        profile = asyncio.run(told())
+
+    assert profile is not None
+    assert not any(marker in sql for sql in ch.sqls for marker in _LABELLED_READS)
+    assert "namespace_rows: LabelScopeUnresolved" in profile.skipped
+    assert _documents(profile) is None
+
+
+def test_an_org_past_the_removals_cap_is_counted_without_the_rows_carrying_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an org past `label_removals_max`, whose every row carrying a removal is
+    hidden from every reader with no read failing, is told those rows' counts, is told no
+    labelled fact at all as for a read that failed, or keeps that profile past
+    `FAILURE_TTL_SECONDS`, so a namespace back under the cap is counted again soon."""
+
+    async def capped(scope: LabelScope) -> LabelScope:
+        return dataclasses.replace(scope, summary_unread=True)
+
+    clock = [1000.0]
+    monkeypatch.setattr(ttl_cache, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(m, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    _labels(monkeypatch, capped)
+    ch = _labelled_store(monkeypatch)
+    told = _profile_as(PLAIN)
+
+    assert ch.labelled_reads() == 1
+    assert not [s for s in told.skipped if s.endswith("LabelScopeUnresolved")]
+    assert _documents(told) is False and told.facts["credited_unresolvable"] == 6
+    _labels(monkeypatch)
+    clock[0] += m.FAILURE_TTL_SECONDS - 1
+    assert _profile_as(PLAIN) is told
+    clock[0] += 2
+    assert _profile_as(PLAIN).facts["documents"] == 1
+
+
+def test_one_token_is_told_each_audience_it_reads_for_apart(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the profile one token was told for one audience is served to a request
+    of the same token for another: a group's scope leaves out rows the caller alone reads,
+    so the caller's counts would reach the group, or the reverse."""
+    _labels(monkeypatch, hides=lambda: _audience() == "group:x")
+    ch = _labelled_store(monkeypatch)
+    alone, team = reach.for_token(PLAIN, "o"), _for(PLAIN, "group:x")
+
+    for_alone = _profile_as(PLAIN, alone)
+    for_team = _profile_as(PLAIN, team)
+    assert _documents(for_alone) is True and _documents(for_team) is False
+    assert ch.labelled_reads() == 2
+    assert _cached_as(PLAIN, team) is for_team and _cached_as(PLAIN, alone) is for_alone
+    assert _profile_as(PLAIN, alone) is for_alone and _profile_as(PLAIN, team) is for_team
+    assert ch.labelled_reads() == 2
+
+
+def test_a_bot_reading_for_a_person_is_told_their_counts_only_for_that_person(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the profile a bot was told reading for a person (`user:p`), counted over
+    rows that person reads, is served to the bot's calls for no audience, or when a call
+    bound to no request (the handshake) is told other counts than the bot alone."""
+    _labels(monkeypatch, hides=lambda: _audience() != "user:p")
+    ch = _labelled_store(monkeypatch)
+
+    for_p = _profile_as(BOT, _for(BOT, "user:p"))
+    alone = _profile_as(BOT, reach.for_token(BOT, "o"))
+    assert _documents(for_p) is True and _documents(alone) is False
+    assert _profile_as(BOT) is alone
+    assert ch.labelled_reads() == 2
+
+
+def test_a_token_bound_to_an_audience_by_its_claim_is_counted_for_it_with_no_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a profile read with no request bound (a warm-up, the handshake) of a
+    token whose `aud_principal` claim names an audience is counted for the token alone,
+    which its content reads never are, or is not the entry its requests are told, for
+    content and for an op that reads for the caller alone."""
+    monkeypatch.setattr(
+        sharing, "groups_with_members", AsyncMock(return_value=frozenset({"group:x"}))
+    )
+    monkeypatch.setattr(reach, "state", AsyncMock(return_value="pending"))
+    _labels(monkeypatch, hides=lambda: _audience() == "group:x")
+    listed = _code_by_audience(monkeypatch)
+    ch = _labelled_store(monkeypatch)
+
+    warmed = _profile_as(CLAIMED)
+    assert _documents(warmed) is False
+    # The repositories are the group's too, not those of a grant of the token alone.
+    assert warmed.facts["repos"] == 1 and listed == ["group:x"]
+    assert _profile_as(CLAIMED, _for(CLAIMED, "group:x")) is warmed
+    assert _profile_as(CLAIMED, reach.for_token(CLAIMED, "o")) is warmed
+    assert ch.labelled_reads() == 1
+
+
+def test_a_claim_naming_a_person_by_address_keeps_one_entry_for_every_call_of_the_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a token whose claim names a person by address is kept under two
+    entries, one as the handle its content reads resolve the address to and one as the
+    claim is spelled: its handshake and caller-alone calls would be read and counted
+    apart from its content calls."""
+    monkeypatch.setattr(aliases, "verified_owner", AsyncMock(return_value="p"))
+    monkeypatch.setattr(reach, "state", AsyncMock(return_value="pending"))
+    _labels(monkeypatch, hides=lambda: _audience() == "user:p")
+    ch = _labelled_store(monkeypatch)
+    token = _claim_token("user:p@o.test")
+    resolved = reach.Audience("user", name="p", sent="user:p@o.test")
+    content = dataclasses.replace(reach.for_token(token, "o"), audience=resolved)
+
+    told = _profile_as(token, content)
+    assert _documents(told) is False
+    assert _profile_as(token, reach.for_token(token, "o")) is told
+    assert _profile_as(token) is told
+    assert ch.labelled_reads() == 1
+
+
+@pytest.mark.parametrize(
+    "refused", ["group_without_members", "membership_unreadable", "pinned_to_another_person"]
+)
+def test_a_claim_that_does_not_resolve_counts_no_labelled_row_and_no_repository(
+    monkeypatch: pytest.MonkeyPatch, refused: str
+) -> None:
+    """Fails when a token whose claim does not resolve (`reach.resolve` raises, as for its
+    content reads) is counted under the token alone or any other reach, its labelled rows
+    or the repositories it lists, or when its profile fails."""
+    members: AsyncMock = (
+        AsyncMock(side_effect=RuntimeError("membership unread"))
+        if refused == "membership_unreadable"
+        else AsyncMock(return_value=frozenset())
+    )
+    monkeypatch.setattr(sharing, "groups_with_members", members)
+    monkeypatch.setattr(reach, "state", AsyncMock(return_value="pending"))
+    _labels(monkeypatch)
+    listed = _code_by_audience(monkeypatch)
+    ch = _labelled_store(monkeypatch)
+    if refused == "pinned_to_another_person":
+        token = _claim_token("user:other@o.test", read_user_id="end-user")
+    else:
+        token = _claim_token("group:x")
+
+    told = _profile_as(token)
+    assert not any(marker in sql for sql in ch.sqls for marker in _LABELLED_READS)
+    assert "namespace_rows: LabelScopeUnresolved" in told.skipped
+    assert _documents(told) is None
+    assert listed == [] and "repos" not in told.facts
+    assert [s for s in told.skipped if s.startswith(f"{m.REPOS_FACT}: ")]
+    assert told.usage == {"memory.set": 40, "memory.search": 10}
+
+
+def test_a_brief_names_keys_under_the_reach_its_profile_is_counted_under(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `mentor.brief`, which reads for the caller alone, checks the rows of the
+    keys it names under another reach than its caller's profile is counted under: a
+    claim-bound token's profile counts for its claim."""
+    monkeypatch.setattr(
+        sharing, "groups_with_members", AsyncMock(return_value=frozenset({"group:x"}))
+    )
+    monkeypatch.setattr(reach, "state", AsyncMock(return_value="pending"))
+    _labels(monkeypatch, hides=lambda: _audience() == "group:x")
+
+    async def brief() -> LabelScope | None:
+        with reach.bound(reach.for_token(CLAIMED, "o")):
+            return await m.brief_scope("o", "ns")
+
+    with acting_as(CLAIMED):
+        scope = asyncio.run(brief())
+    assert scope == LabelScope(targets=("ns",), unheld={"ns": (_ENTRY,)})
+
+
+def test_a_claim_bound_tokens_profile_built_first_for_the_caller_alone_counts_for_its_claim(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the profile of a token whose claim names a group, built first in a
+    request of the token that reads for the caller alone, counts the rows or repositories
+    of the token alone: every content read of the token is cut to its claim."""
+    monkeypatch.setattr(
+        sharing, "groups_with_members", AsyncMock(return_value=frozenset({"group:x"}))
+    )
+    monkeypatch.setattr(reach, "state", AsyncMock(return_value="pending"))
+    _labels(monkeypatch, hides=lambda: _audience() == "group:x")
+    listed = _code_by_audience(monkeypatch)
+    ch = _labelled_store(monkeypatch)
+
+    told = _profile_as(CLAIMED, reach.for_token(CLAIMED, "o"))
+    assert told.facts["repos"] == 1 and listed == ["group:x"]
+    assert _documents(told) is False
+    assert _profile_as(CLAIMED) is told and _profile_as(CLAIMED, _for(CLAIMED, "group:x")) is told
+    assert ch.labelled_reads() == 1
+
+
+def test_an_unresolved_claim_is_read_again_once_the_failure_ttl_lapses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the profile of a token whose claim did not resolve is kept past
+    `FAILURE_TTL_SECONDS`, so a group that gains a member stays counted for nothing for
+    the whole TTL, or is read again before then."""
+    clock = [1000.0]
+    monkeypatch.setattr(ttl_cache, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(m, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    members = AsyncMock(return_value=frozenset())
+    monkeypatch.setattr(sharing, "groups_with_members", members)
+    monkeypatch.setattr(reach, "state", AsyncMock(return_value="pending"))
+    _labels(monkeypatch)
+    listed = _code_by_audience(monkeypatch)
+    ch = _labelled_store(monkeypatch)
+    token = _claim_token("group:x")
+
+    told = _profile_as(token)
+    assert _documents(told) is None and "repos" not in told.facts
+    members.return_value = frozenset({"group:x"})
+    clock[0] += m.FAILURE_TTL_SECONDS - 1
+    assert _profile_as(token) is told
+    clock[0] += 2
+    again = _profile_as(token)
+    assert _documents(again) is True and again.facts["repos"] == 1
+    assert listed == ["group:x"] and ch.labelled_reads() == 1
+
+
+def test_a_profile_for_another_principal_than_the_requests_counts_no_labelled_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a profile asked for a token with no claim in a request bound to another
+    principal is counted under that request's reach, whose audience is not the token's,
+    or is kept past `FAILURE_TTL_SECONDS`."""
+    clock = [1000.0]
+    monkeypatch.setattr(ttl_cache, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(m, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    _labels(monkeypatch)
+    listed = _code_by_audience(monkeypatch)
+    ch = _labelled_store(monkeypatch)
+
+    def told() -> mentor_rules.MentorProfile | None:
+        with acting_as(PLAIN), reach.bound(_for(PLAIN, "group:x")):
+            return asyncio.run(m.mentor_profile("o", "ns", "a", auth=HIDDEN_A))
+
+    profile = told()
+    assert profile is not None and _documents(profile) is None
+    assert not any(marker in sql for sql in ch.sqls for marker in _LABELLED_READS)
+    assert f"{m.REPOS_FACT}: {m.ReachUnresolved.__name__}" in profile.skipped and listed == []
+    # The token's own request for the same audience is counted for it, never told that.
+    own = _profile_as(HIDDEN_A, _for(HIDDEN_A, "group:x"))
+    assert own is not profile and _documents(own) is False and listed == ["group:x"]
+    clock[0] += m.FAILURE_TTL_SECONDS + 1
+    assert told() is not profile
+
+
+class _HidingCH(_CH):
+    """Answers a statement whose condition leaves `_ENTRY` out (it binds the entry under an
+    `ls_u…` parameter) as `admitted`, every other one as `everyone`."""
+
+    def __init__(self, everyone: dict[str, Any], admitted: dict[str, Any]) -> None:
+        super().__init__(everyone)
+        self.admitted = _CH(admitted)
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+        if any(k.startswith("ls_u") and _ENTRY in v for k, v in (params or {}).items()):
+            self.sqls.append(sql)
+            self.params.append(params or {})
+            return await self.admitted.query_all(sql, params)
+        return await super().query_all(sql, params)
+
+
+def _brief_rows(*, hidden: bool = False) -> dict[str, Any]:
+    """What the brief's reads answer: three rows for each rung over labelled rows and three
+    conflicted rows for a reader the labels hide nothing from; with `hidden`, one and none,
+    for a reader they hide `_ENTRY` from."""
+    backlog = [{"judgement": "pending_judgement", "provenance": "unknown", "n": 3}]
+    return {
+        **_EVIDENCE_ROWS,
+        M_INDEXED: [{"n": 1 if hidden else 3}],
+        M_REPORTED: [{"n": 1 if hidden else 3}],
+        M_RETENTION: [{"retention_days": 0}],
+        M_CONFLICT_BACKLOG: [] if hidden else backlog,
+        **_store(*_OWN),
+    }
+
+
+def _brief_as(
+    monkeypatch: pytest.MonkeyPatch, auth: AuthInfo, ch: _CH, *hints: mentor_rules.Hint
+) -> Any:
+    """`mentor.brief` of agent `a` for `auth`, in a request of its own that reads for the
+    caller alone, as `mentor.brief` does, over a profile that fired `hints`."""
+    from server.insights.api.models_mentor import MentorBriefInput
+
+    async def told(*a: Any, **k: Any) -> mentor_rules.MentorProfile:
+        return _fake_profile(*hints)
+
+    monkeypatch.setattr(m, "mentor_profile", told)
+    monkeypatch.setattr(handler, "get_client", lambda: ch)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+
+    async def brief() -> Any:
+        with reach.bound(reach.for_token(auth, "o")):
+            inp = MentorBriefInput(org="o", namespace="ns", agent="a")
+            return await handler.handle_mentor_brief(inp)
+
+    with acting_as(auth):
+        return asyncio.run(brief())
+
+
+def test_a_claim_bound_brief_counts_its_labelled_reads_under_its_claim_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a read of `mentor.brief` over labelled rows (the `indexed_write` and
+    `client_acknowledged` rungs, the conflict backlog) counts under the brief's own request
+    scope, or when the brief resolves its caller's scope more than once: a claim-bound
+    token's brief reads for the caller alone, while its profile is counted for its claim,
+    so its backlog would list rows labelled away from the claim's audience."""
+    monkeypatch.setattr(
+        sharing, "groups_with_members", AsyncMock(return_value=frozenset({"group:x"}))
+    )
+    monkeypatch.setattr(reach, "state", AsyncMock(return_value="pending"))
+    seen = _labels(monkeypatch, hides=lambda: _audience() == "group:x")
+    keys = (_h("coordination_loop"), _h("records_for_identities"))
+
+    hiding = _HidingCH(_brief_rows(), _brief_rows(hidden=True))
+    claimed = _brief_as(monkeypatch, CLAIMED, hiding, *keys)
+    assert seen == [CLAIMED] and claimed.skipped == []
+    assert not any(n for split in claimed.conflict_backlog.values() for n in split.values())
+    rungs = {e.rung: e.count for e in claimed.usage_evidence}
+    assert (rungs["indexed_write"], rungs["client_acknowledged"]) == (1, 1)
+    # A reader the labels hide nothing from is told every row.
+    plain = _brief_as(monkeypatch, PLAIN, _HidingCH(_brief_rows(), _brief_rows(hidden=True)), *keys)
+    assert plain.conflict_backlog["pending_judgement"]["unknown"] == 3
+    rungs = {e.rung: e.count for e in plain.usage_evidence}
+    assert (rungs["indexed_write"], rungs["client_acknowledged"]) == (3, 3)
+
+
+def test_a_brief_whose_claim_does_not_resolve_names_no_key_and_counts_no_labelled_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a brief whose caller's claim does not resolve names a key or a prefix,
+    counts a rung over labelled rows or lists a conflict backlog, under any scope, or when
+    it does not note them unread."""
+    monkeypatch.setattr(sharing, "groups_with_members", AsyncMock(return_value=frozenset()))
+    monkeypatch.setattr(reach, "state", AsyncMock(return_value="pending"))
+    _labels(monkeypatch)
+    ch = _CH(_brief_rows())
+    keys = (_h("coordination_loop"), _h("records_for_identities"))
+
+    degradations.begin()
+    out = _brief_as(monkeypatch, _claim_token("group:x"), ch, *keys)
+    assert [h.evidence for h in out.hints] == [{}, {}]
+    rungs = {e.rung: e.count for e in out.usage_evidence}
+    assert rungs["indexed_write"] is None and rungs["client_acknowledged"] is None
+    assert rungs["attempt"] == 1 and out.conflict_backlog == {}
+    assert out.skipped == [
+        "indexed_writes: LabelScopeUnresolved",
+        "reported_keys: LabelScopeUnresolved",
+    ]
+    assert sorted(note.partition(" (")[0] for note in degradations.current()) == [
+        "mentor.brief: backlog_unread",
+        "mentor.brief: indexed_writes_unread",
+        "mentor.brief: keys_unread",
+        "mentor.brief: reported_keys_unread",
+    ]
+    labelled = (M_INDEXED, M_REPORTED, M_CONFLICT_BACKLOG, M_HOT, M_PREFIX)
+    assert not [sql for sql in ch.sqls for marker in labelled if marker in sql]
+
+
+def test_the_mentors_own_reads_tick_no_audience_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the mentor's resolve of a token's claim, its read under the claim's reach,
+    or its code listing under the reach of the request in hand ticks `loom.read.audience`,
+    which counts content reads that named an audience, or cuts that request: no content is
+    read for the mentor. A request's resolve of the same claim still ticks."""
+    from server.core.errors import ValidationError
+    from server.observability import metrics
+
+    ticks: list[str] = []
+    monkeypatch.setattr(metrics, "record_read_audience", ticks.append)
+    monkeypatch.setattr(
+        sharing, "groups_with_members", AsyncMock(return_value=frozenset({"group:x"}))
+    )
+    monkeypatch.setattr(reach, "state", AsyncMock(return_value="pending"))
+    listing = m._readable_code
+    _labels(monkeypatch)
+    monkeypatch.setattr(m, "_readable_code", listing)
+    _labelled_store(monkeypatch)
+    listed: list[str] = []
+
+    async def cut(auth: Any, org: str) -> list[str]:
+        listed.append(_audience())
+        reach.note_withheld("code-b")  # the listing cut a repository the token reads
+        return ["code-a"]
+
+    monkeypatch.setattr("server.code.app.repos.known_readable_namespaces", cut)
+    # In a request that reads for the claim, the profile is counted under its reach.
+    with acting_as(CLAIMED), reach.bound(_for(CLAIMED, "group:x")):
+
+        async def in_request() -> frozenset[str]:
+            await m.mentor_profile("o", "ns", "a", auth=CLAIMED)
+            return reach.withheld_namespaces()
+
+        assert asyncio.run(in_request()) == frozenset()
+    m.reset_cache()
+    assert "repos" in _profile_as(CLAIMED).facts
+    assert listed == ["group:x", "group:x"]
+    unresolved = _claim_token("group:y")
+    assert _documents(_profile_as(unresolved)) is None
+    assert ticks == []
+    with pytest.raises(ValidationError):
+        asyncio.run(
+            reach.resolve(unresolved, "o", field=None, header=None, content=True, pinned=False)
+        )
+    assert ticks == ["refused"]
+
+
 # --- warm-ups in flight ---------------------------------------------------------
 
 # Namespaces that make their first call at once.
@@ -983,7 +1860,9 @@ def test_a_warm_up_that_was_not_started_caches_nothing(monkeypatch: pytest.Monke
 
     asyncio.run(_scenario())
     assert len(started) == 8 and len(m._cache) == 8
-    assert all((*identity, m.WINDOW_SECONDS_DEFAULT, None, "") in m._cache for identity in started)
+    assert all(
+        (*identity, m.WINDOW_SECONDS_DEFAULT, None, "", "") in m._cache for identity in started
+    )
 
 
 @pytest.mark.parametrize(("pool", "limit"), [(64, 8), (8, 1), (4, 1), (0, 8)])
@@ -1141,8 +2020,6 @@ def test_the_startup_recall_gets_no_call_hint_and_uses_none_up() -> None:
     """The recall keeps only its rendered pack: a hint on it would be marked shown and
     never reach the agent, so it gets none and leaves the session's and the agent's
     shown hints as they were."""
-    import contextvars
-
     from server.observability.consumer import mark_startup_recall
 
     seed_profile(("o", "ns", "a"), 10**12, _fake_profile(_h("code_index_unused")))
@@ -1394,8 +2271,9 @@ def test_emit_agent_event_carries_the_current_hint_code(monkeypatch: pytest.Monk
             rows.append(ev)
 
     monkeypatch.setattr(ledger, "get_emitter", lambda: _Emitter())
-    ledger.set_hint_context("get_miss")
-    try:
+
+    def served() -> None:
+        ledger.set_hint_context("get_miss")
         ledger.emit_agent_event(
             op_name="memory.get",
             identity={
@@ -1411,8 +2289,9 @@ def test_emit_agent_event_carries_the_current_hint_code(monkeypatch: pytest.Monk
             error_code="",
             raw_args={"memory_key": "k"},
         )
-    finally:
-        ledger.set_hint_context("")
+
+    # In a copy of the context, as a transport runs a request: the code ends with it.
+    contextvars.copy_context().run(served)
     assert rows and rows[0].args.get("out_hint_code") == "get_miss"
 
 
@@ -1451,35 +2330,67 @@ def test_http_helper_rides_the_hint_as_headers() -> None:
 
     op = OPERATIONS_BY_NAME["memory.get"]
     resp = Response()
-    http._mentor_headers(
-        op,
-        {"org": "o", "namespace": "ns", "agent": "a", "memory_key": "k", "session_id": "h1"},
-        {"found": False},
-        resp,
-    )
+
+    def served() -> str:
+        http._mentor_headers(
+            op,
+            {"org": "o", "namespace": "ns", "agent": "a", "memory_key": "k", "session_id": "h1"},
+            {"found": False},
+            resp,
+        )
+        return ledger.current_hint_code()
+
+    published = contextvars.copy_context().run(served)
     assert resp.headers["X-Loom-Hint-Code"] == "get_miss"
     assert "search.query" in resp.headers["X-Loom-Hint"]
-    assert ledger.current_hint_code() == "get_miss"
-    ledger.set_hint_context("")
+    assert published == "get_miss"
+
+
+def test_the_http_hint_is_judged_on_the_teams_part(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its code is in the team's ledger row, which says nothing of the caller's notes."""
+    from fastapi import Response
+
+    from server.memory.api.models_search import MemorySearchOutput
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import http
+
+    judged: list[Any] = []
+    monkeypatch.setattr(m, "call_hint", lambda op, body, result, **_: judged.append(result))
+    out = MemorySearchOutput(results=[], embedding_model="m")
+    out._team_part = out.model_copy()
+    body = {"org": "o", "namespace": "ns", "agent": "a", "query": "q"}
+    http._success_headers(Response(), 1, 1, OPERATIONS_BY_NAME["memory.search"], body, out)
+    assert len(judged) == 1 and judged[0] is out._team_part
 
 
 def _mcp_code(body: dict[str, Any], mcp_session_id: str) -> str | None:
-    """The hint code an MCP `memory.get` miss with this body is told, or None."""
-    hint = mcp_outcome._mentor_hint(
-        "memory.get", body, {"found": False}, mcp_session_id, mcp_tools.mentor_namer(None)
+    """The hint code an MCP `memory.get` miss with this body is told, or None. The call
+    runs in a copy of the context, as a request does, so the code it publishes ends with
+    it."""
+    hint = contextvars.copy_context().run(
+        mcp_outcome._mentor_hint,
+        "memory.get",
+        body,
+        {"found": False},
+        mcp_session_id,
+        mcp_tools.mentor_namer(None),
     )
     return hint[0] if hint else None
 
 
 def _http_code(body: dict[str, Any]) -> str | None:
-    """The hint code an HTTP `memory.get` miss with this body is told, or None."""
+    """The hint code an HTTP `memory.get` miss with this body is told, or None. The call
+    runs in a copy of the context, as a request does, so the code it publishes ends with
+    it."""
     from fastapi import Response
 
     from server.operations.registry import OPERATIONS_BY_NAME
     from server.transport import http
 
     resp = Response()
-    http._mentor_headers(OPERATIONS_BY_NAME["memory.get"], body, {"found": False}, resp)
+    contextvars.copy_context().run(
+        http._mentor_headers, OPERATIONS_BY_NAME["memory.get"], body, {"found": False}, resp
+    )
     return resp.headers.get("X-Loom-Hint-Code")
 
 
@@ -1488,45 +2399,33 @@ _THERE = {"org": "o2", "namespace": "ns2", "agent": "a", "memory_key": "k"}
 
 
 def test_mcp_helper_holds_a_sessions_hints_in_the_org_and_namespace_of_the_call() -> None:
-    try:
-        assert _mcp_code(_HERE, "mcp-session-1") == "get_miss"
-        assert _mcp_code(_THERE, "mcp-session-1") == "get_miss"
-        assert _mcp_code(_HERE, "mcp-session-1") is None
-        assert _mcp_code(_THERE, "mcp-session-1") is None
-    finally:
-        ledger.set_hint_context("")
+    assert _mcp_code(_HERE, "mcp-session-1") == "get_miss"
+    assert _mcp_code(_THERE, "mcp-session-1") == "get_miss"
+    assert _mcp_code(_HERE, "mcp-session-1") is None
+    assert _mcp_code(_THERE, "mcp-session-1") is None
 
 
 def test_http_helper_holds_a_sessions_hints_in_the_org_and_namespace_of_the_call() -> None:
-    try:
-        assert _http_code({**_HERE, "session_id": "h1"}) == "get_miss"
-        assert _http_code({**_THERE, "session_id": "h1"}) == "get_miss"
-        assert _http_code({**_HERE, "session_id": "h1"}) is None
-        assert _http_code({**_THERE, "session_id": "h1"}) is None
-    finally:
-        ledger.set_hint_context("")
+    assert _http_code({**_HERE, "session_id": "h1"}) == "get_miss"
+    assert _http_code({**_THERE, "session_id": "h1"}) == "get_miss"
+    assert _http_code({**_HERE, "session_id": "h1"}) is None
+    assert _http_code({**_THERE, "session_id": "h1"}) is None
 
 
 def test_http_callers_with_no_session_hold_one_state_per_agent() -> None:
-    try:
-        assert _http_code(_HERE) == "get_miss"
-        assert _http_code(_HERE) is None
-        assert _http_code({**_HERE, "agent": "b"}) == "get_miss"
-    finally:
-        ledger.set_hint_context("")
+    assert _http_code(_HERE) == "get_miss"
+    assert _http_code(_HERE) is None
+    assert _http_code({**_HERE, "agent": "b"}) == "get_miss"
 
 
 def test_http_org_namespace_and_session_are_held_apart_when_a_name_holds_a_slash() -> None:
-    try:
-        for org, namespace, session in (("a/b", "c", "d"), ("a", "b", "c/d")):
-            body = {**_HERE, "org": org, "namespace": namespace, "session_id": session}
-            assert _http_code(body) == "get_miss"
-        # With no session the agent's name stands in for it, held apart the same way.
-        for org, namespace, agent in (("a/b", "c", "d"), ("a", "b", "c/d")):
-            body = {**_HERE, "org": org, "namespace": namespace, "agent": agent}
-            assert _http_code(body) == "get_miss"
-    finally:
-        ledger.set_hint_context("")
+    for org, namespace, session in (("a/b", "c", "d"), ("a", "b", "c/d")):
+        body = {**_HERE, "org": org, "namespace": namespace, "session_id": session}
+        assert _http_code(body) == "get_miss"
+    # With no session the agent's name stands in for it, held apart the same way.
+    for org, namespace, agent in (("a/b", "c", "d"), ("a", "b", "c/d")):
+        body = {**_HERE, "org": org, "namespace": namespace, "agent": agent}
+        assert _http_code(body) == "get_miss"
 
 
 _transports = pytest.mark.parametrize("transport", ["http", "mcp"])
@@ -1560,8 +2459,6 @@ def test_a_call_whose_namespace_the_gate_did_not_check_is_told_nothing_and_holds
     notes one the mentor is handed none for it: whatever namespace the call names, it is
     told nothing, holds no session state, marks no profile hint said and starts no
     profile read."""
-    import contextvars
-
     from server.core import request_work
     from server.operations.registry import OPERATIONS_BY_NAME
 
@@ -1600,13 +2497,16 @@ def test_a_call_whose_namespace_the_gate_checked_is_told_its_hints(transport: st
     assert not OPERATIONS_BY_NAME["memory.list"].skip_namespace_authz
     seed_profile(("o", "ns", "a"), 10**12, _fake_profile(_h("code_index_unused")))
     here = {"org": "o", "namespace": "ns", "agent": "a"}
-    try:
-        of_the_profile = _told(transport, "memory.list", here, {"items": []})
-        assert of_the_profile is not None and of_the_profile[0] == "code_index_unused"
-        miss = _told(transport, "memory.get", {**here, "memory_key": "k"}, {"found": False})
-        assert miss is not None and miss[0] == "get_miss"
-    finally:
-        ledger.set_hint_context("")
+
+    def told() -> list[tuple[str, str] | None]:
+        return [
+            _told(transport, "memory.list", here, {"items": []}),
+            _told(transport, "memory.get", {**here, "memory_key": "k"}, {"found": False}),
+        ]
+
+    of_the_profile, miss = contextvars.copy_context().run(told)
+    assert of_the_profile is not None and of_the_profile[0] == "code_index_unused"
+    assert miss is not None and miss[0] == "get_miss"
     assert len(m._sessions) == 1
 
 
@@ -1647,14 +2547,11 @@ def test_a_sessions_hints_are_counted_for_each_user_of_a_namespace(
             hint = _told(transport, op_name, {**body, **names}, result)
         return hint[0] if hint else None
 
-    try:
-        assert [code("u1", "memory.set", hot, stored) for _ in range(4)] == [None] * 4
-        assert code("u2", "memory.set", hot, stored) is None
-        assert code("u1", "memory.set", hot, stored) == "set_churn"
-        misses = [code(user, "memory.get", _HERE, miss) for user in ("u1", "u2", "u1", "u2")]
-        assert misses == ["get_miss", "get_miss", None, None]
-    finally:
-        ledger.set_hint_context("")
+    assert [code("u1", "memory.set", hot, stored) for _ in range(4)] == [None] * 4
+    assert code("u2", "memory.set", hot, stored) is None
+    assert code("u1", "memory.set", hot, stored) == "set_churn"
+    misses = [code(user, "memory.get", _HERE, miss) for user in ("u1", "u2", "u1", "u2")]
+    assert misses == ["get_miss", "get_miss", None, None]
     digest = mentor_rules._set_key_digest("hot")
     # The caller of a state's address: the pinned token's actor, none for a body's user.
     callers = {u: f"process:sa:{u}" if way == "token" else "" for u in ("u1", "u2")}
@@ -1668,14 +2565,11 @@ def test_one_users_session_is_told_a_code_once_and_set_churn_at_the_fifth_set(
 ) -> None:
     user = {**_HERE, "user_id": "u1"}
     hot = {**user, "memory_key": "hot", "value": "v"}
-    try:
-        sets = [_told(transport, "memory.set", hot, {"memory_id": "1"}) for _ in range(5)]
-        assert sets[:4] == [None] * 4
-        assert sets[4] is not None and sets[4][0] == "set_churn" and "5 times" in sets[4][1]
-        misses = [_told(transport, "memory.get", user, {"found": False}) for _ in range(2)]
-        assert misses[0] is not None and misses[0][0] == "get_miss" and misses[1] is None
-    finally:
-        ledger.set_hint_context("")
+    sets = [_told(transport, "memory.set", hot, {"memory_id": "1"}) for _ in range(5)]
+    assert sets[:4] == [None] * 4
+    assert sets[4] is not None and sets[4][0] == "set_churn" and "5 times" in sets[4][1]
+    misses = [_told(transport, "memory.get", user, {"found": False}) for _ in range(2)]
+    assert misses[0] is not None and misses[0][0] == "get_miss" and misses[1] is None
 
 
 # --- context.pack -------------------------------------------------------------------
@@ -2057,7 +2951,10 @@ def test_indexed_writes_count_memories_first_created_in_the_window() -> None:
             for row in (memory(user, "pref/lang", 0, 1), embedding(user, "pref/lang", 3072, 1))
         ),
     ]
-    n = asyncio.run(store.indexed_writes("o", "ns", "a", 7 * 86400, model="m", ch=_Local()))
+    plain = LabelScope(targets=("ns",))
+    n = asyncio.run(
+        store.indexed_writes("o", "ns", "a", 7 * 86400, model="m", scope=plain, ch=_Local())
+    )
     assert n == 3
 
 
@@ -2086,18 +2983,39 @@ def test_a_failed_retention_read_leaves_the_retention_unknown(
     assert out.ledger_retention_days is None and "retention: RuntimeError" in out.skipped
 
 
-def test_an_embedder_that_fails_leaves_only_the_indexed_rung_uncounted(
+def test_a_model_label_that_cannot_be_read_leaves_only_the_indexed_rung_uncounted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def broken() -> Any:
-        raise RuntimeError("no embedder")
+    def broken(_name: str) -> str:
+        raise RuntimeError("no label")
 
-    monkeypatch.setattr(handler, "get_embedder", broken)
+    monkeypatch.setattr(handler, "served_model_label", broken)
     ch = _CH({**_EVIDENCE_ROWS, M_RETENTION: [{"retention_days": 0}]})
     out = _brief(monkeypatch, ch)
     ladder = {e.rung: e.count for e in out.usage_evidence}
     assert ladder["indexed_write"] is None and ladder["attempt"] == 1
     assert out.skipped == ["indexed_writes: RuntimeError"]
+
+
+def test_the_indexed_rung_is_counted_under_the_served_label_without_the_embedders_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The rung reads the served model's label, not its embedder, so `loom mentor` counts
+    it where building the embedder refuses for a missing key."""
+    from server.embedding import embedder
+
+    def refused() -> Any:
+        raise embedder.EmbedderKeyMissing("text-embedding-3-large", "openai", "no key")
+
+    monkeypatch.setattr(embedder, "get_embedder", refused)
+    monkeypatch.setattr(settings, "embedding_model", "text-embedding-3-large")
+    monkeypatch.setattr(settings, "embedding_provider", "")
+    ch = _CH({**_EVIDENCE_ROWS, M_INDEXED: [{"n": 11}], M_RETENTION: [{"retention_days": 0}]})
+    out = _brief(monkeypatch, ch)
+    ladder = {e.rung: e.count for e in out.usage_evidence}
+    assert ladder["indexed_write"] == 11 and out.skipped == []
+    (read,) = [params for sql, params in zip(ch.sqls, ch.params, strict=True) if M_INDEXED in sql]
+    assert read["model"] == "text-embedding-3-large"
 
 
 def test_a_brief_about_no_agent_in_particular_has_no_ladder(
@@ -2620,11 +3538,16 @@ def test_an_echoed_key_comes_through_rendering_as_written(key: str) -> None:
 
 def test_a_call_hint_on_mcp_names_ops_for_its_listing() -> None:
     args = {"org": "o", "namespace": "ns", "agent": "a", "memory_key": "k"}
-    core = mcp_outcome._mentor_hint(
-        "memory.get", args, {"found": False}, "s-core", mcp_tools.mentor_namer("core")
-    )
-    coding = mcp_outcome._mentor_hint(
-        "memory.get", args, {"found": False}, "s-coding", mcp_tools.mentor_namer("coding")
+    core, coding = (
+        contextvars.copy_context().run(
+            mcp_outcome._mentor_hint,
+            "memory.get",
+            args,
+            {"found": False},
+            session,
+            mcp_tools.mentor_namer(toolset),
+        )
+        for session, toolset in (("s-core", "core"), ("s-coding", "coding"))
     )
     assert core is not None and coding is not None
     assert "loom_search recalls by meaning" in core[1] and "memory.list (via loom_op)" in core[1]
@@ -3060,7 +3983,11 @@ def test_mentor_conflict_backlog_is_namespace_scoped_and_labels_rows() -> None:
     assert out["pending_judgement"]["unknown"] == 5
     assert out["resolver_judged"]["caller_written"] == 2
     assert out["cosine_only"]["plugin_captured"] == 3
+    # The namespace condition of the label scope, which with no loader is the plain one:
+    # the conflicted rows by `ls_t0`, the embedding marks by the names list `lk_n`.
     assert ch.params[0] == {"org": "org-x", "ls_t0": "ns-y", "lk_n": ["ns-y"]}
+    assert "(namespace = {ls_t0:String})" in ch.sqls[0]
+    assert "namespace IN {lk_n:Array(String)}" in ch.sqls[0]
     # A failed read leaves the split out and the brief still answers.
     assert asyncio.run(conflict_backlog("o", "n", ch=_CH({M_CONFLICT_BACKLOG: OSError()}))) is None
 

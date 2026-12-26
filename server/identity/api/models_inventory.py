@@ -8,7 +8,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 InventoryPlane = Literal["memories", "records", "documents", "runs", "integrations"]
 ObservedPopulation = Literal["agents", "authors", "subjects"]
@@ -16,7 +16,7 @@ Population = Literal["members", "agents", "authors", "subjects"]
 ReadScope = Literal["namespace", "own_user", "own_session"]
 
 
-class NamespaceInventoryInput(ReplyChars):
+class NamespaceInventoryInput(ReplyResume):
     """What one namespace holds and who appears in it, with what was not counted.
 
     Live counts and newest write per plane (memories, records, documents, runs,
@@ -100,8 +100,9 @@ class NamespaceInventoryOutput(BaseModel):
     sections: list[InventorySection]
     # Members, then the agents, authors and subjects observed on live memory rows.
     populations: list[InventoryPopulation]
-    # Whether a real model and a real embedder serve this process (a keyed model without
-    # its key is served by the fake).
+    # Whether a real model and a real embedder serve this process (an LLM without its key
+    # is served by the fake; an embedder without its key, or the local one without
+    # fastembed, serves nothing).
     capabilities: list[InventoryCapability]
     # When the reads started.
     computed_at: datetime

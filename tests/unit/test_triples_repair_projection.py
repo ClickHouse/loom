@@ -90,7 +90,7 @@ def _inserted_payload() -> dict[str, Any]:
     return json.loads(json.dumps(repair_failure_payload(error)))
 
 
-async def _no_repair(input, triples, *, ch, at):
+async def _no_repair(input, triples, *, ch, at, rmap=None):
     return []
 
 
@@ -124,7 +124,7 @@ async def test_a_replay_that_inserted_records_it_in_the_failure_itself(monkeypat
     from server.memory.app import projections
     from server.memory.app.projection_errors import LANDED_ENTRIES, LANDED_RESULTS
 
-    async def failing_repair(input, triples, *, ch, at):
+    async def failing_repair(input, triples, *, ch, at, rmap=None):
         raise RuntimeError("repair read timed out")
 
     class _PayloadCH(_CH):

@@ -468,22 +468,43 @@ async def test_the_decision_purge_deletes_the_extractors_heads_and_their_pending
     )
     await jobs.enqueue(org, pg_records.KIND, pg_records.encode_payload([row]), namespace=NS)
     keys = ["decision:a", "decision:b", "decision:c", "decision:d"]
-    assert await pg_records.decision_record_ids(org, NS, keys) == {
+    mine = {"writer": (EXTRACTOR_AGENT, "-", "-"), "schemas": ["decision"]}
+    assert await pg_records.record_ids_of(org, NS, keys, **mine) == {
         "decision:a": {first},
         "decision:b": {second},
         "decision:d": {pending},
     }
-    assert await pg_records.decision_heads(org, NS, keys) == {"decision:a", "decision:b"}
+    assert await pg_records.writer_head_keys(org, NS, keys, **mine) == {"decision:a", "decision:b"}
 
-    gone = await pg_records.purge_decision_heads(org, NS, keys, [pending])
+    gone = await pg_records.purge_writer_heads(org, NS, keys, [pending], **mine)
     assert gone == {"decision:a": {first}, "decision:b": {second}}
-    assert await pg_records.decision_heads(org, NS, keys) == set()
+    assert await pg_records.writer_head_keys(org, NS, keys, **mine) == set()
     left = await pg.fetch("SELECT record_id::text AS rid FROM loom.records WHERE org = $1", org)
     assert [r["rid"] for r in left] == [theirs]
     assert await _count("loom.record_fields", org) == 2
-    assert await pg_records.decision_record_ids(org, NS, keys) == {}
+    assert await pg_records.record_ids_of(org, NS, keys, **mine) == {}
     # A ready job has no run to wait out.
     assert waited == [[]]
+
+
+async def test_a_derived_purge_deletes_the_writers_heads_of_every_schema(stores: str) -> None:
+    """With no schema named the purge takes each head the writer holds at the key, of any
+    schema, and leaves another writer's head at the same key."""
+    org = unique_org("records")
+    writer = {"agent": "agent-x", "user_id": "u1", "session_id": "s1"}
+    vendor = await _head(org, "note:a", schema_name="vendor", **writer)
+    requirement = await _head(org, "note:a", schema_name="requirement", **writer)
+    theirs = await _head(org, "note:a", schema_name="hypothesis", agent="agent-y")
+    keys = ["note:a"]
+    mine = {"writer": ("agent-x", "u1", "s1"), "schemas": None}
+    assert await pg_records.record_ids_of(org, NS, keys, **mine) == {
+        "note:a": {vendor, requirement}
+    }
+    gone = await pg_records.purge_writer_heads(org, NS, keys, [], **mine)
+    assert gone == {"note:a": {vendor, requirement}}
+    assert await pg_records.writer_head_keys(org, NS, keys, **mine) == set()
+    left = await pg.fetch("SELECT record_id::text AS rid FROM loom.records WHERE org = $1", org)
+    assert [r["rid"] for r in left] == [theirs]
 
 
 async def _granted_while_waiting(pid: int, taking: asyncio.Task[None]) -> int:

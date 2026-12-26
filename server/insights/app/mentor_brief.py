@@ -10,7 +10,8 @@ from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
 from server.core.ch import get_client
-from server.embedding import get_embedder
+from server.core.label_scope import LabelScope
+from server.embedding.embedder import served_model_label
 from server.identity.app.registration import namespace_retention_days
 from server.insights.api.models_mentor import (
     MentorAdoption,
@@ -25,6 +26,7 @@ from server.insights.api.models_mentor import (
 from server.insights.app import mentor as svc
 from server.insights.app import mentor_rules
 from server.insights.store import mentor as mentor_store
+from server.insights.store.mentor import LabelScopeUnresolved
 from server.observability import degradations
 from server.settings import settings
 
@@ -125,10 +127,18 @@ def _planes(profile: mentor_rules.MentorProfile) -> list[MentorPlane]:
     return out
 
 
-async def _conflict_backlog(org: str, namespace: str) -> dict[str, dict[str, int]]:
+async def _conflict_backlog(
+    org: str, namespace: str, scope: LabelScope | None
+) -> dict[str, dict[str, int]]:
+    """The namespace's conflicted rows by resolver state and source, counted under the
+    caller's label scope (`svc.brief_scope`); none, noted, when it did not resolve."""
     from server.memory.app.conflicts_ops import conflict_backlog
 
-    return await conflict_backlog(org, namespace, ch=get_client(), op="mentor.brief") or {}
+    if scope is None:
+        degradations.partial("mentor.brief", "backlog_unread", LabelScopeUnresolved())
+        return {}
+    split = await conflict_backlog(org, namespace, label=scope, ch=get_client(), op="mentor.brief")
+    return split or {}
 
 
 async def _adoption(profile: mentor_rules.MentorProfile) -> list[MentorAdoption]:
@@ -177,11 +187,13 @@ def _listed_to_caller(
     return [a for a in adoption if a.code not in mentor_rules.REPO_COUNT_CODES]
 
 
-async def _named_keys(profile: mentor_rules.MentorProfile) -> dict[str, dict[str, str]]:
-    """The key and the key prefix two hints are about, read at each brief; a failed
-    read names none, noted."""
+async def _named_keys(
+    profile: mentor_rules.MentorProfile, scope: LabelScope | None
+) -> dict[str, dict[str, str]]:
+    """The key and the key prefix two hints are about, read at each brief under the
+    caller's label scope; a failed read, or one with no scope, names none, noted."""
     try:
-        return await svc.named_keys(profile)
+        return await svc.named_keys(profile, scope)
     except Exception as exc:  # noqa: BLE001 — the brief omits the names
         log.warning("mentor key evidence read failed: %s", exc)
         degradations.partial("mentor.brief", "keys_unread", exc)
@@ -218,11 +230,15 @@ class _Ladder(NamedTuple):
     skipped: list[str]
 
 
-async def _usage_evidence(org: str, namespace: str, agent: str, window_seconds: int) -> _Ladder:
+async def _usage_evidence(
+    org: str, namespace: str, agent: str, window_seconds: int, scope: LabelScope | None
+) -> _Ladder:
     """The evidence ladder, the oldest ledger row in the window, how long the ledger keeps
     this namespace's rows, and the reads that failed ("step: reason"). Read at each brief,
     not from the cached profile; the five reads run at once and stand alone: a failed one
-    leaves its rungs without a count and is noted (`mentor.brief: <step>_unread`)."""
+    leaves its rungs without a count and is noted (`mentor.brief: <step>_unread`). The two
+    over labelled rows count the rows the caller's label scope reads (`svc.brief_scope`);
+    with no scope both fail (`LabelScopeUnresolved`)."""
     if agent in ANONYMOUS_AGENTS:
         # No agent in particular: the ledger's `-` and `*` rows are everyone's unattributed
         # calls, not one agent's.
@@ -231,9 +247,10 @@ async def _usage_evidence(org: str, namespace: str, agent: str, window_seconds: 
     who = (org, namespace, agent, window_seconds)
 
     async def indexed() -> int:
-        # The embedder is resolved inside the read, so a failure is this rung's alone.
-        model = get_embedder().model_name
-        return await mentor_store.indexed_writes(*who, model=model, ch=ch)
+        # The served model's label, read here without building its embedder, so a failure
+        # is this rung's alone.
+        model = served_model_label(settings.embedding_model)
+        return await mentor_store.indexed_writes(*who, model=model, scope=scope, ch=ch)
 
     # Each read with the step name `skipped` reports it under, in the order they are listed.
     reads: list[tuple[str, Awaitable[Any]]] = [
@@ -244,7 +261,7 @@ async def _usage_evidence(org: str, namespace: str, agent: str, window_seconds: 
             ),
         ),
         ("indexed_writes", indexed()),
-        ("reported_keys", mentor_store.reported_keys(*who, ch=ch)),
+        ("reported_keys", mentor_store.reported_keys(*who, scope=scope, ch=ch)),
         ("graded_runs", mentor_store.graded_runs(*who, ch=ch)),
         ("retention", namespace_retention_days(org, namespace, ch=ch)),
     ]
@@ -291,11 +308,15 @@ async def handle_mentor_brief(inp: MentorBriefInput) -> MentorBriefOutput:
     profile = await svc.mentor_profile(
         inp.org, inp.namespace, agent, auth=current_auth(), window_seconds=window
     )
+    # The caller's label scope under the reach its profile is counted under, resolved once
+    # for every read of the brief over labelled rows: two rungs, the key evidence and the
+    # conflict backlog.
+    scope = await svc.brief_scope(inp.org, inp.namespace)
     # A cached profile keeps the window it was read over, which the brief
     # reports, so the ladder counts that window. It uses none of the profile's
     # counts, so it answers when the mentor is off too.
     ladder = await _usage_evidence(
-        inp.org, inp.namespace, agent, profile.window_seconds if profile else window
+        inp.org, inp.namespace, agent, profile.window_seconds if profile else window, scope
     )
     if profile is None:
         # The mentor is off (TTL 0), the scope is empty (nothing is read), or the
@@ -318,7 +339,7 @@ async def handle_mentor_brief(inp: MentorBriefInput) -> MentorBriefOutput:
             skipped=["profile: unavailable", *ladder.skipped],
             healthy=True,
         )
-    named = await _named_keys(profile)
+    named = await _named_keys(profile, scope)
     hints = [
         MentorHint(
             code=h.code,
@@ -340,7 +361,7 @@ async def handle_mentor_brief(inp: MentorBriefInput) -> MentorBriefOutput:
         usage=dict(sorted(profile.usage.items(), key=lambda kv: (-kv[1], kv[0]))),
         planes=_planes(profile),
         # Read here, not in the profile every call refreshes: the split names content hashes.
-        conflict_backlog=await _conflict_backlog(profile.org, profile.namespace),
+        conflict_backlog=await _conflict_backlog(profile.org, profile.namespace, scope),
         hints=hints,
         adoption=_listed_to_caller(profile, await _adoption(profile)),
         usage_evidence=ladder.rungs,

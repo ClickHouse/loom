@@ -313,7 +313,9 @@ async def test_a_mirror_syncs_spend_is_metered_under_the_mirrors_org(meter_ch: A
     with cost_accumulator.isolated_op():
         request_work.begin()
         with private_sync.scope():
-            async with private_sync.mirror_costs(org, mirror, "knowledge_source_sync"):
+            async with private_sync.mirror_costs(
+                org, mirror, "knowledge_source_sync", source_id="src-private"
+            ):
                 cost_accumulator.report_charge("fake-echo-1", 0.25)
     assert await _spend_landed(meter_ch, org) == 250_000_000
 

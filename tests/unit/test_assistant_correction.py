@@ -13,9 +13,10 @@ from typing import Any
 import pytest
 from starlette.responses import JSONResponse, Response
 
-from server.assistant.api.models import AssistantAskInput
+from server.assistant.api.models import NO_OPTIONS, AskOptions, AssistantAskInput
 from server.assistant.app import agent, answer_record, ask, evidence, runtime
 from server.assistant.domain import corrections
+from server.assistant.domain.answer_set import AnswerSet
 from server.assistant.domain.corrections import REASON_TEXT
 from server.assistant.domain.instructions import QUOTES_REQUIRED
 from server.observability import metrics
@@ -62,19 +63,27 @@ def _tools(name: str, _arguments: dict[str, Any]) -> dict[str, Any]:
 
 
 def _answer(
-    monkeypatch: pytest.MonkeyPatch, turns: list[Turn | str], **options: Any
+    monkeypatch: pytest.MonkeyPatch,
+    turns: list[Turn | str],
+    *,
+    tools_answer: ToolAnswer = _tools,
+    citation_retry: bool = True,
+    require_quotes: bool = False,
+    **overrides: Any,
 ) -> tuple[Any, list[Any], ScriptedModel]:
-    scripted: list[ScriptedModel] = []
+    """The answer, its streamed events and its model under the request's citation options;
+    `overrides` are settings."""
+    scripted = ScriptedModel(turns)
     answer, events = run_answer(
         monkeypatch,
         ASKED,
-        turns=turns,
-        tools_answer=options.pop("tools_answer", _tools),
-        scripted=scripted,
-        progress=True,
-        **options,
+        agent_model=scripted,
+        tools_answer=tools_answer,
+        live=True,
+        options=AskOptions(citation_retry=citation_retry, require_quotes=require_quotes),
+        **overrides,
     )
-    return answer, events, scripted[0]
+    return answer, events, scripted
 
 
 def _shape(events: list[Any]) -> list[str]:
@@ -129,7 +138,7 @@ def test_a_failed_quote_gets_one_correction_turn_and_the_corrected_text_is_kept(
     assert answer.support == "supported"
     # The second request holds the voided answer and the message naming its failure.
     assert len(model.requests) == 2
-    assert QUOTES_REQUIRED not in model.requests[0][0]["content"]
+    assert all(QUOTES_REQUIRED not in m["content"] for m in model.requests[0])
     voided, correction = model.requests[1][-2:]
     assert voided == {"role": "assistant", "content": BAD}
     assert correction["role"] == "user"
@@ -176,8 +185,10 @@ def test_a_correction_turn_with_no_turn_left_to_write_ends_on_the_first_text(
 def test_a_correction_turn_asking_for_more_tool_calls_than_are_left_ends_on_the_first_text(
     monkeypatch,
 ):
+    # The wrap-up would ask the answer to finish with one call left.
+    monkeypatch.setattr(agent.budgets, "wrap_up_due", lambda *_: None)
     plain, _, _ = _answer(monkeypatch, [BAD, GOOD])
-    host = len(plain.state.receipts)
+    host = plain.state.calls_used
     two = Turn(calls=[(SEARCH, {"query": "refund policy"}), (SEARCH, {"query": "store credit"})])
     answer, events, model = _answer(monkeypatch, [BAD, two], assistant_max_tool_calls=host + 1)
     # One call was left, so the message invited a read; the turn asked for two.
@@ -198,6 +209,8 @@ def test_a_correction_turn_whose_reads_pass_the_context_bound_ends_on_the_first_
         return sizes[-1]
 
     monkeypatch.setattr(agent, "_size", measured)
+    # The wrap-up would ask the answer to finish before the bound is reached.
+    monkeypatch.setattr(agent.budgets, "wrap_up_due", lambda *_: None)
     _answer(monkeypatch, [BAD, READ, GOOD])
     # The request with the voided text and the message, then the one after the read.
     first, retry, _, read, _ = sizes
@@ -214,24 +227,24 @@ def test_a_correction_turn_whose_reads_pass_the_context_bound_ends_on_the_first_
 @pytest.mark.parametrize(
     ("turns", "reads"),
     [
-        ([READ, BAD, READ], ["knowledge.search"]),
+        ([READ, BAD, READ, GOOD], ["knowledge.search"]),
         (
-            [READ, BAD, Turn(calls=[(SEARCH, {"query": "Refund  WINDOW", "limit": 3})])],
+            [BAD, Turn(calls=[(SEARCH, {"query": "store credit"})] * 2), GOOD],
             ["knowledge.search"],
         ),
-        (
-            [BAD, Turn(calls=[(SEARCH, {"query": "store credit"})] * 2)],
-            [],
-        ),
     ],
-    ids=["repeats-a-read", "repeats-a-read-in-other-words", "asks-for-one-read-twice"],
+    ids=["repeats-a-read", "asks-for-one-read-twice"],
 )
-def test_a_correction_turn_that_repeats_a_read_ends_on_the_first_text(monkeypatch, turns, reads):
+def test_a_correction_turn_that_repeats_a_read_is_answered_from_the_first(
+    monkeypatch, turns, reads
+):
+    """A repeat is answered with the earlier call's result and sends nothing, as in any
+    turn, so the correction turn goes on to write."""
     answer, events, model = _answer(monkeypatch, turns)
-    assert len(model.requests) == len(turns)
-    _ended_on_the_first_text(answer, events)
-    # No read of the correction turn ran.
+    assert len(model.requests) == len(turns) and _shape(events) == SHAPE
+    assert "".join(answer.text) == GOOD
     assert _model_reads(answer) == reads
+    assert [c.outcome for c in answer.state.calls].count("repeat") == 1
 
 
 def test_a_correction_turn_that_writes_beside_its_reads_ends_on_the_first_text(monkeypatch):
@@ -305,6 +318,7 @@ def test_a_restored_first_text_is_judged_by_the_reads_its_check_saw(monkeypatch)
         return sizes[-1]
 
     monkeypatch.setattr(agent, "_size", measured)
+    monkeypatch.setattr(agent.budgets, "wrap_up_due", lambda *_: None)
     _answer(monkeypatch, [unread, READ, GOOD], tools_answer=tools)
     _, retry, _, read, _ = sizes
     answer, events, _ = _answer(
@@ -320,7 +334,10 @@ def test_a_restored_first_text_is_judged_by_the_reads_its_check_saw(monkeypatch)
     (cited,) = answer.citations
     assert (cited.verified, cited.reason) == (False, REASON_TEXT["not_read"])
     assert answer.support == "unsupported"
-    ticket = runtime.Ticket("acme", "acme-handbook", "answer-token", 1, "viewer")
+    home = "acme-handbook"
+    ticket = runtime.Ticket(
+        "acme", home, "answer-token", 1, "viewer", AnswerSet(home, (home,)), reader_digest="r"
+    )
     assert answer_record.finished_answer(ticket, answer).citations == ()
 
 
@@ -362,7 +379,7 @@ def test_a_second_failure_is_marked_after_the_one_correction_turn(monkeypatch):
 
 
 def test_an_unknown_name_gets_a_correction_turn(monkeypatch):
-    async def unknown(text: str) -> list[str]:
+    async def unknown(text: str, _receipts: Any) -> list[str]:
         return ["memory.frobnicate"] if "memory.frobnicate" in text else []
 
     monkeypatch.setattr(evidence.citation_names, "unknown_names", unknown)
@@ -375,7 +392,10 @@ def test_an_unknown_name_gets_a_correction_turn(monkeypatch):
 def test_require_quotes_refuses_an_answer_whose_citation_fails_twice(monkeypatch):
     quoteless = "Five business days [doc:handbook/refunds.md § Refunds]."
     answer, events, model = _answer(monkeypatch, [quoteless, quoteless], require_quotes=True)
-    assert model.requests[0][0]["content"].endswith("\n" + QUOTES_REQUIRED)
+    # The rule follows the question, after the system block the provider caches.
+    system, question = model.requests[0][:2]
+    assert QUOTES_REQUIRED not in system["content"]
+    assert question["content"].endswith("\n\n" + QUOTES_REQUIRED)
     correction = model.requests[1][-1]["content"]
     assert REASON_TEXT["quote_required"] in correction
     error = events[-1]["error"]
@@ -425,38 +445,38 @@ def test_every_failure_has_a_fixed_reason():
     assert REASON_TEXT["quote_length"] == "a quote must be 20 to 600 characters"
 
 
-def _opened(monkeypatch: pytest.MonkeyPatch) -> list[runtime.Ticket]:
-    """Each answer's ticket, as `runtime.open_answer` opened it."""
-    tickets: list[runtime.Ticket] = []
-    real = runtime.open_answer
+def _streamed(monkeypatch: pytest.MonkeyPatch) -> list[AskOptions]:
+    """Each answer's options, as `runtime.stream` got them."""
+    got: list[AskOptions] = []
+    real = runtime.stream
 
-    async def opened(*args: Any, **kwargs: Any) -> runtime.Ticket:
-        tickets.append(ticket := await real(*args, **kwargs))
-        return ticket
+    def stream(*args: Any, options: AskOptions = NO_OPTIONS, **kwargs: Any) -> Any:
+        got.append(options)
+        return real(*args, options=options, **kwargs)
 
-    monkeypatch.setattr(runtime, "open_answer", opened)
-    return tickets
+    monkeypatch.setattr(runtime, "stream", stream)
+    return got
 
 
 def test_the_chat_route_reads_the_citation_options_from_its_loom_object(
     client: Any, world: Any, native_model: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    tickets = _opened(monkeypatch)
+    seen = _streamed(monkeypatch)
     http, _rows = client
     body = {"messages": QUESTION, "loom": {"citation_retry": False, "require_quotes": True}}
     assert http.post(ROUTE, headers=HEADERS, json=body).status_code == 200
     assert http.post(ROUTE, headers=HEADERS, json={"messages": QUESTION}).status_code == 200
-    assert [(t.citation_retry, t.require_quotes) for t in tickets] == [(False, True), (True, False)]
+    assert [(o.citation_retry, o.require_quotes) for o in seen] == [(False, True), (True, False)]
 
 
 def test_assistant_ask_applies_the_citation_options_and_names_neither_ignored(
     auth_off: Any, world: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    tickets = _opened(monkeypatch)
+    seen = _streamed(monkeypatch)
     options = {"citation_retry": False, "require_quotes": True}
     inp = AssistantAskInput(org="acme", namespace=NS, question="Which?", **options)
     asyncio.run(ask.handle_assistant_ask(inp))
-    assert [(t.citation_retry, t.require_quotes) for t in tickets] == [(False, True)]
+    assert [(o.citation_retry, o.require_quotes) for o in seen] == [(False, True)]
     op = OPERATIONS_BY_NAME["assistant.ask"]
     assert ignored_block(op, {"question": "Which?", **options}) == {}
     unknown = ignored_block(op, {"question": "Which?", **options, "quote_mode": "strict"})

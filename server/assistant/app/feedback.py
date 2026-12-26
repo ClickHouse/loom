@@ -150,16 +150,18 @@ async def readable_answer(
     """The run's answer record when the caller may label it: they asked it (by the token's
     principal, or as the same person with any token), they are in its audience, or they
     read its home namespace and every namespace it read as a viewer now. None otherwise,
-    and for a missing run, alike. A refusal that an unread audience or a gate that cannot
-    verify the caller may have caused marks the request the server's
-    (`authz.row_in_scope`)."""
+    and for a missing run, alike. The asker and audience paths need no role on the home
+    namespace now: both facts come from the stored row, so a run id cannot be probed
+    through them (docs/architecture/assistant.md, "Answer feedback"). A refusal that an
+    unread audience or a gate that cannot verify the caller may have caused marks the
+    request the server's (`authz.row_in_scope`)."""
     row = await feedback_store.answer_by_run(
         org, run_id, retention=settings.answer_feedback_retention_days
     )
     if row is None:
         return None
     record = _record(org, row)
-    if labeler.actor and labeler.actor == record.actor:
+    if labeler.actor == record.actor:
         return _filed(record)
     if labeler.kind == "person" and labeler.user_id == record.user_id:
         return _filed(record)
@@ -177,8 +179,9 @@ async def readable_answer(
 async def handle_assistant_feedback_submit(
     input: AssistantFeedbackSubmitInput,
 ) -> AssistantFeedbackSubmitOutput:
-    """Store the caller's label on the run, in place of their earlier one. The note is
-    checked before any read, so a refused note costs no query."""
+    """Label an assistant answer's run: correct, partly_correct, wrong, unsure, or
+    retracted, replacing your earlier label. The note is checked before any read, so a
+    refused note costs no query."""
     auth = runtime.caller(current_auth(), input.org)
     note = input.note.strip()
     if input.label == "retracted" and note:

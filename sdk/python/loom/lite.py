@@ -37,7 +37,7 @@ import weakref
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import IO, Any
+from typing import IO, Any, Literal
 
 from loom._version import __version__
 
@@ -68,7 +68,8 @@ if hasattr(os, "register_at_fork"):
 def _get(url: str) -> tuple[int, Any]:
     """(status, JSON body) of a GET, a 503 included; (0, None) when nothing answers."""
     try:
-        with urllib.request.urlopen(url, timeout=2) as answer:
+        # longer than the server's bound for one readiness check (2 s)
+        with urllib.request.urlopen(url, timeout=3) as answer:
             return answer.status, json.load(answer)
     except urllib.error.HTTPError as e:
         try:
@@ -127,20 +128,42 @@ def command() -> list[str]:
     )
 
 
+def _check_local_llm(local_llm: object) -> None:
+    if local_llm not in (None, "ollama", "off"):
+        raise ValueError(f"local_llm takes 'ollama' or 'off', not {local_llm!r}")
+
+
 def start(
-    path: str | os.PathLike[str] | None = None, *, port: int = 7777, timeout_s: float = 600.0
+    path: str | os.PathLike[str] | None = None,
+    *,
+    port: int = 7777,
+    timeout_s: float = 600.0,
+    local_llm: Literal["ollama", "off"] | None = None,
 ) -> str:
     """The URL of Loom Lite on the data directory `path` (default: the environment's
     `LOOM_CHDB_PATH`, else `~/.loom/lite`; Loom Lite reads that directory's `loom.env`,
     not the application's `.env`): the one already serving there, else one started on
     `port` (0: a free one) and waited for (a first start downloads the local embedding
-    model and applies the schema). Raises RuntimeError when it exits instead, with its
-    log named, and TimeoutError past `timeout_s`, with the checks it still failed.
+    model and applies the schema).
+    `local_llm` sets `LOOM_LOCAL_MODELS` for a Lite this call starts (None: the application's
+    own): "ollama" writes the local-LLM preset into `loom.env` only on a new directory's first
+    start with no LLM chosen, and "off" never does. When "ollama" writes nothing, `lite.log`
+    says why unless Lite already runs the preset's lines; the models and keys guide's "On
+    Loom Lite" section gives the rules.
+    Raises ValueError for any other `local_llm`, before anything starts; RuntimeError
+    when the started Lite exits instead, with its log named; and TimeoutError past
+    `timeout_s`, with the checks it still failed.
 
-    Port 0 needs a Loom Lite that takes `--port 0`. One from an older release (an
+    Port 0 and `local_llm` need a Loom Lite that takes them. One from an older release (an
     installed `clickhouse-loom-lite`, or the newest published one, which `uvx` runs for
-    a candidate SDK) serves a port it does not name, so the call ends at `timeout_s`.
-    That Lite stays up and holds the directory: stop its process before the next start."""
+    a candidate SDK) ignores `LOOM_LOCAL_MODELS`, so "ollama" there writes nothing and
+    says nothing. On port 0 it serves a port it does not name, so the call ends at
+    `timeout_s`; that Lite stays up and holds the directory: stop its process before the
+    next start."""
+    _check_local_llm(local_llm)
+    # None passes the application's environment on as it is. A started Lite has no
+    # terminal, so it never asks.
+    env = None if local_llm is None else {**os.environ, "LOOM_LOCAL_MODELS": local_llm}
     data = Path(path or os.environ.get("LOOM_CHDB_PATH") or DEFAULT_PATH).expanduser().resolve()
     log = data / LOG_FILE
     proc: subprocess.Popen[bytes] | None = None
@@ -155,6 +178,7 @@ def start(
             with log.open("ab") as out:
                 proc = subprocess.Popen(
                     [*command(), "--path", str(data), "--port", str(port)],
+                    env=env,
                     stdin=subprocess.DEVNULL,
                     stdout=out,
                     stderr=out,
@@ -164,10 +188,10 @@ def start(
         elif url is None and proc is not None and proc.poll() is not None:
             if _named(data):  # another start on this directory won
                 continue
-            taken = f", or port {port} is taken" if port else ""
+            taken = f", port {port} is taken" if port else ""
             raise RuntimeError(
                 f"Loom Lite exited with {proc.returncode} without serving {data}; {log} says "
-                f"why (Lite could not be installed{taken})"
+                f"why (Lite could not be installed{taken}, or its settings refused the start)"
             )
         time.sleep(_POLL_S)
     waiting = f" (failing: {', '.join(failing)})" if failing else ""
@@ -214,7 +238,12 @@ def _stop(proc: subprocess.Popen[bytes]) -> None:
 
 
 @contextmanager
-def ephemeral(*, port: int = 0, timeout_s: float = 600.0) -> Iterator[str]:
+def ephemeral(
+    *,
+    port: int = 0,
+    timeout_s: float = 600.0,
+    local_llm: Literal["ollama", "off"] | None = None,
+) -> Iterator[str]:
     """The URL of a Loom Lite that keeps nothing, for a test or a one-off run: it serves
     a new temporary directory on a free port (or `port`), and leaving the block stops
     it, which removes the directory. It stops the same way when this process ends
@@ -222,15 +251,25 @@ def ephemeral(*, port: int = 0, timeout_s: float = 600.0) -> Iterator[str]:
     process's own temporary directory, which holds Lite's output, then stays. Two of
     them run side by side.
 
-    It reads no `loom.env`: its settings come from the environment, and it sends no
-    adoption report unless `LOOM_ADOPTION_TELEMETRY_ENABLED` is set. The local embedding
-    model stays in the directory every Lite shares (`LOOM_LOCAL_EMBEDDING_MODEL_DIR`,
-    by default `~/.loom/models`), so only the first start on a machine downloads it.
+    Its settings come from the environment, and it sends no adoption report unless
+    `LOOM_ADOPTION_TELEMETRY_ENABLED` is set. `local_llm` is Lite's `--local-llm`
+    option: "ollama" writes the local-LLM preset into the new directory, so that Lite's
+    model jobs run on the Ollama of this machine, over a provider key in the
+    environment. Lite exits instead (RuntimeError) while the environment sets
+    `LOOM_LLM_PROVIDER` to a provider other than `local` or to an empty value, or sets
+    `LOOM_ENV_FILE`, and while Lite's settings refuse the preset, as a required inference
+    gateway that does not list the preset's model server does.
+    "off" leaves the preset out; None leaves it to `LOOM_LOCAL_MODELS` in the
+    environment. The local embedding model stays in the directory every Lite shares
+    (`LOOM_LOCAL_EMBEDDING_MODEL_DIR`, by default `~/.loom/models`), so only the first
+    start on a machine downloads it.
     Raises RuntimeError when Lite exits instead of serving (one from an older release,
     as under `start`, refuses `--ephemeral`) and TimeoutError past `timeout_s`, each
     with the end of Lite's output. A Lite that fails during the block is a
     RuntimeWarning with the end of its output as the block ends. A process forked from
-    the block that leaves it stops nothing and removes nothing."""
+    the block that leaves it stops nothing and removes nothing. Raises ValueError for
+    any other `local_llm`, before anything starts."""
+    _check_local_llm(local_llm)
     owner = os.getpid()
     scratch = tempfile.mkdtemp(prefix="loom-lite-sdk-")
     ready, log = Path(scratch, "ready.json"), Path(scratch, LOG_FILE)
@@ -238,6 +277,10 @@ def ephemeral(*, port: int = 0, timeout_s: float = 600.0) -> Iterator[str]:
     try:
         argv = [*command(), "--ephemeral", "--stop-on-stdin-close"]
         argv += ["--port", str(port), "--ready-file", str(ready)]
+        if local_llm is not None:
+            # The option, not `start`'s LOOM_LOCAL_MODELS: a new directory at every start
+            # has no edits for a later start to keep, and the option says why it refuses.
+            argv += ["--local-llm", local_llm]
         with log.open("ab") as out:
             proc = subprocess.Popen(
                 argv,

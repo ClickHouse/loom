@@ -146,6 +146,7 @@ def _cell_env(name: str, dsn: str, database: str, router: str, ca: Path) -> dict
         "LOOM_AUTH_REQUIRED": "true",
         "LOOM_MCP_AUTH_MODE": "required",
         "LOOM_JWT_SECRET": secrets.token_hex(32),
+        "LOOM_SEALING_SECRET": secrets.token_hex(32),
         "LOOM_JWT_ISSUER": origin,
         "LOOM_JWT_AUDIENCE": "loom-platform",
         "LOOM_JWT_TRUSTED_ISSUERS": "",

@@ -16,11 +16,15 @@ from server.memory.store.graph_support import (
     window_sql,
 )
 
-# The strongest provenance tier among the rows behind one aggregated edge:
-# extracted, then inferred (including an unset tier), then facet.
-STRONGEST_PROVENANCE_SQL = (
-    "argMin(provenance, multiIf(provenance = 'extracted', 0, provenance = 'facet', 2, 1))"
-)
+
+def tier_rank_sql(column: str) -> str:
+    """The rank of the provenance tier in `column`, strongest first: extracted, then
+    inferred (including an unset tier), then facet."""
+    return f"multiIf({column} = 'extracted', 0, {column} = 'facet', 2, 1)"
+
+
+# The strongest provenance tier among the rows behind one aggregated edge.
+STRONGEST_PROVENANCE_SQL = f"argMin(provenance, {tier_rank_sql('provenance')})"
 # The validity interval of one aggregated edge: the span of its observations' intervals. A
 # bound one observation leaves open (NULL) is open for the edge, which `min` and `max`
 # alone would not say: they skip NULL.
@@ -53,6 +57,7 @@ def _traverse_hop_sql(
     past: bool = False,
     windowed: bool = False,
     closure: Literal["out", "in"] | None = None,
+    inverse_predicate: str | None = None,
 ) -> str:
     """One hop of facts.traverse: the aggregated bidirectional edge set out
     of `frontier`, minus `visited`, top-K pairs per parent. The forward
@@ -63,7 +68,10 @@ def _traverse_hop_sql(
     `out` (the frontier is the subject) or `in` (the frontier is the object), and no
     per-parent top-K. Each node not visited is returned once, through its strongest
     edge (`LIMIT 1 BY dst`), and at most `cap` of them, so the cap counts nodes, not
-    rows: several relations or parents reaching one node take one place.
+    rows: several relations or parents reaching one node take one place. With
+    `inverse_predicate`, the other half too, over the relations that predicate keeps:
+    the facts stored under the relation's inverse, which reach the same nodes from the
+    other end.
 
     `supported`: a pair, or with `typed` a relation, is kept only while a row stands
     behind it (`graph_support.followed_sql`; `past` for a walk with `as_of`), tested on
@@ -92,33 +100,31 @@ def _traverse_hop_sql(
     if stated:
         counts = _FACET_ONLY + counts
     if typed:
-        out_half = f"""
-                SELECT subject AS src, object AS dst, co_occur,
-                       relation, 'out' AS direction, provenance,
+
+        def half(side: Literal["out", "in"], predicate: str) -> str:
+            src, dst = ("subject", "object") if side == "out" else ("object", "subject")
+            return f"""
+                SELECT {src} AS src, {dst} AS dst, co_occur,
+                       relation, '{side}' AS direction, provenance,
                        valid_from, valid_to{stated}{open_ended}
                 FROM loom.entity_triples
                 WHERE org = {{org:String}}
                   AND namespace = {{ns:String}}
-                  AND subject IN {{frontier:Array(String)}}
-                  {relation_predicate}
+                  AND {src} IN {{frontier:Array(String)}}
+                  {predicate}
                   {validity_predicate}"""
-        in_half = f"""
-                SELECT object AS src, subject AS dst, co_occur,
-                       relation, 'in' AS direction, provenance,
-                       valid_from, valid_to{stated}{open_ended}
-                FROM loom.entity_triples
-                WHERE org = {{org:String}}
-                  AND namespace = {{ns:String}}
-                  AND object IN {{frontier:Array(String)}}
-                  {relation_predicate}
-                  {validity_predicate}"""
-        halves = {"out": out_half, "in": in_half}
+
         if closure is None:
-            edge_union = f"""{out_half}
-                UNION ALL{in_half}
+            edge_union = f"""{half("out", relation_predicate)}
+                UNION ALL{half("in", relation_predicate)}
+        """
+        elif inverse_predicate is None:
+            edge_union = f"""{half(closure, relation_predicate)}
         """
         else:
-            edge_union = f"""{halves[closure]}
+            other: Literal["out", "in"] = "in" if closure == "out" else "out"
+            edge_union = f"""{half(closure, relation_predicate)}
+                UNION ALL{half(other, inverse_predicate)}
         """
     else:
         # A retired edge (invalid_at set) is not walked.

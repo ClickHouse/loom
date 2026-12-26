@@ -1,0 +1,13 @@
+# The chat app image is built from the repository root; it needs only these.
+*
+!LICENSE
+!NOTICE
+!chat_app/pyproject.toml
+!chat_app/uv.lock
+!chat_app/loom_chat_app/**
+!sdk/python/pyproject.toml
+!sdk/python/hatch_build.py
+!sdk/python/LICENSE
+!sdk/python/README.md
+!sdk/python/loom/**
+**/__pycache__

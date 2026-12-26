@@ -1,21 +1,22 @@
 """Legal holds: the reads every deleting path asks, the five `knowledge.legal_hold.*` ops,
 and the admin-only hold fields of document and source reads.
 
-A read of the holds goes past every cache (`sequential_reads()`): a hold placed a moment
-ago on another replica counts. One that fails, or a row this build cannot parse, means
-every document of the namespace is held (`HoldsUnreadable`). Every write of a namespace's
-holds runs under its lease and builds the whole row from the row it read.
+A read of the holds is at sequential consistency (`sequential_reads()`): a hold placed a
+moment ago on another replica counts. One that fails, or a row this build cannot parse,
+means every document of the namespace is held (`HoldsUnreadable`). Every write of a
+namespace's holds runs under its lease and builds the whole row from the row it read.
 docs/architecture/legal-holds.md has the design."""
 
 from __future__ import annotations
 
 import asyncio
+import functools
 import hashlib
 import json
 import logging
 import time
 from collections import Counter
-from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
@@ -23,12 +24,12 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
-from server.auth import authz, machines, sharing
+from server.auth import authz, machines, reach, sharing
 from server.auth import context as auth_context
 from server.auth.fail_closed import note_answered_unverified
 from server.auth.grant_claims import account_change
 from server.code.domain.index.repo_documents import rid_of
-from server.core import ch, leases
+from server.core import ch, label_scope, leases
 from server.core.ch import sequential_reads
 from server.core.cursors import decode_bound_key, encode_bound_key, not_issued
 from server.core.datetimes import naive_utc_now_ms
@@ -43,6 +44,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
+from server.core.label_scope import LabelScope
 from server.core.listed_names import quoted_name
 from server.core.naming import is_mirror_name
 from server.erasure.domain.scopes import HOLD_WAITS_MIGRATION
@@ -189,16 +191,41 @@ def _holds_of(rows: Sequence[Mapping[str, Any]]) -> list[Hold]:
 
 
 async def held_set(org: str, namespace: str) -> HeldSet:
-    """What the namespace's active holds cover, or in a mirror what its namespace's
-    holds cover there. HoldsUnreadable as `_active_holds`."""
+    """What the namespace's active holds cover, or in a mirror or a derived shadow what
+    its namespace's holds cover there. HoldsUnreadable as `_active_holds`."""
     return held_set_in(namespace, await _active_holds(org, namespace))
 
 
-async def _presence(org: str, namespace: str, uris: Sequence[str]) -> store.Presence:
-    """The head names and titles of `uris`. HoldsUnreadable on a failed read."""
+def _admits(scope: LabelScope | None) -> Callable[[Mapping[str, Any]], bool] | None:
+    """The label condition of one stored head under `scope`; None without a scope."""
+    return None if scope is None else functools.partial(label_scope.admits, scope=scope)
+
+
+async def _stored_heads(
+    org: str, namespace: str, uris: Sequence[str], *, scope: LabelScope | None = None
+) -> store.Presence:
+    """The head names and titles of `uris` as ClickHouse stores them, a head `scope` does
+    not admit read as none. HoldsUnreadable on a failed read."""
+    admits = _admits(scope)
     try:
         with sequential_reads():
-            return await store.source_tags_of(org, namespace, list(uris))
+            return await store.source_tags_of(org, namespace, list(uris), admits=admits)
+    except Exception as e:  # an unread head means the document is held
+        raise HoldsUnreadable(type(e).__name__) from e
+
+
+async def _presence(
+    org: str, namespace: str, uris: Sequence[str], *, scope: LabelScope | None = None
+) -> store.Presence:
+    """The head names and titles of `uris`: those of the head ClickHouse stores and, under
+    the Postgres authority, the source names of the head committed in Postgres at the
+    address too, which ClickHouse may not store yet (`store.committed_names_of`, a keyed
+    read, one statement per slice of `uris`), a head `scope` does not admit read as none.
+    HoldsUnreadable on a failed read of either."""
+    stored = await _stored_heads(org, namespace, uris, scope=scope)
+    try:
+        committed = await store.committed_names_of(org, namespace, uris, admits=_admits(scope))
+        return _with_names(stored, committed)
     except Exception as e:  # an unread head means the document is held
         raise HoldsUnreadable(type(e).__name__) from e
 
@@ -218,12 +245,25 @@ async def held_documents(
     org: str, namespace: str, uris: Sequence[str], *, held: HeldSet | None = None
 ) -> dict[str, tuple[int, ...]]:
     """The held ones of `uris`, with the numbers of the holds covering each: one held set
-    (unless `held` is given), one head read when it names a source. HoldsUnreadable."""
+    (unless `held` is given), and when it names a source one read of the heads ClickHouse
+    stores and, under the Postgres authority, one of the heads committed in Postgres
+    (`_presence`, each a statement per slice of `uris`): a source target covers a document
+    when either head carries its tag. HoldsUnreadable."""
     held = held if held is not None else await held_set(org, namespace)
     if held.empty() or not uris:
         return {}
     presence = await _presence(org, namespace, uris) if held.has_sources() else {}
     return _covered(held, uris, presence)
+
+
+async def held_now(
+    org: str, namespace: str, uris: Sequence[str]
+) -> tuple[HeldSet, dict[str, tuple[int, ...]]]:
+    """The namespace's held set and the held ones of `uris` it covers now
+    (`held_documents`): what an erasure passes to its removals, and what it leaves for
+    the holds' release. HoldsUnreadable."""
+    held = await held_set(org, namespace)
+    return held, await held_documents(org, namespace, uris, held=held)
 
 
 async def erasure_owed(org: str, namespaces: Sequence[str], uris: Sequence[str]) -> set[str]:
@@ -247,28 +287,38 @@ async def assert_not_held(
     caller_is_admin: bool | None = None,
     named: int | None = None,
     prior_names: Mapping[str, frozenset[str]] | None = None,
+    holds_of: str = "",
+    scope: LabelScope | None = None,
 ) -> None:
     """Refuse a call that would delete, move (`verb` 'delete' or 'move') or strip the
     source tags of (`retag`) a held document of `uris`, or move a document over a held
     deleted one at its address in `namespace` without its source tags (`move_over`):
     LegalHoldError naming every held one, worded for a namespace admin (who reads the
     holds) or anyone else (who reads none) and for the `named` documents the call names
-    (`uris` by default). HoldsUnreadableError, worded by `verb`, when the holds cannot be
-    read. None for `caller_is_admin` asks the caller's role only when something is held.
+    (`uris` by default). A request narrowed to an audience is worded as anyone else's,
+    whoever the caller and the audience are, as the hold ops answer no such request
+    (`NARROW_REFUSED_PREFIXES`). HoldsUnreadableError, worded by `verb`, when the holds
+    cannot be read. None for `caller_is_admin` asks the caller's role only when something
+    is held.
     `prior_names` adds, per address, the source names of the row the caller read to its
     ClickHouse head's: under the Postgres authority a committed row may not be published
-    there yet. A mirror's refusal names no hold: nobody administers a mirror."""
+    there yet. `scope`, the request's label scope: a head it does not admit reads as
+    none, so no refusal depends on, or names, a document the caller is not served. A
+    mirror's refusal names no hold: nobody administers a mirror. `holds_of`: the
+    namespace whose holds apply and whose admin reads them, when it is not the one the
+    documents are stored in (a derived shadow's target); the refusal names it."""
     message = unreadable_message(verb)  # a verb no caller words fails before any read
     uris = list(dict.fromkeys(uris))
     if not uris:
         return
+    holder = holds_of or namespace
     try:
-        holds = await _active_holds(org, namespace)
-        held = held_set_in(namespace, holds)
+        holds = await _active_holds(org, holder)
+        held = held_set_in(holder, holds)
         if held.empty():
             return
         presence = (
-            _with_names(await _presence(org, namespace, uris), prior_names or {})
+            _with_names(await _presence(org, namespace, uris, scope=scope), prior_names or {})
             if held.has_sources()
             else {}
         )
@@ -277,15 +327,19 @@ async def assert_not_held(
     hits = _covered(held, uris, presence)
     if not hits:
         return
-    admin = not is_mirror_name(namespace) and (
-        caller_is_admin
-        if caller_is_admin is not None
-        else bool(await authz.row_reach(org, namespace, Role.ADMIN))
+    admin = (
+        not is_mirror_name(holder)
+        and not reach.narrowed()
+        and (
+            caller_is_admin
+            if caller_is_admin is not None
+            else bool(await authz.row_reach(org, holder, Role.ADMIN))
+        )
     )
     named = len(uris) if named is None else named
     if admin and named == 1 and not presence:
-        presence = await _titles(org, namespace, uris)
-    raise _refusal(verb, namespace, named, uris, hits, holds, presence, admin=admin)
+        presence = await _titles(org, namespace, uris, scope=scope)
+    raise _refusal(verb, holder, named, uris, hits, holds, presence, admin=admin)
 
 
 async def assert_tags_kept(
@@ -296,6 +350,7 @@ async def assert_tags_kept(
     verb: str = "retag",
     named: int | None = None,
     caller_is_admin: bool | None = None,
+    holds_of: str = "",
 ) -> None:
     """Refuse a write (address -> its prior row, live or deleted, and the tags it writes)
     that drops a `source:*` tag of a held document: a hold on a source covers the
@@ -303,7 +358,7 @@ async def assert_tags_kept(
     (`assert_not_held` with `verb`: `retag`, or `move_over` for a move's copies over
     deleted documents). Adding a tag is never refused, and a write that keeps every
     source tag of its prior row reads nothing. `named`, the documents the call names, is
-    those of `writes` by default."""
+    those of `writes` by default; `holds_of` as `assert_not_held` takes it."""
     dropping = {
         uri: source_names_of(prior.tags)
         for uri, (prior, tags) in writes.items()
@@ -317,6 +372,7 @@ async def assert_tags_kept(
         caller_is_admin=caller_is_admin,
         named=len(writes) if named is None else named,
         prior_names=dropping,
+        holds_of=holds_of,
     )
 
 
@@ -329,11 +385,14 @@ def _with_names(presence: store.Presence, names: Mapping[str, frozenset[str]]) -
     return out
 
 
-async def _titles(org: str, namespace: str, uris: Sequence[str]) -> store.Presence:
-    """The heads of `uris` for a refusal's wording; {} on a failed read, which words the
-    refusal by address."""
+async def _titles(
+    org: str, namespace: str, uris: Sequence[str], *, scope: LabelScope | None = None
+) -> store.Presence:
+    """The heads of `uris` as ClickHouse stores them, for a refusal's wording, a head
+    `scope` does not admit read as none: the head committed in Postgres adds no title, so
+    it is not read. {} on a failed read, which words the refusal by address."""
     try:
-        return await _presence(org, namespace, uris)
+        return await _stored_heads(org, namespace, uris, scope=scope)
     except HoldsUnreadable:
         return {}
 
@@ -1042,7 +1101,9 @@ async def handle_knowledge_legal_hold_place(
         if len(await _active_or_503(org, ns)) >= MAX_ACTIVE_HOLDS:
             raise BadConfigError(_HOLD_LIMIT, reason="hold_limit")
         draft = _draft(org, ns, 0, input.reason, targets)
-        return KnowledgeLegalHoldPlaceOutput(hold=await _answered(draft), placed=False)
+        return KnowledgeLegalHoldPlaceOutput(
+            hold=await _answered(draft), placed=False, warnings=await rolling_warnings(draft)
+        )
     async with _holds_lease(org, ns):
         if len(await _active_or_503(org, ns)) >= MAX_ACTIVE_HOLDS:
             raise BadConfigError(_HOLD_LIMIT, reason="hold_limit")
@@ -1050,7 +1111,9 @@ async def handle_knowledge_legal_hold_place(
         async with _directory_row(org, ns):
             await _refuse_table_ttl(org, ns)  # a namespace retention set since the first check
             await store.write(hold_row(hold))
-    return KnowledgeLegalHoldPlaceOutput(hold=await _answered(hold), placed=True)
+    return KnowledgeLegalHoldPlaceOutput(
+        hold=await _answered(hold), placed=True, warnings=await rolling_warnings(hold)
+    )
 
 
 async def _answered(hold: Hold) -> HoldOut:
@@ -1107,6 +1170,41 @@ async def _fill_conflicts(org: str, pairs: Sequence[tuple[Hold, HoldOut]]) -> No
         return
     for hold, out in active:
         out.conflicts = found.get(_conflict_key(hold))
+
+
+async def rolling_warnings(hold: Hold) -> list[str]:
+    """One sentence per active source the hold names whose card computes `rolling`: its
+    copies stay past their window, and a revocation's purge waits for the release. The
+    named sources' modes are read together (`revocation_purge.rolling_ids`); a failed
+    read of the sources or their modes answers none and is noted in `degraded`, since the
+    hold is written by then."""
+    # in-body: revocation_purge imports this module (held_set)
+    from server.knowledge.app import revocation_purge
+
+    named = {t.value for t in hold.targets if t.kind == "source"}
+    if not named:
+        return []
+    try:
+        found = sorted(
+            (
+                s
+                for s in await sources_store.list_sources(hold.org, hold.namespace)
+                if s.name in named
+            ),
+            key=lambda s: s.name,
+        )
+        rolling = await revocation_purge.rolling_ids(found)
+    except Exception as e:  # noqa: BLE001 — a hold's answer must not fail on its warning
+        log.warning("legal holds: rolling sources unread: %s", type(e).__name__)
+        degradations.partial("knowledge", "hold_warnings_unread", e)
+        return []
+    which = f"Hold {hold.label}" if hold.hold_no else "This hold"
+    return [
+        f"{which} covers rolling source {quoted_name(src.name)}. Its copies stay past the "
+        "terms bound, and a credential revocation's purge waits until the hold is released."
+        for src in found
+        if src.source_id in rolling
+    ]
 
 
 def _conflict_key(hold: Hold) -> tuple[str, str]:
@@ -1338,6 +1436,7 @@ async def handle_knowledge_legal_hold_update(
             hold=await _answered(draft),
             would_run=wr.model_copy(update={"preview_sha256": digest}),
             changed=False,
+            warnings=await rolling_warnings(draft),
         )
     confirm = {
         "confirm": input.confirm,
@@ -1364,7 +1463,17 @@ async def handle_knowledge_legal_hold_update(
                 version=_version(hold),
             )
             await store.write(hold_row(hold))
-    return KnowledgeLegalHoldUpdateOutput(hold=await _answered(hold), would_run=wr, changed=changed)
+    if not changed:
+        # A hold write whose record write failed fails the call, and the next pass of the
+        # release leg records the stored row. The repeat of an update that changes nothing
+        # records it at once; the repeat of a removal is refused, the removal being stored.
+        await record([hold_row(hold)])
+    return KnowledgeLegalHoldUpdateOutput(
+        hold=await _answered(hold),
+        would_run=wr,
+        changed=changed,
+        warnings=await rolling_warnings(hold),
+    )
 
 
 def _released(hold: Hold) -> Hold:
@@ -1389,11 +1498,13 @@ async def handle_knowledge_legal_hold_release(
     input: KnowledgeLegalHoldReleaseInput,
 ) -> KnowledgeLegalHoldReleaseOutput:
     """Release a hold: as an update removing every target, with nothing to keep. A hold
-    already released answers `released: false` and writes nothing."""
+    already released answers `released: false` and writes no hold row; unless a dry run,
+    it records the stored row, so the repeat of a release whose record write failed is
+    recorded at once and not by the release leg's next pass."""
     org, ns, no = input.org, input.namespace, parse_hold_label(input.hold_id)
     hold = await _stored_hold(org, ns, no)
     if hold.state != "active":
-        return await _not_released(hold)
+        return await _not_released(hold, dry_run=input.dry_run)
     wr, digest = await would_run(org, ns, hold, hold.targets)
     if input.dry_run:
         return KnowledgeLegalHoldReleaseOutput(
@@ -1411,7 +1522,7 @@ async def handle_knowledge_legal_hold_release(
     async with _holds_lease(org, ns):
         hold = await _stored_hold(org, ns, no)
         if hold.state != "active":
-            return await _not_released(hold)
+            return await _not_released(hold, dry_run=False)
         wr, digest = await would_run(org, ns, hold, hold.targets)
         _require_confirm(hold, wr, digest, **confirm)  # this check binds
         done = _released(hold)
@@ -1419,10 +1530,18 @@ async def handle_knowledge_legal_hold_release(
     return KnowledgeLegalHoldReleaseOutput(released=True, would_run=wr, hold=await _answered(done))
 
 
-async def _not_released(hold: Hold) -> KnowledgeLegalHoldReleaseOutput:
+async def _not_released(hold: Hold, *, dry_run: bool) -> KnowledgeLegalHoldReleaseOutput:
+    if not dry_run:
+        await record([hold_row(hold)])
     return KnowledgeLegalHoldReleaseOutput(
         released=False, would_run=WouldRun(), hold=await _answered_stored(hold)
     )
+
+
+async def record(hold_rows: Sequence[Mapping[str, Any]]) -> None:
+    """Under the Postgres authority, record hold rows already stored in ClickHouse: one
+    upsert that changes nothing where the record is current, so it needs no lease."""
+    await store.record(hold_rows)
 
 
 async def mark_erased(org: str, namespaces: Sequence[str], *, placed_before: datetime) -> int:
@@ -1730,9 +1849,13 @@ def release_audit_subject(input: KnowledgeLegalHoldReleaseInput, response: Any) 
 
 async def admin_held_sets(org: str, namespaces: Iterable[str]) -> dict[str, HeldSet]:
     """The held set of each namespace of `namespaces` the caller administers, from one
-    read of their active holds. A namespace whose holds could not be read (all of them
+    read of their active holds; none for a request narrowed to an audience, whoever the
+    caller and the audience are, as the hold ops answer no such request
+    (`NARROW_REFUSED_PREFIXES`). A namespace whose holds could not be read (all of them
     when the read fails) is left out, logged and noted in `degraded`: a read never fails
     on holds."""
+    if reach.narrowed():
+        return {}
     names = list(dict.fromkeys(namespaces))
     admin = await asyncio.gather(*(authz.row_reach(org, ns, Role.ADMIN) for ns in names))
     mine = [n for n, ok in zip(names, admin, strict=True) if ok]
@@ -1776,8 +1899,9 @@ async def fill_document_rows(
     org: str, rows: Sequence[Any], *, namespace: str | None = None
 ) -> None:
     """Set `on_hold` and `hold_ids` on each row (its `namespace`, or `namespace`, its
-    `source_uri` and `tags`) of a namespace the caller administers: one admin check and
-    at most one held set per namespace of the page."""
+    `source_uri` and `tags`) of a namespace the caller administers, on a request not
+    narrowed to an audience (`admin_held_sets`): at most one admin check and one held set
+    per namespace of the page."""
     if not rows:
         return
     held = await admin_held_sets(org, [namespace or r.namespace for r in rows])
@@ -1804,8 +1928,10 @@ async def documents_on_hold(
 
 async def fill_sources(org: str, namespace: str, entries: Sequence[Any]) -> HeldSet | None:
     """Set `on_hold`, `hold_ids`, `documents_on_hold` and `deferred_deletions` on each
-    source entry (its `name`) of `namespace` for an admin of it, and answer its held set;
-    None, with the fields left None, for anyone else or when the holds cannot be read."""
+    source entry (its `name`) of `namespace` for an admin of it whose request is not
+    narrowed to an audience (`admin_held_sets`), and answer its held set; None, with the
+    fields left None, for anyone else, for a narrowed request or when the holds cannot be
+    read."""
     held = (await admin_held_sets(org, [namespace])).get(namespace)
     if held is None:
         return None

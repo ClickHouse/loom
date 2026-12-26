@@ -40,7 +40,7 @@ from server.core import cell, org_admins, org_names, pg
 from server.core.ch import set_query_tag
 from server.core.errors import LoomServerError, NotFoundError
 from server.core.listed_names import quoted_name
-from server.core.secrets_at_rest import open_sealed, seal
+from server.core.secrets_at_rest import open_sealed, seal_handle
 from server.identity.app import mail
 from server.observability import metrics
 from server.settings import settings
@@ -121,7 +121,7 @@ def link_token(org: str, display_name: str, email: str) -> str:
         "exp": int(time.time()) + LINK_TTL_S,
         "nonce": secrets.token_urlsafe(32),
     }
-    return seal(_LINK_PURPOSE, json.dumps(payload, separators=(",", ":")))
+    return seal_handle(_LINK_PURPOSE, json.dumps(payload, separators=(",", ":")))
 
 
 def opened(token: str) -> dict[str, Any] | None:

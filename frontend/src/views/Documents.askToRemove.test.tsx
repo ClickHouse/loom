@@ -10,8 +10,8 @@ import { Documents } from "./Documents";
 
 // Ask to remove… in the Library: a reader asks from the menu of a recording source's
 // transcript or a Slack thread, and from the preview of the namespace's own copy of a
-// meeting or a thread. A mirrored copy, which no admin of the namespace removes, offers
-// no request.
+// meeting, a thread or a page. A mirrored copy, which no admin of the namespace removes,
+// offers no request.
 
 const api = vi.hoisted(() => ({
   listKnowledge: vi.fn(),
@@ -149,6 +149,26 @@ describe("Library: Ask to remove…", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Preview Planner notes" }));
     // The read is on screen: its turns show.
     expect(await screen.findByRole("region", { name: "Turns" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: ITEM })).toBeNull();
+  });
+
+  // Fails when a page of a page store, whose map names who wrote its blocks and which a
+  // person erasure acts on, offers no request or names it a meeting or thread, or when a
+  // document of another source offers one.
+  it("offers the request in the preview of a page, named a page", async () => {
+    const synced = (kind: string) => ({ name: "wiki", kind, document_id: "p1", synced_at: "", uploaded_by: "" });
+    const page = { found: true, source_uri: NOTES.source_uri, content: "Plan", properties: {}, discussion: null };
+    api.getKnowledge.mockResolvedValue({ ...page, synced_from: synced("notion") });
+    const user = show();
+    fireEvent.click(await screen.findByRole("button", { name: "Preview Planner notes" }));
+    await user.click(await screen.findByRole("button", { name: ITEM }));
+    const dialog = await screen.findByRole("dialog", { name: "Ask a namespace admin to remove this" });
+    expect(within(dialog).getByRole("radio", { name: "Keep this page out of Loom" })).toBeInTheDocument();
+    cleanup();
+    api.getKnowledge.mockResolvedValue({ ...page, synced_from: synced("gdrive") });
+    show();
+    fireEvent.click(await screen.findByRole("button", { name: "Preview Planner notes" }));
+    expect(await screen.findByRole("button", { name: "Download text (.md)" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: ITEM })).toBeNull();
   });
 });

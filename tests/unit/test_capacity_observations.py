@@ -99,7 +99,7 @@ def app(router: Any, observed: _CH, monkeypatch: pytest.MonkeyPatch) -> FastAPI:
     )
     monkeypatch.setattr(health, "_calibration_block", lambda *_a: {})
     monkeypatch.setattr(health, "_ratelimit_block", lambda: {})
-    monkeypatch.setattr(health, "_deployment_config_block", lambda: {})
+    monkeypatch.setattr(health, "_deployment_config_block", lambda _admin: {})
     monkeypatch.setattr(pg, "enabled", lambda: False)
     monkeypatch.setattr(schema_status, "schema_status", AsyncMock(return_value={}))
     monkeypatch.setattr(

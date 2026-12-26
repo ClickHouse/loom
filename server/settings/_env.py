@@ -59,6 +59,7 @@ NON_SETTINGS_ENV = frozenset(
         "LOOM_AGENT",
         "LOOM_API_KEY",
         "LOOM_API_KEY_FILE",
+        "LOOM_AUDIENCE",
         "LOOM_AUTO_RUN",
         "LOOM_BASE_URL",
         "LOOM_BIND_PORT",
@@ -103,6 +104,7 @@ NON_SETTINGS_ENV = frozenset(
         "LOOM_RUN_ID",
         "LOOM_SESSION_PROTECTION",
         "LOOM_SETTINGS_FILE",
+        "LOOM_SHIP_TOKEN",
         "LOOM_SHUNT_READ_CAP",
         "LOOM_TRACKER_FEED_APP_ID",
         "LOOM_TRACKER_FEED_APP_KEY_FILE",
@@ -133,7 +135,7 @@ def unknown_env_keys(fields: Iterable[str], env_file: str | None) -> list[str]:
 
 # A field whose name matches is a secret: `repr(settings)` shows only its length
 # and the configuration reference never prints its default. The word-boundary
-# suffixes avoid false positives like `clickstack_user_id_keys`; `jwt_secret_previous`
+# suffixes avoid false positives like `clickstack_user_id_keys`; `sealing_secret_previous`
 # is the root secret a rotation still opens credentials with. `code_repos_json`
 # entries may carry a `github_token`; the OTLP headers carry the exporter's
 # bearer token.
@@ -148,8 +150,8 @@ _SECRET_FIELD = re.compile(
             r"(?:^|_)credentials_json$",
             r"^router_identity_lookup_keys$",
             r"^code_repos_json$",
-            # Its URLs can carry a credential (`_check_rerank_endpoints`).
-            r"^rerank_endpoints_json$",
+            # Each rerank endpoint's bearer token.
+            r"^rerank_endpoint_tokens_json$",
             r"^document_extractor_url$",
             r"^document_extractors_json$",
             r"^document_extractor_tokens_json$",

@@ -19,6 +19,7 @@ registry is the real one, fed by settings. No ClickHouse."""
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 from collections.abc import Iterator
 from types import SimpleNamespace
@@ -70,7 +71,6 @@ def _fresh(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(settings, "tracker_self_service_enabled", False, raising=False)
     yield
     m.reset_cache()
-    ledger.set_hint_context("")
 
 
 def _wired(monkeypatch: pytest.MonkeyPatch, store: dict[str, Any], *entries: Any) -> None:
@@ -186,18 +186,22 @@ def test_a_call_under_the_agent_is_told_the_count_and_code_repos(
 def test_a_response_hint_names_no_repository(
     code_profile: mentor_rules.MentorProfile, transport: str
 ) -> None:
-    if transport == "mcp":
-        told = mcp_outcome._mentor_hint(
-            "memory.list", _here(), {"items": []}, "mcp-session-1", mcp_tools.mentor_namer(None)
-        )
-        assert told is not None
-        code, text = told
-    else:
+    def told() -> tuple[str, str, str]:
+        if transport == "mcp":
+            hint = mcp_outcome._mentor_hint(
+                "memory.list", _here(), {"items": []}, "mcp-session-1", mcp_tools.mentor_namer(None)
+            )
+            assert hint is not None
+            return *hint, ledger.current_hint_code()
         response = Response()
         asked = {**_here(), "session_id": "s1"}
         http._mentor_headers(OPERATIONS_BY_NAME["memory.list"], asked, {"items": []}, response)
-        code, text = response.headers["X-Loom-Hint-Code"], response.headers["X-Loom-Hint"]
-    assert code == "code_index_unused" and ledger.current_hint_code() == code
+        headers = response.headers
+        return headers["X-Loom-Hint-Code"], headers["X-Loom-Hint"], ledger.current_hint_code()
+
+    # In a copy of the context, as a request runs: the code it publishes ends with it.
+    code, text, published = contextvars.copy_context().run(told)
+    assert code == "code_index_unused" and published == code
     assert "code.repos" in text and _NAMED not in text
 
 

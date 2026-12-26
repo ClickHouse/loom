@@ -19,12 +19,15 @@ import { Tip } from "./Tooltip";
  * - `countLabel` qualifies the count for assistive technology ("in
  *   namespace") without repeating it on every chip visually; the section
  *   heading carries the visible caption.
+ * - `approx` marks the count an estimate: it reads "about {n}", seen and spoken.
  * - `tip` shows longer copy on hover and focus (never a native `title`).
  */
 export interface ChipProps {
   label: string;
   count?: number;
   countLabel?: string;
+  /** The count is an estimate: "about {n}". */
+  approx?: boolean;
   selected?: boolean;
   onClick?: () => void;
   onRemove?: () => void;
@@ -60,6 +63,7 @@ export function Chip({
   label,
   count,
   countLabel,
+  approx = false,
   selected,
   onClick,
   onRemove,
@@ -75,7 +79,9 @@ export function Chip({
   className = "",
 }: ChipProps) {
   const targetClass = TARGET_CLASS[target];
-  const name = ariaLabel ?? (count !== undefined ? `${label}, ${count}${countLabel ? ` ${countLabel}` : ""}` : label);
+  const shownCount = count !== undefined && approx ? `about ${count}` : count;
+  const name =
+    ariaLabel ?? (count !== undefined ? `${label}, ${shownCount}${countLabel ? ` ${countLabel}` : ""}` : label);
   const inner = (
     <>
       {swatch && (
@@ -93,7 +99,7 @@ export function Chip({
       <span className={`truncate ${mono ? "font-mono" : ""}`}>{label}</span>
       {count !== undefined && (
         <span className="tabular-nums font-normal shrink-0" aria-hidden="true">
-          {count}
+          {shownCount}
         </span>
       )}
     </>

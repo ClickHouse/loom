@@ -1,0 +1,53 @@
+# promtool tests for rules/links.rules.yaml, run by `make check-alerts` against the
+# rendered rules (scripts/gates/alerts_promtool.py). Every series carries the job a
+# release named loom in namespace loom exports under.
+rule_files:
+  - alerts.rules.yaml
+evaluation_interval: 1m
+tests:
+  - name: one extractor version below the floor for 31 minutes
+    interval: 1m
+    input_series:
+      - series: loom_extractors_below_floor{job="loom/loom.loom",instance="workers-1"}
+        values: 1x40
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoomExtractorBelowPrecisionFloor
+        exp_alerts: []
+      - eval_time: 31m
+        alertname: LoomExtractorBelowPrecisionFloor
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+            exp_annotations:
+              summary: "Source extractor versions below the precision floor: 1"
+              description: "Their audited precision's Wilson lower bound is under knowledge_extractor_precision_floor, so their links serve as leads. The admins' worklist names each one (extractor_audit_due)."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomextractorbelowprecisionfloor
+  - name: every extractor version at or above the floor
+    interval: 1m
+    input_series:
+      - series: loom_extractors_below_floor{job="loom/loom.loom",instance="workers-1"}
+        values: 0x60
+    alert_rule_test:
+      - eval_time: 45m
+        alertname: LoomExtractorBelowPrecisionFloor
+        exp_alerts: []
+  - name: a version below the floor for 20 minutes, then passing
+    interval: 1m
+    input_series:
+      - series: loom_extractors_below_floor{job="loom/loom.loom",instance="workers-1"}
+        values: 1x20 0x40
+    alert_rule_test:
+      - eval_time: 45m
+        alertname: LoomExtractorBelowPrecisionFloor
+        exp_alerts: []
+  - name: another release's version below the floor
+    interval: 1m
+    input_series:
+      - series: loom_extractors_below_floor{job="loom/other",instance="workers-1"}
+        values: 2x60
+    alert_rule_test:
+      - eval_time: 45m
+        alertname: LoomExtractorBelowPrecisionFloor
+        exp_alerts: []

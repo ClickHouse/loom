@@ -1,0 +1,7 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- reads a tracker source's `archived`, `private_teams` and `private_teams_attested`
+-- options and syncs a tracker source that keeps private teams' copies for their members
+-- (`LINEAR_LIFECYCLE_MIGRATION` in server/knowledge/domain/sources.py).
+-- knowledge.source.add and knowledge.source.update write them only once every live
+-- process runs this version (`machines.fleet_at`): an older build would sync such a
+-- source as one every reader of its namespace reads, or not at all.

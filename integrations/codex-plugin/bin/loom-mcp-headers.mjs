@@ -19,11 +19,11 @@
 // session's context resolves, unless LOOM_SHUNT_REPORT is off: that switch
 // ties none of the developer's lookups to the session. Claude Code's entry
 // also names the session's run (`X-Loom-Run-Id: cc-<session>`), whatever that
-// switch says: the run is the session's own. Where the listing
-// holds memory tools it also names the checkout's repository (`X-Loom-Repo`),
-// so the agent's own memory searches leave out what the repository's
-// instruction file already says, as the hooks' requests do (`repoHeader`,
-// lib/loom-client.mjs); the client alone hides nothing.
+// switch says: the run is the session's own. It also names the checkout's
+// repository (`X-Loom-Repo`): the agent's own memory searches then leave out
+// what the repository's instruction file already says, as the hooks' requests
+// do (`repoHeader`, lib/loom-client.mjs; the client alone hides nothing), and
+// its code calls in a checkout with no index are answered as such.
 //
 // For Claude Code's endpoint on the plugin profile (`schema_profile=plugin`) it
 // also asks the server to mark no tool schema to load up front:
@@ -69,7 +69,7 @@ import {
   tokenRefusal,
 } from "../lib/loom-client.mjs";
 import { claudeEndpoint, claudeEndpointOrNull } from "../lib/mcp-endpoint.mjs";
-import { entryIsFixed, projectContextOn, repoContextOn } from "../lib/plugin-options.mjs";
+import { entryIsFixed, projectContextOn } from "../lib/plugin-options.mjs";
 import { runIdFor } from "../lib/run-hook.mjs";
 import { CONTEXT_WAIT_MS, projectReceiptKey, sessionProject } from "../lib/mcp-project.mjs";
 import { noteHeaderScope, resolveIndexedRepo, scopeHeader, scopeKey } from "../lib/repo-scope.mjs";
@@ -169,11 +169,11 @@ export async function helperProject({
 
 /** The checkout X-Loom-Repo names: Codex's fixed entry → its cwd (its listing
  *  does not follow LOOM_MODE, so it keeps the memory tools in every mode);
- *  Claude Code → the published project's cwd when repoContextOn; else "" (a
+ *  Claude Code → the published project's cwd when projectContextOn; else "" (a
  *  guessed repository would hide memories in another one). */
 export function repoDir(project, { fixed = entryIsFixed(), env = process.env } = {}) {
   if (fixed) return process.cwd();
-  return project && repoContextOn(env) ? project.cwd : "";
+  return project && projectContextOn(env) ? project.cwd : "";
 }
 
 /** The token the SessionStart hook saves to ~/.loom/config.json. The helper
@@ -230,10 +230,12 @@ export async function connectionScope(project, { token, fixed = entryIsFixed(), 
 
 /** The connection's headers for the session context `project` (null: none):
  *  the bearer, the checkout's code scope, its repository, the client, the
- *  session and its run. */
+ *  session and its run. No repository while the index lookup is unanswered:
+ *  the checkout may be a fork whose upstream is indexed, and its own remote
+ *  would read as a repository with no index. */
 export async function connectionHeaders(token, project, { fixed = entryIsFixed(), env = process.env } = {}) {
   const scope = await connectionScope(project, { token, fixed, env });
-  const dir = repoDir(project, { fixed, env });
+  const dir = scope?.unresolved ? "" : repoDir(project, { fixed, env });
   const repo = dir ? repoIdentity(resolveRemote(dir)) : null;
   return {
     ...headersFor(token, scope, repo, { fixed }),

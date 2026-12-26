@@ -3,15 +3,17 @@
 `[help:<docs path> § <section>]` (a page of Loom's documentation, the section optional),
 `[code:<path>:<line>]`, `[live:<12 to 64 hex>]` (the start of a `live.query` call's
 receipt digest, as its `cite` marker gives it), and each fenced `sql` block, which holds a
-statement exactly as `insights.query` ran it. A memory, doc or live citation may end with
-`| "<quote>"`, words copied from what the answer read. Pure: the checks against Loom are
-in the app layer."""
+statement exactly as a query op (`QUERY_STATEMENTS`) ran it. A memory, doc or live citation
+may end with `| "<quote>"`, words copied from what the answer read. Pure: the checks against
+Loom are in the app layer."""
 
 from __future__ import annotations
 
+import json
 import re
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Final, Literal
+from typing import Any, Final, Literal
 
 # The longest quote a marker parses: a longer one is no quote. A quote verifies only within
 # the narrower folded bounds in `quotes`, so one past them is reported, not ignored.
@@ -74,6 +76,48 @@ class Citation:
             "help": self.path,
             "code": self.path,
         }.get(self.kind, "")
+
+
+def statement_ran(arguments: Mapping[str, Any], result: Mapping[str, Any]) -> str:
+    """The statement an `insights.query` call that ran returned: the SQL headed by one
+    comment line per document set. A call with no set ran the SQL it sent, which its
+    result does not return."""
+    statement, sql = result.get("statement"), arguments.get("sql")
+    if isinstance(statement, str) and statement:
+        return statement
+    return sql if isinstance(sql, str) else ""
+
+
+def plan_statement(arguments: Mapping[str, Any], result: Mapping[str, Any]) -> str:
+    """The statement a `knowledge.query` call ran from its typed plan, as its receipt
+    returns it (`receipt.sql`)."""
+    receipt = result.get("receipt")
+    sql = receipt.get("sql") if isinstance(receipt, Mapping) else None
+    return sql if isinstance(sql, str) else ""
+
+
+def plan_params(result: Mapping[str, Any]) -> str:
+    """The values a `knowledge.query` statement ran with, as its receipt returns them
+    (`receipt.params`), in one canonical text. The statement writes every value, the
+    datasets or facet fields it reads and each filter value among them, as a parameter,
+    so two runs of one plan shape differ only here."""
+    receipt = result.get("receipt")
+    params = receipt.get("params") if isinstance(receipt, Mapping) else None
+    return json.dumps(params, sort_keys=True, default=str)
+
+
+# The statement each query op's call ran, from its arguments and result: what a fenced
+# `sql` citation of the call holds. Only `insights.query` is sent SQL of its own.
+QUERY_STATEMENTS: Final[Mapping[str, Callable[[Mapping[str, Any], Mapping[str, Any]], str]]] = {
+    "insights.query": statement_ran,
+    "knowledge.query": plan_statement,
+}
+
+
+def query_statement(op: str, arguments: Mapping[str, Any], result: Mapping[str, Any]) -> str:
+    """The statement a call of query op `op` ran (`QUERY_STATEMENTS`); '' for another op."""
+    ran = QUERY_STATEMENTS.get(op)
+    return ran(arguments, result) if ran else ""
 
 
 def section_path(section: str) -> tuple[str, ...]:

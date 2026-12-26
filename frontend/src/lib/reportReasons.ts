@@ -18,7 +18,7 @@ export const REPORT_REASON_WORDS: Readonly<Record<string, string>> = {
   reference_missing: "Name the memory or document that now holds the knowledge.",
   reference_incomplete: "Enter the key, and the agent for a memory that is not shared.",
   reference_gone:
-    "Nothing at that key is served to this whole namespace. A private memory or a mirrored document cannot be named.",
+    "Nothing at that key is served to this whole namespace. A memory saved for one user or session, or a mirrored document, cannot be named.",
 };
 
 /** The codes no resolve the dashboard builds can cause: each reads as the server's message. */

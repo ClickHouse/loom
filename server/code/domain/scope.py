@@ -5,11 +5,12 @@ The plugin's headers helper runs in the project directory and sends
 resolved to (the shunt's cache, else one lookup). The transport publishes it
 on a per-request ContextVar; ``tools/call`` applies it to every ``code.*``
 call that names no namespace, so the model does not have to remember the
-session primer's repository line. Explicit arguments win, and authorization
-then runs on the named namespace exactly as it would for an explicit one — a header
-naming a namespace the token cannot read is refused, never widened. The
-ContextVar lives below the transport because loom_search's repository gate
-(code/app/repo_scope) reads it too.
+session primer's repository line. Explicit arguments win, and the scope grants
+nothing: a repository the caller is told of but cannot read is refused, as one the
+call names is. For a code read, one the caller is not told of counts as not
+configured (code/app/source), and the gate authorizes whatever is read in its
+place. The ContextVar lives below the transport because loom_search's repository
+gate (code/app/repo_scope) reads it too.
 """
 
 from __future__ import annotations

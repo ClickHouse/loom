@@ -146,7 +146,8 @@ function onPopstate(redraw: () => void): () => void {
  *  Library: Document sources while its Sources panel is open (`?sources=open`), Documents
  *  otherwise. Memories stands for its section's other routes too. */
 export function railActive(item: NavItem, view: View | null, sourcesOpen: boolean): boolean {
-  if (item.id === "memories") return view === "memories" || view === "recall" || view === "copy-rules";
+  if (item.id === "memories")
+    return view === "memories" || view === "clean-up" || view === "recall" || view === "copy-rules";
   return view === item.id && (view !== "knowledge" || !!item.query === sourcesOpen);
 }
 
@@ -272,12 +273,13 @@ export const ADMIN_OPERATOR_ONLY: NavItem[] = [{ id: "admin:users", label: "User
 // The deployment's orgs: the org ops serve a platform admin with auth on alone.
 const ORGS_ITEM: NavItem = { id: "admin:orgs", label: "Orgs", icon: "building", scope: "deployment" };
 /** Platform-admin-only items: the deployment's orgs; its own settings, which apply to every
- *  org and which `/v1/admin/settings.*` serves to a platform admin alone; and its instance
- *  transfers, which move whole orgs. */
+ *  org and which `/v1/admin/settings.*` serves to a platform admin alone; its instance
+ *  transfers, which move whole orgs; and its stores, moves and absorbs (`deployment.status`). */
 export const ADMIN_PLATFORM_ONLY: NavItem[] = [
   ORGS_ITEM,
   { id: "admin:settings", label: "Deployment settings", icon: "settings", scope: "deployment" },
   { id: "admin:transfers", label: "Instance transfers", icon: "share-network", scope: "deployment" },
+  { id: "admin:deployment", label: "Stores and moves", icon: "database", scope: "deployment" },
 ];
 /** The drawer's Access group: the operator entries shown to platform / org admins. */
 const ACCESS_GROUP: NavGroup = { label: "Access", items: ADMIN_OPERATOR_ONLY };
@@ -308,11 +310,13 @@ export function newClientsLabel(n: number): string {
 }
 
 /** The Admin entries a caller sees, in the drawer's order, with their badges. None unless
- *  the caller admins the namespace (an admin grant from list_mine, or an admin claim), so a
- *  viewer never sees an entry with a 403 behind it. Guardrails holds the org's rules and is
- *  listed for an org admin; Policies is listed while the deployment checks rules
- *  (`policiesOn`, from `/v1/health`). The operator entries follow the caller's claims. The
- *  sidebar and the phone's More sheet both list these. */
+ *  the caller admins the namespace (an admin role on its list_mine row, or an admin claim
+ *  that reaches every namespace), so a viewer never sees an entry with a 403 behind it,
+ *  except while the caller's roles cannot be read (`isNamespaceAdmin`): the drawer then
+ *  stays and the server decides each call. Guardrails holds the org's rules and is listed
+ *  for an org admin; Policies is listed while the deployment checks rules (`policiesOn`,
+ *  from `/v1/health`). The operator entries follow the caller's claims. The sidebar and the
+ *  phone's More sheet both list these. */
 export function adminItems(
   whoami: WhoAmI | null,
   mine: MyNamespaceEntry[] | null,

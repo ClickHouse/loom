@@ -231,6 +231,12 @@ def test_an_instance_import_stores_the_spans_its_bundle_brings(
 ) -> None:
     """The export bundles the row's spans and checked flag: the target stores them and
     flags the passage's chunk, so its agents read the document as the source's did."""
+    assert _stored(imported(tmp_path, monkeypatch, bundled)) == stored
+
+
+def imported(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bundled: dict[str, Any]) -> _Store:
+    """The store after `loom instance import` wrote a bundle of one document row, of
+    namespace `notes` into `team`, holding `bundled` beside its address and text."""
     store = _Store(monkeypatch)
     w = BundleWriter(tmp_path / "b")
     with w.section("documents") as sink:
@@ -249,4 +255,4 @@ def test_an_instance_import_stores_the_spans_its_bundle_brings(
         count=lambda d, what, n=1: None,
     )
     asyncio.run(instance_import._documents(run))
-    assert _stored(store) == stored
+    return store

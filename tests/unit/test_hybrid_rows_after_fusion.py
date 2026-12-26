@@ -25,7 +25,8 @@ from server.knowledge.app import bm25 as knowledge_bm25
 from server.knowledge.app import lexical_leg, pg_serving, search, search_legs
 from server.knowledge.app.search import ChunkHit
 from server.knowledge.domain.serving import Serving
-from server.knowledge.store import pg_documents
+from server.knowledge.store import pg_documents, source_candidates
+from tests.unit.fusion_fake import DEFAULT_FUSION, DEFAULT_WEIGHTS
 from tests.unit.test_lexical_ranked_page import Chunks, Key, Row, _key, _q
 
 _HIT_COLUMNS = ("content", "context", "tags", "chunk_metadata")
@@ -60,7 +61,10 @@ class _Table(Chunks):
         kind, text, bound = self.calls[-1]
         if kind != "rows":
             return found
-        found = [{**row, "chunk_metadata": self.metadata(lexical_leg._key(row))} for row in found]
+        found = [
+            {**row, "chunk_metadata": self.metadata(source_candidates.version_key(row))}
+            for row in found
+        ]
         dropped: tuple[str, ...] = ()
         if "content" not in text:
             self.calls[-1] = ("distances" if "cosineDistance(" in text else "keys", text, bound)
@@ -109,7 +113,11 @@ def _serve(monkeypatch: pytest.MonkeyPatch, table: _Table, vector: list[Row]) ->
     async def no_postings(ch: Any, **asked: Any) -> frozenset[str]:
         return frozenset()
 
+    async def no_copies(org: str, namespaces: Any, *, model: str) -> dict[str, int]:
+        return {}  # each distance is read with its row
+
     monkeypatch.setattr(search, "hybrid_search", semantic)
+    monkeypatch.setattr(lexical_leg.vector_copy_fill, "read_copies", no_copies)
     monkeypatch.setattr(search, "keys_search", no_hits)
     monkeypatch.setattr(knowledge_bm25, "lexical_stats", stats)
     monkeypatch.setattr(knowledge_bm25, "postings_namespaces", no_postings)
@@ -132,7 +140,7 @@ async def _fused(
     table = _Table(lexical, retired=retired)
     _serve(monkeypatch, table, vector)
     legs = await search_legs.collect(
-        _q(top_k=top_k), "hybrid", lexical_weight=1.0, pooled_rows=pooled_rows
+        _q(top_k=top_k), "hybrid", fusion=DEFAULT_FUSION, pooled_rows=pooled_rows
     )
     page, dropped = await legs.read(await legs.ranked(), keep)
     return page, dropped, table
@@ -336,7 +344,7 @@ async def test_a_stale_version_ranked_above_the_served_one_leaves_it_on_the_page
     captured: list[search_legs.LegPools] = []
 
     async def fetch(width: int) -> list[ChunkHit]:
-        legs = await search_legs.collect(_q(top_k=width), "hybrid", lexical_weight=1.0)
+        legs = await search_legs.collect(_q(top_k=width), "hybrid", fusion=DEFAULT_FUSION)
         captured[:] = [legs]
         return await legs.ranked()
 
@@ -391,7 +399,7 @@ async def test_lexical_mode_reads_the_page_as_before(monkeypatch: pytest.MonkeyP
     lexical, vector = _staggered()
     table = _Table(lexical)
     _serve(monkeypatch, table, vector)
-    legs = await search_legs.collect(_q(top_k=4), "lexical", lexical_weight=1.0)
+    legs = await search_legs.collect(_q(top_k=4), "lexical", fusion=DEFAULT_FUSION)
     ranked = await legs.ranked()
     assert table.sent() == ["ranking", "rows"]
     assert table.read("rows") == [_key(i) for i in range(4)]
@@ -429,6 +437,11 @@ async def test_a_hit_both_legs_return_takes_the_vector_legs_row() -> None:
         unread=True,
     )
     for semantic, keyed in (([read], []), ([], [read])):
-        (fused,) = search.fuse_rrf(semantic, [ranked], keyed=keyed, top_k=5)
+        (fused,) = search.fuse_rrf(
+            {"semantic": semantic, "lexical": [ranked], "keys": keyed},
+            top_k=5,
+            weights=DEFAULT_WEIGHTS,
+            k=DEFAULT_FUSION.k,
+        )
         assert (fused.content, fused.context, fused.tags) == ("text", "c", ["t"])
         assert fused.distance == 0.2 and fused.lexical_score == 3.0 and not fused.unread

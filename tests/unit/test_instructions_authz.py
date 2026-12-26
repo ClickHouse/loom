@@ -21,8 +21,8 @@ from fastapi.testclient import TestClient
 from server.auth.jwt import mint_token
 from server.memory.app import instructions, instructions_plan
 from server.settings import settings
-from tests.unit.test_instructions_plan import World as PlanWorld
-from tests.unit.test_instructions_plan import mid
+from tests.unit.instructions_world import World as PlanWorld
+from tests.unit.instructions_world import mid
 from tests.unit.test_instructions_sync import ORG, TAG, World
 
 _BODY = {
@@ -124,8 +124,10 @@ def plan_world(monkeypatch: pytest.MonkeyPatch) -> PlanWorld:
         "heads_by_ids": w.heads_by_ids,
         "memory_rows_by_identity_keys": w.rows_by_keys,
         "served_days_of": w.served_days_of,
+        "fetch_reinforcement": w.fetch_reinforcement,
+        "get_client": lambda: None,
         "marked_memories": w.marked_memories,
-        "embedder_is_fake": lambda: True,
+        "no_semantic_embedder": lambda: True,
     }.items():
         monkeypatch.setattr(instructions_plan, name, fake)
 

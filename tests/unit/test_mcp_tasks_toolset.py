@@ -58,18 +58,20 @@ def test_tasks_listing_is_the_roster_plus_the_synthetic_tools() -> None:
         "loom_op",
     }
     # 16 tools, 4,787 tokens (chars/4) measured, plus 300 of headroom, the 9 of the clause
-    # that ends `loom_search`'s `contains` description, and the 28 of its sentence on
-    # reading a document hit without `next` whole
-    assert len(json.dumps({"tools": tools})) // 4 <= 5_124
+    # that ends `loom_search`'s `contains` description, the 28 of its sentence on reading
+    # a document hit without `next` whole, and the 6 of `knowledge.cut.next` in its paging
+    # rule
+    assert len(json.dumps({"tools": tools})) // 4 <= 5_130
     by = {t["name"]: t for t in tools}
     for name in ("loom_task_pull", "loom_task_create", "loom_task_complete", "loom_task_updates"):
         assert "WHEN NOT" in by[name]["description"], name
     # the claim needs the fence; task.create keeps its required `title` argument
     assert "fence" in by["loom_task_complete"]["inputSchema"]["properties"]
     assert "title" in by["loom_task_create"]["inputSchema"]["required"]
-    # The search's section options, live deadline and every-tag and excluded-tag filters
-    # are served but not listed here.
+    # The search's section options, live deadline, every-tag and excluded-tag filters and
+    # reply shaping and linked items are served but not listed here.
     unlisted = {"sections", "coverage", "live_deadline_ms", "tags_every", "exclude_tags"}
+    unlisted |= {"snippet_chars", "fields", "format", "expand"}
     assert not unlisted & by["loom_search"]["inputSchema"]["properties"].keys()
 
 

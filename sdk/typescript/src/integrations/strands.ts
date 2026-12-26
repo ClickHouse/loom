@@ -5,7 +5,7 @@
  * Strands' `MemoryManager` consumes any object with the store fields and
  * `search()` (plus `add()` when writable) and folds the results into the
  * model input. This adapter gives a Strands agent loom's memory — dedup on
- * write, conflict detection, bitemporal validity, calibrated abstention —
+ * write, conflict detection, validity dates, calibrated abstention —
  * through the SDK's own `Agent`. No dependency on `@strands-agents/sdk`: the
  * protocol shape is structural.
  *
@@ -94,6 +94,7 @@ export class LoomMemoryStore {
     await this.agent.remember(`${this.keyPrefix}/${await sha256Hex20(text)}`, text, {
       ...this.scope,
       memory_type: this.memoryType,
+      wait_for_verdict: true, // a search right after the add finds the memory
       ...(tags.length ? { tags } : {}),
     });
   }
@@ -104,7 +105,7 @@ export class LoomMemoryStore {
     const out = await this.agent.recall(query, {
       ...this.scope,
       top_k: topK,
-      // Unpinned, a large top_k serves excerpts (above 15 by default) and drops each hit's explanation.
+      // Pinned: the stored clip with no ranking terms, whatever the namespace's search defaults, and from a server a release behind too.
       bodies: "full",
       explain: false,
       memory_type: this.memoryType,

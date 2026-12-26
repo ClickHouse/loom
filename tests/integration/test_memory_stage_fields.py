@@ -94,10 +94,7 @@ async def test_every_read_carries_said_by_and_stage(control_plane_url, mint_test
         startup = await _call(a, "context.pack", mode="startup", only_sections=["memories"])
         assert IDEA not in _startup(startup)
         task = await _call(a, "context.pack", mode="task", query=IDEA, only_sections=["memories"])
-        memories = _startup(task)
-        # a search line prints the stored JSON text after its label
-        assert f'(undecided, said=assistant) "{IDEA} \\u2014 floated by' in memories
-        assert memories.count("lines marked undecided are not rules") == 1
+        assert IDEA not in task["rendered"] and "undecided" not in task["rendered"]
 
         stack = await _call(a, "memory.stack")
         assert all(e["memory_key"] != "test_run" for e in stack["entries"])
@@ -119,7 +116,7 @@ async def test_every_read_carries_said_by_and_stage(control_plane_url, mint_test
 @pytest.mark.asyncio
 async def test_list_undecided_only(control_plane_url, mint_test_token) -> None:
     async with await _agent(control_plane_url, mint_test_token) as a:
-        await _plant(a, "test_run", HEDGED, CAPTURED)
+        await _plant(a, "test_run", HEDGED, CAPTURED, wait_for_verdict=True)
         await _plant(a, "pinned_idea", HEDGED, [*CAPTURED, "decision:proposed"], pinned=True)
         await _plant(a, "direct", "The server listens on 7777", [])
         for extra in ({}, {"sort_by": "score"}):

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import pytest
 
-from server.assistant.domain.quotes import (
+from server.core.quotes import (
     QUOTE_MAX_CHARS,
     QUOTE_MIN_CHARS,
     call_text,

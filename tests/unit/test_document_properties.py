@@ -199,6 +199,7 @@ def _row(uri: str, *, deleted: bool = False) -> dict[str, Any]:
         "namespace": "docs",
         "source_uri": uri,
         "title": uri,
+        "source_class": "asserted",
         "tags": [],
         "ingested_at": AT,
         "chunk_count": 1,
@@ -244,11 +245,13 @@ async def test_list_rows_serve_their_records_properties_whatever_fields_name(
         "namespace": "docs",
         "source_uri": "adr/7",
         "title": "adr/7",
+        "source_class": "asserted",
         "properties": ACCEPTED,
         "text_owner": ANY,
     }
     # Not parsed yet, or deleted: no key on a projected row, null on a whole one.
-    assert [set(r) for r in rows[1:]] == [{"namespace", "source_uri", "title", "text_owner"}] * 2
+    bare = {"namespace", "source_uri", "title", "source_class", "text_owner"}
+    assert [set(r) for r in rows[1:]] == [bare] * 2
     assert out.rows[1].properties is None
 
 
@@ -274,7 +277,11 @@ async def test_a_mirrored_copy_is_kept_by_its_own_record(monkeypatch: pytest.Mon
     plan: Any = SimpleNamespace(org="acme")
     batch = [_copy("adr/7", 4), _copy("adr/8", 5), _copy("adr/9", 6)]
     filtered = source_listing._Selection(
-        plan, KnowledgeListInput(org="acme", namespace="docs", property_equals=ACCEPTED), None, {}
+        plan,
+        KnowledgeListInput(org="acme", namespace="docs", property_equals=ACCEPTED),
+        None,
+        {},
+        size=11,
     )
     assert await filtered._matching_property_filter(batch) == batch[:1]
     assert asked == [
@@ -285,7 +292,7 @@ async def test_a_mirrored_copy_is_kept_by_its_own_record(monkeypatch: pytest.Mon
         }
     ]
     unfiltered = source_listing._Selection(
-        plan, KnowledgeListInput(org="acme", namespace="docs"), None, {}
+        plan, KnowledgeListInput(org="acme", namespace="docs"), None, {}, size=11
     )
     assert await unfiltered._matching_property_filter(batch) == batch
     assert len(asked) == 1

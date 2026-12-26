@@ -218,6 +218,27 @@ def test_an_opt_out_change_an_older_server_ignored_raises(op: str) -> None:
     assert _post(op, empty, unchanged) == unchanged
 
 
+def test_a_dry_run_of_an_assignment_a_server_stored_raises() -> None:
+    """Fails when the answer of a server that stored the assignment a `stewardship.assign`
+    dry run asked it to judge reaches the caller as a dry run's: that server answers
+    without `dry_run`, whether or not it names the field in `ignored_args`. The dry run a
+    current server answers, and a write that sends no `dry_run`, are returned."""
+    assignment = {"target_kind": "namespace", "steward": "ana@example.com"}
+    for older in ({"changed": True, "ignored_args": ["dry_run"]}, {"changed": True}):
+        with pytest.raises(NotAppliedError) as raised:
+            _post("stewardship.assign", {**assignment, "dry_run": True}, older)
+        err = raised.value
+        assert type(err) is NotAppliedError
+        assert (err.fields, err.stored, err.retryable) == (("dry_run",), True, False)
+        assert str(err) == (
+            "stewardship.assign: this server does not support dry_run; it stored the write "
+            "without it"
+        )
+    judged = {"changed": True, "dry_run": True}
+    assert _post("stewardship.assign", {**assignment, "dry_run": True}, judged) == judged
+    assert _post("stewardship.assign", assignment, {"changed": True}) == {"changed": True}
+
+
 def test_a_person_filter_an_older_server_ignored_raises() -> None:
     """Fails when an `erasure.list` page that names a sent `person_email` in
     `ignored_args` reaches the caller as the person's erasures: that server listed every
@@ -237,6 +258,44 @@ def test_a_person_filter_an_older_server_ignored_raises() -> None:
     assert _post("erasure.list", {"status": "done"}, unsent) == unsent
 
 
+def test_a_push_scheme_an_older_server_ignored_raises() -> None:
+    """Fails when a `knowledge.source.push_configure` answer that names a sent `scheme`
+    in `ignored_args` reaches the caller as a Standard Webhooks setup: that server set up
+    the provider's own scheme, whose signatures the sender never makes. A current
+    server's answer is returned."""
+    sent = {"name": "issues", "enabled": True, "scheme": "standard_webhooks"}
+    older = {"status": "pending", "provider": "linear", "ignored_args": ["scheme"]}
+    with pytest.raises(NotAppliedError) as raised:
+        _post("knowledge.source.push_configure", sent, older)
+    err = raised.value
+    assert (err.fields, err.stored) == (("scheme",), True)
+    assert str(err) == (
+        "knowledge.source.push_configure: this server does not support scheme; it stored "
+        "the write without it"
+    )
+    current = {"status": "pending", "provider": "linear", "scheme": "standard_webhooks"}
+    assert _post("knowledge.source.push_configure", sent, current) == current
+
+
+def test_an_import_end_an_older_server_dropped_raises() -> None:
+    """Fails when an import answer without `valid_to_written` reaches the caller as one
+    that stored the ends its entries named: a server a release behind drops a field of
+    each entry without naming it and writes the entries with no end. An import naming
+    no end, and the answer of a server that read the field, are returned."""
+    ended = {"entries": [{"value": "a"}, {"value": "b", "valid_to": "2024-06-01T10:00:00Z"}]}
+    older = {"totals": {"written": 2}, "results": []}
+    with pytest.raises(NotAppliedError) as raised:
+        _post("memory.import", ended, older)
+    err = raised.value
+    assert (err.fields, err.stored) == (("valid_to",), True)
+    assert str(err) == (
+        "memory.import: this server does not support valid_to; it stored the write without it"
+    )
+    assert _post("memory.import", {"entries": [{"value": "a"}]}, older) == older
+    applied = {**older, "valid_to_written": 1}
+    assert _post("memory.import", ended, applied) == applied
+
+
 def test_an_audience_header_the_answer_does_not_echo_raises(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -252,6 +311,170 @@ def test_an_audience_header_the_answer_does_not_echo_raises(
     echoed = {"results": [], "audience": ["group:g1"]}
     assert _post("memory.search", {"query": "q"}, echoed, hook_headers=header) == echoed
     assert _post("memory.search", {"query": "q"}, {"results": []}) == {"results": []}
+
+
+# What a build before audiences answers a search that names one: the field named, no echo.
+N1_AUDIENCE = {"results": [], "ignored_args": ["audience"]}
+N_AUDIENCE = {"results": [], "audience": "group:g"}
+
+
+def _audience_server(
+    monkeypatch: pytest.MonkeyPatch, answer: dict[str, Any]
+) -> list[httpx.Request]:
+    """Every request an Agent built after this sends, each answered with `answer`."""
+    seen: list[httpx.Request] = []
+
+    def handle(req: httpx.Request) -> httpx.Response:
+        seen.append(req)
+        return httpx.Response(200, json=answer)
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        functools.partial(httpx.AsyncClient, transport=httpx.MockTransport(handle)),
+    )
+    return seen
+
+
+def _agent(**options: Any) -> Agent:
+    return Agent("acme", "docs", "a", base_url="http://loom.test", api_key="k", **options)
+
+
+async def test_an_agent_audience_is_sent_on_every_call_and_its_echo_required(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an Agent built with an audience leaves it off a call, or takes a content
+    answer that does not echo it as one kept to the audience. An op that answers no
+    content carries the header and needs no echo."""
+    seen = _audience_server(monkeypatch, N_AUDIENCE)
+    async with _agent(audience=" group:g ") as a:
+        assert await a.call("search.query", query="q") == N_AUDIENCE
+        await a.call("ops.capabilities")
+    assert [r.headers.get("X-Loom-Audience") for r in seen] == ["group:g", "group:g"]
+    _audience_server(monkeypatch, {"results": []})
+    async with _agent(audience="group:g") as a:
+        await a.call("ops.capabilities")
+        with pytest.raises(NotAppliedError) as raised:
+            await a.call("search.query", query="q")
+    assert (raised.value.fields, raised.value.stored) == (("audience",), False)
+
+
+@pytest.mark.parametrize(
+    ("env", "given", "sent"),
+    [
+        ("everyone", None, "everyone"),
+        ("everyone", "", None),
+        ("everyone", "group:g", "group:g"),
+        (None, None, None),
+    ],
+)
+async def test_loom_audience_is_the_agent_default(
+    monkeypatch: pytest.MonkeyPatch, env: str | None, given: str | None, sent: str | None
+) -> None:
+    if env is None:
+        monkeypatch.delenv("LOOM_AUDIENCE", raising=False)
+    else:
+        monkeypatch.setenv("LOOM_AUDIENCE", env)
+    seen = _audience_server(monkeypatch, {"results": [], "audience": sent})
+    async with _agent(audience=given) as a:
+        await a.call("search.query", query="q")
+    assert seen[0].headers.get("X-Loom-Audience") == sent
+
+
+@pytest.mark.parametrize("by", ["field", "header"])
+async def test_an_audience_an_older_server_ignored_raises(
+    monkeypatch: pytest.MonkeyPatch, by: str
+) -> None:
+    """Fails when a search a build before audiences answered, which names `audience` in
+    `ignored_args` and echoes none, reaches the caller: that answer was kept to the caller
+    alone, not to who will read it. The current build's echo returns."""
+    options: dict[str, Any] = {"audience": "group:g"} if by == "header" else {}
+    body = {"query": "q", **({"audience": "group:g"} if by == "field" else {})}
+    _audience_server(monkeypatch, N1_AUDIENCE)
+    async with _agent(**options) as a:
+        with pytest.raises(NotAppliedError) as raised:
+            await a.call("search.query", body)
+    err = raised.value
+    assert (err.fields, err.stored, err.code) == (("audience",), False, "NOT_APPLIED")
+    _audience_server(monkeypatch, N_AUDIENCE)
+    async with _agent(**options) as a:
+        assert await a.call("search.query", body) == N_AUDIENCE
+
+
+def _download_server(monkeypatch: pytest.MonkeyPatch, echo: str | None) -> list[httpx.Request]:
+    """Every request an Agent built after this sends, each answered with the file's bytes
+    and, unless `echo` is None, the audience echo a current server's download sets."""
+    seen: list[httpx.Request] = []
+
+    def handle(req: httpx.Request) -> httpx.Response:
+        seen.append(req)
+        headers = {"X-Request-Id": "rid-d"} | ({"X-Loom-Audience": echo} if echo else {})
+        return httpx.Response(200, content=b"# Notes\n", headers=headers)
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        functools.partial(httpx.AsyncClient, transport=httpx.MockTransport(handle)),
+    )
+    return seen
+
+
+async def test_a_download_with_an_audience_requires_its_echo(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a download sent with an audience returns the file of a server that does
+    not echo it, which served the file for the caller alone, or when a download sent with
+    none needs an echo."""
+    seen = _download_server(monkeypatch, "group:g")
+    async with _agent(audience="group:g") as a:
+        assert await a.knowledge.download("repo://a.md") == b"# Notes\n"
+    assert seen[0].headers.get("X-Loom-Audience") == "group:g"
+    _download_server(monkeypatch, None)
+    async with _agent(audience="group:g") as a:
+        with pytest.raises(NotAppliedError) as raised:
+            await a.knowledge.download("repo://a.md")
+    err = raised.value
+    assert (err.fields, err.stored, err.request_id, err.status) == (
+        ("audience",),
+        False,
+        "rid-d",
+        200,
+    )
+    assert str(err) == (
+        "knowledge.download: this server does not support audience; it answered without it"
+    )
+    _download_server(monkeypatch, None)
+    async with _agent(audience="") as a:
+        assert await a.knowledge.download("repo://a.md") == b"# Notes\n"
+
+
+async def test_an_audience_goes_to_no_route_that_answers_no_content(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an Agent built with an audience sends it to a route outside the op
+    registry that answers no content, which refuses the header, or leaves it off the
+    download or the assistant's chat."""
+    seen = _download_server(monkeypatch, "group:g")
+    async with _agent(audience="group:g") as a:
+        await a.transport.request("GET", "/v1/me/default-namespace")
+        await a.transport.request("POST", "/v1/knowledge.upload", content=b"x")
+        await a.knowledge.download("repo://a.md")
+        await a.transport.request("POST", "/v1/assistant/chat/completions", json={})
+    assert [r.headers.get("X-Loom-Audience") for r in seen] == [None, None, "group:g", "group:g"]
+
+
+@pytest.mark.parametrize("audience", ["group:a\nb", "group:\u00e9"])
+def test_an_audience_that_is_no_header_text_is_refused_when_built(
+    monkeypatch: pytest.MonkeyPatch, audience: str
+) -> None:
+    """Fails when a value no header can carry is taken, or its refusal leaves out
+    `LOOM_AUDIENCE`, which an Agent given no audience reads."""
+    refused = r"^Transport: audience \(or LOOM_AUDIENCE\) must be printable ASCII"
+    with pytest.raises(LoomError, match=refused):
+        Transport("http://loom.test", audience=audience)
+    monkeypatch.setenv("LOOM_AUDIENCE", audience)
+    with pytest.raises(LoomError, match=refused):
+        _agent()
 
 
 def test_not_applied_keeps_sent_order() -> None:
@@ -480,6 +703,38 @@ async def test_a_document_or_unified_search_whose_tag_filter_an_older_server_ign
     assert (unified.value.fields, unified.value.stored) == (("tags_every",), False)
 
 
+async def test_a_search_whose_recheck_an_older_server_ignored_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `knowledge.search` or `search.query` takes an answer that names a sent
+    `recheck_permissions` in `ignored_args` as a rechecked one: that server served every
+    hit as last synced. A search that sends no recheck passes."""
+    sent: list[dict[str, Any]] = []
+
+    def handle(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content)
+        sent.append(body)
+        ignored = ["recheck_permissions"] if "recheck_permissions" in body else []
+        return httpx.Response(200, json={"results": [], "ignored_args": ignored})
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        functools.partial(httpx.AsyncClient, transport=httpx.MockTransport(handle)),
+    )
+    async with Agent(
+        "acme", "docs", "a", base_url="http://loom.test", api_key="k", auto_run=False
+    ) as a:
+        await a.knowledge.search("deploy window")
+        with pytest.raises(NotAppliedError) as document:
+            await a.knowledge.search("deploy window", recheck_permissions=3)
+        with pytest.raises(NotAppliedError) as unified:
+            await a.client.search.query({"query": "deploy window", "recheck_permissions": 3})
+    assert ["recheck_permissions" in body for body in sent] == [False, True, True]
+    assert document.value.fields == ("recheck_permissions",)
+    assert unified.value.fields == ("recheck_permissions",)
+
+
 async def test_a_document_check_an_older_server_answered_unfiltered_raises(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -505,6 +760,69 @@ async def test_a_document_check_an_older_server_answered_unfiltered_raises(
             await a.audit.list(document="https://drive.google.com/file/d/1AbC/view")
     err = raised.value
     assert (err.fields, err.stored, err.code) == (("document",), False, "NOT_APPLIED")
+
+
+async def test_a_term_read_sends_the_term_and_an_older_servers_answer_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `audit.list` sends the term under another key or unasked, or takes a page
+    that names it in `ignored_args` as the term's rows: that server answered every row of
+    the namespace."""
+    sent: list[dict[str, Any]] = []
+    ignored: list[list[str]] = [[], [], ["term_kind", "term_name"]]
+
+    def handle(req: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(req.content))
+        return httpx.Response(200, json={"rows": [], "ignored_args": ignored.pop(0)})
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        functools.partial(httpx.AsyncClient, transport=httpx.MockTransport(handle)),
+    )
+    async with Agent(
+        "acme", "legal", "a", base_url="http://loom.test", api_key="k", auto_run=False
+    ) as a:
+        await a.audit.list(term_kind="entity_type", term_name="Sales/Order")
+        await a.audit.list(event_type="namespace.register_ontology")
+        with pytest.raises(NotAppliedError) as raised:
+            await a.audit.list(term_kind="entity_type", term_name="customer")
+    assert (sent[0]["term_kind"], sent[0]["term_name"]) == ("entity_type", "Sales/Order")
+    assert not {"term_kind", "term_name"} & sent[1].keys()
+    err = raised.value
+    assert (err.fields, err.stored, err.code) == (("term_kind", "term_name"), False, "NOT_APPLIED")
+
+
+async def test_a_history_page_an_older_server_answered_from_the_start_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `agent.tasks.history` takes a page whose `ignored_args` names the
+    `since_seq` it sent as the events after that seq: that server answered the task's
+    first events again. A first page, which sends no `since_seq`, is returned."""
+    sent: list[dict[str, Any]] = []
+
+    def handle(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content)
+        sent.append(body)
+        ignored = ["since_seq"] if "since_seq" in body else []
+        answer = {"found": True, "events": [], "truncated": False, "ignored_args": ignored}
+        return httpx.Response(200, json=answer)
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        functools.partial(httpx.AsyncClient, transport=httpx.MockTransport(handle)),
+    )
+    async with Agent(
+        "acme", "support", "a", base_url="http://loom.test", api_key="k", auto_run=False
+    ) as a:
+        first = await a.tasks.history("t1", limit=1000)
+        with pytest.raises(NotAppliedError) as raised:
+            await a.tasks.history("t1", since_seq=1000, limit=1000)
+    assert first["found"] is True
+    assert "since_seq" not in sent[0] and sent[1]["since_seq"] == 1000
+    err = raised.value
+    assert (err.fields, err.stored, err.code) == (("since_seq",), False, "NOT_APPLIED")
 
 
 def _call_answers(monkeypatch: pytest.MonkeyPatch, tmp_path: Any, answer: dict[str, Any]) -> None:
@@ -605,14 +923,53 @@ async def test_a_whole_identifier_search_an_older_server_answered_raises(
     assert (err.fields, err.stored, err.code) == (("contains_whole",), False, "NOT_APPLIED")
 
 
-def test_an_import_whose_entries_labels_an_older_server_dropped_raises() -> None:
-    """Fails when an import whose entries sent `labels` is taken from an answer without
-    `labels_applied`: a server a release behind drops each entry's `labels` unnamed."""
-    payload = {"entries": [{"value": "a", "labels": []}, {"value": "b"}]}
-    older = {"totals": {"written": 2}, "results": [], "dry_run": True}
+# Each bulk op that labels its entries: an entry, and the answer of a server a release
+# behind, which drops each entry's label fields unnamed.
+_BULK_ENTRIES = [
+    ("memory.import", {"value": "a"}, {"totals": {"written": 2}, "results": []}),
+    ("memory.bulk_set", {"memory_key": "a", "value": "a"}, {"written": []}),
+    ("knowledge.bulk_add", {"source_uri": "a", "content": "a"}, {"written": []}),
+]
+
+
+@pytest.mark.parametrize(("op", "entry", "older"), _BULK_ENTRIES)
+def test_a_bulk_write_whose_entries_labels_an_older_server_dropped_raises(
+    op: str, entry: dict[str, Any], older: dict[str, Any]
+) -> None:
+    """Fails when a bulk write whose entries sent `labels` is taken from an answer without
+    `labels_applied`: a server a release behind drops each entry's `labels` unnamed and
+    stores the entry unlabelled."""
+    payload = {"entries": [{**entry, "labels": []}, entry]}
     with pytest.raises(NotAppliedError) as raised:
-        _post("memory.import", payload, older)
-    assert raised.value.fields == ("labels",)
+        _post(op, payload, older)
+    assert (raised.value.fields, raised.value.stored) == (("labels",), True)
     applied = {**older, "labels_applied": 1}
-    assert _post("memory.import", payload, applied) == applied
-    assert _post("memory.import", {"entries": [{"value": "b"}]}, older) == older
+    assert _post(op, payload, applied) == applied
+    assert _post(op, {"entries": [entry]}, older) == older
+
+
+@pytest.mark.parametrize(
+    ("op", "entry", "older", "sent"),
+    [
+        (op, entry, older, sent)
+        for op, entry, older in _BULK_ENTRIES
+        for sent in (
+            {"derived_from_run": "run-1"},
+            {"derived_from_complete": True},
+            # A document's `derived_from` is a link a release behind applies too.
+            *([{"derived_from": ["memory:c/k"]}] if op.startswith("memory.") else []),
+        )
+    ],
+)
+def test_a_bulk_entry_that_declares_no_labels_is_proven_by_labels_applied(
+    op: str, entry: dict[str, Any], older: dict[str, Any], sent: dict[str, Any]
+) -> None:
+    """Fails when a bulk entry that only cites a run, only declares itself complete or
+    only cites items is taken from an answer without `labels_applied`: a server a release
+    behind drops the field unnamed and stores the entry unlabelled."""
+    payload = {"entries": [{**entry, **sent}]}
+    with pytest.raises(NotAppliedError) as raised:
+        _post(op, payload, older)
+    assert (raised.value.fields, raised.value.stored) == (tuple(sent), True)
+    applied = {**older, "labels_applied": 0}
+    assert _post(op, payload, applied) == applied

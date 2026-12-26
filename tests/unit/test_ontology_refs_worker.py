@@ -4,7 +4,8 @@ each on its own interval and deadline, and both name the functions that pick the
 
 A defect these fail on: a row on the other's interval, so the reconcile pass runs every
 minute or the follow hourly; a pass that runs to the supervisor's cut instead of ending
-before it; one row running both legs, so a reconcile backlog holds the follow back."""
+before it; one row running both legs, so a reconcile backlog holds the follow back; a pass
+that derives the operator's repositories again for each namespace it reaches."""
 
 from __future__ import annotations
 
@@ -91,3 +92,31 @@ async def test_two_registry_rows_run_independently(monkeypatch: pytest.MonkeyPat
     assert len(followed) == 2 and not running.done()
     released.set()
     await running
+
+
+@pytest.mark.parametrize("leg", [FOLLOW, RECONCILE])
+async def test_each_pass_derives_the_operators_repositories_once(
+    leg: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each namespace and code namespace a pass reaches asks for its repository, and each
+    derivation parses the configuration and stats every clone directory."""
+    from server.code.domain.index import repos
+
+    derived = 0
+    derive = repos._configured_from_env
+
+    def counted(config: Any, errors: dict[str, str]) -> list[Any]:
+        nonlocal derived
+        derived += 1
+        return derive(config, errors)
+
+    async def asks(result: Any, *, until: float) -> None:
+        for cns in ("code-a", "code-b", "code-c"):
+            repos.repo_for_namespace("acme", cns)
+
+    monkeypatch.setattr(settings, "code_self_service_enabled", False)
+    monkeypatch.setattr(repos, "_configured_from_env", counted)
+    monkeypatch.setattr(ontology_refs_pass, "follow_all", asks)
+    monkeypatch.setattr(ontology_refs, "reconcile", asks)
+    await worker_spec(leg).pass_callable()
+    assert derived == 1, f"the operator's entries were derived {derived} times in one pass"

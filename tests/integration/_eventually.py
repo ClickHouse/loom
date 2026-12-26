@@ -58,6 +58,17 @@ def registry_change_adopted(changed_at: float) -> None:
     time.sleep(max(0.0, changed_at + max(1.0, refresh) + 2.0 - time.monotonic()))
 
 
+def classification_adopted(changed_at: float) -> None:
+    """A namespace's classification binds the server process that stored it at once and
+    every other one when the org's classification snapshot it holds expires,
+    `namespace_classification._TTL_S` after that process's read of it ended; wait until
+    that bound has passed since `changed_at` (a `time.monotonic()` taken right after the
+    change), with 5 s more for a read that began before the change and ended after it."""
+    from server.identity.app import namespace_classification
+
+    time.sleep(max(0.0, changed_at + namespace_classification._TTL_S + 5.0 - time.monotonic()))
+
+
 # The ops that change who may read what: a grant, a SCIM group or the collection tree.
 ACL_OPS = frozenset(
     {
@@ -72,13 +83,13 @@ ACL_OPS = frozenset(
 
 
 def _acl_bound_s() -> float:
-    """A grant, group or collection-tree change binds the server process that
-    made it at once and every other one at its next watermark poll."""
+    """A grant, group, collection-tree or label-set change binds the server
+    process that made it at once and every other one at its next watermark poll."""
     return float(os.environ.get("LOOM_ACL_WATERMARK_POLL_SECONDS", "1")) + 0.5
 
 
 def acl_change_adopted() -> None:
-    """Wait out the bound on a grant, group or tree change (`_acl_bound_s`)."""
+    """Wait out the bound on a grant, group, tree or label-set change (`_acl_bound_s`)."""
     time.sleep(_acl_bound_s())
 
 
@@ -164,6 +175,24 @@ async def within_cache_life(check: Callable[[], bool]) -> bool:
             return False
         await asyncio.sleep(1)
     return True
+
+
+async def stamps_adopted() -> None:
+    """Wait out the life of a source's stamp in each process's cache
+    (`copy_freshness.STAMP_CACHE_SECONDS`) from a test's move of the stamp: past it, no
+    process answers from a stamp it read before the move, whichever one a request reaches."""
+    from server.knowledge.app.copy_freshness import STAMP_CACHE_SECONDS
+
+    await asyncio.sleep(STAMP_CACHE_SECONDS + 1)
+
+
+async def until_searchable(found: Callable[[], bool], since: float, bound_s: int) -> None:
+    """Asks `found` once a second until it holds; fails once `bound_s` has passed since
+    `since`, a `time.monotonic()`. `bound_s` is the source's content lag bound as the
+    server under test answers it (`contract.lag_bounds.content_s` of its list entry)."""
+    while not found():
+        assert time.monotonic() - since <= bound_s, f"not searchable within {bound_s} s"
+        await asyncio.sleep(1)
 
 
 # The note in `degraded` of a search that answered without its term leg: the leg was

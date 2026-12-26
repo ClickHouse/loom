@@ -9,12 +9,11 @@ time: the handler imports this module."""
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from server.core import pg
+from server.core import cut_deadline, pg
 from server.core.ch import sequential_reads, sequential_reads_active
 from server.core.datetimes import naive_utc_now
 from server.core.errors import VectorInputTooLargeError, caller_text
@@ -231,9 +230,9 @@ async def _sequential_pass(
     with degradations.scoped() as noted:
         try:
             with sequential_reads():
-                result = await asyncio.wait_for(
-                    handle_memory_search(reread_input),
-                    timeout=search_budget.remaining_wall_s(),
+                # the cut declared, so its reranker's wait for a slot ends before it
+                result = await cut_deadline.wait_for(
+                    handle_memory_search(reread_input), search_budget.remaining_wall_s()
                 )
         except TimeoutError as e:  # `memory_search_fallback_max_wall_ms`, a fixed bound
             log.warning("memory.search: %s exceeded the wall budget", what)

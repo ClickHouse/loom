@@ -692,6 +692,30 @@ async def test_the_cap_share_leaves_what_neither_the_curator_nor_the_namespace_s
     assert await gates.cap_left(ORG, NS) is None
 
 
+async def test_none_applied_after_the_gate_opens_no_correction(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """LOOM_LLM_PROVIDER=none applied after the gate read a provider: the client is
+    refused before a correction is opened, the facts wait, the model work ends
+    `no_provider`, and no failure is noted. Fails when the client is built after the
+    open, which spends one of the fact's tries on a cancelled correction."""
+    from server.core.errors import LLMDisabledError
+
+    world.fact(1)
+    world.fact(2)
+    failures: list[str] = []
+
+    def refused() -> Any:
+        raise LLMDisabledError("LOOM_LLM_PROVIDER=none")
+
+    monkeypatch.setattr(step.llm_client, "get_llm_client", refused)
+    monkeypatch.setattr(step.pass_context, "note_failure", lambda e, what: failures.append(what))
+    work = curator_opinions.ModelWork()
+    assert await world.step(work) == {"waiting": 2}
+    assert (world.corrections(), world.prompts, failures) == ([], [], [])
+    assert work.code == "no_provider"
+
+
 async def test_the_refused_twenty_first_attempt_is_counted(world: _World) -> None:
     """Fails when the open's refusal of a twenty-first attempt is not counted under
     its own code, or stops the facts behind it."""

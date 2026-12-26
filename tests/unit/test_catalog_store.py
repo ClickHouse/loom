@@ -4,6 +4,7 @@ the dump declares, and the reads and deletes, every value bound as a parameter."
 
 from __future__ import annotations
 
+import json
 import re
 from datetime import UTC, datetime
 from typing import Any
@@ -190,6 +191,25 @@ async def test_a_shown_read_takes_only_the_item_maps_asked_for(
             assert f" {column}," in sql or f" {column} FROM" in sql, (column, sql)
 
 
+async def test_a_grade_read_takes_the_one_card_of_its_name_and_source_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ch = RecordingCH().on(f"FROM {TABLE_CARDS} FINAL", [{"authority": "primary"}])
+    ch.install(monkeypatch)
+    assert await store.card_authority("acme", "support", "help-center", "s_1") == "primary"
+    (read,) = ch.statements(TABLE_CARDS)
+    assert read.sql.startswith(f"SELECT authority FROM {TABLE_CARDS} FINAL")
+    assert "(card_key, source_id) IN {keys:Array(Tuple(String, String))}" in read.sql
+    assert read.params == {
+        "org": "acme",
+        "ns": "support",
+        "keys": [("help-center", "s_1")],
+        "limit": 1,
+    }
+    RecordingCH().on(f"FROM {TABLE_CARDS} FINAL", []).install(monkeypatch)
+    assert await store.card_authority("acme", "support", "help-center", "s_2") is None
+
+
 async def test_the_next_version_is_of_the_cards_whole_key(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -247,6 +267,7 @@ async def test_a_copy_page_reads_by_address_with_no_final_and_binds_every_value(
         "source_created_at": "2026-01-02T00:00:00+00:00",
         "source_author": "",
         "source_item_type": "",
+        "source_container": "",
     }
     row = {"source_uri": "doc://b", "tags": ["source:decks", "team:a"], "facts": facts}
     ch = RecordingCH().on("FROM loom.documents", [row]).install(monkeypatch)
@@ -261,6 +282,7 @@ async def test_a_copy_page_reads_by_address_with_no_final_and_binds_every_value(
             "source_created_at": "2026-01-02T00:00:00+00:00",
             "source_author": "",
             "source_item_type": "",
+            "source_container": "",
         },
     )
     (read,) = ch.statements("FROM loom.documents")
@@ -350,22 +372,34 @@ async def test_a_stats_read_takes_the_columns_a_card_shows(monkeypatch: pytest.M
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 def test_the_item_key_in_sql_is_item_key_of() -> None:
     """The item key a count statement groups copies by is the one a copy's tags follow."""
-    uris = [
-        "slack://T0123ABCD/C0123ABCD/1700000000.000100",
-        "slack://T0123ABCD/C0123ABCD/day/2026-01-05",
-        "slack://T0123ABCD/C0123ABCD/1700000000.000100#s_1",
-        "slack://T0123ABCD",
-        "slack://T0123ABCD//1700000000.000100",
-        "https://docs.example.com/document/d/doc1/edit",
-        "repo://acme/app/docs/intro.md",
-    ]
+    issue = "linear://acme/issue/0b5f6c1e-3a4d-4c2b-9f1e-2d3c4b5a6f70"
+    copies = {
+        "slack://T0123ABCD/C0123ABCD/1700000000.000100": "",
+        "slack://T0123ABCD/C0123ABCD/day/2026-01-05": "",
+        "slack://T0123ABCD/C0123ABCD/1700000000.000100#s_1": "",
+        "slack://T0123ABCD": "",
+        "slack://T0123ABCD//1700000000.000100": "",
+        "https://docs.example.com/document/d/doc1/edit": "",
+        "repo://acme/app/docs/intro.md": "docs",  # a container another kind stamps
+        issue: "t1",
+        issue + "#s_1": "t1",  # a copy's mirrored form
+        "linear://acme/issue/1c6f7d2f-4b5e-4d3c-8a2f-3e4d5c6b7a81": "",
+        "linear://acme/project/2d7a8e3a-5c6f-4e4d-9b3a-4f5e6d7c8b92": "projects",
+    }
     rows = clickhouse_local.run(
         [],
-        f"SELECT source_uri, {store.ITEM_KEY_SQL} AS item"
-        " FROM (SELECT arrayJoin({uris:Array(String)}) AS source_uri)",
-        {"uris": uris},
+        f"SELECT source_uri, {store.ITEM_KEY_SQL} AS item FROM ("
+        " SELECT c.1 AS source_uri, c.2 AS metadata"
+        " FROM (SELECT arrayJoin(arrayZip({uris:Array(String)}, {metas:Array(String)})) AS c))",
+        {
+            "uris": list(copies),
+            "metas": [json.dumps({"source_container": c}) for c in copies.values()],
+        },
     )
-    assert {r["source_uri"]: r["item"] for r in rows} == {u: item_key_of(u) for u in uris}
+    assert {r["source_uri"]: r["item"] for r in rows} == {
+        u: item_key_of(u, c) for u, c in copies.items()
+    }
+    assert item_key_of(issue, "t1") == "team:t1"
 
 
 async def test_the_card_tags_are_read_by_key_across_orgs(

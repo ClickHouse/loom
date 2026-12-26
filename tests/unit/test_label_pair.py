@@ -37,7 +37,7 @@ def test_the_served_version_is_the_newest_admitted_one() -> None:
     pair = rules.pair_of([target_row, shadow_row], _scope(11))
     assert pair.served is shadow_row
     assert pair.hidden == ()
-    assert pair.others(shadow_row) == (target_row,)
+    assert pair.others(SHADOW) == (target_row,)
 
 
 def test_a_version_the_scope_does_not_admit_is_hidden_and_never_served() -> None:
@@ -47,7 +47,7 @@ def test_a_version_the_scope_does_not_admit_is_hidden_and_never_served() -> None
     assert pair.served is target_row
     assert pair.hidden == (shadow_row,)
     # Once a row is stored under the target, the version under the shadow goes.
-    assert pair.others({"namespace": T}) == (shadow_row,)
+    assert pair.others(T) == (shadow_row,)
 
 
 def test_a_key_whose_only_version_is_hidden_serves_nothing() -> None:
@@ -113,6 +113,16 @@ def test_a_write_over_an_unlabelled_version_stores_its_own_label() -> None:
 def test_a_write_that_computes_no_label_keeps_the_replaced_one() -> None:
     out = rules.stored_label((("r1#1",), ()), None)
     assert out is not None and out.entries == ("r1#1",) and out.label_set_id != 0
+    # A label no write computed names no writer.
+    assert (out.writer_rule, out.writer_kind, out.checked) == ("", "", False)
+
+
+def test_the_admitted_versions_are_those_the_scope_does_not_hide() -> None:
+    target_row = _row(T, 5)
+    shadow_row = _row(SHADOW, 9, set_id=11)
+    pair = rules.pair_of([target_row, shadow_row], _scope())
+    assert pair.admitted(pair.live) == (target_row,)
+    assert pair.admitted(pair.others(T)) == ()
 
 
 def test_a_summary_of_three_rows_carries_every_label_they_carry() -> None:
@@ -125,3 +135,31 @@ def test_a_summary_of_three_rows_carries_every_label_they_carry() -> None:
     assert joined == (("r1#1", "r2#1"), ("x#1:bot",))
     assert rules.labelled(joined)
     assert not rules.labelled(rules.row_label(members[2]))
+
+
+def test_a_union_past_the_width_limit_is_refused_naming_its_namespaces() -> None:
+    """Fails when a revision stores a label wider than the limit a computed label is held
+    to: each write may add up to the limit, so its versions would grow without bound."""
+    replaced = (("r1#1", "r2#1"), ())
+    out = rules.union(replaced, _label(("r3#1",)))
+    refusal = rules.widened(out.entries, [replaced], 2)
+    assert refusal == rules.Refusal("label_too_wide", ("r1", "r2", "r3"), cause="width")
+    assert rules.widened(out.entries, [replaced], 3) is None
+
+
+def test_a_union_that_adds_no_namespace_keeps_a_label_stored_under_a_higher_limit() -> None:
+    """Fails when the limit refuses a write that widens nothing: a row stored before the
+    limit was lowered could then not be revised at all, by a server-internal write either."""
+    replaced = (("r1#1", "r2#1", "r3#1"), ())
+    assert rules.widened(rules.union(replaced, _label(("r2#1",))).entries, [replaced], 2) is None
+    kept = rules.stored_label(replaced, None)
+    assert kept is not None and rules.widened(kept.entries, [replaced], 2) is None
+
+
+def test_a_summary_wider_than_each_merged_row_and_the_limit_is_refused() -> None:
+    members = [(("r1#1",), ()), (("r2#1",), ()), (("r3#1",), ())]
+    joined = rules.joined(*members)
+    assert rules.widened(joined[0], members, 2) is not None
+    assert rules.widened(joined[0], members, 3) is None
+    # One merged row as wide as the summary: the merge widens no label.
+    assert rules.widened(joined[0], [*members, joined], 2) is None

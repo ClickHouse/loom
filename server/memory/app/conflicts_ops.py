@@ -42,10 +42,11 @@ from server.memory.app import capture_review, definition_allow, webhooks
 from server.memory.app.decision_trust import apply_page_trust, wanted_trust_fields
 from server.memory.app.review_routes import refuse_non_person
 from server.memory.domain import conflict_resolution as cr
-from server.memory.domain import review_policy
+from server.memory.domain import protection, review_policy
 from server.memory.domain.definitions import DEFINITION_KEY_PREFIX
 from server.memory.domain.sensitivity import HIGH
 from server.memory.domain.temporal_sql import PROPOSED_STATUS, SERVED_STATUSES
+from server.memory.store import protection_gate
 from server.memory.store.rows import stored_value_text
 from server.observability import degradations
 from server.operations.read_projection import project_rows
@@ -141,11 +142,13 @@ async def conflict_backlog(
     *,
     scope: ReadFilters = WHOLE_NAMESPACE,
     repo: Any = None,
+    label: label_scope.LabelScope | None = None,
     ch: Any = None,
     op: str = "conflicts.list",
 ) -> dict[str, dict[str, int]] | None:
-    """The conflicted rows by resolver state and source (`mentor.brief` reads it too); None
-    when the read fails, noted under `op`."""
+    """The conflicted rows by resolver state and source (`mentor.brief` reads it too, under
+    its own label scope, `label`, read from the store with `ch`; a read through `repo`
+    takes the request's); None when the read fails, noted under `op`."""
     from server.memory.store import conflicts as conflicts_repo
 
     try:
@@ -154,7 +157,9 @@ async def conflict_backlog(
                 org, namespace, scope=scope
             )
             return split
-        return await conflicts_repo.count_conflict_backlog(org, namespace, scope=scope, ch=ch)
+        return await conflicts_repo.count_conflict_backlog(
+            org, namespace, scope=scope, label=label, ch=ch
+        )
     except Exception as e:  # noqa: BLE001 — the counts beside the split still answer
         degradations.partial(op, "backlog_unread", e)
         log.warning("conflicts backlog read failed for %s/%s: %s", org, namespace, e)
@@ -206,13 +211,15 @@ async def handle_conflicts_list(
             proposals=proposals,
             backlog=None if backlog is None else ConflictBacklog.model_validate(backlog),
         )
-    rows = await conflicts_repo.list_conflicted(
-        input.org,
-        input.namespace,
-        before_version=input.before_version,
-        limit=input.limit + 1,
-        scope=scope,
-    )
+    # A decision can settle peers on a page the reviewer has yet to read.
+    with sequential_reads() if input.fresh else nullcontext():
+        rows = await conflicts_repo.list_conflicted(
+            input.org,
+            input.namespace,
+            before_version=input.before_version,
+            limit=input.limit + 1,
+            scope=scope,
+        )
     has_next = len(rows) > input.limit
     if has_next:
         rows = rows[: input.limit]
@@ -228,6 +235,7 @@ async def handle_conflicts_list(
             memory_type=r["memory_type"],
             value=parse_memory_value(r["value"]),
             version=int(r["version"]),
+            version_text=str(r["version"]),
             pinned=bool(r["pinned"]),
             created_at=r["created_at"],
             conflict_with=[str(p) for p in r["conflict_with"]],
@@ -248,7 +256,11 @@ async def handle_conflicts_list(
     project_rows(
         out_rows, _ConflictRow, input.fields, always=frozenset({"memory_key", "sensitivity"})
     )
-    return ConflictsListOutput(rows=out_rows, next_before_version=next_before)
+    return ConflictsListOutput(
+        rows=out_rows,
+        next_before_version=next_before,
+        next_version_cursor=str(next_before) if next_before is not None else None,
+    )
 
 
 async def handle_conflicts_propose_revision(
@@ -352,8 +364,8 @@ async def handle_conflicts_propose_revision(
                 target_local_id=target_mem.local_id,
                 peer_local_ids=peer_local_ids,
                 rationale=(
-                    "The memories share a key, so this one, when it is the newer, usually "
-                    "replaces the others."
+                    "At least one other memory shares this key. Compare their sources and "
+                    "dates. Keep this memory only if it replaces the other claims."
                 ),
             )
         )
@@ -364,8 +376,8 @@ async def handle_conflicts_propose_revision(
                 target_local_id=target_mem.local_id,
                 peer_local_ids=peer_local_ids,
                 rationale=(
-                    "The memories have different keys and may both hold: allow both if they "
-                    "can stand together."
+                    "Different keys can still describe the same fact. Check the project, team "
+                    "and dates. Allow these claims together only if they can all be true."
                 ),
             )
         )
@@ -404,7 +416,7 @@ def _awaits_decision(head: Any) -> bool:
     return str(getattr(head, "status", "") or "") == "conflicted" and not pending_review(head)
 
 
-def _judge(head: Any, *, losing: frozenset[str]) -> bool:
+def _judge(head: Any, *, losing: frozenset[str], affected_versions: dict[str, str]) -> bool:
     """`settle`'s `skip`, on the heads the write reads: a row that no longer awaits a
     decision leaves the write unmade, and a lock on a row it would retire refuses it
     (423), as it refuses `memory.delete`. An agent settles its own namespace with a
@@ -415,6 +427,8 @@ def _judge(head: Any, *, losing: frozenset[str]) -> bool:
         return True
     if str(head.memory_id) in losing:
         lock.assert_unlocked(head, "delete", op="conflicts.resolve")
+    # The write can read a later head than the one that identified the pair.
+    affected_versions[str(head.memory_id)] = str(head.version)
     return False
 
 
@@ -552,6 +566,8 @@ async def _resolve_conflict(
                 "cannot be recorded; nothing was written"
             )
 
+    affected_versions: dict[str, str] = {}
+
     def skip(head: Any) -> bool:
         if expected_sha256 is not None:
             if head.pinned or str(head.sensitivity or "") == "high":
@@ -562,7 +578,7 @@ async def _resolve_conflict(
                 if write_fence_locked is not None:
                     write_fence_locked.add(str(head.memory_id))
                 return True
-        return _judge(head, losing=frozenset(losing))
+        return _judge(head, losing=frozenset(losing), affected_versions=affected_versions)
 
     retired = await conflicts_repo.settle(
         input.org,
@@ -586,8 +602,6 @@ async def _resolve_conflict(
             for row in retired
         ]
     )
-    affected = [*losing, *kept]
-
     # The badge's cached counts are stale now.
     forget_review_counts(input.org, input.namespace)
     if input.decision == "allow":
@@ -597,20 +611,21 @@ async def _resolve_conflict(
         # hides the conflict from every later write. When this insert fails the rows are
         # active with no pair, and the next write that conflicts flags them again.
         await _allow_pairs(input, pairs, now=now, by=by, reason=reason or audit_note)
-    if expected_sha256 is not None:
-        # A bulk item: the bulk caller reads no per-item count.
-        return ConflictsResolveOutput(
-            resolved=True, decision=input.decision, affected_memory_ids=affected, resolved_at=now
-        )
-    total, open_conflicts = await _counts_after_resolve(conflicts_repo, input)
+    # A bulk decision needs only one count for the whole batch.
+    total, open_conflicts = (
+        (None, None)
+        if expected_sha256 is not None
+        else await _counts_after_resolve(conflicts_repo, input)
+    )
     return ConflictsResolveOutput(
         resolved=True,
         decision=input.decision,
-        affected_memory_ids=affected,
+        affected_memory_ids=[*losing, *kept],
+        affected_versions=affected_versions,
         resolved_at=now,
         total=total,
         open_conflicts=open_conflicts,
-        ignored_args=definition_allow.unused_args(input),
+        ignored_args=definition_allow.unused_args(input) if expected_sha256 is None else [],
     )
 
 
@@ -647,13 +662,17 @@ async def handle_conflicts_bulk_accept(
     results: list[_ConflictBulkResult] = []
     for item in input.items:
         try:
-            result = await _accept_bulk_item(input, item)
+            with review_policy.known():
+                result = await _accept_bulk_item(input, item)
         except Exception as e:  # noqa: BLE001 — one item's failure must not stop the others
             from server.memory.store.pg_memory import AdmissionContendedError
 
             if review_policy.refused(e):
                 # The rule's answer for this item, in its words: no failure of the call.
-                results.append(_bulk_accept_result(item, "failed", review_policy.REVIEW_REQUIRED))
+                results.append(_bulk_accept_result(item, "failed", e.message))
+                continue
+            if isinstance(e, protection.MemoryProtectedError):
+                results.append(_bulk_accept_result(item, "failed", protection.REASON))
                 continue
             degradations.partial("conflicts.bulk_accept", "item_unresolved", e)
             if isinstance(e, AdmissionContendedError):
@@ -672,6 +691,7 @@ async def handle_conflicts_bulk_accept(
         resolved=sum(r.status == "resolved" for r in results),
         stale=sum(r.status == "stale" for r in results),
         failed=sum(r.status == "failed" for r in results),
+        skipped_protected=sum(r.reason == protection.REASON for r in results),
     )
 
 
@@ -735,6 +755,10 @@ async def _resolve_reviewed_pair(
         winner, loser = await _bulk_memory_pair(memory_repo, input, item)
         if not _bulk_pair_is_current(winner, loser, item):
             return _bulk_accept_result(item, "stale", "Memory revision or conflict changed")
+        # First: it counts a person's pin, which the test after it refuses too.
+        leaves = await protection_gate.skipper(input.org, input.namespace, "retire")
+        if leaves(winner) or leaves(loser):
+            return _bulk_accept_result(item, "failed", protection.REASON)
         if _bulk_pair_is_protected(winner, loser):
             return _bulk_accept_result(item, "failed", "A memory is protected from bulk acceptance")
         # The resolver's own order and standing checks: a pair it would not retire is a

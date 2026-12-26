@@ -837,12 +837,55 @@ test("the tracker answers an issue search once per query with no event, and stan
     const v = await judgeTracker(shellCall(dir, command), ghIssueSearchInCommand(command), ample());
     assert.deepEqual(v, { action: "allow", events: [] });
   });
-  for (const env of [{ LOOM_TRACKER_SHUNT: "off" }, { LOOM_MODE: "code" }]) {
+  for (const env of [{ LOOM_TRACKER_SHUNT: "off" }, { LOOM_MODE: "code" }, { LOOM_RECALL_HOLDOUT: "100" }]) {
     await inSession(TRACKER, env, async ({ dir, seen }) => {
       assert.equal(await judgeTracker(shellCall(dir, command), ghIssueSearchInCommand(command), ample()), null);
       assert.deepEqual(seen, []);
     });
   }
+});
+
+test("a degraded duplicate check denies an issue search only for a duplicate it found", async () => {
+  const command = 'gh issue list --search "merge hangs"';
+  const judgeSearch = (dir) => judgeTracker(shellCall(dir, command), ghIssueSearchInCommand(command), ample());
+  const checks = (seen) => seen.filter((s) => s.url === "/v1/tracker.duplicate_check").length;
+  // A degraded none or related does not hold the answer in full: gh runs at once, and the
+  // query's denial is spent, so its repeat passes without asking the record again.
+  for (const [verdict, items] of [
+    ["none", []],
+    ["related", [{ number: 7, title: "merge stalls", score: 0.3 }]],
+  ]) {
+    const answer = { "/v1/tracker.duplicate_check": { verdict, epistemic: "degraded", items } };
+    await inSession(answer, {}, async ({ dir, seen }) => {
+      assert.deepEqual(await judgeSearch(dir), { action: "allow", events: [] }, verdict);
+      assert.equal(checks(seen), 1, verdict);
+      assert.deepEqual(await judgeSearch(dir), { action: "allow", events: [] }, verdict);
+      assert.equal(checks(seen), 1, `${verdict}: the repeat sends no request`);
+    });
+  }
+  const dup = {
+    verdict: "duplicate_of",
+    epistemic: "degraded",
+    items: [{ number: 7, title: "merge hangs", score: 0.9 }],
+  };
+  await inSession({ "/v1/tracker.duplicate_check": dup }, {}, async ({ dir, seen }) => {
+    const first = await judgeSearch(dir);
+    assert.equal(first.action, "deny");
+    assert.match(first.text, /"merge hangs" IS already reported \(verdict duplicate_of, degraded\)/);
+    assert.equal((await judgeSearch(dir)).action, "allow", "the same command passes on the next try");
+    assert.equal(checks(seen), 1);
+  });
+  // An uncalibrated check heard every leg: its related is denied, labelled.
+  const uncalibrated = {
+    verdict: "related",
+    epistemic: "uncalibrated",
+    items: [{ number: 7, title: "merge stalls", score: 0.3 }],
+  };
+  await inSession({ "/v1/tracker.duplicate_check": uncalibrated }, {}, async ({ dir }) => {
+    const v = await judgeSearch(dir);
+    assert.equal(v.action, "deny");
+    assert.match(v.text, /\(verdict related, uncalibrated\)/);
+  });
 });
 
 // ---- no full answer ----

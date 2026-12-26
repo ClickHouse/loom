@@ -6,7 +6,7 @@ import io.micronaut.http.annotation.Get;
 @Controller("/books")
 public class BookController {
     @Get("/{isbn}{?fields}")
-    public String bookByIsbn(String isbn, String fields) { return ""; }
+    public String bookByIsbn(String isbn, String fields) { return isbn + " " + fields; }
 
     @Get
     public String allBooks() { return ""; }

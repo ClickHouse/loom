@@ -2,15 +2,23 @@
 process: the person approves on the page, the bot redeems the code with a proof of its key
 for a token that reads as the person and a refresh grant, and exchanges the grant for the
 next token. The token reaches a namespace the person approved and holds a grant on, at the
-bot's role, and answers every other as missing; `/v1/whoami` names the bot and the consent.
-Revoking the consent, disabling the bot or turning delegation off ends it on the next
-request, and the next exchange is refused; another bot cannot exchange the person's grant."""
+lower of the role approved and the bot's, and answers every other as missing: one past the bot's roles, another person's
+own, another org's, a repository the person may not read; `/v1/whoami` and the request
+ledger name the bot and the consent, and `loom whoami` with the token prints whoami's
+answer. It reads the person's mirrored copy, which neither the bot's own token nor a
+trusted caller acting for the person reads. Revoking the consent, disabling the bot,
+deactivating the person over SCIM or turning delegation off ends it on the next request,
+and the next exchange is refused; another bot cannot exchange the person's grant. These
+run in this process, which turns delegation on: the suite's server keeps it off."""
 
 from __future__ import annotations
 
+import asyncio
+import json
 import time
 import uuid
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -18,39 +26,43 @@ import jwt as pyjwt
 import pytest
 import pytest_asyncio
 
-from server.core.ch import set_query_tag
+from server.core.ch import sequential_reads, set_query_tag
 from tests.integration import _in_process
-from tests.integration._resources import grant_rows
-from tests.integration.test_delegation_consent import (
+from tests.integration._delegation import (
+    FRONT_DOOR,
+    ORIGIN,
     RETURN,
     World,
-    _decide,
-    _link,
-    _now,
-    _op,
-    _query,
-    _signed_in,
+    add_namespace,
+    approved_code,
+    call_op,
+    exchange,
+    redeem,
+    stored_now,
 )
-from tests.integration.test_delegation_consent import world as world
+from tests.integration._delegation import world as world  # the fixture
+from tests.integration._resources import grant_rows, register_rows, unique_org
 
 pytestmark = pytest.mark.asyncio
 
-ISSUER = "https://loom.example.com"
-VERIFIER = "a-verifier"  # the consent tests' link carries its S256 challenge
-FRONT_DOOR = "front-door-service"
+ISSUER = ORIGIN
 
 
 @pytest_asyncio.fixture
 async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, httpx.AsyncClient]]:
-    """The consent tests' server, with `/v1/whoami` and a fixed issuer, so a key's client
-    assertion names this token endpoint."""
-    from fastapi import FastAPI
-
+    """The consent tests' server, with `/v1/whoami`, MCP, the org admins' bot listing, a
+    fixed issuer, so a key's client assertion names this token endpoint, `FRONT_DOOR` a
+    trusted caller, and the outermost middleware the server's op routes run under, which
+    commits what a read of a mirrored copy defers before its answer."""
     from server.auth import oauth, revocation, routes
     from server.auth.context import set_current_auth
+    from server.core.request_tail import RequestTailMiddleware
+    from server.identity.app.admin_account_routes import org_router
     from server.identity.app.admin_account_routes import router as admin_router
     from server.settings import settings
     from server.transport import http as http_transport
+    from server.transport import mcp as mcp_transport
+    from server.transport.request_scope import HTTPApplication
 
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "identity_provider", "")
@@ -61,11 +73,14 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
     set_query_tag("test.delegation_tokens")
     async with _in_process.stores() as ch:
         await revocation.refresh()
-        app = FastAPI()
+        app = HTTPApplication()
         app.include_router(http_transport.build_router())
         app.include_router(admin_router)
+        app.include_router(org_router)
+        mcp_transport.attach(app)
         routes.attach(app)
         oauth.attach(app)
+        app.add_middleware(RequestTailMiddleware)
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url=ISSUER, timeout=60.0) as client:
             yield ch, client
@@ -84,12 +99,13 @@ def _operator(w: World) -> str:
     )
 
 
-async def _keyed_bot(w: World, name: str) -> bytes:
-    """A consented bot of the world's org, viewer on both namespaces; its private key."""
+async def _keyed_bot(w: World, name: str, *also: str) -> str:
+    """A consented bot of the world's org, viewer on the ordinary and the restricted
+    namespace and on `also`; its private key, which `w.keys` holds too."""
     body = {
         "name": name,
         "org": w.org,
-        "namespace_roles": [f"{w.ordinary}=viewer", f"{w.restricted}=viewer"],
+        "namespace_roles": [f"{ns}=viewer" for ns in (w.ordinary, w.restricted, *also)],
         "generate_key": True,
         "delegation": "consented",
         "redirect_uris": [RETURN],
@@ -98,84 +114,59 @@ async def _keyed_bot(w: World, name: str) -> bytes:
         "/v1/admin/bots.create", json=body, headers={"Authorization": f"Bearer {_operator(w)}"}
     )
     assert r.status_code == 200, r.text[:400]
-    return str(r.json()["private_key_pem"]).encode()
+    w.keys[name] = str(r.json()["private_key_pem"])
+    return w.keys[name]
 
 
-def _assertion(bot: str, key: bytes) -> str:
-    from cryptography.hazmat.primitives.serialization import load_pem_private_key
+async def _grant_ada(w: World, ns: str, *, org: str = "", revoked: bool = False) -> None:
+    """Grant ada writer on `ns`, or with `revoked` revoke her grant there at a later
+    version, and drop the grants this process keeps."""
+    from server.core import grant_cache
 
-    now = int(time.time())
-    claims = {
-        "iss": bot,
-        "sub": bot,
-        "aud": f"{ISSUER}/oauth/token",
-        "iat": now,
-        "exp": now + 60,
-        "jti": uuid.uuid4().hex,
-    }
-    return pyjwt.encode(claims, load_pem_private_key(key, password=None), algorithm="ES256")
-
-
-async def _approved_code(w: World, bot: str) -> str:
-    """The code ada's approval of `bot` sends back to it."""
-    w.bot, kept = bot, w.bot
-    try:
-        page = await _signed_in(w, await _link(w), w.ada)
-    finally:
-        w.bot = kept
-    approved = await _decide(w, page, "approve")
-    assert approved.status_code == 303, approved.text[:400]
-    return _query(approved.headers["location"])["code"][0]
-
-
-async def _redeem(w: World, bot: str, key: bytes, code: str) -> httpx.Response:
-    form = {
-        "grant_type": "authorization_code",
-        "client_id": bot,
-        "code": code,
-        "redirect_uri": RETURN,
-        "code_verifier": VERIFIER,
-        "client_assertion_type": "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
-        "client_assertion": _assertion(bot, key),
-    }
-    return await w.client.post("/oauth/token", data=form)
-
-
-async def _exchange(w: World, bot: str, key: bytes, grant: str) -> httpx.Response:
-    form = {
-        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
-        "client_id": bot,
-        "subject_token": grant,
-        "subject_token_type": "urn:ietf:params:oauth:token-type:refresh_token",
-        "actor_token": _assertion(bot, key),
-        "actor_token_type": "urn:ietf:params:oauth:token-type:jwt",
-    }
-    return await w.client.post("/oauth/token", data=form)
-
-
-async def _grant_ada(w: World, ns: str) -> None:
+    now = stored_now()
     row = {
-        "org": w.org,
+        "org": org or w.org,
         "namespace": ns,
         "subject": w.ada,
         "role": "writer",
-        "granted_at": _now(),
+        "granted_at": now,
         "granted_by": "owner@example.com",
-        "revoked_at": None,
-        "version": 1,
+        "revoked_at": now if revoked else None,
+        "version": 2 if revoked else 1,
         "status": "active",
     }
     await grant_rows(w.ch, [row])
+    grant_cache.clear()
 
 
-async def _search(w: World, token: str, ns: str) -> httpx.Response:
-    return await _op(w, token, "memory.search", {"org": w.org, "namespace": ns, "query": "refund"})
+async def _search(w: World, token: str, ns: str, *, org: str = "") -> httpx.Response:
+    body = {"org": org or w.org, "namespace": ns, "query": "refund"}
+    return await call_op(w, token, "memory.search", body)
 
 
-async def _tokens(w: World, bot: str, key: bytes) -> tuple[str, str]:
-    r = await _redeem(w, bot, key, await _approved_code(w, bot))
+async def _tokens(w: World, bot: str, key: str) -> tuple[str, str]:
+    r = await redeem(w, bot, key, await approved_code(w, bot))
     assert r.status_code == 200, r.text[:400]
     return str(r.json()["access_token"]), str(r.json()["refresh_token"])
+
+
+async def _ledger(w: World, op: str) -> list[tuple[str, str]]:
+    """(subject, impersonated_by) of the org's ledger rows of `op` that succeeded, once
+    one has landed or 30 s have passed: this process queues a row after its answer."""
+    from server.observability import events
+
+    deadline = time.monotonic() + 30
+    while True:
+        await events.get_emitter().flush_now()
+        with sequential_reads():
+            rows = await w.ch.query_all(
+                "SELECT subject, impersonated_by FROM loom.agent_events"
+                " WHERE org = {org:String} AND operation = {op:String} AND success = 1",
+                params={"org": w.org, "op": op},
+            )
+        if rows or time.monotonic() > deadline:
+            return [(str(r["subject"]), str(r["impersonated_by"])) for r in rows]
+        await asyncio.sleep(0.5)
 
 
 async def test_a_consented_bot_reads_as_the_person_within_its_roles(world: World) -> None:
@@ -183,8 +174,8 @@ async def test_a_consented_bot_reads_as_the_person_within_its_roles(world: World
     bot = f"desk{uuid.uuid4().hex[:6]}x"
     key = await _keyed_bot(w, bot)
     await _grant_ada(w, w.ordinary)
-    code = await _approved_code(w, bot)
-    r = await _redeem(w, bot, key, code)
+    code = await approved_code(w, bot)
+    r = await redeem(w, bot, key, code)
     assert r.status_code == 200, r.text[:400]
     token, grant = r.json()["access_token"], r.json()["refresh_token"]
     claims = pyjwt.decode(token, options={"verify_signature": False})
@@ -194,10 +185,16 @@ async def test_a_consented_bot_reads_as_the_person_within_its_roles(world: World
 
     who = await w.client.get("/v1/whoami", headers={"Authorization": f"Bearer {token}"})
     body = who.json()
-    assert (body["subject"], body["act"]) == (w.ada, f"sa:{bot}"), body
+    assert (body["subject"], body["act"], body["acting_for_mode"]) == (
+        w.ada,
+        f"sa:{bot}",
+        "delegated",
+    ), body
     assert body["delegation_id"] == claims["delegation_id"] and body["impersonated_by"] == ""
 
     assert (await _search(w, token, w.ordinary)).status_code == 200
+    # The ledger names the person as the caller and the bot as the party acting for them.
+    assert await _ledger(w, "memory.search") == [(w.ada, f"sa:{bot}")]
     restricted, missing = (
         await _search(w, token, w.restricted),
         await _search(w, token, f"nope-{uuid.uuid4().hex[:6]}"),
@@ -205,30 +202,205 @@ async def test_a_consented_bot_reads_as_the_person_within_its_roles(world: World
     assert restricted.status_code == missing.status_code != 200, restricted.text[:300]
     assert restricted.json()["detail"]["code"] == missing.json()["detail"]["code"]
 
-    nxt = await _exchange(w, bot, key, grant)
+    nxt = await exchange(w, bot, key, grant)
     assert nxt.status_code == 200, nxt.text[:400]
     exchanged = pyjwt.decode(nxt.json()["access_token"], options={"verify_signature": False})
     assert exchanged["delegation_id"] == claims["delegation_id"]
-    spent = await _redeem(w, bot, key, code)
+    spent = await redeem(w, bot, key, code)
     assert (spent.status_code, spent.json()["error"]) == (400, "invalid_grant")
+
+
+async def test_loom_whoami_prints_the_delegation_tokens_whoami_answer(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    """Fails when `loom whoami` with a consented bot's token prints other than
+    `/v1/whoami`'s answer for it after the credential and server it asked, or the answer
+    names another acting party or mode than the bot and `delegated`. The command runs in a
+    thread, and this loop answers its request through the routes above."""
+    from loom import cli
+    from loom._address import server_shown
+
+    w = world
+    bot = f"desk{uuid.uuid4().hex[:6]}x"
+    token, _ = await _tokens(w, bot, await _keyed_bot(w, bot))
+    who = await w.client.get("/v1/whoami", headers={"Authorization": f"Bearer {token}"})
+    loop = asyncio.get_running_loop()
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent = w.client.get(request.url.path, headers=request.headers)
+        r = asyncio.run_coroutine_threadsafe(sent, loop).result(timeout=60)
+        return httpx.Response(r.status_code, json=r.json())
+
+    real = httpx.Client
+
+    def client(*args: Any, **kw: Any) -> httpx.Client:
+        kw["transport"] = httpx.MockTransport(answer)
+        return real(*args, **kw)
+
+    for name in ("LOOM_PROFILE", "LOOM_CLIENT_ID", "LOOM_API_KEY_FILE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("LOOM_API_KEY", token)
+    monkeypatch.setenv("LOOM_BASE_URL", ISSUER)
+    monkeypatch.setattr("loom.credentials.CREDENTIALS_FILE", tmp_path / "credentials")
+    monkeypatch.setattr("loom.transport.TOKEN_FILE", tmp_path / "token")
+    monkeypatch.setattr("loom.credentials.httpx.Client", client)
+    capsys.readouterr()
+    assert await asyncio.to_thread(cli.main, ["whoami"], "loom") == 0
+    printed = json.loads(capsys.readouterr().out)
+    assert printed == {"credential": "LOOM_API_KEY", "server": server_shown(ISSUER), **who.json()}
+    assert (printed["act"], printed["acting_for_mode"]) == (f"sa:{bot}", "delegated")
 
 
 async def test_a_namespace_the_person_holds_no_grant_on_answers_as_missing(
     world: World,
 ) -> None:
-    """The consent names the ordinary namespace and the bot is viewer there, but ada holds
-    no grant on it: the token reads it as a namespace that does not exist."""
+    """The consent names the ordinary namespace and the bot is viewer there, but ada's
+    grant on it is revoked since she approved: the token reads it as a namespace that does
+    not exist."""
     w = world
     bot = f"desk{uuid.uuid4().hex[:6]}x"
     token, _ = await _tokens(w, bot, await _keyed_bot(w, bot))
+    await _grant_ada(w, w.ordinary, revoked=True)
     refused = await _search(w, token, w.ordinary)
     missing = await _search(w, token, f"nope-{uuid.uuid4().hex[:6]}")
     assert refused.status_code == missing.status_code != 200, refused.text[:300]
     assert refused.json()["detail"]["code"] == missing.json()["detail"]["code"]
 
 
-@pytest.mark.parametrize("ending", ["revoke", "disable", "setting"])
-async def test_an_ended_consent_bot_or_setting_refuses_the_next_request_and_exchange(
+async def test_a_delegation_token_reads_nothing_past_the_bots_roles_or_the_persons_org(
+    world: World,
+) -> None:
+    """Each answers as a namespace that does not exist, on `memory.search` and
+    `search.query`: a namespace ada holds a grant on that is none of the bot's roles;
+    bob's own namespace, which the bot holds a role on and ada holds no grant on; and, in
+    another org, a namespace of the ordinary one's name that ada holds a grant on."""
+    w = world
+    tag = uuid.uuid4().hex[:6]
+    beyond, bobs, other_org = f"beyond-{tag}", f"personal-bob-{tag}", unique_org("delegation-b")
+    await add_namespace(w.ch, w.org, beyond, classification="standard")
+    now = stored_now()
+    own = {
+        "org": w.org,
+        "namespace": bobs,
+        "owner_email": w.bob,
+        "description": "",
+        "active": True,
+        "visibility": "private",
+        "created_at": now,
+        "updated_at": now,
+    }
+    await register_rows(w.ch, [own])
+    await add_namespace(w.ch, other_org, w.ordinary, classification="standard")
+    for org, ns in ((w.org, w.ordinary), (w.org, beyond), (other_org, w.ordinary)):
+        await _grant_ada(w, ns, org=org)
+    bot = f"desk{uuid.uuid4().hex[:6]}x"
+    token, _ = await _tokens(w, bot, await _keyed_bot(w, bot, bobs))
+    assert (await _search(w, token, w.ordinary)).status_code == 200
+
+    missing = f"nope-{tag}"
+    for org, ns in ((w.org, beyond), (w.org, bobs), (other_org, w.ordinary)):
+        for op in ("memory.search", "search.query"):
+
+            async def read(namespace: str, op: str = op, org: str = org) -> httpx.Response:
+                body = {"org": org, "namespace": namespace, "query": "refund", "top_k": 10}
+                return await call_op(w, token, op, body)
+
+            refused, gone = await read(ns), await read(missing)
+            assert refused.status_code == gone.status_code != 200, (org, ns, op, refused.text)
+            assert refused.json()["detail"]["code"] == gone.json()["detail"]["code"], (ns, op)
+
+
+async def test_the_persons_mirrored_copy_is_served_to_the_delegation_token_alone(
+    world: World,
+) -> None:
+    """A mirrored copy whose access list admits ada: the delegation token is served it,
+    as ada's own reads are, and neither the bot's own token nor a trusted caller acting for
+    ada, strictly or by attribution, is: each reads mirrors as nobody."""
+    from server.auth.jwt import mint_token
+    from server.knowledge.domain.access_list import AccessList
+    from tests.integration import _mirrored_copy
+
+    w = world
+    await _grant_ada(w, w.ordinary)
+    nonce = f"zq{uuid.uuid4().hex[:12]}"
+    copy = await _mirrored_copy.install(
+        w.org, w.ordinary, f"{nonce} minutes of the harbour board", AccessList(owner=w.ada)
+    )
+    bot = f"desk{uuid.uuid4().hex[:6]}x"
+    token, _ = await _tokens(w, bot, await _keyed_bot(w, bot))
+    get = {"org": w.org, "namespace": w.ordinary, "source_uri": copy.public_uri}
+
+    async def fetched(bearer: str, **headers: str) -> dict[str, Any]:
+        r = await call_op(w, bearer, "knowledge.get", get, **headers)
+        assert r.status_code == 200, r.text[:300]
+        return dict(r.json())
+
+    served = await fetched(token)
+    assert served["found"] is True and nonce in json.dumps(served), served
+
+    def front_door(flags: dict[str, str] | None) -> str:
+        return mint_token(
+            subject=FRONT_DOOR,
+            org=w.org,
+            namespaces=[w.ordinary],
+            roles=[],
+            ns_roles={w.ordinary: "viewer"},
+            ttl_seconds=600,
+            bot_flags=flags,
+        )
+
+    for name, bearer, headers in (
+        ("the bot's own token", await w.bot_token(bot), {}),
+        ("strict acting-for", front_door({"acting_for": "strict"}), {"X-Loom-On-Behalf-Of": w.ada}),
+        ("attribution acting-for", front_door(None), {"X-Loom-On-Behalf-Of": w.ada}),
+    ):
+        answer = await fetched(bearer, **headers)
+        assert answer["found"] is False and nonce not in json.dumps(answer), (name, answer)
+
+
+async def _deactivate_over_scim(email: str, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Deactivate `email` as an identity provider's PATCH does (`scim.update`); the SCIM
+    user's id."""
+    from server.auth import account_lifecycle, revocation, scim
+    from server.knowledge.app.connected_accounts import stop_subjects
+
+    async def no_wait(cutoff: Any) -> None:
+        return None
+
+    monkeypatch.setattr(revocation, "wait_out", no_wait)
+    # A direct call needs the downstream cleanup the HTTP root binds.
+    monkeypatch.setattr(account_lifecycle, "_stopper", stop_subjects)
+    user = await scim.create(email, email, active=True, emails=[])
+    await scim.update(user["id"], active=False)
+    return str(user["id"])
+
+
+async def _forget_scim_user(w: World, uid: str, email: str) -> None:
+    """Remove the SCIM user and its revocations: neither names the org the run purges."""
+    from server.auth.revocation import SCIM_PREFIX
+    from server.core import governance_journal, pg
+
+    with governance_journal.ungoverned("the test's own SCIM user removed"):
+        if pg.enabled():
+            await pg.execute("DELETE FROM loom.scim_users WHERE id = $1", uid)
+        else:
+            await w.ch.execute(
+                "ALTER TABLE loom.scim_users DELETE WHERE id = {id:String} "
+                "SETTINGS mutations_sync = 2",
+                params={"id": uid},
+            )
+        await w.ch.execute(
+            "ALTER TABLE loom.revoked_tokens DELETE WHERE jti = {jti:String} "
+            "SETTINGS mutations_sync = 2",
+            params={"jti": SCIM_PREFIX + email},
+        )
+
+
+@pytest.mark.parametrize("ending", ["revoke", "disable", "scim", "setting"])
+async def test_an_ended_consent_bot_person_or_setting_refuses_the_next_request_and_exchange(
     world: World, monkeypatch: pytest.MonkeyPatch, ending: str
 ) -> None:
     from server.auth import consent, revocation
@@ -240,36 +412,141 @@ async def test_an_ended_consent_bot_or_setting_refuses_the_next_request_and_exch
     await _grant_ada(w, w.ordinary)
     token, grant = await _tokens(w, bot, key)
     assert (await _search(w, token, w.ordinary)).status_code == 200
-    if ending == "revoke":
-        cid = pyjwt.decode(token, options={"verify_signature": False})["delegation_id"]
-        await consent.revoke(w.org, cid, by=w.ada, reason="test")
-    elif ending == "disable":
-        r = await w.client.post(
-            "/v1/admin/bots.disable",
-            json={"name": bot},
-            headers={"Authorization": f"Bearer {_operator(w)}"},
-        )
-        assert r.status_code == 200, r.text[:300]
-    else:
-        monkeypatch.setattr(settings, "auth_delegation_enabled", False)
-    await revocation.refresh()
-    r = await _search(w, token, w.ordinary)
-    assert r.status_code == 401, r.text[:300]
-    # A disable's cutoff may fall in the token's own second: the bot's row refuses it then.
-    reasons = {
-        "revoke": {"revoked"},
-        "disable": {"revoked", "delegation_inactive"},
-        "setting": {"delegation_inactive"},
-    }
-    assert r.json()["detail"]["reason"] in reasons[ending], r.text[:300]
-    again = await _exchange(w, bot, key, grant)
-    assert again.status_code in (400, 401) and "access_token" not in again.json(), again.text
+    scim_user = ""
+    try:
+        if ending == "revoke":
+            cid = pyjwt.decode(token, options={"verify_signature": False})["delegation_id"]
+            await consent.revoke(w.org, cid, by=w.ada, reason="test")
+        elif ending == "disable":
+            r = await w.client.post(
+                "/v1/admin/bots.disable",
+                json={"name": bot},
+                headers={"Authorization": f"Bearer {_operator(w)}"},
+            )
+            assert r.status_code == 200, r.text[:300]
+        elif ending == "scim":
+            scim_user = await _deactivate_over_scim(w.ada, monkeypatch)
+        else:
+            monkeypatch.setattr(settings, "auth_delegation_enabled", False)
+        # Within the revocation poll and the cached person checks, polled.
+        deadline = time.monotonic() + 35
+        while True:
+            await revocation.refresh()
+            r = await _search(w, token, w.ordinary)
+            if r.status_code != 200 or time.monotonic() > deadline:
+                break
+            await asyncio.sleep(1)
+        assert r.status_code == 401, r.text[:300]
+        # A disable's cutoff may fall in the token's own second: the bot's row refuses it
+        # then. A SCIM deactivation revokes the person, or provisioning refuses them, which
+        # the wire names `invalid`.
+        reasons = {
+            "revoke": {"revoked"},
+            "disable": {"revoked", "delegation_inactive"},
+            "scim": {"revoked", "invalid"},
+            "setting": {"delegation_inactive"},
+        }
+        assert r.json()["detail"]["reason"] in reasons[ending], r.text[:300]
+        again = await exchange(w, bot, key, grant)
+        assert again.status_code in (400, 401) and "access_token" not in again.json(), again.text
+    finally:
+        if scim_user:
+            await _forget_scim_user(w, scim_user, w.ada)
 
 
 async def test_another_bot_cannot_exchange_the_persons_refresh_grant(world: World) -> None:
     w = world
     bot, other = f"desk{uuid.uuid4().hex[:6]}x", f"desk{uuid.uuid4().hex[:6]}y"
     _, grant = await _tokens(w, bot, await _keyed_bot(w, bot))
-    r = await _exchange(w, other, await _keyed_bot(w, other), grant)
+    r = await exchange(w, other, await _keyed_bot(w, other), grant)
     assert (r.status_code, r.json()["error"]) == (400, "invalid_grant"), r.text[:300]
     assert "access_token" not in r.json()
+
+
+async def test_a_delegation_token_reads_a_repository_only_within_the_persons_reach(
+    served: tuple[Any, httpx.AsyncClient], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The bot rule a strict bot's call keeps, for a delegation token whose bot is viewer
+    on each repository below: an org-readable repository is read with no grant; a standard
+    one the person has not joined, and a restricted one they hold no direct grant on,
+    answer as missing, with no hint about joining; a direct grant admits the restricted
+    one; and an org-readable one answers as missing once neither its entry nor
+    `LOOM_CODE_ORG_READABLE` makes it so. The gate runs on the deployment's grant store,
+    with the repositories as the deployment's entries."""
+    from server.auth.authz import check_authorized
+    from server.auth.jwt import mint_token, verify_token
+    from server.operations.base import Role
+    from server.settings import settings
+
+    ch, _ = served
+    org, tag = unique_org("delegation-code"), uuid.uuid4().hex[:6]
+    readable, standard, restricted = (f"code-{kind}-{tag}" for kind in ("a", "b", "s"))
+    granted, ungranted = f"pat-{tag}@example.com", f"lee-{tag}@example.com"
+
+    def entries(org_readable: bool) -> str:
+        reach = (
+            (readable, {"org_readable": org_readable}),
+            (standard, {}),
+            (restricted, {"classification": "restricted"}),
+        )
+        return json.dumps(
+            [{"org": org, "namespace": ns, "repo": f"example/{ns}", **e} for ns, e in reach]
+        )
+
+    monkeypatch.setattr(settings, "code_self_service_enabled", False)
+    monkeypatch.setattr(settings, "code_org_readable", False)
+    monkeypatch.setattr(settings, "code_repos_json", entries(True))
+    repositories = (readable, standard, restricted)
+
+    def reading_as(person: str) -> Any:
+        consent_id, now = uuid.uuid4().hex, int(time.time())
+        return verify_token(
+            mint_token(
+                person,
+                org,
+                list(repositories),
+                [],
+                ns_roles=dict.fromkeys(repositories, "viewer"),
+                ttl_seconds=300,
+                is_service_account=False,
+                issued_at=now,
+                parents=[consent_id],
+                parent_subjects=[f"sa:desk-{tag}"],
+                parent_iats=[now],
+                creator=person,
+                reads_as_creator=True,
+                ceiling_bound=True,
+                act=f"sa:desk-{tag}",
+                delegation_id=consent_id,
+            )
+        )
+
+    async def refusal(person: str, namespace: str) -> str | None:
+        """The gate's refusal of the token's read for `person`, the namespace's name
+        blanked; None when it is admitted."""
+        try:
+            await check_authorized(reading_as(person), Role.VIEWER, org, namespace)
+        except PermissionError as e:
+            return str(e).replace(namespace, "<ns>")
+        return None
+
+    direct = {
+        "org": org,
+        "namespace": restricted,
+        "subject": granted,
+        "role": "viewer",
+        "granted_at": stored_now(),
+        "granted_by": "ops",
+        "revoked_at": None,
+        "version": 1,
+        "status": "active",
+    }
+    await grant_rows(ch, [direct])
+    gone = await refusal(ungranted, f"code-nope-{tag}")
+    assert gone is not None and "join" not in gone.lower(), gone
+    assert await refusal(ungranted, readable) is None
+    assert await refusal(ungranted, standard) == gone
+    assert await refusal(ungranted, restricted) == gone
+    assert await refusal(granted, restricted) is None
+    monkeypatch.setattr(settings, "code_repos_json", entries(False))
+    assert await refusal(ungranted, readable) == gone

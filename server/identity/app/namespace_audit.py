@@ -51,7 +51,7 @@ from server.identity.app.report_rules import RuleContract, RuleLog, attach_evide
 from server.memory.app import scan_ceiling
 from server.memory.app.finding_evidence import keys_held
 from server.memory.app.search import pg_validation
-from server.memory.domain.excerpt import EXCERPT_LIMIT
+from server.memory.domain.excerpt import EXCERPT_LIMIT, clipped_sql
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
 from server.memory.domain.namespace_shapes import (
     COORDINATION_MAX_WORDS,
@@ -286,9 +286,9 @@ _TEXT: dict[str, tuple[str, str]] = {
         "count is the rows past the ceiling.",
         "Send new writes to narrower namespaces (one per project, team or user). A "
         "`memory.delete` keeps its tombstone row, which the scan still reads, so deletes "
-        "do not shrink the count; an org admin's `erasure.request` over a `namespace_list` "
-        "with `purge: true` removes every row of the namespaces it names, for ones being "
-        "retired (one namespace's erasure only tombstones).",
+        "do not shrink the count; an erasure removes every row of the namespaces it names, "
+        "for ones being retired: an admin asks for it with `erasure.request` over HTTP, with "
+        "`loom erasure request --namespace <namespace>`, or with Erase data on the dashboard.",
     ),
 }
 
@@ -558,7 +558,9 @@ class _Audit:
     """One report in progress: the CH client, the bound parameters, the
     summary being filled, the findings and the rules that ran or were skipped."""
 
-    def __init__(self, ch: Any, inp: NamespaceAuditInput, ceiling_rows: int) -> None:
+    def __init__(
+        self, ch: Any, inp: NamespaceAuditInput, ceiling_rows: int, label: label_scope.LabelScope
+    ) -> None:
         self.ch = ch
         self.inp = inp
         self.ceiling_rows = ceiling_rows
@@ -589,11 +591,14 @@ class _Audit:
             "holds": list(EMBED_HOLDS),
             "state_changes": list(state_change_ops()),
         }
-        # The memory tables' namespace condition, live rows and live vector rows, set by
-        # `load_scope`.
-        self.scope = ""
-        self.live = ""
-        self.vectors = ""
+        # The memory tables' namespace condition, from the request's label scope `label`: a
+        # row it leaves out is neither counted nor sampled. The call ledger keeps the plain
+        # namespace filter. Then the live rows and the live vector rows under it.
+        self.scope = f"org = {{org:String}} AND {label_scope.namespaces_sql(label, self.params)}"
+        self.live = f"FROM loom.memory FINAL WHERE {self.scope} AND tombstoned_at IS NULL"
+        self.vectors = (
+            f"FROM loom.memory_embeddings FINAL WHERE {self.scope} AND tombstoned_at IS NULL"
+        )
         self.summary = NamespaceAuditSummary()
         self.searchable_rows = 0
         self.episodic_rows = 0
@@ -603,17 +608,6 @@ class _Audit:
         self.rules = RuleLog()
         # Set by `telemetry_unavailable`: the window's writes left no ledger row.
         self.telemetry_gap = False
-
-    async def load_scope(self) -> None:
-        """The memory tables' namespace condition, from the request's label scope: a row
-        it leaves out is neither counted nor sampled. The call ledger keeps the plain
-        namespace filter."""
-        names = await label_scope.where(self.params, org=self.inp.org, targets=[self.inp.namespace])
-        self.scope = f"org = {{org:String}} AND {names}"
-        self.live = f"FROM loom.memory FINAL WHERE {self.scope} AND tombstoned_at IS NULL"
-        self.vectors = (
-            f"FROM loom.memory_embeddings FINAL WHERE {self.scope} AND tombstoned_at IS NULL"
-        )
 
     @property
     def typed_keys(self) -> str:
@@ -946,7 +940,7 @@ class _Audit:
     async def json_prefix_excerpts(self) -> None:
         await self._value_check(
             "json_prefix_excerpts",
-            f"{_SEARCHABLE} AND {_NOT_STRUCTURED} AND length(value) > {{clip:UInt32}} "
+            f"{_SEARCHABLE} AND {_NOT_STRUCTURED} AND {clipped_sql('value', '{clip:UInt32}')} "
             f"AND ({_IS_JSON_CONTAINER} OR ({_IS_JSON_STRING_OF_JSON}))",
             self.searchable_rows,
             warning_share=JSON_PREFIX_WARNING_SHARE,
@@ -1144,13 +1138,15 @@ async def drop_unheld_samples(audit: _Audit) -> None:
             f.samples, f.samples_complete = kept, False
 
 
-def new_audit(inp: NamespaceAuditInput, ch: Any = None) -> _Audit:
-    """One report in progress over `ch` (the per-call client when omitted);
-    `run_checks` fills it."""
+async def new_audit(inp: NamespaceAuditInput, ch: Any = None) -> _Audit:
+    """One report in progress over `ch` (the per-call client when omitted), under the
+    request's label scope of the namespace; `run_checks` fills it. The scope loads
+    unguarded: a report that cannot know what the caller may read fails."""
     # The ceiling is read once: the setting is live, and the code list and the check judge
     # one value.
     ceiling = int(settings.namespace_scan_ceiling_rows)
-    return _Audit(ch if ch is not None else get_client(), inp, ceiling)
+    label = await label_scope.scope(inp.org, [inp.namespace])
+    return _Audit(ch if ch is not None else get_client(), inp, ceiling, label)
 
 
 async def run_checks(
@@ -1162,10 +1158,7 @@ async def run_checks(
     """Fill `audit` with the summary steps then the named checks, each one guarded. Summary
     first: the checks' populations come from it. Checks run sequentially on the per-call
     client, like namespace.validate. The full op runs `_Audit.codes`; the health summary
-    runs the four cheap, decisive ones over the two summary reads they need. The label
-    scope loads first and unguarded: a report that cannot know what the caller may read
-    fails."""
-    await audit.load_scope()
+    runs the four cheap, decisive ones over the two summary reads they need."""
     for name in summary_steps:
         await audit.guarded(name, getattr(audit, name))
     for code in codes:
@@ -1176,7 +1169,7 @@ async def handle_namespace_audit(input: NamespaceAuditInput) -> NamespaceAuditOu
     # Taken before the reads, to the second as updated_at is: a cited row updated at or
     # after it may have been revised mid-report.
     computed_at = naive_utc_now_seconds()
-    audit = new_audit(input)
+    audit = await new_audit(input)
     published = pg_validation.published_reads(
         input.org,
         [input.namespace],

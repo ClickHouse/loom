@@ -55,7 +55,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         let saved = bound.set_with_options(
             SetRequest::new(&key, value.as_str())
                 .memory_type("semantic")
-                .ttl_seconds(300),
+                .ttl_seconds(300)
+                .wait_for_verdict(true), // answers once a search finds the memory
             CallOptions::default().request_id("example-save"),
         )?;
         if saved.data.noop {
@@ -92,7 +93,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             "knowledge add: doc={} chunks={}",
             doc.doc_id, doc.chunks_created
         );
-        let fetched = bound.knowledge_get(KnowledgeGetInput::new(&uri))?;
+        let fetched = bound.knowledge_get(KnowledgeGetInput::new().source_uri(&uri))?;
         if !fetched.found || fetched.content.as_deref() != Some(value.as_str()) {
             return Err("knowledge read did not match the write".into());
         }

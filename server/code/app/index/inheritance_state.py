@@ -1,8 +1,9 @@
 """Whether this process applies branch inheritance (server/code/domain/inheritance.py): only
-once every live process runs the release that added it (`machines.fleet_at`), since an older
-one reads no branch through its trunk. The code-repos refresher asks the fleet at each
-registry read (`repo_registry.start_refresher`); the gate reads the answer with no I/O. A
-fleet that cannot be read, and a rollback below the release, turn it off again: narrower."""
+once every live process runs the migration that added it (`machines.fleet_at`), since a
+build without it reads no branch through its trunk. The code-repos refresher asks the fleet
+at each registry read (`repo_registry.start_refresher`); the gate reads the answer with no
+I/O. A fleet that cannot be read, and a rollback to a build without the migration, turn it
+off again: narrower."""
 
 from __future__ import annotations
 

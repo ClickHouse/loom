@@ -36,11 +36,13 @@ import { ListTime } from "../../components/ui/ListTime";
 import { ListToolbar, ListToolbarSearch } from "../../components/ui/ListToolbar";
 import { TipTarget } from "../../components/ui/TipTarget";
 import { PHONE_QUERY, useMedia } from "../../lib/useMedia";
+import { PageLink } from "../../components/PageLink";
 import { ScopeBadge } from "../../components/ScopeBadge";
 import { toast, toastError } from "../../components/Toast";
 import { IconButton } from "../../components/IconButton";
 import { displayAgent, SENTINEL_AGENTS } from "../../lib/format";
 import { useAbortableEffect } from "../../lib/hooks";
+import { isSessionId } from "../../lib/sessionId";
 import { PageContainer } from "../../layout/PageContainer";
 import { AgentSpend } from "./AgentSpend";
 import { ClientsPanel } from "./Clients";
@@ -145,7 +147,16 @@ const TURN_DIM = { turn: "prompt_id", run: "run_id", session: "session_id" } as 
 type TurnBreakdown = keyof typeof TURN_DIM;
 // What the rows with no id (and an older server's) read as.
 const UNDECLARED = "undeclared";
+// The op whose row is an assistant answer's own; its run also holds the answer's tool calls.
+const ANSWER_OP = "assistant.ask";
+const ANSWER_CACHE_TIP =
+  "An assistant answer's run counts the answer's own model turns, as its completion does, not those of its tool calls.";
+const SESSION_COST_TIP =
+  "What Loom's own model calls for this session cost. The agent's own model cost is on its timeline.";
 const ESTIMATED_TIP = "Estimated from the response bytes by content class, not the provider's token count.";
+
+// The days the breakdown reads, today included.
+const WINDOW_DAYS = 7;
 
 function isBreakdown(v: string): v is Breakdown {
   return Object.hasOwn(BREAKDOWN_QUERY, v);
@@ -225,8 +236,9 @@ function SpendTab() {
   const canEditCap = canUpdateNamespace(whoami, capRead.rows, identity, nsRow);
   const bothRead = capRead.rows !== null && nsRowRead === "answered";
   const capUnread = roleGap(capRead, whoami, identity.namespace);
-  // A restricted row's gate wants the direct grant even under an admin claim, whose role read
-  // skips list_mine: the store's grants, else this page's own read, as the settings dialog's.
+  // A restricted row's gate wants the direct grant even under an admin claim read as admin
+  // everywhere, whose role read skips list_mine: the store's grants, else this page's own
+  // read, as the settings dialog's.
   const restricted = nsRow?.classification === "restricted";
   const grantRows = useGrantRows(identity.org, restricted && whoami?.authenticated !== false);
   const editCapReason = (): string | null => {
@@ -266,13 +278,15 @@ function SpendTab() {
       // With no namespace only the org-wide breakdown reads; the server scopes it to the
       // namespaces the caller reads (`resolve_org_scope`).
       if (!readsUsage) return;
-      listCostRollup(
-        { org: identity.org, namespace: identity.namespace },
-        { days: 7, ...BREAKDOWN_QUERY[breakdown], signal },
-      )
-        .then((r) => {
+      const id = { org: identity.org, namespace: identity.namespace };
+      const query = { days: WINDOW_DAYS, ...BREAKDOWN_QUERY[breakdown], signal };
+      Promise.all([
+        listCostRollup(id, query),
+        breakdown === "run" ? listCostRollup(id, { ...query, operation: ANSWER_OP }) : null,
+      ])
+        .then(([r, answers]) => {
           if (live()) {
-            setRows(r.rows || []);
+            setRows(answers ? withAnswerCache(r.rows || [], answers.rows || []) : r.rows || []);
             setTotalOps(r.total_ops);
             setTotalUnpriced(r.total_unpriced_ops ?? 0);
             setServed(r.group_by_values ?? []);
@@ -744,6 +758,18 @@ function turnId(r: CostRow, by: TurnBreakdown): string {
   return r[TURN_DIM[by]] ?? "";
 }
 
+/** The run rows, an assistant answer's run carrying the prompt-cache figures of the answer's
+ *  own row (`answers`, the runs' `assistant.ask` rows), which its completion reports: the
+ *  run's other rows are its tool calls, whose model calls read the cache too. */
+function withAnswerCache(runs: CostRow[], answers: CostRow[]): CostRow[] {
+  const own = new Map(answers.map((a) => [a.run_id, a]));
+  return runs.map((r) => {
+    // The undeclared group ('') is many runs, so it holds no answer's own figure.
+    const a = r.run_id ? own.get(r.run_id) : undefined;
+    return a ? { ...r, cache_read_tokens: a.cache_read_tokens, cache_write_tokens: a.cache_write_tokens } : r;
+  });
+}
+
 /** The rows whose id holds `find`, in any case; "undeclared" finds the undeclared group. */
 function matching(rows: CostRow[], by: TurnBreakdown, find: string): CostRow[] {
   const q = find.trim().toLowerCase();
@@ -771,6 +797,7 @@ function turnDetail(r: CostRow): string {
   return [
     `${r.calls_empty ?? 0} empty`,
     `first evidence ${ms(r.first_evidence_ms)} ms`,
+    r.cache_read_tokens != null && `${fmt(r.cache_read_tokens)} cache read`,
     `Loom ${ms(r.loom_ms)} ms`,
     `provider wait ${ms(r.provider_wait_ms)} ms`,
     `${fmt(r.response_tokens ?? 0)} response tokens (estimated)`,
@@ -781,14 +808,29 @@ function turnDetail(r: CostRow): string {
 }
 
 /** One row per turn, run or session: when it started, its calls and the reads among them that
- *  found nothing, the time to its first finding read, and where its time and money went. A
+ *  found nothing, the time to its first finding read, the prompt tokens its model calls read
+ *  from the provider's cache (an assistant answer's run, the answer's own), and where its
+ *  time and money went. A session's id opens its timeline, over the days the table reads. A
  *  phone shows the id, Started, Calls and $, and says the rest under the id. */
 function TurnTable({ rows, by, phone }: { rows: CostRow[]; by: TurnBreakdown; phone: boolean }) {
+  const { namespace } = useIdentity();
   const idCell = (r: CostRow) => {
     const id = turnId(r, by);
     return (
       <span className="block min-w-0">
-        {id ? (
+        {by === "session" && isSessionId(id) ? (
+          <span className="break-all">
+            <PageLink
+              view="code"
+              query={{ session: id, hours: String(WINDOW_DAYS * 24) }}
+              namespace={namespace}
+              label={`Open session ${id}`}
+              back="Usage"
+            >
+              {id}
+            </PageLink>
+          </span>
+        ) : id ? (
           <span className="font-mono text-xs break-all">{id}</span>
         ) : (
           <span className="text-text-muted">{UNDECLARED}</span>
@@ -814,11 +856,31 @@ function TurnTable({ rows, by, phone }: { rows: CostRow[]; by: TurnBreakdown; ph
       label: "First evidence ms",
       cell: (r) => <span className="tabular text-xs">{ms(r.first_evidence_ms)}</span>,
     },
+    {
+      label:
+        by === "run" ? (
+          <TipTarget tip={ANSWER_CACHE_TIP} underline>
+            Cache read
+          </TipTarget>
+        ) : (
+          "Cache read"
+        ),
+      cell: (r) => (
+        <span className="tabular text-xs">{r.cache_read_tokens == null ? "—" : fmt(r.cache_read_tokens)}</span>
+      ),
+    },
     { label: "Loom ms", cell: (r) => <span className="tabular text-xs">{ms(r.loom_ms)}</span> },
     { label: "Provider wait ms", cell: (r) => <span className="tabular text-xs">{ms(r.provider_wait_ms)}</span> },
     { label: "Top ops", cell: (r) => <TopOps ops={r.top_ops ?? []} /> },
     {
-      label: "$",
+      label:
+        by === "session" ? (
+          <TipTarget tip={SESSION_COST_TIP} underline>
+            Loom $
+          </TipTarget>
+        ) : (
+          "$"
+        ),
       width: "90px",
       phone: true,
       cell: (r) => (

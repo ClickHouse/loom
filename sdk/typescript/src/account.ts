@@ -5,9 +5,11 @@
  *
  *     const t = await loom.account.createToken();  // reads everything you belong to
  *     const ci = await loom.account.createToken(["support", { namespace: "docs", role: "viewer" }], { name: "ci" });
+ *     const me = await loom.account.createToken(["app"], { toolset: "coding+context", personal: true });
  *     // ci.token is shown once; loom.account.revokeToken("ci") ends it
  */
 
+import { notAppliedError } from "./not-applied.js";
 import type { CallOptions, Transport } from "./transport.js";
 
 /** The role a token is granted on a namespace. */
@@ -28,6 +30,21 @@ export interface CreateTokenOptions {
    *  the parent token's when it may write there, else the first.
    *  With `"*"`, name the namespace before `"*"` instead. */
   savesTo?: string;
+  /** The MCP listing the answer's setups mount, such as `"context"`, `"core+context"` or
+   *  `"coding+context"`; default: the coding toolset for a coding agent, the server's for any
+   *  other client. A setup, never a grant. An answer that does not echo it throws
+   *  `NotAppliedError` whose `answer` holds the token. */
+  toolset?: string;
+  /** A "My coding agent" token that acts as you, made from a sign-in session (a token from
+   *  elsewhere is refused). With `"*"` it reads and writes where you do, and administers
+   *  nothing unless you are an org or platform admin; to let it administer a namespace,
+   *  pass a list without `"*"` that names it with `role: "admin"`. */
+  personal?: boolean;
+  /** Whether a `personal` token searches your connected accounts live as you; default: on.
+   *  Only a `personal` token takes it: on any other it throws a `TypeError` before anything
+   *  is sent. On, an answer that does not echo it `true` throws `NotAppliedError` as for
+   *  `toolset`. */
+  liveAccounts?: boolean;
 }
 
 /** One MCP client's setup for a new token. */
@@ -63,6 +80,12 @@ export interface TokenCreated {
   expires_at: string | null;
   /** The restricted namespaces the token was granted directly. */
   restricted_namespaces: string[];
+  /** The listing the setups mount, as the server names the `toolset` asked for; `null` when
+   *  none was asked. */
+  toolset?: string | null;
+  /** Whether the token searches your connected accounts live as you: only a `personal`
+   *  token does; absent from a server a release behind, whose token never does. */
+  live_accounts?: boolean;
   mcp_url: string;
   /** Each supported MCP client's setup, by client id. */
   clients: Record<string, TokenClientSetup>;
@@ -115,11 +138,14 @@ export class AccountClient {
    * without `"*"` reads exactly those, in read order. A live token holding the name is
    * a `PreconditionFailed` with code `TOKEN_NAME_TAKEN`.
    */
-  createToken(
+  async createToken(
     namespaces: "*" | TokenNamespace[] = "*",
     options: CreateTokenOptions = {},
     opts?: CallOptions,
   ): Promise<TokenCreated> {
+    if (options.liveAccounts !== undefined && !options.personal) {
+      throw new TypeError("createToken: liveAccounts applies to a personal token only");
+    }
     const body: Record<string, unknown> = {
       namespaces,
       ttl_days: options.ttlDays === undefined ? 90 : options.ttlDays,
@@ -127,7 +153,20 @@ export class AccountClient {
     if (options.name !== undefined) body.name = options.name;
     if (options.role !== undefined) body.role = options.role;
     if (options.savesTo !== undefined) body.saves_to = options.savesTo;
-    return this.transport.post<TokenCreated>("me/service_accounts.create", body, opts);
+    if (options.toolset !== undefined) body.toolset = options.toolset;
+    // Sent either way, so an answer that drops it says the token reads none.
+    if (options.personal) body.live_accounts = options.liveAccounts !== false;
+    const route = options.personal ? "me/personal_tokens.create" : "me/service_accounts.create";
+    const answer = await this.transport.post<TokenCreated>(route, body, opts);
+    // A server a release behind mints the token and leaves `toolset` and `live_accounts`
+    // out: the token stands, and the error hands it back.
+    const missing: string[] = [];
+    if (options.toolset !== undefined && answer.toolset == null) missing.push("toolset");
+    if (body.live_accounts === true && answer.live_accounts !== true) missing.push("live_accounts");
+    if (missing.length > 0) {
+      throw notAppliedError("token create", missing, true, { answer: { ...answer } });
+    }
+    return answer;
   }
 
   /** Revoke a token by name: it stops authenticating, and its own grants go with it. */

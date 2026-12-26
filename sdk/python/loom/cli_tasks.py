@@ -44,12 +44,14 @@ posted. A reminder is closed with `dismiss`; it is not completed or reassigned.
 `complete` finishes a task as done. It reads the task, claims a todo task for a day and
 completes it with the fence of that claim. A task already in progress, also one an agent
 holds, is completed with the fence read, and the line printed names the holder.
-`--outcome` is the result as a JSON object: as text, as `@file` or as `@-` for standard
-input. `--note` is free text. When another claimant takes the task between the calls,
-nothing is completed, nothing is sent again and the command says so. When the call that
-completes fails after this run's claim, the command says to run it again: a refused call
-leaves the task in progress under that claim, and a call that got no answer may have
-completed it.
+`--outcome` is the result as a JSON object of at most 256 KiB: as text, as `@file` or as
+`@-` for standard input. `--note` is free text. When another claimant takes the task
+between the calls, nothing is completed, nothing is sent again and the command says so.
+When the server refuses the outcome or the note after this run's claim, as invalid or
+as a request larger than it takes, the task stays in progress under that claim and the
+command names what to fix before running it again; after any other failure it says to
+run it again, and not that nothing was completed, since a call that got no answer may
+have completed the task.
 
 `dismiss` closes a task in any unfinished status as `wont_do`, with `--reason`; this is
 how a weekly reminder is closed. `reassign` cancels a task and posts its copy to another
@@ -212,7 +214,10 @@ def _complete_parser(actions: Any) -> None:
     p.add_argument(
         "--outcome",
         metavar="JSON",
-        help="the result as a JSON object; @file reads it from a file, @- from standard input",
+        help=(
+            "the result as a JSON object of at most 256 KiB; @file reads it from a file, @- from"
+            " standard input"
+        ),
     )
     p.add_argument("--note", metavar="TEXT", help="free text stored with the event")
 
@@ -583,40 +588,49 @@ def _list(args: argparse.Namespace, base_url: str | None) -> int:
     return _print(args, answer, render_list(answer, unfinished=unfinished))
 
 
+def _events(answer: Mapping[str, Any]) -> list[Any]:
+    listed = answer.get("events")
+    return listed if isinstance(listed, list) else []
+
+
 async def _read(
     args: argparse.Namespace, base_url: str | None
-) -> tuple[dict[str, Any], dict[str, Any] | None]:
-    """The `task.get` answer and, with `--history`, the `task.history` answer of a task
-    that was found, in one session."""
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """The `task.get` answer and, with `--history`, the `task.history` answers of a task
+    that was found, in one session: each reads on from the last seq of the one before
+    while that one says the task has more. A later page whose last seq is not past the
+    one sent is a page already read, and is dropped; a server that ignored `since_seq`
+    raises `NotAppliedError`."""
     async with _session(args, base_url) as agent:
         got: dict[str, Any] = await agent.call(GET_OP, {"task_id": args.task_id})
         if not args.history or _found(got) is None:
-            return got, None
-        asked = {"task_id": args.task_id, "limit": HISTORY_LIMIT}
-        history: dict[str, Any] = await agent.call(HISTORY_OP, asked)
-        return got, history
+            return got, []
+        asked: dict[str, Any] = {"task_id": args.task_id, "limit": HISTORY_LIMIT}
+        pages: list[dict[str, Any]] = []
+        while True:
+            page: dict[str, Any] = await agent.call(HISTORY_OP, asked)
+            listed = _events(page)
+            last = listed[-1].get("seq") if listed and isinstance(listed[-1], Mapping) else None
+            past = isinstance(last, int) and last > asked.get("since_seq", 0)
+            if pages and not past:
+                return got, pages
+            pages.append(page)
+            if page.get("truncated") is not True or not past:
+                return got, pages
+            asked = {**asked, "since_seq": last}
 
 
 def _show(args: argparse.Namespace, base_url: str | None) -> int:
-    got, history = asyncio.run(_read(args, base_url))
+    got, pages = asyncio.run(_read(args, base_url))
     task = _found(got)
     if task is None:
         return _missing(args)
     lines = render_task(task)
-    if history is None:
+    if not pages:
         return _print(args, got, "\n".join(lines))
-    listed = history.get("events")
-    events = listed if isinstance(listed, list) else []
-    code = _print(
-        args, {**got, "events": events}, "\n".join(lines + _history_lines(events)), history
-    )
-    if len(events) >= HISTORY_LIMIT:
-        # The answer has no field that says it was cut.
-        print(
-            f"loom tasks show: the first {HISTORY_LIMIT} events are listed; the task may have more",
-            file=sys.stderr,
-        )
-    return code
+    events = [event for page in pages for event in _events(page)]
+    text = "\n".join(lines + _history_lines(events))
+    return _print(args, {**got, "events": events}, text, *pages)
 
 
 def _accept(args: argparse.Namespace, base_url: str | None) -> int:
@@ -708,15 +722,33 @@ async def _claim_then_complete(
                 _taken(args, e)
                 return task, None
             if claimed:
-                # A call that got no answer may have completed the task, so the line
-                # does not say that it was not.
-                print(
-                    "loom tasks complete: this run claimed the task and the call that "
-                    "completes it failed; run the command again to complete it",
-                    file=sys.stderr,
-                )
+                print(_after_claim(e), file=sys.stderr)
             raise
         return task, answer
+
+
+# The refusals of what the call sent, which the same call meets again.
+_REFUSED_INPUT = frozenset({"VALIDATION_FAILED", "PAYLOAD_TOO_LARGE"})
+
+
+def _after_claim(e: LoomError) -> str:
+    """The line after this run's claim when the call that completes the task failed: a
+    refused input names the fields to fix, or the input as a whole when the refusal names
+    none, since the same call is refused again; any other failure says to run the command
+    again, and not that nothing was completed, since a call that got no answer may have
+    completed the task."""
+    if e.code in _REFUSED_INPUT:
+        errors = [err for err in e.detail.get("errors") or () if isinstance(err, Mapping)]
+        named = sorted({_line(err["loc"][0]) for err in errors if err.get("loc")})
+        return (
+            "loom tasks complete: this run claimed the task, which stays in progress under "
+            f"that claim, and the server refused {', '.join(named) or 'its input'}; fix "
+            f"{'them' if len(named) > 1 else 'it'} and run the command again to complete it"
+        )
+    return (
+        "loom tasks complete: this run claimed the task and the call that completes it "
+        "failed; run the command again to complete it"
+    )
 
 
 def _complete(args: argparse.Namespace, base_url: str | None) -> int:

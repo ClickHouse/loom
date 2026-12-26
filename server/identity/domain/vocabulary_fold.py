@@ -175,6 +175,17 @@ def key_text(name: str) -> str:
     return "_".join(fold_tokens(name))
 
 
+def char_mask(key: str) -> int:
+    """The characters of `key` as a bit mask, a character at bit `ord(c) % 64`. One edit
+    adds or removes at most two characters, so the masks of two keys `n` edits apart
+    differ in at most `2 * n` bits: a note's suggestion rules most keys out with one XOR
+    before it counts edits. Not a fold rule: no port needs it."""
+    mask = 0
+    for c in key:
+        mask |= 1 << (ord(c) & 63)
+    return mask
+
+
 COMMON_WORDS_VERSION: Final = 1
 
 # Generic English and programming words, each singular (a fixed point of `singular`):

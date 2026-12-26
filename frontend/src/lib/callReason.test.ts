@@ -53,6 +53,25 @@ describe("callReason", () => {
     ).toBe("Needs writer on team. An admin of it can grant that.");
   });
 
+  it("reads a flat admin claim over named namespaces by its role there, as a writer claim", () => {
+    const flat = { ...token(["ADMIN"], ["shared"]), reads_org: false };
+    const viewer = { role: "viewer" as const, loading: false, rows: [row("viewer")] };
+    // The token does not name team: the viewer grant its subject holds there decides.
+    expect(callReason("memory.set", viewer, flat, "team")).toBe("Needs writer on team. An admin of it can grant that.");
+    expect(callReason("memory.list", viewer, flat, "team")).toBeNull();
+    expect(needsLine("memory.unpin", viewer, flat, "team")).toBe("Needs admin on team. An admin of it can grant that.");
+    // No row there once list_mine is read is no grant; an unread list says so.
+    expect(callReason("memory.set", { role: null, loading: false, rows: [] }, flat, "team")).toBe(
+      "Needs writer on team. An admin of it can grant that.",
+    );
+    expect(callReason("memory.set", { role: null, loading: false, rows: null }, flat, "team")).toBe(
+      "Couldn't check your access to team.",
+    );
+    // A `*` admin claim, which the server admits past what the token names, needs no row.
+    const star = { ...token(["ADMIN"], ["*"]), reads_org: true };
+    expect(callReason("memory.unpin", { role: null, loading: false, rows: null }, star, "team")).toBeNull();
+  });
+
   it("leaves it to the server for a token scoped per namespace with no direct grant row there", () => {
     const scoped = token([], ["team"]);
     // No row, a claim-only row or an inherited one: no role the client can see.
@@ -219,6 +238,7 @@ describe("PAGE_OP_MIN_ROLE", () => {
       "namespace.get",
       "namespace.taxonomy",
       "knowledge.list",
+      "knowledge.catalog",
       "facts.list",
       "run.list",
       "run.get",
@@ -242,6 +262,11 @@ describe("PAGE_OP_MIN_ROLE", () => {
   // Fails when a source's Explain access offers its call to a role below the registry's.
   it("carries Explain access's call at namespace admin", () => {
     expect(PAGE_OP_MIN_ROLE["knowledge.access.explain"]).toBe("admin");
+  });
+
+  // Fails when a finding's Confirm in the Links section is offered to a role below the registry's.
+  it("carries a finding's Confirm at namespace admin", () => {
+    expect(PAGE_OP_MIN_ROLE["knowledge.links.confirm"]).toBe("admin");
   });
 
   // An op in both maps would have two roles to keep in step, and `callReason` reads this one.

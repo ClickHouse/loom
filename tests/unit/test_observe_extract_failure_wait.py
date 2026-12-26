@@ -54,7 +54,7 @@ class _World:
 
         async def observations(session: Any, cfg: Any, ch: Any) -> list[Any]:
             obs = SimpleNamespace(
-                memory_key="obs:1", actor="", version=1, sensitivity="", value="v"
+                memory_key="obs:1", actor="", version=1, sensitivity="", value="v", run_id="-"
             )
             return [obs] if load else []
 

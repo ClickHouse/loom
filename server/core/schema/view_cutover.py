@@ -97,12 +97,29 @@ def _refreshes_source(engine: str) -> str:
     return "system.view_refreshes"
 
 
+def running_sql(engine: str) -> str:
+    """Counts the refreshes running on any replica: of the view `{view:String}` names, or
+    of every view of the database when it names ''."""
+    return (
+        f"SELECT count() AS n FROM {_refreshes_source(engine)} "
+        "WHERE database = {db:String} AND ({view:String} = '' OR view = {view:String}) "
+        "AND status = 'Running'"
+    )
+
+
+def stop_start(engine: str) -> tuple[str, str]:
+    """The statements that stop and start a refreshable view, each followed by its name."""
+    if engine in ("Shared", "Replicated"):
+        # A coordinated view has no PAUSE: STOP cancels a running refresh, whose
+        # insert comes at its end, so a cancelled one has written nothing.
+        return "SYSTEM STOP REPLICATED VIEW", "SYSTEM START REPLICATED VIEW"
+    # PAUSE lets a running refresh finish, where STOP would cancel it.
+    return "SYSTEM PAUSE VIEW", "SYSTEM START VIEW"
+
+
 def drain(ch: Any, view: str, *, engine: str, timeout_s: float) -> None:
     """Wait until no replica runs a refresh of `view`."""
-    sql = (
-        f"SELECT count() FROM {_refreshes_source(engine)} "
-        "WHERE database = {db:String} AND view = {view:String} AND status = 'Running'"
-    )
+    sql = running_sql(engine)
     params = {"db": database(), "view": view}
     deadline = time.monotonic() + timeout_s
     while True:
@@ -144,14 +161,8 @@ def apply(
     from server.settings import settings
 
     engine = _engine(ch)
-    if engine in ("Shared", "Replicated"):
-        # A coordinated view has no PAUSE: STOP cancels a running refresh, whose
-        # insert comes at its end, so a cancelled one has written nothing.
-        stop, start = "STOP REPLICATED VIEW", "START REPLICATED VIEW"
-    else:
-        # PAUSE lets a running refresh finish, where STOP would cancel it.
-        stop, start = "PAUSE VIEW", "START VIEW"
-    ch.command(f"SYSTEM {stop} loom.{view}")
+    stop, start = stop_start(engine)
+    ch.command(f"{stop} loom.{view}")
     drain(ch, view, engine=engine, timeout_s=float(settings.migrate_view_drain_timeout_s))
     select = next(q for v, q in filter(None, map(_modify_query, stmts)) if v == view)
     if query_ran(ch, view, select):
@@ -159,4 +170,4 @@ def apply(
     else:
         for stmt in stmts:
             ch.command(stmt, settings=settings_for(stmt) or None)
-    ch.command(f"SYSTEM {start} loom.{view}")
+    ch.command(f"{start} loom.{view}")

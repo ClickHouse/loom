@@ -3,8 +3,8 @@
 A framework can mount the SDK tool helper beside the MCP listing, so a helper tool
 named like a registry tool would leave the model two tools of one name that do
 different things. The registry (`index_by_name`) already refuses two ops with one
-tool name; this adds the hand-written MCP tools, the former names MCP still answers,
-and the Python, TypeScript and Rust tool helpers.
+tool name; this adds the hand-written MCP tools and the Python, TypeScript and Rust
+tool helpers. A former tool name answers as any unknown tool does.
 """
 
 from __future__ import annotations
@@ -19,9 +19,11 @@ import pytest
 from loom.code_tools import CODE_TOOL_SPEC
 from loom.tools import LOOM_TOOL_SPECS, UPDATE_TOOL_SPEC
 
+from server.core.listed_names import quoted_name
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.operations.toolsets import MCP_TOOLSETS, SYNTHETIC_TOOL_OPS
-from server.transport.mcp_op import RENAMED_TOOLS, TOOLS_BY_NAME
+from server.transport import mcp_call
+from server.transport.mcp_op import TOOLS_BY_NAME, UNKNOWN_OP
 from server.transport.mcp_schemas import SCHEMA_PROFILES
 from server.transport.mcp_tools import SYNTHETIC_TOOL_NAMES, _tools_descriptor
 
@@ -49,7 +51,6 @@ def names_by_surface() -> dict[str, list[str]]:
     return {
         "registry": [op.mcp_tool_name for op in ALL_OPERATIONS],
         "synthetic": sorted(SYNTHETIC_TOOL_NAMES - served),
-        "former": list(RENAMED_TOOLS),
         "sdk helper": sorted(set().union(*sdk_helper_names().values())),
     }
 
@@ -80,18 +81,33 @@ def _listings() -> dict[tuple[str, str], set[str]]:
     }
 
 
-def test_a_former_name_answers_as_its_tool_and_is_listed_nowhere():
+# The fetch tool's name before it was `loom_fetch`.
+FORMER_FETCH = "loom_knowledge_get"
+
+
+def test_the_former_fetch_name_answers_as_an_unknown_tool_and_is_listed_nowhere():
+    """A call to `loom_knowledge_get` is refused as any name no op answers to, `loom_fetch`
+    serves `knowledge.get`, and no listing, module or SDK helper names the former name."""
     fetch = OPERATIONS_BY_NAME["knowledge.get"]
     assert fetch.mcp_tool_name == "loom_fetch"
-    assert TOOLS_BY_NAME["loom_knowledge_get"] is fetch
-    for old, op in RENAMED_TOOLS.items():
-        assert TOOLS_BY_NAME[old] is OPERATIONS_BY_NAME[op]
-        assert old != OPERATIONS_BY_NAME[op].mcp_tool_name
+    assert asyncio.run(mcp_call._resolve_tool(1, "loom_fetch", None, None, "all")) is fetch
+    former = asyncio.run(mcp_call._resolve_tool(1, FORMER_FETCH, None, None, "all"))
+    unknown = asyncio.run(mcp_call._resolve_tool(1, "loom_no_such_tool", None, None, "all"))
+    assert isinstance(former, dict) and isinstance(unknown, dict)
+    result = former["result"]
+    assert result["isError"] is True
+    assert result["structuredContent"]["code"] == UNKNOWN_OP
+    assert result["content"][0]["text"] == f"Tool {quoted_name(FORMER_FETCH)} is not available."
+    assert unknown["result"]["structuredContent"]["code"] == UNKNOWN_OP
+    assert FORMER_FETCH not in TOOLS_BY_NAME
     listings = _listings()
     for (toolset, profile), listed in listings.items():
-        assert not listed & set(RENAMED_TOOLS), (toolset, profile)
-    for toolset in ("all", "readonly", "assistant"):
+        assert FORMER_FETCH not in listed, (toolset, profile)
+    for toolset in ("all", "readonly", "assistant", "context"):
         assert "loom_fetch" in listings[toolset, "standard"], toolset
+    assert all(FORMER_FETCH not in names for names in sdk_helper_names().values())
+    server = (ROOT / "server").rglob("*.py")
+    assert not [p for p in server if "RENAMED_TOOLS" in p.read_text()]
 
 
 @pytest.mark.parametrize("sdk", ["python", "typescript", "rust"])

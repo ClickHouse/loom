@@ -403,8 +403,8 @@ describe("Sidebar admin drawer", () => {
     }
   });
 
-  it("an admin claim polls even when list_mine failed", async () => {
-    seed({ ...viewer, roles: ["ADMIN"] }, null);
+  it("an admin claim that reaches every namespace polls even when list_mine failed", async () => {
+    seed({ ...viewer, roles: ["ADMIN"], namespaces: ["*"], reads_org: true }, null);
     render(<Sidebar />);
     await painted();
     expect(readReviewWork).toHaveBeenCalledTimes(1);
@@ -828,7 +828,7 @@ describe("Sidebar collapsed rail", () => {
   });
 
   // Fails if a route of the Memories section leaves the rail with no current entry.
-  it.each(["recall", "copy-rules"] as const)("keeps Memories current on its %s tab", (view) => {
+  it.each(["clean-up", "recall", "copy-rules"] as const)("keeps Memories current on its %s tab", (view) => {
     seed(viewer, [row("team-a", "viewer")]);
     useStore.setState({ view });
     render(<Sidebar />);

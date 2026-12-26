@@ -67,7 +67,9 @@ async def test_decision_statements_reach_clickhouse_with_the_condition_cache_off
     ch.set_query_tag(tag)
     try:
         # Funnels that wrap themselves, and a statement the caller wraps.
-        await census.residue_census(unique_org("floor"), "user_id", "ada", spellings=["ada"])
+        await census.residue_census(
+            unique_org("floor"), "user_id", "ada", contact_keys=[], spellings=["ada"]
+        )
         await revocation.refresh()  # under the Postgres authority, it reads Postgres
         with ch.decision_reads():
             await connected.query_all("SELECT 1", settings={"use_query_condition_cache": 1})

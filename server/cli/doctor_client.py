@@ -71,8 +71,9 @@ from server.cli.install_hooks import (
     written_entries,
 )
 from server.code.domain.clients import HOOK_CLIENTS, HOOK_INSTALL_CLIENTS
-from server.code.domain.index.remote import identity_parts
+from server.code.domain.index.remote import checkout_reference, identity_parts
 from server.code.domain.units import LARGE_REPLY_TOOLS
+from server.core.listed_names import NAME_NOT_SHOWN, quoted_name, quoted_names
 from server.identity.app.token_clients import CODEX_OUTPUT_TOKEN_LIMIT
 
 PASS, WARN, FAIL = "PASS", "WARN", "FAIL"
@@ -127,6 +128,20 @@ def _init_agent(server: Sequence[str]) -> str:
 # ---- what the hooks would resolve ------------------------------------------------
 
 
+def _claim_name(value: object) -> str:
+    """An unverified name on a client line. Keep the escapes inside the outer quotes."""
+    return quoted_name(value).strip("'")
+
+
+def _named_namespaces(claims: dict[str, Any]) -> Iterator[str]:
+    """Only strings in the list name a namespace. The wildcard names none directly."""
+    names = claims.get("namespaces")
+    if isinstance(names, list):
+        for name in names:
+            if isinstance(name, str) and name and name != "*":
+                yield name
+
+
 def intended_namespace(home: Path, env: dict[str, str], claims: dict[str, Any]) -> str:
     """The namespace the hooks will write to: LOOM_NAMESPACE, the config
     file (never for an agent), the token's `saves_to` claim, its first
@@ -139,12 +154,7 @@ def intended_namespace(home: Path, env: dict[str, str], claims: dict[str, Any]) 
     saves_to = claims.get("saves_to")
     if isinstance(saves_to, str) and saves_to.strip():
         return saves_to.strip()
-    ns = claims.get("namespaces") or []
-    if isinstance(ns, list):
-        for n in ns:
-            if n and n != "*":
-                return str(n)
-    return "coding"
+    return next(_named_namespaces(claims), "coding")
 
 
 # ---- the checks --------------------------------------------------------------------
@@ -157,9 +167,7 @@ def probe_body(claims: dict[str, Any]) -> dict[str, Any]:
     authority to an unscoped call — so the
     probe names the token's first concrete namespace when it has one."""
     body: dict[str, Any] = {"org": str(claims.get("org") or "dev")}
-    ns = claims.get("namespaces") or []
-    first = next((str(n) for n in ns if n and n != "*"), "") if isinstance(ns, list) else ""
-    if first:
+    if first := next(_named_namespaces(claims), None):
         body["namespace"] = first
     return body
 
@@ -230,8 +238,8 @@ def server_check(base_url: str, source: str, get_json: GetJson) -> tuple[Check, 
 def session_gap_checks(health: dict[str, Any]) -> list[Check]:
     """The gaps in past-session search the server's `/v1/health` body shows, one WARN line
     each, the fix the operator's: the extraction worker off (`extraction_queue_enabled`
-    false; a server that does not answer the field shows none) and no embedder
-    (`fake_embedding`)."""
+    false; a server that does not answer the field shows none) and no search by meaning
+    (`fake_embedding`), whose cause and fix the server's own `loom doctor` names."""
     # Read when the doctor runs: the module is heavier than the rest of this one needs.
     from server.knowledge.domain.session_refs import GAP_EXTRACTION_OFF, GAP_NO_EMBEDDER
 
@@ -299,12 +307,13 @@ def capture_review_checks(
     gap = "unavailable: capture review — "
     if not switch:
         return []
+    shown = _claim_name(namespace)
     if own is False and shaped:
-        cause = f'this token does not act as {namespace}\'s owner; use a "My coding agent" token'
+        cause = f'this token does not act as {shown}\'s owner; use a "My coding agent" token'
         return [(name, WARN, gap + cause)]
     if own is False:
         used = "memories from your sessions there are saved and used as before"
-        return [(name, WARN, f"{gap}{namespace} is shared; {used}")]
+        return [(name, WARN, f"{gap}{shown} is shared; {used}")]
     if counts is not None and "expiring_3d" not in counts:
         return [(name, WARN, gap + "the server does not support it yet; upgrade the server")]
     return []
@@ -406,12 +415,15 @@ def token_check(
                 f"the token from {source} expires in {int((exp - now) // 3600)} h. "
                 f"Fix: {_agent_token_fix(base_url) if agent else 'mint a new one soon'}.",
             )
-    who = f"{claims.get('sub', '?')} @ {claims.get('org', '?')}"
+    who = f"{_claim_name(claims.get('sub', '?'))} @ {_claim_name(claims.get('org', '?'))}"
+    names = claims.get("namespaces", [])
+    listed = quoted_names(names) if isinstance(names, list) else None
+    scope = listed if listed is not None else NAME_NOT_SHOWN
     kind = "service account" if claims.get("sa") else "user"
     return (
         name,
         PASS,
-        f"{kind} {who} from {source}; namespaces {claims.get('namespaces') or ['*']}",
+        f"{kind} {who} from {source}; namespaces [{scope}]",
     )
 
 
@@ -463,6 +475,23 @@ def token_shadow_check(token: str, source: str, home: Path, env: dict[str, str])
     ]
 
 
+_HOOK_WRITERS = frozenset({"writer", "admin", "org_admin", "platform_admin"})
+_UNCONFIRMED = "unconfirmed"
+
+
+def _hook_role(row: dict[str, Any], claims: dict[str, Any], roles_read: bool) -> str | None:
+    """Match namespace.list_mine. A scoped or delegated token may hold less than its owner."""
+    if row.get("status") != "active":
+        return None
+    role = row.get("token_role")
+    if row.get("role") == "jwt" or claims.get("creator") or claims.get("ns_roles"):
+        if not roles_read:
+            return _UNCONFIRMED
+    elif role is None:
+        role = row.get("role")
+    return role if isinstance(role, str) else None
+
+
 def auth_check(
     base_url: str,
     token: str,
@@ -477,7 +506,6 @@ def auth_check(
     name = "client:auth"
     if not token:
         return (name, WARN, "skipped: no token to present"), []
-    org = str(claims.get("org") or "dev")
     status, body = post_json(base_url, "namespace.list_mine", probe_body(claims), token, 10.0)
     if status == 0:
         return (name, WARN, "skipped: the server was not reachable"), []
@@ -505,9 +533,13 @@ def auth_check(
         )
     if status != 200:
         return (name, WARN, f"namespace.list_mine answered HTTP {status}: {_detail(body)}"), []
-    rows = body.get("rows") if isinstance(body, dict) else None
-    rows = [r for r in rows or [] if isinstance(r, dict)]
-    roles = sorted({str(r.get("role")) for r in rows})
+    raw = body.get("rows") if isinstance(body, dict) else None
+    roles_read = isinstance(body, dict) and body.get("token_roles_read") is True
+    rows = [
+        {**r, "role": _hook_role(r, claims, roles_read)} for r in raw or [] if isinstance(r, dict)
+    ]
+    roles = sorted({str(r["role"]) for r in rows if r["role"]})
+    org = _claim_name(claims.get("org") or "dev")
     return (
         name,
         PASS,
@@ -530,6 +562,12 @@ def reads_check(
     name = "client:reads"
     if not token or not auth_ok:
         return (name, WARN, "skipped: check auth first")
+    if any(row.get("role") == _UNCONFIRMED for row in rows):
+        return (
+            name,
+            WARN,
+            "the server could not confirm every token role. Retry to check what the token reads.",
+        )
     memory = sorted(str(r.get("namespace")) for r in rows if r.get("kind") not in {"code"})
     code_rows = [r for r in rows if r.get("kind") == "code"]
     parts = [f"{len(memory)} namespace(s): {', '.join(memory) or '-'}"]
@@ -543,7 +581,7 @@ def reads_check(
         # A restricted repository the token NAMES in its own
         # claim carries a direct grant of its own and is
         # readable; only an unnamed restricted repository is excluded.
-        named = {str(n) for n in (claims.get("namespaces") or [])}
+        named = set(_named_namespaces(claims))
         readable: dict[str, int] = {}
         named_restricted: dict[str, int] = {}
         excluded: dict[str, int] = {}
@@ -576,27 +614,40 @@ def reads_check(
 
 def namespace_check(namespace: str, rows: list[dict[str, Any]], token: str, auth_ok: bool) -> Check:
     name = "client:namespace"
+    shown = quoted_name(namespace)
     if not token or not auth_ok:
-        return (name, WARN, f"skipped: hooks would write to {namespace!r}; check auth first")
-    mine = {str(r.get("namespace")): str(r.get("role")) for r in rows}
+        return (name, WARN, f"skipped: hooks would write to {shown}; check auth first")
+    mine = {str(r.get("namespace")): r.get("role") for r in rows}
     role = mine.get(namespace)
-    if role in {"writer", "admin", "jwt", "org_admin", "platform_admin"}:
-        return (name, PASS, f"hooks write to {namespace!r} as {role}")
+    if role in _HOOK_WRITERS:
+        return (name, PASS, f"hooks write to {shown} as {role}")
     if role == "viewer":
         return (
             name,
             FAIL,
-            f"hooks write to {namespace!r} but the token is a viewer there; "
+            f"hooks write to {shown} but the token is a viewer there; "
             "observe.record needs writer. "
             "Fix: mint a writer token, or set LOOM_NAMESPACE to one you can write.",
         )
-    return (
-        name,
-        FAIL,
-        f"hooks write to {namespace!r} but the token has no grant there "
-        f"(it has {sorted(mine) or 'none'}). Fix: set LOOM_NAMESPACE / `namespace` in "
-        "~/.loom/config.json to one of those, or join it in the dashboard.",
+    if role == _UNCONFIRMED:
+        return (
+            name,
+            FAIL,
+            f"could not confirm writer access to {shown}. Retry the check before recording.",
+        )
+    writers = sorted(
+        str(r["namespace"])
+        for r in rows
+        if r.get("role") in _HOOK_WRITERS
+        and r.get("namespace")
+        and (r.get("kind") or "memory") == "memory"
     )
+    fix = (
+        f"Set LOOM_NAMESPACE or `namespace` in ~/.loom/config.json to one of {writers}."
+        if writers
+        else "Join with writer access or use a token with writer access."
+    )
+    return (name, FAIL, f"hooks write to {shown} but the token has no active grant there. {fix}")
 
 
 def recording_check(
@@ -619,22 +670,23 @@ def recording_check(
     status, body = post_json(
         base_url, "namespace.get", {"org": org, "namespace": namespace}, token, 10.0
     )
+    shown = quoted_name(namespace)
     if status != 200 or not isinstance(body, dict) or not body.get("found"):
         return (
             name,
             WARN,
-            f"could not read the Record conversations switch for {namespace!r} (HTTP {status})",
+            f"could not read the Record conversations switch for {shown} (HTTP {status})",
         )
     if body.get("conversation_logging_enabled") is False:
         return (
             name,
             WARN,
-            f"conversation recording is off for {namespace!r} (the owner's Record conversations "
+            f"conversation recording is off for {shown} (the owner's Record conversations "
             "switch on the dashboard's Conversations page): the hooks send no full transcripts; "
             "turns kept for memories are still searched. Turn it on there if you want full "
             "transcripts.",
         )
-    return (name, PASS, f"conversation recording is on for {namespace!r}")
+    return (name, PASS, f"conversation recording is on for {shown}")
 
 
 def claude_code_checks(
@@ -841,8 +893,9 @@ def _checkout_slug(cwd: Path) -> str | None:
     fragment is a part of it, and an origin whose path has one part is named by its
     host and name. "" outside a git repo and without an origin; None for an origin with
     no repository identity (a path on the machine, written with `/` or with `\\`,
-    included), or whose reduction is one part (a host alone), which names no
-    repository."""
+    included), for one whose text before its host holds a `/` or a square bracket
+    (`checkout_reference`), or whose reduction is one part (a host alone), which names
+    no repository."""
     try:
         url = subprocess.run(
             ["git", "-C", str(cwd), "config", "--get", "remote.origin.url"],
@@ -855,7 +908,7 @@ def _checkout_slug(cwd: Path) -> str | None:
         return ""
     if not url:
         return ""
-    parts = identity_parts(url)
+    parts = identity_parts(checkout_reference(url))
     return "/".join(parts[-2:]) if len(parts) >= 2 else None
 
 
@@ -887,7 +940,7 @@ def code_access_check(
         if status != 200:
             continue
         rows = [r for r in (body.get("repos") or []) if r.get("readable", True)]
-        who = f"{label} ({claims.get('sub', '?')})"
+        who = f"{label} ({_claim_name(claims.get('sub', '?'))})"
         seen[who] = sorted({str(r.get("namespace")) for r in rows})
     if not seen:
         return []
@@ -1176,8 +1229,9 @@ def registration_token_check(
             FAIL,
             f"the bearer in {source} expired {int((t - exp) // 3600)} h ago. Fix: {fix}.",
         )
+    subject = _claim_name(claims.get("sub", "?"))
     if post_json is None:
-        return (name, PASS, f"bearer in {source} for {claims.get('sub', '?')} (not probed)")
+        return (name, PASS, f"bearer in {source} for {subject} (not probed)")
     status, body = post_json(base_url, "namespace.list_mine", probe_body(claims), token, 10.0)
     if status == 401:
         return (
@@ -1190,7 +1244,7 @@ def registration_token_check(
         return (name, WARN, "skipped: the server was not reachable")
     if status != 200:
         return (name, WARN, f"probe answered HTTP {status}: {_detail(body)}")
-    return (name, PASS, f"the bearer in {source} is accepted ({claims.get('sub', '?')})")
+    return (name, PASS, f"the bearer in {source} is accepted ({subject})")
 
 
 def _user_scope_bearers(
@@ -2265,7 +2319,7 @@ def client_checks(
         # token check names the command); none of these can ask it.
         why = "skipped in agent mode: these checks act for no one"
         where = (
-            f"{target!r} (LOOM_NAMESPACE)"
+            f"{quoted_name(target)} (LOOM_NAMESPACE)"
             if env.get("LOOM_NAMESPACE", "").strip()
             else "the exchanged token's namespace"
         )
@@ -2275,7 +2329,8 @@ def client_checks(
     else:
         checks.append(namespace_check(target, rows, token, auth[1] == PASS))
         checks.append(recording_check(base_url, token, claims, target, post_json, auth[1] == PASS))
-        checks.append(reads_check(base_url, token, claims, rows, post_json, auth[1] == PASS))
+        readable = [row for row in rows if row.get("role")]
+        checks.append(reads_check(base_url, token, claims, readable, post_json, auth[1] == PASS))
         if auth[1] == PASS:
             org = str(claims.get("org") or "dev")
             switch = capture_review_switch(home, env)

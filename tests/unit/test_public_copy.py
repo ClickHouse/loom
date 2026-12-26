@@ -18,7 +18,8 @@ The repository describes techniques, not products, people or its own history:
    those benchmarks and keep their names; a lowercase namespace or agent prefix
    (`locomo-`) is an identifier, not a citation.
 
-The names are kept as salted digests, so this lint names none of them. Excluded, with the reason on each: the migrations (a
+The names are kept as salted digests in `scripts/gates/public_copy.py`, so this lint names
+none of them. Excluded, with the reason on each: the migrations (a
 deployed ledger checksums every file, so their text is frozen history), vendored
 third-party text, and the few test files whose subject is text that carries such a
 reference (a parser for pointers in a session transcript, say).
@@ -26,10 +27,20 @@ reference (a parser for pointers in a session transcript, say).
 
 from __future__ import annotations
 
-import hashlib
 import re
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
+import pytest
+
+from scripts.gates import public_copy
+from scripts.gates.public_copy import (
+    BANNED_DIGESTS,
+    PATTERNS,
+    banned_in,
+    banned_windows,
+    digest,
+)
 from tests.unit.tracked_files import tracked
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -40,122 +51,6 @@ PUBLIC_COPY_FILES = (
     "docs/getting-started/quickstart.md",
     "docs/concepts/memory.md",
 )
-
-# The names the repository must not carry: adjacent products, people, contributor
-# handles, internal hosts, repositories, projects and namespaces of one deployment, and
-# the tracker source's product name. Kept as salted digests so this lint names none of
-# them either. A name's digest is its lowercase form, separators as written:
-#   python -c 'import hashlib,sys; print(hashlib.sha256(b"loom-public-copy:" + sys.argv[1].encode()).hexdigest()[:16])' <name>
-BANNED_DIGESTS = frozenset(
-    {
-        "019223553f0b5e07",
-        "01f3a416c45e252a",
-        "0c52ce0ffa591ba8",
-        "1321e95ab8255216",
-        "17e257a2797cd452",
-        "1c350715de618495",
-        "283989ba567ec51a",
-        "2ec40d25094e9c00",
-        "3320129ca98837c9",
-        "38957521bc93f876",
-        "395d4bcaf29ed263",
-        "425e9c6d24d1cfc0",
-        "444b8c3e0920d233",
-        "467874561477f904",
-        "47f364d8b603dcf8",
-        "4a767e4fea639659",
-        "4aa3248d2b761fe2",
-        "5191061343599a0e",
-        "541993920ecc1db5",
-        "559fc465edeee205",
-        "5865a4b052a5fc95",
-        "5a80da1f842bb160",
-        "5acdd40876802776",
-        "5c5d5912049c463b",
-        "5dd01599340bdf08",
-        "5e83c7a75d7380f4",
-        "621f3b25c4fdc3b2",
-        "62698bd32fbc0530",
-        "6ca571903658b54a",
-        "711988538eb118ed",
-        "72cfcb785d9cfe9f",
-        "741ea518ee031a43",
-        "75633bf4de788dea",
-        "7a90b18924dc90e4",
-        "7e94ed7913da6bb3",
-        "89c5fe8ade9d289b",
-        "89de11ac38c5805b",
-        "8e546cf9c96c49fa",
-        "92acaee9c4397a15",
-        "9348e28964bfc5d4",
-        "96bf17001b2589f1",
-        "98711209ae005677",
-        "a4e9fea03670fe7c",
-        "a9103d27ec81eb6c",
-        "aafb017cd8bc8fde",
-        "aeb831d00afaf3c4",
-        "af96b890924d1287",
-        "b7025b291e831af2",
-        "bc25c8cf48ee0eed",
-        "c6314bdacc696a4a",
-        "d0d3283b834e228d",
-        "d24f515a1740d751",
-        "d4742e066957f8d2",
-        "d5f83d20dcfb2736",
-        "e0b34c970e71df8c",
-        "e80f51916307a1ed",
-        "e8cdb5c54d2d5256",
-        "ea202b8d8b85457e",
-        "eca3f6d456c7109a",
-        "f19bdeaa038c8e67",
-        "f31b2a7473c2d401",
-        "f9c0b22693a6fa06",
-        "fa7f0e6f380cf621",
-    }
-)
-_SALT = b"loom-public-copy:"
-# A run of words joined by "-", "_", "." or one space; its windows of up to three words
-# are checked with the separators the line has, so `name_name` (an identifier),
-# `name-name` (a name) and `name name` (prose) are told apart.
-_RUN = re.compile(r"[a-z0-9]+(?:[-_. ][a-z0-9]+)*")
-_WINDOW = 3
-_seen: dict[str, bool] = {}
-
-
-def _is_banned(window: str) -> bool:
-    hit = _seen.get(window)
-    if hit is None:
-        hit = hashlib.sha256(_SALT + window.encode()).hexdigest()[:16] in BANNED_DIGESTS
-        _seen[window] = hit
-    return hit
-
-
-def _banned_in(line: str) -> str:
-    """The first banned name in `line`, as the words it was found as, or ""."""
-    for run in _RUN.findall(line.lower()):
-        parts = re.split(r"([-_. ])", run)
-        words, seps = parts[0::2], parts[1::2]
-        for i in range(len(words)):
-            window = words[i]
-            for j in range(i, min(i + _WINDOW, len(words))):
-                if j > i:
-                    window += seps[j - 1] + words[j]
-                if _is_banned(window):
-                    return window
-    return ""
-
-
-PATTERNS = {
-    "paper citation": re.compile(r"arxiv|\bet al\.", re.IGNORECASE),
-    "decision-record citation": re.compile(r"\b[Dd]ecisions? \d{3,5}\b|docs/decisions/\d"),
-    "internal host": re.compile(r"\bubuntu-[0-9a-z]{2}(?![\w.])|\.ts\.net\b"),
-    # Public security, conduct and feedback inboxes identify organizational roles,
-    # not individuals; personal addresses at the project's domain stay private.
-    "personal address": re.compile(
-        r"\b(?!(?:security|conduct|feedback)@)[A-Za-z0-9._%+-]+@clickhouse\.com\b",
-        re.IGNORECASE,
-    ),
-}
 
 # Prose spellings of public benchmark datasets, matched case-sensitively under
 # server/ only so identifiers (a `locomo-` bench-namespace prefix) are not caught.
@@ -180,6 +75,7 @@ SCAN_DIRS = (
     "skills",
     "examples",
     "source_worker",
+    "chat_app",
     ".github",
     ".claude-plugin",
     ".agents/plugins",
@@ -223,8 +119,8 @@ SKIP_DIR_PARTS = {"node_modules", "dist", "__pycache__", "datasets", ".venv"}
 # schema dump is generated from them.
 SKIP_PREFIXES = ("schemas/migrations/", "schemas/schema.sql")
 
-# This lint holds the digests.
-SELF = "tests/unit/test_public_copy.py"
+# This lint and its lists, which hold the patterns' own words.
+SELF = ("tests/unit/test_public_copy.py", "scripts/gates/public_copy.py")
 
 # Pages that compare tools on purpose, including the guides that say when to
 # pick one. The guides index is included because it lists those pages by title.
@@ -248,6 +144,8 @@ COMPARISON_COPY = (
     "docs/guides/software-factory-tools.md",
     "docs/guides/index.md",
     "docs/use-cases/multi-agent.md",
+    "docs/use-cases/self-hosted-clickhouse.md",
+    "docs/use-cases/memory-linked-to-code.md",
     "docs/faq.md",
 )
 
@@ -257,8 +155,8 @@ def _comparison_copy(rel: str) -> bool:
 
 
 # Product-name digests only. People, contributor handles, hosts and namespaces stay
-# in BANNED_DIGESTS and still fail on a comparison page. Hash with the command in
-# the BANNED_DIGESTS comment. Every entry here is also in that set.
+# in BANNED_DIGESTS and still fail on a comparison page. Hash with the command beside
+# BANNED_DIGESTS. Every entry here is also in that set.
 PRODUCT_DIGESTS = frozenset(
     {
         "0c52ce0ffa591ba8",
@@ -282,26 +180,11 @@ PRODUCT_DIGESTS = frozenset(
 
 
 def _is_product_name(window: str) -> bool:
-    return hashlib.sha256(_SALT + window.encode()).hexdigest()[:16] in PRODUCT_DIGESTS
-
-
-def _banned_windows(line: str) -> list[str]:
-    found: list[str] = []
-    for run in _RUN.findall(line.lower()):
-        parts = re.split(r"([-_. ])", run)
-        words, seps = parts[0::2], parts[1::2]
-        for i in range(len(words)):
-            window = words[i]
-            for j in range(i, min(i + _WINDOW, len(words))):
-                if j > i:
-                    window += seps[j - 1] + words[j]
-                if _is_banned(window):
-                    found.append(window)
-    return found
+    return digest(window) in PRODUCT_DIGESTS
 
 
 def _names_violation(rel: str, line: str) -> bool:
-    hits = _banned_windows(line)
+    hits = banned_windows(line)
     if not hits:
         return False
     return not (_comparison_copy(rel) and all(_is_product_name(hit) for hit in hits))
@@ -324,9 +207,9 @@ DECISION_REFERENCE_DATA = {
 
 
 # Scanned through git-tracked files only: `.claude/` holds worktrees and installed
-# skills, `docs/` generated site output and `source_worker/` an operator's ignored
-# configuration.
-TRACKED_ONLY_DIRS = {".claude", "docs", "source_worker"}
+# skills, `docs/` generated site output, `source_worker/` an operator's ignored
+# configuration and `chat_app/` its own virtualenv.
+TRACKED_ONLY_DIRS = {".claude", "docs", "source_worker", "chat_app"}
 
 
 def _iter_scan_files():
@@ -350,7 +233,7 @@ def _scanned() -> list[tuple[str, list[str]]]:
     out = []
     for path in _iter_scan_files():
         rel = path.relative_to(ROOT).as_posix()
-        if rel == SELF or rel in DEPENDENCY_LOCKS or rel.startswith(SKIP_PREFIXES):
+        if rel in SELF or rel in DEPENDENCY_LOCKS or rel.startswith(SKIP_PREFIXES):
             continue
         try:
             out.append((rel, path.read_text(errors="ignore").splitlines()))
@@ -362,7 +245,7 @@ def _scanned() -> list[tuple[str, list[str]]]:
 def test_public_copy_uses_categories_not_competitor_names() -> None:
     for rel in PUBLIC_COPY_FILES:
         for i, line in enumerate((ROOT / rel).read_text().splitlines(), start=1):
-            assert not _banned_in(line), f"{rel}:{i} names a product; use a category instead"
+            assert not banned_in(line), f"{rel}:{i} names a product; use a category instead"
 
 
 def test_source_tree_names_no_product_person_or_host() -> None:
@@ -413,6 +296,7 @@ def test_comparison_pages_are_the_only_copy_that_may_name_products() -> None:
     assert _comparison_copy("docs/guides/compare-coding-agent-memory.md")
     assert _comparison_copy("docs/guides/best-memory-for-claude-code.md")
     assert _comparison_copy("docs/faq.md")
+    assert _comparison_copy("docs/use-cases/self-hosted-clickhouse.md")
     assert _comparison_copy("i18n/ja/docs/guides/loom-vs-mem0.md")
     assert not _comparison_copy("docs/index.md")
     assert not _comparison_copy("README.md")
@@ -420,26 +304,31 @@ def test_comparison_pages_are_the_only_copy_that_may_name_products() -> None:
     assert PRODUCT_DIGESTS < BANNED_DIGESTS
 
 
-def test_comparison_pages_still_reject_a_non_product_name(monkeypatch) -> None:
+@pytest.fixture
+def banned(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[..., None]]:
+    """Sets the banned names for one test, with no answer cached from another."""
+
+    def set_names(*names: str) -> None:
+        monkeypatch.setattr(public_copy, "BANNED_DIGESTS", frozenset(map(digest, names)))
+        public_copy.is_banned.cache_clear()
+
+    yield set_names
+    public_copy.is_banned.cache_clear()
+
+
+def test_comparison_pages_still_reject_a_non_product_name(
+    monkeypatch: pytest.MonkeyPatch, banned: Callable[..., None]
+) -> None:
     """A comparison page may carry a product name. A person on the same line still fails."""
     import sys
 
-    def digest(name: str) -> str:
-        return hashlib.sha256(_SALT + name.encode()).hexdigest()[:16]
-
-    monkeypatch.setattr(
-        sys.modules[__name__],
-        "BANNED_DIGESTS",
-        frozenset({digest("acmedb"), digest("pat example")}),
-    )
+    banned("acmedb", "pat example")
     monkeypatch.setattr(sys.modules[__name__], "PRODUCT_DIGESTS", frozenset({digest("acmedb")}))
-    _seen.clear()
     page = "docs/guides/compare-coding-agent-memory.md"
     assert not _names_violation(page, "AcmeDB is one option")
     assert _names_violation(page, "Pat Example wrote the note")
     assert _names_violation(page, "AcmeDB, as Pat Example described it")
     assert _names_violation("README.md", "AcmeDB is one option")
-    _seen.clear()
 
 
 def test_personal_address_pattern_distinguishes_public_role_inboxes() -> None:
@@ -454,23 +343,18 @@ def test_personal_address_pattern_distinguishes_public_role_inboxes() -> None:
         assert pattern.search(address.upper()) is not None
 
 
-def test_a_digest_catches_its_name_in_every_shape_and_nothing_else(monkeypatch) -> None:
+def test_a_digest_catches_its_name_in_every_shape_and_nothing_else(
+    banned: Callable[..., None],
+) -> None:
     """With a made-up name's digest: prose, identifiers, compounds and hosts carry it;
     a longer word, an underscore form of a hyphenated name, and a spaced form do not."""
-    import hashlib as _h
-    import sys
-
-    def digest(name: str) -> str:
-        return _h.sha256(_SALT + name.encode()).hexdigest()[:16]
-
-    monkeypatch.setattr(
-        sys.modules[__name__], "BANNED_DIGESTS", frozenset({digest("acmedb"), digest("acme-cloud")})
-    )
-    _seen.clear()
-    assert _banned_in("we moved off AcmeDB last year") == "acmedb"
-    assert _banned_in("the acmedb_memories table") == "acmedb"
-    assert _banned_in("see https://acme-cloud.example/docs") == "acme-cloud"
-    assert _banned_in("acmedbx and acmedbs") == ""
-    assert _banned_in("acme_cloud is an identifier") == ""
-    assert _banned_in("an acme cloud deployment") == ""
-    _seen.clear()
+    banned("acmedb", "acme-cloud")
+    assert banned_in("we moved off AcmeDB last year") == "acmedb"
+    assert banned_in("the acmedb_memories table") == "acmedb"
+    assert banned_in("see https://acme-cloud.example/docs") == "acme-cloud"
+    assert banned_in("acmedbx and acmedbs") == ""
+    assert banned_in("acme_cloud is an identifier") == ""
+    assert banned_in("an acme cloud deployment") == ""
+    assert banned_windows("acmedb on acme-cloud") == ["acmedb", "acme-cloud"]
+    assert not public_copy.public("AcmeDB notes") and public_copy.public("a vector store")
+    assert not public_copy.public("as Pat et al. show")

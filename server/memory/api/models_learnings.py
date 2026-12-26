@@ -10,7 +10,9 @@ from pydantic import BaseModel, Field
 
 from server.core.content_tag import CONTENT
 from server.core.read_envelope import AudienceEcho, AudienceInput
-from server.operations.reply_shape import ReplyChars
+from server.operations.arguments import PerItemInput
+from server.operations.base import LEDGER_WITHHELD
+from server.operations.reply_shape import ReplyResume
 
 LearningStatus = Literal["pending", "promoted", "rejected"]
 ReviewDecision = Literal["promote", "reject", "rewrite"]
@@ -20,7 +22,7 @@ ReviewDecision = Literal["promote", "reject", "rewrite"]
 ListedDecision = Literal["", "promoted", "rejected", "rewritten"]
 
 
-class LearningsListInput(ReplyChars, AudienceInput):
+class LearningsListInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
     status: LearningStatus | None = None  # None = pending
@@ -92,11 +94,13 @@ class LearningsReviewInput(BaseModel):
     # takes no other decision (409).
     decision: ReviewDecision
     # Why; stored as `decision_reason` and carried into the promoted row's provenance.
-    # Empty on `rewrite`, and never text that begins `rewritten:` (422).
-    reason: str = ""
+    # Empty on `rewrite`, and never text that begins `rewritten:` (422). The ledger row
+    # keeps only its length.
+    reason: Annotated[str, LEDGER_WITHHELD] = ""
     # On `rewrite`: the reviewer's text of the fact, at most 2,000 characters, not blank
-    # and not the draft's own text (422). Refused on `promote` and `reject` (422).
-    value: str = Field(default="", max_length=2000)
+    # and not the draft's own text (422). Refused on `promote` and `reject` (422). It is
+    # written as a `memory.set` value is, so the ledger row keeps only its length.
+    value: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=2000)
     # Where a promotion lands: 'memory', 'knowledge' or 'both', but query_history,
     # knowledge_gap and curator_draft candidates allow only 'memory'; unset is
     # 'knowledge' for an assistant_turn rule and 'memory' otherwise.
@@ -147,7 +151,7 @@ class LearningsReviewOutput(BaseModel):
 
 # Per-namespace pending/promoted/rejected counts + approve-ratio for the
 # Health view's Extraction Quality panel.
-class LearningsQualityInput(ReplyChars):
+class LearningsQualityInput(ReplyResume):
     org: str
     namespace: str | None = None  # None = org-wide rollup
     # Only candidates from this producer; None counts every producer. The default

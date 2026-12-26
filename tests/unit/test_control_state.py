@@ -506,7 +506,7 @@ async def test_pg_control_state_cas_and_delete_are_refused_past_the_write_deadli
         calls.append(sql)
         return None
 
-    monkeypatch.setattr(pg_control_state.pg, "fetchrow", fetchrow)
+    monkeypatch.setattr(pg_control_state.pg, "fetchrow_in_transaction", fetchrow)
     monkeypatch.setattr(write_deadline, "left_s", lambda: -1.0)
     state = PgControlState()
     with pytest.raises(RequestDeadlineError):

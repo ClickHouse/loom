@@ -13,18 +13,20 @@ export type WithheldTarget = { namespace: string; rows: number; counted?: boolea
 /** A document source that writes into a collection, as a public grant's dry run names it. */
 export type FeedingSource = { name: string; kind: string; sync_status: string; last_synced_at: string | null };
 
-/** What a grant of a collection to `public` opens: its own documents and the sources that
+/** What a grant of a collection to `public` opens, as any reader of it may be told: its own
+ *  documents that carry no removal entry, which every reader reads, and the sources that
  *  write into it, at most 200 (`feeding_sources_truncated` past them). */
 export type PublicGrantOpened = {
-  items_readable: number;
+  items_without_removals: number;
   feeding_sources: FeedingSource[];
   feeding_sources_truncated?: boolean;
 };
 
 /** What a public grant opens and what stays withheld from it, counted over what the caller
- *  reads: its own memory rows and records, each place whose rows its lapsing removals
- *  withhold, and the rows of its derived shadow that stay withheld. */
+ *  reads: its own documents, memory rows and records, each place whose rows its lapsing
+ *  removals withhold, and the rows of its derived shadow that stay withheld. */
 export type PublicGrantCounts = PublicGrantOpened & {
+  items_readable: number;
   rows_readable: number;
   lapsed_withheld: WithheldTarget[];
   lapsed_withheld_truncated?: boolean;
@@ -52,9 +54,20 @@ export async function createGrant(
   /** The server refuses a create below the subject's current role (409
    *  GRANT_WOULD_DOWNGRADE) unless `replace` is set. Only the explicit "change role"
    *  control passes it; "add member" never does, so re-adding an existing admin as writer
-   *  cannot demote them. A grant to `public` alone takes `dryRun`, which grants nothing and
-   *  answers its preview, and then `previewSha256`, the preview's hash, which grants. */
-  opts: { replace?: boolean; dryRun?: boolean; previewSha256?: string } = {},
+   *  cannot demote them. `fieldClasses` sets the field classes the grant lets its subject
+   *  read unmasked; left out, the grant keeps those it lists. `expiresAt` (an ISO time)
+   *  ends the grant then, and `reason` says why it was given; over a live grant a create
+   *  without them keeps the grant's, and with `replace` writes them as sent. A grant to
+   *  `public` alone takes `dryRun`, which grants nothing and answers its preview, and then
+   *  `previewSha256`, the preview's hash, which grants. */
+  opts: {
+    replace?: boolean;
+    fieldClasses?: string[];
+    expiresAt?: string | null;
+    reason?: string;
+    dryRun?: boolean;
+    previewSha256?: string;
+  } = {},
 ): Promise<GrantReply> {
   return post<GrantReply>("/v1/grants.create", {
     org: id.org,
@@ -63,6 +76,9 @@ export async function createGrant(
     role,
     granted_by: "dashboard",
     ...(opts.replace ? { replace: true } : {}),
+    ...(opts.fieldClasses ? { field_classes: opts.fieldClasses } : {}),
+    ...(opts.expiresAt ? { expires_at: opts.expiresAt } : {}),
+    ...(opts.reason ? { reason: opts.reason } : {}),
     ...(opts.dryRun ? { dry_run: true } : {}),
     ...(opts.previewSha256 ? { preview_sha256: opts.previewSha256 } : {}),
   });

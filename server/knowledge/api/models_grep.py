@@ -10,11 +10,12 @@ from pydantic import BaseModel, Field
 from server.core.content_tag import CONTENT
 from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.knowledge.api.models_knowledge import NamedNamespaces
+from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 
-class KnowledgeGrepInput(ReplyChars, AudienceInput):
+class KnowledgeGrepInput(ReplyResume, PerItemInput, AudienceInput):
     """Every line of the namespace's documents that matches a pattern, in path and line order."""
 
     org: str
@@ -64,6 +65,9 @@ class GrepLine(BaseModel):
     # Why the original hid the passage the line lies in (`hidden_slide`, `hidden_sheet`;
     # any reason with include_hidden); '' for none.
     hidden: str = ""
+    # The document's source class: `imported` or `external` for text copied from outside
+    # Loom, whose line and context lines an MCP reply fences.
+    source_class: str = ""
 
 
 class KnowledgeGrepOutput(AudienceEcho):

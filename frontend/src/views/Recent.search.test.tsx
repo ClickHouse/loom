@@ -10,7 +10,7 @@ import { Recent } from "./Recent";
 import { must } from "../test/must";
 
 // While a search is active the Memories view asks memory.search with `explain: true` (so
-// the per-hit evidence rides above the excerpt k) and puts each ranked hit's similarity and
+// the per-hit evidence rides on the wire) and puts each ranked hit's similarity and
 // score in its row's meta line and a "Why this result" button after it, whose popover holds
 // the breakdown. The count is the toolbar's alone: no summary line, no "Results" heading.
 

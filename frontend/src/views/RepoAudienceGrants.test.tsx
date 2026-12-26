@@ -11,7 +11,7 @@ import { type CodeRepoSetAudienceResult, type CodeRepoSummary, setCodeRepoAudien
 import { toast } from "../components/Toast";
 import { ApiError } from "../lib/errors";
 import { PUBLIC_TYPED } from "../lib/publicGrantWords";
-import { PUBLIC_REPO_REASON } from "../lib/role";
+import { PUBLIC_REPO_REASON } from "../lib/publicGrantGate";
 import { useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";
 import { ROLE_NAMESPACE, renderAsRoles, roleState, type TestRole } from "../test/renderAsRoles";
@@ -478,6 +478,42 @@ describe("RepoAudienceGrants: Public, a dry run and its confirm", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Access changed since the dry run. Run it again.");
     expect(set).toHaveBeenCalledTimes(2);
     expect(screen.queryByRole("region", { name: "Make this readable outside the org?" })).toBeNull();
+    expect(reread).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes the step and asks once when the list moves under both dry runs after preview_changed", async () => {
+    signIn("org_admin");
+    const user = userEvent.setup();
+    set
+      .mockResolvedValueOnce(answer({ audience_preview: { ...COUNTS, preview_sha256: "b".repeat(64) } }))
+      .mockRejectedValueOnce(
+        new ApiError({
+          status: 409,
+          code: "PRECONDITION_FAILED",
+          message: "the repository's access changed since the dry run",
+          detail: { reason: "preview_changed" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        answer({ audience_grants: ["group:a"], audience_preview: { ...COUNTS, preview_sha256: "x" } }),
+      )
+      .mockResolvedValueOnce(
+        answer({ audience_grants: ["group:b"], audience_preview: { ...COUNTS, preview_sha256: "y" } }),
+      );
+    render(view({ audience_grants: [] })());
+    await user.click(publicButton());
+    const step = await screen.findByRole("region", { name: "Make this readable outside the org?" });
+    await user.click(within(step).getByRole("button", { name: "Confirm" }));
+    await user.click(await within(step).findByRole("button", { name: "Dry run" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("region", { name: "Make this readable outside the org?" })).toBeNull(),
+    );
+    expect(screen.getAllByText("Access changed since the dry run. Run it again.")).toHaveLength(1);
+    expect(screen.getByRole("alert")).toHaveTextContent("Access changed since the dry run. Run it again.");
+    expect(set).toHaveBeenCalledTimes(4);
+    expect(screen.getByText("group:b")).toBeInTheDocument();
+    expect(reread).toHaveBeenCalledTimes(2);
+    expect(publicButton()).toBeEnabled();
   });
 
   it("words the applied counts by number", () => {

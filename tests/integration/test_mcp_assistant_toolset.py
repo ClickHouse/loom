@@ -6,11 +6,14 @@ records no recall usage even when the call asks for it, while the same search ov
 does; namespace.audit counts the assistant's calls as inspector calls, not as the
 namespace's own reads; and the assistant's MCP session opens no run. With a viewer's
 token and ten conflicts waiting, `loom_namespace_worklist` answers the totals alone when it
-names no kind and lists five conflicts with the total when it names that kind.
+names no kind and lists five conflicts with the total when it names that kind. A 200 KB
+document read through `loom_fetch` with the reply budget an answer sends comes back cut
+within the answer's bound, and the call its `cut.next` names reads on.
 """
 
 from __future__ import annotations
 
+import json
 import sys
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -64,7 +67,7 @@ async def test_the_assistant_reads_without_writing_or_recording_usage(
 
         tools = {t["name"] for t in (await _rpc(c, token, "tools/list", {}))["tools"]}
         assert "loom_memory_search" in tools and "loom_namespace_audit" in tools
-        assert not {"loom_memory_set", "loom_op", "loom_search"} & tools
+        assert not {"loom_memory_set", "loom_op"} & tools and "loom_search" in tools
 
         refused = await _rpc(
             c,
@@ -353,6 +356,7 @@ async def test_the_assistant_reads_five_rows_per_kind_with_the_total(
             ("document_draft", "role"),
             ("suite_draft", "role"),
             ("channel_pending_notice", "role"),
+            ("channel_proposed", "role"),
             ("correction", "role"),
         ]
 
@@ -375,6 +379,7 @@ async def test_the_assistant_reads_five_rows_per_kind_with_the_total(
             "skill_draft",
             "suite_draft",
             "channel_pending_notice",
+            "channel_proposed",
             "correction",
         }
         assert not withheld & set(kinds)
@@ -392,3 +397,46 @@ async def test_the_assistant_reads_five_rows_per_kind_with_the_total(
         )
         assert r.status_code == 200, r.text[:400]
         assert len(r.json()["items"]) == 10
+
+
+@pytest.mark.asyncio
+async def test_a_long_document_is_read_a_page_at_a_time_within_the_bound(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """Fails when a 200 KB document read with the budget an answer sends (the tool result
+    bound less the headroom the transport adds) comes back over the bound or uncut, or
+    when the call its `cut.next` names does not read on."""
+    from server.assistant.app.tools import RESULT_HEADROOM_CHARS
+    from server.settings import Settings
+
+    bound = Settings.model_fields["assistant_max_tool_result_chars"].default
+    ns, uri = f"as-{uuid.uuid4().hex[:6]}", "kb://acme/handbook.md"
+    writer = mint_test_token(org=ORG, namespaces=[ns], roles=["writer"], subject="writer")
+    viewer = mint_test_token(org=ORG, namespaces=[ns], roles=["viewer"], subject="assistant")
+    paragraph = "Each team keeps its runbook beside the service it runs. "
+    content = "\n\n".join(f"## Part {n}\n\n{paragraph * 30}" for n in range(120))
+    assert len(content) >= 200_000
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
+        r = await c.post(
+            "/v1/knowledge.upsert",
+            json={"org": ORG, "namespace": ns, "source_uri": uri, "content": content},
+            headers={"Authorization": f"Bearer {writer}"},
+        )
+        assert r.status_code == 200, r.text[:400]
+
+        async def fetch(arguments: dict[str, Any]) -> dict[str, Any]:
+            got = await _rpc(
+                c, viewer, "tools/call", {"name": "loom_fetch", "arguments": arguments}
+            )
+            assert got.get("isError") is not True, got
+            out: dict[str, Any] = got["structuredContent"]
+            assert len(json.dumps(out, ensure_ascii=False)) <= bound
+            return out
+
+        first = await fetch({"source_uri": uri, "reply_chars": bound - RESULT_HEADROOM_CHARS})
+        assert first["found"] is True and first["complete"] is False, first.get("cut")
+        follow = first["cut"]["next"]
+        assert follow["tool"] == "loom_fetch"
+        second = await fetch(follow["arguments"])
+        assert second["found"] is True and second["content"]
+        assert second["content"] != first["content"]

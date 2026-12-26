@@ -108,6 +108,11 @@ def test_card_override_changes_the_digest() -> None:
             lambda r: r["operations"].append(copy.deepcopy(r["operations"][1])),
             ("operations[4].id", "duplicate_id", "event"),
         ),
+        # The id ad hoc statements are logged and audited under.
+        (
+            lambda r: r["operations"][1].update(id="adhoc"),
+            ("operations[1].id", "reserved_id", "adhoc"),
+        ),
         (
             lambda r: r["operations"][1].update(
                 sql=r["operations"][1]["sql"].replace("LIMIT", "AND {nope:String} = '' LIMIT")
@@ -229,6 +234,38 @@ def test_each_rule_names_its_field(change: Any, expected: tuple[str, str, str]) 
     assert sentence.startswith(f"{expected[0]}: ") and rule in spec._SENTENCES
 
 
+@pytest.mark.parametrize(
+    ("sql", "fault"),
+    [
+        ("SELECT {id:UInt64} AS id, ';' AS sep", None),
+        ("SELECT {id:UInt64} AS id, 'SETTINGS max_threads = 1' AS note;", None),
+        ("SELECT {id:UInt64} AS id -- FORMAT JSON\n", None),
+        ("(SELECT {id:UInt64} AS id)", None),
+        ("SELECT {id:UInt64} AS format ORDER BY format DESC", None),
+        ("SELECT {id:UInt64} AS id FORMAT `JSON`", "a FORMAT clause"),
+        ("SELECT {id:UInt64} AS id PARALLEL WITH SELECT 1", "more than one statement"),
+        ("SELECT {id:UInt64} AS parallel ORDER BY parallel WITH FILL", None),
+        ("SELECT {id:UInt64} AS id, 'open", "an unterminated string at character 26"),
+        # Text the target runs that only ad hoc SQL refuses.
+        ("SELECT {id:UInt64} AS id,\u00a0'x' AS note", None),
+        ("SELECT {id:UInt64} AS a$b", None),
+        ('SELECT {id:UInt64} AS "a\\nb", 1 AS `c\nd`', None),
+        ("SELECT {id:UInt64} AS id\u00a0FORMAT JSON", "a FORMAT clause"),
+    ],
+)
+def test_a_statement_is_read_as_the_target_reads_it(sql: str, fault: str | None) -> None:
+    """A named operation's statement is read by the ad hoc guard's own reader, without the
+    refusals only ad hoc SQL meets: a `;` or a keyword inside a string or comment is not
+    the statement's, and a Unicode space, a `$` in a name or an escape in a quoted name,
+    which the target runs, is no fault."""
+    raw = _raw()
+    raw["operations"][1]["sql"] = sql
+    if fault is None:
+        _spec(raw)
+    else:
+        assert _refusals(raw) == [("operations[1].sql", "statement", fault)]
+
+
 def test_a_view_operations_placeholders_follow_its_parameters() -> None:
     raw = _raw()
     raw["operations"][2]["params"].append({"name": "service", "type": "string"})
@@ -255,11 +292,20 @@ def test_an_optional_array_is_never_nullable() -> None:
     assert _refusals(_with(nullable)) == [("operations[0].sql", "placeholder_type", "ids")]
 
 
-def test_a_placeholder_in_a_comment_is_not_read() -> None:
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT {id:UInt64} AS id -- and {nope:String}\n",
+        "SELECT '--' AS sep, {id:UInt64} AS id",
+        "SELECT '/*' AS open, {id:UInt64} AS id, '*/' AS close",
+        "SELECT '{nope:String}' AS text, {id:UInt64} AS id",
+    ],
+)
+def test_a_placeholder_is_read_as_the_target_reads_it(sql: str) -> None:
+    """A placeholder inside a comment or string is none, and a comment marker inside a
+    string hides no placeholder."""
     op = _op(
-        sql="SELECT {id:UInt64} AS id -- and {nope:String}\n",
-        params=[{"name": "id", "type": "int", "required": True}],
-        golden_params={"id": 1},
+        sql=sql, params=[{"name": "id", "type": "int", "required": True}], golden_params={"id": 1}
     )
     assert isinstance(_parse(_with(op)), Spec)
 
@@ -605,10 +651,14 @@ def test_a_failing_golden_item_names_the_operation() -> None:
 
 def test_merge_items_keeps_the_stored_words_of_an_item_not_rerun() -> None:
     stored = checks.items_of([checks.result("host", False, detail="db.example.com is private")])
-    merged = checks.merge_items(json.dumps(stored), [checks.result("golden", True)])
+    merged = checks.merge_items(
+        json.dumps(stored), [checks.result("golden", True)], engine="clickhouse"
+    )
     assert [d["code"] for d in merged] == ["host", "golden"]
     assert merged[0]["sentence"] == "The host is refused: db.example.com is private."
-    rerun = checks.merge_items(json.dumps(merged), [checks.result("golden", False, detail="limit")])
+    rerun = checks.merge_items(
+        json.dumps(merged), [checks.result("golden", False, detail="limit")], engine="clickhouse"
+    )
     assert [d["ok"] for d in rerun] == [False, False] and len(rerun) == 2
 
 

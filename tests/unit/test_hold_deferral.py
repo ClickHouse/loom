@@ -149,7 +149,7 @@ def test_a_prior_address_held_through_another_source_tag_is_deferred(
 ) -> None:
     sync["held"] = HeldSet({"board": (4,)}, {})
 
-    async def source_tags_of(org: str, ns: str, uris: list[str]) -> dict[str, Any]:
+    async def source_tags_of(org: str, ns: str, uris: list[str], **_: Any) -> dict[str, Any]:
         return {u: (frozenset({"weekly", "board"}), "") for u in uris}
 
     monkeypatch.setattr(legal_holds.store, "source_tags_of", source_tags_of)
@@ -233,7 +233,8 @@ def test_a_held_copy_is_deferred_by_its_reason(
     decided = source_retirements.decided_of(item, None)
     memo = source_retirements.Deferrals.of(item, decided)
     uris = ["kb://eng/a.md", "kb://eng/b.md"]
-    asyncio.run(source_retirements.retire_listed(item, uris, decided=decided, records=memo))
+    # Settled: one copy retired, the held one deferred.
+    assert asyncio.run(source_retirements.retire_listed(item, uris, decided=decided, records=memo))
     assert copies["sent"] == [["kb://eng/a.md"]]
     (call,) = records.deferrals
     assert (call["cause"], call["change_id"], call["docs"], call["decided"]) == (
@@ -242,6 +243,46 @@ def test_a_held_copy_is_deferred_by_its_reason(
         {"kb://eng/b.md": (7,)},
         Decided(mechanism),  # type: ignore[arg-type]
     )
+
+
+def test_a_page_every_copy_of_which_is_held_is_settled(
+    copies: dict[str, Any], records: Records
+) -> None:
+    """Fails when a page whose every copy a hold keeps, each with its deferral, answers
+    unsettled: a worker commit that reports a held copy would then be refused until the
+    hold's release."""
+    item = retirement(queue.REPORTED)
+    decided = source_retirements.decided_of(item, None)
+    memo = source_retirements.Deferrals.of(item, decided)
+    page = ["kb://eng/b.md"]
+    assert asyncio.run(source_retirements.retire_listed(item, page, decided=decided, records=memo))
+    assert copies["sent"] == []
+    (call,) = records.deferrals
+    assert (call["docs"], call["cause"], call["change_id"]) == (
+        {"kb://eng/b.md": (7,)},
+        "store_retired",
+        "",
+    )
+
+
+def test_unread_holds_keep_every_listed_copy_and_say_so(
+    copies: dict[str, Any], records: Records, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a page whose holds cannot be read deletes a copy, writes a deferral or
+    answers settled: a reported copy has no queue entry, so its caller must refuse."""
+
+    async def unread(*_: Any) -> dict[str, tuple[int, ...]]:
+        raise HoldsUnreadable("the holds did not answer")
+
+    monkeypatch.setattr(legal_holds, "held_documents", unread)
+    item = retirement(queue.REPORTED)
+    decided = source_retirements.decided_of(item, None)
+    memo = source_retirements.Deferrals.of(item, decided)
+    uris = ["kb://eng/a.md", "kb://eng/b.md"]
+    settled = asyncio.run(
+        source_retirements.retire_listed(item, uris, decided=decided, records=memo)
+    )
+    assert not settled and copies["sent"] == [] and records.deferrals == []
 
 
 def test_an_excluded_copy_writes_no_record() -> None:
@@ -328,9 +369,56 @@ def test_the_purge_defers_a_record_a_hold_covers_by_any_head_tag(
     assert deferred["actor"] == "worker:knowledge-document-purge"
 
 
+def test_a_batch_that_raises_counts_what_a_hold_deferred_first_deferred(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    holds = FakeHolds(holds={("o", "n"): HeldSet({"B": (9,)}, {})}, tags={"u1": ["source:B"]})
+    removals, purge, driver = _purge_world(monkeypatch, holds)
+    purge.failing = {"o"}
+    ran = asyncio.run(driver())
+    assert ("deferred", ["u1"]) in removals.states
+    assert ran.outcome["deferred"] == 1 and ran.outcome["left"] == 1
+    assert ran.failures == ["document purge batch"]
+
+
+@pytest.mark.parametrize("failing", ["the second hold's write", "the audit row"])
+def test_a_batch_that_raises_while_it_defers_counts_the_records_it_wrote_deferred(
+    monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    """Each hold's records are counted deferred once written, before the next hold's and
+    the audit row, so a batch that raises between them counts them deferred, not left."""
+    holds = FakeHolds(
+        holds={("o", "n"): HeldSet({"A": (8,), "B": (9,)}, {})},
+        tags={"u1": ["source:A"], "u2": ["source:B"]},
+    )
+    removals, purge, driver = _purge_world(monkeypatch, holds)
+
+    async def set_state(org: str, ns: str, records: Any, state: str, **kw: Any) -> Any:
+        if records[0].source_uri == "u2":
+            raise RuntimeError("the write did not answer")
+        return await removals.set_state(org, ns, records, state, **kw)
+
+    async def audit_removed(rows: Any, **kw: Any) -> None:
+        raise RuntimeError("the audit write did not answer")
+
+    if failing == "the audit row":
+        monkeypatch.setattr(document_removals.removal_audit, "audit_removed", audit_removed)
+    else:
+        monkeypatch.setattr(document_removals, "set_state", set_state)
+    ran = asyncio.run(driver())
+    written = 2 if failing == "the audit row" else 1
+    assert ("deferred", ["u1"]) in removals.states and purge.calls == []
+    assert ran.outcome["deferred"] == written and ran.outcome["left"] == 2 - written
+    assert ran.failures == ["document purge batch"]
+
+
 def test_unread_holds_purge_nothing_in_the_namespace(monkeypatch: pytest.MonkeyPatch) -> None:
     holds = FakeHolds(unreadable={("o", "n")})
     removals, purge, driver = _purge_world(monkeypatch, holds)
     ran = asyncio.run(driver())
     assert purge.calls == [] and ran.public["deferred"] == 2
     assert all(r.state == "removed" for _, _, r in removals.records)
+    # The batch says why it counts them deferred: the revocation leg counts none of them.
+    group = [r for _, _, r in removals.records]
+    batch = asyncio.run(document_removals.purge_batch("o", "n", group, "p_again"))
+    assert (batch.holds_unread, batch.deferred, batch.group) == (True, 2, [])

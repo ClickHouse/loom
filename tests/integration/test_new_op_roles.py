@@ -5,11 +5,12 @@ The caller below the role holds the next role down on the row's scope; an op a v
 call has none. The caller outside the scope holds the op's own role where the scope does
 not reach: another namespace of the org (`namespace`), another org (`org`), no bearer at
 all (`deployment`), or a person's token where a worker subject's claim is asked for
-(`worker`) or a bot's own token (`bot`). Each answers `_REFUSAL[...]`, unless `_REFUSES_AS` names the op with the
-answer it gives and why. A row addressed only by an org-wide id is asked, whatever its
-scope, by a token of the org on namespace B at the row's own role, which the gate admits:
-it answers that caller for a real row of namespace A as it answers a random id, below 500
-and with the same status, code and answer, but for the fields the caller sent.
+(`worker`) or a bot's own token (`bot`). Each answers `_REFUSAL[...]`, unless
+`_REFUSES_AS` names the op with the answer it gives and why. A row addressed only by an
+org-wide id is asked, whatever its scope, by a token of the org on namespace B at the
+row's own role, which the gate admits: it answers that caller for a real row of namespace
+A as it answers a random id, below 500 and with the same status, code and answer, but for
+the fields the caller sent.
 
 Bodies are built from each op's input model (`tests/integration/_payloads.py`), or taken
 from `_PAYLOADS`; a body the server refuses as invalid fails the case, since validation
@@ -55,7 +56,8 @@ _REFUSES_AS: dict[str, tuple[int, str, dict[str, Any], str]] = {
         200,
         "",
         {"status": "none"},
-        "a claim names no source: anyone but its assigned worker is answered as for none",
+        "a claim is answered by assignment: anyone but its assigned worker is answered as for "
+        "none, a source it names included",
     ),
 }
 # Op → the fields that make the body built from its input model one the op accepts: a list
@@ -68,7 +70,13 @@ _PAYLOADS: dict[str, dict[str, Any]] = {
         "return_url": "https://bot.example/cb",
         "code_challenge": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
     },
+    "identity.members_in": {"group": "group:eng", "persons": ["p@example.com"]},
+    "instance.export": {"orgs": ["canary"]},
     "knowledge.bulk_add": {"entries": [{"content": "canary", "source_uri": "doc://canary"}]},
+    # A fresh id: the role gate refuses a writer before any job is read.
+    "knowledge.ingest_retry": {"ingestion_id": str(uuid.uuid4())},
+    # A finding is a record's address: `record:<namespace>/<schema>/<key>`.
+    "knowledge.links.confirm": {"finding": "record:canary/canary/canary"},
     "knowledge.query": {"datasets": [{"source_uri": "doc://canary.csv", "dataset_id": "canary"}]},
     "knowledge.query_history.add": {"databases": ["canary"]},
     "knowledge.reports.request_removal": {
@@ -83,7 +91,22 @@ _PAYLOADS: dict[str, dict[str, Any]] = {
     },
     "knowledge.source.worker.claim": {"readers": ["canary"], "profile_digests": ["a" * 64]},
     "knowledge.source.worker.put": {"text_sha256": "a" * 64, "mime_type": "text/plain"},
+    # A batch holds one document at least.
+    "knowledge.source.worker.put_batch": {
+        "entries": [
+            {
+                "document_id": "canary",
+                "revision": "1",
+                "title": "canary",
+                "text_sha256": "a" * 64,
+                "mime_type": "text/plain",
+                "payload": "canary",
+            }
+        ]
+    },
     "knowledge.source.worker_assign": {"selection": "listed", "items": [{"id": "canary"}]},
+    # The synthesised operation is an op name, which no catalogue operation's pattern takes.
+    "live.catalogue.confirm": {"source_name": "canary", "operation": "accounts"},
     "live.source.approve": {"digest": "a" * 64},
     "memory_schema.register": {"fields": [{"name": "canary"}]},
     "tracker.source.add": {"namespaces": [{"namespace": "qa-canary"}]},

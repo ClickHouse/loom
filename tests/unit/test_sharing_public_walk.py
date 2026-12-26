@@ -62,9 +62,9 @@ def _roles(auth: AuthInfo) -> dict[str, Role | None]:
 
 def test_public_on_a_parent_opens_the_parent_alone() -> None:
     maps: list[GrantMap] = []
-    own = [GrantMap(ranks={PARENT: VIEWER})]
-    assert sharing._best(maps, [PARENT], own) is Role.VIEWER
-    assert sharing._best(maps, [CHILD, PARENT], own) is None
+    public = [GrantMap(ranks={PARENT: VIEWER})]
+    assert sharing._best(maps, [PARENT], public) is Role.VIEWER
+    assert sharing._best(maps, [CHILD, PARENT], public) is None
 
 
 @pytest.mark.parametrize("rank", [VIEWER, ADMIN])

@@ -17,9 +17,11 @@ import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import pydantic
 import pytest
 from fastapi import HTTPException
 
+from server.core import pg
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.tasks.api import models_task as wire
 from server.tasks.api import ops_task
@@ -28,6 +30,7 @@ from server.tasks.store import repo as repo
 from server.tasks.store import rows
 from server.tasks.store.repo import ClaimResult, KeeperLeases, resolve_policy
 from tests.unit import clickhouse_local
+from tests.unit.ch_fake import RecordingCH
 from tests.unit.claims_fake import memory_claims
 
 ORG = "acme"
@@ -308,8 +311,15 @@ class FakeRepo:
     async def insert_event(self, row):
         self.events.append(dict(row))
 
-    async def task_history(self, org, task_id, *, limit=500, consistent=False):
-        return [e for e in self.events if e["org"] == org and e["task_id"] == str(task_id)][:limit]
+    async def task_history(self, org, task_id, *, inbox, since_seq=0, limit=500, consistent=False):
+        return [
+            e
+            for e in self.events
+            if e["org"] == org
+            and e["inbox"] == inbox
+            and e["task_id"] == str(task_id)
+            and e["seq"] > since_seq
+        ][:limit]
 
     async def events_since(
         self,
@@ -755,6 +765,153 @@ async def test_accept_moves_to_todo_and_a_poster_cannot_self_accept(
     assert e.value.detail["code"] == "TASK_NOT_IN_TRIAGE"
 
 
+@pytest.mark.asyncio
+async def test_accept_refuses_constraints_that_take_the_brief_past_its_cap(
+    fake: FakeRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an accept's `constraints` take the brief past the cap a create and an
+    update hold it to, so an edit that sends the stored brief back would be refused; when
+    the refusal moves the task or logs an event; or when constraints that fit are
+    refused."""
+    await _register(fake)
+    # `{"objective":"…"}` is 16 bytes and `,"constraints":"ok"` 19 more: with "ok" the
+    # accepted brief is exactly at the cap.
+    text = "x" * (wire.TASK_OBJECT_MAX_BYTES - 16 - 19)
+    t = (await _post(fake, brief={"objective": text})).task
+    patch_handlers(monkeypatch, "_caller_subject", lambda fallback="": fallback or "human:alice")
+    events = len(fake.events)
+    with pytest.raises(HTTPException) as e:
+        await transitions.handle_task_accept(
+            wire.TaskAcceptInput(
+                **_caller("private", "alice"), task_id=t.task_id, constraints="okk"
+            )
+        )
+    assert e.value.status_code == 422
+    assert e.value.detail["code"] == "VALIDATION_FAILED"
+    assert e.value.detail["field"] == "constraints"
+    assert e.value.detail["message"].startswith("with these constraints the brief is")
+    assert fake.tasks[t.task_id]["status"] == "triage" and len(fake.events) == events
+    out = await transitions.handle_task_accept(
+        wire.TaskAcceptInput(**_caller("private", "alice"), task_id=t.task_id, constraints="ok")
+    )
+    assert out.task.status == "todo"
+    assert out.task.brief == {"objective": text, "constraints": "ok"}
+    # The stored brief is one an edit may send back whole.
+    wire.TaskUpdateInput(
+        **_caller("private", "alice"),
+        task_id=t.task_id,
+        if_match_version=out.task.version,
+        brief=out.task.brief,
+    )
+
+
+@pytest.mark.asyncio
+async def test_accept_names_a_stored_brief_already_past_its_cap(
+    fake: FakeRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an accept with constraints on a brief with no room for even empty ones,
+    stored past the cap or a few bytes under it, blames the constraints, which no shorter
+    value would fit, or moves the task, when an accept without constraints does not move
+    it, or when a brief past the cap only by the constraints the accept replaces refuses
+    constraints that fit."""
+    await _register(fake)
+    t = (await _post(fake)).task
+    big = {"objective": "x" * wire.TASK_OBJECT_MAX_BYTES}
+    fake.tasks[t.task_id]["brief"] = json.dumps(big)
+    patch_handlers(monkeypatch, "_caller_subject", lambda fallback="": fallback or "human:alice")
+    events = len(fake.events)
+    with pytest.raises(HTTPException) as e:
+        await transitions.handle_task_accept(
+            wire.TaskAcceptInput(**_caller("private", "alice"), task_id=t.task_id, constraints="")
+        )
+    assert e.value.status_code == 422 and e.value.detail["field"] == "constraints"
+    assert e.value.detail["message"].startswith("even empty constraints take the brief to")
+    assert "accept without constraints" in e.value.detail["message"]
+    assert fake.tasks[t.task_id]["status"] == "triage" and len(fake.events) == events
+    out = await transitions.handle_task_accept(
+        wire.TaskAcceptInput(**_caller("private", "alice"), task_id=t.task_id)
+    )
+    assert out.task.status == "todo" and out.task.brief == big
+    other = (await _post(fake)).task
+    old = {"objective": "o", "constraints": "x" * wire.TASK_OBJECT_MAX_BYTES}
+    fake.tasks[other.task_id]["brief"] = json.dumps(old)
+    out = await transitions.handle_task_accept(
+        wire.TaskAcceptInput(**_caller("private", "alice"), task_id=other.task_id, constraints="ok")
+    )
+    assert out.task.status == "todo" and out.task.brief == {"objective": "o", "constraints": "ok"}
+    full = (await _post(fake)).task
+    at_cap = {"objective": "x" * (wire.TASK_OBJECT_MAX_BYTES - len('{"objective":""}'))}
+    assert wire.task_object_bytes(at_cap) == wire.TASK_OBJECT_MAX_BYTES
+    fake.tasks[full.task_id]["brief"] = json.dumps(at_cap)
+    with pytest.raises(HTTPException) as e:
+        await transitions.handle_task_accept(
+            wire.TaskAcceptInput(
+                **_caller("private", "alice"), task_id=full.task_id, constraints="a"
+            )
+        )
+    empty = wire.TASK_OBJECT_MAX_BYTES + len(',"constraints":""')
+    assert e.value.detail["message"].startswith(
+        f"even empty constraints take the brief to {empty} bytes"
+    )
+    assert fake.tasks[full.task_id]["status"] == "triage"
+
+
+@pytest.mark.asyncio
+async def test_a_task_and_an_inbox_stored_past_the_caps_still_serve(
+    fake: FakeRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a bound of the inputs reaches a stored row: a task whose brief or outcome
+    is past `TASK_OBJECT_MAX_BYTES`, as one stored before the bound, must still read, be
+    claimed, finish and be reassigned with its brief whole, and an inbox that lists a
+    poster name past `POSTER_MAX_CHARS` must still take that poster's posts."""
+    await _register(fake)
+    await inboxes.handle_inbox_register(
+        wire.InboxRegisterInput(
+            **_caller("public", "admin"),
+            inbox="public-bot",
+            owner_agent="public-reviewer",
+            accept_disclosure=["public_ok", "internal", "confidential"],
+        )
+    )
+    big = {"objective": "x" * wire.TASK_OBJECT_MAX_BYTES}
+    owned = (await _post(fake, **_caller("private", "private-bot"), from_subject="")).task
+    fake.tasks[owned.task_id]["brief"] = json.dumps(big)
+    got = await reads.handle_task_get(
+        wire.TaskGetInput(**_caller("private"), task_id=owned.task_id)
+    )
+    assert got.found and got.task.brief == big
+    claimed = await transitions.handle_task_claim(
+        wire.TaskClaimInput(**_caller("private", "bot-a"), task_id=owned.task_id)
+    )
+    assert claimed.task.status == "in_progress" and claimed.task.brief == big
+    done = await transitions.handle_task_complete(
+        wire.TaskCompleteInput(**_caller("private", "bot-a"), task_id=owned.task_id, fence=1)
+    )
+    assert done.task.status == "done" and done.task.brief == big
+    fake.tasks[owned.task_id]["outcome"] = json.dumps(big)
+    got = await reads.handle_task_get(
+        wire.TaskGetInput(**_caller("private"), task_id=owned.task_id)
+    )
+    assert got.task.outcome == big
+
+    poster = "sa:" + "p" * wire.POSTER_MAX_CHARS
+    fake.inboxes[(ORG, "private-bot")]["posters"] = ["sa:public-bot", poster]
+    patch_handlers(monkeypatch, "_caller_subject", lambda fallback="": poster)
+    posted = (await _post(fake, from_subject="")).task
+    assert fake.tasks[posted.task_id]["from_subject"] == poster
+    fake.tasks[posted.task_id]["brief"] = json.dumps(big)
+    patch_handlers(monkeypatch, "_caller_subject", lambda fallback="": fallback or "human:alice")
+    moved = await transitions.handle_task_reassign(
+        wire.TaskReassignInput(
+            **_caller("private", "alice"),
+            task_id=posted.task_id,
+            to_inbox="public-bot",
+            reason="upstream",
+        )
+    )
+    assert moved.task.status == "cancelled" and moved.replacement.brief == big
+
+
 # ------------------------------------------------------------ claim, fence, lease
 
 
@@ -1135,6 +1292,44 @@ async def test_reads_answer_found_false_out_of_scope_and_the_cursor_advances(
 
 
 @pytest.mark.asyncio
+async def test_history_reads_a_task_past_one_calls_limit_from_since_seq(fake: FakeRepo) -> None:
+    """A task holds more events than one call serves: the page says so, and `since_seq`
+    set to the last seq a page listed reads the events after it."""
+    await _register(fake)
+    t = (await _post(fake)).task
+    [created] = fake.events
+    fake.events += [
+        {**created, "event": "progress", "seq": created["seq"] + n, "note": f"step {n}"}
+        for n in range(1, 1500)
+    ]
+    ask = {**_caller("private"), "task_id": t.task_id, "limit": 1000}
+    first = await reads.handle_task_history(wire.TaskHistoryInput(**ask))
+    assert len(first.events) == 1000 and first.truncated
+    rest = await reads.handle_task_history(
+        wire.TaskHistoryInput(**ask, since_seq=first.events[-1].seq)
+    )
+    assert len(rest.events) == 500 and not rest.truncated
+    assert [e.seq for e in [*first.events, *rest.events]] == [e["seq"] for e in fake.events]
+    # A page that fills its limit with the task's last event says there is no more.
+    full = await reads.handle_task_history(
+        wire.TaskHistoryInput(**ask, since_seq=fake.events[-1001]["seq"])
+    )
+    assert len(full.events) == 1000 and not full.truncated
+    past = await reads.handle_task_history(
+        wire.TaskHistoryInput(**ask, since_seq=fake.events[-1]["seq"])
+    )
+    assert past.found and past.events == [] and not past.truncated
+    # The largest seq a read takes is the largest bigint; one past it is refused before
+    # any store reads it.
+    top = await reads.handle_task_history(wire.TaskHistoryInput(**ask, since_seq=2**63 - 1))
+    assert top.found and top.events == []
+    with pytest.raises(pydantic.ValidationError) as refused:
+        wire.TaskHistoryInput(**ask, since_seq=2**63)
+    [error] = refused.value.errors()
+    assert (error["loc"], error["type"]) == (("since_seq",), "less_than_equal")
+
+
+@pytest.mark.asyncio
 async def test_inbox_list_and_policy_list(fake: FakeRepo) -> None:
     await _register(fake)
     await inboxes.handle_inbox_policy_set(
@@ -1434,8 +1629,73 @@ def test_a_made_up_task_id_reads_as_not_found_not_as_a_parse_error() -> None:
 async def test_fetch_task_and_history_skip_clickhouse_for_a_non_uuid() -> None:
     ch = StubCH()
     assert await repo.fetch_task(ORG, "nope", ch=ch) is None
-    assert await repo.task_history(ORG, "nope", ch=ch) == []
+    assert await repo.task_history(ORG, "nope", inbox="work", ch=ch) == []
     assert ch.execute_calls == [] and ch.insert_calls == []
+
+
+TASK = "3862f1e8-b0aa-485f-aa34-1dabf2668fc8"
+
+
+def _stored_events(*kinds: tuple[int, str]) -> RecordingCH:
+    """A ClickHouse holding one task's events in the inbox `work`, (seq, event) each,
+    that answers the history read (the inbox's, `seq > since`, by seq, up to its limit)
+    and the count of the inbox's created events at or before a seq."""
+    held = [{"org": ORG, "inbox": "work", "task_id": TASK, "seq": s, "event": e} for s, e in kinds]
+    ch = RecordingCH()
+
+    def created(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        mine = [r for r in held if r["inbox"] == params["inbox"]]
+        return [{"n": sum(r["event"] == "created" and r["seq"] <= params["seq"] for r in mine)}]
+
+    def page(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        after = [r for r in held if r["inbox"] == params["inbox"] and r["seq"] > params["since"]]
+        return after[: params["limit"]]
+
+    ch.on("SELECT count() AS n FROM loom.task_events", created)
+    ch.on("FROM loom.task_events", page)
+    return ch
+
+
+@pytest.mark.asyncio
+async def test_history_reads_after_since_seq_with_only_the_tasks_first_creation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Pages of a task's history, each read from the last seq of the one before, hold
+    what one read of the whole history holds: a second created event a backfill stored is
+    left out of every page, and a page that lost it is read on to its limit."""
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    held = [(1, "created"), (2, "accepted"), (3, "created"), (4, "claimed"), (5, "progress")]
+    ch = _stored_events(*held)
+    whole = await repo.task_history(ORG, TASK, inbox="work", ch=ch)
+    assert [r["seq"] for r in whole] == [1, 2, 4, 5]
+    [read] = ch.statements("FROM loom.task_events")
+    assert "seq > {since:UInt64}" in read.sql and read.params["since"] == 0
+    # The read keeps to the task's inbox, a prefix of the table's key with `org`.
+    assert "inbox = {inbox:String}" in read.sql and read.params["inbox"] == "work"
+    assert await repo.task_history(ORG, TASK, inbox="other", ch=ch) == []
+    # The first page lost seq 3 and read on from there to fill its limit.
+    ch.calls.clear()
+    first = await repo.task_history(ORG, TASK, inbox="work", limit=3, ch=ch)
+    assert [r["seq"] for r in first] == [1, 2, 4]
+    assert [s.params["since"] for s in ch.statements("FROM loom.task_events")] == [0, 3]
+    rest = await repo.task_history(ORG, TASK, inbox="work", since_seq=4, ch=ch)
+    assert [r["seq"] for r in [*first, *rest]] == [r["seq"] for r in whole]
+    # A page that starts past the first creation leaves out the second.
+    ch.calls.clear()
+    after = await repo.task_history(ORG, TASK, inbox="work", since_seq=2, ch=ch)
+    assert [r["seq"] for r in after] == [4, 5]
+    [count] = ch.statements("SELECT count() AS n")
+    assert count.params == {"org": ORG, "inbox": "work", "tid": TASK, "seq": 2}
+    # One that starts before the task's first event keeps its created event.
+    later = _stored_events(*((s + 10, e) for s, e in held))
+    from_before = await repo.task_history(ORG, TASK, inbox="work", since_seq=5, ch=later)
+    assert [r["seq"] for r in from_before] == [11, 12, 14, 15]
+    # A page that holds no created event asks no count.
+    ch.calls.clear()
+    assert [
+        r["seq"] for r in await repo.task_history(ORG, TASK, inbox="work", since_seq=3, ch=ch)
+    ] == [4, 5]
+    assert ch.statements("SELECT count() AS n") == []
 
 
 @pytest.mark.asyncio

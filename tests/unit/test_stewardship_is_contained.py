@@ -8,23 +8,28 @@ from pathlib import Path
 
 SERVER = Path(__file__).resolve().parents[2] / "server"
 
-# The modules that name the table: its repository and the handlers that call it, and
-# the erasure steps and census row that cover it.
+# The modules that name the table: its repository and the handlers that call it, the
+# erasure steps and census row that cover it, the label census's reason it carries no
+# label, and the instance export, which counts the assignments it leaves behind.
 _NAMES_THE_TABLE = {
+    "cli/instance_export.py",
     "memory/store/stewardship.py",
     "memory/app/stewardship.py",
     "erasure/store/census.py",
     "erasure/store/steps_ledgers.py",
+    "core/label_scope.py",
 }
 # The modules that import a stewardship module: the group's own, the registry that
 # lists its ops, the reminder, which counts the items that wait and writes a task,
 # `curator.status`, which reports the same counts to a namespace admin, the
 # worklist, which lists the items whose review waits for a person and serves no
-# content, and the schema-check handler and its rules, which read a target's head
+# content, the schema-check handler and its rules, which read a target's head
 # through the head readers (the rules name the `Head` type alone) and never a
-# stewardship state, and knowledge.list, whose `mine` filter and steward columns read
-# who should act, never a state.
+# stewardship state, knowledge.list, whose `mine` filter and steward columns read
+# who should act, never a state, and the instance export, which counts the assignments
+# it does not carry and reads no state.
 _IMPORTS_STEWARDSHIP = {
+    "cli/instance_export.py",
     "knowledge/app/list_living.py",
     "knowledge/app/schema_checks.py",
     "knowledge/domain/schema_checks.py",

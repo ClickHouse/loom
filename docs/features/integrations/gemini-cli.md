@@ -63,6 +63,11 @@ On a single-user server, prefer `gemini mcp add` without a header. The extension
 empty token still sends `Authorization: Bearer`. Open mode accepts that header and logs
 a warning for each request. A team server answers 401.
 
+The extension and both commands connect without saying which repository you work in. To
+bind the code tools to one, put an entry with the code-scope header in the project's
+`.gemini/settings.json`
+([bind a client to a repository](mcp-clients.md#bind-a-client-to-a-repository)).
+
 ## Add the code hook
 
 `loom install --client gemini` also installs Loom's code hook, unless you pass

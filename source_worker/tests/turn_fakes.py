@@ -4,15 +4,28 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Sequence
 from typing import Any, Literal
 
 import httpx
+from loom_source_worker.loom_client import DOCUMENT_TURNS
 from loom_source_worker.service_backend import Profile
 from loom_source_worker.sync_binding import SyncBinding
 from loom_source_worker.sync_types import Listed, Page, SourceReader, SyncDocument
 
 DIGEST = "d" * 64
+
+
+def closed(schema: Any) -> Any:
+    """`schema` with every object closed, so a field the op does not declare is refused."""
+    if isinstance(schema, list):
+        return [closed(item) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+    out = {key: closed(value) for key, value in schema.items()}
+    if "properties" in schema:
+        out["additionalProperties"] = False
+    return out
 
 
 class Loom:
@@ -27,8 +40,9 @@ class Loom:
         # How long a claimed turn lasts.
         self.turn_ends_in_s = 600
         self.fails: dict[str, Exception] = {}
-        # Every op that was sent, with its arguments.
+        # Every op that was sent, with its arguments, and each put_batch call's key.
         self.ops: list[tuple[str, dict[str, Any]]] = []
+        self.keys: list[str] = []
         # Set when a put arrives; a put then waits for `release`.
         self.put_arrived = asyncio.Event()
         self.release: asyncio.Event | None = None
@@ -36,6 +50,11 @@ class Loom:
         # out, as a build before them does.
         self.features: list[str] | None = None
         self.qualify: dict[str, Any] | None = None
+        # What a put of a file answers without its bytes, and the bytes of each upload.
+        self.probe_status = "upload_required"
+        self.uploaded: list[bytes] = []
+        # Every request the worker's HTTP client sent (`over_http`).
+        self.wire: list[httpx.Request] = []
 
     def sent(self, op: str) -> list[dict[str, Any]]:
         return [arguments for name, arguments in self.ops if name == op]
@@ -45,7 +64,9 @@ class Loom:
         if op in self.fails:
             raise self.fails[op]
 
-    async def claim(self, readers: list[str], digests: list[str]) -> dict[str, Any]:
+    async def claim(
+        self, readers: list[str], digests: list[str], kinds: Sequence[str] = DOCUMENT_TURNS
+    ) -> dict[str, Any]:
         self._record("claim", {"readers": readers, "profile_digests": digests})
         if self.due <= 0:
             return {"status": "none", "retry_after_s": self.retry_after_s}
@@ -81,12 +102,30 @@ class Loom:
         self._record("stored", arguments)
         return {"items": [], "next": ""}
 
-    async def put(self, arguments: dict[str, Any]) -> dict[str, Any]:
+    async def put(
+        self, arguments: dict[str, Any], *, timeout_s: float | None = None
+    ) -> dict[str, Any]:
         self._record("put", arguments)
         self.put_arrived.set()
         if self.release is not None:
             await self.release.wait()
+        if arguments.get("payload_kind") == "original" and not arguments.get("upload_id"):
+            return {"status": self.probe_status}
         return {"status": "stored", "source_uri": "source-doc:source-1:" + arguments["document_id"]}
+
+    async def put_batch(self, arguments: dict[str, Any], *, key: str) -> dict[str, Any]:
+        self._record("put_batch", arguments)
+        self.keys.append(key)
+        uri = "source-doc:source-1:"
+        stored = [
+            {"status": "stored", "source_uri": uri + e["document_id"]} for e in arguments["entries"]
+        ]
+        return {"results": stored}
+
+    async def upload(self, *, chunks: AsyncIterator[bytes], **named: Any) -> dict[str, Any]:
+        self._record("upload", named)
+        self.uploaded.append(b"".join([chunk async for chunk in chunks]))
+        return {"upload_id": f"{len(self.uploaded):08x}-0000-4000-8000-000000000000"}
 
     async def commit(self, arguments: dict[str, Any]) -> dict[str, Any]:
         self._record("commit", arguments)
@@ -103,6 +142,9 @@ def over_http(
     name and the request: a response it answers is sent in place of the op's."""
 
     async def serve(request: httpx.Request) -> httpx.Response:
+        loom.wire.append(request)
+        if request.url.path == "/v1/knowledge.upload":
+            return await _upload(loom, request)
         op = request.url.path.removeprefix("/v1/knowledge.source.worker.")
         refused = refuse(op, request) if refuse is not None else None
         if refused is not None:
@@ -111,11 +153,35 @@ def over_http(
         assert arguments.pop("org") == loom.org
         if op == "claim":
             answer = await loom.claim(arguments["readers"], arguments["profile_digests"])
+        elif op == "put_batch":
+            answer = await loom.put_batch(arguments, key=request.headers["Idempotency-Key"])
         else:
             answer = await getattr(loom, op)(arguments)
         return httpx.Response(200, json=answer)
 
     return httpx.MockTransport(serve)
+
+
+async def _upload(loom: Loom, request: httpx.Request) -> httpx.Response:
+    """A claim upload as the upload route takes it: the claim in its header, the rest in
+    the query, the file in the body."""
+    params, data = request.url.params, await request.aread()
+    assert params["org"] == loom.org and len(data) == int(request.headers["content-length"])
+
+    async def body() -> AsyncIterator[bytes]:
+        yield data
+
+    answer = await loom.upload(
+        namespace=params["namespace"],
+        source=params["source"],
+        claim=request.headers["x-loom-source-claim"],
+        filename=params["filename"],
+        content_type=params["content_type"],
+        sha256=params["sha256"],
+        size=len(data),
+        chunks=body(),
+    )
+    return httpx.Response(201, json=answer)
 
 
 def refusal(status: int, code: str, **detail: Any) -> httpx.Response:
@@ -128,6 +194,7 @@ class Pages:
     id to text, and refuses a profile without one."""
 
     budgeted = True
+    absence_retires = True
 
     def __init__(self, profile: Profile) -> None:
         documents = profile.config.get("documents")

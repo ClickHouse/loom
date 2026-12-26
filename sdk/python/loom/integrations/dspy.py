@@ -242,8 +242,8 @@ class LoomMemoryRetriever(_LoomRetriever):
         self.honour_abstain = honour_abstain
 
     def _call_kwargs(self, k: int) -> dict[str, Any]:
-        # Unpinned, a large top_k serves excerpts (above 15 by default)
-        # and drops each hit's explanation.
+        # Pinned: the stored clip with no ranking terms, whatever the namespace's
+        # search defaults, and from a server a release behind too.
         kwargs: dict[str, Any] = {"top_k": k, "bodies": "full", "explain": False}
         if self.search_tags:
             kwargs["tags"] = list(self.search_tags)

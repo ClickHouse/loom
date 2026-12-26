@@ -254,6 +254,10 @@ def test_overlay_keeps_what_the_agent_left_empty() -> None:
     out = sb.overlay_sections(prev, given)
     assert (out.goal, out.status, out.next_steps) == ("g", "done", ["x"])
     assert out.constraints == ["never y"] and out.decisions[0].why == "w"
+    unnamed, named = sb.BriefFile(role="notes"), sb.BriefFile(path="a.py")
+    first = sb.overlay_sections(prev, sb.BriefSections(files=[unnamed, named]))
+    assert first.files == [named]
+    assert sb.overlay_sections(first, sb.BriefSections(files=[unnamed])).files == [named]
 
 
 def test_deterministic_revision_reads_goal_status_files_rules_and_pointers() -> None:
@@ -454,10 +458,12 @@ class _MemCH:
             return {"n": len({r["revision"] for r in self.revisions if r["brief_key"] == p["key"]})}
         if "FROM loom.session_brief_revisions" in sql:
             assert "version > (" in sql
+            # A scope with nothing to leave out is the plain filter of the one namespace.
+            ns = p["ls_t0"]
             history = [
                 r
                 for r in self.revisions
-                if (r["org"], r["namespace"], r["brief_key"]) == (p["org"], p["ns"], p["key"])
+                if (r["org"], r["namespace"], r["brief_key"]) == (p["org"], ns, p["key"])
             ]
             last_delete = max(
                 (r["version"] for r in history if r["tombstoned_at"] is not None), default=0

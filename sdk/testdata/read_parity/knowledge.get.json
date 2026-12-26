@@ -19,6 +19,7 @@
       "ingested_from": "C0123ABCD/1796306640.000000",
       "source_channel_id": "C0123ABCD",
       "source_item_type": "slack_thread",
+      "source_created_at": "2026-12-03T14:04:00+00:00",
       "source_kind": "slack",
       "source_modified_at": "2026-12-03T14:09:00+00:00",
       "source_name": "chat",
@@ -34,6 +35,15 @@
     "content_sha256": "537ef897d45dc0aae355d9550ec32a2347ef4811af7f72251ce9e10d373a1f2e",
     "source_link": null,
     "source_modified_at": "2026-12-03T14:09:00+00:00",
+    "created_at": "2026-12-03T14:04:00+00:00",
+    "authority": "unrated",
+    "synced_from": {
+      "name": "chat",
+      "kind": "slack",
+      "document_id": "C0123ABCD/1796306640.000000",
+      "synced_at": "",
+      "uploaded_by": ""
+    },
     "properties": {},
     "text_owner": {
       "kind": "source",
@@ -76,11 +86,13 @@
       "participants": [
         {
           "name": "Monitor",
-          "email": null
+          "email": null,
+          "person": null
         },
         {
           "name": "Ana Lima",
-          "email": null
+          "email": null,
+          "person": "entity:person/u0123abcd"
         }
       ],
       "turns": [

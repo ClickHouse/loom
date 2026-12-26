@@ -14,9 +14,9 @@ from server.code.app.common import (
     tier_of,
 )
 from server.code.app.spans import code_span, set_code_span_attributes, span_attrs
+from server.code.app.symbol.not_found import SymbolNotFoundError
 from server.code.app.symbol.resolve import _resolve_symbols, _seed_ids_of
 from server.code.store.index import CodeRepo
-from server.core.errors import NotFoundError
 
 
 async def handle_code_examples(input: CodeExamplesInput) -> CodeExamplesOutput:
@@ -30,7 +30,7 @@ async def handle_code_examples(input: CodeExamplesInput) -> CodeExamplesOutput:
         seeds = await _resolve_symbols(repo, org, ns, symbol_id=input.symbol_id, name=input.name)
         span_attrs(sp, results=len(seeds), tier=tier_of(seeds))
     if not seeds:
-        raise NotFoundError(f"symbol not found: {input.name or input.symbol_id}")
+        raise SymbolNotFoundError(org, ns, name=input.name, symbol_id=input.symbol_id)
     seed_ids = _seed_ids_of(seeds)
     with code_span("examples.sites", seeds=len(seed_ids)) as sp:
         examples = await code_enrich.usage_examples(repo, org, ns, seed_ids, limit=input.top_k)

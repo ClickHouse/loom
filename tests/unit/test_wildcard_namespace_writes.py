@@ -210,6 +210,7 @@ def test_a_write_op_is_refused_on_star_unless_admitted_for_a_reason() -> None:
         "run.begin",
         "knowledge.source.add",
         "knowledge.source.worker_register",
+        "knowledge.ingest_retry",
         "inbox.register",
         "task.create",
         "memory.apply",
@@ -232,6 +233,7 @@ def test_a_snapshot_of_star_is_admitted() -> None:
     "name",
     [
         "knowledge.source.worker.put",
+        "knowledge.source.worker.put_batch",
         "knowledge.source.worker.stored",
         "knowledge.source.worker.commit",
         "knowledge.source.worker.renew",

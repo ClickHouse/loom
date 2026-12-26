@@ -154,12 +154,14 @@ async def _checks(org: str, ns: str, **kw: Any) -> Any:
     from server.knowledge.app.document_checks import SOURCE_OP, run_checks
 
     withheld = await copy_freshness.withheld(org, [ns])
-
-    async def hides(source_uri: str) -> bool:
-        return withheld.hides(ns, source_uri)
-
     marks = marks_read.MarkNamespaces(org, op=SOURCE_OP)
-    return await run_checks(org, ns, hides=hides, mark_namespaces=marks, **kw)
+    return await run_checks(
+        org,
+        ns,
+        named=lambda uris: copy_freshness.kept(withheld, org, ns, uris),
+        mark_namespaces=marks,
+        **kw,
+    )
 
 
 def _count(out: Any, code: str) -> int:

@@ -38,6 +38,23 @@ DEPRECATIONS: tuple[Deprecation, ...] = (
         2,
         "`extraction` holds the extraction report; `coverage` becomes the shared coverage block.",
     ),
+    Deprecation(
+        "memory.search",
+        "explain",
+        "input",
+        "changed",
+        1,
+        "`explain: true` keeps each hit's explanation; an unset `explain` is off at every `top_k`.",
+    ),
+    Deprecation(
+        "memory.search",
+        "bodies",
+        "input",
+        "changed",
+        1,
+        '`bodies: "excerpt"` keeps the excerpt tier; an unset `bodies` serves the write-time '
+        "clip at every `top_k`.",
+    ),
 )
 
 

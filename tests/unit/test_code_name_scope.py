@@ -50,6 +50,12 @@ def test_qualified_name_class_reads_the_scope() -> None:
         ns.qualified_name_class("FormatStringHelperImpl::FormatStringHelperImpl<Args...>")
         == ns.NATIVE
     )
+    # a top-level file's scope names the top level `/` before its stem: a script scope, as a
+    # nested file's is; the top level alone holds no `.`, and a `/` past it is a path's
+    assert ns.qualified_name_class("/.app::Session#open") == ns.SCRIPT
+    assert ns.qualified_name_class("/.App::App::Run") == ns.SCRIPT
+    assert ns.qualified_name_class("/::var.region") == ns.NATIVE
+    assert ns.qualified_name_class("/.src/IO/x.cpp::f") == ns.NATIVE
 
 
 def test_language_class_covers_the_graphed_languages_only() -> None:

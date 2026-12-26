@@ -1,7 +1,8 @@
 """What a copy rule does with one source memory: the rows it never copies, and what
 the destination's rows at the key make of the rest. One test a cell of the outcome
 table and one an exclusion code; each fails when its case answers another status or
-code."""
+code. The label check of a promotion and a move to a team, whose copy carries no label,
+is tested here too."""
 
 from __future__ import annotations
 
@@ -11,10 +12,13 @@ from typing import Any
 
 import pytest
 
+from server.core.errors import LabelledCopyRefusedError
 from server.memory.domain.copy_outcome import Outcome, destination_outcome, source_exclusion
+from server.memory.domain.labels import refuse_labelled_copy
 
 NOW = datetime(2030, 1, 1, 12, 0, 0)
-SOURCE_NS, SOURCE_ID, COPY_ID = "alice-notes", "11111111-1111-1111-1111-111111111111", "c0py"
+SOURCE_NS, DEST_NS = "alice-notes", "team-notes"
+SOURCE_ID, COPY_ID = "11111111-1111-1111-1111-111111111111", "c0py"
 SAME, OTHER = "a" * 64, "b" * 64
 
 
@@ -264,6 +268,38 @@ def test_a_copy_is_never_copied() -> None:
     assert source_exclusion(row, now=NOW) == "is_a_copy"
 
 
+LABELLED = {
+    # Stored in the source's derived shadow.
+    "shadow": {"namespace": f"{SOURCE_NS}~derived"},
+    "label_set": {"label_set_id": 7},
+    "entries": {"input_namespaces": ["r1#0"]},
+    # A removal of another namespace, which the destination's summary does not list.
+    "removal": {"reach_removed": ["finance#0:everyone"]},
+    # A removal of the destination itself: no reader of it needs one, and the copy would
+    # carry it, so the destination would refuse a snapshot and an export.
+    "removal_of_destination": {"reach_removed": [f"{DEST_NS}#2:everyone"]},
+}
+
+
+@pytest.mark.parametrize("fields", LABELLED.values(), ids=LABELLED.keys())
+def test_a_row_a_copy_would_serve_wider_is_refused(fields: dict[str, Any]) -> None:
+    """Stored in the destination, the copy would be served to readers the row is not, or
+    carry a label column into a namespace that holds none. A rule copies it with a label
+    of its own (`labels.label_for_copy`)."""
+    row = source(**fields)
+    with pytest.raises(LabelledCopyRefusedError):
+        refuse_labelled_copy(row, "memory.move_to_team", into=DEST_NS)
+    assert source_exclusion(row, now=NOW) is None
+
+
+def test_a_copy_into_the_row_s_own_namespace_keeps_its_removals() -> None:
+    """Any removal when the copy stays in the row's own namespace, whose summary tests it,
+    a removal of that namespace included. `derived_from_run` alone no read checks."""
+    for removal in ("finance#0:everyone", f"{SOURCE_NS}#2:everyone"):
+        refuse_labelled_copy(source(reach_removed=[removal]), "memory.move_to_team", into=SOURCE_NS)
+    refuse_labelled_copy(source(derived_from_run="run-1"), "memory.move_to_team", into=DEST_NS)
+
+
 def test_the_first_exclusion_that_applies_names_the_row() -> None:
     """In the table's order: review, liveness, sensitivity, redaction, type, lineage."""
     every = {
@@ -275,7 +311,13 @@ def test_the_first_exclusion_that_applies_names_the_row() -> None:
         "memory_type": "profile",
         "cross_promoted_from_namespace": "bob-notes",
     }
-    order = ["pending_review", "not_served", "sensitive", "redacted", "type_not_copied"]
+    order = [
+        "pending_review",
+        "not_served",
+        "sensitive",
+        "redacted",
+        "type_not_copied",
+    ]
     cleared: list[dict[str, Any]] = [
         {"status": "active", "requires_review": False},
         {"expires_at": None},

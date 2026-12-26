@@ -20,8 +20,8 @@ from server.memory.api.models_bulk import (
 )
 from server.memory.app import pipeline
 from server.memory.app.pipeline_state import WorkflowState
-from server.memory.domain.refusals import fingerprint
 from server.memory.store import refusals
+from tests.unit.test_memory_refusals import _Policy
 
 pytestmark = pytest.mark.deleted_value_check
 
@@ -29,12 +29,13 @@ DELETED = "The retired phrase is copper lark"
 TEA = ("user_tea", "User drinks green tea.")
 
 
-class DeletedValues:
-    """The refusal policy of one scope: the fingerprints its deletions left, and the
-    (scope_type, scope_value) of each unfinished erasure in the organization."""
+class DeletedValues(_Policy):
+    """The refusal policy of one scope (`_Policy`), the (scope_type, scope_value) of each
+    unfinished erasure in the organization, and how many times the write fence read the
+    policy."""
 
     def __init__(self, *values: Any, erasures: Sequence[tuple[str, str]] = ()) -> None:
-        self.patterns = {p for value in values for p in fingerprint(value)}
+        super().__init__(*values)
         self.erasures = list(erasures)
         self.reads = 0
 
@@ -43,14 +44,12 @@ class DeletedValues:
     ) -> list[dict[str, Any]]:
         if "memory_refusals" not in sql:
             return []
-        params = params or {}
-        if "SELECT DISTINCT" in sql:
+        rows = await super().query_all(sql, params or {})
+        if "erasure_requests" in sql:
+            # The fence's policy read, which lists the unfinished erasures beside the sizes.
             self.reads += 1
-            units = {u for kind, u, _ in self.patterns if kind == "literal" and u <= params["max"]}
-            return [
-                {"units": u, "erasure_type": "", "erasure_value": ""} for u in sorted(units)
-            ] + [{"units": -1, "erasure_type": t, "erasure_value": v} for t, v in self.erasures]
-        return [{"found": 1}] if self.patterns.intersection(params["candidates"]) else []
+            rows += [{"units": -1, "erasure_type": t, "erasure_value": v} for t, v in self.erasures]
+        return rows
 
 
 class _Write:
@@ -103,8 +102,8 @@ async def test_a_fact_whose_value_its_writer_deleted_is_skipped_and_the_rest_are
     monkeypatch: pytest.MonkeyPatch, write: _Write
 ) -> None:
     """The deleted value and a sentence that contains it are listed, ahead of the entry
-    bulk_set refused. One read finds a deletion in the batch, then reads by halves find
-    each deleted fact (`refusals.refused_rows`)."""
+    bulk_set refused. The fence's read finds a deletion in the batch, then one batch of
+    reads names each deleted fact (`refusals.refused_rows`)."""
     ch = _policy(monkeypatch, DELETED)
     write.blacklisted = {"user_snack"}
     state = await pipeline._step_bulk_write(
@@ -123,21 +122,29 @@ async def test_a_fact_whose_value_its_writer_deleted_is_skipped_and_the_rest_are
         {"memory_key": "note", "verdict": "forgotten"},
         {"memory_key": "user_snack", "verdict": "blacklisted"},
     ]
-    # The batch, its first half, that half's two facts, and its second half.
-    assert ch.reads == 1 + 1 + 2 + 1
+    # The fence's policy read and its candidates, then the sizes and the candidates of
+    # the four facts.
+    assert (ch.reads, len(ch.sent)) == (1, 4)
 
 
-async def test_the_batch_is_read_by_halves_not_once_per_fact(
-    monkeypatch: pytest.MonkeyPatch, write: _Write
+@pytest.mark.parametrize("deleted", [1, 3, 8])
+async def test_the_deleted_facts_of_a_batch_are_named_in_the_same_reads_however_many_they_are(
+    monkeypatch: pytest.MonkeyPatch, write: _Write, deleted: int
 ) -> None:
-    """Of eight facts with one deleted, the batch is read once, then by halves down to
-    that fact: 7 reads, where one read per fact would take 9."""
+    """Of eight facts, one, three or all deleted: the fence reads the policy once for the
+    batch, and the deleted facts are named in two more statements, where a read per fact
+    would take nine policy reads."""
     ch = _policy(monkeypatch, DELETED)
-    facts = [("phrase", DELETED)] + [(f"user_fact_{i}", f"User fact number {i}.") for i in range(7)]
+    facts = [
+        (f"user_fact_{i}", f"{DELETED} {i}" if i < deleted else f"User fact number {i}.")
+        for i in range(8)
+    ]
     state = await pipeline._step_bulk_write(_state(*facts), {})
-    assert write.calls == [[key for key, _ in facts[1:]]]
-    assert state.refused == [{"memory_key": "phrase", "verdict": "forgotten"}]
-    assert ch.reads == 7
+    assert write.calls == ([[key for key, _ in facts[deleted:]]] if deleted < 8 else [])
+    assert state.refused == [
+        {"memory_key": key, "verdict": "forgotten"} for key, _ in facts[:deleted]
+    ]
+    assert (ch.reads, len(ch.sent)) == (1, 4)
 
 
 async def test_a_capture_whose_every_fact_was_deleted_writes_nothing_and_lists_them(
@@ -160,7 +167,7 @@ async def test_a_capture_with_no_deleted_value_is_written_after_one_policy_read(
         _state(TEA, ("user_snack", "User eats salted almonds.")), {}
     )
     assert write.calls == [["user_tea", "user_snack"]]
-    assert state.refused == [] and ch.reads == 1
+    assert state.refused == [] and (ch.reads, len(ch.sent)) == (1, 2)
 
 
 @pytest.mark.parametrize(

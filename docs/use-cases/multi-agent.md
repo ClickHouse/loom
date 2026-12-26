@@ -117,7 +117,7 @@ before relying on the deployment for team work.
    false. Follow [check a lesson after a code edit](memory-linked-to-code.md#check-a-lesson-after-a-code-edit).
    Treat the agent's reported completion separately from review and CI results.
 6. **Record the outcome.** Correct an outdated claim at the same memory key. Record which
-   memories each run relied on and close the run once, following the [run and procedure reporting rules](autonomous-agents.md#check-one-agent-task).
+   memories each run used and close the run once, following the [run and procedure reporting rules](autonomous-agents.md#check-one-agent-task).
    Keep failed checks and unresolved questions with the handoff.
 
 The [Python software-factory reference](https://github.com/ClickHouse/loom/tree/main/sdk/python/examples#software_factory_memorypy)
@@ -126,7 +126,7 @@ Start with its indexed public repository and review-inbox setup.
 
 ### Check the handoff output
 
-In a run against an authenticated Loom server with [development providers](../development/local-development.md#fake-providers),
+In a run against an authenticated Loom server with [development providers](../development/local-development.md#stock-providers),
 the implementation and review agents use separate credentials to read the same
 [indexed source revision](https://github.com/pallets/itsdangerous/blob/672971d66a2ef9f85151e53283113f33d642dabd/src/itsdangerous/serializer.py#L309-L320).
 The reviewer retrieves the implementation agent's lesson, compares the returned function

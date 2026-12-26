@@ -17,6 +17,7 @@ from server.settings import settings
 from server.transport import http as http_mod
 from server.transport import mcp_call, mcp_outcome
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.code_fixtures import configure_repositories, repo_config
 
 INPUTS = {
     "code.symbol": {"name": "Parser.parse"},
@@ -177,11 +178,12 @@ def test_an_auth_disabled_request_keeps_the_deployment_identity(
 
 @pytest.mark.parametrize("namespace", [None, "code-repo"])
 def test_the_header_never_replaces_an_explicit_namespace(
-    transport: Any, namespace: str | None
+    transport: Any, monkeypatch: pytest.MonkeyPatch, namespace: str | None
 ) -> None:
     from server.code.domain.scope import reset_code_scope, set_code_scope
 
     client, seen = transport
+    configure_repositories(monkeypatch, repo_config(org="acme", namespace="code-repo"))
     body = {"name": "Parser.parse"}
     if namespace:
         body["namespace"] = namespace

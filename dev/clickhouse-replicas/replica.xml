@@ -1,0 +1,33 @@
+<clickhouse>
+    <!-- A replica of shard 01: REPLICA is its host name, the replica macro and the host
+         the other replicas fetch its parts from. -->
+    <zookeeper>
+        <node>
+            <host>keeper-1</host>
+            <port>9181</port>
+        </node>
+        <node>
+            <host>keeper-2</host>
+            <port>9181</port>
+        </node>
+        <node>
+            <host>keeper-3</host>
+            <port>9181</port>
+        </node>
+    </zookeeper>
+    <macros>
+        <shard>01</shard>
+        <replica from_env="REPLICA" />
+    </macros>
+    <interserver_http_host from_env="REPLICA" />
+    <keeper_map_path_prefix>/keeper_map_tables</keeper_map_path_prefix>
+    <!-- The login of the cluster a Replicated database makes under its own name, which
+         Loom reads every replica through: CREATE DATABASE ... ENGINE = Replicated(...)
+         SETTINGS collection_name = 'replicas'. -->
+    <named_collections>
+        <replicas>
+            <cluster_username>loom</cluster_username>
+            <cluster_password>loomdev</cluster_password>
+        </replicas>
+    </named_collections>
+</clickhouse>

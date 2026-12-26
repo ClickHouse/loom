@@ -18,7 +18,6 @@ itself stays out of it.
 
 from __future__ import annotations
 
-import hashlib
 import json
 from datetime import datetime
 from typing import Any
@@ -110,7 +109,12 @@ async def handle_namespace_guide_set(input: NamespaceGuideSetInput) -> Namespace
         # An end user's personal collection needs no guide, and only their user
         # erasure removes it.
         raise ValidationError("a personal collection (col-me-…) has no guide")
-    await refuse_non_person(input.org, input.namespace, text=review_policy.GUIDE_REVIEW_REQUIRED)
+    await refuse_non_person(
+        input.org,
+        input.namespace,
+        text=review_policy.GUIDE_REVIEW_REQUIRED,
+        writer_text=review_policy.GUIDE_ADMIN_REQUIRED,
+    )
     if not _every_replica_erases_guides():
         raise OverloadedError(
             "not every replica serves namespace guides yet; retry once the rollout is done",
@@ -176,14 +180,14 @@ async def current_guide(org: str, namespace: str) -> NamespaceGuideGetOutput:
 
 
 def guide_audit_subject(input: NamespaceGuideSetInput, response: dict[str, Any]) -> dict[str, Any]:
-    """What a save's audit row records, never the text, summary or note: what it
-    was made from, the text's length and hash, and whether it wrote a revision."""
+    """What a save's audit row records, never the text, summary or note, nor a hash of
+    the text, which would confirm a guess of a short one: what it was made from, the
+    text's length, and whether it wrote a revision."""
     return {
         "org": input.org,
         "namespace": input.namespace,
         "expected_revision": input.expected_revision,
         "chars": len(input.content),
-        "content_sha256": hashlib.sha256(input.content.encode()).hexdigest(),
         "written": bool(response["written"]),
         "conflict": bool(response["conflict"]),
         "revision": int(response["revision"]),
