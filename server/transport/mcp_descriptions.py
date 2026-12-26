@@ -216,7 +216,8 @@ CONTEXT_FIELD_DESCRIPTIONS: dict[tuple[str, str], str] = {
     ),
     ("loom_fetch", "lines"): "Only these lines of the text, from 1, both ends included.",
     ("loom_fetch", "fresh"): (
-        "Also read each document from its source now, into fresh, never stored; default false."
+        "Also read each document from its source now, or run an entity's live operation, "
+        "into fresh, never stored; default false."
     ),
     ("loom_fetch", "revision"): "The document as it was at this published revision (1, 2, ...).",
     ("loom_fetch", "fields"): (

@@ -5,10 +5,12 @@ only the others reach the embedder, in one call.
 The key is the sha256 of the embedding input (`chunking.embed_input_digest`), the chunk
 row's `embed_input_sha256`, read under the write's own org, namespace, model and width: no
 namespace, org or model reuses another's vector, and a retired, erased or held chunk's
-vector is never read. The lookup reads first the write's own addresses that hold a
-document, which answers a re-send, a revision, an edit and a re-chunk, then the namespace
-for the few inputs still missing (a text moved to another address), where that read stays
-under `chunks.PROBE_ROWS_READ`. In a mirror, the first read also takes the copies the
+vector is never read. The vectors are read from the namespace's coded copy, and from the
+chunks of a readable shadow, which has none (`vector_copy.holds`).
+The lookup reads first the write's own addresses that hold a document, which answers a
+re-send, a revision, an edit and a re-chunk, then the namespace for the few inputs still
+missing (a text moved to another address), where that read stays under
+`vector_copy.PROBE_ROWS_READ`. In a mirror, the first read also takes the copies the
 namespace's other mirrored sources keep of the write's items, whatever the number of inputs
 missing, so a later source's copy of an item reuses an earlier copy's vectors. A lookup
 that fails embeds what it did not find, as a write with nothing stored does.
@@ -26,11 +28,12 @@ from typing import TYPE_CHECKING, Literal
 from server.core.error_summary import error_summary
 from server.core.naming import is_mirror_name
 from server.knowledge.app import dependency_holds
+from server.knowledge.domain import vector_copy
 from server.knowledge.domain.chunking import embed_input_digest
 from server.knowledge.domain.sources import same_address_copies
-from server.knowledge.store import chunks as chunks_repo
 from server.knowledge.store import mirrors as mirrors_repo
 from server.knowledge.store import source_access as access_repo
+from server.knowledge.store import vector_copy as copy_repo
 from server.observability import metrics
 
 if TYPE_CHECKING:
@@ -150,18 +153,23 @@ async def _lookup(
     found: dict[str, list[float]] = {}
     failed = False
     try:
+        # A readable shadow keeps its chunks' vectors; every other namespace's are its copy's.
+        from_copy = vector_copy.holds(namespace)
         listed = set(source_uris)
         if copies_of and is_mirror_name(namespace):
-            # The other sources' copies sort beside the write's own address: the granules
-            # of one key range, read in the one statement.
+            # The other sources' copies are read in the statement of the write's own
+            # address: in the chunks they sort beside it, in the copy its address bloom
+            # filter finds them.
             listed.update(same_address_copies(copies_of, await _registrations(org, namespace)))
         if listed:
-            found = await chunks_repo.vectors_by_input(
-                org, namespace, model, dim, wanted, source_uris=sorted(listed)
+            found = await copy_repo.vectors_by_input(
+                org, namespace, model, dim, wanted, from_copy=from_copy, source_uris=sorted(listed)
             )
         missing = [d for d in wanted if d not in found]
         if 0 < len(missing) <= PROBE_MAX:
-            found |= await chunks_repo.vectors_by_input(org, namespace, model, dim, missing)
+            found |= await copy_repo.vectors_by_input(
+                org, namespace, model, dim, missing, from_copy=from_copy
+            )
     except Exception as e:  # noqa: BLE001 — a lookup that cannot answer embeds what it did not find
         failed = True
         log.warning(

@@ -71,7 +71,9 @@ class AssistantSettings(BaseModel):
     assistant_enabled: bool = False
     # Model turns, including the final answer; tool calls share a separate total bound.
     assistant_max_steps: int = Field(default=8, ge=1, le=32)
-    # Total host-context and model-selected tool calls allowed in one answer.
+    # Total host-context and model-selected tool calls allowed in one answer: each call
+    # of a live.query request counts as one, and so does a request refused before it is
+    # sent.
     assistant_max_tool_calls: int = Field(default=16, ge=1, le=64)
     # UTF-8 bytes of the complete context, tools and messages included.
     assistant_max_context_bytes: int = Field(default=100000, ge=4096, le=1000000)
@@ -93,6 +95,9 @@ class AssistantSettings(BaseModel):
     # workers' count times this); bounds how far answers that each passed the cap check
     # can overshoot it.
     assistant_concurrent_answers: int = Field(default=2, ge=1, le=50)
+    # Namespaces one answer reads, the home namespace included; more is refused
+    # (VALIDATION_FAILED, reason namespaces_over_limit), never cut.
+    assistant_max_namespaces: Annotated[int, LIVE] = Field(default=16, ge=1, le=100)
     # USD reservation ceiling per answer. Unknown usage retains the reserved cost
     # as an estimate; real unpriced models are refused before a send. Zero refuses calls.
     assistant_answer_ceiling_usd: float = Field(default=0.10, ge=0, le=10)
@@ -140,6 +145,12 @@ class AssistantSettings(BaseModel):
     answer_judge_max_input_tokens: Annotated[int, LIVE] = Field(
         default=32_000, ge=1_000, le=200_000
     )
+    # Characters one answer-feedback note may hold; a longer note is refused (422), never
+    # cut, and 0 refuses every note.
+    answer_feedback_note_chars: Annotated[int, LIVE] = Field(default=2000, ge=0, le=8000)
+    # Days an answer's record and its labels are kept: stamped on each row when written,
+    # and reads also drop rows older than the current value.
+    answer_feedback_retention_days: Annotated[int, LIVE] = Field(default=365, ge=1, le=3650)
 
 
 # ===== Auth ===================================================================
@@ -3489,7 +3500,6 @@ class KnowledgeSettings(BaseModel):
     # Builds of a vector index that has never been ready running at once in the
     # deployment, 1 to 32, as each index's pass counts them when it begins; the others
     # wait as `queued`, oldest first. A rebuild that drops copies of rows takes no slot.
-    # Each namespace's copy back-fill into the coded copy takes one until it is ready.
     vector_index_builds_in_flight: Annotated[int, LIVE] = Field(default=2, ge=1, le=32)
     # Of those, builds of one org at once, 1 to 32.
     vector_index_builds_in_flight_per_org: Annotated[int, LIVE] = Field(default=1, ge=1, le=32)
@@ -3540,9 +3550,8 @@ class KnowledgeSettings(BaseModel):
     # build's recall check raises it for the namespace.
     vector_ivf_codes_multiplier: Annotated[int, LIVE] = Field(default=50, ge=1, le=100)
     # The scan threshold of documents, 10,000 to 50,000,000: rows of one namespace past
-    # which its `ivf` coded copy is clustered and an `ivf` read's probes are cut to it,
-    # and the copy back-fill of an `hnsw` namespace trains its centroids first; also the
-    # most rows of the coded copies one search reads whole.
+    # which its `ivf` coded copy is clustered and an `ivf` read's probes are cut to it;
+    # also the most rows of the coded copies one search reads whole.
     vector_method_threshold_documents: Annotated[int, LIVE] = Field(
         default=2_200_000, ge=10_000, le=50_000_000
     )
@@ -4219,7 +4228,8 @@ class KnowledgeSettings(BaseModel):
     # namespace registers, 16 to 4,096; a new one past it is refused with 422 `relations_max`.
     knowledge_relations_max: Annotated[int, LIVE] = Field(default=256, ge=16, le=RELATIONS_CEILING)
     # The most typed attributes one relation declares, 1 to 64; more is refused with 422
-    # `relation_attributes_max`.
+    # `relation_attributes_max`. Also the most a link of a relation with an attribute
+    # family (`member_of`'s `field.*`) carries; a board's fields past it are left off.
     knowledge_relation_attributes_max: Annotated[int, LIVE] = Field(
         default=16, ge=1, le=RELATION_ATTRIBUTES_CEILING
     )
@@ -4303,8 +4313,14 @@ class KnowledgeSettings(BaseModel):
     # rest are dropped and counted under their rule (`cap`).
     knowledge_facets_per_item_max: Annotated[int, LIVE] = Field(default=64, ge=8, le=1_024)
     # Commits a github pull request is aliased by (merge and head first), 1 to 5,000; each
-    # 100 past the first costs one more GraphQL query, and the rest count as `commits_omitted`.
+    # 100 past the first 100 costs one more GraphQL query, and the rest count as
+    # `commits_omitted`. A change derives no stored pull request again: each takes the new
+    # bound at its next write.
     knowledge_change_alias_commits_max: Annotated[int, LIVE] = Field(default=50, ge=1, le=5_000)
+    # The boards a github source reads at most, 1 to 500, selected on its repository items;
+    # an add or update past it is refused with 422 `BOARDS_MAX`, and proposals past the
+    # room selection leaves are counted, not listed.
+    knowledge_boards_per_source_max: Annotated[int, LIVE] = Field(default=50, ge=1, le=500)
     # The facet rules one source profile declares, 1 to 2,048; a profile past it is
     # refused with 422 `facet_rules_max`.
     knowledge_facet_rules_per_source_max: Annotated[int, LIVE] = Field(
@@ -8752,9 +8768,10 @@ class StorageSettings(BaseModel):
     # so one org's backlog delays only itself.
     retention_restamp_pairs_per_org: Annotated[int, LIVE] = Field(default=10_000, ge=1)
     # Seconds between the restamp runs of a table restamped by rewriting its parts
-    # (memory_embeddings and chunks, a table without the block-number columns, or every
-    # table where lightweight updates are off); one such run does the daily and the hold
-    # work together.
+    # (memory_embeddings, chunks and chunk_ivf, a table without the block-number
+    # columns, every table where lightweight updates are off, and every table on
+    # ClickHouse 26.12 and later, which refuses a lightweight update of a column a TTL
+    # reads); one such run does the daily and the hold work together.
     retention_restamp_rewrite_interval_s: Annotated[int, LIVE] = Field(default=604_800, ge=86_400)
     # Seconds between the hold restamps of a table, which restamp the namespaces whose
     # retention was lengthened and empty its hold list. One starts early, never within
@@ -9629,6 +9646,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # One agent answer: a model turn per tool call (measured p95 10.7 s, at most 15 s
     # over the deployed qualification).
     "assistant.ask": 30000,
+    # A keyed read of the answer row, the labeler's checks and one insert.
+    "assistant.feedback.submit": 400,
     "audit.list": 200,
     # A page of read receipts: the narrow columns of the months its window touches, and
     # the wide columns of the rows it returns.
@@ -10295,6 +10314,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # namespaces, run concurrently. Not measured.
     "knowledge.source.list_org": 800,
     "knowledge.source.live": 8000,
+    # About twenty sequential statements: the sources, their states and the mirror, the
+    # caller's access plan, the stored-link reads, the heads of each namespace, and the
+    # keep-out entries, removal records, exclusion lists, unread rows and copy stamps of
+    # the shown addresses; on a mirror, the copy stream, read until each link has 17
+    # admitted copies, and one access check per 64 of its rows. Not measured.
+    "knowledge.source.locate": 2000,
     # Two reads of the state, the plan of the items past the new cut-off (at most 200,000
     # addresses), the decision counts of at most 5,000 of them and the preview hash in a
     # thread; a confirm adds up to 10 keyed statements under the sources lease, the
@@ -11151,6 +11176,20 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # "namespaces": precedents of named namespaces too, one more search a namespace, run
     # side by side. Not measured.
     "decision.precedents": {"namespaces": 1200},
+    # "addresses": a decision on two entity addresses, or a revoke of one. In turn: the
+    # fleet and link gates, the namespace's entity kinds, the pair's records and rows, the
+    # aliases two records own, the reader's link scope, up to 1,001 mention rows with their
+    # heads and visibility, then two resolutions of those links side by side (an alias, a
+    # key and a decision read per kind, a context read and a suggestion read); a commit
+    # adds the audit row, the identity key, the decision row, its alias and the suggestion
+    # row. Not measured.
+    "entity.decide": {"addresses": 1000},
+    # "addresses": the history of one entity address: the caller's admin reach, the
+    # namespace's decision window, a page of its decisions beside the suggestions naming
+    # it, the decisions in force on those, and their ends' views (one record read per
+    # kind, the items mentioning a name-only end with their heads and visibility). Not
+    # measured.
+    "entity.history": {"addresses": 600},
     # "anchored": a write whose anchors were resolved on a repository's code index: the
     # parse, the reads of the parse record, the stored anchors and the index, and one
     # insert per table, on top of the write. Not measured.

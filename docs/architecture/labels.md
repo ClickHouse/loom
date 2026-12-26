@@ -1010,12 +1010,15 @@ on a stable op (`memory.set`), and on every op until every live replica records 
 reads (`run_reads.gate`): until then no read is recorded, so an empty record proves
 nothing. A refusal that names a `setting` is never stored this way. Such a write answers
 `label_checked: false` with `label_unchecked_reason: "derivation_required"`, and once
-stored is counted (`loom.write.derivation_missing`). `labels: []` after a recorded read
-stays refused on every op. A record, label state, grant or item that cannot be read
-refuses the write 503 `BACKEND_UNAVAILABLE` with reason `derivation_pending`, retryable
-after 5 seconds. A person's run that lost reads refuses it with the same reason, but only
-a new run passes it: it sends no `Retry-After` and is classed `configuration`, so no SDK
-resends it.
+stored is counted (`loom.write.derivation_missing`). Every stable op that labels what it
+stores is pinned at contract 1, and the deprecation table announces that contract 2 refuses
+such a write on those ops once every live replica records runs' reads, and drops
+`label_unchecked_reason` ([stable contracts](../reference/operations.md#stable-contracts)).
+`labels: []` after a recorded read stays refused on every op. A record, label state, grant
+or item that cannot be read refuses the write 503 `BACKEND_UNAVAILABLE` with reason
+`derivation_pending`, retryable after 5 seconds. A person's run that lost reads refuses it
+with the same reason, but only a new run passes it: it sends no `Retry-After` and is
+classed `configuration`, so no SDK resends it.
 
 For a bot, the label reads one statement for each level of its run's chain and one for its
 token run, without the run's begin row or incomplete markers. A person's write into a
@@ -1237,13 +1240,14 @@ carry its head's label:
   `conversation_threads` (and its Postgres twin), is written with `label_set_id = 0` and
   the sorted union of its sources' removals (`labels.removals_of`). The conversation
   titler titles a thread from its plain turns and stores their removals on the thread. An
-  item's links, facets and derivation record (`item_links`, `document_facets`,
-  `item_derivations`) copy the owner document head's label columns, its set id included,
-  tombstones too, so a shadow owner's rows carry its set id; `item_link_ends` takes them
-  through its view, and a source removal's facet tombstone takes them from the item's
-  record, since the item-keyed facet copy holds none. An owner whose head took other label
-  columns since its record was written writes its links and facet values again. These
-  seven tables are the `carries_removals` tables.
+  item's links, a board listing's among them, facets and derivation record (`item_links`,
+  `document_facets`, `item_derivations`) copy the owner document head's label columns, its
+  set id included, tombstones too, so a shadow owner's rows carry its set id;
+  `item_link_ends` takes them through its view, and a source removal's facet tombstone
+  takes them from the item's record, since the item-keyed facet copy holds none. An owner
+  whose head took other label columns since its record was written writes its links and
+  facet values again, and a board listing writes again a member link whose owner's label
+  columns changed. These seven tables are the `carries_removals` tables.
 - Until every live build runs `label_scope.DERIVED_LABEL_MIGRATION`, an owner document that
   is a shadow row or carries a label set or removals derives no link, facet or record: the
   rows its source wrote are tombstoned and its record reads `pending`, so the sync's
@@ -1415,9 +1419,9 @@ hold as a proposal, or that sends `proposed`, is refused 403 `review_required` f
 same reason. A document at the address the caller is not served is written over as none,
 and the reply's `chunks_superseded` counts none of its chunks.
 No index is built, and no method, cluster or copy kept, for a shadow: `state.write_build`,
-`write_method` and `write_slot` refuse one, a chunk write takes no copy row of a shadow's
-chunk (`vector_copy.holds`) and the copy back-fill walks no shadow, so no index, cluster
-or copy holds its rows. A shadow is searched by scan: a knowledge search that reads a
+`write_method` and `write_slot` refuse one, and a chunk write takes no copy row of a
+shadow's chunk (`vector_copy.holds`), which keeps its own vector, so no index, cluster or
+copy holds its rows. A shadow is searched by scan: a knowledge search that reads a
 target through its index, clusters or copy, whose statements name no shadow, scans the
 target's readable shadow beside it (`search._shadow_scan`), and one that scans the target
 reads its shadow in the same statement, so each shadow chunk is ranked once. A search
@@ -2072,21 +2076,22 @@ its parse, turn map, held values, anchors, datasets, extractor audit samples and
 copies. A version that shares its revision with one that stays holds that one's text,
 which stays. Each version's rows of `loom.documents` go last, since a rerun reads the
 versions from them. A document a hold covers stays, with a `label_reached` wait row of the
-erasure whose `decision_keys` name the versions the step would take (`version:<n>`; such a
-row names no decision). A derived shadow holds no hold of its own: every target of its
-target's holds keeps its documents, here as in the target's own erasure
-([legal holds](legal-holds.md)). Once no hold keeps the document, the release leg reads
-its stored versions and takes the named ones (`label_reach.release_reached`): the whole
-document when no other version is stored, and the named versions alone when it was written
-again during the hold, since the release cannot judge a version the step never read; a
-version written after the release's read goes with a whole document. Their vector copies
-go at the leg's index rebuild, which keeps the row waiting until they are gone, as for
-every other runner. Meanwhile the receipt counts the document in `held_skipped` and
-`waiting_on_holds` for a caller who reads the holds of its namespace, a shadow's document
-under its target. The memory index of each namespace that lost a row, and the document
-index of each that lost a document or version with vector copies, are built again at their
-next audit; the document index's rebuild is asked for once the documents are gone, also
-when the step stopped part way, since a rerun no longer finds them.
+erasure that carries the erasure's reference and whose `decision_keys` name the versions
+the step would take (`version:<n>`; such a row names no decision). A derived shadow holds
+no hold of its own: every target of its target's holds keeps its documents, here as in the
+target's own erasure ([legal holds](legal-holds.md)). Once no hold keeps the document, the
+release leg reads its stored versions and takes the named ones
+(`label_reach.release_reached`): the whole document when no other version is stored, and
+the named versions alone when it was written again during the hold, since the release
+cannot judge a version the step never read; a version written after the release's read
+goes with a whole document. Their vector copies go at the leg's index rebuild, which keeps
+the row waiting until they are gone, as for every other runner. Meanwhile the receipt
+counts the document in `held_skipped` and `waiting_on_holds` for a caller who reads the
+holds of its namespace, a shadow's document under its target. The memory index of each
+namespace that lost a row, and the document index of each that lost a document or version
+with vector copies, are built again at their next audit; the document index's rebuild is
+asked for once the documents are gone, also when the step stopped part way, since a rerun
+no longer finds them.
 
 The reached rows a scoped plan does not admit stay, and are counted into `detail` as
 `label_outside`: each version its table keeps once merged (a key's versions in one
@@ -2130,9 +2135,7 @@ reads it. Its answer has no `label_checked`, so the SDKs report the fields as no
 (`server/operations/applied_fields.py`). It serves no shadow row, since it leaves every
 shadow out of each read, so a row this build stored labelled stays hidden from it. Its
 conflict resolver, which skips no shadow, finds no shadow row to judge, since this build
-flags none and leaves none owed. Its copy back-fill, which does not know shadows, may
-begin a walk on one; this build walks no shadow, counts none as a build in flight, and
-empties the copy row of a shadow it meets (`vector_copy_backfill._clear_shadows`).
+flags none and leaves none owed.
 
 A token from a build before this one names no credential kind, and its writer rules are
 read from its other claims; a build before this one ignores the `ck` claim. Such a build

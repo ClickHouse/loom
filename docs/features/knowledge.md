@@ -321,10 +321,9 @@ operation.
   `loom_op`. A failed row of a batch upload, and a failed upload of anyone else, shows
   the job's `ingestion_id` with **Copy** ([retrying a failed job](#retrying-a-failed-job)).
 - `knowledge.catalog` ([reference](../reference/operations/knowledge.md#knowledgecatalog)):
-  `loom sources catalog`, with `--lint` for a card's findings; over MCP, through `loom_op`.
-  Not in the dashboard yet.
-  Each card shows a mirrored source's items as its copies' access lists allow
-  ([catalogue](#catalogue)).
+  in the dashboard, Library → Sources → Catalogue; `loom sources catalog`, with `--lint`
+  for a card's findings; over MCP, through `loom_op`. Each card shows a mirrored source's
+  items as its copies' access lists allow ([catalogue](#catalogue)).
 - `knowledge.composite.set` ([reference](../reference/operations/knowledge.md#knowledgecompositeset)):
   in the dashboard, Library → Sources → Catalogue → **Add from file**, for a namespace
   admin; `loom call knowledge.composite.set --data @composite.json`, with `dry_run=true`
@@ -530,10 +529,11 @@ operation.
   duplicate to the item kept (`duplicate_of`), and an item to each commit it names by
   its full hash, which reaches the pull request holding that commit, since each pull
   request's commits, up to `LOOM_KNOWLEDGE_CHANGE_ALIAS_COMMITS_MAX` (50), are aliases
-  of it. Backport rules in its profile link a pull request to the original it carries
-  (`backport_of`): Library → Sources → the source's details → **Content** → **Link
-  profile** → **Backport rules**. An issue's links follow its facts at its next change
-  ([a GitHub source's links](../guides/source-profiles.md#a-github-sources-links)).
+  of it, and an item on a board the source selects to that board, under `member_of`
+  ([boards](#boards)). Backport rules in its profile link a pull request to the original
+  it carries (`backport_of`): Library → Sources → the source's details → **Content** →
+  **Link profile** → **Backport rules**. An issue's links follow its facts at its next
+  change ([a GitHub source's links](../guides/source-profiles.md#a-github-sources-links)).
 - A tracker source of teams:
   `loom knowledge source add --kind linear --item team:<key> --include issues,projects`
   with `--credential-file <file>`, or `--item workspace` for every team the key sees;
@@ -631,6 +631,14 @@ operation.
   `loom knowledge source inspect`, whose channel rows end with the count, the listing
   state and the members read; over MCP through `loom_op`, which answers what the op
   answers the same caller over HTTP.
+- `knowledge.source.locate` ([reference](../reference/operations/knowledge.md#knowledgesourcelocate)):
+  a namespace admin pastes links or stored addresses and reads, for each document they
+  name, its source, its state (`indexed`, `excluded`, `retired`, `pending`, `withheld` or
+  `not_seen`), why, and the person erasures that keep it out: in the dashboard, a
+  source's details → Coverage → **Check a link**; `loom knowledge source locate`;
+  `loom call knowledge.source.locate`; over MCP, through `loom_op`. It reads stored state
+  only and calls no upstream
+  ([check a link](../architecture/document-sources.md#check-a-link)).
 - `knowledge.source.remove` ([reference](../reference/operations/knowledge.md#knowledgesourceremove)):
   in the dashboard, a source's Retire… with **Remove its documents for good**;
   `loom knowledge source remove --delete-documents --reason privacy`;
@@ -908,7 +916,7 @@ selected resources are read.
 | ------------------------------------------------------------------------------------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [`knowledge.source.list`](../reference/operations/knowledge.md#knowledgesourcelist)               | viewer | The namespace's sources, each with its items and last sync request.                                                                                           |
 | [`knowledge.source.parse_links`](../reference/operations/knowledge.md#knowledgesourceparse_links) | viewer | Read pasted links as items, each with the kind that reads it or why it is unreadable; no store request, nothing written.                                      |
-| [`knowledge.source.inspect`](../reference/operations/knowledge.md#knowledgesourceinspect)         | viewer | One source, its last sync request and the 200 documents the sync worker most recently wrote for it.                                                           |
+| [`knowledge.source.inspect`](../reference/operations/knowledge.md#knowledgesourceinspect)         | viewer | One source, its last sync request and the 200 documents the sync worker most recently wrote for it, less those a read leaves out for the caller.              |
 | [`knowledge.source.add`](../reference/operations/knowledge.md#knowledgesourceadd)                 | writer | Probe the credential or the caller's connection, then store the source; `dry_run` only probes.                                                                |
 | [`knowledge.source.update`](../reference/operations/knowledge.md#knowledgesourceupdate)           | writer | Probe the items it adds with the source's credential or its owner's connection, then store the source with its items added and removed and its new `include`. |
 | [`knowledge.source.check`](../reference/operations/knowledge.md#knowledgesourcecheck)             | writer | Probe a stored source with its own credential or its owner's connection now; writes only a source's release from a turned-off API, with its audit row.        |
@@ -1688,7 +1696,8 @@ assigned source. Every other caller gets none of the three keys:
   because the worker read none, the server refused the one uploaded, or the worker found
   the list older than the source's lag and sent nothing of the document (`acl_stale` in
   its turn's counts).
-- `withheld_n1`: documents the worker kept back because the server stored no lists.
+- `withheld_n1`: documents the worker kept back because the server stored no lists or
+  took no files.
 
 A document not stored keeps the copy it had, with its earlier list, so it can be in both
 `access_missing` and `access_stale`: once that list passes the bound, the copy is
@@ -6004,6 +6013,106 @@ The follow item's patterns and the follow block's channel names go to the admins
 public source shows every channel to every reader, with `documents` counted over every
 copy.
 
+### Boards
+
+A `github` source reads the boards an admin selects on its repository items: `boards`
+lists the numbers of boards of the repository's owner, so
+`{"type":"repository","owner":"acme","name":"widgets","boards":[7]}` selects board 7 of
+`acme`, and two repositories of one owner that both name 7 select one board. A source
+selects at most `LOOM_KNOWLEDGE_BOARDS_PER_SOURCE_MAX` (50) boards over all its items; an
+add or update past it is refused with 422 `BOARDS_MAX`, naming `selected` and `limit`. An
+added item replaces the held item of its repository, so a board is added with the whole
+held item as `loom knowledge source list` shows it:
+
+```bash
+loom knowledge source update --namespace docs --name widgets \
+  --item-json '{"type":"repository","owner":"acme","name":"widgets","pulls":true,"boards":[7]}'
+```
+
+The same item without `"pulls":true` would turn its pull requests off and retire their
+documents. The update answers `boards_added` and `boards_removed`, each
+`<owner>/<number>`, and its audit row names them.
+
+The kind option `board_rules` holds up to 20 name patterns of up to 100 characters
+(`*` any run, `?` one character, `[...]` one of a set, matched against the whole title
+without case): `--kind-option 'board_rules:=["Roadmap *"]'`. Each open board of the
+repositories' owners whose title a rule matches, and that no item selects, is proposed:
+`knowledge.source.inspect` lists it in `proposed_boards` with its title, the rule and
+when it was first proposed. A proposal is read from the owners' board lists, titles
+only; its items are never read. Approving one is an update that adds its number to an
+item of its owner. A proposal stays while its board is open and its title matches a
+rule; to drop one, narrow the rule, and the next sync turn lists the owners' boards
+again. Proposals take only the room selection leaves under the limit; the rest are
+counted in `proposals_capped`, and an owner whose board list a turn could not read keeps
+its share of that count.
+
+Boards and board rules need the App's `organization_projects: read`. An add or update
+that sets either without it is refused with 422 `BAD_CONFIG`, reason
+`permission_missing`, naming `organization_projects:read`, and stores nothing; a
+projects write permission is refused as any permission beyond read is. A rotate, and an
+update that probes the installation, are refused the same way while the source has
+either. For a stored source whose installation lost it, `knowledge.source.check` answers
+`reachable: false` with the refused `permissions` line, a scheduled probe records
+`failed` with reason `credential_refused`, and a sync turn reads no board and shows each
+board `no_permission`; it removes nothing but the links of a board no item selects any
+more.
+
+A sync turn lists each selected board whole every 15 minutes at most, whether or not its
+last listing ended, the board whose last listing started longest ago first, and the
+owners' boards for proposals every hour at most and at the first turn after the rules
+change; an owner whose board list fails keeps the boards it proposed. Each board item the
+source stores as a document gets one strong `member_of` link from the item to the board,
+`github://<owner>/projects/<n>`, whose attributes are the board's status (`status`, the
+value of its Status field) and each other set value of a single select, number, date or
+iteration field, keyed by the field's id (`field.<id>`), so a renamed field keeps its
+key; a text field is never carried. A board's fields beyond
+`LOOM_KNOWLEDGE_RELATION_ATTRIBUTES_MAX` attributes are left off. A move rewrites the
+link's attributes, and an item gone from the board has its link removed, but only after
+a complete listing: a listing that fails, stops at a rate limit, runs past 10,000 items
+or the pass's time writes nothing and removes nothing, and an item listed but not stored
+yet keeps its link. A board whose item count is past 10,000 is not read past its first
+page. A board no item selects any more has its links removed at the next turn, and a
+source's removal removes every board link it wrote and its boards' state. A source writes
+and removes only its own links: two sources of a namespace that select one board each link
+their own items, and neither's listing, deselection or removal removes the other's.
+
+A read of a board item serves its link with the board as a node of kind `board` and state
+`unresolved`, since no item is stored at the board's address. The link carries its item's
+labels ([derived rows](../architecture/labels.md#derived-rows)): a relabelled item's link
+is written again at the board's next listing, and an item that is a shadow or carries a
+label or removals gets no link until every process runs the build that copies them. A
+board selected since the last turn is listed only once the turn has stored its state, so
+its deselection always finds the links to remove. A board pass that fails keeps what the
+turn read of the repositories, and the turn's error names it, `boards: <error type>`.
+
+An item the installation may not see, or one of a repository outside it, is counted
+`withheld` and never fetched another way. A repository of the source counts as inside it
+until its status is `withdrawn_pending`, so a turn whose read of the repository failed
+keeps its items' links. A turn reads the installation's list of repositories whole once
+a full interval and otherwise only until it names the source's own, so for an
+installation of more than 100 repositories a turn may not know whether another is inside
+it: it counts such a repository as the board's last listing did, `withheld` if that
+listing counted it so and `not_indexed` otherwise. A draft is counted in `drafts`, an
+issue of a repository the source does not hold, or a pull request of one whose item does
+not set `pulls`, in `not_indexed`, and one listed before the source stored it in
+`pending`; an archived item is not counted.
+`knowledge.source.inspect` answers each selected board in `boards`, to a caller shown the
+source's details: its title, status (`ok`, `pending`, `no_permission`, `no_access`,
+`too_large` or `failed`), when its last complete listing started, its carried fields'
+names by id, the counts, and the withheld items by repository. A board approved since
+the last turn is no longer proposed. A board whose links the link writer refuses reads
+`failed`, its error naming the reasons: a namespace's own `member_of` that declares
+attributes of its own is served as registered, so it must declare `status` and
+`field.*` as well for board links to be written under it.
+
+In the dashboard, Edit items shows a **Boards** field on each repository: its selected
+boards with their titles and statuses, the boards proposed for its owner, and **Another
+board number** for a board neither lists. It also takes the **Board rules**, and lists
+the **Proposed boards** with their owner, number and rule, each with **Approve**, which
+adds the board to the first repository of its owner. A board of an owner with no
+repository in the source cannot be approved until one is added. The source's details
+show each selected board's status and counts under Coverage.
+
 ### Syncing a project's documents
 
 A `linear` source's turn follows the rules above, with three differences. Every turn
@@ -6324,10 +6433,10 @@ gives it an `audience` with 422 `bound_operation_audience`. A binding's register
 approval hold one claim of the namespace across their check and their write, and a write the
 server has not answered keeps it until that write can no longer land, so the two never both
 pass. A read of a record carries its kind's binding as the call to make, with the record's key
-as `key_param`; Loom never runs it for the read. The same rollout gate holds a binding until
-every process keeps it. Settings → Structure shows a kind's binding in its entity kind form
-and leaves it out of a save, which keeps it; the binding itself is set through
-`namespace.register_ontology`.
+as `key_param`; only a fetch with `fresh` runs it ([reading an entity](#reading-an-entity)).
+The same rollout gate holds a binding until every process keeps it. Settings → Structure shows
+a kind's binding in its entity kind form and leaves it out of a save, which keeps it; the
+binding itself is set through `namespace.register_ontology`.
 
 ## Searching
 
@@ -6543,10 +6652,10 @@ is named in `applied` (`field` `candidates`, the candidates it wanted and the ce
 `setting` `vector_index_candidate_ceiling`); one that label removals alone widen is not,
 since the entry would say that a row of the namespace is hidden from the caller. Under the
 share the namespace is ranked by its scan, codes first or exact as its class reads, which
-filters before it ranks. A namespace whose method is `ivf` is scanned under any filter,
-and one read through its coded copy under any filter but `shared_only`, which the copy
-applies. The filters are `tags`, `exclude_tags`, `since_seconds`, `since`, `until`,
-`sources`, `kinds`, `uri_prefix`, `session_ids`, `source_classes`, `formats`,
+returns the nearest rows its filters keep. A namespace whose method is `ivf` is scanned
+under any filter, and one read through its coded copy under any filter but `shared_only`,
+which the copy applies. The filters are `tags`, `exclude_tags`, `since_seconds`, `since`,
+`until`, `sources`, `kinds`, `uri_prefix`, `session_ids`, `source_classes`, `formats`,
 `block_types`, `match: "all"`, `contains`, `facets`, `linked_to` and `not_linked`. The
 vector leg reads more rows than `top_k`: three times as many with `collapse_sections`,
 `dedupe`, `collapse_documents` or `exclude`, three times that again in hybrid mode, and at
@@ -6558,6 +6667,12 @@ the answer's `degraded` list: the answer is whole and exact, and slower than the
 would have made it. The other reasons are how the method works and add no note.
 [The search's read of the index](../architecture/clickhouse.md#a-search-through-the-index)
 has the statements and the rule for when an index is read.
+
+A scan ranks the copy rows of every namespace but a derived shadow and reads the chunk
+row of each hit. When the copy's nearest rows are of chunks the search no longer
+reads, such as those of an erasure stopped before it deleted their copy rows, the scan
+ranks the copy once more, 16 times as deep; a page still short then is served short,
+with `knowledge: copy_page_short` in `degraded`.
 
 ### Searching named live sources
 
@@ -8036,15 +8151,15 @@ out for an entity) and `state`: `live`; `revised` when a link that found it name
 older revision of it; `gone` when it is deleted; or `unresolved` for an entity that
 resolves to no record, or only to leads. An entity node that one record answers strongly,
 whose kind binds a live operation, also names `live`, the call that reads the record's
-current state, which no read runs ([reading an entity](#reading-an-entity)). The node
-names no namespace: `live.query` addresses the operation as
-`<namespace>/<registration>/<operation>`, with the `entity_record.namespace` that
-`knowledge.get` of the node's address answers. A node whose item moved names the address
-the link holds in `moved_from`. An address is one node: when the links to one address
-find items in different namespaces, all of them name the first live item a link finds in
-key order (below), else the first deleted one. When the finding records cannot be read,
-the answer leaves out every link that has a finding at an end or is owned by one, and
-`degraded` names `knowledge: finding_records_unread`.
+current state, which only a fetch of the entity with `fresh` runs
+([reading an entity](#reading-an-entity)). The node names no namespace: `live.query`
+addresses the operation as `<namespace>/<registration>/<operation>`, with the
+`entity_record.namespace` that `knowledge.get` of the node's address answers. A node whose
+item moved names the address the link holds in `moved_from`. An address is one node: when
+the links to one address find items in different namespaces, all of them name the first
+live item a link finds in key order (below), else the first deleted one. When the finding
+records cannot be read, the answer leaves out every link that has a finding at an end or is
+owned by one, and `degraded` names `knowledge: finding_records_unread`.
 
 A link is served only when you read the item that asserts it and the item at its other
 end, and the walk goes on only through items you read: nothing is reached through an
@@ -8182,6 +8297,7 @@ there and the items that mention it. `loom_fetch` takes the address as its `sour
 ```bash
 loom call knowledge.get source_uri=entity:service/billing
 loom call knowledge.get source_uri=entity:service/billing links.relations=member_of links.direction=out
+loom call knowledge.get source_uri=entity:service/billing fresh=true
 ```
 
 - `entity_record` holds the record's identity alone: `address`, `kind`, `key`, the
@@ -8200,9 +8316,10 @@ loom call knowledge.get source_uri=entity:service/billing links.relations=member
 - `live`, when the record's kind binds a live operation
   ([a live binding](#a-live-binding)), is the call that reads the record's current state:
   `registration`, `operation` and `params`, which hold the record's key under the
-  binding's parameter and nothing else. The read never runs it: run it with `live.query`
-  (`loom_query` over MCP), which reads under your own access, as the operation
-  `<namespace>/<registration>/<operation>` with the record's `namespace`.
+  binding's parameter and nothing else. Only a read with `fresh` runs it; run it, or
+  another operation of the registration, with `live.query` (`loom_query` over MCP), which
+  reads under your own access, as the operation `<namespace>/<registration>/<operation>`
+  with the record's `namespace`.
 - `graph` holds the items that mention the record, read as
   [an item's links](#reading-an-items-links) are, with the record as the node at `hop` 0.
   The default is `relations: ["mentions"]`, `direction: "in"` and `authority: "all"`:
@@ -8218,10 +8335,20 @@ loom call knowledge.get source_uri=entity:service/billing links.relations=member
   `turns_cursor`, `draft`, `draft_id`, `include_hidden` and `explain` are refused with 422
   `entity_option`, the fields sent named in `fields`, before anything is read: a record has
   no text or revisions.
-- With `fresh`, the answer is the stored record with `fresh_unavailable: "unavailable"`.
+- With `fresh`, the read runs `live` once, under your own access to the record's
+  namespace and the operation's audience, within the fetch's fresh deadline, and `fresh`
+  holds the rows it read (`rows`, one object per row keyed by column), `rows_cut` true
+  when the operation's bound or the reply budget left rows out. `state` is `present`, or
+  `unknown` when it read no row, and `changed` is false, since a record has no copy to
+  compare. The answer's `source_class` is then `external`. When it does not read,
+  `fresh_unavailable` says why: `no_binding` (the kind binds no live operation, or its
+  registration or operation is gone or refuses the key), `not_permitted` (you may read the
+  record but not run its operation), `rate_limited`, `deadline` or `unavailable` (also a
+  call over the operation's cost ceiling). The record is served either way.
 - The read stores nothing of the record: no row, and no read receipt, since a record is
   no document. A record held in a restricted namespace leaves that namespace's audit row,
-  as a read that names the namespace does.
+  as a read that names the namespace does. With `fresh`, the live call's audit row names
+  the source, its credential mode and the entity's address, and holds no value it read.
 
 With `items`, an entity address is one item: it answers its record in `entity_record`,
 its `namespace` the one that holds the record, and with `links` the call's one graph walks
@@ -8230,13 +8357,26 @@ namespaces checked, before any item is read, so a rule that refuses the call ref
 whether the reply budget serves the entity item or defers it. An entity item's own
 `lines` and `chars` are refused with 422 `entity_option` before any item is read; the
 call's `include_superseded`, `include_hidden` and `explain` apply to its documents alone.
-A server a release behind answers an entity address as a missing document.
+With `fresh`, an entity item counts against `knowledge_fetch_fresh_max_items` as a
+document does. A server a release behind answers an entity address as a missing document,
+and one that does not run an entity's live call answers `fresh_unavailable`.
 
 `knowledge.add`, `.upsert`, `.bulk_add` and `.ingest` store no new document at an
 `entity:<kind>/<key>` address: where no live document is, they answer 422
 `VALIDATION_FAILED` with `detail.reason` `entity_address`. A document an earlier release
 stored at such an address is still listed, searched, written and deleted, and
 `knowledge.get` reads its address as the entity's.
+
+A caller's write stores no document at a `code:closing/` address, where the code plane
+keeps a pull request's closing links
+([which changes close an issue](code-index/history-and-prs.md#which-changes-close-an-issue)):
+`knowledge.add`, `.upsert`, `.bulk_add`, `.ingest`, `.update_metadata`, `.move`,
+`.restore`, `.dataset_approve` and a draft's publish there answer 422
+`VALIDATION_FAILED` with `detail.reason` `closing_address`, whether or not a document is
+live. A source's sync, `instance.import` and Loom's own rewrites are not refused. A
+document an import or an earlier release stored at such an address is still listed and
+searched; `knowledge.delete` and `.bulk_delete` delete it, and `.dedup_resolve` retires
+it.
 
 ### Expanding hits with links
 
@@ -8858,8 +8998,10 @@ loom docs cat https://docs.example.com/d/plan --fresh
 
 The Python client's `knowledge.get`, `knowledge.get_many` and `knowledge.get_pages` send
 it with `fresh=True`, and `loom docs cat --fresh` prints, after the text, one line per
-document on standard error: `<address>: fresh: read <time>, changed`. A server a release behind serves the copy
-alone and names `fresh` in `ignored_args`, which the clients raise as not applied
+document on standard error: `<address>: fresh: read <time>, changed`, or for an entity
+address `<address>: fresh: read <time>, rows: 2`, which ends `, more left out` when rows
+were cut; `--json` prints the rows. A server a release behind serves the copy alone and
+names `fresh` in `ignored_args`, which the clients raise as not applied
 ([rolling upgrades](../architecture/rolling-upgrades.md)).
 
 ### Grepping lines

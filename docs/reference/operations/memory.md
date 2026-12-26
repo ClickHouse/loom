@@ -502,7 +502,7 @@ Fetch many memory entries by key in one CH round-trip.
 
 Insert many memory entries in one batched CH insert.
 
-`POST /v1/memory.bulk_set` · not served over MCP · role `writer` · idempotent · stable
+`POST /v1/memory.bulk_set` · not served over MCP · role `writer` · idempotent · contract 1 (stable)
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1441,7 +1441,7 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `next` | `str` | On a miss of a get that named no user, the user_id the key is live under and how to read it; left out of the response when empty. |
 | `searched` | `str` | On `found: false`, one sentence that says where the read looked: the namespace asked and, for a caller who can have any, their private notes. |
 | `namespace` | `str` | The caller's own namespace, on a private note of theirs that answers for a key the namespace asked holds no row of; left out of any other answer. |
-| `coverage` | `Coverage \| None` | What an answer for another time covers and what it may leave out; only on an answer to a request that sent a time field. |
+| `coverage` | `Coverage \| None` | What the answer covers and what it may leave out: the past-time block on an answer to a request that sent a time field, else the memory read and what the request's audience withheld. |
 | `unchanged` | `bool` | True when `if_version` matched the live row: id, version, type, class, `updated_at` and `pinned` below, no body. |
 | `memory_id` | `str` | Stable row id, surfaced so a key-recalled row can record an outcome without a second lookup. |
 | `value` | `dict[str, Any] \| list[Any] \| str \| int \| float \| bool \| None` | The stored value as written (text, object, list or scalar). |
@@ -1561,7 +1561,7 @@ Fetch a memory by its UUID (not memory_key).
 | `redaction_reason` | `str \| None` | Why the version's content was removed; set with `verdict: "redacted"`. |
 | `withheld` | `Literal['refused'] \| None` | `refused` when the version's text matches a deletion and is not served. |
 | `found` | `bool` | False when no live row carries this id in the org, its namespace is soft-deleted or the caller cannot read it, or the caller can read more than one holding it (a restored namespace keeps the ids; use memory.get by key). |
-| `coverage` | `Coverage \| None` | What an answer for another time covers; only with a time field. |
+| `coverage` | `Coverage \| None` | What the answer covers: the past-time block with a time field, else the memory read and what the request's audience withheld. |
 | `status` | `str \| None` | The lifecycle status of the version served; only with a time field. |
 | `memory_id` | `str` | The id asked for; '' when not found. |
 | `namespace` | `str` | The namespace the op reads or writes. |
@@ -1681,6 +1681,7 @@ Enumerate the version history of one memory_key.
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `rows` | `list[_MemoryHistoryRow]` | Every recorded version of the key, newest first, tombstoned and redacted ones included; empty when the key was never written. |
 | `next_cursor` | `str \| None` | Present while older revisions remain: send it back as `cursor`, with the same identity, key, `since` and `until`. |
+| `coverage` | `Coverage \| None` | What the answer covers: the versions read and what the request's audience withheld. |
 
 ## `memory.import`
 
@@ -2047,7 +2048,7 @@ List memory keys under this identity, optionally filtered.
 | `unchanged` | `bool` | True when `known_version` matched: entries, total and today were not read and are their defaults, but a first page still carries the private notes below. |
 | `hidden` | `int` | When a `prefix` listing is empty, how many rows under the prefix it left out as `duplicate`/`superseded`, and the flag that serves them. 0 / "" otherwise. |
 | `hidden_hint` | `str` | A sentence naming those hidden rows and the flag that lists them; '' otherwise. |
-| `coverage` | `Coverage \| None` | What a list at another time covers and what it may leave out; only on an answer to a request that sent a time field. |
+| `coverage` | `Coverage \| None` | What the list covers and what it may leave out: the memory read and what the request's audience withheld, or the past-time block on an answer to a request that sent a time field. |
 | `next_cursor` | `str \| None` | On a list at another time, the position after this page: send it as `cursor` with the same time fields and filters. |
 | `degraded` | `list[str]` | The parts of the answer that could not be read, as "&lt;op>: &lt;what is missing>": `memory.list: code_links_dropped` when no entry could carry its `code_state`, `memory.list: private_notes_unread` when some private notes are missing. |
 | `private_entries` | `list[_MemoryListEntry]` | On a first page, an `unchanged` one included, the caller's own private notes about this namespace that pass the list's filters (its `agent` aside), in the list's own order and at most 50, each with `private: true`. |
@@ -2572,6 +2573,7 @@ Every version of one typed record, newest first.
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `rows` | `list[MemoryRecordRow]` | One row per stored version of the record, newest first. |
+| `coverage` | `Coverage \| None` | What the answer covers: the versions read and what the request's audience withheld. |
 
 ## `memory.record.query`
 
@@ -2601,7 +2603,7 @@ Typed records of one schema by field filters and predicates, as of a time.
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `rows` | `list[MemoryRecordRow]` | The matching records, most recently recorded first: active ones, or under `as_of` the record that applied then, which may be `superseded`. |
 | `truncated` | `bool` | True when more records matched than `limit`. |
-| `coverage` | `Coverage \| None` | Set when `known_as_of` or `as_of` was sent: what the answer covers. |
+| `coverage` | `Coverage \| None` | What the answer covers: the past-time block when `known_as_of` or `as_of` was sent, else the records read and what the request's audience withheld. |
 
 ## `memory.record.write`
 
@@ -3078,7 +3080,7 @@ Read loom.search_trace_log for a namespace (requires the telemetry flag).
 
 Save a durable fact to Loom, which teammates and the user's other tools share.
 
-`POST /v1/memory.set` · MCP `loom_memory_set` · role `writer` · idempotent · stable
+`POST /v1/memory.set` · MCP `loom_memory_set` · role `writer` · idempotent · contract 1 (stable)
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

@@ -62,10 +62,12 @@ Then it writes from each build and reads from the other, and checks:
   "users"`) with a 503 `OVERLOADED` `rollout_incomplete` and a 30-second retry; once N-1
   has stopped, N takes the add past the gate to its probe, which refuses the placeholder
   credential with a 422 `CREDENTIAL_REFUSED` (skipped where N-1 carries the migration);
-- while N-1 serves without a document source's tier columns, N answers a
-  `knowledge.source.update` that sets a tier with a 503 `OVERLOADED` `rollout_incomplete`
-  and a 30-second retry and stores nothing; once N-1 has stopped, N stores the tier and
-  its inspect answers it (skipped where N-1 carries the migration);
+- N-1 without a document source's tier columns names `tier` and `tier_override_reason`
+  in `ignored_args` on a card write it stores, which leaves the source with no tier; while
+  it serves, N answers a `knowledge.source.update` that sets a tier with a 503
+  `OVERLOADED` `rollout_incomplete` and a 30-second retry and stores nothing; once N-1 has
+  stopped, N stores the tier and its inspect answers it (skipped where N-1 carries the
+  migration);
 - while N-1 serves without a live source's tier columns, N answers a `live.source.add`
   that sends a tier with a 503 `OVERLOADED` `rollout_incomplete` and a 30-second retry
   before its checklist runs, and N-1 takes the add as it takes one without the tier;
@@ -88,6 +90,13 @@ Then it writes from each build and reads from the other, and checks:
   and `POST /v1/compliance/pack` with a 503 `OVERLOADED` `rollout_incomplete` and a
   30-second retry, and N-1 answers `compliance.export` as 404; once N-1 has stopped, N
   plans and streams the pack (beside an N-1 with the table, at once);
+- while N-1 serves without the answer feedback table, N's offline assistant answers with
+  no record (its completion's `feedback_recorded` false, a note bound of 0), N answers
+  `assistant.feedback.submit` with a 503 `OVERLOADED` `rollout_incomplete` and a
+  30-second retry, and N-1 answers it as 404; once N-1 has stopped, N records its next
+  answer and takes its asker's label, and answers a label on the run it left unrecorded
+  as 404 `RESOURCE_NOT_FOUND` (beside an N-1 with the table, it records at once and
+  answers a run no answer recorded as 404);
 - while N-1 serves, N refuses `outbound_hosts_mode=enforce` with a 409
   `fleet_not_ready` and stores nothing, so `ops.capabilities` still answers `egress: off`
   (skipped where N-1 carries the egress gate migration);
@@ -204,6 +213,12 @@ Then it writes from each build and reads from the other, and checks:
   namespace as missing to a caller that reads the namespace the label names, which N
   serves, while N refuses it to a caller that does not (skipped where N-1 sets default
   labels as N does);
+- an assistant chat answer whose `loom` object names a namespace its asker cannot read
+  answers on N with `namespaces_read`, the home namespace alone, and the name counted
+  in `namespaces_unread_count`; a base build that does not read the object answers
+  without either field, which the Python SDK raises as `NotAppliedError`, and refuses
+  an audience the Python SDK sends, which rides the `X-Loom-Audience` header too, before
+  the answer starts (rule 879; skipped where N-1 reads the object);
 - a workstream brief each build saves from its own branch reads on N with both
   branches, which the revisions view fills from the head row any build writes, and on
   N-1 with both revisions; while N-1 serves, N refuses `session.brief_close` with a 503
@@ -256,6 +271,10 @@ Then it writes from each build and reads from the other, and checks:
   it serves, N refuses a change of the field with a 503, a 30-second retry and reason
   `rollout_incomplete`, and stores nothing; once it stops, N stores the change (skipped
   where N-1 carries the person grouping migration);
+- a default answer set sent to `namespace.register` on N-1 is named in `ignored_args`
+  and not stored; while N-1 serves, N refuses it with a 503, a 30-second retry and
+  reason `rollout_incomplete`, and serves the namespace with an empty set (skipped where
+  N-1 carries the migration);
 - a report filed through N that cites a schema check's result as evidence
   (`schema_check:<result id>`) is served by N with the reference, and N takes more
   evidence on it; a base build that does not know the reference kind serves the report
@@ -409,6 +428,9 @@ Then it writes from each build and reads from the other, and checks:
   child, to a read for the audience `public`, and answers the dry run's record in
   `audit.list` with no place and no count the caller's reach, read scope or removal
   entries decide, and not the hash N answered (rule 867);
+- a link check (`knowledge.source.locate`) answers each entry in order on N, and a
+  base build that does not serve it answers 404, which the dashboard shows as a
+  server that does not check links yet;
 - a worker turn N claimed lists `contract_v2` and asks to qualify; its last commit,
   carrying a report and served by a base build that lists no `contract_v2` in its
   claim answer, is answered `ok` with `qualification` in `ignored_args`, and N's next
@@ -507,9 +529,10 @@ Then it writes from each build and reads from the other, and checks:
 - each build answers `insights.query` on the analyst entities at N's version,
   and no logged statement text or error holds the scope key or its pads
   (both skipped where N-1 has no analysis plane);
-- while N-1, which has no erasure step for `loom.chunk_ivf`, serves, a document N adds
-  has no row in the table, and once N-1 stops one N adds has a row there for each chunk
-  that carries a vector (rule 694; skipped where N-1 carries the table's migration);
+- while N-1, which reads `loom.chunks.embedding`, serves, a document N adds stores
+  each chunk's vector in `loom.chunks` as well as in its copy row, and once N-1 stops
+  one N adds stores it in the copy row alone (rule 881; skipped where N-1 carries the
+  rule's migration);
 - with every process on `LOOM_BACKGROUND_WORKERS=auto`, exactly one process
   runs the workers, and it is N+1: its tree carries one no-op migration more,
   so N hands the lease over to it.
@@ -600,6 +623,9 @@ PKCE_CHALLENGE = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
 # How long past the refresh the revoke answers a build may take to read a revocation:
 # one refresh's own time.
 REVOCATION_WAIT_S = 10.0
+# How long N may take to count a process that has just started serving: it beat once
+# before it served, and N reads the list on its next beat.
+BEAT_READ_S = 15.0
 # How long a process may take to adopt an override of a setting: the default of
 # `runtime_overrides_refresh_seconds`, which no build of the gate changes, and one
 # refresh's own time.
@@ -863,6 +889,8 @@ class Server:
         self.log = logs / f"{name}.log"
         self.proc: subprocess.Popen[bytes] | None = None
         self.workers = "off"
+        # When the process last answered healthy: it beat once before it served.
+        self.serving_since = 0.0
 
     def env(self) -> dict[str, str]:
         env = {k: v for k, v in os.environ.items() if not k.startswith("LOOM_")}
@@ -882,6 +910,9 @@ class Server:
             LOOM_SEALING_SECRET=SEALING_SECRET,
             LOOM_EMBEDDING_MODEL="fake-ngram-1024",
             LOOM_LLM_PROVIDER="fake",
+            # The assistant on its offline provider, which calls no model.
+            LOOM_ASSISTANT_ENABLED="true",
+            LOOM_ASSISTANT_PROVIDER="fake",
             LOOM_BACKGROUND_WORKERS=self.workers,
             # The analysis probe's refused reads, which the gate searches the logs for.
             LOOM_CH_ANALYSIS_PROBE_INTERVAL_S="5",
@@ -912,6 +943,7 @@ class Server:
                 raise RuntimeError(f"{self.name} exited at boot:\n{self.tail()}")
             with contextlib.suppress(httpx.HTTPError):
                 if httpx.get(f"{self.url}/v1/health", timeout=2).status_code == 200:
+                    self.serving_since = time.monotonic()
                     return
             time.sleep(1)
         raise RuntimeError(f"{self.name} never became healthy:\n{self.tail()}")
@@ -1238,6 +1270,7 @@ class Scenario:
         self.archive_import_waits_for_the_fleet()
         self.archive_confirm_waits_for_its_fields()
         self.recording_scope_waits_for_the_fleet()
+        self.answer_feedback_waits_for_the_fleet()
         self.egress_enforce_waits_for_the_fleet()
         self.egress_implicit_off_waits_for_the_fleet()
         self.document_bound_waits_for_the_fleet()
@@ -1271,6 +1304,7 @@ class Scenario:
         self.labelled_row_stays_hidden()
         self.labelled_blocks_wait_for_the_fleet()
         self.default_label_across()
+        self.answer_sets_across()
         self.workstream_briefs_across()
         self.relation_fields_across()
         self.vocabulary_fields_across()
@@ -1285,6 +1319,7 @@ class Scenario:
         self.derived_relations_across()
         self.findings_across()
         self.person_grouping_waits_for_the_fleet()
+        self.answer_defaults_across()
         self.check_evidence_across()
         self.review_without_revision_across()
         self.facets_dataset_across()
@@ -1320,6 +1355,7 @@ class Scenario:
         self.revoke_dry_run_across()
         self.removal_lapse_across()
         self.public_grant_across()
+        self.link_check_across()
         self.qualification_across()
         self.declared_contract_across()
         self.table_contract_across()
@@ -1350,7 +1386,7 @@ class Scenario:
         self.sign_in_across()
         self.dashboard_loads_across()
         self.shared_history_across()
-        self.chunk_copy_waits_for_the_fleet()
+        self.chunk_vectors_wait_for_the_fleet()
         self.one_leader()
         return self.failures
 
@@ -2467,6 +2503,93 @@ class Scenario:
         finally:
             base.start()
 
+    def answer_feedback_waits_for_the_fleet(self) -> None:
+        """N writes no answer feedback row while a replica of a base build without the
+        table serves: that build's erasure has no step for it. N answers with no record (its
+        completion's `feedback_recorded` false and no note bound, the answers it counts in
+        `loom.answer.record_failures`) and refuses a label 503 `OVERLOADED`
+        `rollout_incomplete` with a 30-second retry before it reads the run, and a base
+        build without the op answers it 404. Once that base build stops, N records its next
+        answer and takes its asker's label, and answers a label on the run it left
+        unrecorded as missing; N-1 then starts again for the cases after this one. That run
+        stands for one N-1 answered, which has no record either. Beside a base build that
+        carries the table, N records an answer at once and answers a run no answer recorded
+        as missing."""
+        op = "assistant.feedback.submit"
+        probe = {"org": self.org, "run_id": "assistant-" + "0" * 32, "label": "wrong"}
+        question = {
+            "org": self.org,
+            "namespace": self.ident["namespace"],
+            "question": "When does the gate deploy?",
+        }
+
+        def asked() -> dict[str, Any]:
+            return self.call("N", "assistant.ask", question)
+
+        def labelled(run_id: str) -> tuple[int, Any]:
+            status, detail = self.answer("N", op, {**probe, "run_id": run_id})
+            return status, detail.get("code")
+
+        def taken(answer: dict[str, Any]) -> tuple[Any, Any]:
+            """What the answer's completion says of its record: whether the run takes a
+            label, and the note bound then."""
+            done = answer.get("completion") or {}
+            return done.get("feedback_recorded"), done.get("feedback_note_chars")
+
+        def recorded(answer: dict[str, Any]) -> bool:
+            return taken(answer)[0] is True and labelled(answer["run_id"])[0] == 200
+
+        missing = (404, "RESOURCE_NOT_FOUND")
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_answer_feedback.sql")):
+            self.check(
+                recorded(asked()),
+                "N records an answer and takes its asker's label beside an N-1 that has the table",
+            )
+            self.check(
+                labelled(probe["run_id"]) == missing,
+                "N answers a label on a run no answer recorded as missing beside an N-1 "
+                "that has the table",
+            )
+            return
+        status, detail = self.answer("N", op, probe)
+        self.check(
+            (status, detail.get("code"), detail.get("retry_after_s"), detail.get("reason"))
+            == (503, "OVERLOADED", 30, "rollout_incomplete"),
+            "N refuses an answer label with a 503 OVERLOADED rollout_incomplete and a "
+            "30-second retry while N-1 serves",
+        )
+        self.check(
+            self.refusal("N-1", op, probe)[0] == 404,
+            "N-1 answers an answer label it does not have as 404",
+        )
+        base = self.builds["N-1"]
+        # The record's gate reads the fleet N holds in memory, which counts a base build
+        # that has just started (an earlier case restarts it) only from N's next beat.
+        time.sleep(max(0.0, base.serving_since + BEAT_READ_S - time.monotonic()))
+        unrecorded = asked()
+        self.check(
+            taken(unrecorded) == (False, 0),
+            "N answers with no record and no note bound while N-1 serves",
+        )
+        base.stop()
+        try:
+            deadline = time.monotonic() + REOPEN_WAIT_S
+            answer = asked()
+            while taken(answer)[0] is not True and time.monotonic() < deadline:
+                time.sleep(2)  # until N reads a fleet without N-1
+                answer = asked()
+            self.check(
+                recorded(answer),
+                "N records an answer and takes its asker's label once N-1 has stopped",
+            )
+            self.check(
+                labelled(unrecorded["run_id"]) == missing,
+                "N answers a label on the run it left unrecorded beside N-1 as missing",
+            )
+        finally:
+            base.start()
+
     def egress_enforce_waits_for_the_fleet(self) -> None:
         """N refuses `outbound_hosts_mode=enforce` at save (409 `fleet_not_ready`) while
         N-1, which runs no outbound host check, serves: it would keep sending to unlisted
@@ -3102,7 +3225,9 @@ class Scenario:
         reads the namespace's entity kinds: an N-1 without the entity pairs table reads no
         such decision. An N-1 that refuses entity addresses answers the dry run 422
         `entity_address_unsupported` with no retry; another N-1's answer is printed, not
-        judged. A base build that carries the entity pairs migration is no such replica."""
+        judged. A base build that carries the entity pairs migration is no such replica:
+        beside it, N takes the dry run past its fleet gate. Whether such an N-1 resolves
+        N's decision alias as N does is not checked here."""
         body = {
             "org": self.org,
             "namespace": self.ident["namespace"],
@@ -3122,7 +3247,12 @@ class Scenario:
             print(f"  note  N-1 answers entity.decide on entity addresses {said}")
         migrations = self.builds["N-1"].tree / "schemas" / "migrations"
         if any(migrations.glob("*_entity_pairs.sql")):
-            print("  skip  entity.decide on entity addresses: N-1 carries the entity pairs table")
+            status, detail = self.answer("N", "entity.decide", {**body, "dry_run": True})
+            self.check(
+                (status, detail.get("reason")) != (503, "rollout_incomplete"),
+                "N takes entity.decide on entity addresses past its fleet gate beside an N-1 "
+                f"with the entity pairs table {(status, detail.get('reason'))}",
+            )
             return
         for dry_run in (True, False):
             status, detail = self.answer("N", "entity.decide", {**body, "dry_run": dry_run})
@@ -4350,6 +4480,95 @@ class Scenario:
         got = settled("N", lacking, 403)
         self.check(got == 403, f"N refuses it to a caller that does not ({got})")
 
+    def answer_sets_across(self) -> None:
+        """A chat answer whose `loom` object names a namespace its asker cannot read. N
+        answers over the home namespace alone, naming it in `namespaces_read` and counting
+        the other in `namespaces_unread_count`. A base build that does not read the object
+        answers without either field, which the Python SDK raises as `NotAppliedError`
+        (rule 879 of `docs/architecture/rolling-upgrades.md`). The SDK sends an audience
+        in the `X-Loom-Audience` header too, which such a base build refuses before the
+        answer starts; one older than that refusal answers without the echo. A base build
+        that reads the object is no such replica."""
+        models = self.builds["N-1"].tree / "server" / "assistant" / "api" / "models.py"
+        if "namespaces_read" in models.read_text():
+            print("  skip  answer sets: N-1 reads the loom object")
+            return
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        asker = "gate-asker@example.com"
+        admin = mint(self.org, scope["namespace"], subject="gate-admin@example.com", person=True)
+        try:
+            # An answer reads under a token delegated from its asker's, capped by the
+            # asker's grant on the namespace.
+            self.call("N", "grants.create", {**scope, "subject": asker, "role": "viewer"}, admin)
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "N grants the asker a read of the gate's namespace")
+            return
+        token = mint(self.org, scope["namespace"], "viewer", subject=asker, person=True)
+        named = [f"absent-{uuid.uuid4().hex[:8]}"]
+        body = {
+            "messages": [{"role": "user", "content": "What changed this week?"}],
+            "loom": {"namespaces": named},
+        }
+        echo = ("namespaces_read", "namespaces_unread_count")
+        status, answer = self.chat("N", token, body)
+        self.check(
+            status == 200 and [answer.get(k) for k in echo] == [[scope["namespace"]], 1],
+            f"N answers over the home namespace and counts the name it left out ({status})",
+        )
+        status, answer = self.chat("N-1", token, body)
+        self.check(
+            status == 200 and not set(echo) & set(answer),
+            f"N-1 answers a chat request naming namespaces without the echo ({status})",
+        )
+        self.check(
+            asyncio.run(self.asked_of_base(token, namespaces=named)) == "not_applied:namespaces",
+            "the Python SDK raises NotAppliedError for the namespaces N-1 did not read",
+        )
+        runtime = self.builds["N-1"].tree / "server" / "assistant" / "app" / "runtime.py"
+        refuses = "assistant_audience_unsupported" in runtime.read_text()
+        outcome = asyncio.run(self.asked_of_base(token, audience="everyone"))
+        self.check(
+            outcome == ("assistant_audience_unsupported" if refuses else "not_applied:audience"),
+            f"N-1 answers no text for an audience the Python SDK sends ({outcome or 'answered'})",
+        )
+
+    def chat(self, build: str, token: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        """`build`'s status and whole chat answer to `body` on the gate's namespace, asked
+        again while a 403 says the asker's new grant is not read yet."""
+        deadline = time.monotonic() + SETTLE_S
+        headers = {"Authorization": f"Bearer {token}", "X-Loom-Namespace": self.ident["namespace"]}
+        while True:
+            r = httpx.post(
+                f"{self.builds[build].url}/v1/assistant/chat/completions",
+                json=body,
+                headers=headers,
+                timeout=CALL_TIMEOUT_S,
+            )
+            answer: dict[str, Any] = {}
+            with contextlib.suppress(ValueError, TypeError):
+                answer = dict(r.json())
+            if r.status_code != 403 or time.monotonic() > deadline:
+                return r.status_code, answer
+            time.sleep(2)
+
+    async def asked_of_base(self, token: str, **asked: Any) -> str:
+        """What the Python SDK raises for an answer asked of N-1 with `asked`:
+        `not_applied:` and the fields a `NotAppliedError` names, another error's reason
+        (its code when it names none), or '' for an answer it took."""
+        sys.path.insert(0, str(ROOT / "sdk" / "python"))
+        from loom import Agent, LoomError, NotAppliedError
+
+        base = self.builds["N-1"].url
+        async with Agent(**self.ident, base_url=base, api_key=token) as agent:
+            try:
+                await agent.assistant.ask("What changed this week?", **asked)
+            except NotAppliedError as e:
+                return "not_applied:" + ",".join(e.fields)
+            except LoomError as e:
+                return str(e.detail.get("reason") or e.code)
+        return ""
+
     def access_lists_wait_for_the_fleet(self) -> None:
         """N reports `access_lists: pending` and refuses a mirrored assignment, its
         preview included, 503 `rollout_incomplete` with a 30-second retry, while N-1
@@ -5444,6 +5663,42 @@ class Scenario:
             )
         finally:
             base.start()
+
+    def answer_defaults_across(self) -> None:
+        """A default answer set on a mixed fleet, on a namespace of its own so that no
+        other scenario reads its registration. N-1 does not know
+        `assistant_default_namespaces`: its `namespace.register` registers the namespace
+        and names the field in `ignored_args`. While N-1 serves, N refuses a
+        `namespace.register` that sets the field with a 503, a 30-second retry and reason
+        `rollout_incomplete`, before it writes, so N serves the namespace with an empty
+        default set. Skipped where N-1 carries the migration: the fleet is then at it."""
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_namespace_answer_defaults.sql")):
+            print("  skip  default answer set on N-1: N-1 has the column")
+            return
+        scope = {"org": self.org, "namespace": "mixed-answers"}
+        token = mint(self.org, scope["namespace"])
+        register = {
+            **scope,
+            "owner_email": "owner@example.com",
+            "assistant_default_namespaces": ["mixed"],
+        }
+        old = self.call("N-1", "namespace.register", register, token)
+        self.check(
+            "assistant_default_namespaces" in (old.get("ignored_args") or []),
+            "N-1 names a default answer set it does not know in ignored_args",
+        )
+        status, detail = self.answer("N", "namespace.register", register, token=token)
+        self.check(
+            (status, detail.get("retry_after_s"), detail.get("reason"))
+            == (503, 30, "rollout_incomplete"),
+            "N refuses a default answer set with a 503 and a 30-second retry while N-1 serves",
+        )
+        served = self.call("N", "namespace.get", scope, token)
+        self.check(
+            (served.get("found"), served.get("assistant_default_namespaces")) == (True, []),
+            f"N serves no default answer set while N-1 serves ({served})",
+        )
 
     def check_evidence_across(self) -> None:
         """A report that cites a schema check's result as evidence, filed through N
@@ -7295,6 +7550,29 @@ class Scenario:
             "N-1 answers N's dry run record with no place and no count the caller's reach,"
             f" read scope or removal entries decide {told}",
         )
+
+    def link_check_across(self) -> None:
+        """A stored address checked on each build. N answers each entry in order, read
+        from stored state. A base build that does not serve `knowledge.source.locate`
+        answers 404, which the dashboard shows as a server that does not check links yet;
+        one that serves it answers the same entries."""
+        op = "knowledge.source.locate"
+        entries = ["gdrive:mixed-version-check"]
+        body = {"org": self.org, "namespace": self.ident["namespace"], "entries": entries}
+        new = self.call("N", op, body)
+        self.check(
+            [e.get("entry") for e in new.get("entries") or []] == entries,
+            "N answers a link check entry by entry",
+        )
+        try:
+            old = self.call("N-1", op, body)
+        except AssertionError as refusal:
+            self.check(_no_such_op(refusal, op), "N-1 answers a link check it does not have as 404")
+        else:
+            self.check(
+                [e.get("entry") for e in old.get("entries") or []] == entries,
+                "N-1 answers a link check entry by entry, as N does",
+            )
 
     def base_worker_features(self, poll: dict[str, Any], worker: str) -> list[str] | None:
         """The `server_features` N-1's claim answer lists, asked with a digest no source
@@ -9277,11 +9555,13 @@ class Scenario:
     def source_tier_across(self) -> None:
         """A document source's environment tier on a mixed fleet (rule 855 of
         `docs/architecture/rolling-upgrades.md`): N-1 holds no source, and its rewrite of
-        a source row drops the tier, so N stores none while N-1 serves. N answers an
-        update that sets one with a 503 `OVERLOADED` `rollout_incomplete` and a 30-second
-        retry, the source still with no tier, and once N-1 has stopped stores it and
-        answers it from inspect. The source is retired after the check. A base build that
-        carries the migration is no such replica."""
+        a source row drops the tier, so N stores none while N-1 serves. N-1 does not know
+        `tier` or `tier_override_reason`, and names both in `ignored_args` on a card write
+        it stores, which leaves the source with no tier. N answers an update that sets one
+        with a 503 `OVERLOADED` `rollout_incomplete` and a 30-second retry, the source
+        still with no tier, and once N-1 has stopped stores it and answers it from
+        inspect. The source is retired after the check. A base build that carries the
+        migration is no such replica."""
         from server.knowledge.domain.sources import KnowledgeSource, retired
         from server.knowledge.store import sources as sources_store
 
@@ -9305,6 +9585,16 @@ class Scenario:
         named = {**scope, "name": source.name}
         tiered = {**named, "tier": "production"}
         try:
+            card = {
+                **tiered,
+                "tier_override_reason": "a mixed-version gate check",
+                "description": "The team's ferry notes.",
+            }
+            wrote = self.call("N-1", "knowledge.source.update", card)
+            self.check(
+                {"tier", "tier_override_reason"} <= set(wrote.get("ignored_args") or []),
+                "N-1 names a source's tier and override reason it does not know in ignored_args",
+            )
             status, detail = self.answer("N", "knowledge.source.update", tiered)
             refused = (status, detail.get("code"), detail.get("retry_after_s"))
             self.check(
@@ -9829,55 +10119,59 @@ class Scenario:
                 return False
             time.sleep(2)
 
-    def chunk_copy_waits_for_the_fleet(self) -> None:
-        """N writes no row to `loom.chunk_ivf`, the coded copy of document vectors, while
-        N-1, whose erasure has no step for the table, serves (rule 694): a document N adds
-        has chunks and no copy row, so an erasure N-1 runs has none to leave behind. Once
-        N-1 stops, a document N adds has a copy row for each chunk that carries a vector,
-        and N-1 starts again. N, having seen every replica at the table's migration, then
-        refuses a document write while N-1 serves: the check runs after every other that
-        writes one through N, and `one_leader` restarts every process after it. A base
-        build that carries the table's migration is no such replica."""
+    def chunk_vectors_wait_for_the_fleet(self) -> None:
+        """While N-1 serves, a document N adds stores each chunk's vector in
+        `loom.chunks` as well as in its copy row in `loom.chunk_ivf`: N-1 reads the
+        chunks' vectors (rule 881). Once N-1 stops, a document N adds stores none there
+        beside each chunk's width, its copy row holding it, and N-1 starts again. N, having
+        seen every replica at the migration, then stores no such vector while N-1 serves:
+        the check runs after every other that writes a document through N, and
+        `one_leader` restarts every process after it. A base build that carries the
+        migration is no such replica. A vector is a non-zero one: a coded column holds a
+        zero placeholder of the vector's width where a write stores none."""
         migrations = self.builds["N-1"].tree / "schemas" / "migrations"
-        if any(migrations.glob("*_chunk_ivf.sql")):
-            print("  skip  the vector copy waits for the fleet: N-1 carries the table")
+        if any(migrations.glob("*_chunk_vectors_in_copy.sql")):
+            print("  skip  chunk vectors wait for the fleet: N-1 carries the migration")
             return
-        scope = {"org": self.org, "namespace": "mixed-copy"}
+        scope = {"org": self.org, "namespace": "mixed-vectors"}
         token = mint(self.org, scope["namespace"])
         text = "The harbour master logs the draught of each vessel before it berths."
 
-        def added(uri: str) -> tuple[int, int]:
-            """N adds the document: its copy rows, and its chunk rows that carry a vector."""
+        def added(uri: str) -> tuple[int, int, int]:
+            """N adds the document: its copy rows, its chunk rows of a vector's width, and
+            those of them that store the vector."""
             self.call("N", "knowledge.add", {**scope, "source_uri": uri, "content": text}, token)
             where = "org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}"
             counted = sql(
                 self.ch_port,
                 f"SELECT (SELECT count() FROM loom.chunk_ivf WHERE {where}), "
-                f"(SELECT count() FROM loom.chunks WHERE {where} AND embedding_dim > 0) "
-                "FORMAT TSV",
+                f"(SELECT count() FROM loom.chunks WHERE {where} AND embedding_dim > 0), "
+                f"(SELECT countIf(arrayExists(x -> x != 0, embedding)) FROM loom.chunks "
+                f"WHERE {where} AND embedding_dim > 0) FORMAT TSV",
                 {"org": self.org, "ns": scope["namespace"], "uri": uri},
             )
-            copies, chunks = (int(n) for n in counted.split())
-            return copies, chunks
+            copies, chunks, stored = (int(n) for n in counted.split())
+            return copies, chunks, stored
 
-        copies, chunks = added("gate://copy-beside-base")
+        copies, chunks, stored = added("gate://vectors-beside-base")
         self.check(
-            chunks > 0 and copies == 0,
-            f"N writes no vector copy row while N-1 serves ({copies} of {chunks})",
+            chunks > 0 and copies == chunks and stored == chunks,
+            f"N stores each chunk's vector in loom.chunks too while N-1 serves "
+            f"({stored} of {chunks}, {copies} copy rows)",
         )
         base = self.builds["N-1"]
         base.stop()
         try:
             deadline = time.monotonic() + REOPEN_WAIT_S
             attempt = 0
-            while (copies == 0 or copies != chunks) and time.monotonic() < deadline:
+            while (stored or copies != chunks) and time.monotonic() < deadline:
                 attempt += 1
-                copies, chunks = added(f"gate://copy-after-base-{attempt}")
+                copies, chunks, stored = added(f"gate://vectors-after-base-{attempt}")
                 time.sleep(2)
             self.check(
-                chunks > 0 and copies == chunks,
-                f"N writes a vector copy row for each chunk once N-1 has stopped "
-                f"({copies} of {chunks})",
+                chunks > 0 and copies == chunks and stored == 0,
+                f"N stores each chunk's vector in its copy row alone once N-1 has stopped "
+                f"({stored} of {chunks} in loom.chunks, {copies} copy rows)",
             )
         finally:
             base.start()

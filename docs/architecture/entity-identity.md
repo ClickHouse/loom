@@ -511,10 +511,10 @@ Each link then resolves in this order:
 A resolution names at most 10 records, by strength, namespace and address; a tie past that is cut
 there and the answer carries `entity_targets_capped`. Every link counts once in
 `loom.entity.resolution` by its outcome. An entity node of a links read is `live` when its link
-resolves strongly and `unresolved` otherwise, and the link read's `resolve` answers the same state
-for the same link (`entity_read.node_state`). A links read carries the resolution on each entity
-edge (`entity`), and the live call of a node one record answers strongly
-([fetching an entity](#fetching-an-entity)).
+resolves strongly and `unresolved` otherwise: every links read sets it once the answer's links are
+served (`item_links_read._with_entities`, `entity_read.node_state`), so two reads never show two
+states for one link. A links read carries the resolution on each entity edge (`entity`), and the
+live call of a node one record answers strongly ([fetching an entity](#fetching-an-entity)).
 
 `describe_served` describes the record a read serves with the records joined to it: the others
 of its namespace and kind that hold one of its match keys or that a `same` decision in force
@@ -588,10 +588,40 @@ the registration, the operation and, as its only parameter, the record's key und
 `key_param`, so no other value of the record reaches a query log upstream. A links read sets the
 same `live` on an entity node one record answers strongly, from one `live_calls` call per 500
 records; the node names no namespace, so the namespace `live.query` addresses the operation in
-is the `entity_record.namespace` a `knowledge.get` of the node's address answers. No read runs
-it: search, `expand`, a walk and a fetch only carry it as a value, and the caller's own
-`live.query` runs it under the caller's reach. A fetch with `fresh` answers the stored record
-with `fresh_unavailable: "unavailable"`.
+is the `entity_record.namespace` a `knowledge.get` of the node's address answers. Search,
+`expand`, a walk and a fetch without `fresh` only carry it as a value, and the caller's own
+`live.query` runs it under the caller's reach.
+
+### Fresh reads of an entity
+
+A fetch of an entity address with `fresh` runs the record's `live` call once, in the same call
+(`server/knowledge/app/entity_fresh.py`), after `entity_read.served_records` served the record
+and its namespace passed the call's gate, and beside the walk of the items that mention it: an
+address no readable record answers runs nothing, writes no audit row and answers as an unknown one
+does. The call is one leg of the [live broker](live-broker.md), built from the binding's
+registration and operation in the record's namespace with the record's key as its one parameter,
+read from the upstream rather than the broker's cache, and cut at the fetch's fresh deadline:
+`knowledge_live_search_timeout_s`, or what is left of the request's latency budget when that ends
+first. It runs under the request's live reach: the caller's role on the record's namespace, read
+before the registry, and the operation's audience, both under the effective reach of a delegated
+or audience-bound request, and the registration's own credential mode. A caller who may read the
+record but not run the call reads `not_permitted`, beside the record, whose `live` already names
+the call.
+
+The answer's `fresh` holds the rows the operation read, one object per row keyed by column, as the
+broker served them to the caller (field classes masked, within the registration's byte bound), cut
+to what the reply budget leaves beside the record with `rows_cut` set, before the mentions take the
+rest. `state` is `present` when there are rows and `unknown` when there are none, and `changed` is
+false: there is no stored copy to compare. Rows make the answer's `source_class` `external`, so its
+label says the answer holds upstream text and MCP fences every text value. A call that does not read
+answers `fresh_unavailable`, never an error: `no_binding` for a kind with no binding, a binding
+whose registration or operation is gone, or an operation that refuses the key before the call
+starts; `not_permitted`; `rate_limited`; `deadline`; or `unavailable` (a breaker open, an upstream
+error, a call the engine refuses once started, such as one over the operation's cost ceiling, or a
+reach or registry that cannot be read). The rows are stored nowhere: the leg's `live.leg` audit row,
+which names the source, its credential mode and the entity's address in `locators`, holds counts and
+digests only, and the ledger's `out_fresh` counts the outcome as `entity:<outcome>`. Each entity
+item of a read of several counts against `knowledge_fetch_fresh_max_items` as a document does.
 
 ## Decisions on entity addresses
 
@@ -685,10 +715,11 @@ entity addresses for a namespace admin to decide on. It writes nothing until eve
 runs migration 379. Each pass walks the namespaces that hold an entity kind, from where the last
 stopped, leaving out the orgs the registry refuses; past the last namespace it starts again. A
 pass starts no namespace with less than a minute left of its 240-second deadline, so a long walk
-ends behind, its outcome recorded, and the next pass goes on from there. A pass that ends behind,
-or leaves a namespace a full window, is followed by the next after
-`LOOM_KNOWLEDGE_ENTITY_RESOLUTION_BEHIND_INTERVAL_SECONDS` (default 15) rather than the interval,
-so a large catalogue write is planned a window at a time without waiting an interval per window.
+ends behind, its outcome recorded, and the next pass goes on from there. A namespace left a full
+window is passed again, a window at a time, while the pass has time, so a large catalogue write is
+planned without walking every other namespace again for each window. A pass that ends behind, or
+still leaves a namespace a full window, is followed by the next after
+`LOOM_KNOWLEDGE_ENTITY_RESOLUTION_BEHIND_INTERVAL_SECONDS` (default 15) rather than the interval.
 
 A namespace's pass reads from its watermark, a `code_index_state` row
 (`entity_resolution:cursor`) holding where it stopped: the `(version, address)` of the last
@@ -847,8 +878,9 @@ document itself, and its text, stay.
 
 A user erasure reaches every namespace of the org: a document anywhere may mention the person. A
 speaker erasure reaches every namespace under an org-wide confirmation, a namespace that holds
-only the person's records included, and the namespaces of its stored scope under a namespace
-admin's; there, a mention link in a namespace outside the scope, and a record outside it, stay
+only the person's records included, and the namespaces of its stored scope and the mirrors it
+includes under a namespace admin's; there, a mention link in a namespace outside that reach, and a
+record outside it, stay
 until an org-wide confirmation, and the receipt neither counts nor names them. The user census
 counts the records (`user_id` or a person key) and the pair rows (a person key, or the user as a
 principal). The census and the step read the two record columns apart, through `idx_user` and
@@ -885,9 +917,10 @@ nothing; the call succeeds on a replica of this build. A build that reads no ent
 `knowledge.get` of an entity address as a missing document, which confirms nothing, serves
 entity nodes without `live`, and stores a new document at an entity address, which this build
 lists, searches and writes as one an earlier release stored
-([rule 876](rolling-upgrades.md#the-rules)). What an older build does with decisions, and what
-an erasure it runs leaves, while it serves beside this one is in
-[rolling upgrades](rolling-upgrades.md).
+([rule 876](rolling-upgrades.md#the-rules)). One that does not run an entity's live call answers
+a fetch with `fresh` with `fresh_unavailable` and never with `fresh.rows`, so it claims no
+current state. What an older build does with decisions, and what an erasure it runs leaves,
+while it serves beside this one is in [rolling upgrades](rolling-upgrades.md).
 
 ## Related
 

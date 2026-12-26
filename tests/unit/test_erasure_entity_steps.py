@@ -18,6 +18,7 @@ ClickHouse restore still key them once the directory unties the emails."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from typing import Any
 
@@ -444,6 +445,18 @@ def test_the_census_counts_the_records_and_pairs_by_the_persons_keys() -> None:
     assert {s.speaker_step for t, s in rows.items() if t in steps.DEPENDENT_TABLES} == {
         "speaker.entities"
     }
+
+
+def test_a_row_the_scope_does_not_count_has_no_branch_counted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a row's user branches are counted where its predicate is not, such as a
+    row filled only under the Postgres authority while that authority is off."""
+    records = next(s for s in census._CENSUS if s.table == "loom.entity_records")
+    held = dataclasses.replace(records, pg_only=True)
+    monkeypatch.setattr(census.pg, "enabled", lambda: False)
+    assert held.predicate("user_id") is None
+    assert held.counted("user_id") == ()
 
 
 async def test_a_user_census_binds_the_contact_keys_and_cannot_leave_them_out(

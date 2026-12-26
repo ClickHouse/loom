@@ -47,6 +47,8 @@ from server.memory.domain.entity_kinds import pair_ends
 from server.memory.domain.entity_suggest import PairRow
 from server.memory.store import entity_pairs
 from server.observability import audit, degradations
+from server.observability.budget_shape import current_budget_shape, note_budget_shape
+from server.settings.catalog import OP_BUDGETS_P99_MS, OP_SHAPE_BUDGETS_P99_MS
 from tests.unit.principals import acting_as, principal
 from tests.unit.test_entity_read import SERVICE, T0, World, _mk, _record
 
@@ -176,8 +178,8 @@ class Desk:
             forms: Sequence[str],
             *,
             skip: Any = (),
-        ) -> dict[str, list[str]]:
-            out: dict[str, list[str]] = {}
+        ) -> set[str]:
+            out: set[str] = set()
             for r in self.rows.values():
                 if (
                     r.decision_id
@@ -186,9 +188,7 @@ class Desk:
                 ):
                     continue
                 if r.namespace in nss and r.kind in kinds:
-                    for a in r.ends:
-                        if a in forms:
-                            out.setdefault(a, []).append(r.namespace)
+                    out.update(a for a in r.ends if a in forms)
             return out
 
         async def by_decision_id(org: str, ns: str, made: str) -> PairRow | None:
@@ -741,6 +741,31 @@ async def test_a_revoke_by_id_reaches_an_address_decision_and_no_other(desk: Des
     assert desk.pair_reads == reads
     unknown = sent.model_copy(update={"decision_id": "00000000-0000-4000-8000-000000000000"})
     assert await entity_address_decide.by_decision_id(unknown) is None
+
+
+async def test_a_call_on_entity_addresses_is_held_to_their_budget(desk: Desk) -> None:
+    """Fails when a decision, a revoke by id or a history on entity addresses is judged
+    by the name branch's budget, which prices none of their reads."""
+    shapes = []
+    note_budget_shape("")
+    first = await entity_decide.handle_entity_decide(_commit())
+    shapes.append(current_budget_shape())
+    note_budget_shape("")
+    await entity_decide.handle_entity_decide(
+        EntityDecideInput(org=ORG, namespace=NS, decision="revoke", decision_id=first.decision_id)
+    )
+    shapes.append(current_budget_shape())
+    note_budget_shape("")
+    await entity_history.handle_entity_history(
+        EntityHistoryInput(org=ORG, namespace=NS, entity=BILLING)
+    )
+    shapes.append(current_budget_shape())
+    assert shapes == [entity_address_decide.ADDRESSES_SHAPE] * 3
+    for op in ("entity.decide", "entity.history"):
+        assert (
+            OP_SHAPE_BUDGETS_P99_MS[op][entity_address_decide.ADDRESSES_SHAPE]
+            > (OP_BUDGETS_P99_MS[op])
+        )
 
 
 async def test_a_same_on_two_records_joins_those_two_and_never_through_a_third(

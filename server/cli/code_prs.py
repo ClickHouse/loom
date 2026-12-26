@@ -102,6 +102,7 @@ async def _backfill_prs_forgejo(args: argparse.Namespace, cfg: Any) -> int:
 
     from server.clients import forgejo
     from server.clients.github import GitHubError, RateLimited
+    from server.code.app import closing
     from server.code.domain.index.remote import forgejo_api_repo
     from server.code.store.index import CodeRepo
     from server.code.workers.pr_history import pr_rows
@@ -137,8 +138,9 @@ async def _backfill_prs_forgejo(args: argparse.Namespace, cfg: Any) -> int:
             print(f"forgejo error at page {page}: {e}", file=sys.stderr)
             return 1
         if prs:
-            rows = await pr_rows(repo, org, ns, prs, repository=cfg.repo)
+            rows, bodies = await pr_rows(repo, org, ns, prs, repository=cfg.repo)
             await repo.insert_rows("code_pr_history", rows)
+            await closing.record(cfg, rows, bodies)
             total += len(prs)
         print(f"  from page {page}: {len(prs)} merged PRs (total {total})")
         closed = before.isoformat() if nxt and before else ""

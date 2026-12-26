@@ -420,7 +420,9 @@ GENERIC_SQL_EXCLUSIONS = {
     # pages, a delete by namespace, a delete and a clear by user (`_REPORTS`,
     # loom.knowledge_reports; `_CORRECTIONS`, loom.corrections); a user erasure's principal
     # rewrite of the memory heads and journal rows naming the user (`_MEMORY_HEADS`,
-    # loom.memory_current; `_MEMORY_JOURNAL`, loom.memory_journal).
+    # loom.memory_current; `_MEMORY_JOURNAL`, loom.memory_journal); and a namespace's, a
+    # user's or a session's run-read records or their item entries a page at a time
+    # (`_RUN_READS`, loom.run_reads; `_RUN_READ_ITEMS`, loom.run_read_items).
     "server/erasure/store/steps_pg.py": {
         ("_delete_worker_metadata", "DELETE FROM", "{table}"): 1,
         ("delete_pg_suites_by_namespace", "DELETE FROM", "{table}"): 1,
@@ -440,6 +442,7 @@ GENERIC_SQL_EXCLUSIONS = {
         ("", "UPDATE", "{_CORRECTIONS}"): 1,
         ("_head_page", "UPDATE", "{heads}"): 1,
         ("_rewrite_commits", "UPDATE", "{journal}"): 1,
+        ("_delete_run_rows", "DELETE FROM", "{table}"): 1,
     },
     # An erasure page's or a decision purge's memories, in a fixed list of memory tables
     # (`FOLLOWERS`).
@@ -552,6 +555,9 @@ GENERIC_SQL_EXCLUSIONS = {
     # Entity records an origin retired before the history window, each key's versions up to
     # its own cut (`TABLE`, loom.entity_records).
     "server/memory/store/entity_records.py": {("", "DELETE FROM", "{TABLE}"): 1},
+    # The expiry sweep's page of run-read records or of their item entries
+    # (loom.run_reads, loom.run_read_items).
+    "server/memory/store/run_reads_pg.py": {("_sweep_expired_rows", "DELETE FROM", "{table}"): 1},
     # A user erasure's alias map rows: a mention whose canonical name the erasure removes
     # is mapped as itself first (`_KEEP_MEMBERS`, a module constant).
     "server/erasure/store/steps_memory.py": {
@@ -584,6 +590,9 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/insights/store/provider_cleanup.py": {
         ("cleanup_rebuild_copies", "DROP TABLE IF EXISTS", "{db}"): 1,
         ("discard_rebuild_copies", "DROP TABLE IF EXISTS", "{db}"): 1,
+    },
+    "server/insights/store/provider_copy_twin.py": {
+        ("write_copy_page", "INSERT INTO", "loom.{names.target}"): 1
     },
     "server/insights/store/provider_empty_twins.py": {
         ("empty_staged_twin", "TRUNCATE TABLE", "loom.{names.target}"): 1

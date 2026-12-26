@@ -443,10 +443,12 @@ def _row(ch_client: Any, ns: str, uri: str) -> dict[str, Any]:
 
 
 def _vectors(ch_client: Any, ns: str, uri: str, version: int) -> list[tuple[Any, ...]]:
+    """The version's chunk vectors, from their copy rows: a chunk outside a mirror stores
+    none of its own once every replica stores it there alone."""
     return [
         tuple(r)
         for r in ch_client.query(
-            "SELECT chunk_idx, embedding_model, embed_input_sha256, embedding FROM loom.chunks"
+            "SELECT chunk_idx, embedding_model, embed_input_sha256, embedding FROM loom.chunk_ivf"
             " WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}"
             " AND doc_version = {v:UInt64} ORDER BY chunk_idx, embedding_model",
             parameters={"org": ORG, "ns": ns, "uri": uri, "v": version},

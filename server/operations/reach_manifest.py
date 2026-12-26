@@ -16,7 +16,15 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "assistant.ask": ("sdk_method",),
+    "assistant.ask": (
+        "sdk_method",
+        "sdk_example",
+    ),
+    "assistant.feedback.submit": (
+        "sdk_method",
+        "sdk_example",
+        "dashboard",
+    ),
     "audit.list": (
         "sdk_method",
         "sdk_example",
@@ -1010,6 +1018,11 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "knowledge.source.live": ("sdk_method",),
+    "knowledge.source.locate": (
+        "sdk_method",
+        "sdk_example",
+        "dashboard",
+    ),
     "knowledge.source.parse_links": (
         "sdk_method",
         "dashboard",

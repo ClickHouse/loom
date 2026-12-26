@@ -1,11 +1,13 @@
-"""`loom knowledge source list|inspect|check|add|update|rotate|sync-now|assign|exclude|push|remove`,
-`import-archive` and its `worker-*` commands: a namespace's document sources over a running
-server's `knowledge.source.*` ops, as the token's principal. `inspect` prints one stored
-source and `check` probes one; both are in `server.cli.knowledge_source_inspect`. `push`
-reads, starts, confirms and ends the change notifications a source's provider sends; its
-commands are in `server.cli.knowledge_source_push`. `import-archive` uploads a chat
-source's workspace export, previews its import and confirms it, and cancels or undoes an
-import; it is in `server.cli.knowledge_source_archive`. Items are given as pasted links
+"""`loom knowledge source list|inspect|check|locate|add|update|rotate|sync-now|assign|exclude|
+push|remove`, `import-archive` and its `worker-*` commands: a namespace's document sources
+over a running server's `knowledge.source.*` ops, as the token's principal. `inspect`
+prints one stored source and `check` probes one; both are in
+`server.cli.knowledge_source_inspect`. `locate`, in `server.cli.knowledge_source_locate`,
+prints where Loom stands on links or stored addresses. `push` reads, starts, confirms and
+ends the change notifications a source's provider sends; its commands are in
+`server.cli.knowledge_source_push`. `import-archive` uploads a chat source's workspace
+export, previews its import and confirms it, and cancels or undoes an import; it is in
+`server.cli.knowledge_source_archive`. Items are given as pasted links
 (`--link`), as `TYPE[:VALUE]` (`--item`) or as JSON objects (`--item-json`), a recording
 source's meetings as `--meeting-id` or its whole config as a JSON file (`--config`), and
 one that reads named people needs `--participants-notified`, worded as Slack's notice;
@@ -293,7 +295,7 @@ def _register_assign(ssub: Any) -> None:
 
 
 def _register_reads(ssub: Any) -> None:
-    """`list`, then `inspect` and `check`."""
+    """`list`, then `inspect`, `check` and `locate`."""
     p_list = ssub.add_parser("list", help="List the namespace's sources, items and sync state.")
     _common(p_list)
     shown = p_list.add_mutually_exclusive_group()
@@ -314,6 +316,9 @@ def _register_reads(ssub: Any) -> None:
     from server.cli.knowledge_source_inspect import register_knowledge_source_inspect_cli
 
     register_knowledge_source_inspect_cli(ssub)
+    from server.cli.knowledge_source_locate import register_knowledge_source_locate_cli
+
+    register_knowledge_source_locate_cli(ssub)
 
 
 def _register_exclude(ssub: Any) -> None:

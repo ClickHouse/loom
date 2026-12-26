@@ -314,7 +314,10 @@ async def _answer_token(token: str, namespace: str) -> str:
 
     caller = await authenticate_token(token)
     with request_declaration({"headers": [(b"x-loom-session-protection", b"v1")]}):
-        return await runtime.answer_token(caller, caller.org, namespace, mirrored=True)
+        token, _ = await runtime.answer_token(
+            caller, caller.org, (namespace,), [namespace], mirrored=True
+        )
+    return token
 
 
 async def test_each_callers_answer_reads_what_the_caller_reads(parity: Parity) -> None:

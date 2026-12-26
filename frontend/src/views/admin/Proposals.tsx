@@ -1237,16 +1237,19 @@ function ProposalAdvice({ proposal, className = "" }: { proposal: MemoryProposal
   );
 }
 
-/** The model's opinion on a row, on a line of its own under the advice: the server's words
- *  for the verdict, or for why the stored opinion is withheld. A row with neither draws
- *  nothing. */
+/** Show the reason for a warning where the reviewer first sees it. */
 function ProposalOpinion({ opinion }: { opinion: OpinionOnProposal | undefined }) {
   if (!opinion) return null;
   return (
     <div className="mt-1 text-xs text-text-muted" data-testid="proposal-opinion">
-      {"served" in opinion
-        ? `Model opinion: ${opinion.served.verdict.title}`
-        : `Needs a new opinion: ${opinion.withheld.title}`}
+      {"served" in opinion ? (
+        <>
+          {`Model opinion: ${opinion.served.verdict.title}`}
+          {opinion.served.verdict.code !== "fits" && `. ${opinion.served.reason.title}.`}
+        </>
+      ) : (
+        `Needs a new opinion: ${opinion.withheld.title}`
+      )}
     </div>
   );
 }

@@ -82,6 +82,7 @@ from server.identity.api.models import (
     _NamespaceEntry,
 )
 from server.identity.app import (
+    answer_defaults,
     attribution_settings,
     capture_switches,
     facet_grouping,
@@ -427,6 +428,10 @@ def registry_row(
         # An omitted lifecycle field keeps the stored column (`namespace_lifecycle.patch_of`).
         **namespace_lifecycle.stored(existing),
         **namespace_lifecycle.patch_of(input),
+        # An omitted set keeps the stored one; [] clears it.
+        answer_defaults.FIELD: _set_or_stored(
+            answer_defaults.sent(input), existing, answer_defaults.FIELD, []
+        ),
         # Changed only by a confirmed opt-out change (`attribution_settings`), which the
         # handler sets on this row; every other write carries the stored list.
         "attribution_opt_out": str((existing or {}).get("attribution_opt_out") or "[]"),
@@ -1034,14 +1039,27 @@ def _reactivated(existing: dict[str, Any] | None, row: dict[str, Any]) -> dict[s
     return existing if existing.get("contact_email") else None
 
 
+async def reaches_new_name(org: str, namespace: str) -> bool:
+    """Whether the caller may make `namespace` as a new name: a scoped token only where it
+    writes (`scoped_token_reaches`)."""
+    return await scoped_token_reaches(org, namespace, Role.WRITER)
+
+
+async def refuse_unreached_name(org: str, namespace: str, caller: str) -> None:
+    """Refuse a new name the caller does not reach (`reaches_new_name`) with 403
+    `AUTH_INSUFFICIENT`. A path that asks this before its taken-name check gives a free
+    name and a taken one outside the token's reach the same answer."""
+    if not await reaches_new_name(org, namespace):
+        raise await registration.not_admin_error(org, namespace, caller)
+
+
 async def refuse_taken_name(org: str, namespace: str, caller: str, ch: Any) -> None:
     """Refuse a first registration of, or a restore into, a name a scoped token does not
     write, one single sign-on reserves, one in use, or one of another alphabet than the
     rule's that holds no rows (`refuse_new_name`). The scoped token's refusal comes first
     and gives the in-use answer, so it does not tell whether the name is in use, a
     reserved name included."""
-    if not await scoped_token_reaches(org, namespace, Role.WRITER):
-        raise await registration.not_admin_error(org, namespace, caller)
+    await refuse_unreached_name(org, namespace, caller)
     refuse_sso_name(namespace)
     if await registration.refused_as_in_use(org, namespace, ch=ch):
         raise await registration.not_admin_error(org, namespace, caller)
@@ -1286,6 +1304,7 @@ async def handle_namespace_register(
             row.update(opt_out.column())
         refuse_curator_mode(row)
         await namespace_lifecycle.admit(input.namespace, namespace_lifecycle.patch_of(input), ch)
+        await answer_defaults.admit(row[answer_defaults.FIELD], existing, ch)
         for switch in capture_switches.SWITCHES:
             await switch.admit(input, existing, ch)
         # Each rule this call changes: its stored value before, and the person who did it.
@@ -1716,6 +1735,7 @@ _GET_COLUMNS = (
     "archived_down_rank_factor",
     "attribution_opt_out",
     "facet_person_grouping",
+    "assistant_default_namespaces",
     "created_at",
     "updated_at",
 )
@@ -1760,6 +1780,7 @@ async def _registry_row(org: str, namespace: str) -> dict[str, Any] | None:
                archived_on, preferred_namespaces, archived_down_rank_factor,
                attribution_opt_out,
                facet_person_grouping,
+               assistant_default_namespaces,
                created_at, updated_at,
                (SELECT any(retention_days) FROM loom.org_retention FINAL
                 WHERE org = {org:String}) AS org_retention_days
@@ -1791,17 +1812,18 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         or max(0, settings.retention_conversations_days)
     )
 
+    # One reach for both served lists: a namespace named in each is asked once.
+    reach = namespace_lifecycle.reach_of(input.org)
     tag_registry, guides, ownership, rules, completes, preferred = await asyncio.gather(
         list_type_configs(input.org, input.namespace),
         namespace_guides.summaries(input.org, [input.namespace]),
         _ownership(input.org, input.namespace, row),
         document_rules.served_of(input.org, input.namespace),
         _caller_completes(input.org, input.namespace, row),
-        namespace_lifecycle.served_preferred(
-            row.get("preferred_namespaces") or [], namespace_lifecycle.reach_of(input.org)
-        ),
+        namespace_lifecycle.served_preferred(row.get("preferred_namespaces") or [], reach),
     )
     admin = await _caller_administers(input.org, input.namespace)
+    defaults = await answer_defaults.served(answer_defaults.stored_of(row), reach, admin=admin)
     guide = guides.get(input.namespace) or {"revision": 0, "summary": ""}
     rules_note = await document_rules.rules_note(input.org, input.namespace, rules)
     return NamespaceGetOutput(
@@ -1879,6 +1901,9 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         archived_on=row.get("archived_on"),
         preferred_namespaces=preferred,
         archived_down_rank_factor=float32_shown(row.get("archived_down_rank_factor")),
+        assistant_default_namespaces=defaults,
+        # A deployment bound every reader of the namespace may see; it names no member.
+        assistant_max_namespaces=int(settings.assistant_max_namespaces),
         attribution_opt_out=attribution_settings.read_back(row) if admin else None,
         # A policy, not data: every viewer reads it.
         facet_person_grouping=facet_grouping.policy_of(row),
@@ -1911,8 +1936,9 @@ async def _label_settings_read(org: str, namespace: str) -> LabelSettingsOut | N
 
 
 async def _caller_administers(org: str, namespace: str) -> bool:
-    """Admin-only settings and the exemption from writer proposals require a verified
-    grant. Return False if it cannot be read."""
+    """Admin-only settings (the whole default answer set among them, outside a narrowed
+    audience) and the exemption from writer proposals require a verified grant. Return
+    False if it cannot be read."""
     from server.auth.context import current_auth
 
     try:

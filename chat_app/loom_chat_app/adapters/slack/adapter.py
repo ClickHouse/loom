@@ -5,11 +5,12 @@ from __future__ import annotations
 
 import time
 from collections.abc import AsyncIterator, Mapping
-from typing import Any, Final
+from typing import Any, ClassVar, Final
 
 from loom_chat_app import inventory
 from loom_chat_app.adapters.base import (
     POST_TYPE,
+    TOO_MANY_PEOPLE,
     ConversationInfo,
     ConversationKind,
     ConversationRef,
@@ -18,8 +19,10 @@ from loom_chat_app.adapters.base import (
     Person,
     PlatformEvent,
     Posted,
+    SessionState,
     Target,
     ThreadMessage,
+    ThreadRef,
 )
 from loom_chat_app.adapters.slack import blocks, scopes
 from loom_chat_app.adapters.slack.calls import PlatformError, WebApi
@@ -30,8 +33,28 @@ from loom_chat_app.ttl_cache import TtlCache
 PERSON_TTL_S: Final = 600.0
 PEOPLE_MAX: Final = 10_000
 REPLIES_PAGE: Final = 200
+# A conversation's members are read in pages of `MEMBERS_PAGE`, at most `MEMBERS_PAGES`
+# of them; a larger one fails its lookup (`too_many_members`).
+MEMBERS_PAGE: Final = 1000
+MEMBERS_PAGES: Final = 20
+# The directory is read in pages of `DIRECTORY_PAGE`, at most `DIRECTORY_PAGES` of them;
+# a larger one fails its read (`TOO_MANY_PEOPLE`). `users.list` allows about 20 calls a
+# minute for the app in a workspace, which every replica's read shares, so a page is the
+# largest the platform serves.
+DIRECTORY_PAGE: Final = 1000
+DIRECTORY_PAGES: Final = 200
+# The newest messages at the top of a direct conversation that `find_post` reads: a
+# resumed turn is minutes old, and the per-person limit bounds what the app posts to
+# one person in that time.
+HISTORY_PAGE: Final = 100
 # What `conversations.replies` answers for a message or thread that is gone.
 _GONE: Final = frozenset({"thread_not_found", "message_not_found"})
+# The session states the platform takes for the neutral ones.
+_SESSION_STATES: Final[Mapping[SessionState, str]] = {"processing": "processing", "idle": "active"}
+# The platform caps a session title at this many characters.
+TITLE_MAX: Final = 200
+# The conversations whose threads show a session status.
+_SESSION_KINDS: Final[frozenset[ConversationKind]] = frozenset({"direct", "public", "private"})
 # The person cache's clock, apart from the event loop's so a test can move it alone.
 _now = time.monotonic
 
@@ -77,6 +100,15 @@ def _shared(channel: Mapping[str, Any]) -> bool:
 
 class SlackAdapter:
     name: Final = NAME
+    # A clearing call that finds the post, the reaction or the thread gone, or the
+    # reaction already there, left things as wanted.
+    SETTLED: ClassVar[frozenset[str]] = frozenset(
+        {"message_not_found", "no_reaction", "already_reacted", "thread_not_found"}
+    )
+    # The conversation is gone, the app is not in it, or it is archived.
+    GONE: ClassVar[frozenset[str]] = frozenset(
+        {"channel_not_found", "not_in_channel", "is_archived"}
+    )
 
     def __init__(self, web: WebApi) -> None:
         self._web = web
@@ -136,6 +168,34 @@ class SlackAdapter:
         organisation = (await self._install())[1]
         return bool(organisation) and person.organisation == organisation
 
+    async def members(self, ref: ConversationRef) -> list[str]:
+        found: list[str] = []
+        cursor = ""
+        for _ in range(MEMBERS_PAGES):
+            page = {"cursor": cursor} if cursor else {}
+            resp = await self._web.call(
+                "conversations.members", channel=ref.conversation, limit=MEMBERS_PAGE, **page
+            )
+            found += [str(m) for m in resp.get("members") or () if isinstance(m, str)]
+            if not (cursor := _next_cursor(resp)):
+                return found
+        raise PlatformError("too_many_members")
+
+    async def everyone(self) -> list[Person]:
+        found: list[Person] = []
+        cursor = ""
+        for _ in range(DIRECTORY_PAGES):
+            page = {"cursor": cursor} if cursor else {}
+            resp = await self._web.call("users.list", limit=DIRECTORY_PAGE, **page)
+            found += [
+                _person(str(user["id"]), user)
+                for user in resp.get("members") or ()
+                if isinstance(user, Mapping) and user.get("id")
+            ]
+            if not (cursor := _next_cursor(resp)):
+                return found
+        raise PlatformError(TOO_MANY_PEOPLE)
+
     async def message(self, ref: MessageRef) -> ThreadMessage | None:
         # The thread's root always comes first, so the message is picked by its key.
         try:
@@ -168,27 +228,41 @@ class SlackAdapter:
     async def post(
         self, target: Target, payload: ir.Rendered, *, metadata: Mapping[str, str]
     ) -> Posted:
-        if not isinstance(payload, ir.Rendered) or payload.entry not in inventory.ids():
-            raise TypeError("only an inventory payload is posted")
+        inventory.check_payload(payload)
         if metadata.get("type") != POST_TYPE:
             raise ValueError(f"a post carries {POST_TYPE} metadata")
-        body: dict[str, Any] = {**payload.body, "channel": target.conversation}
+        # A post to a user id lands in their direct conversation with the app, which the
+        # answer names.
+        body: dict[str, Any] = {**payload.body, "channel": target.dm_user or target.conversation}
         if target.thread_key:
             body["thread_ts"] = target.thread_key
         body["metadata"] = {
             "event_type": POST_TYPE,
             "event_payload": {k: v for k, v in metadata.items() if k != "type"},
         }
-        resp = await self._web.call("chat.postMessage", **body)
-        return Posted(str(resp.get("channel") or target.conversation), str(resp.get("ts") or ""))
+        if metadata.get("part") == "progress":
+            # A signal: its post never waits out a rate limit.
+            resp = await self._web.call_now("chat.postMessage", **body)
+        else:
+            resp = await self._web.call("chat.postMessage", **body)
+        return Posted(str(resp.get("channel") or body["channel"]), str(resp.get("ts") or ""))
 
     async def post_private(self, target: Target, user_id: str, payload: ir.Rendered) -> None:
-        if not isinstance(payload, ir.Rendered) or payload.entry not in inventory.ids():
-            raise TypeError("only an inventory payload is posted")
+        inventory.check_payload(payload)
         body: dict[str, Any] = {**payload.body, "channel": target.conversation, "user": user_id}
         if target.thread_key:
             body["thread_ts"] = target.thread_key
         await self._web.call("chat.postEphemeral", **body)
+
+    async def update(self, posted: Posted, payload: ir.Rendered) -> None:
+        inventory.check_payload(payload)
+        # The metadata a post carries is kept when an update names none.
+        await self._web.call(
+            "chat.update", **payload.body, channel=posted.conversation, ts=posted.key
+        )
+
+    async def delete(self, posted: Posted) -> None:
+        await self._web.call("chat.delete", channel=posted.conversation, ts=posted.key)
 
     async def mark(self, ref: MessageRef, mark: str) -> None:
         try:
@@ -199,10 +273,31 @@ class SlackAdapter:
             if e.code != "already_reacted":
                 raise
 
+    async def unmark(self, ref: MessageRef, mark: str) -> None:
+        await self._web.call(
+            "reactions.remove", channel=ref.conversation, timestamp=ref.key, name=mark
+        )
+
+    def status_in(self, kind: ConversationKind) -> bool:
+        return kind in _SESSION_KINDS
+
+    async def set_status(
+        self, ref: ThreadRef, state: SessionState, *, title: str = "", initiator: str = ""
+    ) -> None:
+        args = {"channel_id": ref.conversation, "thread_ts": ref.thread_key}
+        args["status"] = _SESSION_STATES[state]
+        if title:
+            args["title"] = title[:TITLE_MAX]
+        if initiator:
+            args["initiator_user_id"] = initiator
+        await self._web.call("agents.sessions.setStatus", **args)
+
     async def find_post(self, target: Target, turn_id: str) -> list[FoundPost]:
-        if not target.thread_key:
+        if not target.conversation:
             return []
         own = (await self._install())[0]
+        if not target.thread_key:
+            return await self._top_post(target.conversation, own, turn_id)
         found: list[FoundPost] = []
         cursor = ""
         while True:
@@ -223,10 +318,24 @@ class SlackAdapter:
             for item in resp.get("messages") or ():
                 if (post := _answer_post(item, own, turn_id)) is not None:
                     found.append(FoundPost(Posted(target.conversation, post[0]), post[1]))
-            meta = resp.get("response_metadata")
-            cursor = str(meta.get("next_cursor") or "") if isinstance(meta, Mapping) else ""
-            if not cursor:
+            if not (cursor := _next_cursor(resp)):
                 return found
+
+    async def _top_post(self, conversation: str, own: str, turn_id: str) -> list[FoundPost]:
+        """The answer posts at the top of a direct conversation, among its newest
+        messages, oldest first."""
+        resp = await self._web.call(
+            "conversations.history",
+            channel=conversation,
+            include_all_metadata="true",
+            limit=HISTORY_PAGE,
+        )
+        newest_first = [_answer_post(item, own, turn_id) for item in resp.get("messages") or ()]
+        return [
+            FoundPost(Posted(conversation, post[0]), post[1])
+            for post in reversed(newest_first)
+            if post is not None
+        ]
 
     async def _install(self) -> tuple[str, str]:
         """The app's own bot id and the organisation of several workspaces it is
@@ -238,6 +347,11 @@ class SlackAdapter:
                 raise PlatformError("invalid_response")
             self._own = (bot_id, str(resp.get("enterprise_id") or ""))
         return self._own
+
+
+def _next_cursor(resp: Mapping[str, Any]) -> str:
+    meta = resp.get("response_metadata")
+    return str(meta.get("next_cursor") or "") if isinstance(meta, Mapping) else ""
 
 
 def _answer_post(item: object, own_bot_id: str, turn_id: str) -> tuple[str, str] | None:

@@ -820,9 +820,7 @@ _PATHS: dict[str, PathRule] = {
         ),
     ),
     # The deletes of a document namespace's `ivf` build
-    # (`server/knowledge/app/vector_ivf_build.py`), its rewrite's and its prune's, and the
-    # copy back-fill's of the generations it trains
-    # (`server/knowledge/app/vector_copy_backfill.py`).
+    # (`server/knowledge/app/vector_ivf_build.py`), its rewrite's and its prune's.
     "vector_index.ivf_build": PathRule(
         "housekeeping",
         frozenset({"loom.chunk_ivf", "loom.vector_centroids"}),
@@ -830,10 +828,9 @@ _PATHS: dict[str, PathRule] = {
         reason=(
             "deletes the coded copy rows an `ivf` build's rewrite inserted again under their "
             "cluster, which serve in their place; the centroid generations below the one "
-            "the namespace serves, once no read routes by them; and a generation the copy "
-            "back-fill trained that failed its recall check or was named past an erasure's "
-            "wait, which no read routes by; all are copies or means of vectors loom.chunks "
-            "holds, and a removal of chunk rows deletes their copy rows on its own path"
+            "the namespace serves, once no read routes by them; both are copies or means of "
+            "chunk vectors, and a removal of chunk rows deletes their copy rows on its own "
+            "path"
         ),
     ),
     "conflict.unallow": PathRule(
@@ -1010,6 +1007,18 @@ _PATHS: dict[str, PathRule] = {
             "past their expiry (a reply writing a record's run key drops its expired records "
             "too), and conversation heads and ended tasks past their retention, which a "
             "restore brings back past it again"
+        ),
+    ),
+    "entity.record_expiry": PathRule(
+        "housekeeping",
+        frozenset({"loom.entity_records"}),
+        "worker",
+        reason=(
+            "deletes each entity catalogue record retired before the history window, every "
+            "version up to the retired one, which no read serves; a version written after the "
+            "retirement stays. A restored retired version keeps its past retirement time, so "
+            "reads skip it, and a live one restored from before the retirement serves until "
+            "the catalogue's next run or removal retires it again"
         ),
     ),
     "entity.suggestion_expiry": PathRule(

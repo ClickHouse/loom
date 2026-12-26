@@ -1144,8 +1144,9 @@ jobs:
     runs-on: ubuntu-latest
     # A numbered part's files weigh about 32 minutes in tests/shard_weights.json, before
     # the setup, in part 1 the native client steps and in part 2 the governance outbox's
-    # run with originals in the bucket; a part runs up to a quarter over its weight.
-    timeout-minutes: 45
+    # run with originals in the bucket; a part runs up to a quarter over its weight. The
+    # isolation part runs its named files against its servers in turn, about 50 minutes.
+    timeout-minutes: ${{ matrix.part == 'isolation' && 60 || 45 }}
     strategy:
       fail-fast: false
       matrix:
@@ -1267,6 +1268,7 @@ jobs:
           pytest -q
           tests/integration/test_provider_empty_twins_live_ch.py
           tests/integration/test_provider_coordination_live_ch.py
+          tests/integration/test_provider_copy_twin_live_ch.py
           tests/integration/test_provider_cleanup_live_ch.py
           tests/integration/test_provider_index_live_ch.py
           tests/integration/test_provider_inventory_live_ch.py
@@ -1524,7 +1526,7 @@ jobs:
           LOOM_BASE_URL: http://localhost:7778
           LOOM_CH_ANALYSIS_PROBE_INTERVAL_S: "10"
           # This server's assistant answers with its offline provider (set where it
-          # boots), so the test that asks it a question runs.
+          # boots), so the tests that ask it a question run.
           LOOM_TEST_ASSISTANT_OFFLINE: "1"
         run: >-
           pytest -q
@@ -1535,6 +1537,10 @@ jobs:
           tests/integration/test_assistant_refusals.py
           tests/integration/test_assistant_options.py
           tests/integration/test_assistant_turn_keys.py
+          tests/integration/test_assistant_answer_set.py
+          tests/integration/test_assistant_live.py
+          tests/integration/test_answer_feedback.py
+          tests/integration/test_answer_defaults.py
           tests/integration/test_analysis_isolation.py
           tests/integration/test_write_labels_http.py
           tests/integration/test_label_shadow_reads.py
@@ -1567,6 +1573,10 @@ jobs:
           tests/integration/test_per_item_reads.py
           tests/integration/test_permission_bound_cap.py::test_a_namespace_admin_cannot_raise_the_cap
           tests/integration/test_result_audience_labels.py
+          tests/integration/test_read_labels.py
+          tests/integration/test_audience_reads.py
+          tests/integration/test_audience_leakage.py
+          tests/integration/test_audience_surfaces.py
           tests/integration/test_public_grant.py
           tests/integration/test_ops_incidents.py
           tests/integration/test_knowledge_suites.py
@@ -1633,9 +1643,13 @@ jobs:
           tests/integration/test_assigned_mirror_source.py::test_a_groups_only_list_admits_nobody
           tests/integration/test_assigned_mirror_source.py::test_a_widened_list_admits_the_reader_it_adds
           tests/integration/test_table_contract.py::test_a_per_document_row_is_read_only_by_whom_its_fresh_list_names
+          tests/integration/test_worker_manifest_objects.py::test_a_manifest_row_whose_list_is_stale_is_read_from_no_bucket
           tests/integration/test_access_explain.py
           tests/integration/test_library_sources_surfaces.py
           tests/integration/test_discoverability.py
+          tests/integration/test_audience_leakage.py::test_a_mirrored_copy_never_reaches_another_persons_audience
+          tests/integration/test_audience_leakage.py::test_a_mirrored_card_is_absent_for_the_public
+          tests/integration/test_audience_leakage.py::test_a_mirrored_copy_is_not_counted_for_another_persons_audience
       # The usage meter's billing cases include a POLICY_FORBIDDEN refusal, so they run
       # against a server that enforces the history policy (`policy_mode` is read at boot),
       # and so do the history policy's cases of an update by id, of a cap by agent, of a
@@ -2447,6 +2461,7 @@ jobs:
           tests/integration/test_ivf_method.py
           tests/integration/test_erasure_chunk_vectors.py
           tests/integration/test_chunk_ivf_rows.py
+          tests/integration/test_chunk_vector_writes.py
           tests/integration/test_chunk_terms_worker_ch.py
           tests/integration/test_instance_transfers_pg.py
           tests/integration/test_instance_export_shadows_pg.py
