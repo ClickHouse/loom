@@ -4,9 +4,9 @@
  *  a dry run's counts are read from any preview the answer holds; an opt-out list read back
  *  holds an entry of the list before only as often as that list did. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { onSettingsSaved } from "../../lib/answerSet";
 import { ApiError } from "../../lib/errors";
 import { NotAppliedError } from "../../lib/notApplied";
+import { onSettingsSaved } from "../../lib/settingsSaved";
 import {
   countWords,
   holdsEvery,

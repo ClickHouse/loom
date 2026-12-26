@@ -1917,7 +1917,7 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         assistant_default_namespaces=defaults,
         # A deployment bound every reader of the namespace may see; it names no member.
         assistant_max_namespaces=int(settings.assistant_max_namespaces),
-        attribution_opt_out=attribution_settings.read_back(row) if admin else None,
+        attribution_opt_out=attribution_settings.served(row, admin=admin),
         # A policy, not data: every viewer reads it.
         facet_person_grouping=facet_grouping.policy_of(row),
         label_person_writes=await _labels_people_writes(input.org, input.namespace),
@@ -1949,9 +1949,9 @@ async def _label_settings_read(org: str, namespace: str) -> LabelSettingsOut | N
 
 
 async def _caller_administers(org: str, namespace: str) -> bool:
-    """Admin-only settings (the whole default answer set among them, outside a narrowed
-    audience) and the exemption from writer proposals require a verified grant. Return
-    False if it cannot be read."""
+    """Admin-only settings (the whole default answer set and the opt-out list among them,
+    outside a narrowed audience) and the exemption from writer proposals require a verified
+    grant. Return False if it cannot be read."""
     from server.auth.context import current_auth
 
     try:

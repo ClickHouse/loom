@@ -7,6 +7,7 @@ fails answers without them."""
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
@@ -25,8 +26,8 @@ from server.identity.store import namespaces as namespaces_repo
 from server.observability import degradations
 from server.operations.base import Role
 from server.settings import settings
-from tests.unit import test_namespace_get_classification as namespace_get
 from tests.unit._fleet import heartbeats
+from tests.unit.namespace_get_fake import get_namespace, registry_row
 from tests.unit.principals import acting_as, principal
 
 NOW = datetime(2026, 9, 28, 12, 0, 0)
@@ -175,15 +176,20 @@ async def test_an_admin_is_served_the_whole_set_and_no_member_is_checked(
     assert reach == []
 
 
+@pytest.mark.parametrize("audience", [None, GROUP], ids=["own", "group"])
 @pytest.mark.parametrize("admin", [True, False, ConnectionError("grants unread")])
 async def test_namespace_get_serves_the_opt_out_list_exactly_with_the_whole_set(
-    reach: list[str], monkeypatch: pytest.MonkeyPatch, admin: bool | Exception
+    reach: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    admin: bool | Exception,
+    audience: Reach | None,
 ) -> None:
     """The dashboard's Answers tab (`ChecklistControl` in FieldControl.tsx) lets a caller
     save the set only when `namespace.get` served them the attribution opt-out list: a set
-    served filtered would lose, on save, every member the caller was not shown. To a request
-    that names no audience, as the dashboard's, one admin check serves both, so the list
-    comes exactly with the whole set, and a check that fails serves neither."""
+    served filtered would lose, on save, every member the caller was not shown. Both go to
+    an admin alone, and under an audience that narrows the request (a token's
+    `aud_principal`) to no one, so the list comes exactly with the whole set, and a check
+    that fails serves neither."""
 
     async def is_admin(*_a: Any, **_kw: Any) -> bool:
         if isinstance(admin, Exception):
@@ -191,13 +197,11 @@ async def test_namespace_get_serves_the_opt_out_list_exactly_with_the_whole_set(
         return admin
 
     monkeypatch.setattr(h, "_is_admin", is_admin)
-    row = namespace_get._row("standard") | {
-        "assistant_default_namespaces": STORED,
-        "attribution_opt_out": "[]",
-    }
-    with acting_as(principal(org="o", namespaces=("n",))):
-        out = await namespace_get._get(monkeypatch, row)
-    whole = admin is True
+    row = registry_row(assistant_default_namespaces=STORED, attribution_opt_out="[]")
+    narrowed = bound(audience) if audience else nullcontext()
+    with acting_as(principal(org="o", namespaces=("n",))), narrowed:
+        out = await get_namespace(monkeypatch, row)
+    whole = admin is True and audience is None
     assert (out.attribution_opt_out is not None) is whole
     assert out.assistant_default_namespaces == (STORED if whole else ["docs-public"])
 
@@ -284,18 +288,47 @@ def listed(monkeypatch: pytest.MonkeyPatch, reach: list[str]) -> dict[str, Any]:
     return held
 
 
-async def _listed_sets() -> dict[str, list[str]]:
+async def _listed() -> list[Any]:
     from server.identity.api.models_collections import CollectionListInput
     from server.identity.app import collections
 
-    out = await collections.handle_collection_list(CollectionListInput(org="o"))
-    return {c.namespace: c.assistant_default_namespaces for c in out.collections}
+    return (await collections.handle_collection_list(CollectionListInput(org="o"))).collections
+
+
+async def _listed_sets() -> dict[str, list[str]]:
+    return {c.namespace: c.assistant_default_namespaces for c in await _listed()}
 
 
 async def test_a_collection_list_serves_each_set_by_the_callers_role(
     listed: dict[str, Any],
 ) -> None:
     assert await _listed_sets() == {"col-a": ["docs-restricted", "wiki"], "col-b": ["wiki"]}
+
+
+@pytest.mark.parametrize("audience", [None, GROUP], ids=["own", "group"])
+async def test_a_collection_list_serves_the_opt_out_list_exactly_with_the_whole_set(
+    listed: dict[str, Any], monkeypatch: pytest.MonkeyPatch, audience: Reach | None
+) -> None:
+    """As `namespace.get`: the collection the caller administers comes with its opt-out list
+    and its whole set, and under an audience that narrows the request with neither, its
+    list not even read."""
+    asked: list[str] = []
+
+    async def opt_outs(_org: str, names: list[str], **_: Any) -> dict[str, str]:
+        asked.extend(names)
+        return dict.fromkeys(names, "[]")
+
+    monkeypatch.setattr(namespaces_repo, "opt_out_lists", opt_outs)
+    with bound(audience) if audience else nullcontext():
+        page = {
+            c.namespace: (c.attribution_opt_out, c.assistant_default_namespaces)
+            for c in await _listed()
+        }
+    admin: tuple[list[Any] | None, list[str]] = (
+        ([], ["docs-restricted", "wiki"]) if audience is None else (None, ["wiki"])
+    )
+    assert page == {"col-a": admin, "col-b": (None, ["wiki"])}
+    assert asked == (["col-a"] if audience is None else [])
 
 
 async def test_a_failed_read_of_the_sets_answers_a_partial_page(listed: dict[str, Any]) -> None:

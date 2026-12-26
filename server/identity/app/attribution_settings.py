@@ -9,7 +9,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 
-from server.auth import machines
+from server.auth import machines, reach
 from server.core.errors import BackendUnavailableError
 from server.identity.api.models_attribution import AttributionPreview, OptOutEntryOut
 from server.knowledge.domain.attribution_optout import COLUMN, decode, encode
@@ -146,6 +146,13 @@ def read_back(row: Mapping[str, Any] | None) -> list[OptOutEntryOut] | None:
     return [OptOutEntryOut(hint=e.hint, added_at=e.added_at) for e in entries]
 
 
+def served(row: Mapping[str, Any] | None, *, admin: bool) -> list[OptOutEntryOut] | None:
+    """The list as `namespace.get` serves it (`read_back`): to an admin of the namespace,
+    unless an audience narrows the request (`server.auth.reach`), whose people read the
+    answer and hold no admin's role; None to anyone else."""
+    return read_back(row) if admin and not reach.narrowed() else None
+
+
 __all__ = [
     "CHANGED_EVENT",
     "OPT_OUT_FIELDS",
@@ -156,5 +163,6 @@ __all__ = [
     "person_fields",
     "plan",
     "read_back",
+    "served",
     "start_rewrite",
 ]

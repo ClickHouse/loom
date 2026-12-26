@@ -846,9 +846,10 @@ boxes, the namespaces its admin reads besides the namespace or collection itself
 their namespace list and the collections they read, one shared with them through a parent
 collection, a group or everyone included, read the first time the tab is shown. They are
 grouped as Collections and Personal and working namespaces and named as the Library names
-them, with a filter above a long list. A stored member in neither list stays ticked,
-marked "not in your namespaces"; an org admin's namespace list holds the namespaces they
-belong to or opened, so a namespace they read only through the org is marked too. For an
+them, with a filter above a long list; each group shows its ticked names and the first
+100 others, and says how many more the filter finds. A stored member in neither list stays
+ticked, marked "not in your namespaces"; an org admin's namespace list holds the namespaces
+they belong to or opened, so a namespace they read only through the org is marked too. For an
 admin who reads more than 10,000 collections the tab says only the first 10,000 are
 listed, and a stored collection past them is not marked. Once the set reaches the server's
 limit, the namespace or collection itself counted, every unticked box is unavailable under
@@ -858,10 +859,10 @@ through `namespace.register` or `collection.settings_set`; until every replica r
 release that stores it, a save is refused with the upgrade's words, and a server a release
 behind that ignores the field is said, the change kept. Where `namespace.get` served the
 set filtered to the members the caller reads, as it does to the owner completing a
-namespace's registration, who manages it without administering it, and to an admin whose
-admin check it could not read, the set is locked under "Only an admin of the namespace
-changes this set." ("Only an admin of the collection changes this set." on a
-collection's).
+namespace's registration, who manages it without administering it, to an admin whose
+admin check it could not read, and to an admin under an audience that narrows the request,
+the set is locked under "Only an admin of the namespace changes this set." ("Only an admin
+of the collection changes this set." on a collection's).
 
 On both, General's **Archived since** and **Use instead** set the date the namespace or
 collection is [archived](knowledge.md#archived-sources) from and the namespaces that
