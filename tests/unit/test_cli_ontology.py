@@ -1992,7 +1992,7 @@ def test_a_spelling_a_seed_relation_stores_names_its_hide_unless_a_decision_rela
     assert "loom ontology retire" not in err
     hide = (
         "hide fixes with `loom ontology hide fixes --kind relation_verb --org acme "
-        "--namespace billing`"
+        "--namespace billing --apply`"
     )
     assert (hide in err) is not reserved
     assert "loom ontology hide decided_in" not in err
@@ -2207,7 +2207,7 @@ def test_a_name_a_seed_relation_holds_names_its_hide(
     assert code == 1
     hide = (
         "hide blocks with `loom ontology hide blocks --kind relation_verb --org acme "
-        "--namespace billing`"
+        "--namespace billing --apply`"
     )
     assert (hide in err) is not reserved
 

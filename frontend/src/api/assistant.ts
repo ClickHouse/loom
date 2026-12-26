@@ -333,13 +333,10 @@ export async function tuneNamespace(
  *  as namespace.tune drafted it to POST /v1/namespace.register_ontology, an admin's op.
  *  Both carry `if_match_sha256: "absent"`: once the namespace stores an entry of the drafted
  *  kind and name the write is refused with 409 (`termMoved`), and a server a release behind
- *  stores it without the check and names `if_match_sha256` in `ignored_args`.
- *  `keepalive`: sent as the page goes, and allowed to finish after it. */
-export async function decideOntologyDraft(
-  write: TuneApply,
-  opts: { keepalive?: boolean } = {},
-): Promise<{ registered: boolean; ignored_args?: string[] }> {
-  return post("/v1/namespace.register_ontology", write.args, undefined, opts);
+ *  stores it without the check and names `if_match_sha256` in `ignored_args`. The rejects
+ *  held as the page goes are sent as one `namespace.apply_ontology` instead (`heldRejects`). */
+export async function decideOntologyDraft(write: TuneApply): Promise<{ registered: boolean; ignored_args?: string[] }> {
+  return post("/v1/namespace.register_ontology", write.args);
 }
 
 // ===== namespace.tune_apply (server/identity/api/models_namespace_tune.py) =====

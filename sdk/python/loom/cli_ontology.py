@@ -1780,7 +1780,7 @@ def _hide_note(args: argparse.Namespace, namespace: str, detail: Mapping[str, An
     argv = ["loom", "ontology", "hide", other]
     argv += ["--kind", str(detail.get("other_kind") or "relation_verb")]
     command = cli_output.printed_command(
-        argv, cli_output.session_words(args), ["--namespace", namespace]
+        argv, cli_output.session_words(args), ["--namespace", namespace, "--apply"]
     )
     return f"hide {_line(other)} with `{command}`"
 

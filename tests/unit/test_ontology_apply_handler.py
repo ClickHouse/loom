@@ -25,8 +25,9 @@ read in the index; the facet fields a derived rule projects are read once per pl
 before the claim when the file states the rule; a file of retired subtypes, under a
 type it adds or one retired too, applies to an empty namespace; a retire under a type the
 file adds is written before every add, so the add may take its names, and `skip` keeps it
-when the add is refused; and a hide of a seed relation the namespace stores no row of is
-written before a term that takes its words."""
+when the add is refused; a hide of a seed relation the namespace stores no row of is
+written before a term that takes its words; and tune drafts' rejects sent as one file
+with `create_only` store the rows their registers would."""
 
 from __future__ import annotations
 
@@ -44,7 +45,12 @@ import pytest
 
 from server.auth import authz, machines, reach
 from server.code.app.repo_scope import Repository
-from server.core.errors import BackendUnavailableError, OverloadedError, ValidationError
+from server.core.errors import (
+    BackendUnavailableError,
+    OverloadedError,
+    PreconditionFailedError,
+    ValidationError,
+)
 from server.identity.api.models_ontology_files import (
     NamespaceApplyOntologyInput,
     NamespaceApplyOntologyOutput,
@@ -275,6 +281,69 @@ def _counted(built: Counter[str], name: str, real: Any) -> Any:
         return real(*args, **kwargs)
 
     return call
+
+
+# Tune drafts rejected while `order` was stored since the drafts were read.
+_REJECTED: list[dict[str, Any]] = [
+    {
+        "kind": "entity_type",
+        "name": "customer",
+        "description": "One row per paying customer.",
+        "code_refs": [f"{READ}:models/customer.py#Customer"],
+    },
+    {"kind": "relation_verb", "name": "manag_by", "description": ""},
+    {"kind": "entity_type", "name": "order", "description": ""},
+]
+
+
+async def _rejected_one_by_one() -> None:
+    """Each draft's reject as the tune card sends it: a register, refused once the name is
+    stored."""
+    *new, stored = _REJECTED
+    for draft in new:
+        await _register(status="tombstoned", if_match_sha256="absent", **draft)
+    with pytest.raises(PreconditionFailedError):
+        await _register(status="tombstoned", if_match_sha256="absent", **stored)
+
+
+async def _rejected_as_one_file() -> None:
+    """The rejects the dashboard holds as the page goes, sent as one apply."""
+    document = _doc(*({**draft, "status": "retired"} for draft in _REJECTED))
+    await _apply(document, mode="create_only", on_refusal="skip", keep_source=True)
+
+
+@pytest.mark.parametrize("send", [_rejected_one_by_one, _rejected_as_one_file])
+async def test_tune_rejects_sent_as_one_file_store_what_their_registers_would(
+    send: Any,
+    table: Ontology,
+    fleet: list[int],
+    clock: list[datetime],
+    refs: Refs,
+    ref_rows: RefRows,
+) -> None:
+    """Fails when the apply the dashboard sends as the page goes stores a held reject
+    otherwise than its register would: a new term retired, never accepted, with its
+    description, code refs and no source, and a name stored since left as it is."""
+    await _register(kind="entity_type", name="order", description="Stored since.")
+    await send()
+    stored = {
+        r["name"]: (r["status"], r["description"], r["code_refs"], r["ever_accepted"], r["source"])
+        for r in table.final()
+    }
+    assert stored == {
+        "customer": (
+            "tombstoned",
+            "One row per paying customer.",
+            _REJECTED[0]["code_refs"],
+            0,
+            "",
+        ),
+        "manag_by": ("tombstoned", "", [], 0, ""),
+        "order": ("accepted", "Stored since.", [], 1, ""),
+    }
+    assert ref_rows.writes == [
+        ("entity_type/customer", _REJECTED[0]["code_refs"], [f"code-{READ}"])
+    ]
 
 
 async def test_keep_source_keeps_each_term_s_recorded_source(
