@@ -1,7 +1,8 @@
 """The release leg's run of an erasure's waiting documents (`hold_waits.run_released`),
 against fakes: a released document runs its erasure's runner and its row is made `done`
 with one audit row (one insert per call), a document a hold still covers is not run, a
-runner's ReleaseLeft or failure leaves rows waiting, the index is rebuilt once per call, a
+runner's ReleaseLeft or failure leaves rows waiting, the index is rebuilt once per call,
+also for vectors only the index's staging table holds, which the count after it reads, a
 stop leaves later pages waiting, and done rows past 90 days are deleted with every version
 at or below the `done` one."""
 
@@ -389,6 +390,60 @@ def test_a_users_runner_asks_for_a_rebuild_by_the_users_vectors_only(
         hold_waits._run_user_docs(ORG, NS, ["doc://a"], erasure_id=E1, rows=[{"user_id": "ana"}])
     )
     assert asked == ["ana"]
+
+
+class _StagedOnly:
+    """Answers a read of the index's staging table with `rows` and any other with none,
+    keeping the tables read in order."""
+
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self.rows = rows
+        self.tables: list[str] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
+        staged = " FROM loom.chunk_vectors_staging " in sql
+        self.tables.append("staging" if staged else "index")
+        return self.rows if staged else []
+
+
+def test_a_released_documents_vectors_only_the_staging_table_holds_ask_for_the_rebuild(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A build that refilled the staging table after an erasure's drop holds a released
+    document's vectors there while the index table holds none: the runner asks for the
+    rebuild, which drops both tables. Fails when the runner reads the index table alone:
+    no rebuild is asked for, and the build's swap moves the vectors into the index."""
+    from server.erasure.app import saga_steps
+    from server.erasure.domain.held_scope import DocFilter
+    from server.erasure.store import census, steps_held
+
+    f = DocFilter(mode="include", doc_keys=((1,),), docs=((NS, "doc://a"),))
+    ch = _StagedOnly([{"1": 1}])
+
+    async def release_keys(*_a: Any, **_k: Any) -> steps_held.ReleaseKeys:
+        return steps_held.ReleaseKeys(filter=f)
+
+    async def residue(*_a: Any, **_k: Any) -> dict[str, int]:
+        return {"doc://a": 0}
+
+    monkeypatch.setattr(steps_held, "release_keys", release_keys)
+    monkeypatch.setattr(steps_held, "_default_client", lambda: ch)
+    monkeypatch.setattr(saga_steps, "authority_steps", lambda _steps: [])
+    monkeypatch.setattr(census, "document_residue", residue)
+    with hold_waits.index_due() as due:
+        asyncio.run(hold_waits._run_namespace_docs(ORG, NS, ["doc://a"], erasure_id=E1, rows=[]))
+    assert due == {NS}
+    assert ch.tables == ["staging"]
+
+
+def test_the_count_after_a_rebuild_counts_a_vector_left_in_the_staging_table() -> None:
+    """A released document's vector the rebuild left in the staging table keeps its row
+    waiting, as one left in the index table does: the count reads both, the staging table
+    first. Fails when it reads the index table alone."""
+    ch = _StagedOnly([{"source_uri": "doc://a", "n": 2}])
+    left = asyncio.run(store.released_vectors_left(ORG, NS, ["doc://a", "doc://b"], ch=ch))  # type: ignore[arg-type]
+    assert left == {"doc://a": 2}
+    assert ch.tables == ["staging", "index"]
 
 
 def test_a_users_runner_rewrites_the_users_name_after_the_documents_step(

@@ -1754,6 +1754,9 @@ type DecisionOutcomeOutput = wire.DecisionOutcomeOutput
 // DecisionPartOut is a model used by Loom operations.
 type DecisionPartOut = wire.DecisionPartOut
 
+// DecisionPeopleOut is a model used by Loom operations.
+type DecisionPeopleOut = wire.DecisionPeopleOut
+
 // DecisionPrBlockInput is the request to decision.pr_block.
 type DecisionPrBlockInput = wire.DecisionPrBlockInput
 
@@ -2152,6 +2155,9 @@ type EvidenceDigest = wire.EvidenceDigest
 
 // EvidenceEdge is a model used by Loom operations.
 type EvidenceEdge = wire.EvidenceEdge
+
+// EvidenceRef is a model used by Loom operations.
+type EvidenceRef = wire.EvidenceRef
 
 // ExampleResult is a model used by Loom operations.
 type ExampleResult = wire.ExampleResult
@@ -16889,7 +16895,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"conversation.search":                    {{"page", ""}, {"audience", "audience"}},
 	"cost.summary":                           {{"measures", ""}, {"reply_offset", ""}},
 	"decision.precedents":                    {{"namespaces", ""}, {"page", ""}, {"audience", "audience"}},
-	"decision.record":                        {{"depends_on", ""}, {"supersedes", ""}, {"audience", "audience"}},
+	"decision.record":                        {{"depends_on", ""}, {"due", "people"}, {"evidence", ""}, {"owner", "people"}, {"supersedes", ""}, {"audience", "audience"}},
 	"delegation.consent_link":                {{"audiences", "audiences"}},
 	"erasure.list":                           {{"person_email", ""}, {"reply_offset", ""}},
 	"facts.list":                             {{"object_type", ""}, {"subject_type", ""}, {"reply_offset", ""}, {"audience", "audience"}},
@@ -17050,7 +17056,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"extraction_policy.get":                  {{"reply_offset", ""}},
 	"facts.path":                             {{"reply_offset", ""}, {"audience", "audience"}},
 	"governance.declassify":                  {{"audience", "audience"}},
-	"governance.labelled_list":               {{"audience", "audience"}},
+	"governance.labelled_list":               {{"reply_offset", ""}, {"audience", "audience"}},
 	"grants.list":                            {{"reply_offset", ""}},
 	"grants.pending_for_me":                  {{"reply_offset", ""}},
 	"help.get":                               {{"reply_offset", ""}},

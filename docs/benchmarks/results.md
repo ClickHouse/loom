@@ -4322,6 +4322,24 @@ each arm's assistant models are in the run's verdict record.
 which the next releases replay ([running](./running.md#red-team-rounds) says which it
 keeps and in what order). This page records no run of it.
 
+### Link extraction precision and recall
+
+[Link extraction quality](./link-quality.md) gives the link precision and recall, with
+Wilson 95% intervals, of each reference extractor in the synthetic labelled set of
+`bench/fixtures/link_quality/`: a source profile whose rules are the fixture's own, in the
+form of the rules Loom ships, invented items, and a label for every link their text
+states. It runs no model and no server, so it measures the checkout's extraction path
+under those rules; Loom's default rules are not scored. The page is the artifact: the
+harness writes it, and a unit test fails while it differs from what the checkout gives
+([method](./methodology.md#link-extraction-quality)).
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/link_quality.py --write-doc
+```
+
+The set is small and invented, so its numbers compare a change to the extraction path or
+the fixture with main's, not with another system or with a deployment's own sources.
+
 ## Reference computations
 
 Deterministic outputs of the scoring code on fixed input, pinned by unit tests. The

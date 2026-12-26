@@ -357,34 +357,37 @@ class PreviewFinder:
 
     async def _documents(self, hashes: Mapping[Source, frozenset[str]]) -> None:
         """The documents whose `derived_from` names one of the items of `hashes`, the
-        person's listed items or their copies behind a mirror line."""
+        person's listed items or their copies behind a mirror line: their heads read a
+        `saga.PAGE` at a time, each judged before the next page's texts are read."""
         by_doc: dict[tuple[str, str], set[Source]] = defaultdict(set)
         for link in await derived_rows.documents_from(self.org, sorted(hashes)):
             by_doc[(link.namespace, link.source_uri)].add((link.item_namespace, link.item_uri))
         by_ns: dict[str, list[str]] = defaultdict(list)
         for ns, uri in by_doc:
             by_ns[ns].append(uri)
-        for ns, page in sorted(by_ns.items()):
+        for ns, uris in sorted(by_ns.items()):
             rows: dict[str, tuple[_Found, frozenset[str]]] = {}
             deleted: dict[str, int] = {}  # address -> its head revision, read below it
-            for uri, head in (await docs.derived_heads(self.org, ns, page)).items():
-                row = _Found(
-                    kind="document",
-                    namespace=ns,
-                    address=uri,
-                    memory_id="",
-                    identity=None,
-                    label_set_id=int(head.label_set_id or 0),
-                    summary=_summary(
-                        [head.title, head.content], withheld=head.superseded_at is not None
-                    ),
-                    sources=set(by_doc[(ns, uri)]),
-                )
-                runs = _runs_of(row.sources, hashes)
-                rows[uri] = row, runs
-                quoting = self._judge(row, [head.title, head.content], runs)
-                if head.superseded_at is not None and not quoting:
-                    deleted[uri] = head.revision
+            for i in range(0, len(uris), saga.PAGE):
+                heads = await docs.derived_heads(self.org, ns, uris[i : i + saga.PAGE])
+                for uri, head in heads.items():
+                    row = _Found(
+                        kind="document",
+                        namespace=ns,
+                        address=uri,
+                        memory_id="",
+                        identity=None,
+                        label_set_id=int(head.label_set_id or 0),
+                        summary=_summary(
+                            [head.title, head.content], withheld=head.superseded_at is not None
+                        ),
+                        sources=set(by_doc[(ns, uri)]),
+                    )
+                    runs = _runs_of(row.sources, hashes)
+                    rows[uri] = row, runs
+                    quoting = self._judge(row, [head.title, head.content], runs)
+                    if head.superseded_at is not None and not quoting:
+                        deleted[uri] = head.revision
             async for found in derived_rows.revisions_below(self.org, ns, deleted):
                 for uri, v in found:
                     if self._judge(rows[uri][0], v.texts, rows[uri][1]):
@@ -937,34 +940,43 @@ class _Judge:
     async def documents(self, rows: Sequence[_Pending]) -> dict[str, dict[str, Any]]:
         """Each document's decision, by record key. One of the person's own listed
         documents is kept: the rewrite takes their words from it. A deleted one is judged
-        on its revisions too, and a kept one in reach loses those that meet the test."""
+        on its revisions too, and a kept one in reach loses those that meet the test. The
+        heads are read and judged `saga.PAGE` at a time; of one the revisions below decide,
+        only its revision, label set and whether it is deleted are kept."""
         run, ns = self.run, self.ns
         uris = {p.key: derived_rows.parse_key(p.key)[1][1] for p in rows}
         wanted = sorted(set(uris.values()))
-        heads = await docs.derived_heads(run.org, ns, wanted)
         own = (
             set(await run.values(speaker_items.PREVIEW_DOC, ns, wanted))
             if ns in run.scope.namespaces and wanted
             else set()
         )
+        by_uri: dict[str, list[_Pending]] = defaultdict(list)
+        for p in rows:
+            by_uri[uris[p.key]].append(p)
         out: dict[str, dict[str, Any]] = {}
         below: dict[str, _Pending] = {}  # judged on the revisions below its head
-        for p in rows:
-            uri = uris[p.key]
-            head = heads.get(uri)
-            value = out[p.key] = {"kind": "document", "uri": uri}
-            if head is None:
-                value["action"] = "gone"
-            elif self.runs[p.key] is None or uri in own:
-                value["action"] = "keep"
-            elif self.quotes(p, texts := [head.title, head.content]):
-                value |= self.erase(p, texts, head.label_set_id, revision=head.revision)
-            elif head.superseded_at is not None or self.reach:
-                below[uri] = p
-            else:
-                value["action"] = "keep"
-        deleted = {u for u in below if heads[u].superseded_at is not None}
-        pending = {u: heads[u].revision for u in below}
+        heads: dict[str, tuple[int, int]] = {}  # its head's revision and label set
+        deleted: set[str] = set()
+        for i in range(0, len(wanted), saga.PAGE):
+            chunk = wanted[i : i + saga.PAGE]
+            read = await docs.derived_heads(run.org, ns, chunk)
+            for uri, p in ((u, p) for u in chunk for p in by_uri[u]):
+                head = read.get(uri)
+                value = out[p.key] = {"kind": "document", "uri": uri}
+                if head is None:
+                    value["action"] = "gone"
+                elif self.runs[p.key] is None or uri in own:
+                    value["action"] = "keep"
+                elif self.quotes(p, texts := [head.title, head.content]):
+                    value |= self.erase(p, texts, head.label_set_id, revision=head.revision)
+                elif head.superseded_at is not None or self.reach:
+                    below[uri], heads[uri] = p, (head.revision, head.label_set_id)
+                    if head.superseded_at is not None:
+                        deleted.add(uri)
+                else:
+                    value["action"] = "keep"
+        pending = {u: heads[u][0] for u in below}
         named: dict[str, list[int]] = defaultdict(list)
         quoting: dict[str, Sequence[str]] = {}  # a deleted one's first quoting revision
         async for page in derived_rows.revisions_below(run.org, ns, pending):
@@ -980,10 +992,10 @@ class _Judge:
         versions, parses = _by_uri(plan.vpairs), _by_uri(plan.ppairs)
         for uri, p in below.items():
             value = out[p.key]
-            head = heads[uri]
+            revision, label_set_id = heads[uri]
             if uri in deleted:
                 value |= (
-                    self.erase(p, quoting[uri], head.label_set_id, revision=head.revision)
+                    self.erase(p, quoting[uri], label_set_id, revision=revision)
                     if uri in quoting
                     else {"action": "keep"}
                 )

@@ -1717,7 +1717,10 @@ jobs:
     name: pytest integration on the oldest ClickHouse release
     needs: [validate-ref, clickhouse]
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # About 2 minutes of setup and 17 to 20 of pytest, of which the vector index read
+    # cases wait about 150 s (tests/integration/test_vector_index_read.py); a slow runner
+    # takes more.
+    timeout-minutes: 30
     # The posture of the integration job's numbered parts on the other release:
     # tests/unit/test_ci_clickhouse_pin.py holds the two envs equal but for the image.
     env:

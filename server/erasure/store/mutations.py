@@ -177,6 +177,9 @@ DOC_FILTER_KINDS: dict[str, Kind] = {
     "loom.documents": "doc",
     "loom.chunks": "doc",
     "loom.chunk_vectors": "doc",
+    # The staging table a build of that index fills: the same copies, and a held
+    # document's rows the build refilled after the drop are no residue there either.
+    "loom.chunk_vectors_staging": "doc",
     "loom.chunk_ivf": "doc",
     "loom.document_parses": "doc",
     "loom.document_anchors": "doc",

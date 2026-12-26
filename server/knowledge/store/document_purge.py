@@ -1299,8 +1299,8 @@ async def revision_residue(
 ) -> dict[str, int]:
     """The rows of `plan`'s revisions still stored, per table: what `purge_revisions`
     left. Read with sequential consistency; under the Postgres authority the deliveries
-    and published copies count too. The vector copies leave at a rebuild and are not
-    counted."""
+    and published copies count too. The vector index rows (`loom.chunk_vectors`) leave at
+    a rebuild and are not counted."""
     if not plan.pairs:
         return {}
     client = ch or _default_client()

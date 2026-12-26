@@ -2186,9 +2186,9 @@ that went on would leave a live chunk out of the copy. A chunk statement that fa
 after its copy statement leaves copy rows with no live chunk, as it leaves index rows.
 
 **The vector is stored in the copy.** Every chunk write takes its copy rows, with no
-gate: migration 441 applies only once every namespace's copy is complete
-(`prechecks.copy_backfill_complete`), and the build before it, which serves beside it
-during a rolling upgrade, writes and erases the copy too. Once every live replica of
+gate: before it applies migration 441, the runner copies the rows each namespace's copy
+lacks (`prechecks.copy_backfill_complete`), and the build before it, which serves beside
+it during a rolling upgrade, writes and erases the copy too. Once every live replica of
 every deployment runs migration 441 (`chunk_writes.vectors_dropped`, read through
 `machines.fleet_at_cached` at every write), a chunk row of a
 namespace whose vector is in the copy (`vector_copy.drops_vector`: every namespace but
@@ -2532,12 +2532,13 @@ namespaces. Such an erasure goes on, at the first hold of a run of its step, onl
 the holds of its own saga, which the row names (`members_by`, a digest of the saga and
 the rows it erases): another writer's mean may hold a vector of the erasure's that the
 TTL took since, and a writer that moves a cluster such a re-centre covers drops the
-name. A namespace where its own re-centre ended (`recentred_by`) and none of its rows is
-left is not moved again: they went in the hold that ended it. So no centroid keeps the
-vector of a row an erasure reaches; a user whose documents the documents' own retention
-took as well leaves nothing for an erasure to find. The means are read a statement per
-batch of clusters holding at most 1,000,000 rows by the generation's counts, whose sort
-key leads to those clusters' granules alone. Each re-centre is counted in
+name. A namespace where its own re-centre ended (`recentred_by`), where no other writer
+moved a cluster since and none of its rows is left, is not moved again: no centroid
+holds one. So no centroid keeps the vector of a row an erasure reaches; a user whose
+documents the documents' own retention took as well leaves nothing for an erasure to
+find. The means are read a statement per batch of clusters holding at most 1,000,000
+rows by the generation's counts, whose sort key leads to those clusters' granules alone.
+Each re-centre is counted in
 `loom.vector_ivf.recentres`. A namespace erasure with no legal hold deletes the
 namespace's rows, every generation of its centroids and its `generation` and
 `maintenance` rows under the lease, then the clusters it read from its `recentre` row,
