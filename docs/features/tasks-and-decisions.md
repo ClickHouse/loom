@@ -861,18 +861,21 @@ Past a reply budget the oldest `rows` are cut first, then the newest versions, a
 clipped in its `statement`; `next_cursor` reads on below the last row kept, or reads the rows from the newest when the
 cut kept none.
 
-`memory.chain` from a decision follows its lineage links as well as its memory edges: `why` reaches the decision of
-another scope it restates or revises and the versions it replaced, `impact` the decisions of other scopes that restate
-or revise it. Each is a node of its own, at the hop of the node it starts from plus the links from there. A decision of
-another namespace names its `namespace`, so one key in two namespaces is two nodes, and serves its live rows there. A
-version names its `version_id` and serves the decision's row with that version's outcome as its text; the current
-version sits one hop past the decision and each older one a hop further, so the versions read newest said first, and a
-decision of one version shows none. An edge names the `from_namespace`, `to_namespace`, `from_version` and `to_version`
-of its ends, each left out when empty, and its sentence names an end of another namespace `<key> in <namespace>` and a
-version `<key> as said <day>`. A decision or version the caller cannot read (a namespace outside what the caller reads,
-or a token bounded to one user) is left out with its edge and counted nowhere: `not_shown` counts only the keys the walk
-reached over memory edges. The lineage nodes share the walk's 200 nodes a direction, and `cut` says when they stopped
-there. When the lineage links cannot be read, the chain serves the walk alone and names
+`memory.chain` from a decision the extractor mined follows its lineage links as well as its memory edges: `why` reaches
+the decision of another scope it restates or revises and the versions it replaced, `impact` the decisions of other
+scopes that restate or revise it. Each is a node of its own, at the hop of the node it starts from plus the links from
+there. A decision of another namespace names its `namespace`, so one key in two namespaces is two nodes, and serves its
+live rows there. A version names its `version_id` and serves the decision's row with that version's outcome as its
+text; the current version sits one hop past the decision, with no edge between them, and each older one a hop past the
+version that replaces it, so the versions read newest said first, and a decision of one version shows none. A
+version's outcome is served only where `memory.history` would serve its statement: a version a blacklist or an
+erasure refuses, or one an expiry anonymized, shows no text and its sentence quotes none. An edge names the
+`from_namespace`, `to_namespace`, `from_version` and `to_version` of its ends, each left out when empty, and its
+sentence names an end of another namespace `<key> in <namespace>` and a version `<key> as said <day>`. A decision or
+version the caller cannot read (a namespace outside what the caller reads, or a token bounded to one user) is left out
+with its edge and counted nowhere: `not_shown` counts only the keys the walk reached over memory edges. The walk shows
+200 nodes a direction at most; the lineage nodes on each side take what is left of 200 once both walks placed theirs,
+and `cut` says when they stopped there. When the lineage links cannot be read, the chain serves the walk alone and names
 `memory.chain: decision_links_unread` in `degraded`.
 
 When the source documents cannot be read, a source serves no title and no recording or transcript link, and the

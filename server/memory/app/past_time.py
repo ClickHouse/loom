@@ -1944,6 +1944,18 @@ async def history_guard(
     return replace(guard, refused_rows=frozenset(refused))
 
 
+async def anonymized_through(
+    org: str, namespace: str, ids: Sequence[KeyId]
+) -> dict[KeyId, int | None]:
+    """The newest version an expiry anonymized of each key of `ids` the history holds a
+    version of, None for one it anonymized none of, read in the request's scope as
+    `history_guard` reads it; a key the history holds no version of is absent."""
+    if not ids:
+        return {}
+    bounds = await store.key_bounds(org, namespace, ids, scope=request_scope())
+    return {key: b.anonymized_through for key, b in bounds.items()}
+
+
 async def refused_texts(
     org: str, namespace: str, user_id: str, values: Sequence[Any], *, erasure_only: bool
 ) -> set[int]:

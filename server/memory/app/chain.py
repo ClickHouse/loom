@@ -16,12 +16,12 @@ copied from outside Loom names its class, so the MCP fence fences its excerpt an
 a sentence leaves a copied from node's text out and names a copied node of no kind
 `memory` (`chain_text.COPIED_TYPE`), not by the type its writer chose.
 
-A decision leg then starts from each shown node that holds a live decision row
-(`decision_history.chain_ends`): the decisions of other scopes it restates or revises and
-the versions it supersedes on the why side, those that restate, revise or supersede it on
-the impact side, each a node of its own keyed by namespace, key and version, at its start's
-hop plus its distance. An end the caller cannot read is no node, no edge and no count, and
-the leg takes its room from the walk's.
+A decision leg then starts from each shown node that holds the extractor's mined decision
+(`decision_history.chain_ends`): on the why side the decisions of other scopes it restates
+or revises, its current version and the versions that version replaces; on the impact side
+the decisions that restate or revise it. Each is a node of its own keyed by namespace, key
+and version, at its start's hop plus its distance. An end the caller cannot read is no
+node, no edge and no count, and the leg's room on each side is what the walks left.
 """
 
 from __future__ import annotations
@@ -220,10 +220,11 @@ async def handle_memory_chain(input: MemoryChainInput) -> MemoryChainOutput:
             return await seed_decision(org, namespace, seed)
         return None
 
+    # Only the extractor's mined decision holds lineage links.
     starts = {
         DecisionRef(namespace, k): placed[k].hop if k in placed else 0
         for k in keys
-        if any(h.memory_type == "decision" for h in heads[k].values())
+        if any(_mined(h) and h.memory_type == "decision" for h in heads[k].values())
     }
     facts, decided, suggested, leg = await asyncio.gather(
         _facts(org, namespace, rows, scope),
@@ -236,7 +237,7 @@ async def handle_memory_chain(input: MemoryChainInput) -> MemoryChainOutput:
             heads,
             scope,
             depth=input.depth,
-            # The leg shares the walk's room: the nodes one answer shows past its seed.
+            # The leg's room on each side: MAX_CHAIN_NODES less the nodes both walks placed.
             limit=MAX_CHAIN_NODES - len(placed),
             sides=directions,
         ),
@@ -405,8 +406,9 @@ def _mined(h: KindHead) -> bool:
 
 def _version_row(head: KindHead, end: ChainEnd) -> ChainRow:
     """A version of a decision as a row: the decision's mined row, with that version's
-    outcome as its text ('' when the row reads high), the version's class, and its said
-    time (its ingest time when it states none) as when its claim was written."""
+    outcome as its text ('' when the row reads high, or when `memory.history` serves no
+    statement of the version), the version's class, and its said time (its ingest time
+    when it states none) as when its claim was written."""
     said = end.said.said_at or end.said.ingested_at if end.said else None
     return ChainRow(
         memory_id=head.memory_id,
@@ -422,7 +424,8 @@ def _version_row(head: KindHead, end: ChainEnd) -> ChainRow:
 
 def _version_name(head: KindHead, end: ChainEnd, namespace: str) -> chain_text.NodeFacts:
     """What a sentence names of a version: `<key> as said <day>` by its kind alone, with
-    its outcome unless the row reads high or the version was copied from outside Loom."""
+    its outcome unless the row reads high, `memory.history` serves no statement of it or
+    it was copied from outside Loom."""
     name = chain_text.node_name(
         end.memory_key,
         namespace=namespace,

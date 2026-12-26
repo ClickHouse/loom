@@ -24,10 +24,11 @@ from server.knowledge.domain.addresses import (
 )
 from server.knowledge.domain.item_links import LINEAGE_ASSERTER, LogicalLink
 from server.memory.api.models_chain import MemoryChainInput
-from server.memory.app import chain, decision_history
+from server.memory.app import chain, decision_history, decision_versions_read, past_time
 from server.memory.app.decision_history import ChainEnd, ChainLink, DecisionChain
-from server.memory.domain.decision_versions import VersionStamp
-from server.memory.domain.lineage import EXTRACTOR_WRITER
+from server.memory.domain.decision_people import People
+from server.memory.domain.decision_versions import VersionRead, VersionStamp
+from server.memory.domain.lineage import EXTRACTOR_WRITER, MemoryKey
 from server.memory.domain.record_kinds import KindHead
 from server.memory.domain.upstream import Edge
 from server.memory.store import operator_edges
@@ -50,11 +51,19 @@ def _at(namespace: str, version: str = "") -> str:
     return decision_address(namespace, KEY, version)
 
 
+# The team's decision, which every case but one reads.
+_TEAM_READ: Mapping[str, str] = {_at(TEAM): "Use the table"}
+
+
 class _Store:
-    """The link store and the decision resolver as a links read sees them: lineage links
-    `(from address, to address, relation)`, each end resolving for the reader only when
-    `titles` holds it, titled with its outcome; and the mined decision records of each
-    namespace, `(record id, said day, active)`. Records the seeds of each links read."""
+    """The link store, the decision resolver and the version reads as a chain sees them:
+    lineage links `(from address, to address, relation)`, each end and start resolving for
+    the reader only when `titles` holds it, titled with its outcome; the mined decision
+    records of each namespace, `(record id, said day, active)`, each version stating its
+    title in the memory version `100 - said day`; the texts the refusal policy matches
+    (`refused`); and per namespace the newest memory version an expiry anonymized
+    (`anonymized`, a namespace absent from `marked` holding no memory version at all).
+    Records the seeds of each links read and each refusal probe."""
 
     def __init__(
         self,
@@ -63,12 +72,19 @@ class _Store:
         records: Mapping[str, Sequence[tuple[str, int, bool]]] | None = None,
         *,
         bounded: bool = False,
+        refused: Collection[str] = (),
+        anonymized: Mapping[str, int] | None = None,
+        marked: Collection[str] = (TEAM, COMPANY),
     ) -> None:
         self.links = list(links)
         self.titles = dict(titles)
         self.records = {ns: list(of_ns) for ns, of_ns in (records or {}).items()}
         self.bounded = bounded
+        self.refused = set(refused)
+        self.anonymized = dict(anonymized or {})
+        self.marked = set(marked)
         self.reads: list[tuple[list[str], str]] = []
+        self.probes: list[tuple[str, list[str]]] = []
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
         async def opened(_migration: int) -> bool:
@@ -82,7 +98,9 @@ class _Store:
         monkeypatch.setattr(item_links_read, "authority_terms", lambda scope, authority: None)
         monkeypatch.setattr(item_links_read, "walk_limits", lambda: SimpleNamespace(hub_degree=8))
         monkeypatch.setattr(decision_history, "active_decision_records", self.active)
-        monkeypatch.setattr(decision_history, "decision_record_versions", self.versions)
+        monkeypatch.setattr(decision_versions_read, "versions", self.versions)
+        monkeypatch.setattr(past_time, "anonymized_through", self.anonymized_through)
+        monkeypatch.setattr(past_time, "refused_texts", self.refused_texts)
 
     async def scope_for(self, org: str, namespace: str, *, also: Iterable[str] = ()) -> Any:
         return SimpleNamespace(org=org, namespaces=(namespace, *also))
@@ -167,17 +185,56 @@ class _Store:
         ]
 
     async def versions(
-        self, org: str, namespace: str, wanted: Sequence[tuple[str, str]]
-    ) -> list[DecisionRecord]:
-        return [
-            self._record(rid, day)
-            for rid, day, _ in self.records.get(namespace, ())
-            if (KEY, rid) in wanted
-        ]
+        self, org: str, namespace: str, keys: Sequence[str]
+    ) -> dict[MemoryKey, list[VersionRead]]:
+        held = self.records.get(namespace, ())
+        if KEY not in keys or not held:
+            return {}
+        return {(namespace, *EXTRACTOR_WRITER, KEY): [self._version(namespace, *r) for r in held]}
+
+    def _version(self, namespace: str, rid: str, day: int, live: bool) -> VersionRead:
+        title = self.titles.get(_at(namespace, rid), "")
+        return VersionRead(
+            version_id=rid,
+            said_at=_day(day),
+            ingested_at=_day(day),
+            status="active" if live else "superseded",
+            current=live,
+            texts={"outcome": title},
+            people=People(),
+            edges=(),
+            memory_versions=(100 - day,),
+            statement=f"Decided {title}.",
+        )
+
+    async def anonymized_through(
+        self, org: str, namespace: str, ids: Sequence[tuple[str, str, str, str]]
+    ) -> dict[tuple[str, str, str, str], int | None]:
+        if namespace not in self.marked:
+            return {}
+        return {i: self.anonymized.get(namespace) for i in ids}
+
+    async def refused_texts(
+        self, org: str, namespace: str, user_id: str, values: Sequence[Any], *, erasure_only: bool
+    ) -> set[int]:
+        assert (user_id, erasure_only) == (EXTRACTOR_WRITER[1], False)
+        self.probes.append((namespace, list(values)))
+        return {at for at, value in enumerate(values) if value in self.refused}
 
 
 def _nodes(found: DecisionChain) -> list[tuple[str, str, int, str]]:
     return [(e.namespace, e.version_id, e.hop, e.side) for e in found.ends]
+
+
+def _versions_store(**kw: Any) -> _Store:
+    """The team's decision said three times, each version replacing the one before."""
+    v1, v2, v3 = (_at(TEAM, rid) for rid in ("v1", "v2", "v3"))
+    return _Store(
+        [(v3, v2, "supersedes"), (v2, v1, "supersedes")],
+        {**_TEAM_READ, v1: "Use cron", v2: "Use the table", v3: "Use the stream"},
+        {TEAM: [("v1", 9, False), ("v2", 6, False), ("v3", 3, True)]},
+        **kw,
+    )
 
 
 async def test_a_decision_reaches_the_decision_of_another_scope_it_revises(
@@ -185,10 +242,11 @@ async def test_a_decision_reaches_the_decision_of_another_scope_it_revises(
 ) -> None:
     """Fails when the decision another scope holds under the same key is not an end of its
     own, keyed by its namespace, when its link is not kept from the decision said later,
-    or when a link is read out of a node on the impact side."""
+    when a link is read out of a node on the impact side, or when `current_across` does not
+    stamp a decision end with its current version."""
     _Store(
         [(_at(TEAM), _at(COMPANY), "revises")],
-        {_at(COMPANY): "Use the stream"},
+        {**_TEAM_READ, _at(COMPANY): "Use the stream"},
         {COMPANY: [("c1", 9, True)]},
     ).install(monkeypatch)
 
@@ -196,22 +254,26 @@ async def test_a_decision_reaches_the_decision_of_another_scope_it_revises(
 
     assert _nodes(found) == [(COMPANY, "", 1, "why")]
     (end,) = found.ends
-    assert (end.title, end.source_class) == ("Use the stream", "derived")
-    assert end.said == VersionStamp("c1", _day(9), _day(9))
+    assert (end.title, end.source_class, end.said) == ("Use the stream", "derived", None)
     assert found.links == [ChainLink((TEAM, KEY, ""), (COMPANY, KEY, ""), "revises", _AT)]
     assert not found.cut
+    assert await decision_history.current_across(ORG, found.ends) == end
 
     impact = await decision_history.chain_ends(
-        ORG, {DecisionRef(COMPANY, KEY): 0}, depth=3, limit=200, sides=("impact",)
+        ORG, {DecisionRef(TEAM, KEY): 0}, depth=3, limit=200, sides=("impact",)
     )
     assert impact.ends == []
+    revised = await decision_history.chain_ends(
+        ORG, {DecisionRef(COMPANY, KEY): 0}, depth=3, limit=200, sides=("impact",)
+    )
+    assert _nodes(revised) == [(TEAM, "", 1, "impact")]
 
 
 async def test_an_end_the_reader_cannot_resolve_is_no_end_and_no_link(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a decision the reader cannot read is an end, or leaves a link behind."""
-    _Store([(_at(TEAM), _at(COMPANY), "revises")], {}).install(monkeypatch)
+    _Store([(_at(TEAM), _at(COMPANY), "revises")], _TEAM_READ).install(monkeypatch)
 
     found = await decision_history.chain_ends(
         ORG, {DecisionRef(TEAM, KEY): 0}, depth=3, limit=200, sides=("why", "impact")
@@ -223,25 +285,21 @@ async def test_an_end_the_reader_cannot_resolve_is_no_end_and_no_link(
 async def test_a_supersedes_chain_places_each_version_by_its_said_time(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when the versions of a decision are not ends carrying their record ids, the
-    current one a hop past the decision and each older one a hop further, or when
-    `current_across` does not name the version said latest."""
-    v1, v2, v3 = (_at(TEAM, rid) for rid in ("v1", "v2", "v3"))
-    _Store(
-        [(v3, v2, "supersedes"), (v2, v1, "supersedes")],
-        {v1: "Use cron", v2: "Use the table", v3: "Use the stream"},
-        {TEAM: [("v1", 9, False), ("v2", 6, False), ("v3", 3, True)]},
-    ).install(monkeypatch)
+    """Fails when the versions of a decision are not ends carrying their record ids and
+    outcomes, the current one a hop past the decision and each older one a hop further, or
+    when `current_across` does not name the version said latest."""
+    _versions_store().install(monkeypatch)
 
     found = await decision_history.chain_ends(ORG, {DecisionRef(TEAM, KEY): 0}, depth=3, limit=200)
 
     assert _nodes(found) == [(TEAM, "v3", 1, "why"), (TEAM, "v2", 2, "why"), (TEAM, "v1", 3, "why")]
     said = [e.said.said_at if e.said else None for e in found.ends]
     assert said == [_day(3), _day(6), _day(9)]
+    assert [e.title for e in found.ends] == ["Use the stream", "Use the table", "Use cron"]
     assert [(x.from_node[2], x.to_node[2]) for x in found.links] == [("v2", "v1"), ("v3", "v2")]
-    latest = decision_history.current_across(reversed(found.ends))
+    latest = await decision_history.current_across(ORG, list(reversed(found.ends)))
     assert latest is not None and latest.version_id == "v3"
-    assert decision_history.current_across([]) is None
+    assert await decision_history.current_across(ORG, []) is None
 
     shallow = await decision_history.chain_ends(
         ORG, {DecisionRef(TEAM, KEY): 1}, depth=3, limit=200
@@ -254,11 +312,86 @@ async def test_a_decision_of_one_version_shows_no_version(
 ) -> None:
     """Fails when the one version of a decision that replaces none is an end: alone it
     would repeat the decision."""
-    _Store([], {_at(TEAM, "v1"): "Use cron"}, {TEAM: [("v1", 9, True)]}).install(monkeypatch)
+    _Store([], {**_TEAM_READ, _at(TEAM, "v1"): "Use cron"}, {TEAM: [("v1", 9, True)]}).install(
+        monkeypatch
+    )
 
     found = await decision_history.chain_ends(ORG, {DecisionRef(TEAM, KEY): 0}, depth=3, limit=200)
 
     assert found.ends == [] and not found.cut
+
+
+async def test_a_refused_version_serves_no_outcome(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a version whose outcome or statement the refusal policy matches serves
+    its outcome, or when the versions are not probed under the mined decision's user, the
+    statement `memory.history` probes beside the outcome a node shows."""
+    store = _versions_store(refused={"Use the table", "Decided Use cron."})
+    store.install(monkeypatch)
+
+    found = await decision_history.chain_ends(ORG, {DecisionRef(TEAM, KEY): 0}, depth=3, limit=200)
+
+    assert [(e.version_id, e.title) for e in found.ends] == [
+        ("v3", "Use the stream"),
+        ("v2", ""),
+        ("v1", ""),
+    ]
+    assert len(found.links) == 2
+    ((namespace, probed),) = store.probes
+    assert namespace == TEAM and "Decided Use the stream." in probed and "Use cron" in probed
+
+
+async def test_an_anonymized_version_serves_no_outcome(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a version whose memory versions an expiry anonymized serves its outcome,
+    the current one too once the live row was anonymized, or when a version the history
+    holds no memory version of serves one: its text cannot be checked."""
+    _versions_store(anonymized={TEAM: 94}).install(monkeypatch)
+    start = {DecisionRef(TEAM, KEY): 0}
+
+    found = await decision_history.chain_ends(ORG, start, depth=3, limit=200)
+
+    assert [(e.version_id, e.title) for e in found.ends] == [
+        ("v3", "Use the stream"),
+        ("v2", ""),
+        ("v1", ""),
+    ]
+
+    _versions_store(anonymized={TEAM: 97}).install(monkeypatch)
+    shell = await decision_history.chain_ends(ORG, start, depth=3, limit=200)
+    assert [e.title for e in shell.ends] == ["", "", ""]
+
+    _versions_store(marked=()).install(monkeypatch)
+    unmarked = await decision_history.chain_ends(ORG, start, depth=3, limit=200)
+    assert [e.title for e in unmarked.ends] == ["", "", ""]
+
+
+async def test_a_start_the_reader_does_not_read_reads_no_links(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a start that does not resolve for the reader, so whose decision the
+    reader does not read, reads or serves the links that decision owns."""
+    store = _Store([(_at(TEAM), _at(COMPANY), "revises")], {_at(COMPANY): "Use the stream"})
+    store.install(monkeypatch)
+
+    found = await decision_history.chain_ends(
+        ORG, {DecisionRef(TEAM, KEY): 0}, depth=3, limit=200, sides=("why", "impact")
+    )
+
+    assert found == decision_history.NO_CHAIN and store.reads == []
+
+
+async def test_a_lone_current_version_takes_no_room(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a current version that replaces no version takes the last place, cutting
+    an end of another scope and then leaving itself out."""
+    zeta = "zeta"
+    _Store(
+        [(_at(TEAM), _at(zeta), "revises")],
+        {**_TEAM_READ, _at(TEAM, "v1"): "Use cron", _at(zeta): "Use the stream"},
+        {TEAM: [("v1", 9, True)]},
+    ).install(monkeypatch)
+
+    found = await decision_history.chain_ends(ORG, {DecisionRef(TEAM, KEY): 0}, depth=3, limit=1)
+
+    assert _nodes(found) == [(zeta, "", 1, "why")] and not found.cut
 
 
 async def test_the_limit_and_a_full_read_cut_the_leg(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -266,7 +399,7 @@ async def test_the_limit_and_a_full_read_cut_the_leg(monkeypatch: pytest.MonkeyP
     it, or when a read that stopped before its rows ended does not say so."""
     other = "elsewhere"
     links = [(_at(TEAM), _at(COMPANY), "revises"), (_at(TEAM), _at(other), "restates")]
-    titles = {_at(COMPANY): "Use the stream", _at(other): "Use the stream"}
+    titles = {**_TEAM_READ, _at(COMPANY): "Use the stream", _at(other): "Use the stream"}
     _Store(links, titles).install(monkeypatch)
 
     found = await decision_history.chain_ends(ORG, {DecisionRef(TEAM, KEY): 0}, depth=3, limit=1)
@@ -284,7 +417,9 @@ async def test_no_chain_past_the_depth_or_before_the_link_tables(
 ) -> None:
     """Fails when a start at the depth reads links, or when any link is read before every
     live replica reads the link tables."""
-    store = _Store([(_at(TEAM), _at(COMPANY), "revises")], {_at(COMPANY): "Use the stream"})
+    store = _Store(
+        [(_at(TEAM), _at(COMPANY), "revises")], {**_TEAM_READ, _at(COMPANY): "Use the stream"}
+    )
     store.install(monkeypatch)
 
     assert (
@@ -568,3 +703,21 @@ async def test_a_failed_decision_links_read_serves_the_walk_and_names_it(
     assert [n.memory_key for n in out.nodes] == [KEY, "note:queue"]
     assert [e.relation for e in out.edges] == ["depends_on"] and not out.cut
     assert any("decision_links_unread" in n for n in noted), noted
+
+
+async def test_an_agent_s_decision_row_starts_no_decision_leg(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a decision row no extractor wrote, which holds no lineage link, asks the
+    leg for links."""
+    walk = _Chain(
+        [_head(TEAM, KEY, "Use the table", mined=False)],
+        [],
+        DecisionChain([_end(COMPANY, "", 1, "Use the stream", 9)], [], True),
+    )
+    walk.install(monkeypatch)
+
+    out, _ = await _answer()
+
+    assert walk.asked == []
+    assert [n.memory_key for n in out.nodes] == [KEY] and not out.cut

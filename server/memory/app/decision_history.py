@@ -9,11 +9,12 @@ none; a key deleted and written again lists the versions of its current life alo
 version an expiry anonymized, or whose statement matches a deletion, serves no statement.
 A source's title, address and link are served only to a caller who reads its namespace.
 
-`chain_ends` answers `memory.chain`'s decision leg: the decisions of other scopes a
-decision restates or revises, the versions it supersedes, and those that restate, revise
-or supersede it, each kept only as a links read keeps a link, so an end the caller cannot
-read is left out and counted nowhere. `current_across` names the version said latest
-among them.
+`chain_ends` answers `memory.chain`'s decision leg: on the why side the decisions of
+other scopes a decision restates or revises, its current version and the versions that
+version replaces; on the impact side the decisions that restate or revise it. Each is kept
+only as a links read keeps a link, so an end the caller cannot read is left out and
+counted nowhere, and a version serves its outcome only where `memory.history` would serve
+its statement. `current_across` names the version said latest among them.
 """
 
 from __future__ import annotations
@@ -52,7 +53,7 @@ from server.memory.domain.decision_versions import (
 )
 from server.memory.domain.lineage import EXTRACTOR_WRITER, Quote
 from server.memory.domain.quote_turns import quote_link
-from server.memory.store import active_decision_records, decision_record_versions
+from server.memory.store import DecisionRecord, active_decision_records
 from server.memory.store.history import HistoryVersion
 from server.observability import degradations
 
@@ -264,8 +265,9 @@ class ChainEnd:
     """A decision or one of its versions that a chain reaches over decision links: the
     namespace that shows it, its key and a version's record id; its hop (its start's plus
     the links from there) and the side it was reached on; its title and class as the links
-    read resolves it (`decision_ends`); and the stamp of the version it names, the current
-    one for a decision (None when its record could not be read again)."""
+    read resolves it (`decision_ends`), a version's title '' where `memory.history` serves
+    no statement of it; and a version's stamp (None for a decision, whose current version
+    `current_across` reads, and for a version that could not be read again)."""
 
     namespace: str
     memory_key: str
@@ -310,55 +312,73 @@ async def chain_ends(
     sides: Sequence[Side] = ("why",),
 ) -> DecisionChain:
     """The decisions and versions the decision links reach from `starts` (each decision
-    with the hop it is at), breadth first up to hop `depth`, on each of `sides`. A link is
-    kept as a links read keeps it (`item_links_read.node_links`, over the scope a links
-    read of the starts' namespace reads): the reader reads the decision that owns it, and
-    its other end resolves for the reader through the decision resolver, a version only
-    while the decision holds it. So an end left out is counted nowhere. On the why side
-    each start's current version, resolved the same way, is an end one hop past it, which
-    walks on to the versions said before it, and is kept only beside a version it
-    replaces: alone it would repeat its decision. Each side places `limit` ends at most
-    and says it was cut past that, or past a node with more links than one read takes; a
-    node both sides reach keeps its smaller hop, the why side's at a tie. A start whose
-    key no decision address can hold has no link, and before every live replica reads the
-    link tables there is none."""
-    nodes = {
-        node: hop
-        for ref, hop in starts.items()
-        if hop < depth and _address_of(*(node := _node(ref))) is not None
-    }
+    with the hop it is at), breadth first up to hop `depth`, on each of `sides`. A start is
+    followed only when it resolves for the reader as a link end does, and a link is kept as
+    a links read keeps it (`item_links_read.node_links`, over the scope a links read of the
+    starts' namespace reads): the reader reads the decision that owns it, and its other end
+    resolves for the reader through the decision resolver, a version only while the
+    decision holds it. So an end left out is counted nowhere. On the why side each start's
+    current version, resolved the same way, is an end one hop past it, which walks on to
+    the versions said before it, and is placed only beside a version it replaces: alone it
+    would repeat its decision. A version serves its outcome only where `memory.history`
+    serves its statement (`_served_versions`). Each side places `limit` ends at most and
+    says it was cut past that, or past a node with more links than one read takes; a node
+    both sides reach keeps its smaller hop, the why side's at a tie. A start whose key no
+    decision address can hold has no link, and before every live replica reads the link
+    tables there is none."""
+    nodes: dict[NodeId, int] = {}
+    for ref, hop in starts.items():
+        node = _node(ref)
+        if hop < depth and _address_of(*node) is not None:
+            nodes[node] = hop
     if not nodes or not await fleet_at_cached(LINK_STORE_MIGRATION):
         return NO_CHAIN
     with query_step_tag("decision_links"), plain_reads():
         home = sorted({namespace for namespace, _, _ in nodes})
         scope = await item_links_read.scope_for(org, home[0], also=home[1:])
-        current = await _current_versions(scope, nodes) if "why" in sides else {}
+        nodes, current = await _read_starts(scope, nodes, with_current="why" in sides)
+        if not nodes:
+            return NO_CHAIN
         walks = await asyncio.gather(
             *(_walk(scope, nodes, current, side, depth=depth, limit=limit) for side in sides)
         )
-    ends: dict[NodeId, ChainEnd] = {}
-    for walked in walks:
-        for end in walked.ends:
-            if end.node not in ends or end.hop < ends[end.node].hop:
-                ends[end.node] = end
+        ends: dict[NodeId, ChainEnd] = {}
+        for walked in walks:
+            for end in walked.ends:
+                if end.node not in ends or end.hop < ends[end.node].hop:
+                    ends[end.node] = end
+        served = await _served_versions(org, sorted(ends.values(), key=_placed_order))
     links = {(x.from_node, x.to_node, x.relation): x for walked in walks for x in walked.links}
     return DecisionChain(
-        await _said(org, sorted(ends.values(), key=_placed_order)),
-        [links[k] for k in sorted(links)],
-        any(walked.cut for walked in walks),
+        served, [links[k] for k in sorted(links)], any(walked.cut for walked in walks)
     )
 
 
-def current_across(ends: Iterable[ChainEnd]) -> ChainEnd | None:
+async def current_across(org: str, ends: Sequence[ChainEnd]) -> ChainEnd | None:
     """Of `ends`, the one whose version was said latest (ingest time breaking a tie, as
     `decision_versions.oldest_first` orders versions), the first of `ends` that names it;
-    None when no end holds a stamp. A decision end holds its current version's stamp, so
-    of decisions that restate or revise one another it names the one said last."""
-    stamped = [end for end in ends if end.said is not None]
+    None when none can be stamped. A version end holds its own stamp; a decision end is
+    stamped here with its current version's, one read of the mined decisions' active
+    records a namespace, so of decisions that restate or revise one another it names the
+    one said last."""
+    keys: dict[str, set[str]] = defaultdict(set)
+    for end in ends:
+        if end.said is None and not end.version_id:
+            keys[end.namespace].add(end.memory_key)
+    current = await _active_records(org, keys)
+    stamped = [
+        (end, stamp)
+        for end in ends
+        if (stamp := end.said or _stamp_of(current.get(end.node))) is not None
+    ]
     if not stamped:
         return None
-    latest = oldest_first([end.said for end in stamped if end.said is not None])[-1]
-    return next(end for end in stamped if end.said == latest)
+    latest = oldest_first([stamp for _, stamp in stamped])[-1]
+    return next(end for end, stamp in stamped if stamp == latest)
+
+
+def _stamp_of(record: DecisionRecord | None) -> VersionStamp | None:
+    return None if record is None else stamp_of(record)
 
 
 def _node(ref: DecisionRef) -> NodeId:
@@ -391,50 +411,67 @@ def _placed_order(end: ChainEnd) -> tuple[int, NodeId]:
     return (end.hop, end.node)
 
 
-async def _current_versions(
-    scope: LinkScope, starts: Mapping[NodeId, int]
-) -> dict[NodeId, ChainEnd]:
-    """Each start's current version as an end one hop past it, by the start: the active
-    record of the mined decision at its key, kept only when its version address resolves
-    for the reader as a link end does (`item_links_read.resolve`)."""
-    keys: dict[str, list[str]] = defaultdict(list)
-    for namespace, key, _ in starts:
-        keys[namespace].append(key)
+async def _active_records(
+    org: str, keys: Mapping[str, Collection[str]]
+) -> dict[NodeId, DecisionRecord]:
+    """The active record of the mined decision at each key of `keys` (by namespace), by
+    the decision's node: one read a namespace, the namespaces at once."""
+    if not keys:
+        return {}
     with decision_reads():
         read = await asyncio.gather(
-            *(active_decision_records(scope.org, ns, sorted(of_ns)) for ns, of_ns in keys.items())
+            *(active_decision_records(org, ns, sorted(of_ns)) for ns, of_ns in keys.items())
         )
-    records = {
+    return {
         (ns, r.memory_key, ""): r
         for ns, of_ns in zip(keys, read, strict=True)
         for r in of_ns
         if r.identity == EXTRACTOR_WRITER
     }
-    wanted = {
-        start: address
-        for start, r in records.items()
-        if start in starts and (address := _address_of(start[0], start[1], r.record_id))
-    }
+
+
+async def _read_starts(
+    scope: LinkScope, starts: Mapping[NodeId, int], *, with_current: bool
+) -> tuple[dict[NodeId, int], dict[NodeId, ChainEnd]]:
+    """The starts the reader reads as decisions, each resolved as a link end is
+    (`item_links_read.resolve`), with their hops: a link a start owns is kept only when
+    the reader reads it. With `with_current`, each such start's current version too, as an
+    end one hop past it, by the start: the active record of the mined decision at its key,
+    kept when its version address resolves the same way. One resolve, after one
+    active-record read a namespace for the current versions."""
+    keys: dict[str, set[str]] = defaultdict(set)
+    for namespace, key, _ in starts:
+        keys[namespace].add(key)
+    records = await _active_records(scope.org, keys) if with_current else {}
+    wanted: dict[tuple[NodeId, str], str] = {}
+    for start in starts:
+        wanted[(start, "")] = decision_address(*start)
+        r = records.get(start)
+        if r is not None and (address := _address_of(start[0], start[1], r.record_id)):
+            wanted[(start, r.record_id)] = address
     found, _ = await item_links_read.resolve(
         scope,
         {
-            start: EndRef(addresses.key(scope.org, address), address, (), start[0])
-            for start, address in wanted.items()
+            k: EndRef(addresses.key(scope.org, address), address, (), k[0][0])
+            for k, address in wanted.items()
         },
     )
-    return {
+    read = {start: hop for start, hop in starts.items() if (start, "") in found}
+    current = {
         start: ChainEnd(
             start[0],
             start[1],
-            records[start].record_id,
-            starts[start] + 1,
+            version,
+            read[start] + 1,
             "why",
             end.title,
             end.source_class,
             stamp_of(records[start]),
         )
-        for start, end in found.items()
+        for (start, version), end in found.items()
+        if version and start in read
     }
+    return read, current
 
 
 async def _walk(
@@ -448,8 +485,10 @@ async def _walk(
 ) -> DecisionChain:
     """One side of `chain_ends`: each hop reads the decision links of the nodes at that
     hop in one `node_links` call and places the ends it reaches, in node order, up to
-    `limit`. A start's current version (`current`) is placed before the ends its links
-    reach, and left out at the end when no link joins it to a version shown."""
+    `limit`. On the why side a start's current version (`current`) joins the hop past its
+    start unplaced, so its links are read there, and is placed, taking its room, with the
+    first end it reaches; with none it is left out. A version is reached only from the one
+    that replaces it, so that end is one no other node reached first."""
     direction = _LINK_DIRECTION[side]
     pairs = [(relation, direction) for relation in CHAIN_RELATIONS]
     terms = item_links_read.authority_terms(scope, "strong")
@@ -459,13 +498,17 @@ async def _walk(
         frontiers[hop].append(node)
     seen: set[NodeId] = set(starts)
     placed: dict[NodeId, ChainEnd] = {}
+    waiting: dict[NodeId, ChainEnd] = {}  # current versions read and not yet placed
     found: dict[tuple[NodeId, NodeId, str], ChainLink] = {}
     cut = False
     for hop in range(min(frontiers, default=depth), depth):
         nodes = sorted(frontiers.pop(hop, []))
-        reached: dict[NodeId, ChainEnd] = {}
         if side == "why":
-            reached |= {current[n].node: current[n] for n in nodes if n in current}
+            for version in (current[n] for n in nodes if n in current):
+                if version.node not in seen:
+                    seen.add(version.node)
+                    waiting[version.node] = version
+                    frontiers[hop + 1].append(version.node)
         keyed = await item_links_read.with_keys(scope.org, [_seed(n) for n in nodes])
         refs = {ref: node for node, ref in zip(nodes, keyed, strict=True) if ref.keys}
         read = (
@@ -483,6 +526,8 @@ async def _walk(
             if refs
             else {}
         )
+        reached: dict[NodeId, ChainEnd] = {}
+        reached_from: dict[NodeId, set[NodeId]] = defaultdict(set)
         for ref, links in read.items():
             node = refs[ref]
             # A read that stopped before its rows ended may hold more ends than it served.
@@ -495,64 +540,76 @@ async def _walk(
                 pair = (node, other) if link.direction == "out" else (other, node)
                 at = as_aware_utc(link.asserted_at)
                 found.setdefault((*pair, link.relation), ChainLink(*pair, link.relation, at))
+                reached_from[other].add(node)
                 if other not in reached:
                     reached[other] = ChainEnd(*other, hop + 1, side, end.title, end.source_class)
         for node in sorted(reached):
             if node in seen:
                 continue
             seen.add(node)
-            if len(placed) >= limit:
+            # The end takes its room and that of each waiting version it is reached from.
+            joined = sorted(reached_from[node] & waiting.keys())
+            if len(placed) + 1 + len(joined) > limit:
                 cut = True
                 continue
+            placed |= {version: waiting.pop(version) for version in joined}
             placed[node] = reached[node]
             frontiers[hop + 1].append(node)
     shown = {*starts, *placed}
     kept = [x for x in found.values() if x.from_node in shown and x.to_node in shown]
-    joined = {n for x in kept for n in (x.from_node, x.to_node)}
-    for version in current.values():
-        if version.node not in joined:
-            placed.pop(version.node, None)
     return DecisionChain(sorted(placed.values(), key=_placed_order), kept, cut)
 
 
-async def _said(org: str, ends: Sequence[ChainEnd]) -> list[ChainEnd]:
-    """`ends`, each with the stamp of the version it names that its own record holds: one
-    read of the mined decisions' active records and one of the versions named, a namespace
-    at a time and the namespaces at once; an end whose record is gone keeps none."""
-    keys: dict[str, set[str]] = defaultdict(set)
-    versions: dict[str, set[tuple[str, str]]] = defaultdict(set)
+async def _served_versions(org: str, ends: Sequence[ChainEnd]) -> list[ChainEnd]:
+    """`ends`, each version with its stamp, and with its outcome only where
+    `memory.history` serves the version's statement: a version whose statement or outcome
+    the refusal policy matches (a blacklist's or an erasure's, `past_time.refused_texts`),
+    one an expiry anonymized (`_anonymized`, against its key's newest anonymized version)
+    and one that cannot be read again serve none. A decision end is left as it is. One read
+    of the versions, of the anonymized marks and of the refusal policy a namespace that
+    holds a version end, the namespaces at once."""
+    by_ns: dict[str, list[ChainEnd]] = defaultdict(list)
     for end in ends:
-        if end.said is not None:
-            continue
         if end.version_id:
-            versions[end.namespace].add((end.memory_key, end.version_id))
-        else:
-            keys[end.namespace].add(end.memory_key)
-    namespaces = sorted({*keys, *versions})
-    if not namespaces:
+            by_ns[end.namespace].append(end)
+    if not by_ns:
         return list(ends)
-    with decision_reads():
-        read = await asyncio.gather(
-            *(_stamps(org, ns, sorted(keys[ns]), sorted(versions[ns])) for ns in namespaces)
+    read = await asyncio.gather(*(_served_in(org, ns, of_ns) for ns, of_ns in by_ns.items()))
+    served = {end.node: end for of_ns in read for end in of_ns}
+    return [served.get(end.node, end) for end in ends]
+
+
+async def _served_in(org: str, namespace: str, ends: Sequence[ChainEnd]) -> list[ChainEnd]:
+    """`_served_versions` of the version ends of one namespace, each a version of the
+    mined decision at its key, probed under that decision's user as `versions` probes."""
+    _agent, user_id, _session = EXTRACTOR_WRITER
+    ids = {end.memory_key: (*EXTRACTOR_WRITER, end.memory_key) for end in ends}
+    found, marks = await asyncio.gather(
+        decision_versions_read.versions(org, namespace, sorted(ids)),
+        past_time.anonymized_through(org, namespace, sorted(ids.values())),
+    )
+    held = {
+        (namespace, key, v.version_id): v
+        for key, writer in ids.items()
+        for v in found.get((namespace, *writer), ())
+    }
+    read = [(end, held[end.node]) for end in ends if end.node in held]
+    texts = [(end.node, text) for end, v in read for text in (v.statement, end.title) if text]
+    refused = await past_time.refused_texts(
+        org, namespace, user_id, [text for _, text in texts], erasure_only=False
+    )
+    matched = {texts[at][0] for at in refused}
+    out: list[ChainEnd] = []
+    for end, v in read:
+        key = ids[end.memory_key]
+        withheld = end.node in matched or key not in marks or _anonymized(v, marks[key])
+        out.append(
+            replace(
+                end,
+                title="" if withheld else end.title,
+                said=VersionStamp(v.version_id, v.said_at, v.ingested_at),
+            )
         )
-    stamps = {node: stamp for of_ns in read for node, stamp in of_ns.items()}
-    return [
-        end if end.said is not None else replace(end, said=stamps.get(end.node)) for end in ends
-    ]
-
-
-async def _stamps(
-    org: str, namespace: str, keys: list[str], versions: list[tuple[str, str]]
-) -> dict[NodeId, VersionStamp]:
-    """The stamp of each mined decision of `keys` (its active record's) and of each version
-    `versions` names, `(memory key, record id)`, in `namespace`, by node."""
-    out: dict[NodeId, VersionStamp] = {}
-    if keys:
-        for r in await active_decision_records(org, namespace, keys):
-            if r.identity == EXTRACTOR_WRITER:
-                out[(namespace, r.memory_key, "")] = stamp_of(r)
-    if versions:
-        for r in await decision_record_versions(org, namespace, versions):
-            if r.identity == EXTRACTOR_WRITER:
-                out[(namespace, r.memory_key, r.record_id)] = stamp_of(r)
+    # A version read again no longer: its text cannot be checked, so none is served.
+    out += [replace(end, title="") for end in ends if end.node not in held]
     return out

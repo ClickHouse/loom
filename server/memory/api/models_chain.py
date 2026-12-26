@@ -69,7 +69,9 @@ class ChainRow(KindStateOptional):
 
 class ChainNode(BaseModel):
     memory_key: str
-    # Edges from the seed; 0 for the seed.
+    # Edges from the seed; 0 for the seed. A decision's current version sits one hop past
+    # the decision with no edge between them, and each older version one hop past the
+    # version that replaces it.
     hop: int
     # seed, why or impact: the side of the seed the node was reached on.
     direction: Literal["seed", "why", "impact"]
@@ -139,6 +141,7 @@ class MemoryChainOutput(AudienceEcho):
     # Keys reached that you cannot read, or that hold no live row; counted, never named. A
     # decision or version you cannot read is not counted.
     not_shown: int = 0
-    # True when the walk stopped at 200 nodes a direction, or a hop held more edges than
-    # one read takes.
+    # True when the walk stopped at 200 nodes a direction, or the decision leg at what the
+    # walks left of them a side, or a hop held more edges, or a node more decision links,
+    # than one read takes.
     cut: bool = False

@@ -32,7 +32,9 @@ export interface ChainRow {
 
 export interface ChainNode {
   memory_key: string;
-  /** Edges from the seed; 0 for the seed. */
+  /** Edges from the seed; 0 for the seed. A decision's current version sits one hop past
+   *  the decision with no edge between them, and each older version one hop past the
+   *  version that replaces it. */
   hop: number;
   direction: "seed" | "why" | "impact";
   /** The node's live rows the caller reads, at most 5, newest first; for a version of a
@@ -83,7 +85,9 @@ export interface MemoryChain {
   suggested: ChainSuggestion[];
   /** Keys reached that the caller cannot read, or that hold no live row; never named. */
   not_shown: number;
-  /** The walk stopped at 200 nodes a direction, or a hop held more edges than one read takes. */
+  /** The walk stopped at 200 nodes a direction, or the decision leg at what the walks left
+   *  of them a side, or a hop held more edges, or a node more decision links, than one read
+   *  takes. */
   cut: boolean;
 }
 
