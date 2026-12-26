@@ -2764,7 +2764,8 @@ class CodeSettings(BaseModel):
     # code usually scores lower, but about one in five sent to another repository's
     # index still read low. With `LOOM_PROMPT_PACK_MIN_CONF` unset the coding-agent
     # plugins send their prompt pointers from it and, for a bug report, below it the
-    # first pick of an answer the pick model words `high` or `medium`.
+    # first pick of an answer the pick model words `high` or `medium`; under their
+    # `LOOM_PROMPT_PLAN=compact` no search asks for a pick.
     code_search_low_risk_from: float = 0.70
     # The question kinds the hypothetical answer votes on.
     code_search_hyde_kinds: str = "responsibility"
@@ -9740,9 +9741,10 @@ class TrackerSettings(BaseModel):
 # not make is priced as a shape in OP_SHAPE_BUDGETS_P99_MS. A gate's wait that depends on
 # the caller or the namespace rather than on the op is measured instead: the MCP rate tier's
 # retry sleep, the restricted-access audit row, the first-write namespace registration, the
-# history policy's reads and, for a call that sends an idempotency key, the claim and the
-# replay read. The budget a request is judged by gains their time
-# (`budgets.judged_budget_ms`), so they count in its `latency_ms` but not against its op.
+# history policy's reads, the take of a namespace's vocabulary claim and, for a call that
+# sends an idempotency key, the claim and the replay read. The budget a request is judged
+# by gains their time (`budgets.judged_budget_ms`), so they count in its `latency_ms` but
+# not against its op.
 
 OP_BUDGETS_P99_MS: dict[str, int] = {
     # Own connection listing rechecks current identity and provider registration;
@@ -10384,10 +10386,16 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # A draw takes the namespace's claim and reads its sources, mirrors and withheld
     # copies, one statement per sample kind, the drawn decisions' records, the drawn
     # documents' heads and the sampled documents' links, then inserts the task in one
-    # batch; a get reads the task, one aggregate over its items with a head read per item
-    # namespace, and a page of items with one keyed label read of its documents
+    # batch; a get reads the task, its item, claim, label and adjudication rows without
+    # label bodies, the items' heads per item namespace in slices that fit one form
+    # field, the sampled decisions' heads and review records per decision namespace, its
+    # stored report, and a page of items with one keyed label read of its documents
     # (`documents.admitted_at`) and one access check of its per-item copies
-    # (`known_documents`). Not measured.
+    # (`known_documents`). A report reads every row of the task, the items' heads and,
+    # beside them under the same withhold read, the labelled documents' revision and
+    # hidden-passage columns, the sampled decisions' heads and review records, the
+    # labelled documents' turn maps, the edges on them and the texts a person span names,
+    # then inserts one row and answers as a get over what it read and wrote. Not measured.
     "knowledge.suites.decision_sample": 5000,
     # A labelling action reads the task, the caller's sets (one statement, by their items'
     # ids in the sort key), their items' heads per item namespace, a checked list read per
@@ -10725,7 +10733,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # the markers no ref knows and one head read, then one insert.
     "memory.instructions_sync": 500,
     # One locate of the repository's keys, the refs, one served-days read and one head
-    # read, then one embedding call of up to 430 short texts (3 s timeout).
+    # read, then one embedding call of up to 430 short texts (3 s timeout). Under a label
+    # scope that reads a label column, also the label columns of every located key (up to
+    # 20,000, one form field of keys a statement), and all of it once more when a head
+    # changed between that read and the head read; not measured.
     "memory.instructions_plan": 4000,
     # Bounded by namespace size.
     "memory.keys": 2000,
@@ -10902,10 +10913,15 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "namespace.plan_ontology": 2000,
     "namespace.register": 30,
     "namespace.register_category": 400,
-    # Up to 8 code ref resolutions in parallel, each one key-range read of the index's
-    # paths and one file's rows; a ref equal to a stored one reads nothing. A register
-    # that changes ref rows takes the repositories' refs leases, waiting at most 2 s, and
-    # leaves owed items when they are held: it is never refused for a busy lease.
+    # One read of the namespace's live terms and relation verbs, up to 8 code ref
+    # resolutions in parallel, each one key-range read of the index's paths and one file's
+    # rows (a ref equal to a stored one reads nothing), one insert and the release of the
+    # namespace's vocabulary claim, held until the insert can no longer land: p99 110 ms
+    # measured on a local ClickHouse over 600 registers, the claim's take included. The
+    # take, with its wait of up to 5 s for another save of the namespace's vocabulary, is
+    # a gate's wait (`ontology_lease.scope_lease`). A register that changes ref rows then
+    # takes the repositories' refs leases, waiting at most 2 s, and leaves owed items when
+    # they are held: it is never refused for a busy refs lease.
     "namespace.register_ontology": 250,
     # Two reads (the live category and the grouped link count), each made again under the
     # name's claim, the version read and one insert; no embedding.

@@ -519,3 +519,27 @@ def test_a_group_of_methods_does_not_hide_a_full_match_in_two_declarations():
     assert _catalog(parser).shortlist(query, expected_commit=_HEAD) == ("lib/decode.py",)
     for rows in ((parser, rival), (rival, parser)):
         assert not _catalog(*rows).shortlist(query, expected_commit=_HEAD)
+
+
+def test_each_location_question_needs_its_own_candidate():
+    catalog = _catalog(
+        _file("lib/stream.py", _symbol("Stream", "lib.stream::Stream", kind="class")),
+        _file("lib/send.py", _symbol("send_frame", "lib.send::send_frame")),
+        _file("lib/parse.py", _symbol("read_frame", "lib.parse::read_frame")),
+    )
+    assert catalog.shortlist("Where does the stream end?", expected_commit=_HEAD) == (
+        "lib/stream.py",
+    )
+    question = "Where does the stream end and WHERE does cleanup run?"
+    assert not catalog.shortlist(question, expected_commit=_HEAD)
+    linked = "Where does read_frame run and where does send_frame enqueue it?"
+    assert catalog.shortlist(linked, expected_commit=_HEAD) == ("lib/parse.py", "lib/send.py")
+    assert not catalog.shortlist(linked + "\nWhere does the queue drain?", expected_commit=_HEAD)
+
+
+def test_a_sql_keyword_is_not_an_extra_location_question():
+    catalog = _catalog(
+        _file("lib/filters.py", _symbol("Filters", "lib.filters::Filters", kind="class"))
+    )
+    query = "Where do filters build the SQL WHERE clause?"
+    assert catalog.shortlist(query, expected_commit=_HEAD) == ("lib/filters.py",)

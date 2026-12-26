@@ -150,6 +150,16 @@ must show a simple signature and the opening brace. This check skips methods
 and runs only when the question names no symbols and the preview has no
 Python implementation files.
 
+For a question about one behavior, two test files in a three-file preview
+can help identify the implementation. The SDK checks the opening of a
+Python or Go function or method, or a TypeScript module function. The
+tests must use the same language. TypeScript can also have JavaScript
+tests. A word in the question must match the function name or owner and
+the source preview. It must also match a test filename or appear in both
+the test name and its preview. Both search methods must find the function
+and the matching test. This check skips explicit calls, backtick names
+and requests for tests or documentation.
+
 A preview always leaves `path` unset and keeps the server order and trace.
 An empty tuple leaves the choice open. A suggestion can omit relevant files,
 especially for a question that spans modules. Use the full evidence for a
@@ -202,8 +212,19 @@ identify two files, and a topic can match a module and its declarations.
 For a two-word topic, one word can name the file and the other a declaration.
 A type and an action shared by at least three of its methods can also point
 to one file. Competing filenames or directories can rule out the suggestion.
+For common location questions such as “where is” and “where does”, the
+SDK withholds a suggestion when there are fewer paths than questions.
+The count alone cannot tell which path answers each question.
 These are suggestions for what to inspect. Verify the relevant source
 before editing or explaining a dependency.
+
+For repeated questions about a handoff, pass `include_links=True` to
+`file_catalog`. This asks the server to check for calls and inheritance
+between files. The catalog can suggest a pair when it finds a named
+endpoint, matching words at the other end and a link between the two.
+For example, a question can name `send_batch` and describe the packet
+encoder it calls. If several pairs match, use live search. The extra
+read and response bytes apply only when you ask for links.
 
 Each local lookup uses the original snapshot and makes no request. A
 same-commit repair, erasure or change to access can make that snapshot
@@ -231,6 +252,18 @@ The listing must fit the reply budget, a 2 MiB serialized size limit and a total
 of 8,192 declaration rows across both tiers before duplicates are combined.
 Check that the response is complete and every file has the field before using
 the declarations. A filtered listing says nothing about files outside the filter.
+
+To request the same evidence on a file listing, set both
+`include_declarations=True` and `include_links=True`. Each file can then
+have a `links` list. For example, `[1, 3, 0, "calls"]` means the parser saw
+a call from declaration 1 of this file to declaration 0 of file 3.
+All positions start at zero and refer to this reply only. The other
+kind, `inherits`, points from a derived type to a base type.
+
+Use links as leads. A missing link does not rule out a dependency.
+Loom skips test files and uncertain owners. It can omit all links when
+the graph is unavailable, the reply would exceed its budget or the
+bounded read runs out of time. Declarations can still be available.
 
 ## Inspect Python methods in a checkout
 
@@ -263,8 +296,21 @@ for line in excerpt.lines:
         print(line.path, line.number, line.method, line.text)
 ```
 
-The helper ranks module functions and methods by names, words and hit
-locations. The display labels each method and marks gaps in its body
+Name the class and method when you know them. The helper selects up to
+two starting points. A qualified method can appear alongside a module
+function that a call or quoted name identifies uniquely. For example,
+`discount()-Savings.rate()` names a function and a method.
+
+In plain language, the helper looks for clues such as a hyphenated
+label in a string literal or a phrase supported by code and a docstring.
+An exact method name on a named class takes priority over those clues.
+The helper reads `Game-Region` as one label. Name `Game` separately to
+refer to that class. The helper also ranks methods by names, words and hit
+locations. If space permits, it can add one helper that the first selected
+method appears to call.
+
+For a long method, the helper chooses a window that covers the most
+distinct query terms. The display labels each method and marks gaps in its body
 with `# ...`. Each line record keeps the one-based number and original
 text without the line ending. `editable` suggests implementation lines.
 Check the source before editing.
@@ -272,6 +318,13 @@ Check the source before editing.
 A single call matching a helper declaration hit can shorten the caller
 to its signature and call site. Names alone cannot establish a call
 relationship. Pass `compress_callers=False` to keep more of the caller.
+
+Pass `compact=True` to omit weak matches for a second method or a called
+helper. In a long body, repeated words in the question can narrow the
+window around matching identifiers. This can hide useful context, and
+reallocating space between methods can yield a longer excerpt. Leave
+`compact` off for the usual selection. The `compress_callers` option
+works independently.
 
 Supply exactly the named repository-relative `.py` files, each at most
 256 KiB in UTF-8, and a question of at most 4,096 characters. The parser

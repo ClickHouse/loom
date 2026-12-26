@@ -26507,6 +26507,12 @@ pub struct CodeFilesInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub include_links: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
@@ -26534,6 +26540,7 @@ impl CodeFilesInput {
             path_prefix: None,
             limit: None,
             include_declarations: None,
+            include_links: None,
             include_per_item: None,
         }
     }
@@ -26615,6 +26622,10 @@ impl CodeFilesInput {
     }
     pub fn include_declarations(mut self, include_declarations: bool) -> Self {
         self.include_declarations = Some(include_declarations);
+        self
+    }
+    pub fn include_links(mut self, include_links: bool) -> Self {
+        self.include_links = Some(include_links);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -90419,6 +90430,8 @@ pub struct SampleRuleIn {
 pub struct OriginProgress {
     #[serde(default = "default_origin_progress_precision_drawn")]
     pub precision_drawn: Integer,
+    #[serde(default = "default_origin_progress_precision_reviewed")]
+    pub precision_reviewed: Integer,
     #[serde(default = "default_origin_progress_documents_drawn")]
     pub documents_drawn: Integer,
     #[serde(default = "default_origin_progress_linked_drawn")]
@@ -90485,6 +90498,66 @@ pub struct SampledItemOut {
     pub memory_key: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum FigureOutState {
+    #[serde(rename = "pass")]
+    Pass,
+    #[serde(rename = "fail")]
+    Fail,
+    #[serde(rename = "too_few")]
+    TooFew,
+    #[serde(rename = "not_measured")]
+    NotMeasured,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct FigureOut {
+    #[serde(default = "default_figure_out_hits")]
+    pub hits: Integer,
+    #[serde(default = "default_figure_out_n")]
+    pub n: Integer,
+    #[serde(default = "default_figure_out_value")]
+    pub value: Option<f64>,
+    #[serde(default = "default_figure_out_ci_low")]
+    pub ci_low: Option<f64>,
+    #[serde(default = "default_figure_out_ci_high")]
+    pub ci_high: Option<f64>,
+    #[serde(default = "default_figure_out_state")]
+    pub state: FigureOutState,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OriginFigures {
+    #[serde(default = "default_origin_figures_decision_precision")]
+    pub decision_precision: FigureOut,
+    #[serde(default = "default_origin_figures_maker_precision")]
+    pub maker_precision: FigureOut,
+    #[serde(default = "default_origin_figures_owner_precision")]
+    pub owner_precision: FigureOut,
+    #[serde(default = "default_origin_figures_due_precision")]
+    pub due_precision: FigureOut,
+    #[serde(default = "default_origin_figures_decision_recall")]
+    pub decision_recall: FigureOut,
+    #[serde(default = "default_origin_figures_owner_recall")]
+    pub owner_recall: FigureOut,
+    #[serde(default = "default_origin_figures_lineage_precision")]
+    pub lineage_precision: FigureOut,
+    #[serde(default = "default_origin_figures_lineage_recall")]
+    pub lineage_recall: FigureOut,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SourceFigures {
+    #[serde(default = "default_source_figures_decision_precision")]
+    pub decision_precision: FigureOut,
+    #[serde(default = "default_source_figures_decision_recall")]
+    pub decision_recall: FigureOut,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct DecisionSampleOutput {
@@ -90505,6 +90578,16 @@ pub struct DecisionSampleOutput {
     pub hidden_items: Integer,
     #[serde(default = "default_decision_sample_output_next_cursor")]
     pub next_cursor: String,
+    #[serde(default = "default_decision_sample_output_figures")]
+    pub figures: std::collections::HashMap<String, OriginFigures>,
+    #[serde(default = "default_decision_sample_output_by_source")]
+    pub by_source: std::collections::HashMap<String, SourceFigures>,
+    #[serde(default = "default_decision_sample_output_below_gate")]
+    pub below_gate: Vec<String>,
+    #[serde(default = "default_decision_sample_output_reported_at")]
+    pub reported_at: Option<String>,
+    #[serde(default = "default_decision_sample_output_public_default_origins")]
+    pub public_default_origins: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -90514,6 +90597,8 @@ pub enum DecisionSampleInputAction {
     Draw,
     #[serde(rename = "get")]
     Get,
+    #[serde(rename = "report")]
+    Report,
     #[serde(rename = "close")]
     Close,
 }
@@ -178443,6 +178528,9 @@ fn default_decision_sample_output_drawn_at() -> Option<String> {
 fn default_origin_progress_precision_drawn() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_origin_progress_precision_reviewed() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_origin_progress_documents_drawn() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -178481,6 +178569,69 @@ fn default_decision_sample_output_hidden_items() -> Integer {
 }
 fn default_decision_sample_output_next_cursor() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_figure_out_hits() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_figure_out_n() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_figure_out_value() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_figure_out_ci_low() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_figure_out_ci_high() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_figure_out_state() -> FigureOutState {
+    serde_json::from_str("\"too_few\"").expect("schema default")
+}
+fn default_origin_figures_decision_precision() -> FigureOut {
+    serde_json::from_str("{\"hits\":0,\"n\":0,\"value\":null,\"ci_low\":null,\"ci_high\":null,\"state\":\"too_few\"}").expect("schema default")
+}
+fn default_origin_figures_maker_precision() -> FigureOut {
+    serde_json::from_str("{\"hits\":0,\"n\":0,\"value\":null,\"ci_low\":null,\"ci_high\":null,\"state\":\"too_few\"}").expect("schema default")
+}
+fn default_origin_figures_owner_precision() -> FigureOut {
+    serde_json::from_str("{\"hits\":0,\"n\":0,\"value\":null,\"ci_low\":null,\"ci_high\":null,\"state\":\"too_few\"}").expect("schema default")
+}
+fn default_origin_figures_due_precision() -> FigureOut {
+    serde_json::from_str("{\"hits\":0,\"n\":0,\"value\":null,\"ci_low\":null,\"ci_high\":null,\"state\":\"too_few\"}").expect("schema default")
+}
+fn default_origin_figures_decision_recall() -> FigureOut {
+    serde_json::from_str("{\"hits\":0,\"n\":0,\"value\":null,\"ci_low\":null,\"ci_high\":null,\"state\":\"too_few\"}").expect("schema default")
+}
+fn default_origin_figures_owner_recall() -> FigureOut {
+    serde_json::from_str("{\"hits\":0,\"n\":0,\"value\":null,\"ci_low\":null,\"ci_high\":null,\"state\":\"too_few\"}").expect("schema default")
+}
+fn default_origin_figures_lineage_precision() -> FigureOut {
+    serde_json::from_str("{\"hits\":0,\"n\":0,\"value\":null,\"ci_low\":null,\"ci_high\":null,\"state\":\"too_few\"}").expect("schema default")
+}
+fn default_origin_figures_lineage_recall() -> FigureOut {
+    serde_json::from_str("{\"hits\":0,\"n\":0,\"value\":null,\"ci_low\":null,\"ci_high\":null,\"state\":\"too_few\"}").expect("schema default")
+}
+fn default_decision_sample_output_figures() -> std::collections::HashMap<String, OriginFigures> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_source_figures_decision_precision() -> FigureOut {
+    serde_json::from_str("{\"hits\":0,\"n\":0,\"value\":null,\"ci_low\":null,\"ci_high\":null,\"state\":\"too_few\"}").expect("schema default")
+}
+fn default_source_figures_decision_recall() -> FigureOut {
+    serde_json::from_str("{\"hits\":0,\"n\":0,\"value\":null,\"ci_low\":null,\"ci_high\":null,\"state\":\"too_few\"}").expect("schema default")
+}
+fn default_decision_sample_output_by_source() -> std::collections::HashMap<String, SourceFigures> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_decision_sample_output_below_gate() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_decision_sample_output_reported_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_decision_sample_output_public_default_origins() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_suites_get_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
