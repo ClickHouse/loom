@@ -20594,12 +20594,15 @@ in ClickHouse as before.
      `backfill_days` and the upload's `moved_from` are additive. A worker that does not
      know the floor fetches every item and the put keeps it out; it sends no
      `moved_from` either, so it reports gone the listed copy of a document it finds
-     moved before the window, whose upload answers `unchanged`. N-1 keeps nothing out by
-     a window, names `moved_from` in a put's `ignored_args` and ignores it in a
-     `put_batch` entry. An N-1 write of the source's controls row (its secret policy)
-     writes no `backfill_days` and so clears the window; none happens once the gate
-     passes. Rolled back to N-1 with retention set on such a source, N-1's put of it
-     fails on the unreadable controls and stores nothing, and N-1 refuses
+     moved before the window, whose upload answers `unchanged`. That copy is removed,
+     and the window keeps the document out from then on, so the source workers are
+     upgraded before a window is set on a source whose reader follows moves
+     ([upgrades](../operations/upgrades.md#a-first-run-window-on-a-workers-source)). N-1
+     keeps nothing out by a window, names `moved_from` in a put's `ignored_args` and
+     ignores it in a `put_batch` entry. An N-1 write of the source's controls row (its
+     secret policy) writes no `backfill_days` and so clears the window; none happens
+     once the gate passes. Rolled back to N-1 with retention set on such a source, N-1's
+     put of it fails on the unreadable controls and stores nothing, and N-1 refuses
      `set_retention` on it (`not_governable`), so a namespace admin turns the retention
      off on N before the rollback; a window alone is ignored.
      `tests/unit/test_source_set_retention.py` checks the gate, and the mixed-version

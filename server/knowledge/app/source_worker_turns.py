@@ -125,7 +125,7 @@ from typing import Any, Final, Literal, NamedTuple
 from server.auth import agents, authz, machines
 from server.auth.context import current_auth, current_caller
 from server.core import leases, naming, request_work, source_context
-from server.core.ch import own_write_reads, sequential_reads
+from server.core.ch import decision_reads, own_write_reads, sequential_reads
 from server.core.datetimes import iso_utc_ms, utc_now
 from server.core.errors import (
     ChecksRequiredError,
@@ -1128,11 +1128,12 @@ def _blocked(src: KnowledgeSource, reason: str) -> KnowledgeSourceWorkerAttentio
 async def _item_floor(src: KnowledgeSource) -> str:
     """The earliest item time a new copy of `src` is stored at, as the turn answers it
     (`Controls.upload_floor`); '' for a source that takes no retention or none of it.
-    ControlsUnreadable when the controls cannot be read."""
+    ControlsUnreadable when the controls, or an acting change row, cannot be read, as the
+    served gate and the source's listed state judge them (`controls_for_turn`)."""
     if not domain.retention_governed(src):
         return ""
     now = utc_now()
-    controls = await source_controls.controls_of(src)
+    controls = await source_controls.controls_for_turn(src)
     return iso_utc_ms(controls.upload_floor(window_anchor(src.created_at, now), now))
 
 
@@ -3594,8 +3595,9 @@ async def holds_copy(src: KnowledgeSource, home: str, uri: str, moved_from: str)
     """Whether the source holds the put's document at `home`, as its retention decides
     (`kept_by_controls`): a document at `uri`, or a document that moved while the source's
     own copy at the listed id `moved_from` is, which the commit retires once this one is
-    stored."""
-    with sequential_reads():  # a replica behind a person's write would say free
+    stored. Decision statements, as the batch's read of its copies (`store.documents_at`)."""
+    # Sequential: a replica behind a person's write would say free.
+    with sequential_reads(), decision_reads():
         held = await store.document_at(src.org, home, uri)
         return held is not None or await _owns_copy(src, home, moved_from)
 

@@ -1000,20 +1000,21 @@ delete left them restorable.
 
 Once every block has ended, the preview drops the person's own listed documents, their
 copies behind a mirror line in reach ([per-item rows](#per-item-rows)) and the decisions
-any block found, wherever a block found them, and merges a row several blocks found: it is judged on all their sources, answered in the first of those blocks by
-namespace and recorded in each, so a confirmation that leaves one of their namespaces out
-still judges it. A block answers the rows that quote or name the person within the
-erasure's reach, the widest the request may carry, as the confirmation reaches a row (the
-org for an org admin, else the namespaces answered and the mirrors their lines offer; a
-row in a mirror the request leaves is counted outside the reach at the confirmation), in
-namespaces the caller administers and, for a shadow row, where the caller reads every
-namespace of its label (`derived_rows`, at most 500 of each kind).
+any block found, wherever a block found them, and merges a row several blocks found: it
+is judged on all their sources, answered in the first of those blocks by namespace and
+recorded in each, so a confirmation that leaves one of their namespaces out still judges
+it. A block answers the rows that quote or name the person within the erasure's reach,
+the widest the request may carry, as the confirmation reaches a row (the org for an org
+admin, else the namespaces answered and the mirrors their lines offer; a row in a mirror
+the request leaves is counted outside the reach at the confirmation), in namespaces the
+caller administers and, for a shadow row, where the caller reads every namespace of its
+label (`derived_rows`, at most 500 of each kind).
 The rest within the reach are counted in `derived_more`, which sets `truncated`; those
 outside it are counted in `derived_outside_scope`. Each row carries its kind, basis, path
-(`derived_from` and the first item it names outside a mirror) and the start of its text, left empty for a
-memory labelled `high`, a text holding a high shape (`sensitivity.reads_high`, the rule
-for copied text), or a row its writer deleted: its stored versions are judged, never
-shown.
+(`derived_from` and the first item it names outside a mirror) and the start of its text,
+left empty for a memory labelled `high`, a text holding a high shape
+(`sensitivity.reads_high`, the rule for copied text), or a row its writer deleted: its
+stored versions are judged, never shown.
 Every preview answer, and every receipt of a saga that ran `speaker.derived`, carries
 `derived_line`, the same words for every person (`scope_sentences.DERIVED_LINE`).
 
@@ -1147,9 +1148,10 @@ alone for a row built only from copies. A copy is never a derived row itself, ev
 link names one of the person's listed items, whatever the search's bound: once every block
 has ended, each document the blocks found stored in a mirror behind a line in reach that
 the search did not match, past its bound or while it waits for the fleet, is loaded a page
-at a time, and one whose turn map names the person is dropped from the derived rows
-(`speaker_preview._copies_found`): one that ties them by an email or an id goes with its
-line, and one that names them by a name alone is left as it is. A row's items include
+at a time, and one whose turn map ties the person by an email or an id is a copy of
+theirs: it is dropped from the derived rows and goes with its line
+(`speaker_preview._copies_found`). One that names them by a name alone holds nothing of
+theirs, as above, so it stays a derived row, judged on its text. A row's items include
 every copy among its sources, whatever its current label carries, so every row found this
 way is per-item.
 

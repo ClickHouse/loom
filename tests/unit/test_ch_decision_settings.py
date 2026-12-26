@@ -170,6 +170,7 @@ from server.knowledge.app import (
     source_access,
     source_locate,
     source_search,
+    source_worker_turns,
     vector_ivf_maintenance,
 )
 from server.knowledge.app import document_removals as removals_app
@@ -2839,6 +2840,11 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ["kb://acme/notes.md"],
         ch=c,  # type: ignore[arg-type]
     ),
+    # Whether a put's document is held, which decides whether the first-run window keeps
+    # it out.
+    "copy a put's window reads": lambda c: source_worker_turns.holds_copy(
+        _ASSIGNED, "docs", "kb://acme/notes.md", "page-1"
+    ),
     "source revalidation page": lambda c: source_store.revalidation_page(
         "acme",
         "docs",
@@ -3410,6 +3416,13 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "rows whose label carries an item set": lambda c: derived_rows.labelled_keys(
         "acme",
         [("docs~derived", 7)],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # Whether a document linked into a mirror a search read up to its bound is hidden.
+    "links into a mirror a search cut": lambda c: derived_rows.links_into(
+        "acme",
+        [("docs", "wiki://acme/notes")],
+        ["acl-0123456789abcdef01234567"],
         ch=c,  # type: ignore[arg-type]
     ),
     # Whether a purge retired a set, which decides the id a write stores its items under.

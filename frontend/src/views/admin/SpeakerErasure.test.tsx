@@ -1431,6 +1431,20 @@ describe("derived rows", () => {
     expect(more).toContain("Up to 4 derived records built from this person's items are erased with every version.");
   });
 
+  it("bounds the derived records an erasure removes when it leaves a mirror line", () => {
+    const code = "acl-0123456789abcdef0123abcd";
+    const preview = derived();
+    preview.namespaces[0].mirrors = [{ code, sources: ["Team Drive"], count: null }];
+    const choices = { keepTitles: [], includeNamingDecisions: false, retitleLater: false, leaveMirrors: [] };
+    expect(confirmSummary(preview, choices)).toContain(
+      "1 derived record built from this person's items is erased with every version.",
+    );
+    // A row resting on the copies behind the line left is kept, and no row names its line.
+    expect(confirmSummary(preview, { ...choices, leaveMirrors: [code] })).toContain(
+      "Up to 1 derived record built from this person's items is erased with every version.",
+    );
+  });
+
   const OUTSIDE = "An org-wide admin's confirmation erases these.";
 
   function leftOutside(): SpeakerPreview {
