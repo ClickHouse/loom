@@ -22534,7 +22534,7 @@ in ClickHouse as before.
      inserted without naming the new column, before or after it, reads the words the split
      gives, and the mixed-version gate does not check this rule.
 
-925. **Assistant citation quotes and the correction turn** (no migration, nothing stored;
+926. **Assistant citation quotes and the correction turn** (no migration, nothing stored;
      wire change). N's `assistant.ask` takes `citation_retry`, on by default, and
      `require_quotes`, off by default; its chat route reads `loom.citation_retry` and
      `loom.require_quotes` and runs the correction turn only when the request sets
