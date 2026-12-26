@@ -191,6 +191,12 @@ type AssistantCitation = wire.AssistantCitation
 // AssistantCompletion is a model used by Loom operations.
 type AssistantCompletion = wire.AssistantCompletion
 
+// AssistantFeedbackCloseInput is the request to assistant.feedback.close.
+type AssistantFeedbackCloseInput = wire.AssistantFeedbackCloseInput
+
+// AssistantFeedbackCloseOutput is the response from assistant.feedback.close.
+type AssistantFeedbackCloseOutput = wire.AssistantFeedbackCloseOutput
+
 // AssistantFeedbackListInput is the request to assistant.feedback.list.
 type AssistantFeedbackListInput = wire.AssistantFeedbackListInput
 
@@ -1745,6 +1751,12 @@ type DatasetRejectedOut = wire.DatasetRejectedOut
 // DecisionChangeOut is a model used by Loom operations.
 type DecisionChangeOut = wire.DecisionChangeOut
 
+// DecisionLabelInput is a model used by Loom operations.
+type DecisionLabelInput = wire.DecisionLabelInput
+
+// DecisionLabelOutput is a model used by Loom operations.
+type DecisionLabelOutput = wire.DecisionLabelOutput
+
 // DecisionOutcomeInput is the request to decision.outcome.
 type DecisionOutcomeInput = wire.DecisionOutcomeInput
 
@@ -2344,6 +2356,9 @@ type GlossaryDefinition = wire.GlossaryDefinition
 
 // GlossaryResult is a model used by Loom operations.
 type GlossaryResult = wire.GlossaryResult
+
+// GoldDecisionIn is a model used by Loom operations.
+type GoldDecisionIn = wire.GoldDecisionIn
 
 // GovernanceDeclassifyInput is the request to governance.declassify.
 type GovernanceDeclassifyInput = wire.GovernanceDeclassifyInput
@@ -3689,6 +3704,12 @@ type KnowledgeSuitesAddDraftInput = wire.KnowledgeSuitesAddDraftInput
 // KnowledgeSuitesAddDraftOutput is the response from knowledge.suites.add_draft.
 type KnowledgeSuitesAddDraftOutput = wire.KnowledgeSuitesAddDraftOutput
 
+// KnowledgeSuitesDecisionLabelInput is the request to knowledge.suites.decision_label.
+type KnowledgeSuitesDecisionLabelInput = wire.KnowledgeSuitesDecisionLabelInput
+
+// KnowledgeSuitesDecisionLabelOutput is the response from knowledge.suites.decision_label.
+type KnowledgeSuitesDecisionLabelOutput = wire.KnowledgeSuitesDecisionLabelOutput
+
 // KnowledgeSuitesDecisionSampleInput is the request to knowledge.suites.decision_sample.
 type KnowledgeSuitesDecisionSampleInput = wire.KnowledgeSuitesDecisionSampleInput
 
@@ -3763,6 +3784,9 @@ type KnowledgeVectorSearchStatusOutput = wire.KnowledgeVectorSearchStatusOutput
 
 // KnownSet is a model used by Loom operations.
 type KnownSet = wire.KnownSet
+
+// LabelItemOut is a model used by Loom operations.
+type LabelItemOut = wire.LabelItemOut
 
 // LabelMapRule is a model used by Loom operations.
 type LabelMapRule = wire.LabelMapRule
@@ -5579,6 +5603,9 @@ type PersonDecisionRef = wire.PersonDecisionRef
 // PlaceOut is a model used by Loom operations.
 type PlaceOut = wire.PlaceOut
 
+// PointerIn is a model used by Loom operations.
+type PointerIn = wire.PointerIn
+
 // PolicyCheckInput is the request to policy.check.
 type PolicyCheckInput = wire.PolicyCheckInput
 
@@ -6703,6 +6730,9 @@ type SourceRetirements = wire.SourceRetirements
 
 // SourceWithoutReader is a model used by Loom operations.
 type SourceWithoutReader = wire.SourceWithoutReader
+
+// SpanIn is a model used by Loom operations.
+type SpanIn = wire.SpanIn
 
 // SpeakerAddedLine is a model used by Loom operations.
 type SpeakerAddedLine = wire.SpeakerAddedLine
@@ -8014,6 +8044,14 @@ func (s AssistantService) Ask(ctx context.Context, question string, opts ...Opti
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[AssistantAskOutput](s.client, ctx, "assistant.ask", in)
+}
+
+// FeedbackClose calls assistant.feedback.close.
+func (s AssistantService) FeedbackClose(ctx context.Context, in AssistantFeedbackCloseInput) (*AssistantFeedbackCloseOutput, error) {
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[AssistantFeedbackCloseOutput](s.client, ctx, "assistant.feedback.close", in)
 }
 
 // FeedbackList calls assistant.feedback.list.
@@ -11919,6 +11957,20 @@ func (s KnowledgeService) SuitesAddDraft(ctx context.Context, in KnowledgeSuites
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[KnowledgeSuitesAddDraftOutput](s.client, ctx, "knowledge.suites.add_draft", in)
+}
+
+// SuitesDecisionLabel calls knowledge.suites.decision_label.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) SuitesDecisionLabel(ctx context.Context, action string, opts ...Option[KnowledgeSuitesDecisionLabelInput]) (*KnowledgeSuitesDecisionLabelOutput, error) {
+	in := applyOptions(opts)
+	in.Action = action
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSuitesDecisionLabelOutput](s.client, ctx, "knowledge.suites.decision_label", in)
 }
 
 // SuitesDecisionSample calls knowledge.suites.decision_sample.
@@ -16210,6 +16262,7 @@ var operationPolicies = map[string]operationPolicy{
 	"admin.users":                            {idempotent: true, readOnly: false, replays: false},
 	"agents.connected":                       {idempotent: true, readOnly: true, replays: true},
 	"assistant.ask":                          {idempotent: false, readOnly: false, replays: false},
+	"assistant.feedback.close":               {idempotent: true, readOnly: false, replays: true},
 	"assistant.feedback.list":                {idempotent: true, readOnly: false, replays: false},
 	"assistant.feedback.submit":              {idempotent: true, readOnly: false, replays: true},
 	"audit.list":                             {idempotent: true, readOnly: true, replays: true},
@@ -16506,6 +16559,7 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.source.worker_resources":      {idempotent: true, readOnly: false, replays: false},
 	"knowledge.source.worker_unlink":         {idempotent: true, readOnly: false, replays: true},
 	"knowledge.suites.add_draft":             {idempotent: true, readOnly: false, replays: true},
+	"knowledge.suites.decision_label":        {idempotent: true, readOnly: false, replays: true},
 	"knowledge.suites.decision_sample":       {idempotent: false, readOnly: false, replays: true},
 	"knowledge.suites.dismiss_drafts":        {idempotent: true, readOnly: false, replays: true},
 	"knowledge.suites.get":                   {idempotent: true, readOnly: false, replays: true},

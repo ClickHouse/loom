@@ -64,6 +64,7 @@ OpName = Literal[
     "admin.users",
     "agents.connected",
     "assistant.ask",
+    "assistant.feedback.close",
     "assistant.feedback.list",
     "assistant.feedback.submit",
     "audit.list",
@@ -360,6 +361,7 @@ OpName = Literal[
     "knowledge.source.worker_resources",
     "knowledge.source.worker_unlink",
     "knowledge.suites.add_draft",
+    "knowledge.suites.decision_label",
     "knowledge.suites.decision_sample",
     "knowledge.suites.dismiss_drafts",
     "knowledge.suites.get",
@@ -686,6 +688,7 @@ OP_NAMES: tuple[str, ...] = (
     "admin.users",
     "agents.connected",
     "assistant.ask",
+    "assistant.feedback.close",
     "assistant.feedback.list",
     "assistant.feedback.submit",
     "audit.list",
@@ -982,6 +985,7 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.source.worker_resources",
     "knowledge.source.worker_unlink",
     "knowledge.suites.add_draft",
+    "knowledge.suites.decision_label",
     "knowledge.suites.decision_sample",
     "knowledge.suites.dismiss_drafts",
     "knowledge.suites.get",
@@ -1343,6 +1347,18 @@ OPS: dict[str, OpSpec] = {
         False,
         contract=1,
         replays=False,
+    ),
+    "assistant.feedback.close": OpSpec(
+        "assistant.feedback.close",
+        "AssistantFeedbackCloseInput",
+        "AssistantFeedbackCloseBody",
+        "AssistantFeedbackCloseOutput",
+        True,
+        "admin",
+        "experimental",
+        400,
+        False,
+        False,
     ),
     "assistant.feedback.list": OpSpec(
         "assistant.feedback.list",
@@ -4957,6 +4973,18 @@ OPS: dict[str, OpSpec] = {
         "writer",
         "experimental",
         400,
+        True,
+        False,
+    ),
+    "knowledge.suites.decision_label": OpSpec(
+        "knowledge.suites.decision_label",
+        "KnowledgeSuitesDecisionLabelInput",
+        "KnowledgeSuitesDecisionLabelBody",
+        "KnowledgeSuitesDecisionLabelOutput",
+        True,
+        "writer",
+        "experimental",
+        5000,
         True,
         False,
     ),
@@ -10921,6 +10949,22 @@ class AssistantUsage(TypedDict, total=False):
     reasoning: NotRequired[Optional[int]]
 
 
+class AssistantFeedbackCloseInput(TypedDict, total=False):
+    org: Required[str]
+    run_id: Required[str]
+    labeler: Required[str]
+
+
+class AssistantFeedbackCloseBody(TypedDict, total=False):
+    org: NotRequired[str]
+    run_id: NotRequired[str]
+    labeler: Required[str]
+
+
+class AssistantFeedbackCloseOutput(TypedDict, total=False):
+    closed: Required[bool]
+
+
 class AssistantFeedbackListInput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     org: Required[str]
@@ -10931,6 +10975,7 @@ class AssistantFeedbackListInput(TypedDict, total=False):
     labeler_kind: NotRequired[Optional[Literal["person", "automation", "judge"]]]
     run_id: NotRequired[str]
     include_notes: NotRequired[bool]
+    open_only: NotRequired[bool]
     limit: NotRequired[int]
     cursor: NotRequired[str]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
@@ -10946,6 +10991,7 @@ class AssistantFeedbackListBody(TypedDict, total=False):
     labeler_kind: NotRequired[Optional[Literal["person", "automation", "judge"]]]
     run_id: NotRequired[str]
     include_notes: NotRequired[bool]
+    open_only: NotRequired[bool]
     limit: NotRequired[int]
     cursor: NotRequired[str]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
@@ -10981,6 +11027,7 @@ class AnswerLabelItem(TypedDict, total=False):
     note: NotRequired[str]
     note_withheld: NotRequired[bool]
     closed: NotRequired[bool]
+    waiting: NotRequired[bool]
 
 
 class AnswerCitedItem(TypedDict, total=False):
@@ -11009,6 +11056,8 @@ class AssistantFeedbackSubmitOutput(TypedDict, total=False):
     label: Required[Literal["correct", "partly_correct", "wrong", "unsure", "retracted"]]
     labeler_kind: Required[Literal["person", "automation"]]
     recorded_at: Required[str]  # date-time as ISO-8601 text
+    drafts_opened: NotRequired[int]
+    answer_report: NotRequired[bool]
 
 
 class AuditListInput(TypedDict, total=False):
@@ -32624,6 +32673,96 @@ class KnowledgeSuitesAddDraftOutput(TypedDict, total=False):
     case_id: Required[str]
 
 
+class KnowledgeSuitesDecisionLabelInput(TypedDict, total=False):
+    "Claim, read, label, adjudicate or give back the sampled items of a namespace's"
+
+    org: Required[str]
+    namespace: Required[str]
+    task_id: NotRequired[str]
+    action: Required[Literal["list", "claim", "get", "label", "adjudicate", "release"]]
+    item_kind: NotRequired[Literal["labelling", "precision"]]
+    count: NotRequired[int]
+    limit: NotRequired[int]
+    cursor: NotRequired[str]
+    item_id: NotRequired[str]
+    decisions: NotRequired[list["GoldDecisionIn"]]
+    revisions: NotRequired[dict[str, int]]
+    if_version: NotRequired[int]
+
+
+class GoldDecisionIn(TypedDict, total=False):
+    ref: Required[str]
+    support: Required[list["SpanIn"]]
+    maker: NotRequired[Optional["SpanIn"]]
+    owner: NotRequired[Optional["SpanIn"]]
+    due: NotRequired[Optional[str]]
+    same_as: NotRequired[list["PointerIn"]]
+
+
+class SpanIn(TypedDict, total=False):
+    turn: NotRequired[int]
+    start: NotRequired[int]
+    end: NotRequired[int]
+
+
+class PointerIn(TypedDict, total=False):
+    item_id: Required[str]
+    span: Required["SpanIn"]
+
+
+class KnowledgeSuitesDecisionLabelBody(TypedDict, total=False):
+    "Claim, read, label, adjudicate or give back the sampled items of a namespace's"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    task_id: NotRequired[str]
+    action: Required[Literal["list", "claim", "get", "label", "adjudicate", "release"]]
+    item_kind: NotRequired[Literal["labelling", "precision"]]
+    count: NotRequired[int]
+    limit: NotRequired[int]
+    cursor: NotRequired[str]
+    item_id: NotRequired[str]
+    decisions: NotRequired[list["GoldDecisionIn"]]
+    revisions: NotRequired[dict[str, int]]
+    if_version: NotRequired[int]
+
+
+class KnowledgeSuitesDecisionLabelOutput(TypedDict, total=False):
+    task_id: NotRequired[str]
+    task_state: Required[Literal["open", "closed", "none"]]
+    items: NotRequired[list["LabelItemOut"]]
+    none_left: NotRequired[bool]
+    next_cursor: NotRequired[str]
+
+
+class LabelItemOut(TypedDict, total=False):
+    item_id: Required[str]
+    item_kind: Required[Literal["precision", "labelling"]]
+    origin: Required[Literal["meeting", "chat", "email", "issue", "document"]]
+    namespace: Required[str]
+    access: Required[Literal["namespace", "per_item"]]
+    source_uri: Required[str]
+    revision: Required[int]
+    set_id: Required[str]
+    memory_id: NotRequired[str]
+    memory_key: NotRequired[str]
+    state: Required[
+        Literal[
+            "claimed",
+            "labelled",
+            "agreed",
+            "needs_adjudication",
+            "adjudicated",
+            "reviewed",
+            "drifted",
+        ]
+    ]
+    turns: NotRequired[int]
+    label: NotRequired[list["GoldDecisionIn"]]
+    label_version: NotRequired[int]
+    other_labels: NotRequired[list[list["GoldDecisionIn"]]]
+
+
 class KnowledgeSuitesDecisionSampleInput(TypedDict, total=False):
     "Draw, read or close a namespace's measurement task of mined decisions."
 
@@ -32677,6 +32816,9 @@ class OriginProgress(TypedDict, total=False):
     precision_drawn: NotRequired[int]
     documents_drawn: NotRequired[int]
     linked_drawn: NotRequired[int]
+    claimed: NotRequired[int]
+    labelled_twice: NotRequired[int]
+    adjudicated: NotRequired[int]
     left: NotRequired[int]
     short: NotRequired[int]
 
@@ -45489,6 +45631,7 @@ class ProcedureEvolveOutput(TypedDict, total=False):
     strikes: NotRequired[int]
     quarantined: NotRequired[bool]
     retention: NotRequired[dict[str, float]]
+    source_class: NotRequired[str]
 
 
 class ProcedureForkInput(TypedDict, total=False):
@@ -45532,6 +45675,7 @@ class ProcedureForkOutput(TypedDict, total=False):
     name: Required[str]
     steps: NotRequired[list[str]]
     forked_from: NotRequired[dict[str, Any]]
+    source_class: NotRequired[str]
 
 
 class ProcedureListInput(TypedDict, total=False):
@@ -45579,6 +45723,7 @@ class ProcedureSummary(TypedDict, total=False):
     tags: Required[list[str]]
     memory_key: Required[str]
     created_at: Required[str]  # date-time as ISO-8601 text
+    source_class: NotRequired[str]
 
 
 class ProcedureLocateInput(TypedDict, total=False):
@@ -45638,6 +45783,7 @@ class ProcedureLocateOutput(TypedDict, total=False):
     rendered: NotRequired[str]
     run_stats: NotRequired[dict[str, int]]
     for_agent: NotRequired[dict[str, int]]
+    source_class: NotRequired[str]
 
 
 class ProcedureMatchInput(TypedDict, total=False):
@@ -45719,6 +45865,7 @@ class ProcedureMatch(TypedDict, total=False):
     for_agent: NotRequired[dict[str, int]]
     run_stats_by_agent: NotRequired[dict[str, dict[str, int]]]
     actor: NotRequired[str]
+    source_class: NotRequired[str]
 
 
 class ProcedureRecordRunInput(TypedDict, total=False):
@@ -45796,6 +45943,7 @@ class ProcedureReviseOutput(TypedDict, total=False):
     digest: Required[str]
     steps: NotRequired[list[str]]
     outcome: NotRequired[Literal["opened", "superseded", "withdrawn"]]
+    source_class: NotRequired[str]
 
 
 class ProfileActivityInput(TypedDict, total=False):

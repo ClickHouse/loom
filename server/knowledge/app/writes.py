@@ -4280,7 +4280,8 @@ async def _embed_entries(
     (`_bulk_version`). The screen's hidden spans join each entry's marks (`b.screens`, by
     source_uri), and a chunk that holds a held value's placeholder is not embedded. An
     entry whose row keeps the sync as its author (`b.plans`) takes its source profile's
-    key outputs (`_keyed`).
+    key outputs (`_keyed`), each source's profile read once for the batch
+    (`key_outputs.profiles_kept`).
 
     A source worker's batch (`b.source`) sends the `windows` it cut each entry into,
     entry by entry (`_entry_windows`), and embeds as its own write path: its embedding
@@ -4288,21 +4289,24 @@ async def _embed_entries(
     EmbedderInputTooLarge, whichever window it was, the one place the batch reads one."""
     org, namespace, embedder, priors = b.input.org, b.input.namespace, b.embedder, b.priors
     if windows is None:
-        windows = [
-            await _entry_windows(
-                org,
-                namespace,
-                i,
-                entry,
-                embedder,
-                priors.get(entry.source_uri),
-                b.plans[entry.source_uri],
-                b.carried.get(entry.source_uri),
-                b.screens.get(entry.source_uri),
-                unfurled=b.unfurled(entry.source_uri, priors.get(entry.source_uri), entry.content),
-            )
-            for i, entry in enumerate(entries)
-        ]
+        with key_outputs.profiles_kept():
+            windows = [
+                await _entry_windows(
+                    org,
+                    namespace,
+                    i,
+                    entry,
+                    embedder,
+                    priors.get(entry.source_uri),
+                    b.plans[entry.source_uri],
+                    b.carried.get(entry.source_uri),
+                    b.screens.get(entry.source_uri),
+                    unfurled=b.unfurled(
+                        entry.source_uri, priors.get(entry.source_uri), entry.content
+                    ),
+                )
+                for i, entry in enumerate(entries)
+            ]
     cut = [w.chunks for w in windows]
     held = [w.held for w in windows]
     keys = [w.keys_digest for w in windows]

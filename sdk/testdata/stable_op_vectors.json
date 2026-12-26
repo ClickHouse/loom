@@ -384,7 +384,9 @@
         "run_id": "x",
         "label": "correct",
         "labeler_kind": "person",
-        "recorded_at": "2001-02-03T04:05:06Z"
+        "recorded_at": "2001-02-03T04:05:06Z",
+        "drafts_opened": 1,
+        "answer_report": true
       }
     },
     {

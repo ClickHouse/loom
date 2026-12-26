@@ -84,7 +84,7 @@ from server.cli.restore_report import (
 )
 from server.core import governance_journal, governance_replay, pg
 from server.core import governance_journal_store as journal_store
-from server.core.backup_groups import GROUPS, Group, group_of
+from server.core.backup_groups import GROUPS, Group, groups_holding
 from server.core.ch import query_tag
 from server.core.datetimes import as_aware_utc
 from server.core.error_summary import error_with_code
@@ -241,13 +241,16 @@ def family(kind: str) -> Family | None:
 
 
 def groups_of(kind: str) -> tuple[Group, ...]:
-    """The table groups a record of `kind` changes; () for every group."""
+    """The table groups a record of `kind` changes; () for every group. A table that joined
+    a second group (`backup_groups.MOVES`) counts both: a restore takes it from either, by
+    the layouts its paths name, which the points do not."""
     if family(kind) == "field":
-        return (group_of(f"loom.{kind}"),)
+        return groups_holding(f"loom.{kind}")
     rule = governance_journal.REMOVAL_PATHS[kind]
     if governance_journal.ALL in rule.tables:
         return ()
-    return tuple(sorted({group_of(t) for t in rule.tables if not t.startswith("pg:")}))
+    tables = (t for t in rule.tables if not t.startswith("pg:"))
+    return tuple(sorted({g for t in tables for g in groups_holding(t)}))
 
 
 def cutoff(kind: str, points: Sequence[GroupPoint]) -> datetime:

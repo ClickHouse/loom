@@ -311,13 +311,20 @@ export interface AssistantAnswer {
 /** A label on an answer's run; `retracted` withdraws the caller's label. */
 export type AnswerLabel = "correct" | "partly_correct" | "wrong" | "unsure" | "retracted";
 
-/** What `feedback` answers: the label stored, whether a person or automation gave it, and
- *  when. */
+/** What `feedback` answers: the label stored, whether a person or automation gave it, when,
+ *  and what it opened for the namespace's maintainers. */
 export interface AnswerFeedback {
   run_id: string;
   label: AnswerLabel;
   labeler_kind: string;
   recorded_at: string;
+  /** The review drafts (open knowledge reports on the items the answer cited) the label
+   *  holds, filed now or by an earlier send of it; 0 for any label but a person's `wrong`,
+   *  and absent from an older server. */
+  drafts_opened?: number;
+  /** True when the label waits for the admins of the answer's namespace as an answer report
+   *  (a person's thumbs-down with a note); absent from an older server. */
+  answer_report?: boolean;
 }
 
 export type AssistantEvent = { type: "text"; text: string } | { type: "answer"; answer: AssistantAnswer };

@@ -98,7 +98,7 @@ from server.knowledge.app import source_access
 from server.knowledge.app.readable import readable_subset
 from server.llm.customer import ModelCallsDisabled, switched_off
 from server.memory.app import run_reads
-from server.observability import metrics
+from server.observability import inflight, invocation, metrics
 from server.observability.budget import operation_over_share
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.observability.run_context import set_ledger_run
@@ -111,6 +111,7 @@ if TYPE_CHECKING:
 
     from server.assistant.app.feedback import Labeler
     from server.assistant.domain.feedback import FinishedAnswer
+    from server.observability.inflight import Entry as InflightEntry
 
 log = logging.getLogger(__name__)
 
@@ -171,6 +172,8 @@ class Ticket:
     # Who asked, folded once when the answer opened, for its record; None for a mirrored
     # answer, which is never recorded, and for an asker the directory could not fold.
     asker_labeler: Labeler | None = field(default=None, repr=False, kw_only=True)
+    # Its in-flight entry until the slot is given back; None for a mirrored answer.
+    inflight: InflightEntry | None = field(default=None, repr=False, compare=False, kw_only=True)
 
     @property
     def members(self) -> tuple[str, ...]:
@@ -191,8 +194,11 @@ class Ticket:
             self.give_back_slot()
 
     def give_back_slot(self) -> None:
-        """Give the answer's slot back, whoever holds it; a second call does nothing."""
+        """Give the answer's slot back, whoever holds it, and end its in-flight entry; a
+        second call does nothing."""
         _give_back(self.org, self.namespace, self.slot)
+        if self.inflight is not None:
+            self.inflight.close()
 
     async def end_turn(self) -> None:
         """Release the turn key without a marker; after the answer completed, or a
@@ -729,6 +735,12 @@ async def _admitted(
         len(answer_set.namespaces),
         answer_set.unread_count,
     )
+    entry = None
+    if not mirrored:
+        transport = invocation.call_transport()
+        ttl_s = float(settings.assistant_answer_ttl_s)
+        entry = inflight.open_entry("answer", transport=transport, budget_s=ttl_s)
+    inflight.end_request()  # an assistant.ask call is tracked by its answer from here
     return Ticket(
         org,
         namespace,
@@ -745,6 +757,7 @@ async def _admitted(
         reader_digest=principal_of(auth),
         answer_reach=answer_reach,
         asker_labeler=labeler,
+        inflight=entry,
     )
 
 

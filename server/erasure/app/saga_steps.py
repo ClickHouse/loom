@@ -397,6 +397,29 @@ async def _step_delete_pg_run_reads_by_session(org: str, namespace: str, session
     return n
 
 
+async def _step_delete_run_reads_by_ns(org: str, namespace: _NS) -> int:
+    """The runs' reads of the namespace (`_forget_recorded_reads`): a read after the step
+    that gave it a new incarnation stores a row under that one, which this deletes, and a
+    mirror or a shadow has no incarnation of its own."""
+    n = await ledger_steps.delete_run_reads_by_namespace(org, namespace)
+    await _forget_recorded_reads(org)
+    return n
+
+
+async def _step_delete_pg_run_reads_by_ns(org: str, namespace: _NS) -> int:
+    """`_step_delete_run_reads_by_ns` under the Postgres authority."""
+    n = await pg_steps.delete_pg_run_reads_by_namespace(org, namespace)
+    await _forget_recorded_reads(org)
+    return n
+
+
+async def _step_delete_pg_run_read_items_by_ns(org: str, namespace: _NS) -> int:
+    """The item entries of the runs' reads of the namespace (`_step_delete_run_reads_by_ns`)."""
+    n = await pg_steps.delete_pg_run_read_items_by_namespace(org, namespace)
+    await _forget_recorded_reads(org)
+    return n
+
+
 async def _step_delete_pg_run_read_items_by_user(org: str, user_id: str) -> int:
     """The item entries of the runs' reads that name the user in `subjects`, as
     `_step_delete_pg_run_reads_by_user` matches them (`_forget_recorded_reads`)."""
@@ -2192,9 +2215,9 @@ _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
     ("session_briefs.delete", ledger_steps.delete_session_briefs_by_namespace),
     ("memory_exposures.delete", ledger_steps.delete_memory_exposures_by_namespace),
     ("read_receipts.delete", ledger_steps.delete_read_receipts_by_namespace),
-    ("run_reads.delete", ledger_steps.delete_run_reads_by_namespace),
-    ("pg_run_reads.delete", pg_steps.delete_pg_run_reads_by_namespace),
-    ("pg_run_read_items.delete", pg_steps.delete_pg_run_read_items_by_namespace),
+    ("run_reads.delete", _step_delete_run_reads_by_ns),
+    ("pg_run_reads.delete", _step_delete_pg_run_reads_by_ns),
+    ("pg_run_read_items.delete", _step_delete_pg_run_read_items_by_ns),
     ("answer_feedback.delete", ledger_steps.delete_answer_feedback_by_namespace),
     ("decision_strata.delete", ledger_steps.delete_decision_strata_by_namespace),
     ("memory_usage_events.delete", _step_delete_usage_events_by_ns),
