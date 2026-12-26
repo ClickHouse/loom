@@ -387,9 +387,10 @@ receives is computed from one. For a source whose every item is private that adm
 `private_only: true` with no counts, from the source's configuration and with no read, so
 it is never told that the listing read everything. List and inspect both carry the keep-out
 lines in `items`, and inspect adds the sampled rows, the mirror's rows only to a platform
-admin; the source's namespace holds no private row. Only a platform admin's request reads the mirror, once for the progress and the
-record of every source whose sync state lives there (`source_passes.mirror_side`). A failed
-read answers `unread: null` and names `unread_failed` in `degraded`.
+admin; no row of a private entry is stored in the source's namespace. Only a platform
+admin's request reads the mirror, once for the progress and the record of every source
+whose sync state lives there (`source_passes.mirror_side`). A failed read answers
+`unread: null` and names `unread_failed` in `degraded`.
 
 A native listing counts no copy under `acl_stale`: the access lists its sync reads carry no
 read time of their own, their evidence being the source's listing time, and a recorded

@@ -138,8 +138,8 @@ def note_kept_out(entry_id: str, address: str) -> None:
 
 async def flush(col: Collector, *, listing_id: str, mirror: str) -> Summary:
     """Record `col`'s complete full listing `listing_id`, `mirror` being where a private
-    entry's copies would be ('' when the source's namespace has none, whose private rows
-    are then not stored): a sample of the addresses inserted once every live replica runs
+    entry's copies would be ('' when the source's namespace has none, so no private entry's
+    rows are stored): a sample of the addresses inserted once every live replica runs
     the table's migration, and each keep-out entry's line dated. A part is truncated when
     an address it noted is not stored, and leaves out the count of a reason the listing
     could not note whole (`note_uncounted`). A failed read of the dates is logged and
