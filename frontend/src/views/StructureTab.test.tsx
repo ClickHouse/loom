@@ -1398,6 +1398,36 @@ describe("StructureTab team vocabulary", () => {
     expect(screen.getByRole("button", { name: "Edit Order" })).toHaveFocus();
   });
 
+  // Fails if an Undo that went through leaves the focus on the page's body: its opener, the
+  // toast, left as it ran, and only the read after it draws the restored row. A focus the
+  // person moved elsewhere meanwhile stays there.
+  it.each([
+    ["on the page's body", null, "Actions for Customer"],
+    ["on Find", "Find a term", "Find a term"],
+  ])("gives the focus of a retire's Undo, when %s, to the restored row's menu button", async (_, at, focused) => {
+    const customer = term("entity_type", "Customer");
+    const order = term("entity_type", "Order");
+    listed(customer, order);
+    signIn("admin");
+    render(<StructureTab />);
+    const retire = await screen.findByRole("button", { name: "Retire Customer" });
+    listed({ ...customer, status: "tombstoned" }, order);
+    await userEvent.click(retire);
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Edit Customer" })).toBeNull());
+    // The toast leaves as its Undo runs.
+    if (at) screen.getByLabelText(at).focus();
+    else (document.activeElement as HTMLElement | null)?.blur();
+    listed(customer, order);
+    toastAction("Retired Customer.").run();
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Restored Customer.", "ok"));
+    await screen.findByRole("button", { name: "Edit Customer" });
+    const target = at ? screen.getByLabelText(focused) : screen.getByRole("button", { name: focused });
+    expect(target).toHaveFocus();
+    // Given back as a closing menu gives it: no tooltip covers the row's inline action.
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
   // Fails if a retire that wrote nothing, because another change had already retired the
   // term, offers an Undo: that Undo would restore the term over the other change.
   it("says a row action the term already stood as changed nothing, with no Undo", async () => {
@@ -1951,6 +1981,33 @@ describe("StructureTab team vocabulary", () => {
       // Given back as a closing menu gives it: no tooltip covers the row's inline action.
       await new Promise((r) => setTimeout(r, 50));
       expect(screen.queryByRole("tooltip")).toBeNull();
+    });
+
+    // Fails if an Undo that went through leaves the focus on the page's body: its opener, the
+    // toast, left as it ran.
+    it("gives the focus of an Undo that went through to the row's menu button", async () => {
+      const before = causedBy({ memory_facts: true });
+      const after = causedBy({ memory_facts: false, memory_facts_own: true, sha256: "e".repeat(64) });
+      listed(before);
+      vi.mocked(api.setInherited)
+        .mockResolvedValueOnce(answered(after, before))
+        .mockResolvedValueOnce(answered(before, after));
+      signIn("admin");
+      render(<StructureTab />);
+      const menu = await menuOf("caused_by");
+      listed(after);
+      await userEvent.click(within(menu).getByRole("menuitem", { name: "Stop using for memory facts" }));
+      const done = "caused_by is no longer used for memory facts in team.";
+      await waitFor(() => expect(toast).toHaveBeenCalledWith(done, "ok", expect.anything()));
+      // The toast leaves as its Undo runs.
+      (document.activeElement as HTMLElement | null)?.blur();
+      listed(before);
+      toastAction(done).run();
+      await waitFor(() =>
+        expect(toast).toHaveBeenCalledWith("caused_by takes the seed's memory-facts use in team again.", "ok"),
+      );
+      await waitFor(() => expect(screen.getByRole("button", { name: "Actions for caused_by" })).toHaveFocus());
+      expect(vi.mocked(api.setInherited).mock.lastCall?.slice(1, 3)).toEqual([after, "inherit_memory_facts"]);
     });
 
     it("says a server without the op does not support the change yet", async () => {

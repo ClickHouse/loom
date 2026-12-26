@@ -810,9 +810,10 @@ const ACTION_STATUS: Record<RowAction, OntologyStatus> = {
  * (`?term=<kind>/<name>`) opens at its row in a list read after the link, with the focus on
  * it, and the address then drops the term (`useTermLink`). When a row leaves the list under
  * the focus, the focus goes to the row after it, else the one before, else the heading (the
- * filter, under Possibly stale); a refused Undo gives it to its row's menu button. The
- * heading says when delivery to agents is off or some terms are past its limit, a delivered
- * term's row says so, and Try a prompt, under the list, shows what a prompt delivers.
+ * filter, under Possibly stale); an Undo, whose toast leaves as it runs, gives it to its
+ * row's menu button. The heading says when delivery to agents is off or some terms are past
+ * its limit, a delivered term's row says so, and Try a prompt, under the list, shows what a
+ * prompt delivers.
  */
 function Vocabulary({
   registerReason,
@@ -976,19 +977,27 @@ function Vocabulary({
     lastRow.current = null;
     if (focusLost()) placeAt(was.index)?.focus();
   }, [shown]);
-  // An Undo's opener, its toast, leaves as the Undo runs, so a refused Undo puts the focus
-  // on its row's menu button, else on the row's name, or, when the row is not drawn, where
-  // the row was drawn when its action ran (`index`). The name is the open button, or a
-  // decision relation's name, which has none; both carry `data-key`. The focus is given
-  // back as a closing menu gives it: no tooltip covers the row's inline action.
-  const undoRefused = (key: string, index: number) => {
+  // An Undo's opener, its toast, leaves as the Undo runs, so the focus goes to the Undo's
+  // row: its menu button, else its name, or, when the row is not drawn, where the row was
+  // drawn when its action ran (`index`). The name is the open button, or a decision
+  // relation's name, which has none; both carry `data-key`. The focus is given back as a
+  // closing menu gives it: no tooltip covers the row's inline action.
+  const focusUndone = (key: string, index: number) => {
     if (!focusLost()) return;
     const name = list.current?.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`);
     const menu = name?.closest(".list-row")?.querySelector<HTMLElement>('[aria-haspopup="menu"]');
     const target = menu ?? name ?? placeAt(index);
     if (target) giveFocusBack(target);
   };
-  // Where the row of `key` is drawn now, for `undoRefused`: the count of open buttons
+  // The row of an Undo that went through: the re-read it starts draws the row as the Undo
+  // left it (a retired row comes back), so the row takes the focus once that read is in.
+  const undoneRow = useRef<{ key: string; index: number } | null>(null);
+  useLayoutEffect(() => {
+    const was = undoneRow.current;
+    undoneRow.current = null;
+    if (was) focusUndone(was.key, was.index);
+  }, [data]);
+  // Where the row of `key` is drawn now, for `focusUndone`: the count of open buttons
   // before its name, `placeAt`'s index, which a decision relation's row has too.
   const drawnAt = (key: string) => {
     const names = [...(list.current?.querySelectorAll<HTMLElement>("[data-key]") ?? [])];
@@ -1113,11 +1122,12 @@ function Vocabulary({
                   }),
                   "ok",
                 );
+                undoneRow.current = { key, index: at };
                 refresh();
               })
               .catch((err) => {
                 failed(err);
-                undoRefused(key, at);
+                focusUndone(key, at);
               });
           toast(docsText(said, { name }), "ok", { action: { label: docsText("ui.structure.undo"), run: undo } });
         }
@@ -1287,7 +1297,7 @@ function Vocabulary({
       const failed = (sent: InheritedAction | "copy") => inheritedFailed(e.name, sent);
       const undoFailed = (sent: InheritedAction | "copy") => (err: unknown) => {
         failed(sent)(err);
-        undoRefused(key, at);
+        focusUndone(key, at);
       };
       // A pending copy shown again is pending, not applying.
       const doneText = (sent: InheritedAction | "copy", entry?: OntologyEntry) =>
@@ -1295,8 +1305,10 @@ function Vocabulary({
           `ui.structure.inherited_done.${sent === "show" && entry?.status === "pending" ? "show_pending" : sent}`,
           words,
         );
+      // An Undo that went through.
       const done = (sent: InheritedAction | "copy", entry?: OntologyEntry) => {
         toast(doneText(sent, entry), "ok");
+        undoneRow.current = { key, index: at };
         refresh();
       };
       // Over the term as this change left it, so an Undo after a later change is refused.

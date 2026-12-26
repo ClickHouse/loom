@@ -1398,15 +1398,16 @@ async def _registered(
             if body.get("kind") == "entity_type" and "aliases" in body:
                 raise _Stop(1, _OLDER_SERVER_ALIASES) from e
         elif reason == "relation_spelling_taken":
-            name = str(body["name"])
-            for note in (
-                _retire_note(args, agent.namespace, name, detail)
-                or _hide_note(args, agent.namespace, name, detail),
-                _inverse_note(args, agent.namespace, detail),
-            ):
+            # Two of the relation's own spellings, read from both ends: no other term to free.
+            free = ""
+            if detail.get("other") != body["name"]:
+                free = _retire_note(args, agent.namespace, detail) or _hide_note(
+                    args, agent.namespace, detail
+                )
+            for note in (free, _inverse_note(args, agent.namespace, detail)):
                 if note:
                     e.add_note(note)
-        elif note := _hide_note(args, agent.namespace, str(body["name"]), detail):
+        elif note := _hide_note(args, agent.namespace, detail):
             e.add_note(note)
         elif reason.startswith("ref_") and type(index) is int and 0 < index <= len(refs):
             e.add_note(f"code ref {index} is {_quoted(refs[index - 1])}")
@@ -1744,20 +1745,17 @@ def _inherited_refusal(
                 f"with `{cli_output.printed_command(unhide, session, scope)}`, then {steps}",
             )
         return _Stop(1, f"{words['name']} is pending in {words['namespace']}; {steps}")
-    if note := _retire_note(args, namespace, name, detail):
+    if note := _retire_note(args, namespace, detail):
         e.add_note(note)
     return None
 
 
-def _retire_note(
-    args: argparse.Namespace, namespace: str, name: str, detail: Mapping[str, Any]
-) -> str:
+def _retire_note(args: argparse.Namespace, namespace: str, detail: Mapping[str, Any]) -> str:
     """The retire of the namespace's own relation that holds the spelling a
-    `relation_spelling_taken` refusal of `name` names, the way out its text gives; '' for
-    another refusal, for a seed relation holding it, which is never retired, and for a
-    spelling `name` holds itself."""
+    `relation_spelling_taken` refusal names, the way out its text gives; '' for another
+    refusal, and for a seed relation holding it, which is never retired."""
     other = str(detail.get("other") or "")
-    if detail.get("reason") != "relation_spelling_taken" or other in ("", name):
+    if detail.get("reason") != "relation_spelling_taken" or not other:
         return ""
     if detail.get("other_origin") != "namespace":
         return ""
@@ -1769,14 +1767,13 @@ def _retire_note(
     return f"retire {_line(other)} with `{command}`"
 
 
-def _hide_note(
-    args: argparse.Namespace, namespace: str, name: str, detail: Mapping[str, Any]
-) -> str:
-    """The hide of the seed relation a refusal of `name` names as holding its word, the
-    way out a seed relation takes in place of a retire; '' for any other holder, for a
-    decision relation (`other_reserved`), which is never hidden, and for `name` itself."""
+def _hide_note(args: argparse.Namespace, namespace: str, detail: Mapping[str, Any]) -> str:
+    """The hide of the seed relation a refusal names as holding a word of the written
+    term, the way out a seed relation takes in place of a retire; '' for any other holder,
+    and for a decision relation (`other_reserved`), which is never hidden. The holder may
+    share the term's name: an entity type `blocks` is refused over the seed relation."""
     other = str(detail.get("other") or "")
-    if detail.get("other_origin") != "seed" or other in ("", name):
+    if detail.get("other_origin") != "seed" or not other:
         return ""
     if detail.get("other_reserved"):
         return ""
@@ -1800,8 +1797,8 @@ def _inverse_note(args: argparse.Namespace, namespace: str, detail: Mapping[str,
         call, cli_output.session_words(args), ["--namespace", namespace]
     )
     return (
-        "this command sends no inverse: add another one to the register_ontology body it "
-        f"prints with --json and no --apply, and send that body with `{command}`"
+        "this command sends no inverse: add another inverse to the register_ontology object "
+        f"it prints with --json and no --apply, and send that object with `{command}`"
     )
 
 

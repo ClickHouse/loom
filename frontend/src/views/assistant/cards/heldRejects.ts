@@ -85,9 +85,9 @@ const KEEPALIVE_BYTES = 64 * 1024;
 /** The page is going: every held reject is started at once with keepalive, in order until
  *  the keepalive budget is used, and its toast is removed, so a page restored from the
  *  back-forward cache shows no Undo for writes already sent. A page that is gone runs no
- *  code to send one after another, so the rejects of one namespace wait for its vocabulary
- *  claim side by side, and one kept past the claim's wait is refused (503). A reject not
- *  sent or refused costs its draft coming back on the next read. */
+ *  code to send one after another, and saves of one namespace's vocabulary take turns, so
+ *  a reject that waits more than 5 seconds is refused (503). A reject not sent or refused
+ *  costs its draft coming back on the next read. */
 function sendOnPageHide(): void {
   // A batch being sent goes on as it is.
   const writes = [...batches]

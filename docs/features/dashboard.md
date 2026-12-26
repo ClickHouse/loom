@@ -3219,9 +3219,9 @@ nothing and gives the drafts their buttons back. They are sent when the notice l
 close button, or pushed off by later notices), before the card is read again (the card
 says "Sending 1 reject…"), when the card closes, and as the page goes; a reject that fails
 gives its draft its buttons back and says why. As the page goes, every held reject is sent
-at once, and those of one namespace wait side by side for its vocabulary claim, so one kept
-past the claim's 5 s wait is refused; a reject refused then has no page to say so, and its
-draft comes back on the next read. Each ontology draft shows its drafted
+at once; saves of one namespace's vocabulary take turns, so one that waits more than 5
+seconds is refused, and with no page to say so its draft comes back on the next read. Each
+ontology draft shows its drafted
 **Description** ("No description drafted" when empty). All of this is unavailable, with
 the reason, to a role below admin. **Draft from code**, a toggle drawn pressed while on,
 reads the card again with entity types drafted from the domain types in the namespace's
