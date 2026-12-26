@@ -4,6 +4,7 @@ import * as deployment from "../../api/deployment";
 import type { DeploymentStatus } from "../../api/deployment";
 import type { Transfer } from "../../api/instance";
 import { confirmAction } from "../../components/ConfirmDialog";
+import { ApiError } from "../../lib/errors";
 import { useStore } from "../../lib/state";
 import { Deployment } from "./Deployment";
 
@@ -163,6 +164,16 @@ describe("Deployment", () => {
     });
     render(<Deployment />);
     expect(await screen.findByText("Not completed: run it again to resume")).toBeInTheDocument();
+  });
+
+  // Fails if a server that does not serve the read draws the error state in place of the line.
+  it("says stores and moves are not available on a server that does not serve the read, with no error", async () => {
+    // A replica of the previous build answers an op it does not serve with a bare 404.
+    vi.mocked(deployment.getDeploymentStatus).mockRejectedValue(new ApiError({ status: 404, message: "Not Found" }));
+    render(<Deployment />);
+    expect(await screen.findByText("Stores and moves are not available on this deployment yet.")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
   });
 
   it("reads nothing for a token that does not wield platform_admin", async () => {
