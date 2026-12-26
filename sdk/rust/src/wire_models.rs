@@ -3037,6 +3037,9 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["namespace", "org"],
         &[],
     ),
+    ("content.screen", true, true, &["namespace", "org"], &[]),
+    ("content.screen_terms.set", true, false, &["org"], &[]),
+    ("content.screen_terms.list", true, false, &["org"], &[]),
     (
         "memory.user_corrections.list",
         true,
@@ -16639,6 +16642,10 @@ pub enum ChartDroppedReason {
     TooManyCharts,
     #[serde(rename = "rows_cut")]
     RowsCut,
+    #[serde(rename = "screened")]
+    Screened,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -16710,6 +16717,19 @@ pub struct AssistantCompletion {
     pub feedback_note_chars: Integer,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum AssistantAskOutputScreenWithheld {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "block")]
+    Block,
+    #[serde(rename = "unavailable")]
+    Unavailable,
+    #[serde(other)]
+    Unknown,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct AssistantAskOutput {
@@ -16751,6 +16771,8 @@ pub struct AssistantAskOutput {
     pub namespaces_unread_count: Option<Integer>,
     #[serde(default = "default_assistant_ask_output_live")]
     pub live: Option<bool>,
+    #[serde(default = "default_assistant_ask_output_screen_withheld")]
+    pub screen_withheld: AssistantAskOutputScreenWithheld,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -41459,6 +41481,357 @@ impl ConsolidationsListInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<ConsolidationsListOutput>, crate::CallFailure> {
         client.call("consolidations.list", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ContentScreenOutputVerdict {
+    #[serde(rename = "pass")]
+    Pass,
+    #[serde(rename = "redact")]
+    Redact,
+    #[serde(rename = "block")]
+    Block,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ScreenSpanKind {
+    #[serde(rename = "email")]
+    Email,
+    #[serde(rename = "phone")]
+    Phone,
+    #[serde(rename = "card")]
+    Card,
+    #[serde(rename = "term")]
+    Term,
+    #[serde(rename = "classifier")]
+    Classifier,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ScreenSpan {
+    pub start: Integer,
+    pub end: Integer,
+    pub kind: ScreenSpanKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ContentScreenOutput {
+    pub verdict: ContentScreenOutputVerdict,
+    pub screened: bool,
+    #[serde(default = "default_content_screen_output_spans")]
+    pub spans: Vec<ScreenSpan>,
+    #[serde(default = "default_content_screen_output_redacted")]
+    pub redacted: String,
+    #[serde(default = "default_content_screen_output_revision")]
+    pub revision: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ContentScreenInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_chars: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub text: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub destination: Option<String>,
+}
+impl ContentScreenInput {
+    pub fn new(text: impl Into<String>) -> Self {
+        Self {
+            reply_chars: None,
+            org: None,
+            namespace: None,
+            text: text.into(),
+            destination: None,
+        }
+    }
+    pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
+        self.reply_chars = Some(Some(reply_chars.into()));
+        self
+    }
+    pub fn reply_chars_null(mut self) -> Self {
+        self.reply_chars = Some(None);
+        self
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn destination(mut self, destination: impl Into<String>) -> Self {
+        self.destination = Some(destination.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<ContentScreenOutput>, crate::CallFailure> {
+        client.call("content.screen", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ScreenTermOutAction {
+    #[serde(rename = "redact")]
+    Redact,
+    #[serde(rename = "block")]
+    Block,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ScreenTermOut {
+    pub term_id: String,
+    pub term: String,
+    pub action: ScreenTermOutAction,
+    pub author: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ContentScreenTermsListOutputDetectorsValue {
+    #[serde(rename = "redact")]
+    Redact,
+    #[serde(rename = "block")]
+    Block,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ContentScreenTermsListOutput {
+    #[serde(default = "default_content_screen_terms_list_output_terms")]
+    pub terms: Vec<ScreenTermOut>,
+    #[serde(default = "default_content_screen_terms_list_output_detectors")]
+    pub detectors: std::collections::HashMap<String, ContentScreenTermsListOutputDetectorsValue>,
+    pub count: Integer,
+    pub revision: String,
+    #[serde(default = "default_content_screen_terms_list_output_next_after")]
+    pub next_after: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ContentScreenTermsListInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub after: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub contains: Option<String>,
+}
+impl Default for ContentScreenTermsListInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl ContentScreenTermsListInput {
+    pub fn new() -> Self {
+        Self {
+            org: None,
+            after: None,
+            limit: None,
+            contains: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn after(mut self, after: impl Into<String>) -> Self {
+        self.after = Some(after.into());
+        self
+    }
+    pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
+        self.limit = Some(limit.into());
+        self
+    }
+    pub fn contains(mut self, contains: impl Into<String>) -> Self {
+        self.contains = Some(contains.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<ContentScreenTermsListOutput>, crate::CallFailure> {
+        client
+            .call("content.screen_terms.list", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ContentScreenTermsSetOutput {
+    pub added: Integer,
+    pub removed: Integer,
+    pub count: Integer,
+    pub revision: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ScreenTermInAction {
+    #[serde(rename = "redact")]
+    Redact,
+    #[serde(rename = "block")]
+    Block,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ScreenTermIn {
+    pub term: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub action: Option<ScreenTermInAction>,
+}
+impl ScreenTermIn {
+    pub fn new(term: impl Into<String>) -> Self {
+        Self {
+            term: term.into(),
+            action: None,
+        }
+    }
+    pub fn action(mut self, action: ScreenTermInAction) -> Self {
+        self.action = Some(action);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ContentScreenTermsSetInputDetectorsValue {
+    #[serde(rename = "redact")]
+    Redact,
+    #[serde(rename = "block")]
+    Block,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ContentScreenTermsSetInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub add: Option<Vec<ScreenTermIn>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub remove: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub detectors:
+        Option<std::collections::HashMap<String, ContentScreenTermsSetInputDetectorsValue>>,
+}
+impl Default for ContentScreenTermsSetInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl ContentScreenTermsSetInput {
+    pub fn new() -> Self {
+        Self {
+            org: None,
+            add: None,
+            remove: None,
+            detectors: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    #[allow(clippy::should_implement_trait)]
+    pub fn add(mut self, add: Vec<ScreenTermIn>) -> Self {
+        self.add = Some(add);
+        self
+    }
+    pub fn remove(mut self, remove: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.remove = Some(remove.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn detectors(
+        mut self,
+        detectors: std::collections::HashMap<String, ContentScreenTermsSetInputDetectorsValue>,
+    ) -> Self {
+        self.detectors = Some(detectors);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<ContentScreenTermsSetOutput>, crate::CallFailure> {
+        client
+            .call("content.screen_terms.set", &self, options)
+            .await
     }
 }
 
@@ -165453,6 +165826,9 @@ fn default_assistant_ask_output_namespaces_unread_count() -> Option<Integer> {
 fn default_assistant_ask_output_live() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_assistant_ask_output_screen_withheld() -> AssistantAskOutputScreenWithheld {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_assistant_feedback_list_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -169547,6 +169923,25 @@ fn default_connection_entry_account_email() -> Option<String> {
 }
 fn default_connection_entry_scopes() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_content_screen_output_spans() -> Vec<ScreenSpan> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_content_screen_output_redacted() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_content_screen_output_revision() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_content_screen_terms_list_output_terms() -> Vec<ScreenTermOut> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_content_screen_terms_list_output_detectors(
+) -> std::collections::HashMap<String, ContentScreenTermsListOutputDetectorsValue> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_content_screen_terms_list_output_next_after() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_context_fetch_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

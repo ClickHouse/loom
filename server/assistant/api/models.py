@@ -610,7 +610,8 @@ CHART_RECEIPT_MAX: Final = 100
 LOWER_BOUND_NOTE: Final = " (lower bound)"
 
 ChartMark = Literal["bar", "line", "point", "arc"]
-# Why a chart an answer declared was left out.
+# Why a chart an answer declared was left out: a refusal of its declaration, or
+# `screened`, for a chart the outbound screen masked anything in.
 DropReason = Literal[
     "unknown_receipt",
     "missing_column",
@@ -619,6 +620,7 @@ DropReason = Literal[
     "too_many_series",
     "too_many_charts",
     "rows_cut",
+    "screened",
 ]
 
 
@@ -673,9 +675,16 @@ class ChartDropped(BaseModel):
     reason: DropReason = Field(
         description=(
             "Why it was left out: unknown_receipt, missing_column, non_numeric, "
-            "too_many_points, too_many_series, too_many_charts or rows_cut."
+            "too_many_points, too_many_series, too_many_charts, rows_cut, or screened (the "
+            "outbound screen masked something in it, for an audience wider than the asker)."
         )
     )
+
+
+# Why the outbound screen withheld an answer for an audience wider than its asker: `block`
+# (it found what the org keeps out of a shared audience) or `unavailable` (it could not
+# run); '' when it did not.
+ScreenWithheld = Literal["", "block", "unavailable"]
 
 
 class AssistantAskOutput(AudienceEcho):
@@ -756,6 +765,15 @@ class AssistantAskOutput(AudienceEcho):
     namespaces_unread_count: int | None = Field(default=None, ge=0)
     # The `live` option this answer applied; null when the request left it unset.
     live: bool | None = None
+    screen_withheld: ScreenWithheld = Field(
+        default="",
+        description=(
+            "Why the outbound screen withheld the answer, for an audience wider than the "
+            "asker: block (it holds what the org keeps out of shared conversations) or "
+            "unavailable (the screen could not run); '' when it did not. A withheld answer "
+            "has no text, citation or chart."
+        ),
+    )
 
 
 class AssistantFeedbackSubmitInput(BaseModel):

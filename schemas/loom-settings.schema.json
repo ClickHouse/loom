@@ -8505,6 +8505,37 @@
           "type": "string",
           "description": "off: no check. report: a call to an unlisted host is logged and sent. enforce: it is refused (EGRESS_REFUSED); needs a list unless outbound_hosts_implicit is false, and waits until every process checks as this one does."
         },
+        "outbound_screen_classifier_model": {
+          "default": "",
+          "type": "string",
+          "description": "The model that may also block an answer bound for an audience wider than its asker (outbound_screen_enabled); \"\" = none: detectors and terms only. It can only block: a failure or a reply that is not a clear verdict withholds the answer."
+        },
+        "outbound_screen_enabled": {
+          "default": false,
+          "type": "boolean",
+          "description": "Screen assistant answers bound for an audience wider than the asker, with the email, phone and card detectors and the org's terms, before their first byte leaves. Off: answers are not screened; content.screen still answers. Turn it on once every replica runs this release: an older one serves shared answers unscreened."
+        },
+        "outbound_screen_max_chars": {
+          "default": 200000,
+          "maximum": 2000000,
+          "minimum": 1000,
+          "type": "integer",
+          "description": "Most characters one screen reads, what an answer's citations show included; past it content.screen is refused 422 screen_text_too_long and an answer is withheld. Nothing is screened in part."
+        },
+        "outbound_screen_terms_max": {
+          "default": 10000,
+          "maximum": 100000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Most terms one org's outbound screen list may hold; a set that grows the list past it is refused 422, and a stored list past it (the limit lowered) withholds every screened answer until removes bring it under."
+        },
+        "outbound_screen_timeout_ms": {
+          "default": 2000,
+          "maximum": 30000,
+          "minimum": 100,
+          "type": "integer",
+          "description": "Milliseconds a screen may take, its term read and classifier included; one that has not finished withholds the answer (content.screen answers 503)."
+        },
         "password_link_ttl_seconds": {
           "default": 86400,
           "maximum": 604800,

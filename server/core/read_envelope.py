@@ -90,6 +90,7 @@ WithheldReason = Literal[
     "changed_since_page",
     "unplaceable",
     "recheck_unavailable",
+    "screen",
 ]
 TrimmedReason = Literal["answer_first", "below_floor", "no_created_at", "archived"]
 HeldBackReason = Literal[
@@ -205,6 +206,7 @@ _WITHHELD_WORDS: Final = {
     "changed_since_page": "changed since the page was made",
     "unplaceable": "outside their source's scope",
     "recheck_unavailable": "whose access could not be rechecked live",
+    "screen": "held back by the outbound screen",
 }
 _TRIMMED_WORDS: Final = {
     "answer_first": "held back by a leading answer",

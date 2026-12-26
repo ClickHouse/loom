@@ -209,21 +209,27 @@ def _preview_files(rows: list[Any], namespace: str, commit: str) -> dict[str, st
     return candidates
 
 
-def _anchors(query: str) -> set[str]:
+def _ordered_anchors(query: str) -> tuple[str, ...]:
     # Check identifier continuations too. Splitting at a combining mark can
     # turn the suffix of an unrelated name into a requested declaration.
     text = "".join(c if c in ".:" or ("a" + c).isidentifier() else " " for c in query)
     names = (word.strip(".:").replace("::", ".") for word in text.split())
-    return {
-        name
-        for name in names
-        if all(part.isidentifier() for part in name.split("."))
-        and (
-            "_" in name
-            or "." in name
-            or (not name.isupper() and any(c.isupper() for c in name[1:]))
+    return tuple(
+        dict.fromkeys(
+            name
+            for name in names
+            if all(part.isidentifier() for part in name.split("."))
+            and (
+                "_" in name
+                or "." in name
+                or (not name.isupper() and any(c.isupper() for c in name[1:]))
+            )
         )
-    }
+    )
+
+
+def _anchors(query: str) -> set[str]:
+    return set(_ordered_anchors(query))
 
 
 def _declarations(
@@ -356,9 +362,14 @@ def _top_level_function(row: Mapping[str, Any]) -> str | None:
     return match[1] if match and match[1] == leaf else None
 
 
-def _parts(name: str) -> set[str]:
+def _spelling(name: str, *, all_words: bool = False) -> tuple[str, ...]:
     words = re.sub(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ", name)
-    return {_root(word) for word in re.findall(r"[A-Za-z]{3,}", words)}
+    pattern = r"[A-Za-z]+" if all_words else r"[A-Za-z]{3,}"
+    return tuple(_root(word) for word in re.findall(pattern, words))
+
+
+def _parts(name: str) -> set[str]:
+    return set(_spelling(name))
 
 
 def _dependencies(

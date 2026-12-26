@@ -901,6 +901,9 @@ class _Src:
     async def reads_loom(self) -> bool:
         return False
 
+    async def admitted_on_loom(self) -> bool:
+        return await self.reads_loom()
+
     async def similar_item(self, org, ns, number):
         return self.item
 

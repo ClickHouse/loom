@@ -27982,7 +27982,7 @@
         "set": {
          "prog": "loom namespace set",
          "usage": null,
-         "description": "Change settings of a registered namespace.\n\n  loom namespace set support retention_days=30 visibility=public\n  loom namespace set support retention_days=30 visibility=public --apply\n  loom namespace set support tags=team tags=billing --apply\n  loom namespace set support proposal_policy.mode=auto proposal_policy.reject_after_fails=3\n  loom namespace set support coverage_sweep:=null --apply\n\nA setting is one token: `name=text`, or `name:=json` for a list, an object or any JSON\nvalue. A list takes one `name=text` token for each element, and `a.b=text` sets one\nkey of an object. The names are the fields of `namespace.register`:\n`loom call namespace.register --help` lists them with their types and choices.\n\nThe command reads the namespace's row with `namespace.get` and prints each setting\ngiven with its stored value and the new one. With `--apply` it sends one\n`namespace.register` to change the fields that differ from the stored row.\nWhen changing `writer_proposals`, a transfer since the read stops the save.\nRead the new owner before retrying.\nWhen nothing differs it sends nothing. It creates no namespace.\n\nWhat the settings `loom namespace show` prints first take:\n\n  owner_email       the owner; an account with a login keeps its stored owner\n  tags              the labels; the list is replaced whole (`tags=a tags=b`)\n  visibility        `private` or `public`\n  retention_days    the days rows are kept; `retention_days=0` inherits the\n                    deployment's retention\n  review_policy     `off` or `independent`; only a signed-in person who administers\n                    the namespace changes it\n  writer_proposals  `off` or `required`. With `required`, writers and agents submit\n                    shared memories for an admin to review. An admin can save directly.\n  memory_protection `off` or `people`: with `people` only a person changes a memory\n                    a person pinned or verified; only a signed-in person who\n                    administers the namespace changes it\n  clean_up_auto     `misleading` or `misleading_and_unused`: once a day Loom\n                    expires those memories that no person wrote, changed, pinned\n                    or verified, at most 50, each restorable for 14 days;\n                    `clean_up_auto=` with nothing after it turns it off\n  curator_mode      `off`, `findings` or `assist`; `loom curator mode --help` lists\n                    what `assist` sends to the deployment's model provider\n  reminder_inbox    a task inbox the namespace owns; `reminder_inbox=` with nothing\n                    after it turns the reminder off\n  proposal_policy   `proposal_policy.mode` (`manual` or `auto`), `.min_passes`,\n                    `.max_fails` and `.reject_after_fails`; `auto` rejects a\n                    proposal at `.reject_after_fails` failed graded runs, so it\n                    needs a count above 0, and no mode accepts one\n  user_corrections  `user_corrections=false` counts no user correction from the\n                    namespace's sessions\n  link_suggestions  `link_suggestions=false` makes no link or kind suggestion from\n                    the namespace's coding sessions\n  coverage_sweep    `true` or `false` forces the extraction coverage sweep on or\n                    off; `coverage_sweep:=null` lets the density gates decide\n  classification    `restricted` only: narrows who may read the namespace and is\n                    never undone\n\nAn object given is laid over the stored one, so `proposal_policy.reject_after_fails=3`\nkeeps the stored mode; `name:='{}'` clears the object. `name:=null` is taken only by\n`capture_generation_io`, `coverage_sweep` and `conflict_threshold`, which it returns to\nthe inherited value. It is refused for every other setting, where the operation reads\na null as \"keep the stored value\". `tag_registry` is not set here: the operation adds or\nreplaces an entry and removes none, so it goes through `loom call namespace.register`.\nOnly a person changes `protected_prefixes`, `document_review`, `writer_proposals` or\n`memory_protection`. `--apply` asks for confirmation at the terminal. Without one it\nsends nothing and exits 2. `classification=restricted` is one too, and permanent: after\nit, a read or write needs a token that names the namespace and a direct grant of the\ncaller's own, so grants that are not direct, tokens whose namespace claim is `*` and\norg-readable rules stop reaching it. The dry run prints that, with how many people hold\na direct grant there (`grants.list`); `--apply` prints it again and asks the person to\ntype the namespace's name, and any other answer sends nothing.\nThe namespace is the first argument and the org is `--org`: neither is a token.\n\nThe attribution opt-out list is changed in two steps:\n\n  loom namespace set support attribution_opt_out_add:='[\"Ana Ruiz <ana@example.com>\"]'\n\n`attribution_opt_out_add` names people as an email or `Name <email>`, and\n`attribution_opt_out_remove` takes emails off the list. Without `--apply`, a run that\ngives either sends `namespace.register` with `dry_run: true`, the stored owner and tags\nand only those two fields; the server writes nothing and answers how many stored meeting\nmaps the change rewrites to read the people as `Participant`. The command prints those\ncounts and the line that applies the change: the same command with\n`preview_sha256=<hash>` and `--apply`. `--apply` without `preview_sha256` sends nothing\nand exits 2; a namespace that changed since the dry run is refused, and its dry run is\nrun again.\n\nA namespace's label settings are changed the same way. An org admin sets the default\nlabel, the namespaces every row here is labelled with, so a reader is served its rows\nonly while it reads each of them too, and the bots the namespace works for:\n\n  loom namespace set support default_label=hr\n  loom namespace set support default_label:='[\"hr\",\"finance\"]' working_for=triage-bot\n\nWithout `--apply` the command sends their dry run and prints who loses reach: the people\nand groups granted here who read every namespace of the stored label and not every one of\nthe new label (past 200 people, those checked one by one, admins first), the rows a\nnamespace taken out of it withholds, the namespace's admins who lose its administration,\nand whether you keep reach; then the line that applies it with its `preview_sha256`.\n`default_label:='[]'` clears the label, and the bots with it, since they need one. A\nnamespace admin sets `label_person_writes` and `declassify_review` (`true` or `false`)\nwith `--apply` alone; `declassify_role` is `admin` on a namespace. A label setting the\nnamespace already holds is printed under \"already held, not sent\". A default label that\nnames a namespace you cannot read is changed only by an org admin who reads it: the\ncommand sends nothing and exits 2.\n\n`--json` prints the row a dry run would send, the server's answer to a previewed dry\nrun (the apply line goes to standard error), and with `--apply` the operation's answer.\nThe caller is an admin of the namespace; a refusal is printed as the server gave it.\n\nExit codes: 0 when the dry run was printed, the change was applied or nothing differed;\n1 when the namespace has no row, a label setting is given while the server could not read\nthe stored ones, the server refused the call or did not apply a changed field, or the\nperson at the terminal said no; 2 for a usage error, before any request,\na default label change while the label names a namespace you cannot read, or a person's\nchange with no terminal.\n",
+         "description": "Change settings of a registered namespace.\n\n  loom namespace set support retention_days=30 visibility=public\n  loom namespace set support retention_days=30 visibility=public --apply\n  loom namespace set support tags=team tags=billing --apply\n  loom namespace set support proposal_policy.mode=auto proposal_policy.reject_after_fails=3\n  loom namespace set support coverage_sweep:=null --apply\n\nA setting is one token: `name=text`, or `name:=json` for a list, an object or any JSON\nvalue. A list takes one `name=text` token for each element, and `a.b=text` sets one\nkey of an object. The names are the fields of `namespace.register`:\n`loom call namespace.register --help` lists them with their types and choices.\n\nThe command reads the namespace's row with `namespace.get` and prints each setting\ngiven with its stored value and the new one. With `--apply` it sends one\n`namespace.register` to change the fields that differ from the stored row.\nWhen changing `writer_proposals`, a transfer since the read stops the save.\nRead the new owner before retrying.\nWhen nothing differs it sends nothing. It creates no namespace.\n\nWhat the settings `loom namespace show` prints first take:\n\n  owner_email       the owner; an account with a login keeps its stored owner\n  tags              the labels; the list is replaced whole (`tags=a tags=b`)\n  visibility        `private` or `public`\n  retention_days    the days rows are kept; `retention_days=0` inherits the\n                    deployment's retention\n  review_policy     `off` or `independent`; only a signed-in person who administers\n                    the namespace changes it\n  writer_proposals  `off` or `required`. With `required`, writers and agents submit\n                    shared memories for an admin to review. An admin can save directly.\n  memory_protection `off` or `people`: with `people` only a person changes a memory\n                    a person pinned or verified; only a signed-in person who\n                    administers the namespace changes it\n  clean_up_auto     `misleading` or `misleading_and_unused`: once a day Loom\n                    expires those memories that no person wrote, changed, pinned\n                    or verified, at most 50, each restorable for 14 days;\n                    `clean_up_auto=` with nothing after it turns it off\n  curator_mode      `off`, `findings` or `assist`; `loom curator mode --help` lists\n                    what `assist` sends to the deployment's model provider\n  reminder_inbox    a task inbox the namespace owns; `reminder_inbox=` with nothing\n                    after it turns the reminder off\n  proposal_policy   `proposal_policy.mode` (`manual` or `auto`), `.min_passes`,\n                    `.max_fails` and `.reject_after_fails`; `auto` rejects a\n                    proposal at `.reject_after_fails` failed graded runs, so it\n                    needs a count above 0, and no mode accepts one\n  user_corrections  `user_corrections=false` counts no user correction from the\n                    namespace's sessions\n  link_suggestions  `link_suggestions=false` makes no link or kind suggestion from\n                    the namespace's coding sessions\n  coverage_sweep    `true` or `false` forces the extraction coverage sweep on or\n                    off; `coverage_sweep:=null` lets the density gates decide\n  classification    `restricted` only: narrows who may read the namespace and is\n                    never undone\n\nAn object given is laid over the stored one, so `proposal_policy.reject_after_fails=3`\nkeeps the stored mode; `name:='{}'` clears the object. `name:=null` is taken only by\n`capture_generation_io`, `coverage_sweep` and `conflict_threshold`, which it returns to\nthe inherited value. It is refused for every other setting, where the operation reads\na null as \"keep the stored value\". `tag_registry` is not set here: the operation adds or\nreplaces an entry and removes none, so it goes through `loom call namespace.register`.\nOnly a person changes `protected_prefixes`, `document_review`, `writer_proposals` or\n`memory_protection`. `--apply` asks for confirmation at the terminal. Without one it\nsends nothing and exits 2. `classification=restricted` is one too, and permanent: after\nit, a read or write needs a direct grant of the caller's own, and a token that names the\nnamespace or the caller's own sign-in, so grants that are not direct, tokens whose\nnamespace claim is `*` and org-readable rules stop reaching it. The dry run prints that,\nwith how many people hold a direct grant there (`grants.list`); `--apply` prints it\nagain and asks the person to type the namespace's name, and any other answer sends\nnothing.\nThe namespace is the first argument and the org is `--org`: neither is a token.\n\nThe attribution opt-out list is changed in two steps:\n\n  loom namespace set support attribution_opt_out_add:='[\"Ana Ruiz <ana@example.com>\"]'\n\n`attribution_opt_out_add` names people as an email or `Name <email>`, and\n`attribution_opt_out_remove` takes emails off the list. Without `--apply`, a run that\ngives either sends `namespace.register` with `dry_run: true`, the stored owner and tags\nand only those two fields; the server writes nothing and answers how many stored meeting\nmaps the change rewrites to read the people as `Participant`. The command prints those\ncounts and the line that applies the change: the same command with\n`preview_sha256=<hash>` and `--apply`. `--apply` without `preview_sha256` sends nothing\nand exits 2; a namespace that changed since the dry run is refused, and its dry run is\nrun again.\n\nA namespace's label settings are changed the same way. An org admin sets the default\nlabel, the namespaces every row here is labelled with, so a reader is served its rows\nonly while it reads each of them too, and the bots the namespace works for:\n\n  loom namespace set support default_label=hr\n  loom namespace set support default_label:='[\"hr\",\"finance\"]' working_for=triage-bot\n\nWithout `--apply` the command sends their dry run and prints who loses reach: the people\nand groups granted here who read every namespace of the stored label and not every one of\nthe new label (past 200 people, those checked one by one, admins first), the rows a\nnamespace taken out of it withholds, the namespace's admins who lose its administration,\nand whether you keep reach; then the line that applies it with its `preview_sha256`.\n`default_label:='[]'` clears the label, and the bots with it, since they need one. A\nnamespace admin sets `label_person_writes` and `declassify_review` (`true` or `false`)\nwith `--apply` alone; `declassify_role` is `admin` on a namespace. A label setting the\nnamespace already holds is printed under \"already held, not sent\". A default label that\nnames a namespace you cannot read is changed only by an org admin who reads it: the\ncommand sends nothing and exits 2.\n\n`--json` prints the row a dry run would send, the server's answer to a previewed dry\nrun (the apply line goes to standard error), and with `--apply` the operation's answer.\nThe caller is an admin of the namespace; a refusal is printed as the server gave it.\n\nExit codes: 0 when the dry run was printed, the change was applied or nothing differed;\n1 when the namespace has no row, a label setting is given while the server could not read\nthe stored ones, the server refused the call or did not apply a changed field, or the\nperson at the terminal said no; 2 for a usage error, before any request,\na default label change while the label names a namespace you cannot read, or a person's\nchange with no terminal.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -47627,7 +47627,7 @@
     "guardrails": {
      "prog": "loom guardrails",
      "usage": null,
-     "description": "`loom guardrails`: show, set and clear the extraction rules of an org or a namespace,\nand list, add, remove and sweep the patterns a namespace never saves.\n\n  loom guardrails rules show\n  loom guardrails rules show --namespace team\n  loom guardrails rules set --scope org --from rules.txt\n  loom guardrails rules set --scope org --from rules.txt --apply\n  loom guardrails rules set --scope namespace --namespace team --from - < rules.txt\n  loom guardrails rules set --scope namespace --namespace team --from - --apply < rules.txt\n  loom guardrails rules clear --scope namespace --namespace team\n  loom guardrails rules clear --scope namespace --namespace team --apply\n  loom guardrails never-save list --namespace team\n  loom guardrails never-save add \"sk-live-\" --namespace team --type substring \\\n      --reason \"Payment API keys\"\n  loom guardrails never-save add \"[0-9]{13,16}\" --namespace team --type regex --scope org \\\n      --reason \"Card numbers\"\n  loom guardrails never-save remove <pattern_id> --namespace team\n  loom guardrails never-save remove <pattern_id> --namespace team --apply\n  loom guardrails never-save sweep <pattern_id> --namespace team\n  loom guardrails never-save sweep <pattern_id> --namespace team --apply\n\nExtraction rules say in plain language what extraction never stores, in at most 4,096\ncharacters a scope. Every model call that turns text into memories follows the org's\nrules, then the ones added for its namespace. A namespace's rules cover that namespace\nonly, not its child collections: a rule for a subtree goes in the org's. Servers read a\nchange within their refresh interval.\n\n`rules show` prints the org's rules, who set them and the namespaces that add rules of\ntheir own; with `--namespace` it prints what that namespace runs under: the org's rules,\nthe ones added for it and both as extraction follows them. `rules set` replaces a\nscope's rules with the text of a file (`--from FILE`, or `--from -` for standard input)\nand `rules clear` removes them. Both name their scope: `--scope org`, or `--scope\nnamespace` with `--namespace`. Clearing a namespace's rules leaves the org's in force\nand frees the namespace's place under the server's cap on namespaces that hold rules.\n\nA never-save pattern refuses a write whose value matches it, as the value is stored:\n`--type substring` is plain text matched in any case (in a stored value its ASCII letters,\nin plain text every letter), `--type regex` an\nRE2 expression of at most 256 characters matched as written (`(?i)` ignores case). It\napplies to a namespace (the default), to every namespace of the org (`--scope org`) or to\nthe whole deployment (`--scope global`).\n\n`never-save list` prints every pattern that applies to the namespace, its own, the\norg's and the deployment's, newest first: the id, the type, the scope, how many writes\nit refused, who added it and the pattern, with the reason on the next line. `--scope`\nlists the patterns of one scope. `never-save add` writes at once and deletes nothing: it\nprints the sweep to run for what is already stored. `never-save remove` removes a\npattern, and writes that match are saved again. `never-save sweep` deletes every stored\nmemory the pattern matches: in the namespace for a namespace's pattern, in every\nnamespace of your org for an org's or a global one. The server cannot count them first,\nand when more match than one call takes the command says to run it again.\n`memory.restore` undoes a delete within 14 days once the pattern is removed: a restore\nis a write, and the server refuses it while a live pattern matches the value.\n\n`rules set`, `rules clear`, `never-save remove` and `never-save sweep` are dry runs\nuntil `--apply`: a dry run reads what the command would change, prints it and changes\nnothing.\n\nWho may run what (every write is audited):\n\n  rules show         an org admin; with --namespace also an admin of that namespace\n  rules set, clear   an org admin, for the org and for a namespace alike\n  never-save list    the viewer role on the namespace\n  never-save add     the writer role on the namespace; an org admin for --scope org,\n                     a platform admin for --scope global\n  never-save remove  the admin role on the pattern's namespace; an org admin for an\n                     org pattern, a platform admin for a global one\n  never-save sweep   the writer role on the pattern's namespace; an org admin for an\n                     org or a global pattern\n\n`--json` prints the operation's answer; for a dry run, what it read.\n\nExit 0 when a read or a dry run was printed, also an empty one, when a write was made\nand when a sweep finished, also one that matched nothing or left more to delete. Exit 1\nwhen the server refused the call or the call failed, when a dry run found no pattern\nwith the id, when nothing was removed and when a sweep did not finish. Exit 2 for a\nusage error, before any request.\n\nTwo things have no flag here and are sent with `loom call`. A pattern that must not sit\nin the shell history, or that starts with `-`, is read from a file:\n\n  loom call blacklist.add pattern=@FILE pattern_type=regex reason=... --namespace team\n\nThe org's switch for model calls is read and set with:\n\n  loom call org.model_calls\n  loom call org.set_model_calls enabled=false reason=...\n",
+     "description": "`loom guardrails`: show, set and clear the extraction rules of an org or a namespace,\nlist, add, remove and sweep the patterns a namespace never saves, and keep the org's\noutbound screen terms (`loom guardrails screen-terms`, whose own help says more).\n\n  loom guardrails rules show\n  loom guardrails rules show --namespace team\n  loom guardrails rules set --scope org --from rules.txt\n  loom guardrails rules set --scope org --from rules.txt --apply\n  loom guardrails rules set --scope namespace --namespace team --from - < rules.txt\n  loom guardrails rules set --scope namespace --namespace team --from - --apply < rules.txt\n  loom guardrails rules clear --scope namespace --namespace team\n  loom guardrails rules clear --scope namespace --namespace team --apply\n  loom guardrails never-save list --namespace team\n  loom guardrails never-save add \"sk-live-\" --namespace team --type substring \\\n      --reason \"Payment API keys\"\n  loom guardrails never-save add \"[0-9]{13,16}\" --namespace team --type regex --scope org \\\n      --reason \"Card numbers\"\n  loom guardrails never-save remove <pattern_id> --namespace team\n  loom guardrails never-save remove <pattern_id> --namespace team --apply\n  loom guardrails never-save sweep <pattern_id> --namespace team\n  loom guardrails never-save sweep <pattern_id> --namespace team --apply\n\nExtraction rules say in plain language what extraction never stores, in at most 4,096\ncharacters a scope. Every model call that turns text into memories follows the org's\nrules, then the ones added for its namespace. A namespace's rules cover that namespace\nonly, not its child collections: a rule for a subtree goes in the org's. Servers read a\nchange within their refresh interval.\n\n`rules show` prints the org's rules, who set them and the namespaces that add rules of\ntheir own; with `--namespace` it prints what that namespace runs under: the org's rules,\nthe ones added for it and both as extraction follows them. `rules set` replaces a\nscope's rules with the text of a file (`--from FILE`, or `--from -` for standard input)\nand `rules clear` removes them. Both name their scope: `--scope org`, or `--scope\nnamespace` with `--namespace`. Clearing a namespace's rules leaves the org's in force\nand frees the namespace's place under the server's cap on namespaces that hold rules.\n\nA never-save pattern refuses a write whose value matches it, as the value is stored:\n`--type substring` is plain text matched in any case (in a stored value its ASCII letters,\nin plain text every letter), `--type regex` an\nRE2 expression of at most 256 characters matched as written (`(?i)` ignores case). It\napplies to a namespace (the default), to every namespace of the org (`--scope org`) or to\nthe whole deployment (`--scope global`).\n\n`never-save list` prints every pattern that applies to the namespace, its own, the\norg's and the deployment's, newest first: the id, the type, the scope, how many writes\nit refused, who added it and the pattern, with the reason on the next line. `--scope`\nlists the patterns of one scope. `never-save add` writes at once and deletes nothing: it\nprints the sweep to run for what is already stored. `never-save remove` removes a\npattern, and writes that match are saved again. `never-save sweep` deletes every stored\nmemory the pattern matches: in the namespace for a namespace's pattern, in every\nnamespace of your org for an org's or a global one. The server cannot count them first,\nand when more match than one call takes the command says to run it again.\n`memory.restore` undoes a delete within 14 days once the pattern is removed: a restore\nis a write, and the server refuses it while a live pattern matches the value.\n\n`rules set`, `rules clear`, `never-save remove` and `never-save sweep` are dry runs\nuntil `--apply`: a dry run reads what the command would change, prints it and changes\nnothing.\n\nWho may run what (every write is audited):\n\n  rules show         an org admin; with --namespace also an admin of that namespace\n  rules set, clear   an org admin, for the org and for a namespace alike\n  never-save list    the viewer role on the namespace\n  never-save add     the writer role on the namespace; an org admin for --scope org,\n                     a platform admin for --scope global\n  never-save remove  the admin role on the pattern's namespace; an org admin for an\n                     org pattern, a platform admin for a global one\n  never-save sweep   the writer role on the pattern's namespace; an org admin for an\n                     org or a global pattern\n\n`--json` prints the operation's answer; for a dry run, what it read.\n\nExit 0 when a read or a dry run was printed, also an empty one, when a write was made\nand when a sweep finished, also one that matched nothing or left more to delete. Exit 1\nwhen the server refused the call or the call failed, when a dry run found no pattern\nwith the id, when nothing was removed and when a sweep did not finish. Exit 2 for a\nusage error, before any request.\n\nTwo things have no flag here and are sent with `loom call`. A pattern that must not sit\nin the shell history, or that starts with `-`, is read from a file:\n\n  loom call blacklist.add pattern=@FILE pattern_type=regex reason=... --namespace team\n\nThe org's switch for model calls is read and set with:\n\n  loom call org.model_calls\n  loom call org.set_model_calls enabled=false reason=...\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": true,
@@ -47685,7 +47685,7 @@
         "rules": {
          "prog": "loom guardrails rules",
          "usage": null,
-         "description": "`loom guardrails`: show, set and clear the extraction rules of an org or a namespace,\nand list, add, remove and sweep the patterns a namespace never saves.\n\n  loom guardrails rules show\n  loom guardrails rules show --namespace team\n  loom guardrails rules set --scope org --from rules.txt\n  loom guardrails rules set --scope org --from rules.txt --apply\n  loom guardrails rules set --scope namespace --namespace team --from - < rules.txt\n  loom guardrails rules set --scope namespace --namespace team --from - --apply < rules.txt\n  loom guardrails rules clear --scope namespace --namespace team\n  loom guardrails rules clear --scope namespace --namespace team --apply\n  loom guardrails never-save list --namespace team\n  loom guardrails never-save add \"sk-live-\" --namespace team --type substring \\\n      --reason \"Payment API keys\"\n  loom guardrails never-save add \"[0-9]{13,16}\" --namespace team --type regex --scope org \\\n      --reason \"Card numbers\"\n  loom guardrails never-save remove <pattern_id> --namespace team\n  loom guardrails never-save remove <pattern_id> --namespace team --apply\n  loom guardrails never-save sweep <pattern_id> --namespace team\n  loom guardrails never-save sweep <pattern_id> --namespace team --apply\n\nExtraction rules say in plain language what extraction never stores, in at most 4,096\ncharacters a scope. Every model call that turns text into memories follows the org's\nrules, then the ones added for its namespace. A namespace's rules cover that namespace\nonly, not its child collections: a rule for a subtree goes in the org's. Servers read a\nchange within their refresh interval.\n\n`rules show` prints the org's rules, who set them and the namespaces that add rules of\ntheir own; with `--namespace` it prints what that namespace runs under: the org's rules,\nthe ones added for it and both as extraction follows them. `rules set` replaces a\nscope's rules with the text of a file (`--from FILE`, or `--from -` for standard input)\nand `rules clear` removes them. Both name their scope: `--scope org`, or `--scope\nnamespace` with `--namespace`. Clearing a namespace's rules leaves the org's in force\nand frees the namespace's place under the server's cap on namespaces that hold rules.\n\nA never-save pattern refuses a write whose value matches it, as the value is stored:\n`--type substring` is plain text matched in any case (in a stored value its ASCII letters,\nin plain text every letter), `--type regex` an\nRE2 expression of at most 256 characters matched as written (`(?i)` ignores case). It\napplies to a namespace (the default), to every namespace of the org (`--scope org`) or to\nthe whole deployment (`--scope global`).\n\n`never-save list` prints every pattern that applies to the namespace, its own, the\norg's and the deployment's, newest first: the id, the type, the scope, how many writes\nit refused, who added it and the pattern, with the reason on the next line. `--scope`\nlists the patterns of one scope. `never-save add` writes at once and deletes nothing: it\nprints the sweep to run for what is already stored. `never-save remove` removes a\npattern, and writes that match are saved again. `never-save sweep` deletes every stored\nmemory the pattern matches: in the namespace for a namespace's pattern, in every\nnamespace of your org for an org's or a global one. The server cannot count them first,\nand when more match than one call takes the command says to run it again.\n`memory.restore` undoes a delete within 14 days once the pattern is removed: a restore\nis a write, and the server refuses it while a live pattern matches the value.\n\n`rules set`, `rules clear`, `never-save remove` and `never-save sweep` are dry runs\nuntil `--apply`: a dry run reads what the command would change, prints it and changes\nnothing.\n\nWho may run what (every write is audited):\n\n  rules show         an org admin; with --namespace also an admin of that namespace\n  rules set, clear   an org admin, for the org and for a namespace alike\n  never-save list    the viewer role on the namespace\n  never-save add     the writer role on the namespace; an org admin for --scope org,\n                     a platform admin for --scope global\n  never-save remove  the admin role on the pattern's namespace; an org admin for an\n                     org pattern, a platform admin for a global one\n  never-save sweep   the writer role on the pattern's namespace; an org admin for an\n                     org or a global pattern\n\n`--json` prints the operation's answer; for a dry run, what it read.\n\nExit 0 when a read or a dry run was printed, also an empty one, when a write was made\nand when a sweep finished, also one that matched nothing or left more to delete. Exit 1\nwhen the server refused the call or the call failed, when a dry run found no pattern\nwith the id, when nothing was removed and when a sweep did not finish. Exit 2 for a\nusage error, before any request.\n\nTwo things have no flag here and are sent with `loom call`. A pattern that must not sit\nin the shell history, or that starts with `-`, is read from a file:\n\n  loom call blacklist.add pattern=@FILE pattern_type=regex reason=... --namespace team\n\nThe org's switch for model calls is read and set with:\n\n  loom call org.model_calls\n  loom call org.set_model_calls enabled=false reason=...\n",
+         "description": "`loom guardrails`: show, set and clear the extraction rules of an org or a namespace,\nlist, add, remove and sweep the patterns a namespace never saves, and keep the org's\noutbound screen terms (`loom guardrails screen-terms`, whose own help says more).\n\n  loom guardrails rules show\n  loom guardrails rules show --namespace team\n  loom guardrails rules set --scope org --from rules.txt\n  loom guardrails rules set --scope org --from rules.txt --apply\n  loom guardrails rules set --scope namespace --namespace team --from - < rules.txt\n  loom guardrails rules set --scope namespace --namespace team --from - --apply < rules.txt\n  loom guardrails rules clear --scope namespace --namespace team\n  loom guardrails rules clear --scope namespace --namespace team --apply\n  loom guardrails never-save list --namespace team\n  loom guardrails never-save add \"sk-live-\" --namespace team --type substring \\\n      --reason \"Payment API keys\"\n  loom guardrails never-save add \"[0-9]{13,16}\" --namespace team --type regex --scope org \\\n      --reason \"Card numbers\"\n  loom guardrails never-save remove <pattern_id> --namespace team\n  loom guardrails never-save remove <pattern_id> --namespace team --apply\n  loom guardrails never-save sweep <pattern_id> --namespace team\n  loom guardrails never-save sweep <pattern_id> --namespace team --apply\n\nExtraction rules say in plain language what extraction never stores, in at most 4,096\ncharacters a scope. Every model call that turns text into memories follows the org's\nrules, then the ones added for its namespace. A namespace's rules cover that namespace\nonly, not its child collections: a rule for a subtree goes in the org's. Servers read a\nchange within their refresh interval.\n\n`rules show` prints the org's rules, who set them and the namespaces that add rules of\ntheir own; with `--namespace` it prints what that namespace runs under: the org's rules,\nthe ones added for it and both as extraction follows them. `rules set` replaces a\nscope's rules with the text of a file (`--from FILE`, or `--from -` for standard input)\nand `rules clear` removes them. Both name their scope: `--scope org`, or `--scope\nnamespace` with `--namespace`. Clearing a namespace's rules leaves the org's in force\nand frees the namespace's place under the server's cap on namespaces that hold rules.\n\nA never-save pattern refuses a write whose value matches it, as the value is stored:\n`--type substring` is plain text matched in any case (in a stored value its ASCII letters,\nin plain text every letter), `--type regex` an\nRE2 expression of at most 256 characters matched as written (`(?i)` ignores case). It\napplies to a namespace (the default), to every namespace of the org (`--scope org`) or to\nthe whole deployment (`--scope global`).\n\n`never-save list` prints every pattern that applies to the namespace, its own, the\norg's and the deployment's, newest first: the id, the type, the scope, how many writes\nit refused, who added it and the pattern, with the reason on the next line. `--scope`\nlists the patterns of one scope. `never-save add` writes at once and deletes nothing: it\nprints the sweep to run for what is already stored. `never-save remove` removes a\npattern, and writes that match are saved again. `never-save sweep` deletes every stored\nmemory the pattern matches: in the namespace for a namespace's pattern, in every\nnamespace of your org for an org's or a global one. The server cannot count them first,\nand when more match than one call takes the command says to run it again.\n`memory.restore` undoes a delete within 14 days once the pattern is removed: a restore\nis a write, and the server refuses it while a live pattern matches the value.\n\n`rules set`, `rules clear`, `never-save remove` and `never-save sweep` are dry runs\nuntil `--apply`: a dry run reads what the command would change, prints it and changes\nnothing.\n\nWho may run what (every write is audited):\n\n  rules show         an org admin; with --namespace also an admin of that namespace\n  rules set, clear   an org admin, for the org and for a namespace alike\n  never-save list    the viewer role on the namespace\n  never-save add     the writer role on the namespace; an org admin for --scope org,\n                     a platform admin for --scope global\n  never-save remove  the admin role on the pattern's namespace; an org admin for an\n                     org pattern, a platform admin for a global one\n  never-save sweep   the writer role on the pattern's namespace; an org admin for an\n                     org or a global pattern\n\n`--json` prints the operation's answer; for a dry run, what it read.\n\nExit 0 when a read or a dry run was printed, also an empty one, when a write was made\nand when a sweep finished, also one that matched nothing or left more to delete. Exit 1\nwhen the server refused the call or the call failed, when a dry run found no pattern\nwith the id, when nothing was removed and when a sweep did not finish. Exit 2 for a\nusage error, before any request.\n\nTwo things have no flag here and are sent with `loom call`. A pattern that must not sit\nin the shell history, or that starts with `-`, is read from a file:\n\n  loom call blacklist.add pattern=@FILE pattern_type=regex reason=... --namespace team\n\nThe org's switch for model calls is read and set with:\n\n  loom call org.model_calls\n  loom call org.set_model_calls enabled=false reason=...\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -47741,7 +47741,7 @@
             "show": {
              "prog": "loom guardrails rules show",
              "usage": null,
-             "description": "`loom guardrails`: show, set and clear the extraction rules of an org or a namespace,\nand list, add, remove and sweep the patterns a namespace never saves.\n\n  loom guardrails rules show\n  loom guardrails rules show --namespace team\n  loom guardrails rules set --scope org --from rules.txt\n  loom guardrails rules set --scope org --from rules.txt --apply\n  loom guardrails rules set --scope namespace --namespace team --from - < rules.txt\n  loom guardrails rules set --scope namespace --namespace team --from - --apply < rules.txt\n  loom guardrails rules clear --scope namespace --namespace team\n  loom guardrails rules clear --scope namespace --namespace team --apply\n  loom guardrails never-save list --namespace team\n  loom guardrails never-save add \"sk-live-\" --namespace team --type substring \\\n      --reason \"Payment API keys\"\n  loom guardrails never-save add \"[0-9]{13,16}\" --namespace team --type regex --scope org \\\n      --reason \"Card numbers\"\n  loom guardrails never-save remove <pattern_id> --namespace team\n  loom guardrails never-save remove <pattern_id> --namespace team --apply\n  loom guardrails never-save sweep <pattern_id> --namespace team\n  loom guardrails never-save sweep <pattern_id> --namespace team --apply\n\nExtraction rules say in plain language what extraction never stores, in at most 4,096\ncharacters a scope. Every model call that turns text into memories follows the org's\nrules, then the ones added for its namespace. A namespace's rules cover that namespace\nonly, not its child collections: a rule for a subtree goes in the org's. Servers read a\nchange within their refresh interval.\n\n`rules show` prints the org's rules, who set them and the namespaces that add rules of\ntheir own; with `--namespace` it prints what that namespace runs under: the org's rules,\nthe ones added for it and both as extraction follows them. `rules set` replaces a\nscope's rules with the text of a file (`--from FILE`, or `--from -` for standard input)\nand `rules clear` removes them. Both name their scope: `--scope org`, or `--scope\nnamespace` with `--namespace`. Clearing a namespace's rules leaves the org's in force\nand frees the namespace's place under the server's cap on namespaces that hold rules.\n\nA never-save pattern refuses a write whose value matches it, as the value is stored:\n`--type substring` is plain text matched in any case (in a stored value its ASCII letters,\nin plain text every letter), `--type regex` an\nRE2 expression of at most 256 characters matched as written (`(?i)` ignores case). It\napplies to a namespace (the default), to every namespace of the org (`--scope org`) or to\nthe whole deployment (`--scope global`).\n\n`never-save list` prints every pattern that applies to the namespace, its own, the\norg's and the deployment's, newest first: the id, the type, the scope, how many writes\nit refused, who added it and the pattern, with the reason on the next line. `--scope`\nlists the patterns of one scope. `never-save add` writes at once and deletes nothing: it\nprints the sweep to run for what is already stored. `never-save remove` removes a\npattern, and writes that match are saved again. `never-save sweep` deletes every stored\nmemory the pattern matches: in the namespace for a namespace's pattern, in every\nnamespace of your org for an org's or a global one. The server cannot count them first,\nand when more match than one call takes the command says to run it again.\n`memory.restore` undoes a delete within 14 days once the pattern is removed: a restore\nis a write, and the server refuses it while a live pattern matches the value.\n\n`rules set`, `rules clear`, `never-save remove` and `never-save sweep` are dry runs\nuntil `--apply`: a dry run reads what the command would change, prints it and changes\nnothing.\n\nWho may run what (every write is audited):\n\n  rules show         an org admin; with --namespace also an admin of that namespace\n  rules set, clear   an org admin, for the org and for a namespace alike\n  never-save list    the viewer role on the namespace\n  never-save add     the writer role on the namespace; an org admin for --scope org,\n                     a platform admin for --scope global\n  never-save remove  the admin role on the pattern's namespace; an org admin for an\n                     org pattern, a platform admin for a global one\n  never-save sweep   the writer role on the pattern's namespace; an org admin for an\n                     org or a global pattern\n\n`--json` prints the operation's answer; for a dry run, what it read.\n\nExit 0 when a read or a dry run was printed, also an empty one, when a write was made\nand when a sweep finished, also one that matched nothing or left more to delete. Exit 1\nwhen the server refused the call or the call failed, when a dry run found no pattern\nwith the id, when nothing was removed and when a sweep did not finish. Exit 2 for a\nusage error, before any request.\n\nTwo things have no flag here and are sent with `loom call`. A pattern that must not sit\nin the shell history, or that starts with `-`, is read from a file:\n\n  loom call blacklist.add pattern=@FILE pattern_type=regex reason=... --namespace team\n\nThe org's switch for model calls is read and set with:\n\n  loom call org.model_calls\n  loom call org.set_model_calls enabled=false reason=...\n",
+             "description": "`loom guardrails`: show, set and clear the extraction rules of an org or a namespace,\nlist, add, remove and sweep the patterns a namespace never saves, and keep the org's\noutbound screen terms (`loom guardrails screen-terms`, whose own help says more).\n\n  loom guardrails rules show\n  loom guardrails rules show --namespace team\n  loom guardrails rules set --scope org --from rules.txt\n  loom guardrails rules set --scope org --from rules.txt --apply\n  loom guardrails rules set --scope namespace --namespace team --from - < rules.txt\n  loom guardrails rules set --scope namespace --namespace team --from - --apply < rules.txt\n  loom guardrails rules clear --scope namespace --namespace team\n  loom guardrails rules clear --scope namespace --namespace team --apply\n  loom guardrails never-save list --namespace team\n  loom guardrails never-save add \"sk-live-\" --namespace team --type substring \\\n      --reason \"Payment API keys\"\n  loom guardrails never-save add \"[0-9]{13,16}\" --namespace team --type regex --scope org \\\n      --reason \"Card numbers\"\n  loom guardrails never-save remove <pattern_id> --namespace team\n  loom guardrails never-save remove <pattern_id> --namespace team --apply\n  loom guardrails never-save sweep <pattern_id> --namespace team\n  loom guardrails never-save sweep <pattern_id> --namespace team --apply\n\nExtraction rules say in plain language what extraction never stores, in at most 4,096\ncharacters a scope. Every model call that turns text into memories follows the org's\nrules, then the ones added for its namespace. A namespace's rules cover that namespace\nonly, not its child collections: a rule for a subtree goes in the org's. Servers read a\nchange within their refresh interval.\n\n`rules show` prints the org's rules, who set them and the namespaces that add rules of\ntheir own; with `--namespace` it prints what that namespace runs under: the org's rules,\nthe ones added for it and both as extraction follows them. `rules set` replaces a\nscope's rules with the text of a file (`--from FILE`, or `--from -` for standard input)\nand `rules clear` removes them. Both name their scope: `--scope org`, or `--scope\nnamespace` with `--namespace`. Clearing a namespace's rules leaves the org's in force\nand frees the namespace's place under the server's cap on namespaces that hold rules.\n\nA never-save pattern refuses a write whose value matches it, as the value is stored:\n`--type substring` is plain text matched in any case (in a stored value its ASCII letters,\nin plain text every letter), `--type regex` an\nRE2 expression of at most 256 characters matched as written (`(?i)` ignores case). It\napplies to a namespace (the default), to every namespace of the org (`--scope org`) or to\nthe whole deployment (`--scope global`).\n\n`never-save list` prints every pattern that applies to the namespace, its own, the\norg's and the deployment's, newest first: the id, the type, the scope, how many writes\nit refused, who added it and the pattern, with the reason on the next line. `--scope`\nlists the patterns of one scope. `never-save add` writes at once and deletes nothing: it\nprints the sweep to run for what is already stored. `never-save remove` removes a\npattern, and writes that match are saved again. `never-save sweep` deletes every stored\nmemory the pattern matches: in the namespace for a namespace's pattern, in every\nnamespace of your org for an org's or a global one. The server cannot count them first,\nand when more match than one call takes the command says to run it again.\n`memory.restore` undoes a delete within 14 days once the pattern is removed: a restore\nis a write, and the server refuses it while a live pattern matches the value.\n\n`rules set`, `rules clear`, `never-save remove` and `never-save sweep` are dry runs\nuntil `--apply`: a dry run reads what the command would change, prints it and changes\nnothing.\n\nWho may run what (every write is audited):\n\n  rules show         an org admin; with --namespace also an admin of that namespace\n  rules set, clear   an org admin, for the org and for a namespace alike\n  never-save list    the viewer role on the namespace\n  never-save add     the writer role on the namespace; an org admin for --scope org,\n                     a platform admin for --scope global\n  never-save remove  the admin role on the pattern's namespace; an org admin for an\n                     org pattern, a platform admin for a global one\n  never-save sweep   the writer role on the pattern's namespace; an org admin for an\n                     org or a global pattern\n\n`--json` prints the operation's answer; for a dry run, what it read.\n\nExit 0 when a read or a dry run was printed, also an empty one, when a write was made\nand when a sweep finished, also one that matched nothing or left more to delete. Exit 1\nwhen the server refused the call or the call failed, when a dry run found no pattern\nwith the id, when nothing was removed and when a sweep did not finish. Exit 2 for a\nusage error, before any request.\n\nTwo things have no flag here and are sent with `loom call`. A pattern that must not sit\nin the shell history, or that starts with `-`, is read from a file:\n\n  loom call blacklist.add pattern=@FILE pattern_type=regex reason=... --namespace team\n\nThe org's switch for model calls is read and set with:\n\n  loom call org.model_calls\n  loom call org.set_model_calls enabled=false reason=...\n",
              "epilog": null,
              "formatter_class": "argparse:RawDescriptionHelpFormatter",
              "add_help": true,
@@ -47864,7 +47864,7 @@
             "set": {
              "prog": "loom guardrails rules set",
              "usage": null,
-             "description": "`loom guardrails`: show, set and clear the extraction rules of an org or a namespace,\nand list, add, remove and sweep the patterns a namespace never saves.\n\n  loom guardrails rules show\n  loom guardrails rules show --namespace team\n  loom guardrails rules set --scope org --from rules.txt\n  loom guardrails rules set --scope org --from rules.txt --apply\n  loom guardrails rules set --scope namespace --namespace team --from - < rules.txt\n  loom guardrails rules set --scope namespace --namespace team --from - --apply < rules.txt\n  loom guardrails rules clear --scope namespace --namespace team\n  loom guardrails rules clear --scope namespace --namespace team --apply\n  loom guardrails never-save list --namespace team\n  loom guardrails never-save add \"sk-live-\" --namespace team --type substring \\\n      --reason \"Payment API keys\"\n  loom guardrails never-save add \"[0-9]{13,16}\" --namespace team --type regex --scope org \\\n      --reason \"Card numbers\"\n  loom guardrails never-save remove <pattern_id> --namespace team\n  loom guardrails never-save remove <pattern_id> --namespace team --apply\n  loom guardrails never-save sweep <pattern_id> --namespace team\n  loom guardrails never-save sweep <pattern_id> --namespace team --apply\n\nExtraction rules say in plain language what extraction never stores, in at most 4,096\ncharacters a scope. Every model call that turns text into memories follows the org's\nrules, then the ones added for its namespace. A namespace's rules cover that namespace\nonly, not its child collections: a rule for a subtree goes in the org's. Servers read a\nchange within their refresh interval.\n\n`rules show` prints the org's rules, who set them and the namespaces that add rules of\ntheir own; with `--namespace` it prints what that namespace runs under: the org's rules,\nthe ones added for it and both as extraction follows them. `rules set` replaces a\nscope's rules with the text of a file (`--from FILE`, or `--from -` for standard input)\nand `rules clear` removes them. Both name their scope: `--scope org`, or `--scope\nnamespace` with `--namespace`. Clearing a namespace's rules leaves the org's in force\nand frees the namespace's place under the server's cap on namespaces that hold rules.\n\nA never-save pattern refuses a write whose value matches it, as the value is stored:\n`--type substring` is plain text matched in any case (in a stored value its ASCII letters,\nin plain text every letter), `--type regex` an\nRE2 expression of at most 256 characters matched as written (`(?i)` ignores case). It\napplies to a namespace (the default), to every namespace of the org (`--scope org`) or to\nthe whole deployment (`--scope global`).\n\n`never-save list` prints every pattern that applies to the namespace, its own, the\norg's and the deployment's, newest first: the id, the type, the scope, how many writes\nit refused, who added it and the pattern, with the reason on the next line. `--scope`\nlists the patterns of one scope. `never-save add` writes at once and deletes nothing: it\nprints the sweep to run for what is already stored. `never-save remove` removes a\npattern, and writes that match are saved again. `never-save sweep` deletes every stored\nmemory the pattern matches: in the namespace for a namespace's pattern, in every\nnamespace of your org for an org's or a global one. The server cannot count them first,\nand when more match than one call takes the command says to run it again.\n`memory.restore` undoes a delete within 14 days once the pattern is removed: a restore\nis a write, and the server refuses it while a live pattern matches the value.\n\n`rules set`, `rules clear`, `never-save remove` and `never-save sweep` are dry runs\nuntil `--apply`: a dry run reads what the command would change, prints it and changes\nnothing.\n\nWho may run what (every write is audited):\n\n  rules show         an org admin; with --namespace also an admin of that namespace\n  rules set, clear   an org admin, for the org and for a namespace alike\n  never-save list    the viewer role on the namespace\n  never-save add     the writer role on the namespace; an org admin for --scope org,\n                     a platform admin for --scope global\n  never-save remove  the admin role on the pattern's namespace; an org admin for an\n                     org pattern, a platform admin for a global one\n  never-save sweep   the writer role on the pattern's namespace; an org admin for an\n                     org or a global pattern\n\n`--json` prints the operation's answer; for a dry run, what it read.\n\nExit 0 when a read or a dry run was printed, also an empty one, when a write was made\nand when a sweep finished, also one that matched nothing or left more to delete. Exit 1\nwhen the server refused the call or the call failed, when a dry run found no pattern\nwith the id, when nothing was removed and when a sweep did not finish. Exit 2 for a\nusage error, before any request.\n\nTwo things have no flag here and are sent with `loom call`. A pattern that must not sit\nin the shell history, or that starts with `-`, is read from a file:\n\n  loom call blacklist.add pattern=@FILE pattern_type=regex reason=... --namespace team\n\nThe org's switch for model calls is read and set with:\n\n  loom call org.model_calls\n  loom call org.set_model_calls enabled=false reason=...\n",
+             "description": "`loom guardrails`: show, set and clear the extraction rules of an org or a namespace,\nlist, add, remove and sweep the patterns a namespace never saves, and keep the org's\noutbound screen terms (`loom guardrails screen-terms`, whose own help says more).\n\n  loom guardrails rules show\n  loom guardrails rules show --namespace team\n  loom guardrails rules set --scope org --from rules.txt\n  loom guardrails rules set --scope org --from rules.txt --apply\n  loom guardrails rules set --scope namespace --namespace team --from - < rules.txt\n  loom guardrails rules set --scope namespace --namespace team --from - --apply < rules.txt\n  loom guardrails rules clear --scope namespace --namespace team\n  loom guardrails rules clear --scope namespace --namespace team --apply\n  loom guardrails never-save list --namespace team\n  loom guardrails never-save add \"sk-live-\" --namespace team --type substring \\\n      --reason \"Payment API keys\"\n  loom guardrails never-save add \"[0-9]{13,16}\" --namespace team --type regex --scope org \\\n      --reason \"Card numbers\"\n  loom guardrails never-save remove <pattern_id> --namespace team\n  loom guardrails never-save remove <pattern_id> --namespace team --apply\n  loom guardrails never-save sweep <pattern_id> --namespace team\n  loom guardrails never-save sweep <pattern_id> --namespace team --apply\n\nExtraction rules say in plain language what extraction never stores, in at most 4,096\ncharacters a scope. Every model call that turns text into memories follows the org's\nrules, then the ones added for its namespace. A namespace's rules cover that namespace\nonly, not its child collections: a rule for a subtree goes in the org's. Servers read a\nchange within their refresh interval.\n\n`rules show` prints the org's rules, who set them and the namespaces that add rules of\ntheir own; with `--namespace` it prints what that namespace runs under: the org's rules,\nthe ones added for it and both as extraction follows them. `rules set` replaces a\nscope's rules with the text of a file (`--from FILE`, or `--from -` for standard input)\nand `rules clear` removes them. Both name their scope: `--scope org`, or `--scope\nnamespace` with `--namespace`. Clearing a namespace's rules leaves the org's in force\nand frees the namespace's place under the server's cap on namespaces that hold rules.\n\nA never-save pattern refuses a write whose value matches it, as the value is stored:\n`--type substring` is plain text matched in any case (in a stored value its ASCII letters,\nin plain text every letter), `--type regex` an\nRE2 expression of at most 256 characters matched as written (`(?i)` ignores case). It\napplies to a namespace (the default), to every namespace of the org (`--scope org`) or to\nthe whole deployment (`--scope global`).\n\n`never-save list` prints every pattern that applies to the namespace, its own, the\norg's and the deployment's, newest first: the id, the type, the scope, how many writes\nit refused, who added it and the pattern, with the reason on the next line. `--scope`\nlists the patterns of one scope. `never-save add` writes at once and deletes nothing: it\nprints the sweep to run for what is already stored. `never-save remove` removes a\npattern, and writes that match are saved again. `never-save sweep` deletes every stored\nmemory the pattern matches: in the namespace for a namespace's pattern, in every\nnamespace of your org for an org's or a global one. The server cannot count them first,\nand when more match than one call takes the command says to run it again.\n`memory.restore` undoes a delete within 14 days once the pattern is removed: a restore\nis a write, and the server refuses it while a live pattern matches the value.\n\n`rules set`, `rules clear`, `never-save remove` and `never-save sweep` are dry runs\nuntil `--apply`: a dry run reads what the command would change, prints it and changes\nnothing.\n\nWho may run what (every write is audited):\n\n  rules show         an org admin; with --namespace also an admin of that namespace\n  rules set, clear   an org admin, for the org and for a namespace alike\n  never-save list    the viewer role on the namespace\n  never-save add     the writer role on the namespace; an org admin for --scope org,\n                     a platform admin for --scope global\n  never-save remove  the admin role on the pattern's namespace; an org admin for an\n                     org pattern, a platform admin for a global one\n  never-save sweep   the writer role on the pattern's namespace; an org admin for an\n                     org or a global pattern\n\n`--json` prints the operation's answer; for a dry run, what it read.\n\nExit 0 when a read or a dry run was printed, also an empty one, when a write was made\nand when a sweep finished, also one that matched nothing or left more to delete. Exit 1\nwhen the server refused the call or the call failed, when a dry run found no pattern\nwith the id, when nothing was removed and when a sweep did not finish. Exit 2 for a\nusage error, before any request.\n\nTwo things have no flag here and are sent with `loom call`. A pattern that must not sit\nin the shell history, or that starts with `-`, is read from a file:\n\n  loom call blacklist.add pattern=@FILE pattern_type=regex reason=... --namespace team\n\nThe org's switch for model calls is read and set with:\n\n  loom call org.model_calls\n  loom call org.set_model_calls enabled=false reason=...\n",
              "epilog": null,
              "formatter_class": "argparse:RawDescriptionHelpFormatter",
              "add_help": true,
@@ -48064,7 +48064,7 @@
             "clear": {
              "prog": "loom guardrails rules clear",
              "usage": null,
-             "description": "`loom guardrails`: show, set and clear the extraction rules of an org or a namespace,\nand list, add, remove and sweep the patterns a namespace never saves.\n\n  loom guardrails rules show\n  loom guardrails rules show --namespace team\n  loom guardrails rules set --scope org --from rules.txt\n  loom guardrails rules set --scope org --from rules.txt --apply\n  loom guardrails rules set --scope namespace --namespace team --from - < rules.txt\n  loom guardrails rules set --scope namespace --namespace team --from - --apply < rules.txt\n  loom guardrails rules clear --scope namespace --namespace team\n  loom guardrails rules clear --scope namespace --namespace team --apply\n  loom guardrails never-save list --namespace team\n  loom guardrails never-save add \"sk-live-\" --namespace team --type substring \\\n      --reason \"Payment API keys\"\n  loom guardrails never-save add \"[0-9]{13,16}\" --namespace team --type regex --scope org \\\n      --reason \"Card numbers\"\n  loom guardrails never-save remove <pattern_id> --namespace team\n  loom guardrails never-save remove <pattern_id> --namespace team --apply\n  loom guardrails never-save sweep <pattern_id> --namespace team\n  loom guardrails never-save sweep <pattern_id> --namespace team --apply\n\nExtraction rules say in plain language what extraction never stores, in at most 4,096\ncharacters a scope. Every model call that turns text into memories follows the org's\nrules, then the ones added for its namespace. A namespace's rules cover that namespace\nonly, not its child collections: a rule for a subtree goes in the org's. Servers read a\nchange within their refresh interval.\n\n`rules show` prints the org's rules, who set them and the namespaces that add rules of\ntheir own; with `--namespace` it prints what that namespace runs under: the org's rules,\nthe ones added for it and both as extraction follows them. `rules set` replaces a\nscope's rules with the text of a file (`--from FILE`, or `--from -` for standard input)\nand `rules clear` removes them. Both name their scope: `--scope org`, or `--scope\nnamespace` with `--namespace`. Clearing a namespace's rules leaves the org's in force\nand frees the namespace's place under the server's cap on namespaces that hold rules.\n\nA never-save pattern refuses a write whose value matches it, as the value is stored:\n`--type substring` is plain text matched in any case (in a stored value its ASCII letters,\nin plain text every letter), `--type regex` an\nRE2 expression of at most 256 characters matched as written (`(?i)` ignores case). It\napplies to a namespace (the default), to every namespace of the org (`--scope org`) or to\nthe whole deployment (`--scope global`).\n\n`never-save list` prints every pattern that applies to the namespace, its own, the\norg's and the deployment's, newest first: the id, the type, the scope, how many writes\nit refused, who added it and the pattern, with the reason on the next line. `--scope`\nlists the patterns of one scope. `never-save add` writes at once and deletes nothing: it\nprints the sweep to run for what is already stored. `never-save remove` removes a\npattern, and writes that match are saved again. `never-save sweep` deletes every stored\nmemory the pattern matches: in the namespace for a namespace's pattern, in every\nnamespace of your org for an org's or a global one. The server cannot count them first,\nand when more match than one call takes the command says to run it again.\n`memory.restore` undoes a delete within 14 days once the pattern is removed: a restore\nis a write, and the server refuses it while a live pattern matches the value.\n\n`rules set`, `rules clear`, `never-save remove` and `never-save sweep` are dry runs\nuntil `--apply`: a dry run reads what the command would change, prints it and changes\nnothing.\n\nWho may run what (every write is audited):\n\n  rules show         an org admin; with --namespace also an admin of that namespace\n  rules set, clear   an org admin, for the org and for a namespace alike\n  never-save list    the viewer role on the namespace\n  never-save add     the writer role on the namespace; an org admin for --scope org,\n                     a platform admin for --scope global\n  never-save remove  the admin role on the pattern's namespace; an org admin for an\n                     org pattern, a platform admin for a global one\n  never-save sweep   the writer role on the pattern's namespace; an org admin for an\n                     org or a global pattern\n\n`--json` prints the operation's answer; for a dry run, what it read.\n\nExit 0 when a read or a dry run was printed, also an empty one, when a write was made\nand when a sweep finished, also one that matched nothing or left more to delete. Exit 1\nwhen the server refused the call or the call failed, when a dry run found no pattern\nwith the id, when nothing was removed and when a sweep did not finish. Exit 2 for a\nusage error, before any request.\n\nTwo things have no flag here and are sent with `loom call`. A pattern that must not sit\nin the shell history, or that starts with `-`, is read from a file:\n\n  loom call blacklist.add pattern=@FILE pattern_type=regex reason=... --namespace team\n\nThe org's switch for model calls is read and set with:\n\n  loom call org.model_calls\n  loom call org.set_model_calls enabled=false reason=...\n",
+             "description": "`loom guardrails`: show, set and clear the extraction rules of an org or a namespace,\nlist, add, remove and sweep the patterns a namespace never saves, and keep the org's\noutbound screen terms (`loom guardrails screen-terms`, whose own help says more).\n\n  loom guardrails rules show\n  loom guardrails rules show --namespace team\n  loom guardrails rules set --scope org --from rules.txt\n  loom guardrails rules set --scope org --from rules.txt --apply\n  loom guardrails rules set --scope namespace --namespace team --from - < rules.txt\n  loom guardrails rules set --scope namespace --namespace team --from - --apply < rules.txt\n  loom guardrails rules clear --scope namespace --namespace team\n  loom guardrails rules clear --scope namespace --namespace team --apply\n  loom guardrails never-save list --namespace team\n  loom guardrails never-save add \"sk-live-\" --namespace team --type substring \\\n      --reason \"Payment API keys\"\n  loom guardrails never-save add \"[0-9]{13,16}\" --namespace team --type regex --scope org \\\n      --reason \"Card numbers\"\n  loom guardrails never-save remove <pattern_id> --namespace team\n  loom guardrails never-save remove <pattern_id> --namespace team --apply\n  loom guardrails never-save sweep <pattern_id> --namespace team\n  loom guardrails never-save sweep <pattern_id> --namespace team --apply\n\nExtraction rules say in plain language what extraction never stores, in at most 4,096\ncharacters a scope. Every model call that turns text into memories follows the org's\nrules, then the ones added for its namespace. A namespace's rules cover that namespace\nonly, not its child collections: a rule for a subtree goes in the org's. Servers read a\nchange within their refresh interval.\n\n`rules show` prints the org's rules, who set them and the namespaces that add rules of\ntheir own; with `--namespace` it prints what that namespace runs under: the org's rules,\nthe ones added for it and both as extraction follows them. `rules set` replaces a\nscope's rules with the text of a file (`--from FILE`, or `--from -` for standard input)\nand `rules clear` removes them. Both name their scope: `--scope org`, or `--scope\nnamespace` with `--namespace`. Clearing a namespace's rules leaves the org's in force\nand frees the namespace's place under the server's cap on namespaces that hold rules.\n\nA never-save pattern refuses a write whose value matches it, as the value is stored:\n`--type substring` is plain text matched in any case (in a stored value its ASCII letters,\nin plain text every letter), `--type regex` an\nRE2 expression of at most 256 characters matched as written (`(?i)` ignores case). It\napplies to a namespace (the default), to every namespace of the org (`--scope org`) or to\nthe whole deployment (`--scope global`).\n\n`never-save list` prints every pattern that applies to the namespace, its own, the\norg's and the deployment's, newest first: the id, the type, the scope, how many writes\nit refused, who added it and the pattern, with the reason on the next line. `--scope`\nlists the patterns of one scope. `never-save add` writes at once and deletes nothing: it\nprints the sweep to run for what is already stored. `never-save remove` removes a\npattern, and writes that match are saved again. `never-save sweep` deletes every stored\nmemory the pattern matches: in the namespace for a namespace's pattern, in every\nnamespace of your org for an org's or a global one. The server cannot count them first,\nand when more match than one call takes the command says to run it again.\n`memory.restore` undoes a delete within 14 days once the pattern is removed: a restore\nis a write, and the server refuses it while a live pattern matches the value.\n\n`rules set`, `rules clear`, `never-save remove` and `never-save sweep` are dry runs\nuntil `--apply`: a dry run reads what the command would change, prints it and changes\nnothing.\n\nWho may run what (every write is audited):\n\n  rules show         an org admin; with --namespace also an admin of that namespace\n  rules set, clear   an org admin, for the org and for a namespace alike\n  never-save list    the viewer role on the namespace\n  never-save add     the writer role on the namespace; an org admin for --scope org,\n                     a platform admin for --scope global\n  never-save remove  the admin role on the pattern's namespace; an org admin for an\n                     org pattern, a platform admin for a global one\n  never-save sweep   the writer role on the pattern's namespace; an org admin for an\n                     org or a global pattern\n\n`--json` prints the operation's answer; for a dry run, what it read.\n\nExit 0 when a read or a dry run was printed, also an empty one, when a write was made\nand when a sweep finished, also one that matched nothing or left more to delete. Exit 1\nwhen the server refused the call or the call failed, when a dry run found no pattern\nwith the id, when nothing was removed and when a sweep did not finish. Exit 2 for a\nusage error, before any request.\n\nTwo things have no flag here and are sent with `loom call`. A pattern that must not sit\nin the shell history, or that starts with `-`, is read from a file:\n\n  loom call blacklist.add pattern=@FILE pattern_type=regex reason=... --namespace team\n\nThe org's switch for model calls is read and set with:\n\n  loom call org.model_calls\n  loom call org.set_model_calls enabled=false reason=...\n",
              "epilog": null,
              "formatter_class": "argparse:RawDescriptionHelpFormatter",
              "add_help": true,
@@ -48274,7 +48274,7 @@
         "never-save": {
          "prog": "loom guardrails never-save",
          "usage": null,
-         "description": "`loom guardrails`: show, set and clear the extraction rules of an org or a namespace,\nand list, add, remove and sweep the patterns a namespace never saves.\n\n  loom guardrails rules show\n  loom guardrails rules show --namespace team\n  loom guardrails rules set --scope org --from rules.txt\n  loom guardrails rules set --scope org --from rules.txt --apply\n  loom guardrails rules set --scope namespace --namespace team --from - < rules.txt\n  loom guardrails rules set --scope namespace --namespace team --from - --apply < rules.txt\n  loom guardrails rules clear --scope namespace --namespace team\n  loom guardrails rules clear --scope namespace --namespace team --apply\n  loom guardrails never-save list --namespace team\n  loom guardrails never-save add \"sk-live-\" --namespace team --type substring \\\n      --reason \"Payment API keys\"\n  loom guardrails never-save add \"[0-9]{13,16}\" --namespace team --type regex --scope org \\\n      --reason \"Card numbers\"\n  loom guardrails never-save remove <pattern_id> --namespace team\n  loom guardrails never-save remove <pattern_id> --namespace team --apply\n  loom guardrails never-save sweep <pattern_id> --namespace team\n  loom guardrails never-save sweep <pattern_id> --namespace team --apply\n\nExtraction rules say in plain language what extraction never stores, in at most 4,096\ncharacters a scope. Every model call that turns text into memories follows the org's\nrules, then the ones added for its namespace. A namespace's rules cover that namespace\nonly, not its child collections: a rule for a subtree goes in the org's. Servers read a\nchange within their refresh interval.\n\n`rules show` prints the org's rules, who set them and the namespaces that add rules of\ntheir own; with `--namespace` it prints what that namespace runs under: the org's rules,\nthe ones added for it and both as extraction follows them. `rules set` replaces a\nscope's rules with the text of a file (`--from FILE`, or `--from -` for standard input)\nand `rules clear` removes them. Both name their scope: `--scope org`, or `--scope\nnamespace` with `--namespace`. Clearing a namespace's rules leaves the org's in force\nand frees the namespace's place under the server's cap on namespaces that hold rules.\n\nA never-save pattern refuses a write whose value matches it, as the value is stored:\n`--type substring` is plain text matched in any case (in a stored value its ASCII letters,\nin plain text every letter), `--type regex` an\nRE2 expression of at most 256 characters matched as written (`(?i)` ignores case). It\napplies to a namespace (the default), to every namespace of the org (`--scope org`) or to\nthe whole deployment (`--scope global`).\n\n`never-save list` prints every pattern that applies to the namespace, its own, the\norg's and the deployment's, newest first: the id, the type, the scope, how many writes\nit refused, who added it and the pattern, with the reason on the next line. `--scope`\nlists the patterns of one scope. `never-save add` writes at once and deletes nothing: it\nprints the sweep to run for what is already stored. `never-save remove` removes a\npattern, and writes that match are saved again. `never-save sweep` deletes every stored\nmemory the pattern matches: in the namespace for a namespace's pattern, in every\nnamespace of your org for an org's or a global one. The server cannot count them first,\nand when more match than one call takes the command says to run it again.\n`memory.restore` undoes a delete within 14 days once the pattern is removed: a restore\nis a write, and the server refuses it while a live pattern matches the value.\n\n`rules set`, `rules clear`, `never-save remove` and `never-save sweep` are dry runs\nuntil `--apply`: a dry run reads what the command would change, prints it and changes\nnothing.\n\nWho may run what (every write is audited):\n\n  rules show         an org admin; with --namespace also an admin of that namespace\n  rules set, clear   an org admin, for the org and for a namespace alike\n  never-save list    the viewer role on the namespace\n  never-save add     the writer role on the namespace; an org admin for --scope org,\n                     a platform admin for --scope global\n  never-save remove  the admin role on the pattern's namespace; an org admin for an\n                     org pattern, a platform admin for a global one\n  never-save sweep   the writer role on the pattern's namespace; an org admin for an\n                     org or a global pattern\n\n`--json` prints the operation's answer; for a dry run, what it read.\n\nExit 0 when a read or a dry run was printed, also an empty one, when a write was made\nand when a sweep finished, also one that matched nothing or left more to delete. Exit 1\nwhen the server refused the call or the call failed, when a dry run found no pattern\nwith the id, when nothing was removed and when a sweep did not finish. Exit 2 for a\nusage error, before any request.\n\nTwo things have no flag here and are sent with `loom call`. A pattern that must not sit\nin the shell history, or that starts with `-`, is read from a file:\n\n  loom call blacklist.add pattern=@FILE pattern_type=regex reason=... --namespace team\n\nThe org's switch for model calls is read and set with:\n\n  loom call org.model_calls\n  loom call org.set_model_calls enabled=false reason=...\n",
+         "description": "`loom guardrails`: show, set and clear the extraction rules of an org or a namespace,\nlist, add, remove and sweep the patterns a namespace never saves, and keep the org's\noutbound screen terms (`loom guardrails screen-terms`, whose own help says more).\n\n  loom guardrails rules show\n  loom guardrails rules show --namespace team\n  loom guardrails rules set --scope org --from rules.txt\n  loom guardrails rules set --scope org --from rules.txt --apply\n  loom guardrails rules set --scope namespace --namespace team --from - < rules.txt\n  loom guardrails rules set --scope namespace --namespace team --from - --apply < rules.txt\n  loom guardrails rules clear --scope namespace --namespace team\n  loom guardrails rules clear --scope namespace --namespace team --apply\n  loom guardrails never-save list --namespace team\n  loom guardrails never-save add \"sk-live-\" --namespace team --type substring \\\n      --reason \"Payment API keys\"\n  loom guardrails never-save add \"[0-9]{13,16}\" --namespace team --type regex --scope org \\\n      --reason \"Card numbers\"\n  loom guardrails never-save remove <pattern_id> --namespace team\n  loom guardrails never-save remove <pattern_id> --namespace team --apply\n  loom guardrails never-save sweep <pattern_id> --namespace team\n  loom guardrails never-save sweep <pattern_id> --namespace team --apply\n\nExtraction rules say in plain language what extraction never stores, in at most 4,096\ncharacters a scope. Every model call that turns text into memories follows the org's\nrules, then the ones added for its namespace. A namespace's rules cover that namespace\nonly, not its child collections: a rule for a subtree goes in the org's. Servers read a\nchange within their refresh interval.\n\n`rules show` prints the org's rules, who set them and the namespaces that add rules of\ntheir own; with `--namespace` it prints what that namespace runs under: the org's rules,\nthe ones added for it and both as extraction follows them. `rules set` replaces a\nscope's rules with the text of a file (`--from FILE`, or `--from -` for standard input)\nand `rules clear` removes them. Both name their scope: `--scope org`, or `--scope\nnamespace` with `--namespace`. Clearing a namespace's rules leaves the org's in force\nand frees the namespace's place under the server's cap on namespaces that hold rules.\n\nA never-save pattern refuses a write whose value matches it, as the value is stored:\n`--type substring` is plain text matched in any case (in a stored value its ASCII letters,\nin plain text every letter), `--type regex` an\nRE2 expression of at most 256 characters matched as written (`(?i)` ignores case). It\napplies to a namespace (the default), to every namespace of the org (`--scope org`) or to\nthe whole deployment (`--scope global`).\n\n`never-save list` prints every pattern that applies to the namespace, its own, the\norg's and the deployment's, newest first: the id, the type, the scope, how many writes\nit refused, who added it and the pattern, with the reason on the next line. `--scope`\nlists the patterns of one scope. `never-save add` writes at once and deletes nothing: it\nprints the sweep to run for what is already stored. `never-save remove` removes a\npattern, and writes that match are saved again. `never-save sweep` deletes every stored\nmemory the pattern matches: in the namespace for a namespace's pattern, in every\nnamespace of your org for an org's or a global one. The server cannot count them first,\nand when more match than one call takes the command says to run it again.\n`memory.restore` undoes a delete within 14 days once the pattern is removed: a restore\nis a write, and the server refuses it while a live pattern matches the value.\n\n`rules set`, `rules clear`, `never-save remove` and `never-save sweep` are dry runs\nuntil `--apply`: a dry run reads what the command would change, prints it and changes\nnothing.\n\nWho may run what (every write is audited):\n\n  rules show         an org admin; with --namespace also an admin of that namespace\n  rules set, clear   an org admin, for the org and for a namespace alike\n  never-save list    the viewer role on the namespace\n  never-save add     the writer role on the namespace; an org admin for --scope org,\n                     a platform admin for --scope global\n  never-save remove  the admin role on the pattern's namespace; an org admin for an\n                     org pattern, a platform admin for a global one\n  never-save sweep   the writer role on the pattern's namespace; an org admin for an\n                     org or a global pattern\n\n`--json` prints the operation's answer; for a dry run, what it read.\n\nExit 0 when a read or a dry run was printed, also an empty one, when a write was made\nand when a sweep finished, also one that matched nothing or left more to delete. Exit 1\nwhen the server refused the call or the call failed, when a dry run found no pattern\nwith the id, when nothing was removed and when a sweep did not finish. Exit 2 for a\nusage error, before any request.\n\nTwo things have no flag here and are sent with `loom call`. A pattern that must not sit\nin the shell history, or that starts with `-`, is read from a file:\n\n  loom call blacklist.add pattern=@FILE pattern_type=regex reason=... --namespace team\n\nThe org's switch for model calls is read and set with:\n\n  loom call org.model_calls\n  loom call org.set_model_calls enabled=false reason=...\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -48330,7 +48330,7 @@
             "list": {
              "prog": "loom guardrails never-save list",
              "usage": null,
-             "description": "`loom guardrails`: show, set and clear the extraction rules of an org or a namespace,\nand list, add, remove and sweep the patterns a namespace never saves.\n\n  loom guardrails rules show\n  loom guardrails rules show --namespace team\n  loom guardrails rules set --scope org --from rules.txt\n  loom guardrails rules set --scope org --from rules.txt --apply\n  loom guardrails rules set --scope namespace --namespace team --from - < rules.txt\n  loom guardrails rules set --scope namespace --namespace team --from - --apply < rules.txt\n  loom guardrails rules clear --scope namespace --namespace team\n  loom guardrails rules clear --scope namespace --namespace team --apply\n  loom guardrails never-save list --namespace team\n  loom guardrails never-save add \"sk-live-\" --namespace team --type substring \\\n      --reason \"Payment API keys\"\n  loom guardrails never-save add \"[0-9]{13,16}\" --namespace team --type regex --scope org \\\n      --reason \"Card numbers\"\n  loom guardrails never-save remove <pattern_id> --namespace team\n  loom guardrails never-save remove <pattern_id> --namespace team --apply\n  loom guardrails never-save sweep <pattern_id> --namespace team\n  loom guardrails never-save sweep <pattern_id> --namespace team --apply\n\nExtraction rules say in plain language what extraction never stores, in at most 4,096\ncharacters a scope. Every model call that turns text into memories follows the org's\nrules, then the ones added for its namespace. A namespace's rules cover that namespace\nonly, not its child collections: a rule for a subtree goes in the org's. Servers read a\nchange within their refresh interval.\n\n`rules show` prints the org's rules, who set them and the namespaces that add rules of\ntheir own; with `--namespace` it prints what that namespace runs under: the org's rules,\nthe ones added for it and both as extraction follows them. `rules set` replaces a\nscope's rules with the text of a file (`--from FILE`, or `--from -` for standard input)\nand `rules clear` removes them. Both name their scope: `--scope org`, or `--scope\nnamespace` with `--namespace`. Clearing a namespace's rules leaves the org's in force\nand frees the namespace's place under the server's cap on namespaces that hold rules.\n\nA never-save pattern refuses a write whose value matches it, as the value is stored:\n`--type substring` is plain text matched in any case (in a stored value its ASCII letters,\nin plain text every letter), `--type regex` an\nRE2 expression of at most 256 characters matched as written (`(?i)` ignores case). It\napplies to a namespace (the default), to every namespace of the org (`--scope org`) or to\nthe whole deployment (`--scope global`).\n\n`never-save list` prints every pattern that applies to the namespace, its own, the\norg's and the deployment's, newest first: the id, the type, the scope, how many writes\nit refused, who added it and the pattern, with the reason on the next line. `--scope`\nlists the patterns of one scope. `never-save add` writes at once and deletes nothing: it\nprints the sweep to run for what is already stored. `never-save remove` removes a\npattern, and writes that match are saved again. `never-save sweep` deletes every stored\nmemory the pattern matches: in the namespace for a namespace's pattern, in every\nnamespace of your org for an org's or a global one. The server cannot count them first,\nand when more match than one call takes the command says to run it again.\n`memory.restore` undoes a delete within 14 days once the pattern is removed: a restore\nis a write, and the server refuses it while a live pattern matches the value.\n\n`rules set`, `rules clear`, `never-save remove` and `never-save sweep` are dry runs\nuntil `--apply`: a dry run reads what the command would change, prints it and changes\nnothing.\n\nWho may run what (every write is audited):\n\n  rules show         an org admin; with --namespace also an admin of that namespace\n  rules set, clear   an org admin, for the org and for a namespace alike\n  never-save list    the viewer role on the namespace\n  never-save add     the writer role on the namespace; an org admin for --scope org,\n                     a platform admin for --scope global\n  never-save remove  the admin role on the pattern's namespace; an org admin for an\n                     org pattern, a platform admin for a global one\n  never-save sweep   the writer role on the pattern's namespace; an org admin for an\n                     org or a global pattern\n\n`--json` prints the operation's answer; for a dry run, what it read.\n\nExit 0 when a read or a dry run was printed, also an empty one, when a write was made\nand when a sweep finished, also one that matched nothing or left more to delete. Exit 1\nwhen the server refused the call or the call failed, when a dry run found no pattern\nwith the id, when nothing was removed and when a sweep did not finish. Exit 2 for a\nusage error, before any request.\n\nTwo things have no flag here and are sent with `loom call`. A pattern that must not sit\nin the shell history, or that starts with `-`, is read from a file:\n\n  loom call blacklist.add pattern=@FILE pattern_type=regex reason=... --namespace team\n\nThe org's switch for model calls is read and set with:\n\n  loom call org.model_calls\n  loom call org.set_model_calls enabled=false reason=...\n",
+             "description": "`loom guardrails`: show, set and clear the extraction rules of an org or a namespace,\nlist, add, remove and sweep the patterns a namespace never saves, and keep the org's\noutbound screen terms (`loom guardrails screen-terms`, whose own help says more).\n\n  loom guardrails rules show\n  loom guardrails rules show --namespace team\n  loom guardrails rules set --scope org --from rules.txt\n  loom guardrails rules set --scope org --from rules.txt --apply\n  loom guardrails rules set --scope namespace --namespace team --from - < rules.txt\n  loom guardrails rules set --scope namespace --namespace team --from - --apply < rules.txt\n  loom guardrails rules clear --scope namespace --namespace team\n  loom guardrails rules clear --scope namespace --namespace team --apply\n  loom guardrails never-save list --namespace team\n  loom guardrails never-save add \"sk-live-\" --namespace team --type substring \\\n      --reason \"Payment API keys\"\n  loom guardrails never-save add \"[0-9]{13,16}\" --namespace team --type regex --scope org \\\n      --reason \"Card numbers\"\n  loom guardrails never-save remove <pattern_id> --namespace team\n  loom guardrails never-save remove <pattern_id> --namespace team --apply\n  loom guardrails never-save sweep <pattern_id> --namespace team\n  loom guardrails never-save sweep <pattern_id> --namespace team --apply\n\nExtraction rules say in plain language what extraction never stores, in at most 4,096\ncharacters a scope. Every model call that turns text into memories follows the org's\nrules, then the ones added for its namespace. A namespace's rules cover that namespace\nonly, not its child collections: a rule for a subtree goes in the org's. Servers read a\nchange within their refresh interval.\n\n`rules show` prints the org's rules, who set them and the namespaces that add rules of\ntheir own; with `--namespace` it prints what that namespace runs under: the org's rules,\nthe ones added for it and both as extraction follows them. `rules set` replaces a\nscope's rules with the text of a file (`--from FILE`, or `--from -` for standard input)\nand `rules clear` removes them. Both name their scope: `--scope org`, or `--scope\nnamespace` with `--namespace`. Clearing a namespace's rules leaves the org's in force\nand frees the namespace's place under the server's cap on namespaces that hold rules.\n\nA never-save pattern refuses a write whose value matches it, as the value is stored:\n`--type substring` is plain text matched in any case (in a stored value its ASCII letters,\nin plain text every letter), `--type regex` an\nRE2 expression of at most 256 characters matched as written (`(?i)` ignores case). It\napplies to a namespace (the default), to every namespace of the org (`--scope org`) or to\nthe whole deployment (`--scope global`).\n\n`never-save list` prints every pattern that applies to the namespace, its own, the\norg's and the deployment's, newest first: the id, the type, the scope, how many writes\nit refused, who added it and the pattern, with the reason on the next line. `--scope`\nlists the patterns of one scope. `never-save add` writes at once and deletes nothing: it\nprints the sweep to run for what is already stored. `never-save remove` removes a\npattern, and writes that match are saved again. `never-save sweep` deletes every stored\nmemory the pattern matches: in the namespace for a namespace's pattern, in every\nnamespace of your org for an org's or a global one. The server cannot count them first,\nand when more match than one call takes the command says to run it again.\n`memory.restore` undoes a delete within 14 days once the pattern is removed: a restore\nis a write, and the server refuses it while a live pattern matches the value.\n\n`rules set`, `rules clear`, `never-save remove` and `never-save sweep` are dry runs\nuntil `--apply`: a dry run reads what the command would change, prints it and changes\nnothing.\n\nWho may run what (every write is audited):\n\n  rules show         an org admin; with --namespace also an admin of that namespace\n  rules set, clear   an org admin, for the org and for a namespace alike\n  never-save list    the viewer role on the namespace\n  never-save add     the writer role on the namespace; an org admin for --scope org,\n                     a platform admin for --scope global\n  never-save remove  the admin role on the pattern's namespace; an org admin for an\n                     org pattern, a platform admin for a global one\n  never-save sweep   the writer role on the pattern's namespace; an org admin for an\n                     org or a global pattern\n\n`--json` prints the operation's answer; for a dry run, what it read.\n\nExit 0 when a read or a dry run was printed, also an empty one, when a write was made\nand when a sweep finished, also one that matched nothing or left more to delete. Exit 1\nwhen the server refused the call or the call failed, when a dry run found no pattern\nwith the id, when nothing was removed and when a sweep did not finish. Exit 2 for a\nusage error, before any request.\n\nTwo things have no flag here and are sent with `loom call`. A pattern that must not sit\nin the shell history, or that starts with `-`, is read from a file:\n\n  loom call blacklist.add pattern=@FILE pattern_type=regex reason=... --namespace team\n\nThe org's switch for model calls is read and set with:\n\n  loom call org.model_calls\n  loom call org.set_model_calls enabled=false reason=...\n",
              "epilog": null,
              "formatter_class": "argparse:RawDescriptionHelpFormatter",
              "add_help": true,
@@ -48473,7 +48473,7 @@
             "add": {
              "prog": "loom guardrails never-save add",
              "usage": null,
-             "description": "`loom guardrails`: show, set and clear the extraction rules of an org or a namespace,\nand list, add, remove and sweep the patterns a namespace never saves.\n\n  loom guardrails rules show\n  loom guardrails rules show --namespace team\n  loom guardrails rules set --scope org --from rules.txt\n  loom guardrails rules set --scope org --from rules.txt --apply\n  loom guardrails rules set --scope namespace --namespace team --from - < rules.txt\n  loom guardrails rules set --scope namespace --namespace team --from - --apply < rules.txt\n  loom guardrails rules clear --scope namespace --namespace team\n  loom guardrails rules clear --scope namespace --namespace team --apply\n  loom guardrails never-save list --namespace team\n  loom guardrails never-save add \"sk-live-\" --namespace team --type substring \\\n      --reason \"Payment API keys\"\n  loom guardrails never-save add \"[0-9]{13,16}\" --namespace team --type regex --scope org \\\n      --reason \"Card numbers\"\n  loom guardrails never-save remove <pattern_id> --namespace team\n  loom guardrails never-save remove <pattern_id> --namespace team --apply\n  loom guardrails never-save sweep <pattern_id> --namespace team\n  loom guardrails never-save sweep <pattern_id> --namespace team --apply\n\nExtraction rules say in plain language what extraction never stores, in at most 4,096\ncharacters a scope. Every model call that turns text into memories follows the org's\nrules, then the ones added for its namespace. A namespace's rules cover that namespace\nonly, not its child collections: a rule for a subtree goes in the org's. Servers read a\nchange within their refresh interval.\n\n`rules show` prints the org's rules, who set them and the namespaces that add rules of\ntheir own; with `--namespace` it prints what that namespace runs under: the org's rules,\nthe ones added for it and both as extraction follows them. `rules set` replaces a\nscope's rules with the text of a file (`--from FILE`, or `--from -` for standard input)\nand `rules clear` removes them. Both name their scope: `--scope org`, or `--scope\nnamespace` with `--namespace`. Clearing a namespace's rules leaves the org's in force\nand frees the namespace's place under the server's cap on namespaces that hold rules.\n\nA never-save pattern refuses a write whose value matches it, as the value is stored:\n`--type substring` is plain text matched in any case (in a stored value its ASCII letters,\nin plain text every letter), `--type regex` an\nRE2 expression of at most 256 characters matched as written (`(?i)` ignores case). It\napplies to a namespace (the default), to every namespace of the org (`--scope org`) or to\nthe whole deployment (`--scope global`).\n\n`never-save list` prints every pattern that applies to the namespace, its own, the\norg's and the deployment's, newest first: the id, the type, the scope, how many writes\nit refused, who added it and the pattern, with the reason on the next line. `--scope`\nlists the patterns of one scope. `never-save add` writes at once and deletes nothing: it\nprints the sweep to run for what is already stored. `never-save remove` removes a\npattern, and writes that match are saved again. `never-save sweep` deletes every stored\nmemory the pattern matches: in the namespace for a namespace's pattern, in every\nnamespace of your org for an org's or a global one. The server cannot count them first,\nand when more match than one call takes the command says to run it again.\n`memory.restore` undoes a delete within 14 days once the pattern is removed: a restore\nis a write, and the server refuses it while a live pattern matches the value.\n\n`rules set`, `rules clear`, `never-save remove` and `never-save sweep` are dry runs\nuntil `--apply`: a dry run reads what the command would change, prints it and changes\nnothing.\n\nWho may run what (every write is audited):\n\n  rules show         an org admin; with --namespace also an admin of that namespace\n  rules set, clear   an org admin, for the org and for a namespace alike\n  never-save list    the viewer role on the namespace\n  never-save add     the writer role on the namespace; an org admin for --scope org,\n                     a platform admin for --scope global\n  never-save remove  the admin role on the pattern's namespace; an org admin for an\n                     org pattern, a platform admin for a global one\n  never-save sweep   the writer role on the pattern's namespace; an org admin for an\n                     org or a global pattern\n\n`--json` prints the operation's answer; for a dry run, what it read.\n\nExit 0 when a read or a dry run was printed, also an empty one, when a write was made\nand when a sweep finished, also one that matched nothing or left more to delete. Exit 1\nwhen the server refused the call or the call failed, when a dry run found no pattern\nwith the id, when nothing was removed and when a sweep did not finish. Exit 2 for a\nusage error, before any request.\n\nTwo things have no flag here and are sent with `loom call`. A pattern that must not sit\nin the shell history, or that starts with `-`, is read from a file:\n\n  loom call blacklist.add pattern=@FILE pattern_type=regex reason=... --namespace team\n\nThe org's switch for model calls is read and set with:\n\n  loom call org.model_calls\n  loom call org.set_model_calls enabled=false reason=...\n",
+             "description": "`loom guardrails`: show, set and clear the extraction rules of an org or a namespace,\nlist, add, remove and sweep the patterns a namespace never saves, and keep the org's\noutbound screen terms (`loom guardrails screen-terms`, whose own help says more).\n\n  loom guardrails rules show\n  loom guardrails rules show --namespace team\n  loom guardrails rules set --scope org --from rules.txt\n  loom guardrails rules set --scope org --from rules.txt --apply\n  loom guardrails rules set --scope namespace --namespace team --from - < rules.txt\n  loom guardrails rules set --scope namespace --namespace team --from - --apply < rules.txt\n  loom guardrails rules clear --scope namespace --namespace team\n  loom guardrails rules clear --scope namespace --namespace team --apply\n  loom guardrails never-save list --namespace team\n  loom guardrails never-save add \"sk-live-\" --namespace team --type substring \\\n      --reason \"Payment API keys\"\n  loom guardrails never-save add \"[0-9]{13,16}\" --namespace team --type regex --scope org \\\n      --reason \"Card numbers\"\n  loom guardrails never-save remove <pattern_id> --namespace team\n  loom guardrails never-save remove <pattern_id> --namespace team --apply\n  loom guardrails never-save sweep <pattern_id> --namespace team\n  loom guardrails never-save sweep <pattern_id> --namespace team --apply\n\nExtraction rules say in plain language what extraction never stores, in at most 4,096\ncharacters a scope. Every model call that turns text into memories follows the org's\nrules, then the ones added for its namespace. A namespace's rules cover that namespace\nonly, not its child collections: a rule for a subtree goes in the org's. Servers read a\nchange within their refresh interval.\n\n`rules show` prints the org's rules, who set them and the namespaces that add rules of\ntheir own; with `--namespace` it prints what that namespace runs under: the org's rules,\nthe ones added for it and both as extraction follows them. `rules set` replaces a\nscope's rules with the text of a file (`--from FILE`, or `--from -` for standard input)\nand `rules clear` removes them. Both name their scope: `--scope org`, or `--scope\nnamespace` with `--namespace`. Clearing a namespace's rules leaves the org's in force\nand frees the namespace's place under the server's cap on namespaces that hold rules.\n\nA never-save pattern refuses a write whose value matches it, as the value is stored:\n`--type substring` is plain text matched in any case (in a stored value its ASCII letters,\nin plain text every letter), `--type regex` an\nRE2 expression of at most 256 characters matched as written (`(?i)` ignores case). It\napplies to a namespace (the default), to every namespace of the org (`--scope org`) or to\nthe whole deployment (`--scope global`).\n\n`never-save list` prints every pattern that applies to the namespace, its own, the\norg's and the deployment's, newest first: the id, the type, the scope, how many writes\nit refused, who added it and the pattern, with the reason on the next line. `--scope`\nlists the patterns of one scope. `never-save add` writes at once and deletes nothing: it\nprints the sweep to run for what is already stored. `never-save remove` removes a\npattern, and writes that match are saved again. `never-save sweep` deletes every stored\nmemory the pattern matches: in the namespace for a namespace's pattern, in every\nnamespace of your org for an org's or a global one. The server cannot count them first,\nand when more match than one call takes the command says to run it again.\n`memory.restore` undoes a delete within 14 days once the pattern is removed: a restore\nis a write, and the server refuses it while a live pattern matches the value.\n\n`rules set`, `rules clear`, `never-save remove` and `never-save sweep` are dry runs\nuntil `--apply`: a dry run reads what the command would change, prints it and changes\nnothing.\n\nWho may run what (every write is audited):\n\n  rules show         an org admin; with --namespace also an admin of that namespace\n  rules set, clear   an org admin, for the org and for a namespace alike\n  never-save list    the viewer role on the namespace\n  never-save add     the writer role on the namespace; an org admin for --scope org,\n                     a platform admin for --scope global\n  never-save remove  the admin role on the pattern's namespace; an org admin for an\n                     org pattern, a platform admin for a global one\n  never-save sweep   the writer role on the pattern's namespace; an org admin for an\n                     org or a global pattern\n\n`--json` prints the operation's answer; for a dry run, what it read.\n\nExit 0 when a read or a dry run was printed, also an empty one, when a write was made\nand when a sweep finished, also one that matched nothing or left more to delete. Exit 1\nwhen the server refused the call or the call failed, when a dry run found no pattern\nwith the id, when nothing was removed and when a sweep did not finish. Exit 2 for a\nusage error, before any request.\n\nTwo things have no flag here and are sent with `loom call`. A pattern that must not sit\nin the shell history, or that starts with `-`, is read from a file:\n\n  loom call blacklist.add pattern=@FILE pattern_type=regex reason=... --namespace team\n\nThe org's switch for model calls is read and set with:\n\n  loom call org.model_calls\n  loom call org.set_model_calls enabled=false reason=...\n",
              "epilog": null,
              "formatter_class": "argparse:RawDescriptionHelpFormatter",
              "add_help": true,
@@ -48666,7 +48666,7 @@
             "remove": {
              "prog": "loom guardrails never-save remove",
              "usage": null,
-             "description": "`loom guardrails`: show, set and clear the extraction rules of an org or a namespace,\nand list, add, remove and sweep the patterns a namespace never saves.\n\n  loom guardrails rules show\n  loom guardrails rules show --namespace team\n  loom guardrails rules set --scope org --from rules.txt\n  loom guardrails rules set --scope org --from rules.txt --apply\n  loom guardrails rules set --scope namespace --namespace team --from - < rules.txt\n  loom guardrails rules set --scope namespace --namespace team --from - --apply < rules.txt\n  loom guardrails rules clear --scope namespace --namespace team\n  loom guardrails rules clear --scope namespace --namespace team --apply\n  loom guardrails never-save list --namespace team\n  loom guardrails never-save add \"sk-live-\" --namespace team --type substring \\\n      --reason \"Payment API keys\"\n  loom guardrails never-save add \"[0-9]{13,16}\" --namespace team --type regex --scope org \\\n      --reason \"Card numbers\"\n  loom guardrails never-save remove <pattern_id> --namespace team\n  loom guardrails never-save remove <pattern_id> --namespace team --apply\n  loom guardrails never-save sweep <pattern_id> --namespace team\n  loom guardrails never-save sweep <pattern_id> --namespace team --apply\n\nExtraction rules say in plain language what extraction never stores, in at most 4,096\ncharacters a scope. Every model call that turns text into memories follows the org's\nrules, then the ones added for its namespace. A namespace's rules cover that namespace\nonly, not its child collections: a rule for a subtree goes in the org's. Servers read a\nchange within their refresh interval.\n\n`rules show` prints the org's rules, who set them and the namespaces that add rules of\ntheir own; with `--namespace` it prints what that namespace runs under: the org's rules,\nthe ones added for it and both as extraction follows them. `rules set` replaces a\nscope's rules with the text of a file (`--from FILE`, or `--from -` for standard input)\nand `rules clear` removes them. Both name their scope: `--scope org`, or `--scope\nnamespace` with `--namespace`. Clearing a namespace's rules leaves the org's in force\nand frees the namespace's place under the server's cap on namespaces that hold rules.\n\nA never-save pattern refuses a write whose value matches it, as the value is stored:\n`--type substring` is plain text matched in any case (in a stored value its ASCII letters,\nin plain text every letter), `--type regex` an\nRE2 expression of at most 256 characters matched as written (`(?i)` ignores case). It\napplies to a namespace (the default), to every namespace of the org (`--scope org`) or to\nthe whole deployment (`--scope global`).\n\n`never-save list` prints every pattern that applies to the namespace, its own, the\norg's and the deployment's, newest first: the id, the type, the scope, how many writes\nit refused, who added it and the pattern, with the reason on the next line. `--scope`\nlists the patterns of one scope. `never-save add` writes at once and deletes nothing: it\nprints the sweep to run for what is already stored. `never-save remove` removes a\npattern, and writes that match are saved again. `never-save sweep` deletes every stored\nmemory the pattern matches: in the namespace for a namespace's pattern, in every\nnamespace of your org for an org's or a global one. The server cannot count them first,\nand when more match than one call takes the command says to run it again.\n`memory.restore` undoes a delete within 14 days once the pattern is removed: a restore\nis a write, and the server refuses it while a live pattern matches the value.\n\n`rules set`, `rules clear`, `never-save remove` and `never-save sweep` are dry runs\nuntil `--apply`: a dry run reads what the command would change, prints it and changes\nnothing.\n\nWho may run what (every write is audited):\n\n  rules show         an org admin; with --namespace also an admin of that namespace\n  rules set, clear   an org admin, for the org and for a namespace alike\n  never-save list    the viewer role on the namespace\n  never-save add     the writer role on the namespace; an org admin for --scope org,\n                     a platform admin for --scope global\n  never-save remove  the admin role on the pattern's namespace; an org admin for an\n                     org pattern, a platform admin for a global one\n  never-save sweep   the writer role on the pattern's namespace; an org admin for an\n                     org or a global pattern\n\n`--json` prints the operation's answer; for a dry run, what it read.\n\nExit 0 when a read or a dry run was printed, also an empty one, when a write was made\nand when a sweep finished, also one that matched nothing or left more to delete. Exit 1\nwhen the server refused the call or the call failed, when a dry run found no pattern\nwith the id, when nothing was removed and when a sweep did not finish. Exit 2 for a\nusage error, before any request.\n\nTwo things have no flag here and are sent with `loom call`. A pattern that must not sit\nin the shell history, or that starts with `-`, is read from a file:\n\n  loom call blacklist.add pattern=@FILE pattern_type=regex reason=... --namespace team\n\nThe org's switch for model calls is read and set with:\n\n  loom call org.model_calls\n  loom call org.set_model_calls enabled=false reason=...\n",
+             "description": "`loom guardrails`: show, set and clear the extraction rules of an org or a namespace,\nlist, add, remove and sweep the patterns a namespace never saves, and keep the org's\noutbound screen terms (`loom guardrails screen-terms`, whose own help says more).\n\n  loom guardrails rules show\n  loom guardrails rules show --namespace team\n  loom guardrails rules set --scope org --from rules.txt\n  loom guardrails rules set --scope org --from rules.txt --apply\n  loom guardrails rules set --scope namespace --namespace team --from - < rules.txt\n  loom guardrails rules set --scope namespace --namespace team --from - --apply < rules.txt\n  loom guardrails rules clear --scope namespace --namespace team\n  loom guardrails rules clear --scope namespace --namespace team --apply\n  loom guardrails never-save list --namespace team\n  loom guardrails never-save add \"sk-live-\" --namespace team --type substring \\\n      --reason \"Payment API keys\"\n  loom guardrails never-save add \"[0-9]{13,16}\" --namespace team --type regex --scope org \\\n      --reason \"Card numbers\"\n  loom guardrails never-save remove <pattern_id> --namespace team\n  loom guardrails never-save remove <pattern_id> --namespace team --apply\n  loom guardrails never-save sweep <pattern_id> --namespace team\n  loom guardrails never-save sweep <pattern_id> --namespace team --apply\n\nExtraction rules say in plain language what extraction never stores, in at most 4,096\ncharacters a scope. Every model call that turns text into memories follows the org's\nrules, then the ones added for its namespace. A namespace's rules cover that namespace\nonly, not its child collections: a rule for a subtree goes in the org's. Servers read a\nchange within their refresh interval.\n\n`rules show` prints the org's rules, who set them and the namespaces that add rules of\ntheir own; with `--namespace` it prints what that namespace runs under: the org's rules,\nthe ones added for it and both as extraction follows them. `rules set` replaces a\nscope's rules with the text of a file (`--from FILE`, or `--from -` for standard input)\nand `rules clear` removes them. Both name their scope: `--scope org`, or `--scope\nnamespace` with `--namespace`. Clearing a namespace's rules leaves the org's in force\nand frees the namespace's place under the server's cap on namespaces that hold rules.\n\nA never-save pattern refuses a write whose value matches it, as the value is stored:\n`--type substring` is plain text matched in any case (in a stored value its ASCII letters,\nin plain text every letter), `--type regex` an\nRE2 expression of at most 256 characters matched as written (`(?i)` ignores case). It\napplies to a namespace (the default), to every namespace of the org (`--scope org`) or to\nthe whole deployment (`--scope global`).\n\n`never-save list` prints every pattern that applies to the namespace, its own, the\norg's and the deployment's, newest first: the id, the type, the scope, how many writes\nit refused, who added it and the pattern, with the reason on the next line. `--scope`\nlists the patterns of one scope. `never-save add` writes at once and deletes nothing: it\nprints the sweep to run for what is already stored. `never-save remove` removes a\npattern, and writes that match are saved again. `never-save sweep` deletes every stored\nmemory the pattern matches: in the namespace for a namespace's pattern, in every\nnamespace of your org for an org's or a global one. The server cannot count them first,\nand when more match than one call takes the command says to run it again.\n`memory.restore` undoes a delete within 14 days once the pattern is removed: a restore\nis a write, and the server refuses it while a live pattern matches the value.\n\n`rules set`, `rules clear`, `never-save remove` and `never-save sweep` are dry runs\nuntil `--apply`: a dry run reads what the command would change, prints it and changes\nnothing.\n\nWho may run what (every write is audited):\n\n  rules show         an org admin; with --namespace also an admin of that namespace\n  rules set, clear   an org admin, for the org and for a namespace alike\n  never-save list    the viewer role on the namespace\n  never-save add     the writer role on the namespace; an org admin for --scope org,\n                     a platform admin for --scope global\n  never-save remove  the admin role on the pattern's namespace; an org admin for an\n                     org pattern, a platform admin for a global one\n  never-save sweep   the writer role on the pattern's namespace; an org admin for an\n                     org or a global pattern\n\n`--json` prints the operation's answer; for a dry run, what it read.\n\nExit 0 when a read or a dry run was printed, also an empty one, when a write was made\nand when a sweep finished, also one that matched nothing or left more to delete. Exit 1\nwhen the server refused the call or the call failed, when a dry run found no pattern\nwith the id, when nothing was removed and when a sweep did not finish. Exit 2 for a\nusage error, before any request.\n\nTwo things have no flag here and are sent with `loom call`. A pattern that must not sit\nin the shell history, or that starts with `-`, is read from a file:\n\n  loom call blacklist.add pattern=@FILE pattern_type=regex reason=... --namespace team\n\nThe org's switch for model calls is read and set with:\n\n  loom call org.model_calls\n  loom call org.set_model_calls enabled=false reason=...\n",
              "epilog": null,
              "formatter_class": "argparse:RawDescriptionHelpFormatter",
              "add_help": true,
@@ -48846,7 +48846,7 @@
             "sweep": {
              "prog": "loom guardrails never-save sweep",
              "usage": null,
-             "description": "`loom guardrails`: show, set and clear the extraction rules of an org or a namespace,\nand list, add, remove and sweep the patterns a namespace never saves.\n\n  loom guardrails rules show\n  loom guardrails rules show --namespace team\n  loom guardrails rules set --scope org --from rules.txt\n  loom guardrails rules set --scope org --from rules.txt --apply\n  loom guardrails rules set --scope namespace --namespace team --from - < rules.txt\n  loom guardrails rules set --scope namespace --namespace team --from - --apply < rules.txt\n  loom guardrails rules clear --scope namespace --namespace team\n  loom guardrails rules clear --scope namespace --namespace team --apply\n  loom guardrails never-save list --namespace team\n  loom guardrails never-save add \"sk-live-\" --namespace team --type substring \\\n      --reason \"Payment API keys\"\n  loom guardrails never-save add \"[0-9]{13,16}\" --namespace team --type regex --scope org \\\n      --reason \"Card numbers\"\n  loom guardrails never-save remove <pattern_id> --namespace team\n  loom guardrails never-save remove <pattern_id> --namespace team --apply\n  loom guardrails never-save sweep <pattern_id> --namespace team\n  loom guardrails never-save sweep <pattern_id> --namespace team --apply\n\nExtraction rules say in plain language what extraction never stores, in at most 4,096\ncharacters a scope. Every model call that turns text into memories follows the org's\nrules, then the ones added for its namespace. A namespace's rules cover that namespace\nonly, not its child collections: a rule for a subtree goes in the org's. Servers read a\nchange within their refresh interval.\n\n`rules show` prints the org's rules, who set them and the namespaces that add rules of\ntheir own; with `--namespace` it prints what that namespace runs under: the org's rules,\nthe ones added for it and both as extraction follows them. `rules set` replaces a\nscope's rules with the text of a file (`--from FILE`, or `--from -` for standard input)\nand `rules clear` removes them. Both name their scope: `--scope org`, or `--scope\nnamespace` with `--namespace`. Clearing a namespace's rules leaves the org's in force\nand frees the namespace's place under the server's cap on namespaces that hold rules.\n\nA never-save pattern refuses a write whose value matches it, as the value is stored:\n`--type substring` is plain text matched in any case (in a stored value its ASCII letters,\nin plain text every letter), `--type regex` an\nRE2 expression of at most 256 characters matched as written (`(?i)` ignores case). It\napplies to a namespace (the default), to every namespace of the org (`--scope org`) or to\nthe whole deployment (`--scope global`).\n\n`never-save list` prints every pattern that applies to the namespace, its own, the\norg's and the deployment's, newest first: the id, the type, the scope, how many writes\nit refused, who added it and the pattern, with the reason on the next line. `--scope`\nlists the patterns of one scope. `never-save add` writes at once and deletes nothing: it\nprints the sweep to run for what is already stored. `never-save remove` removes a\npattern, and writes that match are saved again. `never-save sweep` deletes every stored\nmemory the pattern matches: in the namespace for a namespace's pattern, in every\nnamespace of your org for an org's or a global one. The server cannot count them first,\nand when more match than one call takes the command says to run it again.\n`memory.restore` undoes a delete within 14 days once the pattern is removed: a restore\nis a write, and the server refuses it while a live pattern matches the value.\n\n`rules set`, `rules clear`, `never-save remove` and `never-save sweep` are dry runs\nuntil `--apply`: a dry run reads what the command would change, prints it and changes\nnothing.\n\nWho may run what (every write is audited):\n\n  rules show         an org admin; with --namespace also an admin of that namespace\n  rules set, clear   an org admin, for the org and for a namespace alike\n  never-save list    the viewer role on the namespace\n  never-save add     the writer role on the namespace; an org admin for --scope org,\n                     a platform admin for --scope global\n  never-save remove  the admin role on the pattern's namespace; an org admin for an\n                     org pattern, a platform admin for a global one\n  never-save sweep   the writer role on the pattern's namespace; an org admin for an\n                     org or a global pattern\n\n`--json` prints the operation's answer; for a dry run, what it read.\n\nExit 0 when a read or a dry run was printed, also an empty one, when a write was made\nand when a sweep finished, also one that matched nothing or left more to delete. Exit 1\nwhen the server refused the call or the call failed, when a dry run found no pattern\nwith the id, when nothing was removed and when a sweep did not finish. Exit 2 for a\nusage error, before any request.\n\nTwo things have no flag here and are sent with `loom call`. A pattern that must not sit\nin the shell history, or that starts with `-`, is read from a file:\n\n  loom call blacklist.add pattern=@FILE pattern_type=regex reason=... --namespace team\n\nThe org's switch for model calls is read and set with:\n\n  loom call org.model_calls\n  loom call org.set_model_calls enabled=false reason=...\n",
+             "description": "`loom guardrails`: show, set and clear the extraction rules of an org or a namespace,\nlist, add, remove and sweep the patterns a namespace never saves, and keep the org's\noutbound screen terms (`loom guardrails screen-terms`, whose own help says more).\n\n  loom guardrails rules show\n  loom guardrails rules show --namespace team\n  loom guardrails rules set --scope org --from rules.txt\n  loom guardrails rules set --scope org --from rules.txt --apply\n  loom guardrails rules set --scope namespace --namespace team --from - < rules.txt\n  loom guardrails rules set --scope namespace --namespace team --from - --apply < rules.txt\n  loom guardrails rules clear --scope namespace --namespace team\n  loom guardrails rules clear --scope namespace --namespace team --apply\n  loom guardrails never-save list --namespace team\n  loom guardrails never-save add \"sk-live-\" --namespace team --type substring \\\n      --reason \"Payment API keys\"\n  loom guardrails never-save add \"[0-9]{13,16}\" --namespace team --type regex --scope org \\\n      --reason \"Card numbers\"\n  loom guardrails never-save remove <pattern_id> --namespace team\n  loom guardrails never-save remove <pattern_id> --namespace team --apply\n  loom guardrails never-save sweep <pattern_id> --namespace team\n  loom guardrails never-save sweep <pattern_id> --namespace team --apply\n\nExtraction rules say in plain language what extraction never stores, in at most 4,096\ncharacters a scope. Every model call that turns text into memories follows the org's\nrules, then the ones added for its namespace. A namespace's rules cover that namespace\nonly, not its child collections: a rule for a subtree goes in the org's. Servers read a\nchange within their refresh interval.\n\n`rules show` prints the org's rules, who set them and the namespaces that add rules of\ntheir own; with `--namespace` it prints what that namespace runs under: the org's rules,\nthe ones added for it and both as extraction follows them. `rules set` replaces a\nscope's rules with the text of a file (`--from FILE`, or `--from -` for standard input)\nand `rules clear` removes them. Both name their scope: `--scope org`, or `--scope\nnamespace` with `--namespace`. Clearing a namespace's rules leaves the org's in force\nand frees the namespace's place under the server's cap on namespaces that hold rules.\n\nA never-save pattern refuses a write whose value matches it, as the value is stored:\n`--type substring` is plain text matched in any case (in a stored value its ASCII letters,\nin plain text every letter), `--type regex` an\nRE2 expression of at most 256 characters matched as written (`(?i)` ignores case). It\napplies to a namespace (the default), to every namespace of the org (`--scope org`) or to\nthe whole deployment (`--scope global`).\n\n`never-save list` prints every pattern that applies to the namespace, its own, the\norg's and the deployment's, newest first: the id, the type, the scope, how many writes\nit refused, who added it and the pattern, with the reason on the next line. `--scope`\nlists the patterns of one scope. `never-save add` writes at once and deletes nothing: it\nprints the sweep to run for what is already stored. `never-save remove` removes a\npattern, and writes that match are saved again. `never-save sweep` deletes every stored\nmemory the pattern matches: in the namespace for a namespace's pattern, in every\nnamespace of your org for an org's or a global one. The server cannot count them first,\nand when more match than one call takes the command says to run it again.\n`memory.restore` undoes a delete within 14 days once the pattern is removed: a restore\nis a write, and the server refuses it while a live pattern matches the value.\n\n`rules set`, `rules clear`, `never-save remove` and `never-save sweep` are dry runs\nuntil `--apply`: a dry run reads what the command would change, prints it and changes\nnothing.\n\nWho may run what (every write is audited):\n\n  rules show         an org admin; with --namespace also an admin of that namespace\n  rules set, clear   an org admin, for the org and for a namespace alike\n  never-save list    the viewer role on the namespace\n  never-save add     the writer role on the namespace; an org admin for --scope org,\n                     a platform admin for --scope global\n  never-save remove  the admin role on the pattern's namespace; an org admin for an\n                     org pattern, a platform admin for a global one\n  never-save sweep   the writer role on the pattern's namespace; an org admin for an\n                     org or a global pattern\n\n`--json` prints the operation's answer; for a dry run, what it read.\n\nExit 0 when a read or a dry run was printed, also an empty one, when a write was made\nand when a sweep finished, also one that matched nothing or left more to delete. Exit 1\nwhen the server refused the call or the call failed, when a dry run found no pattern\nwith the id, when nothing was removed and when a sweep did not finish. Exit 2 for a\nusage error, before any request.\n\nTwo things have no flag here and are sent with `loom call`. A pattern that must not sit\nin the shell history, or that starts with `-`, is read from a file:\n\n  loom call blacklist.add pattern=@FILE pattern_type=regex reason=... --namespace team\n\nThe org's switch for model calls is read and set with:\n\n  loom call org.model_calls\n  loom call org.set_model_calls enabled=false reason=...\n",
              "epilog": null,
              "formatter_class": "argparse:RawDescriptionHelpFormatter",
              "add_help": true,
@@ -49054,11 +49054,856 @@
            ]
           }
          ]
+        },
+        "screen-terms": {
+         "prog": "loom guardrails screen-terms",
+         "usage": null,
+         "description": "`loom guardrails screen-terms`: list and set the org's outbound screen terms and its\ndetectors' actions.\n\n  loom guardrails screen-terms list\n  loom guardrails screen-terms list --contains falcon\n  loom guardrails screen-terms list --file-format > terms.txt\n  loom guardrails screen-terms set --file terms.txt --dry-run\n  loom guardrails screen-terms set --file terms.txt\n  loom guardrails screen-terms add \"Project Falcon\" --action block\n  loom guardrails screen-terms add --file more-terms.txt\n  loom guardrails screen-terms remove \"Project Falcon\"\n  loom guardrails screen-terms detectors --phone block\n\nThe outbound screen checks an answer bound for an audience wider than its asker before\nit leaves: the email, phone and payment card detectors and the org's terms each find\nwhat to redact, or what blocks the whole answer. A term matches whole words, in any\ncase. Every action calls `content.screen_terms.list` (to read the list) or\n`content.screen_terms.set` (to change it), each an org admin's.\n\n`list` prints `term_id  action  author  created_at  term`, every page, then the\ndetectors' actions, the count and the list's revision. `--file-format` prints instead one\n`<action><TAB><term>` line a term, the form `set --file` reads, so `list --file-format >\nterms.txt` then `set --file terms.txt` sends nothing; it takes neither `--contains` nor\n`--json`.\n\n`set --file` makes the live list equal a reviewed file. The file holds one entry a line\n(blank lines and lines starting `#` skipped): `term`, which takes `--action` (default\nredact), or `<action><TAB><term>`. A term holds no control character, a tab included, and\nstarts and ends with a letter, a digit or an underscore, at most 256 characters. Every\nline is checked first: on any problem, each is printed with its line number and nothing\nis sent. Then the live list is read, and the terms it holds that the file does not are\nremoved and the file's terms it lacks, or holds with another action, are added: the\nremoves first, then the adds, at most 1,000 a call. `--dry-run` prints the change and\nsends nothing. A call that fails stops the command and says how many changes were sent;\nrunning `set` again sends the rest. Detector actions are left as they are.\n\n`add` adds one term, or with `--file` the entries of a file in `set`'s form, at most\n1,000 a call: a term the server refuses is named by its line, and a call that fails says\nhow many terms the calls before it sent. `remove` removes a term named by its text or its\n24-character id. `detectors` sets each detector's action, or prints them all with no flag.\n\nExit 0 when a read or a dry run was printed and when the list changed or already held\nwhat was asked. Exit 1 when the server refused a call or it failed, when a file holds a\nproblem and when `remove` found no such term. Exit 2 for a usage error, before any\nrequest.\n",
+         "epilog": null,
+         "formatter_class": "argparse:RawDescriptionHelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {},
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": [
+            "action"
+           ]
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [],
+           "dest": "action",
+           "action": "_SubParsersAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": "A...",
+           "type": null,
+           "required": true,
+           "help": null,
+           "metavar": null,
+           "subcommands": {
+            "list": {
+             "prog": "loom guardrails screen-terms list",
+             "usage": null,
+             "description": "`loom guardrails screen-terms`: list and set the org's outbound screen terms and its\ndetectors' actions.\n\n  loom guardrails screen-terms list\n  loom guardrails screen-terms list --contains falcon\n  loom guardrails screen-terms list --file-format > terms.txt\n  loom guardrails screen-terms set --file terms.txt --dry-run\n  loom guardrails screen-terms set --file terms.txt\n  loom guardrails screen-terms add \"Project Falcon\" --action block\n  loom guardrails screen-terms add --file more-terms.txt\n  loom guardrails screen-terms remove \"Project Falcon\"\n  loom guardrails screen-terms detectors --phone block\n\nThe outbound screen checks an answer bound for an audience wider than its asker before\nit leaves: the email, phone and payment card detectors and the org's terms each find\nwhat to redact, or what blocks the whole answer. A term matches whole words, in any\ncase. Every action calls `content.screen_terms.list` (to read the list) or\n`content.screen_terms.set` (to change it), each an org admin's.\n\n`list` prints `term_id  action  author  created_at  term`, every page, then the\ndetectors' actions, the count and the list's revision. `--file-format` prints instead one\n`<action><TAB><term>` line a term, the form `set --file` reads, so `list --file-format >\nterms.txt` then `set --file terms.txt` sends nothing; it takes neither `--contains` nor\n`--json`.\n\n`set --file` makes the live list equal a reviewed file. The file holds one entry a line\n(blank lines and lines starting `#` skipped): `term`, which takes `--action` (default\nredact), or `<action><TAB><term>`. A term holds no control character, a tab included, and\nstarts and ends with a letter, a digit or an underscore, at most 256 characters. Every\nline is checked first: on any problem, each is printed with its line number and nothing\nis sent. Then the live list is read, and the terms it holds that the file does not are\nremoved and the file's terms it lacks, or holds with another action, are added: the\nremoves first, then the adds, at most 1,000 a call. `--dry-run` prints the change and\nsends nothing. A call that fails stops the command and says how many changes were sent;\nrunning `set` again sends the rest. Detector actions are left as they are.\n\n`add` adds one term, or with `--file` the entries of a file in `set`'s form, at most\n1,000 a call: a term the server refuses is named by its line, and a call that fails says\nhow many terms the calls before it sent. `remove` removes a term named by its text or its\n24-character id. `detectors` sets each detector's action, or prints them all with no flag.\n\nExit 0 when a read or a dry run was printed and when the list changed or already held\nwhat was asked. Exit 1 when the server refused a call or it failed, when a file holds a\nproblem and when `remove` found no such term. Exit 2 for a usage error, before any\nrequest.\n",
+             "epilog": null,
+             "formatter_class": "argparse:RawDescriptionHelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "namespace": ""
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": []
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "json",
+                "org",
+                "server",
+                "profile",
+                "contains",
+                "file_format"
+               ]
+              }
+             ],
+             "mutually_exclusive": [],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--json"
+               ],
+               "dest": "json",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "print the operation's answer",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "its org (default: the token's)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--server"
+               ],
+               "dest": "server",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "credentials profile (default: LOOM_PROFILE or 'default')",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--contains"
+               ],
+               "dest": "contains",
+               "action": "_StoreAction",
+               "default": "",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "only terms holding TEXT",
+               "metavar": "TEXT"
+              },
+              {
+               "option_strings": [
+                "--file-format"
+               ],
+               "dest": "file_format",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "one <action><TAB><term> line a term",
+               "metavar": null
+              }
+             ]
+            },
+            "set": {
+             "prog": "loom guardrails screen-terms set",
+             "usage": null,
+             "description": "`loom guardrails screen-terms`: list and set the org's outbound screen terms and its\ndetectors' actions.\n\n  loom guardrails screen-terms list\n  loom guardrails screen-terms list --contains falcon\n  loom guardrails screen-terms list --file-format > terms.txt\n  loom guardrails screen-terms set --file terms.txt --dry-run\n  loom guardrails screen-terms set --file terms.txt\n  loom guardrails screen-terms add \"Project Falcon\" --action block\n  loom guardrails screen-terms add --file more-terms.txt\n  loom guardrails screen-terms remove \"Project Falcon\"\n  loom guardrails screen-terms detectors --phone block\n\nThe outbound screen checks an answer bound for an audience wider than its asker before\nit leaves: the email, phone and payment card detectors and the org's terms each find\nwhat to redact, or what blocks the whole answer. A term matches whole words, in any\ncase. Every action calls `content.screen_terms.list` (to read the list) or\n`content.screen_terms.set` (to change it), each an org admin's.\n\n`list` prints `term_id  action  author  created_at  term`, every page, then the\ndetectors' actions, the count and the list's revision. `--file-format` prints instead one\n`<action><TAB><term>` line a term, the form `set --file` reads, so `list --file-format >\nterms.txt` then `set --file terms.txt` sends nothing; it takes neither `--contains` nor\n`--json`.\n\n`set --file` makes the live list equal a reviewed file. The file holds one entry a line\n(blank lines and lines starting `#` skipped): `term`, which takes `--action` (default\nredact), or `<action><TAB><term>`. A term holds no control character, a tab included, and\nstarts and ends with a letter, a digit or an underscore, at most 256 characters. Every\nline is checked first: on any problem, each is printed with its line number and nothing\nis sent. Then the live list is read, and the terms it holds that the file does not are\nremoved and the file's terms it lacks, or holds with another action, are added: the\nremoves first, then the adds, at most 1,000 a call. `--dry-run` prints the change and\nsends nothing. A call that fails stops the command and says how many changes were sent;\nrunning `set` again sends the rest. Detector actions are left as they are.\n\n`add` adds one term, or with `--file` the entries of a file in `set`'s form, at most\n1,000 a call: a term the server refuses is named by its line, and a call that fails says\nhow many terms the calls before it sent. `remove` removes a term named by its text or its\n24-character id. `detectors` sets each detector's action, or prints them all with no flag.\n\nExit 0 when a read or a dry run was printed and when the list changed or already held\nwhat was asked. Exit 1 when the server refused a call or it failed, when a file holds a\nproblem and when `remove` found no such term. Exit 2 for a usage error, before any\nrequest.\n",
+             "epilog": null,
+             "formatter_class": "argparse:RawDescriptionHelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "namespace": ""
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": []
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "json",
+                "org",
+                "server",
+                "profile",
+                "file",
+                "term_action",
+                "dry_run"
+               ]
+              }
+             ],
+             "mutually_exclusive": [],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--json"
+               ],
+               "dest": "json",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "print the operation's answer",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "its org (default: the token's)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--server"
+               ],
+               "dest": "server",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "credentials profile (default: LOOM_PROFILE or 'default')",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--file"
+               ],
+               "dest": "file",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "the reviewed term file",
+               "metavar": "PATH"
+              },
+              {
+               "option_strings": [
+                "--action"
+               ],
+               "dest": "term_action",
+               "action": "_StoreAction",
+               "default": "redact",
+               "const": null,
+               "choices": [
+                "redact",
+                "block"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "the action of a term given without one (default: redact)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--dry-run"
+               ],
+               "dest": "dry_run",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "print the change, send nothing",
+               "metavar": null
+              }
+             ]
+            },
+            "add": {
+             "prog": "loom guardrails screen-terms add",
+             "usage": null,
+             "description": "`loom guardrails screen-terms`: list and set the org's outbound screen terms and its\ndetectors' actions.\n\n  loom guardrails screen-terms list\n  loom guardrails screen-terms list --contains falcon\n  loom guardrails screen-terms list --file-format > terms.txt\n  loom guardrails screen-terms set --file terms.txt --dry-run\n  loom guardrails screen-terms set --file terms.txt\n  loom guardrails screen-terms add \"Project Falcon\" --action block\n  loom guardrails screen-terms add --file more-terms.txt\n  loom guardrails screen-terms remove \"Project Falcon\"\n  loom guardrails screen-terms detectors --phone block\n\nThe outbound screen checks an answer bound for an audience wider than its asker before\nit leaves: the email, phone and payment card detectors and the org's terms each find\nwhat to redact, or what blocks the whole answer. A term matches whole words, in any\ncase. Every action calls `content.screen_terms.list` (to read the list) or\n`content.screen_terms.set` (to change it), each an org admin's.\n\n`list` prints `term_id  action  author  created_at  term`, every page, then the\ndetectors' actions, the count and the list's revision. `--file-format` prints instead one\n`<action><TAB><term>` line a term, the form `set --file` reads, so `list --file-format >\nterms.txt` then `set --file terms.txt` sends nothing; it takes neither `--contains` nor\n`--json`.\n\n`set --file` makes the live list equal a reviewed file. The file holds one entry a line\n(blank lines and lines starting `#` skipped): `term`, which takes `--action` (default\nredact), or `<action><TAB><term>`. A term holds no control character, a tab included, and\nstarts and ends with a letter, a digit or an underscore, at most 256 characters. Every\nline is checked first: on any problem, each is printed with its line number and nothing\nis sent. Then the live list is read, and the terms it holds that the file does not are\nremoved and the file's terms it lacks, or holds with another action, are added: the\nremoves first, then the adds, at most 1,000 a call. `--dry-run` prints the change and\nsends nothing. A call that fails stops the command and says how many changes were sent;\nrunning `set` again sends the rest. Detector actions are left as they are.\n\n`add` adds one term, or with `--file` the entries of a file in `set`'s form, at most\n1,000 a call: a term the server refuses is named by its line, and a call that fails says\nhow many terms the calls before it sent. `remove` removes a term named by its text or its\n24-character id. `detectors` sets each detector's action, or prints them all with no flag.\n\nExit 0 when a read or a dry run was printed and when the list changed or already held\nwhat was asked. Exit 1 when the server refused a call or it failed, when a file holds a\nproblem and when `remove` found no such term. Exit 2 for a usage error, before any\nrequest.\n",
+             "epilog": null,
+             "formatter_class": "argparse:RawDescriptionHelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "namespace": ""
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": [
+                "term"
+               ]
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "json",
+                "org",
+                "server",
+                "profile",
+                "file",
+                "term_action"
+               ]
+              }
+             ],
+             "mutually_exclusive": [],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--json"
+               ],
+               "dest": "json",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "print the operation's answer",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "its org (default: the token's)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--server"
+               ],
+               "dest": "server",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "credentials profile (default: LOOM_PROFILE or 'default')",
+               "metavar": null
+              },
+              {
+               "option_strings": [],
+               "dest": "term",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": "?",
+               "type": null,
+               "required": false,
+               "help": "the term to add",
+               "metavar": "TERM"
+              },
+              {
+               "option_strings": [
+                "--file"
+               ],
+               "dest": "file",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "a file of terms in set's form",
+               "metavar": "PATH"
+              },
+              {
+               "option_strings": [
+                "--action"
+               ],
+               "dest": "term_action",
+               "action": "_StoreAction",
+               "default": "redact",
+               "const": null,
+               "choices": [
+                "redact",
+                "block"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "the action of a term given without one (default: redact)",
+               "metavar": null
+              }
+             ]
+            },
+            "remove": {
+             "prog": "loom guardrails screen-terms remove",
+             "usage": null,
+             "description": "`loom guardrails screen-terms`: list and set the org's outbound screen terms and its\ndetectors' actions.\n\n  loom guardrails screen-terms list\n  loom guardrails screen-terms list --contains falcon\n  loom guardrails screen-terms list --file-format > terms.txt\n  loom guardrails screen-terms set --file terms.txt --dry-run\n  loom guardrails screen-terms set --file terms.txt\n  loom guardrails screen-terms add \"Project Falcon\" --action block\n  loom guardrails screen-terms add --file more-terms.txt\n  loom guardrails screen-terms remove \"Project Falcon\"\n  loom guardrails screen-terms detectors --phone block\n\nThe outbound screen checks an answer bound for an audience wider than its asker before\nit leaves: the email, phone and payment card detectors and the org's terms each find\nwhat to redact, or what blocks the whole answer. A term matches whole words, in any\ncase. Every action calls `content.screen_terms.list` (to read the list) or\n`content.screen_terms.set` (to change it), each an org admin's.\n\n`list` prints `term_id  action  author  created_at  term`, every page, then the\ndetectors' actions, the count and the list's revision. `--file-format` prints instead one\n`<action><TAB><term>` line a term, the form `set --file` reads, so `list --file-format >\nterms.txt` then `set --file terms.txt` sends nothing; it takes neither `--contains` nor\n`--json`.\n\n`set --file` makes the live list equal a reviewed file. The file holds one entry a line\n(blank lines and lines starting `#` skipped): `term`, which takes `--action` (default\nredact), or `<action><TAB><term>`. A term holds no control character, a tab included, and\nstarts and ends with a letter, a digit or an underscore, at most 256 characters. Every\nline is checked first: on any problem, each is printed with its line number and nothing\nis sent. Then the live list is read, and the terms it holds that the file does not are\nremoved and the file's terms it lacks, or holds with another action, are added: the\nremoves first, then the adds, at most 1,000 a call. `--dry-run` prints the change and\nsends nothing. A call that fails stops the command and says how many changes were sent;\nrunning `set` again sends the rest. Detector actions are left as they are.\n\n`add` adds one term, or with `--file` the entries of a file in `set`'s form, at most\n1,000 a call: a term the server refuses is named by its line, and a call that fails says\nhow many terms the calls before it sent. `remove` removes a term named by its text or its\n24-character id. `detectors` sets each detector's action, or prints them all with no flag.\n\nExit 0 when a read or a dry run was printed and when the list changed or already held\nwhat was asked. Exit 1 when the server refused a call or it failed, when a file holds a\nproblem and when `remove` found no such term. Exit 2 for a usage error, before any\nrequest.\n",
+             "epilog": null,
+             "formatter_class": "argparse:RawDescriptionHelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "namespace": ""
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": [
+                "term"
+               ]
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "json",
+                "org",
+                "server",
+                "profile"
+               ]
+              }
+             ],
+             "mutually_exclusive": [],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--json"
+               ],
+               "dest": "json",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "print the operation's answer",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "its org (default: the token's)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--server"
+               ],
+               "dest": "server",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "credentials profile (default: LOOM_PROFILE or 'default')",
+               "metavar": null
+              },
+              {
+               "option_strings": [],
+               "dest": "term",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "the term, or its 24-character id",
+               "metavar": "TERM_OR_ID"
+              }
+             ]
+            },
+            "detectors": {
+             "prog": "loom guardrails screen-terms detectors",
+             "usage": null,
+             "description": "`loom guardrails screen-terms`: list and set the org's outbound screen terms and its\ndetectors' actions.\n\n  loom guardrails screen-terms list\n  loom guardrails screen-terms list --contains falcon\n  loom guardrails screen-terms list --file-format > terms.txt\n  loom guardrails screen-terms set --file terms.txt --dry-run\n  loom guardrails screen-terms set --file terms.txt\n  loom guardrails screen-terms add \"Project Falcon\" --action block\n  loom guardrails screen-terms add --file more-terms.txt\n  loom guardrails screen-terms remove \"Project Falcon\"\n  loom guardrails screen-terms detectors --phone block\n\nThe outbound screen checks an answer bound for an audience wider than its asker before\nit leaves: the email, phone and payment card detectors and the org's terms each find\nwhat to redact, or what blocks the whole answer. A term matches whole words, in any\ncase. Every action calls `content.screen_terms.list` (to read the list) or\n`content.screen_terms.set` (to change it), each an org admin's.\n\n`list` prints `term_id  action  author  created_at  term`, every page, then the\ndetectors' actions, the count and the list's revision. `--file-format` prints instead one\n`<action><TAB><term>` line a term, the form `set --file` reads, so `list --file-format >\nterms.txt` then `set --file terms.txt` sends nothing; it takes neither `--contains` nor\n`--json`.\n\n`set --file` makes the live list equal a reviewed file. The file holds one entry a line\n(blank lines and lines starting `#` skipped): `term`, which takes `--action` (default\nredact), or `<action><TAB><term>`. A term holds no control character, a tab included, and\nstarts and ends with a letter, a digit or an underscore, at most 256 characters. Every\nline is checked first: on any problem, each is printed with its line number and nothing\nis sent. Then the live list is read, and the terms it holds that the file does not are\nremoved and the file's terms it lacks, or holds with another action, are added: the\nremoves first, then the adds, at most 1,000 a call. `--dry-run` prints the change and\nsends nothing. A call that fails stops the command and says how many changes were sent;\nrunning `set` again sends the rest. Detector actions are left as they are.\n\n`add` adds one term, or with `--file` the entries of a file in `set`'s form, at most\n1,000 a call: a term the server refuses is named by its line, and a call that fails says\nhow many terms the calls before it sent. `remove` removes a term named by its text or its\n24-character id. `detectors` sets each detector's action, or prints them all with no flag.\n\nExit 0 when a read or a dry run was printed and when the list changed or already held\nwhat was asked. Exit 1 when the server refused a call or it failed, when a file holds a\nproblem and when `remove` found no such term. Exit 2 for a usage error, before any\nrequest.\n",
+             "epilog": null,
+             "formatter_class": "argparse:RawDescriptionHelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "namespace": ""
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": []
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "json",
+                "org",
+                "server",
+                "profile",
+                "email",
+                "phone",
+                "card"
+               ]
+              }
+             ],
+             "mutually_exclusive": [],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--json"
+               ],
+               "dest": "json",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "print the operation's answer",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "its org (default: the token's)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--server"
+               ],
+               "dest": "server",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "credentials profile (default: LOOM_PROFILE or 'default')",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--email"
+               ],
+               "dest": "email",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "redact",
+                "block"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "the email detector's action",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--phone"
+               ],
+               "dest": "phone",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "redact",
+                "block"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "the phone detector's action",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--card"
+               ],
+               "dest": "card",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "redact",
+                "block"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "the card detector's action",
+               "metavar": null
+              }
+             ]
+            }
+           },
+           "aliases_of": {
+            "list": "loom guardrails screen-terms list",
+            "set": "loom guardrails screen-terms set",
+            "add": "loom guardrails screen-terms add",
+            "remove": "loom guardrails screen-terms remove",
+            "detectors": "loom guardrails screen-terms detectors"
+           },
+           "choices_help": [
+            {
+             "dest": "list",
+             "help": "the org's terms, every page, and the detectors",
+             "metavar": "list"
+            },
+            {
+             "dest": "set",
+             "help": "make the live list equal a file",
+             "metavar": "set"
+            },
+            {
+             "dest": "add",
+             "help": "add a term, or the terms of a file",
+             "metavar": "add"
+            },
+            {
+             "dest": "remove",
+             "help": "remove a term",
+             "metavar": "remove"
+            },
+            {
+             "dest": "detectors",
+             "help": "set or print each detector's action",
+             "metavar": "detectors"
+            }
+           ]
+          }
+         ]
         }
        },
        "aliases_of": {
         "rules": "loom guardrails rules",
-        "never-save": "loom guardrails never-save"
+        "never-save": "loom guardrails never-save",
+        "screen-terms": "loom guardrails screen-terms"
        },
        "choices_help": [
         {
@@ -49070,6 +49915,11 @@
          "dest": "never-save",
          "help": "list, add, remove and sweep never-save patterns",
          "metavar": "never-save"
+        },
+        {
+         "dest": "screen-terms",
+         "help": "list and set the outbound screen's terms and detector actions",
+         "metavar": "screen-terms"
         }
        ]
       }
@@ -85709,7 +86559,7 @@
     },
     {
      "dest": "guardrails",
-     "help": "Show, set and clear the extraction rules of an org or a namespace, and list, add, remove and sweep the patterns a namespace never saves (`loom guardrails --help`).",
+     "help": "Show, set and clear the extraction rules of an org or a namespace, list, add, remove and sweep the patterns a namespace never saves, and keep outbound screen terms (`loom guardrails --help`).",
      "metavar": "guardrails"
     },
     {

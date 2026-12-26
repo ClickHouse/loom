@@ -165,6 +165,9 @@ OpName = Literal[
     "connection.disconnect",
     "connection.list",
     "consolidations.list",
+    "content.screen",
+    "content.screen_terms.list",
+    "content.screen_terms.set",
     "context.fetch",
     "context.offload",
     "context.pack",
@@ -791,6 +794,9 @@ OP_NAMES: tuple[str, ...] = (
     "connection.disconnect",
     "connection.list",
     "consolidations.list",
+    "content.screen",
+    "content.screen_terms.list",
+    "content.screen_terms.set",
     "context.fetch",
     "context.offload",
     "context.pack",
@@ -2572,6 +2578,42 @@ OPS: dict[str, OpSpec] = {
         False,
         True,
         every_agent=True,
+    ),
+    "content.screen": OpSpec(
+        "content.screen",
+        "ContentScreenInput",
+        "ContentScreenBody",
+        "ContentScreenOutput",
+        True,
+        "viewer",
+        "experimental",
+        2500,
+        False,
+        True,
+    ),
+    "content.screen_terms.list": OpSpec(
+        "content.screen_terms.list",
+        "ContentScreenTermsListInput",
+        "ContentScreenTermsListBody",
+        "ContentScreenTermsListOutput",
+        True,
+        "org_admin",
+        "experimental",
+        500,
+        False,
+        False,
+    ),
+    "content.screen_terms.set": OpSpec(
+        "content.screen_terms.set",
+        "ContentScreenTermsSetInput",
+        "ContentScreenTermsSetBody",
+        "ContentScreenTermsSetOutput",
+        True,
+        "org_admin",
+        "experimental",
+        2000,
+        True,
+        False,
     ),
     "context.fetch": OpSpec(
         "context.fetch",
@@ -9966,6 +10008,7 @@ MCP_TOOL_OPS: dict[str, str] = {
     "loom_connection_disconnect": "connection.disconnect",
     "loom_connection_list": "connection.list",
     "loom_consolidations_list": "consolidations.list",
+    "loom_content_screen": "content.screen",
     "loom_context_fetch": "context.fetch",
     "loom_context_offload": "context.offload",
     "loom_context_pack": "context.pack",
@@ -10666,6 +10709,7 @@ class AssistantAskOutput(TypedDict, total=False):
     namespaces_read: NotRequired[Optional[list[str]]]
     namespaces_unread_count: NotRequired[Optional[int]]
     live: NotRequired[Optional[bool]]
+    screen_withheld: NotRequired[Literal["", "block", "unavailable"]]
 
 
 class AssistantCitation(TypedDict, total=False):
@@ -10973,6 +11017,7 @@ class ChartDropped(TypedDict, total=False):
             "too_many_series",
             "too_many_charts",
             "rows_cut",
+            "screened",
         ]
     ]
 
@@ -17543,6 +17588,105 @@ class ConsolidationRunRow(TypedDict, total=False):
     status: Required[str]
     failure_reason: Required[str]
     ran_at: Required[str]
+
+
+class ContentScreenInput(TypedDict, total=False):
+    "Check text a host is about to post where more people than the caller read it: what to"
+
+    reply_chars: NotRequired[Optional[int]]
+    org: Required[str]
+    namespace: Required[str]
+    text: Required[str]
+    destination: NotRequired[str]
+
+
+class ContentScreenBody(TypedDict, total=False):
+    "Check text a host is about to post where more people than the caller read it: what to"
+
+    reply_chars: NotRequired[Optional[int]]
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    text: Required[str]
+    destination: NotRequired[str]
+
+
+class ContentScreenOutput(TypedDict, total=False):
+    verdict: Required[Literal["pass", "redact", "block"]]
+    screened: Required[bool]
+    spans: NotRequired[list["ScreenSpan"]]
+    redacted: NotRequired[str]
+    revision: NotRequired[str]
+    enabled: Required[bool]
+
+
+class ScreenSpan(TypedDict, total=False):
+    start: Required[int]
+    end: Required[int]
+    kind: Required[Literal["email", "phone", "card", "term", "classifier"]]
+
+
+class ContentScreenTermsListInput(TypedDict, total=False):
+    "List the org's outbound screen terms by id, a page at a time, with each detector's"
+
+    org: Required[str]
+    after: NotRequired[str]
+    limit: NotRequired[int]
+    contains: NotRequired[str]
+
+
+class ContentScreenTermsListBody(TypedDict, total=False):
+    "List the org's outbound screen terms by id, a page at a time, with each detector's"
+
+    org: NotRequired[str]
+    after: NotRequired[str]
+    limit: NotRequired[int]
+    contains: NotRequired[str]
+
+
+class ContentScreenTermsListOutput(TypedDict, total=False):
+    terms: NotRequired[list["ScreenTermOut"]]
+    detectors: NotRequired[dict[str, Literal["redact", "block"]]]
+    count: Required[int]
+    revision: Required[str]
+    next_after: NotRequired[str]
+
+
+class ScreenTermOut(TypedDict, total=False):
+    term_id: Required[str]
+    term: Required[str]
+    action: Required[Literal["redact", "block"]]
+    author: Required[str]
+    created_at: Required[str]  # date-time as ISO-8601 text
+
+
+class ContentScreenTermsSetInput(TypedDict, total=False):
+    "Change the org's outbound screen terms and each detector's action: add a term, give"
+
+    org: Required[str]
+    add: NotRequired[list["ScreenTermIn"]]
+    remove: NotRequired[list[str]]
+    detectors: NotRequired[dict[str, Literal["redact", "block"]]]
+
+
+class ScreenTermIn(TypedDict, total=False):
+    term: Required[str]
+    action: NotRequired[Literal["redact", "block"]]
+
+
+class ContentScreenTermsSetBody(TypedDict, total=False):
+    "Change the org's outbound screen terms and each detector's action: add a term, give"
+
+    org: NotRequired[str]
+    add: NotRequired[list["ScreenTermIn"]]
+    remove: NotRequired[list[str]]
+    detectors: NotRequired[dict[str, Literal["redact", "block"]]]
+
+
+class ContentScreenTermsSetOutput(TypedDict, total=False):
+    added: Required[int]
+    removed: Required[int]
+    count: Required[int]
+    revision: Required[str]
 
 
 class ContextFetchInput(TypedDict, total=False):
