@@ -762,8 +762,9 @@ def _handler_starts(op: Operation, input_obj: Any) -> Iterator[None]:
 
 def gate_unavailable(req_id: Any, op_name: str, error: LoomServerError) -> dict[str, Any]:
     """A gate's 503 before the handler ran (an unread proof, a failed rate limiter, an
-    unread bot row or bot spend, a private save during an update): the named JSON-RPC error
-    a 5xx gets. No handler ran, so it stays retryable on an op that is not idempotent."""
+    unread bot row or bot spend, a private save during an update, a cell that cannot tell
+    whether it holds the caller's org): the named JSON-RPC error a 5xx gets. No handler
+    ran, so it stays retryable on an op that is not idempotent."""
     failure = server_failure(error)
     assert failure is not None  # a 5xx that carries its code
     text = f"{op_name} did not run. {refusal_text(failure)}"
@@ -1150,7 +1151,8 @@ async def _another_cells_org(
     call as a validation failure. A call acting in another org is the op gate's to check.
     As at the gate (`tenancy.acted_for_and_held`), the subject the token acts for is checked
     first: a refused one gets the gate's refusal, and learns nothing of where the org is
-    placed, nor places or records it."""
+    placed, nor places or records it. A check the cell cannot make is the error a gate's
+    503 gets (`gate_unavailable`)."""
     from server.settings import settings
 
     if auth is None or not settings.cell:
@@ -1172,9 +1174,14 @@ async def _another_cells_org(
         emit_token_refusal(op.name, auth, error_code=e.code, org=org)
         return _ok(req_id, refusal_result(e))
     except LoomServerError as e:
-        # The cell could not tell (a 503): counted against the server, then raised.
-        emit_token_refusal(op.name, auth, error_code=e.code, org=org, server_fault=True)
-        raise
+        # The cell could not tell (a 503): counted against the server, and answered as the
+        # error a gate's 503 gets, so a batch keeps its other answers. A 4xx no arm above
+        # names is the caller's to fix, and a tool error.
+        failed = e.status_code >= 500
+        emit_token_refusal(op.name, auth, error_code=e.code, org=org, server_fault=failed)
+        if not failed:
+            return _ok(req_id, refusal_result(e))
+        return gate_unavailable(req_id, op.name, e)
     return None
 
 
