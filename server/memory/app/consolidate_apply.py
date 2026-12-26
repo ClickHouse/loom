@@ -262,6 +262,7 @@ async def _write(
         input,
         cluster,
         canonical_key=canonical_key,
+        canonical_sha256=str(canonical_row.get("content_sha256") or ""),
         now_naive=now,
         namespace=canonical_row["namespace"],
     )
@@ -329,20 +330,28 @@ async def _finish(
         return _answer(sent, SKIPPED, CHECKS_REQUIRED)
     left.sort(key=lambda r: r["created_at"])
     cluster = list(left)
-    if any(m.memory_id == holder for m in sent.members):
+    if (kept_member := next((m for m in sent.members if m.memory_id == holder), None)) is not None:
         # The row the summary was written over, so its retirement finishes as the first
-        # call's would: the replaced value's chunks go, the row stays.
+        # call's would: the replaced value's chunks go, the row stays. Keep the previewed
+        # pre-merge content_sha256 so `_carry_forward_allowlist` can rebind valid
+        # hash-bound approvals on the canonical key to `summary.content_sha256`.
         cluster.append(
             {
                 "memory_id": holder,
                 "memory_key": canonical_key,
                 "namespace": summary.namespace,
                 "session_id": consolidate._CANONICAL_SESSION,
-                "content_sha256": summary.content_sha256,
+                "content_sha256": kept_member.content_sha256 or summary.content_sha256,
             }
         )
     retired = await consolidate._retire_merged(
-        ch, input, cluster, canonical_key=canonical_key, now_naive=now, namespace=summary.namespace
+        ch,
+        input,
+        cluster,
+        canonical_key=canonical_key,
+        canonical_sha256=str(summary.content_sha256 or ""),
+        now_naive=now,
+        namespace=summary.namespace,
     )
     await _record(
         ch,
