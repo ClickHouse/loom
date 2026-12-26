@@ -2577,8 +2577,9 @@ command itself; neither is edited by hand.
 
 `bench/decision_strata.py` scores decision mining per origin against gold decisions matched
 by quote position ([method](./methodology.md#decision-strata)). Its free commands need no
-server; `bench/fixtures/decision_strata/` is a small example set with two items per origin,
-and the default `--dataset`:
+server. The default `--dataset` is the public stratum in `bench/datasets/decision_strata/`;
+`bench/fixtures/decision_strata/` is a small example set with two items per origin that the
+unit tests run:
 
 ```bash
 make bench-decision-strata-check
@@ -2592,9 +2593,9 @@ verified with no `by` key) and exits 1 on any; a field it does not know, a licen
 than `synthetic` with no `attribution`, or a meeting speaker that a WebVTT voice tag cannot
 carry as it is (over 80 characters, an angle bracket, a run of whitespace), stops it at
 that file and line. Two counts are for a set meant to gate a release, and the example set
-holds too few to pass either. `check --dataset DIR --minimum N` checks the dataset's
-coverage: per origin, all five included, N gold decisions of any provenance, 30 of them
-naming an owner, and 30 same-decision item pairs. `check --dataset DIR --scored` counts
+holds too few to pass either. `check --minimum N` checks the dataset's coverage: per origin,
+all five included, N gold decisions of any provenance, 30 of them naming an owner, and 30
+same-decision item pairs; the make target passes `--minimum 100`. `check --scored` counts
 what a run scores: on each origin a run loads, 100 person-verified gold decisions, 30 of
 them naming an owner, and 30 same-decision item pairs between items a run loads, which may
 join through an item it does not load. `run` without `--paid` prints the plan (items and
@@ -3374,11 +3375,13 @@ The tests are in `tests/unit/test_bench_agent_command.py`.
 ## Datasets
 
 The repository commits only data written for it: two synthetic memory sets, a labelled set
-of replaced decisions, fixtures under `bench/fixtures/`, the skill-eval tasks and replays,
-the judge rubric and the `code.ask` cache pairs. **Nothing third-party is committed.**
-`bench/datasets/` has its own `.gitignore` that keeps only those three sets and the numbers
-scored on the labelled one; downloads go there or wherever `--dataset` / `--data` /
-`--data-dir` points. `tests/unit/test_public_copy.py` skips paths with a `datasets` segment.
+of replaced decisions, the public decision stratum, fixtures under `bench/fixtures/`, the
+skill-eval tasks and replays, the judge rubric and the `code.ask` cache pairs. **Nothing
+third-party is committed.** `bench/datasets/` has its own `.gitignore` that keeps only those
+four sets and the numbers scored on the labelled one; downloads go there or wherever
+`--dataset` / `--data` / `--data-dir` points. `tests/unit/test_public_copy.py` skips paths
+with a `datasets` segment, so `tests/unit/test_decision_strata_gold.py` runs its checker on
+the decision stratum.
 
 ### In-house datasets and fixtures
 
@@ -3387,6 +3390,7 @@ scored on the labelled one; downloads go there or wherever `--dataset` / `--data
 | `bench/datasets/synthetic_memory_qa.json`                                        | 5 conversations, 15 questions                                                   | `quality.py`, `make bench-quality-gate`                                 | Invented conversations; no third-party text, no real person                                               |
 | `bench/datasets/memory_degradation.json`                                         | 60 facts with 4 distractors each, 240 unrelated facts, 12 replaced decisions    | `memory_degradation.py`                                                 | Hand-written commands and rules of made-up repositories; no real person                                   |
 | `bench/datasets/names_replaced.json`                                             | 80 cases, 480 labelled notes                                                    | `names_replaced.py`                                                     | Hand-written; 20 cases restate a public decision record, linked in `source`; no person is named           |
+| `bench/datasets/decision_strata/`                                                | 232 items in five origins, 670 gold decisions                                   | `decision_strata.py`, `make bench-decision-strata-check`                | Invented company, written with AI assistance; every gold row unverified until a person reads it           |
 | `bench/fixtures/extraction_regressions.json`                                     | 19 cases (`id`, `messages`, `expected`)                                         | `extraction_eval.py`, `make bench-algorithm-gate`                       | Hand-written regressions; a `_note` names the failure class                                               |
 | `bench/fixtures/graph_regressions.json`                                          | 2 cases (`messages`, `expected_triples`, `as_of`)                               | `graph_eval.py`, `make bench-algorithm-gate`                            | Hand-written                                                                                              |
 | `bench/fixtures/capture_precision.json`                                          | 78 cases in 7 classes, 98 sessions, 110 labelled items                          | `capture_precision.py`, `make bench-capture-precision`                  | Hand-written coding sessions; fictional code, no real person                                              |

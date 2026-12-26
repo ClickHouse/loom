@@ -21865,6 +21865,18 @@ in ClickHouse as before.
      `tests/unit/test_vector_index_retention.py` that the build names the migration that
      adds the columns, and the mixed-version gate does not check this rule.
 
+899. **A commit that waits on a full dependents scan record fails with its own kind** (no
+     migration, no wire change). N records the wait in the ingest tier's health record as
+     kind `dependents_backlog` with its fix, and `code.index_status` warns of it; N-1
+     records the same wait as kind `unknown` with the error `RuntimeError`. N-1 counts N's
+     record as `unknown` (shared) in its fleet gauges. Its `code.index_status` and
+     `code.repos` show the fix N stored, and its `code.index_status` does not warn, while
+     its `code_tier_failing` problem (`/v1/health`, the dashboard, `loom doctor`) builds the
+     fix again from the kind, so it shows the unknown kind's fix with `dependents_backlog`
+     as the reason. N's next failing pass writes the kind again over N-1's. A rollback needs
+     no step. `tests/unit/test_code_tier_health.py` and `tests/unit/test_code_status_ops.py`
+     check N's side; the mixed-version gate does not check this rule.
+
 899. **A worker turn's uploads in batches** (`knowledge.source.worker.put_batch`;
      `put_batch` in the `server_features` of every `knowledge.source.worker.claim`
      answer; no migration). The op is new: N-1 answers it 404 as an op it does not
