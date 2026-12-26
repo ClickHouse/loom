@@ -27,6 +27,7 @@ from server.assistant.app import routes, runtime, tools
 from server.assistant.domain.answer_set import AnswerSet
 from server.auth import reach
 from server.core.errors import LoomServerError
+from server.live.domain.model import Operation
 from server.llm import agent as model
 from server.llm import agent_http
 from server.llm.billing import Usage
@@ -62,6 +63,8 @@ class ScriptedModel:
     def __init__(self, turns: Sequence[Turn | str]) -> None:
         self.turns = [Turn(text=t) if isinstance(t, str) else t for t in turns]
         self.requests: list[list[dict[str, Any]]] = []
+        # The names of the tools each request offered.
+        self.offered: list[list[str]] = []
 
     async def stream(
         self,
@@ -70,8 +73,9 @@ class ScriptedModel:
         max_tokens: int,
         turn: model.Turn,
     ) -> AsyncGenerator[str]:
-        del tools, max_tokens
+        del max_tokens
         self.requests.append(messages)
+        self.offered.append([t["function"]["name"] for t in tools])
         step = self.turns[len(self.requests) - 1]
         if step.stall:
             await asyncio.sleep(step.stall)
@@ -155,6 +159,7 @@ def run_answer(
     answer_set: AnswerSet | None = None,
     answer_reach: reach.Reach | None = None,
     history: Sequence[Mapping[str, Any]] = (),
+    live_operations: Mapping[str, Operation] | None = None,
     **overrides: Any,
 ) -> tuple[runtime.Answer, list[Any]]:
     """Stream one answer to `question` through the runtime: the model plays `turns`, or
@@ -166,10 +171,10 @@ def run_answer(
     the scripted route sends document reads as search results, as a route of
     `SEARCH_RESULT_PROVIDERS` does. `options` are the request's, `ticket` the admitted
     answer's (by default one of its own over `answer_set`, its home namespace first, or
-    `acme-handbook` alone, under the request's reach `answer_reach`), and `history` the
-    messages sent before the question. Returns
-    the answer and the events a client reads, decoded, a failure ending them as the
-    route's error event."""
+    `acme-handbook` alone, under the request's reach `answer_reach`, offering `live.query`
+    over `live_operations`, by address, when there are any), and `history` the messages
+    sent before the question. Returns the answer and the events a client reads, decoded,
+    a failure ending them as the route's error event."""
     if (turns is None) == (agent_model is None):
         raise TypeError("run_answer takes turns or agent_model, one of them")
     for name, value in {
@@ -210,6 +215,7 @@ def run_answer(
             read,
             reader_digest="reader",
             answer_reach=answer_reach,
+            live_operations=live_operations or {},
         )
         answered = runtime.Answer(admitted.answer_set)
         events: list[Any] = []

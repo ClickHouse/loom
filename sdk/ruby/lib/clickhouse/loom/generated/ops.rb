@@ -16,7 +16,7 @@ module ClickHouse
       OPS = {
         "admin.users" => OpSpec.new("admin.users", "admin", "users", true, false, "org_admin", "experimental", %w[org namespace include_service_accounts limit cursor].freeze, %w[org].freeze, false),
         "agents.connected" => OpSpec.new("agents.connected", "agents", "connected", true, true, "viewer", "stable", %w[reply_chars reply_offset reply_item_offset reply_set org namespace window_hours count_only].freeze, %w[org].freeze),
-        "assistant.ask" => OpSpec.new("assistant.ask", "assistant", "ask", false, false, "viewer", "experimental", %w[audience org namespace question history answer_chars turn_key history_budget_chars effort namespaces include_per_item].freeze, %w[org namespace question].freeze, false),
+        "assistant.ask" => OpSpec.new("assistant.ask", "assistant", "ask", false, false, "viewer", "experimental", %w[audience org namespace question history answer_chars turn_key history_budget_chars effort namespaces live include_per_item].freeze, %w[org namespace question].freeze, false),
         "audit.list" => OpSpec.new("audit.list", "audit", "list", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace event_type resolver_memory_ids actor since until limit cursor fields document document_source document_day term_kind term_name mirror_purges].freeze, %w[org].freeze),
         "audit.reads" => OpSpec.new("audit.reads", "audit", "reads", true, true, "viewer", "experimental", %w[reply_chars org namespace actor bot person source_id item request_id since until limit cursor].freeze, %w[org].freeze),
         "blacklist.add" => OpSpec.new("blacklist.add", "blacklist", "add", true, false, "writer", "experimental", %w[org namespace pattern pattern_type scope reason created_by sweep].freeze, %w[org namespace pattern].freeze),
@@ -658,7 +658,7 @@ module ClickHouse
       # sends (empty when ignored_args alone tells). A field of each entries item is
       # written entries[].<name>.
       APPLIED_FIELDS = {
-        "assistant.ask" => { "namespaces" => "namespaces_read", "audience" => "audience" }.freeze,
+        "assistant.ask" => { "live" => "live", "namespaces" => "namespaces_read", "audience" => "audience" }.freeze,
         "audit.list" => { "document" => "", "document_day" => "", "document_source" => "", "mirror_purges" => "", "term_kind" => "", "term_name" => "", "reply_offset" => "" }.freeze,
         "code.bisect_candidates" => { "page" => "", "audience" => "audience" }.freeze,
         "code.context_pack" => { "page" => "", "reply_offset" => "", "audience" => "audience" }.freeze,

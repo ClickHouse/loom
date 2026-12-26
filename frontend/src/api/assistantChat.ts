@@ -32,7 +32,7 @@ export interface ChatMessage {
 }
 
 /** One citation of a finished answer, as the server checked it against Loom: `ref` is the
- *  memory key, document source, documentation page or code path it names. */
+ *  memory key, document source, documentation page, code path or live operation it names. */
 export interface Citation {
   kind: string;
   text: string;
@@ -52,6 +52,14 @@ export interface Citation {
   dateKind?: "created" | "modified" | "";
   /** The namespace the read found it in. */
   namespace?: string;
+  /** A verified live citation's call: its operation (`<namespace>/<live source>/<operation>`)
+   *  and that operation's title ("" when the answer did not offer it), when the rows were
+   *  read, how many its reply carried, and whether it answered every row. */
+  operation?: string;
+  operationTitle?: string;
+  fetchedAt?: string;
+  rowCount?: number | null;
+  complete?: boolean;
 }
 
 /** One leg of an answer's coverage (server/core/read_envelope.py): a state or reason this
@@ -237,6 +245,13 @@ function citationOf(raw: unknown): Citation | null {
     date: textOf(raw.date),
     dateKind: raw.date_kind === "created" || raw.date_kind === "modified" ? raw.date_kind : "",
     namespace: textOf(raw.namespace),
+    ...(raw.kind === "live" && {
+      operation: textOf(raw.operation),
+      operationTitle: textOf(raw.operation_title),
+      fetchedAt: textOf(raw.fetched_at),
+      rowCount: typeof raw.row_count === "number" ? raw.row_count : null,
+      complete: raw.complete === true,
+    }),
   };
 }
 

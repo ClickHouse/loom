@@ -319,14 +319,16 @@ const status = await loom.knowledge.ingestFile({
 ### The assistant
 
 `loom.assistant.stream({ namespace, question, history, answerChars, turnKey,
-historyBudgetChars, effort, namespaces, audience, signal, readTimeoutMs })` asks the Loom assistant through
+historyBudgetChars, effort, namespaces, audience, live, signal, readTimeoutMs })` asks the Loom assistant through
 `POST /v1/assistant/chat/completions` as the client's token and yields
 `{ type: "text", text }` for each piece of the answer, then
 one `{ type: "answer", answer }` with its `runId`, usage and the citations the server
 checked (`{ kind, text, verified, reason, ref, anchor }`, and for a verified one the
 display fields of the item it matched: `title`, `link`, `date`, `dateKind`,
 `modifiedAt`, `createdAt`, `syncedAt`, `status`, `authority`, `complete`, `origin`,
-`namespace`, `source`, `sourceKind`, `tags`, `snippet`, `sqlDigest` and `docSets`
+`namespace`, `source`, `sourceKind`, `tags`, `snippet`, `sqlDigest` and `docSets`, and
+for a `live` citation the call it verified against: `operation`, `operationTitle`,
+`parameterDigest`, `fetchedAt` and `rowCount`
 ([citation fields](../architecture/assistant.md#citation-fields); empty from an older
 server)), and its `support` (`AssistantSupport`:
 [support](../architecture/assistant.md#support); a value the SDK does not know, or none
@@ -364,11 +366,12 @@ a repeat with the same key while that answer runs, or after it completed, throws
 `runId` ([turn keys](../architecture/assistant.md#turn-keys)). A server that predates
 options sends no completion, so with `completion` null they may not have been read.
 `namespaces` names more namespaces to read and `audience` the reader the answer is written
-for, sent in the body's `loom` object, the audience in the `X-Loom-Audience` header too
-([answer sets](../architecture/answer-sets.md)); the answer's `namespacesRead`,
-`namespacesUnreadCount` and `audience` say what it read (empty from an older server), and
-a server that did not apply either throws `NotAppliedError` once the answer ends, in place
-of the answer. The audience travels as a header, so it must be printable ASCII: for a
+for, and `live: false` runs no live operation, each sent in the body's `loom` object, the
+audience in the `X-Loom-Audience` header too ([answer sets](../architecture/answer-sets.md));
+the answer's `namespacesRead`, `namespacesUnreadCount` and `audience` say what it read,
+and `live` the `live` option it applied (empty, or `null`, from an older server), and a
+server that did not apply `namespaces`, `audience` or `live` throws `NotAppliedError` once
+the answer ends, in place of the answer. The audience travels as a header, so it must be printable ASCII: for a
 person whose address is not, send `user:<handle>`. The live
 `loom.step` events, `loom.text_done` and any other `loom.*` event, such as one a newer
 server sends, are skipped, and `loom.done` is read into `completion`. A refusal throws

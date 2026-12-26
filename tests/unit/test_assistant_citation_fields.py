@@ -70,6 +70,12 @@ EVERY_FIELD = {
     "snippet": "Deploys freeze from Friday noon until Monday morning.",
     "sql_digest": "",
     "doc_sets": [],
+    # A live call's fields, empty on every other kind.
+    "operation": "",
+    "operation_title": "",
+    "parameter_digest": "",
+    "fetched_at": None,
+    "row_count": None,
 }
 # Every field a verified citation may carry beyond the check itself, as an unread one has it.
 EMPTY = {

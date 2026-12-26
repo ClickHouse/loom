@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from typing import Any
 
 from pydantic import TypeAdapter, ValidationError
 
 from server.assistant.api.models import AssistantCitation
-from server.assistant.app.tools import Receipt
+from server.assistant.app.tools import LIVE_OP, Receipt
+from server.assistant.domain import context, live_cites
 from server.assistant.domain import support as rule
 from server.assistant.domain.citation_fields import SNIPPET_CHARS, display_fields
 from server.assistant.domain.citations import (
@@ -20,6 +21,8 @@ from server.assistant.domain.citations import (
     section_path,
 )
 from server.knowledge.api.models_docset import DocSetSpec
+from server.live.app.query import parse_address
+from server.live.domain.model import Operation
 from server.llm.agent import CitationSpan
 from server.observability.event_args import project_result
 from server.operations.toolsets import ASSISTANT_CITABLE_OPS, ASSISTANT_NO_NAMESPACE_DATA_OPS
@@ -46,11 +49,18 @@ def support(
     return rule.support_of(
         [rule.VERIFIED if c.verified else rule.UNREAD for c in citations],
         text=text,
-        calls=rule.derive([call_row(r) for r in receipts]),
+        calls=rule.derive([call_row(r) for r in receipts if _read(r)]),
         citable=ASSISTANT_CITABLE_OPS,
         no_data=ASSISTANT_NO_NAMESPACE_DATA_OPS,
         unknown_names=unknown_names,
     )
+
+
+def _read(receipt: Receipt) -> bool:
+    """Whether a receipt is a read the support counts: a live request is one only when a
+    citation may name one of its calls (`live_cites.succeeded`), so neither one every call
+    of which was refused nor one that answered estimates alone, which carry no receipt."""
+    return receipt.op != LIVE_OP or any(map(live_cites.succeeded, live_cites.calls(receipt.result)))
 
 
 # Only structured result containers are walked. Text, snippets, arbitrary records
@@ -323,6 +333,45 @@ _PARAMS_AMBIGUOUS = (
     "this statement ran more than once with different parameters, which its text does not "
     "show; count them in one call"
 )
+_NO_LIVE = "this answer ran no such live operation"
+_AMBIGUOUS = "the live citation is ambiguous"
+
+
+def _live(
+    citation: Citation, receipts: list[Receipt], offered: Mapping[str, Operation]
+) -> AssistantCitation:
+    """A live citation, verified when the calls of this answer's `live.query` receipts
+    that answered (`ok` or `partial`) under a receipt digest starting with the cited one
+    share one digest: it then carries what the first of them answered, never its rows,
+    and the title of its operation when the answer `offered` it ('' for one it did not)."""
+    pool = [
+        call
+        for receipt in receipts
+        if receipt.op == LIVE_OP
+        for call in live_cites.calls(receipt.result)
+    ]
+    hits = live_cites.matches(pool, citation.digest)
+    if len(hits) != 1:
+        return AssistantCitation(
+            kind="live", text=citation.text, reason=_AMBIGUOUS if hits else _NO_LIVE
+        )
+    (hit,) = hits.values()
+    op = str(hit.get("op") or "")
+    source, approved, address = hit.get("source"), offered.get(op), parse_address(op)
+    return AssistantCitation(
+        kind="live",
+        text=citation.text,
+        verified=True,
+        ref=op,
+        namespace=address[0] if address else "",
+        operation=op,
+        operation_title=context.live_title(approved) if approved else "",
+        parameter_digest=str(hit.get("operation_digest") or ""),
+        fetched_at=hit.get("as_of"),
+        row_count=hit.get("row_count"),
+        source=str(source.get("name") or "") if isinstance(source, dict) else "",
+        complete=hit.get("status") == "ok" and not hit.get("truncated"),
+    )
 
 
 def _cited_text(span: CitationSpan) -> str | None:
@@ -335,7 +384,12 @@ def _cited_text(span: CitationSpan) -> str | None:
 
 
 def verify(
-    text: str, receipts: list[Receipt], spans: Sequence[CitationSpan] = (), *, run_id: str = ""
+    text: str,
+    receipts: list[Receipt],
+    spans: Sequence[CitationSpan] = (),
+    *,
+    run_id: str = "",
+    live_operations: Mapping[str, Operation] | None = None,
 ) -> list[AssistantCitation]:
     """Each citation in `text`, verified when one of `receipts` holds what it names, with
     the display fields of the item it matched; an unverified or help citation carries
@@ -345,7 +399,9 @@ def verify(
     citation of its result's marker unverified, and one that names no result of its
     request adds an unverified `[doc:]` citation. A span that holds gives its citation
     the read text of the blocks it cites as its snippet, never the provider's quote,
-    which only has to fold to a part of them."""
+    which only has to fold to a part of them. A verified live citation takes its
+    operation's title from `live_operations`, the operations the answer offered by
+    address."""
     failed: set[str] = set()
     quoted: dict[str, str] = {}
     for position, span in enumerate(spans):
@@ -358,6 +414,9 @@ def verify(
             quoted.setdefault(marker, cited)
     out = []
     for citation in parse(text):
+        if citation.kind == "live":
+            out.append(_live(citation, receipts, live_operations or {}))
+            continue
         help_source = _help(citation, receipts) if citation.kind == "help" else None
         fields, reason = (
             (None, _UNREAD) if citation.kind == "help" else _matched(citation, receipts)

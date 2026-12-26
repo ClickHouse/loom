@@ -29,13 +29,18 @@ _PAGE_EXPIRED = "page_expired"
 @dataclass(frozen=True)
 class Recoverable:
     """A refusal the model is shown as its call's result: its error code and Loom's own
-    message, at most `MESSAGE_MAX` characters."""
+    message, at most `MESSAGE_MAX` characters, and for a refusal for load, the seconds
+    after which to ask again when it names them."""
 
     code: str
     message: str
+    retry_after_s: int | None = None
 
     def result(self) -> dict[str, Any]:
-        return {"error": {"code": self.code, "message": self.message}}
+        error: dict[str, Any] = {"code": self.code, "message": self.message}
+        if self.retry_after_s is not None:
+            error["retry_after_s"] = self.retry_after_s
+        return {"error": error}
 
 
 def classify(body: Mapping[str, Any] | None, text: str) -> Recoverable | None:

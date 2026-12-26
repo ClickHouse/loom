@@ -5,8 +5,8 @@
  * the server checks each citation the answer writes against Loom, as the caller, when
  * the answer ends. An answer that began is never resent: asking again is a new answer,
  * with its own spend. `namespaces` names more namespaces for the answer to read beside its
- * own, and `audience` the reader it is written for: the answer reads only what that reader
- * may also read.
+ * own, `audience` the reader it is written for: the answer reads only what that reader
+ * may also read, and `live: false` runs no live operation.
  *
  *     for await (const event of loom.assistant.stream({ namespace, question })) {
  *       if (event.type === "text") process.stdout.write(event.text);
@@ -32,17 +32,22 @@ import { ASSISTANT_ROUTE, type Transport } from "./transport.js";
 export const DEFAULT_READ_TIMEOUT_MS = 300_000;
 /** The fields of the request's `loom` object, each with the field of the answer only a
  *  server that applied it sends. */
-const APPLIED: Readonly<Record<string, string>> = { namespaces: "namespaces_read", audience: "audience" };
+const APPLIED: Readonly<Record<string, string>> = {
+  namespaces: "namespaces_read",
+  audience: "audience",
+  live: "live",
+};
 
 /** One citation the answer wrote, whether Loom verified it, and why not. A verified
  *  citation also carries what the item of the read it matched holds; each such field is
  *  empty where the read carried none, and from an older server. */
 export interface AssistantCitation {
-  kind: "memory" | "doc" | "help" | "code" | "sql" | string;
+  kind: "memory" | "doc" | "help" | "code" | "sql" | "live" | string;
   text: string;
   verified: boolean;
   reason: string;
-  /** The memory key, document source, documentation page or code path it names ('' for sql). */
+  /** The memory key, document source, documentation page, code path or live operation it
+   *  names ('' for sql). */
   ref: string;
   /** A verified help citation's section anchor on its page; '' otherwise. */
   anchor: string;
@@ -64,13 +69,15 @@ export interface AssistantCitation {
   status: string;
   /** How far readers may rely on the item's source, as graded. */
   authority: string;
-  /** True when the read covered the cited item completely. */
+  /** True when the read covered the cited item completely; for live, when the call answered
+   *  every row. */
   complete: boolean;
   /** Where the cited passage sits in its item (its locator); null for none. */
   origin: Record<string, unknown> | null;
   /** The namespace the read found the item in. */
   namespace: string;
-  /** The name of the source that wrote the item, and its kind. */
+  /** The name of the source that wrote the item (for live, the live source it ran on), and
+   *  its kind. */
   source: string;
   sourceKind: string;
   /** The item's tags, at most 20. */
@@ -81,6 +88,16 @@ export interface AssistantCitation {
   sqlDigest: string;
   /** For sql: the document sets an insights.query statement read, in name order; empty for a knowledge.query read. */
   docSets: AssistantCitationDocSet[];
+  /** For live: the operation, as `<namespace>/<live source>/<operation>`. */
+  operation: string;
+  /** For live: the operation's title, when the answer offered the operation; '' otherwise. */
+  operationTitle: string;
+  /** For live: the digest of the operation and its bound parameters. */
+  parameterDigest: string;
+  /** For live: when the live source read the rows, ISO UTC; '' otherwise. */
+  fetchedAt: string;
+  /** For live: how many rows the call's reply carried; null otherwise. */
+  rowCount: number | null;
 }
 
 /** One document set a sql citation's statement read: every filter of the set as the op
@@ -241,6 +258,8 @@ export interface AssistantAnswer {
   /** The audience it was written for, as the server reads it (stripped and lower-cased);
    *  '' for none. */
   audience: string;
+  /** The `live` option it applied; null when none was sent. */
+  live: boolean | null;
 }
 
 export type AssistantEvent = { type: "text"; text: string } | { type: "answer"; answer: AssistantAnswer };
@@ -283,6 +302,9 @@ export interface AskInput {
    *  person whose address is not, send `user:<handle>`. A server that did not apply it
    *  throws `NotAppliedError` once the answer ends. */
   audience?: string;
+  /** `false` runs no live operation. A server that did not apply it throws
+   *  `NotAppliedError` once the answer ends. */
+  live?: boolean;
   signal?: AbortSignal;
   /** How long the request, and then each read, waits for data (`DEFAULT_READ_TIMEOUT_MS`). */
   readTimeoutMs?: number;
@@ -316,6 +338,7 @@ export function assistantChat(transport: Transport): AssistantChat {
       ...(input.effort ? { effort: input.effort } : {}),
       ...(input.namespaces === undefined ? {} : { namespaces: [...input.namespaces] }),
       ...(input.audience ? { audience: input.audience } : {}),
+      ...(input.live === undefined ? {} : { live: input.live }),
     };
     const body = {
       stream: true,
@@ -387,6 +410,7 @@ export function assistantChat(transport: Transport): AssistantChat {
         namespacesRead: [],
         namespacesUnreadCount: 0,
         audience: "",
+        live: null,
       };
       // What the answer echoed of what it read, as the server sent it.
       const echo: Record<string, unknown> = {};
@@ -562,6 +586,11 @@ function citationOf(c: Record<string, unknown>): AssistantCitation {
     snippet: text(c.snippet),
     sqlDigest: text(c.sql_digest),
     docSets: (Array.isArray(c.doc_sets) ? c.doc_sets : []).filter(isObject).map(docSetOf),
+    operation: text(c.operation),
+    operationTitle: text(c.operation_title),
+    parameterDigest: text(c.parameter_digest),
+    fetchedAt: text(c.fetched_at),
+    rowCount: typeof c.row_count === "number" && Number.isInteger(c.row_count) ? c.row_count : null,
   };
 }
 
@@ -662,11 +691,12 @@ function fold(event: Record<string, unknown>, answer: AssistantAnswer, echo: Rec
     answer.historyUsed = isObject(used)
       ? { read: count(used.read), leftOut: count(used.left_out), cut: count(used.cut) }
       : null;
-    for (const key of ["namespaces_read", "namespaces_unread_count", "audience"])
+    for (const key of ["namespaces_read", "namespaces_unread_count", "audience", "live"])
       if (key in event) echo[key] = event[key];
     answer.namespacesRead = (Array.isArray(event.namespaces_read) ? event.namespaces_read : []).map(String);
     answer.namespacesUnreadCount = count(event.namespaces_unread_count);
     answer.audience = String(event.audience ?? "");
+    answer.live = typeof event.live === "boolean" ? event.live : null;
     return "";
   }
   // How the answer ran, which the answer carries: no event of its own.

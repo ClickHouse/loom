@@ -14,6 +14,8 @@ NOT_CONTENT: dict[str, str] = {
     "server.assistant.api.models:AssistantCitation.anchor": "address",
     "server.assistant.api.models:AssistantCitation.authority": "enum",
     "server.assistant.api.models:AssistantCitation.date": "time",
+    "server.assistant.api.models:AssistantCitation.operation": "address",
+    "server.assistant.api.models:AssistantCitation.operation_title": "config",
     "server.assistant.api.models:AssistantCitation.source": "own_name",
     "server.assistant.api.models:AssistantNotChecked.op": "enum",
     "server.assistant.api.models:CitationDocSet.cut": "enum",

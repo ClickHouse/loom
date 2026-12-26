@@ -77,6 +77,7 @@ PHASE_BY_OP: Final[Mapping[str, Phase]] = {
     "memory.aggregate": "counting",
     "insights.query": "counting",
     "knowledge.query": "counting",
+    "live.query": "querying",
 }
 
 # The fixed words of each op's step, for a call whose label names nothing it read.
@@ -118,6 +119,7 @@ LABEL_BY_OP: Final[Mapping[str, str]] = {
     "memory.aggregate": "Counting memories",
     "insights.query": "Running a SQL query",
     "knowledge.query": "Counting documents",
+    "live.query": "Running a live operation",
 }
 
 # A failed step's words: its phase alone, never what it asked for.

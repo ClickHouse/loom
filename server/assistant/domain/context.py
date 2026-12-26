@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import re
+from collections.abc import Mapping
 from typing import Final
+
+from server.live.domain.model import Operation
 
 _NAMED = re.compile(r"`([A-Za-z_][\w.:/]*(?:\([^`]*\))?)`")
 _CODE_VERBS = re.compile(r"\b(calls?|callers?|callees?|defined|implemented)\b", re.I)
@@ -235,3 +239,57 @@ def description(op: str, *, over_a_set: bool) -> str:
     """What the model reads about `op`; `over_a_set`: the answer reads more namespaces
     than its own, which widens what the set's searches and member reads reach."""
     return _OVER_A_SET[op] if over_a_set and op in _OVER_A_SET else DESCRIPTIONS[op]
+
+
+# What the model reads about `live.query`, offered when the answer's namespaces hold
+# approved live operations, whatever the question (`agent.run`); its description lists
+# them (`live_description`).
+LIVE_DESCRIPTION: Final = (
+    "Run approved live operations of this answer's namespaces, each `op` named "
+    "<namespace>/<live source>/<operation> with its typed `params`; each call that "
+    "answers carries the `cite` marker a live citation writes."
+)
+# not a setting: the most UTF-8 bytes of operation lines `live.query`'s description lists,
+# and the most share of the answer's context bound they take, so a set with many
+# operations cannot crowd out the context the description is sent in at every turn; the
+# rest are counted
+LIVE_LISTED_BYTES: Final = 8_000
+LIVE_LISTED_SHARE: Final = 0.08
+
+
+def live_title(op: Operation) -> str:
+    """An approved operation's title on one line, as an answer names it."""
+    return " ".join(op.title.split())
+
+
+def live_operation(address: str, op: Operation) -> str:
+    """One approved operation as `live.query`'s description lists it: its address, its
+    title (`live_title`), and each parameter's name and type, the required ones marked."""
+    line = f"- {address}: {live_title(op)}"
+    params = ", ".join(
+        f"{p.name} {p.type}" + (" required" if p.required else "") for p in op.params
+    )
+    return f"{line} ({params})" if params else line
+
+
+def live_description(operations: Mapping[str, Operation], *, context_bytes: int) -> str:
+    """`live.query`'s description, listing `operations` by address (`live_operation`) in
+    order while they fit the smaller of `LIVE_LISTED_BYTES` and `LIVE_LISTED_SHARE` of
+    `context_bytes`, the answer's context bound, and counting the rest. A line takes what
+    it adds to the request's JSON, which that bound measures: its escaped UTF-8 bytes and
+    the newline before it."""
+    if not operations:
+        return LIVE_DESCRIPTION
+    room = min(LIVE_LISTED_BYTES, int(context_bytes * LIVE_LISTED_SHARE))
+    listed: list[str] = []
+    for address, op in operations.items():
+        line = live_operation(address, op)
+        # The two quotes `dumps` adds weigh what the escaped newline does.
+        room -= len(json.dumps(line, ensure_ascii=False).encode())
+        if room < 0:
+            break
+        listed.append(line)
+    text = LIVE_DESCRIPTION + " Approved operations:" + "".join("\n" + line for line in listed)
+    if unlisted := len(operations) - len(listed):
+        text += f"\n- and {unlisted} more, not listed"
+    return text

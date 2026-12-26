@@ -17,6 +17,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pydantic
@@ -1038,3 +1039,20 @@ async def test_active_operations_keep_namespaces_apart(store: Store, ch: SpecCH)
     stored[0]["definition"] = json.dumps({"format": spec_store.HEADER_FORMAT + 1})
     assert await spec_store.header("acme", "team", "events", DIGEST) == {}
     assert spec_store.spec_of(stored, namespace="team", name="events") is None
+
+
+async def test_the_operations_of_many_registrations_are_read_in_one_statement(
+    store: Store, ch: SpecCH
+) -> None:
+    store.seed()
+    await handlers.handle_set_spec(_set())
+    before = len(ch.statements)
+    found: list[Any] = [
+        SimpleNamespace(namespace="team", source_name="events", active_spec=DIGEST),
+        SimpleNamespace(namespace="other", source_name="events", active_spec=""),
+    ]
+    approved = await registrations.active_operations("acme", found)
+    assert {key: [op.id for op in ops] for key, ops in approved.items()} == {
+        ("team", "events"): _OPS
+    }
+    assert len(ch.statements) == before + 1
