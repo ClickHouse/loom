@@ -338,8 +338,11 @@ def _numbered_parts(job: dict[str, Any]) -> list[int]:
 
 def test_a_job_split_by_its_parts_runs_every_share() -> None:
     """Fails when a job's LOOM_TEST_SHARD count and its numbered matrix parts disagree: a
-    part past the count is refused, and a share that no part runs is never tested."""
+    part past the count is refused, and a share that no part runs is never tested. Fails too
+    when the step that combines the unit parts' coverage data lists another count: the
+    floors are then applied without the lines of a part it leaves out."""
     steps = _split_steps()
+    text = (_shards.ROOT / ".github/workflows/ci.yml").read_text()
     for _, job, step in steps:
         count = str(step["env"]["LOOM_TEST_SHARD"]).removeprefix("${{ matrix.part }}/")
         parts = _numbered_parts(job)
@@ -348,6 +351,7 @@ def test_a_job_split_by_its_parts_runs_every_share() -> None:
             matrix = job["strategy"]["matrix"]
             assert list(matrix) == ["part"] and len(parts) == len(matrix["part"]), job["name"]
             n = len(parts)
+            assert f"parts=(.coverage.unit-{{1..{n}}})" in text, "the coverage step's part list"
         else:
             n = int(count)
             assert f"of {n}" in job["name"]
@@ -360,11 +364,13 @@ def test_a_job_split_by_its_parts_runs_every_share() -> None:
 # its heaviest part may hold, and the limit (`timeout-minutes`) that bound is sized for.
 # - unit: four workers collect a part in about 0.12 of its recorded seconds and run it in
 #   about 0.6 of them, after the setup: a part of 40 minutes takes about 32 of the limit's 40.
-# - integration: one process takes about 1.33 times a part's recorded seconds: a part of 40
-#   minutes takes about 53 of the limit's 60, before about 3 of setup.
+# - integration: one process takes about 1.33 times a part's recorded seconds, after about
+#   3 minutes of setup: a part of 36 minutes takes about 51 of the limit's 60, and the 9
+#   left are for part 2, which also runs the governance outbox file against a second server.
 # - integration-postgres: one process takes about 1.3 times a part's recorded seconds: a part
-#   of 50 minutes takes about 65 of the limit's 120, before the reconcile drills and the setup.
-_FIT = {"unit": (40, 40), "integration": (40, 60), "integration-postgres": (50, 120)}
+#   of 50 minutes takes about 65 of the limit's 120, before the setup, the reconcile drills
+#   and part 1's steps (the cases without the latch and the durability drills).
+_FIT = {"unit": (40, 40), "integration": (36, 60), "integration-postgres": (50, 120)}
 
 
 def _part_limit(job: dict[str, Any]) -> int:
@@ -402,7 +408,8 @@ def _misfits(
         alone = max(weights, key=lambda name: weights[name])
         if weights[alone] > bound * 60:
             fix = (
-                f"no part count fits, since {alone} alone holds {weights[alone] / 60:.1f}. "
+                f"no part count fits, since {alone} alone holds {weights[alone] / 60:.1f} "
+                "minutes. "
                 "Split that file."
             )
         else:
@@ -435,7 +442,8 @@ def test_the_heaviest_part_of_each_split_job_ends_inside_the_jobs_limit() -> Non
             _shards.ROOT / t.removeprefix("--ignore=") for t in tokens if t.startswith("--ignore=")
         )
         name = step["env"].get("LOOM_TEST_SHARD_WEIGHTS", "")
-        weights = _shards.weighed(args, ignored, _shards.ROOT / name if name else _shards.WEIGHTS)
+        seconds = _shards.ROOT / name if name else _shards.WEIGHTS
+        weights = _shards.file_weights(args, ignored, seconds)
         assert weights, f"{job_id}: the step's run text names no test file"
         said += _misfits(job_id, weights, len(_numbered_parts(job)), _part_limit(job), _FIT[job_id])
     assert not said, "\n".join(said)
@@ -449,7 +457,7 @@ def test_a_part_over_its_bound_and_a_limit_under_the_bounds_are_reported(tmp_pat
         (tmp_path / name).write_text("def test_one(): ...\n")
     recorded = tmp_path / "weights.json"
     recorded.write_text(json.dumps({(tmp_path / n).as_posix(): s for n, s in seconds.items()}))
-    weights = _shards.weighed([tmp_path], (), recorded)
+    weights = _shards.file_weights([tmp_path], (), recorded)
     where = (
         "Write that count in the job's matrix.part in .github/workflows/ci.yml and in each "
         "place the comment beside it names."
@@ -463,8 +471,8 @@ def test_a_part_over_its_bound_and_a_limit_under_the_bounds_are_reported(tmp_pat
     assert _misfits("unit", weights, 4, 40, (3, 40)) == []
     assert _misfits("unit", weights, 2, 40, (2, 40)) == [
         "unit: the heaviest of its 2 parts holds 4.0 minutes of recorded seconds and its bound "
-        f"is 2: no part count fits, since {(tmp_path / 'test_a.py').as_posix()} alone holds 2.5. "
-        "Split that file."
+        f"is 2: no part count fits, since {(tmp_path / 'test_a.py').as_posix()} alone holds 2.5 "
+        "minutes. Split that file."
     ]
     assert _misfits("unit", weights, 4, 30, (3, 40)) == [
         "unit: a part's limit is 30 minutes and its bound of 3 minutes of recorded seconds is "
