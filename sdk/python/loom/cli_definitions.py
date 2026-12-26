@@ -416,7 +416,10 @@ def _golden(row: Mapping[str, Any], value: Mapping[str, Any]) -> str:
     them with their hash, each as JSON; what stands in when none was served."""
     golden = value.get("golden_params")
     if not row.get("content_sha256") or not isinstance(golden, Mapping):
-        return "golden parameters: no kept run remains to approve it with"
+        return (
+            "golden parameters: none can be read (the live source is gone, or no kept run "
+            "you can read remains)"
+        )
     pairs = "  ".join(f"{name}={json.dumps(v, ensure_ascii=False)}" for name, v in golden.items())
     return f"golden parameters: {pairs or 'none'}"
 

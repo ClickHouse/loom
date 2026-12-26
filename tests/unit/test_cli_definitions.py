@@ -328,7 +328,8 @@ def test_list_prints_each_draft_and_the_live_source_of_a_proposed_operation(
     server = _wired(monkeypatch, tmp_path, _Server())
     server.learnings = [
         _learning("live_operation", SERVED, "c-op", content_sha256="ab" * 32),
-        # A draft no kept run remains for is served as stored, with no hash.
+        # A draft whose live source is gone or no kept run remains for is served as
+        # stored, with no hash.
         _learning("live_operation", PROPOSED, "c-bare"),
         _learning("query_history", {"term": "Active customer\x1b[2J"}, "c-def"),
         _learning("knowledge_gap", None, "c-gap"),
@@ -345,7 +346,8 @@ def test_list_prints_each_draft_and_the_live_source_of_a_proposed_operation(
         '  golden parameters: p1="checkout"  p2=42',
         "c-bare  proposed from proven queries  Proven query over db.events",
         "  live source: team/events   runs: 12   people: 4",
-        "  golden parameters: no kept run remains to approve it with",
+        "  golden parameters: none can be read (the live source is gone, or no kept run you "
+        "can read remains)",
     ]
     # One read per kind: the newest candidates of every producer could hold none.
     assert server.calls == LIST_CALLS

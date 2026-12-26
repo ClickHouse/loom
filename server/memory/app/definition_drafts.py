@@ -175,22 +175,65 @@ async def propose_operation(
     rationale: str,
 ) -> bool:
     """A private draft that proposes a named live operation (`value`, holding no literal),
-    written without a model call: whether this call wrote it, False when a draft of the
-    id was there, decided or not. `resource_id` is `<source id>/<12 hex of the statement
-    shape>`, and `supporters` the people who ran it."""
+    written without a model call: whether this call wrote it, False when a candidate of
+    the id was there, decided or not. `resource_id` is `<source id>/<12 hex of the
+    statement shape>`, and `supporters` the people who ran it."""
+    return await _first_operation(
+        org,
+        namespace,
+        resource_id,
+        supporters,
+        rationale,
+        proposed_value=json.dumps(value, sort_keys=True),
+        reason="",
+    )
+
+
+async def record_unproposable(
+    org: str,
+    namespace: str,
+    *,
+    resource_id: str,
+    supporters: int,
+    rationale: str,
+    reason: str,
+) -> bool:
+    """A statement shape no spec takes as an operation, recorded once under the id its
+    draft would have, as a candidate decided `rejected` for `reason` that holds nothing to
+    approve: a review answers it as a missing candidate, and no pass counts the shape
+    again. Whether this call wrote it, as `propose_operation`."""
+    return await _first_operation(
+        org, namespace, resource_id, supporters, rationale, proposed_value="", reason=reason
+    )
+
+
+async def _first_operation(
+    org: str,
+    namespace: str,
+    resource_id: str,
+    supporters: int,
+    rationale: str,
+    *,
+    proposed_value: str,
+    reason: str,
+) -> bool:
+    """The `live_operation` candidate of `resource_id` holding `proposed_value`, pending,
+    or decided `rejected` for `reason` when one is given, where no candidate of its id is:
+    whether this call wrote it."""
     cid = candidate_id(org, namespace, LIVE_OPERATION_DRAFT_KIND, resource_id)
     async with _claimed(f"definition.review/{org}/{namespace}/{cid}") as held:
         if not held:
             raise OverloadedError("this draft is being claimed", retry_after_s=1)
         if await learnings.find_candidate(org, namespace, cid) is not None:
             return False
+        now = naive_utc_now_seconds()
         row: dict[str, Any] = {
             "candidate_id": cid,
             "org": org,
             "namespace": namespace,
             "memory_key": f"{LIVE_OPERATION_DRAFT_KIND}/{resource_id}",
             "memory_type": LIVE_OPERATION_DRAFT_KIND,
-            "proposed_value": json.dumps(value, sort_keys=True),
+            "proposed_value": proposed_value,
             "supporter_count": supporters,
             "confidence_avg": 0.0,
             "supporters": [],
@@ -198,11 +241,11 @@ async def propose_operation(
             "source_kind": LIVE_OPERATION_DRAFT_KIND,
             "source_resource_id": resource_id,
             "agent": "",
-            "status": "pending",
-            "proposed_at": naive_utc_now_seconds(),
-            "decided_at": None,
+            "status": "rejected" if reason else "pending",
+            "proposed_at": now,
+            "decided_at": now if reason else None,
             "decided_by": "",
-            "decision_reason": "",
+            "decision_reason": reason,
             "version": next_version(),
         }
         if pg.enabled():

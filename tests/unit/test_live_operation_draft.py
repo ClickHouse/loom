@@ -11,6 +11,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
+from pydantic import ValidationError as PydanticValidationError
 
 from server.core import leases
 from server.knowledge.app import catalog_admin
@@ -42,11 +43,9 @@ def _example() -> Any:
 
 
 def _value() -> dict[str, Any]:
-    value = proven.draft_value(
+    return proven.draft_value(
         _row(), ShapeCount(SHAPE, runs=12, principals=4), _example(), window_days=14
     )
-    assert value is not None
-    return value
 
 
 @pytest.fixture
@@ -164,14 +163,43 @@ def test_the_operation_is_one_a_spec_takes_with_a_cut_title() -> None:
     )
 
 
-def test_a_shape_no_spec_takes_is_not_proposed(monkeypatch: pytest.MonkeyPatch) -> None:
-    counted: list[str] = []
-    monkeypatch.setattr(
-        proven.metrics, "record_live_proven", lambda *, result, n=1: counted.append(result)
-    )
+def test_a_shape_no_spec_takes_has_no_draft_value() -> None:
     shape = ShapeCount(SHAPE, runs=12, principals=4)
-    assert proven.draft_value(_row(), shape, example(columns=[]), window_days=14) is None
-    assert counted == ["unproposable"]
+    with pytest.raises(PydanticValidationError):
+        proven.draft_value(_row(), shape, example(columns=[]), window_days=14)
+
+
+async def test_a_shape_no_spec_takes_is_recorded_decided_and_holding_nothing(
+    queue: dict[str, dict[str, Any]],
+) -> None:
+    """Fails when the record of an unproposable shape is pending, holds a value a review
+    could approve, or is written again by a later pass."""
+    resource = f"src-events/{SHAPE}"
+    written = await definition_drafts.record_unproposable(
+        "acme",
+        "team",
+        resource_id=resource,
+        supporters=4,
+        rationale=draft_rationale(12, 4, 14),
+        reason="no spec takes the operation of this statement shape (too_short)",
+    )
+    cid = definition_drafts.candidate_id("acme", "team", LIVE_OPERATION_DRAFT_KIND, resource)
+    row = queue[cid]
+    assert written is True
+    assert (row["source_kind"], row["source_resource_id"]) == (LIVE_OPERATION_DRAFT_KIND, resource)
+    assert (row["status"], row["proposed_value"], row["decided_by"]) == ("rejected", "", "")
+    assert row["decided_at"] == row["proposed_at"] is not None
+    assert row["decision_reason"].endswith("(too_short)")
+    # Neither a repeat nor a proposal of the same shape writes again.
+    for again in (
+        definition_drafts.record_unproposable(
+            "acme", "team", resource_id=resource, supporters=4, rationale="", reason="again"
+        ),
+        definition_drafts.propose_operation(
+            "acme", "team", resource_id=resource, value=_value(), supporters=4, rationale=""
+        ),
+    ):
+        assert await again is False and queue[cid] is row
 
 
 def test_the_title_description_and_tags_pass_the_card_lint() -> None:

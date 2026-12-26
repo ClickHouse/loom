@@ -28,7 +28,7 @@ export const APPROVE_CHECKING = "Checking the operation against the live source,
 export const MAY_STILL_RUN = "The approval may still be running. Reload in a minute before you approve again.";
 export const GOLDEN_LINE = "Approving adds these golden parameters, from the newest kept run:";
 export const NO_GOLDEN =
-  "No kept run of this shape that you can read remains to take golden parameters from, so it cannot be approved.";
+  "No golden parameters can be read for this draft, so it cannot be approved: its live source is gone, or no kept run of this shape that you can read remains.";
 // A proposed operation sets no audience: the Live tab's words for one without.
 const AUDIENCE_LINE = "Every reader of this namespace can run it.";
 

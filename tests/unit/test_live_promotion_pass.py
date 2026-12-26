@@ -254,10 +254,26 @@ async def test_a_shape_whose_records_all_left_is_not_proposed(world: World) -> N
     assert world.drafts == {}
 
 
-async def test_a_shape_no_spec_takes_is_counted_and_not_proposed(world: World) -> None:
+async def test_a_shape_no_spec_takes_is_counted_and_logged_once(
+    world: World, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a shape whose operation no spec takes is counted, logged and read again on
+    every pass: it would tick `unproposable` once a pass and, with more runs, keep the
+    places of new shapes among the `SHAPES_MAX` counted."""
     world.examples["events"] = example(columns=[])
+    caplog.set_level("WARNING", logger=promotion.log.name)
     assert (await _pass())[0]["proposed"] == 0
-    assert world.drafts == {} and world.counted == ["unproposable"]
+    row = world.rows[0]
+    recorded = world.drafts[_cid(row)]
+    assert (recorded["status"], recorded["proposed_value"]) == ("rejected", "")
+    assert world.counted == ["unproposable"]
+    assert [r.getMessage() for r in caplog.records] == [
+        f"proven query shape not proposed: registration=team/events shape={SHAPE} (too_short)"
+    ]
+    # The next pass leaves the shape out of its count: no tick, no line.
+    assert (await _pass())[0]["proposed"] == 0
+    assert world.asked[-1]["skip"] == [SHAPE]
+    assert world.counted == ["unproposable"] and len(caplog.records) == 1
 
 
 async def test_below_the_fleet_the_pass_reads_no_live_source(world: World) -> None:
@@ -357,6 +373,12 @@ async def test_shapes_are_counted_by_their_writers_as_an_erasure_finds_them() ->
     where, after = sql.split("GROUP BY shape12", 1)
     assert "AND shape12 NOT IN {skip:Array(String)}" in where
     assert "HAVING runs >= {min_runs:UInt32} AND principals >= {min_principals:UInt32}" in after
+    # A shape none of whose records a spec may copy is not counted: no approval could take
+    # golden parameters from it, and it would keep a new shape's place.
+    assert (
+        "AND countIf(sensitivity != 'high' AND label_set_id = 0 AND empty(reach_removed)) > 0"
+        in after
+    )
     assert after.rstrip().endswith(f"LIMIT {store.SHAPES_MAX}")
     assert params == {
         "org": "acme",

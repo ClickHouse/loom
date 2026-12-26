@@ -20,7 +20,7 @@ from collections import Counter
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime
-from typing import Any, Final
+from typing import Any
 
 import asyncpg
 
@@ -30,8 +30,9 @@ from server.core.errors import OverloadedError, ValidationError
 from server.memory.domain.assistant_rules import SOURCE_KIND as ASSISTANT_RULE_KIND
 from server.memory.domain.definitions import (
     CURATOR_DRAFT_KIND,
-    LIVE_OPERATION_DRAFT_KIND,
+    OPEN_DRAFT_COLUMNS,
     PRIVATE_CANDIDATE_KINDS,
+    require_draft_kind,
 )
 
 # The private kinds the partial index `learning_candidates_private_kinds` names.
@@ -87,20 +88,6 @@ _CANDIDATE = (
     "source_kind, source_resource_id, version, seeded_from_thread_id, seeded_from_msg_id, "
     "supporter_count, confidence_avg, proposed_at, agent, evidence, decision_reason"
 )
-
-# The kinds of the drafts the worklist counts and lists, each with what it lists of one
-# beside its candidate id and the time it was proposed, in either store: a drafted answer's
-# key and agent, never its text, and a proposed operation's value, which holds no literal.
-OPEN_DRAFT_COLUMNS: Final[Mapping[str, str]] = {
-    CURATOR_DRAFT_KIND: "memory_key, agent",
-    LIVE_OPERATION_DRAFT_KIND: "proposed_value",
-}
-
-
-def require_draft_kind(kind: str) -> None:
-    """Refuse (ValueError) a kind `OPEN_DRAFT_COLUMNS` does not name."""
-    if kind not in OPEN_DRAFT_COLUMNS:
-        raise ValueError(f"not a draft kind: {kind!r}")
 
 
 def _open_draft(kind: str) -> str:

@@ -4654,7 +4654,6 @@ a1d8e36397b0	SELECT * EXCEPT (distance) FROM ( SELECT e.memory_key AS memory_key
 a1daaa70f3e1	SELECT count() AS n FROM loom.memory_exposures WHERE org = {org:String} AND user_id = {uid:String}
 a1dafa16478e	SELECT org, namespace, source_uri, chunk_idx, content, context, tags, doc_metadata, chunk_metadata, ingested_at, doc_superseded_at, embedding_model, embedding_dim FROM loom.chunks WHERE org = {org:Str
 a1dd9da257e7	SELECT max(version) AS v, count() AS n FROM loom.content_screen_terms WHERE org = {org:String}
-a1e1cebc9c23	SELECT splitByChar(?, memory_key)[?] AS shape12, count() AS runs, uniqExact(lowerUTF8(replaceRegexpOne(actor, ?, ?))) AS principals FROM loom.memory FINAL WHERE org = {org:String} AND namespace = {ns:
 a1eac2f82ea7	SELECT memory_key, toString(memory_id) AS id, version, memory_type, toString(status) AS status, source_class, agent, user_id, session_id, actor, updated_at, sensitivity, org, namespace, redacted_at FR
 a1eedeb97c80	DELETE FROM loom.entity_records WHERE org = {org:String} AND namespace = {ns:String} AND kind = {kind:String} AND key IN {keys:Array(String)} AND version <= transform(key, {keys:Array(String)}, {cuts:
 a2098c914089	SELECT memory_key, toString(memory_id) AS id, version, memory_type, toString(status) AS status, source_class, agent, user_id, session_id, actor, updated_at, sensitivity, org, namespace, redacted_at FR
@@ -6101,6 +6100,7 @@ d3a11c2fcbdd	SELECT count() AS n FROM loom.entities_hnsw_staging WHERE org = {or
 d3a1a1a7adba	SELECT count() AS c FROM loom.session_summaries FINAL WHERE org = {o:String} AND namespace = {n:String} AND tombstoned_at IS NULL
 d3a866fbbc2b	SELECT count() AS n FROM loom.entity_records WHERE org = {org:String} AND user_id = {uid:String} AND NOT (hasAny(person_keys, {contact_keys:Array(String)}))
 d3be4ffe625b	SELECT tag, count() AS rows FROM (SELECT arrayJoin(tags) AS tag FROM loom.memory FINAL WHERE org = {org:String} AND (((namespace = {ls_t0:String}) AND NOT hasAny(reach_removed, {ls_u0:Array(String)}))
+d3c7060f03fa	SELECT splitByChar(?, memory_key)[?] AS shape12, count() AS runs, uniqExact(lowerUTF8(replaceRegexpOne(actor, ?, ?))) AS principals FROM loom.memory FINAL WHERE org = {org:String} AND namespace = {ns:
 d3d23f98b64c	SELECT ? AS held FROM loom.memory_versions WHERE org = {org:String} AND namespace IN {lk_n:Array(String)} AND user_id = {scope_uid:String} AND session_id = {scope_sid:String} LIMIT ? SETTINGS max_thre
 d3d52f8514c5	SELECT count() AS n FROM loom.chunk_ivf WHERE (org = {org:String} AND namespace = {ns:String} AND embedding_model = {model:String} AND namespace IN {erased_ns:Array(String)} AND created_at < {before:D
 d3d653a3f3c5	SELECT agent, user_id, session_id, memory_key, arrayReverseSort( groupArray((version, deleted, target, live_sha, withdrawn)) ) AS versions FROM ( SELECT agent, user_id, session_id, memory_key, version

@@ -79,10 +79,15 @@ async def example_keys(
 # not a setting: the shapes of one live source a promotion pass proposes at most
 SHAPES_MAX: Final = 20
 
+# A record whose statement and literals a draft and a spec may copy, which carry no label
+# (`label_scope.copy_widens`): no label set, no removal, and not classed `high`.
+_COPYABLE: Final = "sensitivity != 'high' AND label_set_id = 0 AND empty(reach_removed)"
+
 # Each statement shape (the key's third part) of the source's records written within the
 # window but those `skip` names, with its runs, one record each, and the distinct people
 # who ran it, the person a record's actor names as a user erasure matches its writer,
-# where both reach their thresholds: the most runs first. It reads for no request, so the
+# where both reach their thresholds and a record may be copied, which an approval takes
+# the golden parameters from: the most runs first. It reads for no request, so the
 # namespace's own rows are every row it counts.
 _SHAPES_PAST: Final = f"""
 SELECT splitByChar(':', memory_key)[3] AS shape12,
@@ -100,15 +105,15 @@ WHERE org = {{org:String}} AND namespace = {{ns:String}}
   AND shape12 NOT IN {{skip:Array(String)}}
 GROUP BY shape12
 HAVING runs >= {{min_runs:UInt32}} AND principals >= {{min_principals:UInt32}}
+  AND countIf({_COPYABLE}) > 0
 ORDER BY runs DESC, shape12
 LIMIT {SHAPES_MAX}
 """
 
 # The keys of the newest records of each of some statement shapes, up to `per_shape` of
 # each, the newest first: `{shapes}` is one key range per shape (`_shape_ranges`), so the
-# read takes those shapes' records and no other of the source's. Only a record with no
-# label set and no removal answers: its statement and literals are copied into a draft and
-# a spec, which carry neither (`label_scope.copy_widens`).
+# read takes those shapes' records and no other of the source's, and `{copyable}` is
+# `_COPYABLE`: only a record a draft and a spec may copy answers.
 _SHAPE_KEYS: Final = """
 SELECT memory_key
 FROM loom.memory FINAL
@@ -118,8 +123,7 @@ WHERE org = {{org:String}} AND /*label*/
   AND memory_type = {{type:String}}
   AND startsWith(source_trace, {{trace:String}})
   AND JSONExtractString(value, 'source_id') = {{source_id:String}}
-  AND tombstoned_at IS NULL AND status = 'active' AND sensitivity != 'high'
-  AND label_set_id = 0 AND empty(reach_removed)
+  AND tombstoned_at IS NULL AND status = 'active' AND {copyable}
 ORDER BY version DESC, memory_key
 LIMIT {{per_shape:UInt8}} BY splitByChar(':', memory_key)[3]
 """
@@ -149,8 +153,8 @@ async def shapes_past(
 ) -> list[ShapeCount]:
     """The statement shapes of the live source `source_name` in `namespace`, as registered
     now (`source_id`), but those `skip` names by their 12 hex, run at least `min_runs`
-    times by at least `min_principals` people in the last `days` days: at most
-    `SHAPES_MAX`, the most runs first."""
+    times by at least `min_principals` people in the last `days` days, one of whose runs
+    a spec may copy: at most `SHAPES_MAX`, the most runs first."""
     rows = await (ch or _default_client()).query_all(
         _SHAPES_PAST,
         params={
@@ -197,7 +201,7 @@ async def shape_keys(
         "per_shape": per_shape,
     }
     own = label_scope.without_shadows(await label_scope.scope(org, [namespace]))
-    sql = label_scope.fill(_SHAPE_KEYS.format(shapes=ranges), own, params)
+    sql = label_scope.fill(_SHAPE_KEYS.format(shapes=ranges, copyable=_COPYABLE), own, params)
     rows = await (ch or _default_client()).query_all(sql, params=params)
     return [str(r["memory_key"]) for r in rows]
 

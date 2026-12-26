@@ -19,7 +19,12 @@ from typing import Any
 from server.core import governance_journal, pg
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain.curator import REWRITTEN_PREFIX
-from server.memory.domain.definitions import CURATOR_DRAFT_KIND, PRIVATE_CANDIDATE_KINDS
+from server.memory.domain.definitions import (
+    CURATOR_DRAFT_KIND,
+    OPEN_DRAFT_COLUMNS,
+    PRIVATE_CANDIDATE_KINDS,
+    require_draft_kind,
+)
 from server.memory.store import pg_learnings
 
 
@@ -101,11 +106,11 @@ _OPEN_DRAFT_SQL = (
 async def open_drafts(
     org: str, namespace: str, kind: str, *, limit: int, ch: _CHClient | None = None
 ) -> int:
-    """The namespace's drafts of `kind`, a key of `pg_learnings.OPEN_DRAFT_COLUMNS`, that
-    wait for review (`_OPEN_DRAFT_SQL`), counted up to `limit`."""
+    """The namespace's drafts of `kind`, a key of `OPEN_DRAFT_COLUMNS`, that wait for
+    review (`_OPEN_DRAFT_SQL`), counted up to `limit`."""
     from server.core.ch import sequential_reads
 
-    pg_learnings.require_draft_kind(kind)
+    require_draft_kind(kind)
     if pg.enabled():
         return await pg_learnings.open_drafts(org, namespace, kind, limit=limit)
     # As of every write that landed: a draft just written or just decided is counted as
@@ -128,14 +133,14 @@ async def open_draft_rows(
     org: str, namespace: str, kind: str, *, limit: int, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """The rows `open_drafts` counts, the oldest proposed first, at most `limit`: each with
-    its candidate id, the columns `pg_learnings.OPEN_DRAFT_COLUMNS` names for its kind and
-    the time it was proposed."""
+    its candidate id, the columns `OPEN_DRAFT_COLUMNS` names for its kind and the time it
+    was proposed."""
     from server.core.ch import sequential_reads
 
-    pg_learnings.require_draft_kind(kind)
+    require_draft_kind(kind)
     if pg.enabled():
         return await pg_learnings.open_draft_rows(org, namespace, kind, limit=limit)
-    columns = pg_learnings.OPEN_DRAFT_COLUMNS[kind]
+    columns = OPEN_DRAFT_COLUMNS[kind]
     # As of every write that landed: a draft just written or just decided is seen.
     with sequential_reads():
         return await (ch or _default_client()).query_all(

@@ -105,12 +105,13 @@ class LearningsReviewInput(BaseModel):
     # written as a `memory.set` value is, so the ledger row keeps only its length.
     value: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=2000)
     # Where a promotion lands: 'memory', 'knowledge' or 'both', but query_history,
-    # knowledge_gap and curator_draft candidates allow only 'memory'; unset is
-    # 'knowledge' for an assistant_turn rule and 'memory' otherwise.
+    # knowledge_gap and curator_draft candidates allow only 'memory', and a live_operation,
+    # approved into its live source's spec, takes none (422); unset is 'knowledge' for an
+    # assistant_turn rule and 'memory' otherwise.
     destination: PromotionDestination | None = None
     # Promotion label for other candidates (default 'learnings-reviewer'); query_history,
-    # knowledge_gap and curator_draft use the authenticated actor instead, and the audit
-    # subject always records the authenticated actor.
+    # knowledge_gap, curator_draft and live_operation use the authenticated actor instead,
+    # and the audit subject always records the authenticated actor.
     approver: str = "learnings-reviewer"
     # To promote or rewrite a `curator_draft`, or to promote a `live_operation`: the
     # `content_sha256` `learnings.list` served for it, so the text or the golden

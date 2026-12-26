@@ -234,10 +234,13 @@ the organization, namespace, kind and `<source id>/<12 hex of the shape>`, so a 
 proposed once; its claim and its write go through the same lease and private-candidate
 write as the other private kinds, and a write another pass made first is not counted. The
 candidate holds the parameterised statement and the parameters' names and types, never a
-record's values, and its `supporters` list is empty. The count leaves out by name, in its
-statement, the shapes whose operation is in the active spec and those with a candidate of
-any status, so a decided shape never takes a new one's place among the shapes one pass
-reads.
+record's values, and its `supporters` list is empty. A shape whose operation no spec takes
+is recorded once under the same ID by `record_unproposable`: a candidate decided
+`rejected` with the reason, holding no value, which a review answers as a missing
+candidate. The count leaves out by name, in its statement, the shapes whose operation is
+in the active spec and those with a candidate of any status, and it leaves out a shape
+none of whose records may be copied into a spec, so neither a decided shape nor one that
+can never be approved takes a new one's place among the shapes one pass reads.
 
 Promoting one is not a definition write. `learnings.list` serves a pending candidate to
 an admin with the golden parameters its approval would add, the values of the shape's
@@ -247,29 +250,29 @@ record. Only a record of the live source as registered now, not classed `high`, 
 carries no label set and no removal gives them: the spec they are copied into carries no
 label column, so a record served to fewer readers than the namespace's never gives them
 (`label_scope.copy_widens`), and the same holds for the record the candidate's statement
-is built from. The review takes that hash as
-`approved_sha256` and computes it again from the same read, so the values written are the
-values the admin was shown; a record written since that changes them answers 409. Before
-the private claim and the writer fence, the review takes a claim of its own on the
-candidate, sized from the golden check's bound, and calls the live source's `set_spec`
-with the active spec plus the operation, then its `approve`, which runs the golden check.
-Each writes the audit row its op writes on the Live tab, with the admin as the actor.
-Because the record is read through the namespace's ordinary memory read, an erased
-writer's values never reach the spec. A spec pending under another digest refuses rather
-than being replaced; the candidate's own pending spec is approved without a second
-`set_spec`, or set again when a newer record changed its golden parameters, and an
-operation already active needs no write. The review then marks the candidate promoted
-only while the active spec still holds the operation. Any refusal leaves the candidate
-pending. `destination` is refused.
+is built from. The review takes that hash as `approved_sha256` and computes it again from
+the same read, so the values written are the values the admin was shown; a record written
+since that changes them answers 409. Before the private claim and the writer fence, the
+review takes a claim of its own on the candidate, sized from the golden check's bound, and
+calls the live source's `set_spec` with the active spec plus the operation, then its
+`approve`, which runs the golden check. Each writes the audit row its op writes on the
+Live tab, with the admin as the actor. The record is read through the namespace's
+ordinary memory read, and the approval is refused while an erasure of the record's writer
+is unfinished or has finished since that read, so an erased writer's values never reach
+the spec. A spec pending under another digest refuses rather than being replaced; the
+candidate's own pending spec is approved without a second `set_spec`, or set again when a
+newer record changed its golden parameters, and an operation already active needs no
+write. The review then marks the candidate promoted only while the active spec still
+holds the operation. Any refusal leaves the candidate pending. `destination` is refused.
 
 After approval the operation is spec content the approving admin read and approved, in
 `loom.live_specs`, its golden parameters included; the candidate follows the learnings
 queue's erasure coverage, and a user erasure finds nothing of the person in it. So the
 erasure fence of the candidate's write and review counts the erasures that reach its
 namespace but no user's erasure. A definition draft's fence counts every user's erasure.
-The worker proposes
-only once every live process runs the migration that indexes proven queries by writer,
-which also makes every live process hide the kind from all but the namespace's admins.
+The worker proposes only once every live process runs the migration that indexes proven
+queries by writer, which also makes every live process hide the kind from all but the
+namespace's admins.
 
 ## Source entry points
 

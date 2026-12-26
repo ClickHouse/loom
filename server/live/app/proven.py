@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from typing import Any, Final
 
@@ -75,6 +76,7 @@ from server.memory.app.write import MEMORY_SET, handle_memory_set
 from server.memory.domain.definitions import LIVE_OPERATION_DRAFT_KIND
 from server.memory.domain.delete_marks import proven_trace
 from server.memory.domain.memory_types import PROVEN_QUERY
+from server.memory.domain.trust import actor_subject
 from server.observability import audit, metrics
 from server.operations.base import Operation, Role
 
@@ -328,29 +330,17 @@ def note_served(row: SourceRow, offered: Sequence[Offer], rewrite: Mapping[str, 
 
 def draft_value(
     row: SourceRow, shape: ShapeCount, example: ProvenValue, *, window_days: int
-) -> dict[str, Any] | None:
+) -> dict[str, Any]:
     """The value of the draft that proposes `shape` of the live source `row` as a named
     operation, from its record `example`: the live source, the operation and the counts,
-    none of the record's literals. None, counted `unproposable`, when no spec takes the
-    operation."""
-    try:
-        operation = proposed_operation(
-            example, shape.shape12, runs=shape.runs, principals=shape.principals
-        )
-    except PydanticValidationError as e:
-        metrics.record_live_proven(result="unproposable")
-        log.warning(
-            "proven query shape not proposed: registration=%s/%s shape=%s (%s)",
-            row.namespace,
-            row.source_name,
-            shape.shape12,
-            e.errors()[0]["type"],
-        )
-        return None
+    none of the record's literals. Raises pydantic's ValidationError when no spec takes
+    the operation."""
     return {
         "registration": f"{row.namespace}/{row.source_name}",
         "source_id": row.source_id,
-        "operation": operation,
+        "operation": proposed_operation(
+            example, shape.shape12, runs=shape.runs, principals=shape.principals
+        ),
         "runs": shape.runs,
         "principals": shape.principals,
         "window_days": window_days,
@@ -468,7 +458,8 @@ async def approve_draft(
     golden parameters of the shape's newest record the request reads, and approve the new
     spec: the digest approved. `approved_sha256` is the hash `served_drafts` gave the draft
     with those golden parameters, so the values approved are the values the admin read.
-    The caller holds the draft's claim and read `row` under it.
+    Refused while an erasure of that record's writer is unfinished. The caller holds the
+    draft's claim and read `row` under it.
 
     Repeatable: an operation already in the approved spec answers that spec's digest, and
     a spec an earlier attempt left pending is approved without being set again, or set
@@ -488,13 +479,15 @@ async def approve_draft(
     if op_id in active.operations:
         return reg.active_spec
     shape12 = operation_shape(op_id)
+    read_s = int(time.time())
     example = (await newest_examples(reg, {shape12})).get(shape12)
     if example is None:
         raise ValidationError(
             "no proven query of this shape that you can read remains on the live source to "
             "take golden parameters from"
         )
-    served = _served(value, example[1])
+    record, proven_value = example
+    served = _served(value, proven_value)
     if not approved_sha256 or approved_sha256 != served_content_sha256(served):
         # The admin approves the golden parameters they read, never ones a newer record
         # brought since.
@@ -502,6 +495,12 @@ async def approve_draft(
             "`approved_sha256` is not the hash of this draft with the golden parameters it "
             "would be approved with; list it again and approve what it holds"
         )
+    # Imported here: the live plane loads no knowledge module at import time.
+    from server.knowledge.app.record_writes import refuse_erased
+
+    # The golden parameters are the record writer's literals, and no user erasure reaches a
+    # spec: refused while the writer's erasure is unfinished or has finished since the read.
+    await refuse_erased(org, namespace, read_s, {actor_subject(record.actor)})
     raw = spec.canonical(active)
     raw["operations"].append({**value["operation"], "golden_params": served["golden_params"]})
     new = _parsed(reg, raw)

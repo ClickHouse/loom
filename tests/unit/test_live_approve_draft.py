@@ -26,12 +26,14 @@ from server.auth import authz
 from server.core import leases, naming
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import (
+    ErasureRunningError,
     NotFoundError,
     OverloadedError,
     PreconditionFailedError,
     ValidationError,
 )
 from server.core.hashing import served_content_sha256
+from server.knowledge.app import gaps
 from server.live.app import engines, proven
 from server.live.app import sources as handlers
 from server.live.domain import checks
@@ -69,13 +71,19 @@ CLAIM = f"live.draft/acme/team/{CID}"
 
 
 def _record(key: str, source_id: str, service: str) -> SimpleNamespace:
+    """A record of the shape whose literal is `service`, written by `<service>@example.com`."""
     value = example(
         source_id,
         statement=STATEMENT,
         example={"p1": service},
         registration="team/events",
     )
-    return SimpleNamespace(memory_key=key, namespace="team", value=value.model_dump(mode="json"))
+    return SimpleNamespace(
+        memory_key=key,
+        namespace="team",
+        value=value.model_dump(mode="json"),
+        actor=f"human:{service}@example.com",
+    )
 
 
 @dataclass
@@ -105,7 +113,6 @@ def _draft_row(row: SourceRow) -> dict[str, Any]:
     value = proven.draft_value(
         row, ShapeCount(SHAPE, runs=12, principals=4), example(statement=STATEMENT), window_days=14
     )
-    assert value is not None
     return {
         "candidate_id": CID,
         "org": "acme",
@@ -622,6 +629,33 @@ async def test_no_surviving_record_refuses(world: World) -> None:
         await learnings.handle_learnings_review(_review(world))
     assert "no proven query of this shape that you can read remains" in e.value.message
     assert (len(world.store.rows), len(world.store.specs)) == written
+    assert world.draft()["status"] == "pending"
+
+
+async def test_an_open_erasure_of_the_golden_records_writer_refuses(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an approval copies the literals of a person whose user erasure is
+    registered but has not deleted their records yet: no user erasure reaches a spec."""
+    await _ready(world)
+    # The newest record of the registration is an end user's, under any case.
+    world.records[1].actor = "human:user:Checkout@Example.com"
+    asked: list[tuple[int, set[str]]] = []
+
+    async def erasure_since(org: str, ns: str, since_s: int, people: set[str]) -> bool:
+        asked.append((since_s, people))
+        return "checkout@example.com" in people
+
+    monkeypatch.setattr(gaps, "erasure_since", erasure_since)
+    written = (len(world.store.rows), len(world.store.specs))
+    before = int(time.time())
+    with pytest.raises(ErasureRunningError):
+        await learnings.handle_learnings_review(_review(world))
+    # Asked for the record's writer as the erasure names them, from the time it was read.
+    [(since_s, people)] = asked
+    assert people == {"checkout@example.com"} and before <= since_s <= int(time.time())
+    assert (len(world.store.rows), len(world.store.specs)) == written
+    assert world.checked == [] and world.audited == []
     assert world.draft()["status"] == "pending"
 
 

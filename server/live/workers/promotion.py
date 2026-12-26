@@ -8,8 +8,11 @@ an approved spec. A shape run at least `live_promotion_min_runs` times by at lea
 `live_promotion_min_principals` people within `live_promotion_window_days` becomes one
 `live_operation` draft, written without a model call, unless the source's approved spec
 already holds its operation or a draft of it exists, decided or not. The draft holds the
-parameterised statement and the counts, never a literal. Nothing is proposed until every
-live process runs the migration that lets an erasure find the records.
+parameterised statement and the counts, never a literal. A shape none of whose records a
+spec may copy is not counted, and one whose operation no spec takes is recorded once as a
+decided candidate that holds nothing, so neither takes a new shape's place. Nothing is
+proposed until every live process runs the migration that lets an erasure find the
+records.
 """
 
 from __future__ import annotations
@@ -17,6 +20,8 @@ from __future__ import annotations
 import json
 import logging
 from typing import Final
+
+from pydantic import ValidationError as PydanticValidationError
 
 from server.auth import machines
 from server.core import org_registry
@@ -27,6 +32,7 @@ from server.live.domain.model import SourceRow
 from server.live.domain.proven import PROVEN_QUERY_MIGRATION, draft_rationale, operation_shape
 from server.live.store import proven as store
 from server.live.store import specs
+from server.live.store.proven import ShapeCount
 from server.memory.app import definition_drafts
 from server.memory.domain.definitions import LIVE_OPERATION_DRAFT_KIND
 from server.observability import metrics
@@ -129,19 +135,49 @@ async def _propose(row: SourceRow) -> int:
     proposed = 0
     for shape in shapes:
         pass_context.check_stop()
-        if (example := examples.get(shape.shape12)) is None:  # no record can be copied
+        # The count holds a record that may be copied: none is served whole only when one
+        # left since, its value is not a proven query's or its head moved to the shadow.
+        if (example := examples.get(shape.shape12)) is None:
             continue
-        value = proven.draft_value(row, shape, example[1], window_days=days)
-        if value is None:
+        resource_id = f"{row.source_id}/{shape.shape12}"
+        rationale = draft_rationale(shape.runs, shape.principals, days)
+        try:
+            value = proven.draft_value(row, shape, example[1], window_days=days)
+        except PydanticValidationError as e:
+            await _unproposable(row, shape, resource_id, rationale, e.errors()[0]["type"])
             continue
         if await definition_drafts.propose_operation(
             row.org,
             row.namespace,
-            resource_id=f"{row.source_id}/{shape.shape12}",
+            resource_id=resource_id,
             value=value,
             supporters=shape.principals,
-            rationale=draft_rationale(shape.runs, shape.principals, days),
+            rationale=rationale,
         ):
             metrics.record_live_proven(result="proposed")
             proposed += 1
     return proposed
+
+
+async def _unproposable(
+    row: SourceRow, shape: ShapeCount, resource_id: str, rationale: str, refusal: str
+) -> None:
+    """Record `shape`, whose operation no spec takes for the pydantic error type `refusal`,
+    as decided: the count leaves it out from the next pass on, so it is counted and logged
+    once and never takes a new shape's place."""
+    if await definition_drafts.record_unproposable(
+        row.org,
+        row.namespace,
+        resource_id=resource_id,
+        supporters=shape.principals,
+        rationale=rationale,
+        reason=f"no spec takes the operation of this statement shape ({refusal})",
+    ):
+        metrics.record_live_proven(result="unproposable")
+        log.warning(
+            "proven query shape not proposed: registration=%s/%s shape=%s (%s)",
+            row.namespace,
+            row.source_name,
+            shape.shape12,
+            refusal,
+        )

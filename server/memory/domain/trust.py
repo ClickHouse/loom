@@ -42,6 +42,7 @@ PRINCIPAL_KINDS = f"^({HUMAN_PREFIX}({USER})?|{PROCESS_PREFIX})"
 # The principal a memory row's actor names, as the `actor_subject_bloom` index holds it:
 # the migration's expression, byte for byte (tests/unit/test_proven_query_migration.py).
 ACTOR_SUBJECT = f"lowerUTF8(replaceRegexpOne(actor, '{PRINCIPAL_KINDS}', ''))"
+_PRINCIPAL_KIND = re.compile(PRINCIPAL_KINDS)
 
 _ACTOR_RE = re.compile(r"^(human|process):\S+$")
 
@@ -79,6 +80,12 @@ def subject_of(actor: str) -> str:
         if actor.startswith(prefix):
             return actor[len(prefix) :]
     return ""
+
+
+def actor_subject(actor: str) -> str:
+    """The principal `ACTOR_SUBJECT` reads from a memory row's `actor`, as a user erasure
+    matches the row's writer: the actor without its kind, lower-cased."""
+    return _PRINCIPAL_KIND.sub("", actor, count=1).lower()
 
 
 def hash_is_set(sha: str | None) -> bool:

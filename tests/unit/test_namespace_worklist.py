@@ -94,6 +94,7 @@ from server.memory.domain.definition_disputes import ALLOWED, ALTERNATIVES, BOTH
 from server.memory.domain.definitions import (
     CURATOR_DRAFT_KIND,
     LIVE_OPERATION_DRAFT_KIND,
+    OPEN_DRAFT_COLUMNS,
     PRIVATE_CANDIDATE_KINDS,
 )
 from server.memory.domain.finding_history import shown_worklist
@@ -114,7 +115,7 @@ from server.memory.domain.worklist import (
 from server.memory.store import change_requests as change_requests_store
 from server.memory.store import curator as curator_store
 from server.memory.store import learnings as learnings_store
-from server.memory.store import lifecycle, pg_learnings, receipt_reads
+from server.memory.store import lifecycle, receipt_reads
 from server.memory.store import link_suggestions as suggestions_store
 from server.memory.store import review_queue as review_queue_store
 from server.memory.store import user_corrections as user_corrections_store
@@ -683,7 +684,7 @@ class _DraftReads:
 
     async def listed(self, limit: int) -> list[dict[str, Any]]:
         self.lists.append(limit)
-        columns = pg_learnings.OPEN_DRAFT_COLUMNS[self.kind].split(", ")
+        columns = OPEN_DRAFT_COLUMNS[self.kind].split(", ")
         names = ("candidate_id", *columns, "proposed_at")
         return [{name: row[name] for name in names} for row in self.rows[:limit]]
 
