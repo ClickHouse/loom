@@ -152,7 +152,7 @@ def _row(org: str, namespace: str, key: str, state: CatalogState) -> dict[str, A
     }
 
 
-async def write_state(
+async def write_catalog_state(
     org: str, namespace: str, key: str, state: CatalogState, *, ch: _CHClient | None = None
 ) -> None:
     """Insert the whole state row of the catalogue `key`; the caller holds its state lease."""

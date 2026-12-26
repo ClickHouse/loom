@@ -20594,12 +20594,15 @@ in ClickHouse as before.
      `backfill_days` and the upload's `moved_from` are additive. A worker that does not
      know the floor fetches every item and the put keeps it out; it sends no
      `moved_from` either, so it reports gone the listed copy of a document it finds
-     moved before the window, whose upload answers `unchanged`. N-1 keeps nothing out by
-     a window, names `moved_from` in a put's `ignored_args` and ignores it in a
-     `put_batch` entry. An N-1 write of the source's controls row (its secret policy)
-     writes no `backfill_days` and so clears the window; none happens once the gate
-     passes. Rolled back to N-1 with retention set on such a source, N-1's put of it
-     fails on the unreadable controls and stores nothing, and N-1 refuses
+     moved before the window, whose upload answers `unchanged`. That copy is removed,
+     and the window keeps the document out from then on, so the source workers are
+     upgraded before a window is set on a source whose reader follows moves
+     ([upgrades](../operations/upgrades.md#a-first-run-window-on-a-workers-source)). N-1
+     keeps nothing out by a window, names `moved_from` in a put's `ignored_args` and
+     ignores it in a `put_batch` entry. An N-1 write of the source's controls row (its
+     secret policy) writes no `backfill_days` and so clears the window; none happens
+     once the gate passes. Rolled back to N-1 with retention set on such a source, N-1's
+     put of it fails on the unreadable controls and stores nothing, and N-1 refuses
      `set_retention` on it (`not_governable`), so a namespace admin turns the retention
      off on N before the rollback; a window alone is ignored.
      `tests/unit/test_source_set_retention.py` checks the gate, and the mixed-version
@@ -21760,7 +21763,37 @@ in ClickHouse as before.
      the rows it writes. `tests/unit/test_ledger_keyed_args.py` checks N's side; the
      mixed-version gate does not check this rule.
 
-894. **An appended turn's vector follows the answer** (no migration;
+894. **A search reads a graph only once every replica has loaded it** (no migration; the
+     `warm` key of a `build` row's `detail`; the live setting
+     `vector_index_read_timeout_ms`, which replaces the fixed one-second graph read
+     limit; `SEARCH_HOLD_SECONDS` from 31 s to 35.25 s): N's build pass warms each ready
+     index's graphs on every replica and records each replica that answered under
+     `warm`, and N's search reads a graph only while every replica has an entry newer
+     than its start
+     ([warm-up](../features/document-vector-search.md#warm-up-after-a-restart)). N-1
+     ignores `warm`, keeps it when it writes the row again from the detail it read, and
+     reads a graph whenever the row is `ready`, as before. A `ready` row with no `warm`
+     entries, as every row is before the first pass on N, is read by N's searches as
+     cold: they scan every `hnsw` namespace until that pass warms its graphs, which
+     waits as long as an N-1 process holds the build lease, up to the whole worker
+     rollout. N-1 does not drop `warm` when it turns searches to the scan for a swap, so
+     a swap N began and N-1 completes keeps the entries of the graph it replaced, and
+     N's searches can read the new graphs before every replica has loaded them, until
+     N's next pass warms them. Such a read is bounded by `vector_index_read_timeout_ms`
+     and answered by the scan, never with a wrong row. N waits 35.25 s after a row a
+     search may trust before a drop, to cover the longest graph read the setting allows,
+     where N-1's build, its erasure step and its swap wait 31 s. So while an N-1 process
+     holds the build lease or runs an erasure, keep `vector_index_read_timeout_ms` at or
+     below its default 1,000 ms: a longer N read could still run when N-1 drops the
+     partition it reads, which costs that search its graph and answers it by the scan,
+     never with a wrong row. N names `cold` in `vector_index_skipped` and in
+     `coverage.legs[].tier`, and `warming` and `replicas` in the vector search status;
+     N-1 answers none of them. A rollback leaves `warm` in the rows, which N-1 does not
+     read. `tests/unit/test_vector_index_warm.py` checks the hold against the setting's
+     bound, `tests/unit/test_vector_index_worker.py` that a pass warms a row with no
+     entries, and the mixed-version gate does not check this rule.
+
+895. **An appended turn's vector follows the answer** (no migration;
      `conversations._embed_after_answer`, the `conversation_embed_repair` worker). N's
      `conversation.append` answers once the message row is stored, with `not_indexed`
      `pending`, and stores the turn's vector after the answer; N-1 embeds before it answers.

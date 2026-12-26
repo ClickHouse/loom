@@ -423,6 +423,38 @@ def test_an_ivf_scope_prints_its_clusters_under_its_sentence(
     ]
 
 
+def test_a_graph_scope_prints_one_line_a_replica(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A cold replica says searches read the scan; a restart's load time is printed."""
+    replicas = [
+        {
+            "replica": "1",
+            "warm": True,
+            "warmed_at": "2026-01-02T03:04:05Z",
+            "warmup_seconds": 12.5,
+        },
+        {"replica": "2", "warm": True, "warmed_at": "2026-01-02T03:04:06Z", "warmup_seconds": None},
+        {"replica": "3", "warm": False, "warmed_at": None, "warmup_seconds": None},
+    ]
+    status = _status()
+    status["classes"][0]["scopes"][0].update(
+        phase="warming", reason="warming", detail="Why.", progress=None, replicas=replicas
+    )
+    server.answers = [(200, status)]
+    assert _run("status") == 0
+    lines = capsys.readouterr().out.splitlines()
+    at = lines.index("  whole namespace: configured hnsw; serving codes_first; warming")
+    assert lines[at + 1] == "    Why."
+    at = lines.index(
+        "    Replica 1: warm since 2026-01-02T03:04:05Z, loaded in 12.5 s after a restart."
+    )
+    assert lines[at + 1 : at + 3] == [
+        "    Replica 2: warm since 2026-01-02T03:04:06Z.",
+        "    Replica 3: cold, searches read the scan.",
+    ]
+
+
 def test_a_scope_prints_its_warnings_and_a_viewer_reads_no_figures(
     server: _Server, capsys: pytest.CaptureFixture[str]
 ) -> None:

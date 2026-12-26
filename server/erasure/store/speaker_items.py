@@ -270,8 +270,11 @@ async def _page_ch(
     after: After,
     limit: int,
     ch: _CHClient,
+    namespaces: Sequence[str] = (),
 ) -> list[Item]:
     where = _ch_where(namespace)
+    if namespaces:
+        where += " AND namespace IN {nss:Array(String)}"
     if after is not None:
         where += " AND (namespace, key) > ({an:String}, {ak:String})"
     an, ak = after or ("", "")
@@ -284,6 +287,7 @@ async def _page_ch(
                 "id": erasure_id,
                 "kind": kind,
                 "ns": namespace or "",
+                "nss": sorted(set(namespaces)),
                 "an": an,
                 "ak": ak,
                 "limit": limit,
@@ -746,12 +750,21 @@ async def preview_holders(
 
 
 async def items_page(
-    org: str, erasure_id: str, kind: str, after: After, limit: int, *, ch: _CHClient | None = None
+    org: str,
+    erasure_id: str,
+    kind: str,
+    after: After,
+    limit: int,
+    *,
+    namespaces: Sequence[str] = (),
+    ch: _CHClient | None = None,
 ) -> list[Item]:
-    """One page of a saga's or a preview record's items of `kind`, every namespace, in
-    (namespace, key) order after `after`, read from ClickHouse alone, which every write
-    reaches: what a receipt or a preview lists, writing nothing back."""
-    return await _page_ch(org, erasure_id, kind, None, after, limit, ch or _default_client())
+    """One page of a saga's or a preview record's items of `kind`, in every namespace or
+    those of `namespaces`, in (namespace, key) order after `after`, read from ClickHouse
+    alone, which every write reaches: what a receipt, a preview or an export lists,
+    writing nothing back."""
+    client = ch or _default_client()
+    return await _page_ch(org, erasure_id, kind, None, after, limit, client, namespaces)
 
 
 async def read_preview(

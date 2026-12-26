@@ -1110,6 +1110,35 @@ First step: the cache size and the graphs' bytes on that replica. The other repl
 figures tell a replica whose cache was restarted or set smaller from one that is too
 small for every graph ([document vector index](deployment.md#document-vector-index)).
 
+## LoomVectorIndexCold
+
+For 15 minutes a ClickHouse replica has not held the graphs of one or more vector
+indexes a search may read (`loom.vector_index.cold_scopes`, by replica). A search reads
+an index's graphs only while every replica of `LOOM_CH_CLUSTER` has loaded them since it
+started and none of its searches missed them in its vector index cache since, so the
+searches of those namespaces scan their coded copies meanwhile: correct, and slower. The
+index worker loads each ready index's graphs on every replica in each pass, the cold
+indexes first, until the pass's budget is spent, so a restart or an eviction is cold for
+a pass or two; one that stays cold is a replica that does not finish loading the graphs
+within the warm-up read's 60 seconds, a cache too small to keep them, more cold indexes
+than a pass's budget warms, or a warm-up read that fails on the index itself, not at
+its time limit or on a ClickHouse that is busy or not reached, which marks the index
+cold on every replica. The replica `unread` counts every index of a pass that could not read the
+replica list, or whose warm-up a server outside that list answered: every graph is cold
+then.
+
+First step: `loom knowledge vector-search status --namespace NS` lists each replica and
+whether it holds the index loaded. The index worker's log names a warm-up that failed
+(`vector index warm-up <org>/<namespace> failed`) with ClickHouse's error. For `unread`,
+read the index worker's log for `vector index replicas unread`, a replica that does not
+answer, or for the warning that the connected server does not know `LOOM_CH_CLUSTER`: a
+ClickHouse of more than one replica needs it set to its cluster. Compare that replica's
+`vector_similarity_index_cache_size` and its document searches' cache misses
+(`loom.vector_index.document_cache_misses`) with the others': a cache that cannot keep
+every graph needs to be larger, or fewer indexes held within the vector index memory
+budget ([LoomVectorIndexBudget](#loomvectorindexbudget),
+[document vector index](deployment.md#document-vector-index)).
+
 ## LoomSearchLegCpuHigh
 
 For 15 minutes, one search leg's searches of the last 10 minutes spent more ClickHouse CPU
