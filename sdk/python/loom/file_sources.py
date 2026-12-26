@@ -142,7 +142,7 @@ def _stages(query: str) -> tuple[str, str] | None:
         or _EXCLUSION.search(query)
         or _DEFINITION.search(query)
         or re.search(
-            r"\b(?:not|never|neither|nor|unless|instead|except|excluding)\b|n't\b"
+            r"\b(?:not|cannot|never|no|neither|nor|unless|instead|except|excluding)\b|n['’]t\b"
             r"|\b(?:and|or)\s+(?:which|why|who|how|what)\b",
             query,
             re.I,
