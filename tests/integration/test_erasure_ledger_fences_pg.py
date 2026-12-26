@@ -213,6 +213,7 @@ async def test_a_running_saga_reopens_each_abandonment_and_its_completion_lands(
         **row,
         "pg_steps": [],
         "shared_erased": "{}",
+        "keys_deleted": False,
         "completed_at": None,
         "abandoned_at": None,
     }
@@ -225,8 +226,10 @@ async def test_a_running_saga_reopens_each_abandonment_and_its_completion_lands(
     async def fenced() -> bool:
         since_s = int(requested.timestamp())
         reaching = await pg_ledger.unfinished_reaching(ORG, NS, "", since_s, 0, skip_abandoned=True)
-        assert reaching == await pg_ledger.open_namespace_erasures(ORG)
-        return reaching == [{"scope_type": "namespace", "scope_value": NS}]
+        scopes = [{"scope_type": "namespace", "scope_value": NS}] if reaching else []
+        assert await pg_ledger.open_namespace_erasures(ORG) == scopes
+        assert reaching == [{"erasure_id": erasure_id, **scope} for scope in scopes]
+        return bool(reaching)
 
     async with _ledger(monkeypatch) as admin:
         await pg_ledger.record(row)
