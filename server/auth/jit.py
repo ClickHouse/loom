@@ -248,12 +248,12 @@ async def jit_provision_for_email(
             )
     except (login.SignInUnavailable, OrgSuspendedError, OrgNotFoundError):
         raise
-    except BackendUnavailableError as e:  # an outage every sign-in meets: no traceback
+    except BackendUnavailableError as e:  # an expected outage (503): one line, no traceback
         log.warning(
             "oidc jit: sign-up of %r in %s unavailable: %s: %s", ident, org, type(e).__name__, e
         )
         raise login.SignInUnavailable from e
-    except Exception as e:  # a read or write that failed or ran out of time: retryable
+    except Exception as e:  # anything else is unexpected: keep the traceback
         log.error("oidc jit: sign-up of %r in %s failed: %s", ident, org, e, exc_info=True)
         raise login.SignInUnavailable from e
 
@@ -284,12 +284,12 @@ async def finish_unfinished_account(email: str, *, org: str = "", platform_org: 
         await _finish_provisioning(org, await accounts_naming(org, ident))
     except (OrgSuspendedError, OrgNotFoundError):
         raise
-    except BackendUnavailableError as e:  # an outage every sign-in meets: no traceback
+    except BackendUnavailableError as e:  # an expected outage (503): one line, no traceback
         log.warning(
             "oidc jit: finishing %r in %s unavailable: %s: %s", ident, org, type(e).__name__, e
         )
         raise login.SignInUnavailable from e
-    except Exception as e:  # a read or write that failed or ran out of time: retryable
+    except Exception as e:  # anything else is unexpected: keep the traceback
         log.error("oidc jit: finishing %r in %s failed: %s", ident, org, e, exc_info=True)
         raise login.SignInUnavailable from e
 

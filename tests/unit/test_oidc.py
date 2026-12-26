@@ -942,8 +942,9 @@ async def test_a_jit_read_that_fails_is_a_retryable_sign_in_failure(monkeypatch)
 async def test_a_tenancy_outage_at_jit_logs_one_warning_and_no_traceback(
     monkeypatch, caplog, path: str
 ) -> None:
-    # Every sign-in during a registry outage meets it: each answers the restart page and
-    # logs one warning line, not an ERROR with a traceback.
+    # Every sign-in during a registry outage meets it: the JIT handler raises
+    # SignInUnavailable (the callback's restart page) and logs one warning line, not an
+    # ERROR with a traceback.
     from server.auth import tenancy
     from server.core.errors import BackendUnavailableError
 
@@ -968,8 +969,7 @@ async def test_a_tenancy_outage_at_jit_logs_one_warning_and_no_traceback(
     assert provisioned == {} and granted.await_count == 0
     logged = [r for r in caplog.records if r.name == jit.log.name]
     assert [(r.levelno, r.exc_info) for r in logged] == [(logging.WARNING, None)]
-    assert "acme" in logged[0].getMessage()
-    assert "BackendUnavailableError" in logged[0].getMessage()
+    assert logged[0].args[:3] == ("bob@acme.com", "acme", "BackendUnavailableError")
 
 
 @pytest.mark.parametrize("granted_before", [False, True])
