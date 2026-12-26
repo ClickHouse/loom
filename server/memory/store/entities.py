@@ -7,10 +7,12 @@ from __future__ import annotations
 
 import asyncio
 import functools
-from collections.abc import Mapping, Sequence
+import logging
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, NamedTuple
 
 from server.core import label_scope, naming, org_registry
+from server.core.error_summary import error_summary
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and
@@ -37,6 +39,8 @@ from server.memory.store.rows import (
 )
 from server.memory.store.sql import _IDENTITY_KEY_TUPLE
 from server.settings import settings
+
+_log = logging.getLogger(__name__)
 
 
 async def find_unentitied_keys(
@@ -242,6 +246,7 @@ async def apply_entities_batch(
     items: Sequence[Mapping[str, Any]],
     *,
     type_rows: Sequence[Mapping[str, Any]] = (),
+    types_failed: Callable[[Exception], None] | None = None,
     ch: _CHClient | None = None,
 ) -> dict[str, int]:
     """Set `entities` on both tables by re-emitting version rows, never a mutation (a
@@ -252,8 +257,10 @@ async def apply_entities_batch(
     drawn before the read or above the head when that is newer, and its search documents
     and the `type_rows` (`loom.entity_type_rows`) of its id and value follow under the
     commit's lease (`_after_versions`), so a type goes only to a head that still holds the
-    value it was read from. Under Postgres a head written or erased since the read refuses
-    the commit, which is read again without it. Returns the rows written per table."""
+    value it was read from. A failed write of the type rows is logged and handed to
+    `types_failed`, never raised: the entities stand. Under Postgres a head written or
+    erased since the read refuses the commit, which is read again without it. Returns the
+    rows written per table."""
     wanted = {
         identity_key(it): Extracted(int(it["version"]), it["content_sha256"], list(it["entities"]))
         for it in items
@@ -274,15 +281,17 @@ async def apply_entities_batch(
             for k, row in existing.items()
         ]
         typed = [t for t in type_rows if _holds(existing.get(identity_key(t)), t)]
+        written = {"memory": len(rows)}
         try:
-            copied = await insert_versions_over_heads(
+            written["memory_embeddings"] = await insert_versions_over_heads(
                 rows,
                 list(existing.values()),
                 ch=ch,
-                then=functools.partial(_after_versions, wanted, existing, typed, ch),
+                then=functools.partial(
+                    _after_versions, wanted, existing, typed, written, types_failed, ch
+                ),
             )
-            written = {"memory": len(rows), "memory_embeddings": copied}
-            return written | ({"entity_type_rows": len(typed)} if typed else {})
+            return written
         except (AdmissionContendedError, MemoryErased):
             # The next read leaves out the heads written or erased since this one.
             if attempt == settings.pg_admission_rounds:
@@ -302,13 +311,24 @@ async def _after_versions(
     wanted: Mapping[IdentityKey, Extracted],
     existing: Mapping[IdentityKey, MemoryRow],
     type_rows: Sequence[Mapping[str, Any]],
+    written: dict[str, int],
+    types_failed: Callable[[Exception], None] | None,
     ch: _CHClient,
 ) -> int:
     """What follows the heads' new versions: their search documents (`_copy_mirrors`),
-    whose count it returns, then the type rows of their values."""
+    whose count it returns, then the type rows of their values, counted on `written` once
+    they are in. A failed write of those goes to `types_failed`: raised, it would fail the
+    commit's caller for versions and documents that landed, and the heads, which now hold
+    entities, are not extracted again to retry it."""
     copied = await _copy_mirrors(wanted, existing, ch)
     if type_rows:
-        await entity_type_rows.insert_rows(ch, [dict(t) for t in type_rows])
+        try:
+            await entity_type_rows.insert_rows(ch, [dict(t) for t in type_rows])
+            written["entity_type_rows"] = len(type_rows)
+        except Exception as e:  # noqa: BLE001 — a type only labels; the entities stand
+            _log.warning("%d entity type rows unwritten: %s", len(type_rows), error_summary(e))
+            if types_failed is not None:
+                types_failed(e)
     return copied
 
 

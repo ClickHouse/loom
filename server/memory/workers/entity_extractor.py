@@ -34,7 +34,7 @@ from server.core.background import bounded_gather, gather_or_cancel
 from server.core.errors import LLMDisabledError
 from server.identity.app.vocabulary import extraction_offer
 from server.identity.domain.ontology_layers import OntologySnapshot
-from server.identity.domain.ontology_offer import OfferedType
+from server.identity.domain.ontology_offer import OFFERED_ONTOLOGY_NAMES, OfferedType
 from server.llm import customer
 from server.llm.fallback import request_rejected
 from server.memory.app import labels as derivations
@@ -551,13 +551,9 @@ async def _snapshots(
 ) -> dict[tuple[str, str], OntologySnapshot]:
     """The ontology snapshot of each namespace the calls are for that accepts an entity
     type: its calls offer the types and ask for one per entity. Each namespace's snapshot
-    is read to find out, from the process cache while it is fresh (`load_snapshot`), up to
-    `_READS_AT_ONCE` at once. One whose vocabulary cannot be read is extracted untyped
-    (`snapshot_or_none` logs it)."""
-    from server.identity.app.namespace_ontology import snapshot_or_none
-
+    is read to find out (`_snapshot`), up to `_READS_AT_ONCE` at once."""
     scopes = sorted({_scope(rows[0]) for _, rows in groups})
-    snaps = await bounded_gather(_READS_AT_ONCE, (snapshot_or_none(org, ns) for org, ns in scopes))
+    snaps = await bounded_gather(_READS_AT_ONCE, (_snapshot(org, ns) for org, ns in scopes))
     return {
         scope: snap
         for scope, snap in zip(scopes, snaps, strict=True)
@@ -565,16 +561,36 @@ async def _snapshots(
     }
 
 
+async def _snapshot(org: str, namespace: str) -> OntologySnapshot | None:
+    """The namespace's ontology snapshot, from the process cache while it is fresh
+    (`load_snapshot`), or None when it cannot be read. Its values are then extracted
+    untyped and never offered again, so the failure is noted on the pass, as a failed read
+    of the held types is (`_type_rows`)."""
+    from server.identity.app.namespace_ontology import load_snapshot
+
+    try:
+        return await load_snapshot(org, namespace)
+    except Exception as e:  # noqa: BLE001 — a type only labels; the entities stand
+        log.warning("entity_extractor: the ontology of %s/%s is unread: %s", org, namespace, e)
+        pass_context.note_failure(e, "entity_types")
+        return None
+
+
 async def _offered(
     snap: OntologySnapshot | None, rows: list[dict[str, Any]]
 ) -> Sequence[OfferedType]:
     """The types one call for the values of `rows` offers: none for a namespace that
-    accepts none (`snap` None), else all of them while they fit the offer, or the ones these
-    values name first, in batch order (`extraction_offer`), so a value sent alone is offered
-    its own. Each value's sent text is read on its own, whole: joined, a full batch of long
-    values would pass the length one text is read to (`MATCH_TEXT_CHARS`)."""
+    accepts none (`snap` None), else all of them in name order while they fit the offer,
+    or the ones these values name first, in batch order (`extraction_offer`), so a value
+    sent alone is offered its own. The types alone decide: the call offers no verb, so
+    verbs past the cap leave the type lines that end its system prompt the same for every
+    call of the namespace, which keeps the provider's cached prefix. Each value's sent text
+    is read on its own, whole: joined, a full batch of long values would pass the length
+    one text is read to (`MATCH_TEXT_CHARS`)."""
     if snap is None:
         return ()
+    if len(snap.offerable.types) <= OFFERED_ONTOLOGY_NAMES:
+        return snap.offerable.types
     return (await extraction_offer(snap, *(_sent(r["value"]) for r in rows))).types
 
 
@@ -980,7 +996,9 @@ async def run_pass(
         await _run_calls(groups, stop_at, cut_at, result, updates, snapshots)
         if updates:
             result.rows_written = await memory_repo.apply_entities_batch(
-                updates, type_rows=await _type_rows(updates, snapshots) if snapshots else ()
+                updates,
+                type_rows=await _type_rows(updates, snapshots) if snapshots else (),
+                types_failed=lambda e: pass_context.note_failure(e, "entity_types"),
             )
         # Self-heal the mirror: a pass that finds nothing new to extract is
         # still the right moment to close the divergence the gauge reports —

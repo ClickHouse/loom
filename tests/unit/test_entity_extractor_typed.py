@@ -2,12 +2,14 @@
 calls offer the types (`ontology_offer.offer`) and ask for one per entity, an answer
 naming an accepted type by name or alias stores a type row at `typed_at` 1970-01-01, so a
 writer's typing wins, and only for a head that still holds the value read. A namespace with
-no type keeps the untyped prompts byte for byte. CH-free: the reads, the write and the
-model are fakes."""
+no type keeps the untyped prompts byte for byte. A failed read of the ontology or of the
+held types, or a failed write of the type rows, keeps the entities and marks the pass
+partial. CH-free: the reads, the write and the model are fakes."""
 
 from __future__ import annotations
 
 import asyncio
+import functools
 import hashlib
 import json
 from collections.abc import Iterable
@@ -19,12 +21,17 @@ import pytest
 from server.identity.domain import ontology_layers as layers
 from server.identity.domain.ontology_offer import OfferedType
 from server.memory import store as memory_repo
+from server.memory.store import entities as entity_store
 from server.memory.store import entity_type_rows
 from server.memory.workers import entity_extractor as ee
 from server.settings.budgets import llm_max_tokens
+from server.workers import pass_context
 from server.workers.status import get_registry
 from tests.unit.test_ontology_layers import _row as _term
 from tests.unit.test_workers_poll_the_work import _CH, _item, _mem_row, sha256_value
+
+# Each test here answers the extractor's ontology read itself (`wired`).
+pytestmark = pytest.mark.extractor_ontology
 
 TYPED, PLAIN = "typed", "plain"
 EPOCH = datetime(1970, 1, 1)
@@ -113,7 +120,9 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return dict.fromkeys(pairs, False)
 
     async def snapshot(org: str, namespace: str) -> layers.OntologySnapshot:
-        return layers.derive(layers.build_base(), state["vocabulary"][namespace])
+        if isinstance(vocabulary := state["vocabulary"][namespace], Exception):
+            raise vocabulary
+        return layers.derive(layers.build_base(), vocabulary)
 
     async def typed_names(ch: Any, **kw: Any) -> entity_type_rows.TypedNames:
         state["held_reads"].append(kw)
@@ -127,7 +136,7 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(ee, "emit_split_cost_events", lambda *a, **kw: None)
     monkeypatch.setattr(ee, "_heal_due", lambda: False)
     monkeypatch.setattr(ee, "_parse_fail_streaks", {})
-    monkeypatch.setattr(namespace_ontology, "snapshot_or_none", snapshot)
+    monkeypatch.setattr(namespace_ontology, "load_snapshot", snapshot)
     monkeypatch.setattr(entity_type_rows, "typed_names", typed_names)
     monkeypatch.setattr("server.core.ch.get_client", lambda: object())
     return state
@@ -276,9 +285,50 @@ async def test_a_failed_read_of_the_held_types_types_nothing_and_keeps_the_entit
     wired["rows"] = [_row(1, value)]
     wired["held"] = RuntimeError("TIMEOUT")
     _model(monkeypatch, {value: [{"name": "web-01", "type": "database"}]})
-    result = await ee.run_pass()
+    with pass_context.ensure_pass("entity_extractor") as ctx:
+        result = await ee.run_pass()
     assert wired["type_rows"] == [] and wired["applied"][0]["entities"] == ["web-01"]
     assert result.failures == []
+    # the value is not extracted again, so the lost typing shows on the pass
+    assert ctx.count == 1 and ctx.first()[:2] == ("entity_types", "RuntimeError")
+
+
+@pytest.mark.asyncio
+async def test_an_unread_ontology_extracts_its_namespace_untyped_and_marks_the_pass_partial(
+    monkeypatch: pytest.MonkeyPatch, wired: dict[str, Any]
+) -> None:
+    value = "The billing svc runs on web-01."
+    wired["rows"] = [_row(1, value)]
+    wired["vocabulary"][TYPED] = RuntimeError("TIMEOUT")
+    model = _model(monkeypatch, {value: ["billing svc", "web-01"]})
+    with pass_context.ensure_pass("entity_extractor") as ctx:
+        result = await ee.run_pass()
+    [(system, user)] = model.calls
+    assert ee._EXTRACT_PROMPT in system and user == value
+    assert wired["applied"][0]["entities"] == ["billing svc", "web-01"]
+    assert wired["type_rows"] == [] and wired["held_reads"] == [] and result.failures == []
+    assert ctx.count == 1 and ctx.first()[:2] == ("entity_types", "RuntimeError")
+
+
+@pytest.mark.asyncio
+async def test_types_that_fit_are_offered_in_name_order_whatever_the_verbs(
+    monkeypatch: pytest.MonkeyPatch, wired: dict[str, Any]
+) -> None:
+    """Verbs past the cap do not make a typed call's offer its values' own: the call offers
+    no verb, and the type lines end its system prompt, which stays the same for every call
+    of the namespace."""
+    wired["vocabulary"][TYPED] = [
+        *VOCABULARY,
+        *(_term(f"verb_{i:02}", "accepted") for i in range(25)),
+    ]
+    first, second = "The team owns web-01.", "The billing svc is down."
+    wired["rows"] = [_row(1, first), _row(2, second)]
+    model = _model(monkeypatch, {first: [], second: []}, garbled=[first, second])
+    await ee.run_pass()
+    typed = [system for system, _ in model.calls if ee._BATCH_PROMPT_TYPED in system]
+    assert len(typed) == 3  # the batch, then each value alone
+    assert set(typed) == {typed[0]}
+    assert typed[0].endswith("  - database\n  - service (also: svc)\n  - team\n")
 
 
 @pytest.mark.asyncio
@@ -399,3 +449,38 @@ def test_type_rows_go_only_to_the_heads_that_still_hold_the_value() -> None:
     tables = [table for table, _ in ch.inserts]
     assert tables == ["loom.memory", "loom.entity_type_rows"]
     assert ch.inserts[1][1] == [types[0]]
+
+
+class _TypeRowsFail(_CH):
+    """A client whose insert of type rows fails."""
+
+    async def insert(self, table: str, rows: Any, settings: Any = None) -> None:
+        if table == "loom.entity_type_rows":
+            raise RuntimeError("TIMEOUT")
+        await super().insert(table, rows, settings)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_write_of_the_type_rows_keeps_the_written_rows_and_marks_the_pass_partial(
+    monkeypatch: pytest.MonkeyPatch, wired: dict[str, Any]
+) -> None:
+    """The entities land with their version, so the pass counts them and is partial, not
+    failed: the heads now hold entities and are not extracted again."""
+    value = "web-01 is up."
+    row = _row(1, value)
+    wired["rows"] = [row]
+    held = ("org", "namespace", "user_id", "memory_id", "content_sha256", "value")
+    ch = _TypeRowsFail(answers=[[_mem_row("k1") | {c: row[c] for c in held}]])
+    monkeypatch.setattr(
+        memory_repo,
+        "apply_entities_batch",
+        functools.partial(entity_store.apply_entities_batch, ch=ch),
+    )
+    _model(monkeypatch, {value: [{"name": "web-01", "type": "database"}]})
+    with pass_context.ensure_pass("entity_extractor") as ctx:
+        result = await ee.run_pass()
+    assert [table for table, _ in ch.inserts] == ["loom.memory"]
+    assert result.rows_written == {"memory": 1, "memory_embeddings": 0}
+    outcome = get_registry().snapshot()["entity_extractor"]["last_outcome"]
+    assert (outcome["memory_rows_written"], outcome["type_rows_written"]) == (1, 0)
+    assert ctx.count == 1 and ctx.first()[:2] == ("entity_types", "RuntimeError")
