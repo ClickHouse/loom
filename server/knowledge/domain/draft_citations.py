@@ -78,7 +78,8 @@ def _merged(spans: list[tuple[int, int]]) -> tuple[list[int], list[int]]:
 
 def extract(text: str) -> list[DraftCitation]:
     """Every citation of `text` in text order: each marker, repeats kept, and each link
-    outside every marker, its trailing punctuation trimmed, the first of each value kept."""
+    outside every marker, its trailing punctuation trimmed unless it runs into `(`, the
+    first of each value kept."""
     found = [_of_marker(start, end, c) for start, end, c in parse_spans(text)]
     starts, ends = _merged([(c.start, c.end) for c in found])
     seen: set[str] = set()
@@ -86,7 +87,9 @@ def extract(text: str) -> list[DraftCitation]:
         run = bisect.bisect_right(starts, m.start()) - 1
         if run >= 0 and m.start() < ends[run]:
             continue
-        link = m[0].rstrip(_TRAILING)
+        # A link that runs into `(` is cut inside its path, as `.../Retention_(policy)` is:
+        # kept as written, so it names no shorter address than the one it was cut to.
+        link = m[0] if text.startswith("(", m.end()) else m[0].rstrip(_TRAILING)
         if link in seen or not link.partition("://")[2]:
             continue
         seen.add(link)

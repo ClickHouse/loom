@@ -14,6 +14,7 @@ nothing. No source text is returned and nothing is stored.
 
 from __future__ import annotations
 
+import asyncio
 from collections import Counter
 from collections.abc import Sequence
 from itertools import chain
@@ -131,20 +132,17 @@ def _decided_by_input(c: DraftCitation) -> _Answer | None:
         return ("unresolved", "live_not_retained")
     if c.quote and not quotes.quote_forms(c.quote):
         return ("unresolved", "quote_length")
-    if c.kind == "memory":
-        if c.ref.startswith("chunk:"):
-            # A chunk keeps no version history to read the cited version from.
-            return ("unresolved", "kind_not_checked")
-        named = c.version
-    else:
-        named = c.revision
-    try:
-        # A version or revision in non-ASCII digits or past 2**64 names nothing, as
-        # memory.get refuses such a version.
-        if named:
+    if c.kind == "memory" and c.ref.startswith("chunk:"):
+        # A chunk keeps no version history to read the cited version from.
+        return ("unresolved", "kind_not_checked")
+    named = c.version if c.kind == "memory" else c.revision
+    if named:
+        try:
             version_number(named)
-    except ValueError:
-        return _MISSING
+        except ValueError:
+            # A version or revision in non-ASCII digits or of 2**64 or more names nothing,
+            # as memory.get refuses such a version.
+            return _MISSING
     return None
 
 
@@ -179,8 +177,8 @@ async def _documents(
     heads.update(await served_revision_heads(org, namespace, candidates))
 
     for n, c in links:
-        named = by_link.get(c.ref, [])
-        if c.ref in heads or any(u in heads for u in named):
+        carriers = by_link.get(c.ref, [])
+        if c.ref in heads or any(u in heads for u in carriers):
             answers[n] = _RESOLVED
             continue
         # A read that could have resolved the link did not run for it: the lookup passed
@@ -189,7 +187,7 @@ async def _documents(
             overflowed
             or c.ref not in listed
             or c.ref not in looked_up
-            or any(u not in candidates for u in named)
+            or any(u not in candidates for u in carriers)
         )
         answers[n] = _OVER_BUDGET if unread else _MISSING
 
@@ -225,10 +223,13 @@ async def _memories(
     session_id: str,
 ) -> bool:
     """Answers the memory citations: one read of each cited version, in text order, under
-    any agent of the user. A read for a version leaves the key's usage counters as they
-    are. Returns whether any version was read."""
+    any agent of the user, and one fold of its value for every quote of it. A read for a
+    version leaves the key's usage counters as they are. Returns whether any version was
+    read."""
     # Each cited version's answer from memory.get, or the answer of one not read.
     read: dict[tuple[str, str], MemoryGetOutput | _Answer] = {}
+    # The folded value of each version read that a quote cites.
+    folded: dict[tuple[str, str], str] = {}
     for n, c in memories:
         cited = (c.ref, c.version)
         if cited not in read:
@@ -244,7 +245,13 @@ async def _memories(
                 )
             )
         got = read[cited]
-        answers[n] = _memory_answer(got, c.quote) if isinstance(got, MemoryGetOutput) else got
+        if not isinstance(got, MemoryGetOutput):
+            answers[n] = got
+            continue
+        if c.quote and cited not in folded:
+            # Off the loop, as a document's text is compared: a value can be long.
+            folded[cited] = await asyncio.to_thread(_folded, got.value)
+        answers[n] = _memory_answer(got, c.quote, folded.get(cited, ""))
     return any(isinstance(got, MemoryGetOutput) for got in read.values())
 
 
@@ -268,17 +275,22 @@ async def _read_version(model: MemoryGetInput) -> MemoryGetOutput | _Answer:
         return _MISSING
 
 
-def _memory_answer(got: MemoryGetOutput, quote: str) -> _Answer:
-    """The state of a memory citation from memory.get's answer for the cited version."""
+def _folded(value: object) -> str:
+    """A memory version's value in the form a quote is compared in: a string as it is, any
+    other value as its JSON text (`read_text`)."""
+    return quotes.fold(read_text({"value": value}))
+
+
+def _memory_answer(got: MemoryGetOutput, quote: str, folded: str) -> _Answer:
+    """The state of a memory citation from memory.get's answer for the cited version and,
+    for a quoted citation, the version's value as `_folded` gives it."""
     if got.withheld == "refused":
         return ("unresolved", "withheld")
     if got.verdict in (None, "no_recorded_assertion"):
         return _MISSING
     if got.verdict != "value":
         return ("unresolved", got.verdict)
-    if quote and not quotes.quote_held(
-        quotes.quote_forms(quote), quotes.fold(read_text({"value": got.value}))
-    ):
+    if quote and not quotes.quote_held(quotes.quote_forms(quote), folded):
         return ("quote_not_found", "")
     if got.since in ("changed", "deleted"):
         return ("stale", got.since)

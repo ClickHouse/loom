@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 import time
 from dataclasses import replace
 from datetime import timedelta
@@ -135,6 +136,16 @@ def test_a_link_in_code_emphasis_or_prose_marks_reads_as_the_bare_address(writte
     text = written.replace("LINK", "https://example.com/page")
     [link] = extract(text)
     assert link.ref == "https://example.com/page" == text[link.start : link.end]
+
+
+def test_a_link_cut_at_a_parenthesis_keeps_its_last_marks() -> None:
+    """A link that runs into `(` is cut inside its path: read as written up to it, so it
+    names no shorter address than the one it was cut to."""
+    text = "See https://example.com/wiki/Retention_(policy) and https://example.com/a.(b)."
+    assert [c.ref for c in extract(text)] == [
+        "https://example.com/wiki/Retention_",
+        "https://example.com/a.",
+    ]
 
 
 def test_offsets_count_code_points() -> None:
@@ -348,9 +359,9 @@ async def test_documents_resolve_go_stale_or_go_missing(
 async def test_a_document_revision_no_row_carries_reads_nothing(
     docs: Documents, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A revision written in digits other than ASCII ones, or past 2**64, names nothing,
-    as a memory version does: it answers as one never written, with no read, though the
-    address holds revision 1."""
+    """A revision written in digits other than ASCII ones, or of 2**64 or more, names
+    nothing, as a memory version does: it answers as one never written, with no read,
+    though the address holds revision 1."""
     docs.put("guides/a.md")
     ch = docs.install(monkeypatch)
     text = f"[doc:guides/a.md, revision \u0661] [doc:guides/a.md, revision {2**64}]"
@@ -727,10 +738,42 @@ async def test_each_memory_answer_maps_to_its_state(monkeypatch: pytest.MonkeyPa
     assert {r.version for r in reads} == {7}
 
 
+async def test_a_memory_version_is_folded_once_for_all_its_quotes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A version that several quotes cite is read once and its value folded once, off the
+    event loop; a version no quote cites is not folded."""
+    value = MemoryGetOutput(found=True, verdict="value", since="current", value=QUOTE)
+    reads: list[MemoryGetInput] = []
+    monkeypatch.setattr(checker, "_memory_get", _memory(reads, {"k": value, "bare": value}))
+    folds: list[tuple[object, int]] = []
+    fold = checker._folded
+
+    def counted(v: object) -> str:
+        folds.append((v, threading.get_ident()))
+        return fold(v)
+
+    monkeypatch.setattr(checker, "_folded", counted)
+    text = (
+        f'[memory:k@v7 | "{QUOTE}"] [memory:k@v7 | "the sweep drops every pinned row"] '
+        f'[memory:k@v7 | "{QUOTE.upper()}"] [memory:k@v7] [memory:bare@v7]'
+    )
+    assert await _check(text) == [
+        ("k", "resolved", ""),
+        ("k", "quote_not_found", ""),
+        ("k", "resolved", ""),
+        ("k", "resolved", ""),
+        ("bare", "resolved", ""),
+    ]
+    assert [r.memory_key for r in reads] == ["k", "bare"]
+    [(folded, thread)] = folds
+    assert folded == QUOTE and thread != threading.get_ident()
+
+
 async def test_a_memory_version_memory_get_refuses_reads_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A version past any version, or written in digits other than ASCII ones, names
+    """A version of 2**64 or more, or written in digits other than ASCII ones, names
     nothing: it answers as one never written, with no read."""
     reads: list[MemoryGetInput] = []
     monkeypatch.setattr(checker, "_memory_get", _memory(reads, {}))
