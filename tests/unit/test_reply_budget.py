@@ -377,7 +377,8 @@ def test_an_item_is_measured_with_the_fences_its_lists_key_brings(path: str) -> 
 
 def test_an_item_under_a_key_that_brings_no_fence_measures_as_it_does_alone() -> None:
     """A list under a key the fence reads no field by (`results`) measures each copied item
-    as the item is fenced alone, and a transport that fences nothing measures it as it is."""
+    that holds no field the fence reads on an answer's own record as the item is fenced
+    alone, and a transport that fences nothing measures it as it is."""
     hits = [{**hit, "source_class": "imported"} for hit in _hits(3)]
     alone = [FENCED_MEASURE.item(hit) for hit in hits]
     assert FENCED_MEASURE.entries("results", hits) == alone
@@ -385,6 +386,19 @@ def test_an_item_under_a_key_that_brings_no_fence_measures_as_it_does_alone() ->
     assert all(size > reply_chars(hit) + 2 for size, hit in zip(alone, hits, strict=True))
     assert MCP_MEASURE.entries("results", hits) == [reply_chars(hit) + 2 for hit in hits]
     assert HTTP_MEASURE.entries("results", hits) == [HTTP_MEASURE.item(hit) for hit in hits]
+
+
+def test_an_item_under_a_key_that_leaves_a_field_unfenced_measures_it_as_written() -> None:
+    """An outline entry's title is its heading, which the fence leaves as written under
+    `sections` (`prompt_fence.UNFENCED_FIELDS_UNDER`): a copied entry measures what the
+    reply sends, less than the entry fenced alone."""
+    entries = [
+        {"title": f"Rollout {i}", "path": f"rollout-{i}", "source_class": "imported"}
+        for i in range(2)
+    ]
+    sent = MCP_MEASURE.entries("sections", entries)
+    assert FENCED_MEASURE.entries("sections", entries) == sent
+    assert all(FENCED_MEASURE.item(e) > size for e, size in zip(entries, sent, strict=True))
 
 
 @pytest.mark.parametrize(
