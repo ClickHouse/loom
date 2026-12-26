@@ -859,13 +859,13 @@ async def test_the_served_text_gate_is_its_marker(monkeypatch: pytest.MonkeyPatc
 
 
 async def test_gate_read_error_counts_as_closed(monkeypatch: pytest.MonkeyPatch) -> None:
-    from server.auth import machines
+    from server.core import instances
 
     async def unread(ch: Any, migration: int) -> None:
         return None  # what `fleet_state` answers when the heartbeats cannot be read
 
-    machines._fleet.clear()
-    monkeypatch.setattr(machines, "fleet_state", unread)
+    instances._fleet.clear()
+    monkeypatch.setattr(instances, "fleet_state", unread)
     assert await gate_of_the_build() is False
 
 

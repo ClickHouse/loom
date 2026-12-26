@@ -40,12 +40,12 @@ are not vectors (`search_trace_log.returned_scores`, `code_search_trace.returned
 
 ## Methods
 
-| Method        | Reads                                                                                   | Served for     |
-| ------------- | --------------------------------------------------------------------------------------- | -------------- |
-| `exact`       | every vector at full precision                                                          | every class    |
-| `codes_first` | the Quantized codes of every vector, then the best candidates at full precision         | every class    |
+| Method        | Reads                                                                                   | Served for           |
+| ------------- | --------------------------------------------------------------------------------------- | -------------------- |
+| `exact`       | every vector at full precision                                                          | every class          |
+| `codes_first` | the Quantized codes of every vector, then the best candidates at full precision         | every class          |
 | `hnsw`        | candidates from a graph loaded in ClickHouse memory, ranked at full precision           | documents and memory |
-| `ivf`         | the clusters of the coded copy nearest the query, codes first, ranked at full precision | documents only |
+| `ivf`         | the clusters of the coded copy nearest the query, codes first, ranked at full precision | documents only       |
 
 A request may also name `brute_force`, the class's scan: `codes_first`, or `exact` for a
 class whose tables carry no codec. A set answers the method it resolved to in `applied`

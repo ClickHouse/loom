@@ -239,12 +239,24 @@ async def test_a_memory_set_writes_the_bare_memory_row(world: World) -> None:
     assert _scope(answer, "memory").configured == "exact"
 
 
-@pytest.mark.parametrize("method", ["hnsw", "ivf"])
-async def test_a_method_the_class_is_not_served_is_unavailable(world: World, method: str) -> None:
+async def test_hnsw_for_memory_queues_the_namespace_graph(world: World) -> None:
+    """Memory serves `hnsw` on its namespace-wide scope: the set resets and queues the
+    graph's build in the memory state table before the method row, as for documents."""
+    answer = await _set(vi.HNSW, vector_class="memory")
+
+    assert [(w[0], w[2], w[3]) for w in world.written] == [
+        (MEMORY_INDEX.state_table, vi.RESET, ""),
+        (MEMORY_INDEX.state_table, vi.BUILD, vi.QUEUED),
+        (MEMORY_INDEX.state_table, vi.METHOD, vi.HNSW),
+    ]
+    assert _scope(answer, "memory").configured == "hnsw"
+
+
+async def test_a_method_the_class_is_not_served_is_unavailable(world: World) -> None:
     refused = await _refused(
-        world, ValidationError, "method_unavailable", method=method, vector_class="memory"
+        world, ValidationError, "method_unavailable", method="ivf", vector_class="memory"
     )
-    assert refused.message == f"The memory class cannot use {rules.words(method)} yet."
+    assert refused.message == f"The memory class cannot use {rules.words('ivf')} yet."
 
 
 async def test_default_clears_the_override_and_follows_the_class_default(

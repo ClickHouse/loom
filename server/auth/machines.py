@@ -38,7 +38,7 @@ import jwt
 from server.auth import bot_flags, pg_machines
 from server.auth.dpop import thumbprint
 from server.auth.keyring import MIN_RSA_BITS
-from server.core import governance_journal, mode_steps, pg, pg_registry, star_patterns
+from server.core import governance_journal, instances, mode_steps, pg, pg_registry, star_patterns
 from server.core.ch import get_client, own_write_reads
 from server.core.errors import GrantBusyError, OverloadedError
 from server.core.repo_base import _CHClient
@@ -132,7 +132,6 @@ ROLLOUT_INCOMPLETE = "not every Loom server runs this version yet; try again in 
 async def fleet_at(ch: Any, migration: int) -> bool:
     """Every live replica, in every deployment, runs `migration` or later
     (`instances.fleet_state`). An unread fleet answers False, so what it gates refuses."""
-    from server.core import instances
 
     return await instances.fleet_state(ch, migration) is True
 
@@ -151,8 +150,8 @@ async def require_fleet(ch: Any, migration: int) -> None:
 
 
 async def require_fleet_cached(migration: int) -> None:
-    """`require_fleet` on `instances.fleet_at_cached`'s answer, for a gate asked on every request."""
-    from server.core import instances
+    """`require_fleet` on `instances.fleet_at_cached`'s answer, for a gate asked on
+    every request."""
 
     if not await instances.fleet_at_cached(migration):
         raise rollout_refusal()

@@ -18,6 +18,7 @@ import pytest
 from server.auth import authz, bot_flags, machines
 from server.auth.bot_flags import NO_FLAGS, BotFlagRefusal, BotFlags
 from server.auth.jwt import AuthInfo, BotFlagsPending, TokenError, mint_token, verify_token
+from server.core import instances
 from server.core.errors import BackendUnavailableError
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -458,7 +459,7 @@ async def test_the_fleet_state_follows_the_gate_migration(
         asked.append(migration)
         return fleet
 
-    monkeypatch.setattr(machines, "fleet_state", fleet_state)
+    monkeypatch.setattr(instances, "fleet_state", fleet_state)
     assert await bot_flags.state() == said
     assert asked == [bot_flags.BOT_FLAGS_MIGRATION]
 
@@ -480,7 +481,7 @@ async def test_an_unread_fleet_is_pending_and_kept_for_no_later_call(
         return answer
 
     monkeypatch.setattr(instances, "read_live", read_live)
-    monkeypatch.setattr(machines, "get_client", lambda: None)
+    monkeypatch.setattr(instances, "get_client", lambda: None)
     assert await bot_flags.state() == "pending"
     assert await bot_flags.state() == "enforced"
 
@@ -497,10 +498,10 @@ async def test_an_enforced_fleet_is_read_once_per_period(monkeypatch: pytest.Mon
         return True
 
     monkeypatch.setattr(ttl_cache.time, "monotonic", clock.monotonic)
-    monkeypatch.setattr(machines, "fleet_state", fleet_state)
+    monkeypatch.setattr(instances, "fleet_state", fleet_state)
     assert [await bot_flags.state() for _ in range(3)] == ["enforced"] * 3
     assert len(reads) == 1
-    clock.advance(machines.FLEET_CACHE_S)
+    clock.advance(instances.FLEET_CACHE_S)
     assert await bot_flags.state() == "enforced" and len(reads) == 2
 
 

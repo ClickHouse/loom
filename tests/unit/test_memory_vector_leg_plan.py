@@ -167,7 +167,7 @@ async def test_a_ready_graph_proposes_its_keys_nearest_first(world: dict[str, An
     assert plan.fact_keys == tuple(KEYS) and plan.full is False
     assert (plan.leg.method, plan.leg.skipped, plan.leg.fallback) == ("hnsw", None, None)
     (read,) = world["reads"]
-    count = vi.candidate_count(fact_limit(_q()))
+    count = vi.candidate_count(fact_limit(_q()), settings.vector_hnsw_rescore_multiplier)
     assert (read["scope"], read["model"], read["count"]) == ("shared", "m", count)
     assert read["candidate_list"] == max(settings.vector_hnsw_ef_search, count)
     assert read["seconds"] == vi.SEARCH_READ_SECONDS
@@ -364,7 +364,7 @@ async def test_filters_that_keep_enough_ask_for_more_candidates(
     monkeypatch.setattr(settings, "vector_filter_postfilter_min_share", 0.1)
     monkeypatch.setattr(settings, "vector_filter_fetch_multiplier", 2.0)
     plan = await _plan(_q(user_id="u1"), _CH(kept=50, n=100))
-    base = vi.candidate_count(fact_limit(_q()))
+    base = vi.candidate_count(fact_limit(_q()), settings.vector_hnsw_rescore_multiplier)
     assert (plan.leg.method, plan.leg.fallback) == ("hnsw", vi.SKIP_FILTERED)
     assert world["reads"][0]["count"] == min(base * 2, settings.vector_index_candidate_ceiling)
 

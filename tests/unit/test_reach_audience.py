@@ -12,12 +12,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from server.auth import aliases, bot_flags, machines, reach, sharing
+from server.auth import aliases, bot_flags, reach, sharing
 from server.auth.bot_flags import BotFlags
 from server.auth.directory import ClassificationUnavailable
 from server.code.domain.index import repos
 from server.code.domain.index.repos import RepoConfig
-from server.core import grant_cache
+from server.core import grant_cache, instances
 from server.core.errors import (
     AudienceRequestError,
     AuthInsufficientError,
@@ -390,7 +390,7 @@ def members(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(sharing, "groups_with_members", _groups)
     monkeypatch.setattr(aliases, "verified_owner", _owner)
     monkeypatch.setattr(aliases, "canonical_subject", _canonical)
-    monkeypatch.setattr(machines, "fleet_at_cached", _fleet)
+    monkeypatch.setattr(instances, "fleet_at_cached", _fleet)
     return state
 
 

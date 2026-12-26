@@ -89,6 +89,7 @@ from typing import Any
 import httpx
 
 from bench.scale_load import ch_client, flush_logs, harness_env
+from server.core import instances
 
 ORG_PREFIX = "scale-erasure-"
 # The providers both sides run: set in this process before any server module reads its
@@ -586,8 +587,6 @@ async def _fleet_live(since_ms: int) -> bool:
     every live server as current. A heartbeat the restart cut leaves a server's row live
     only until its window passes, and until its next beat the gates refuse: a legal hold's
     placement (`holds_not_ready`), a confirmed retention (`rollout_incomplete`)."""
-    from server.auth import machines
-    from server.core import instances
     from server.core.ch import get_client
 
     ch = get_client()
@@ -598,7 +597,7 @@ async def _fleet_live(since_ms: int) -> bool:
     )
     if not int(beats[0]["n"]):
         return False
-    return await machines.fleet_state(ch, instances.schema_version()) is True
+    return await instances.fleet_state(ch, instances.schema_version()) is True
 
 
 def _answers(probe: Probe, srv: Server, since_ms: int) -> bool:

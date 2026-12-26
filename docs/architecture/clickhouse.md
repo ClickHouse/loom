@@ -2214,7 +2214,7 @@ gate: before it applies migration 441, the runner copies the rows each namespace
 lacks (`prechecks.copy_backfill_complete`), and the build before it, which serves beside
 it during a rolling upgrade, writes and erases the copy too. Once every live replica of
 every deployment runs migration 441 (`chunk_writes.vectors_dropped`, read through
-`machines.fleet_at_cached` at every write), a chunk row of a
+`instances.fleet_at_cached` at every write), a chunk row of a
 namespace whose vector is in the copy (`vector_copy.drops_vector`: every namespace but
 an access mirror and a derived shadow) stores an empty `embedding` beside its
 `embedding_dim`, and a copy of chunks takes the vectors of its copy and index rows from

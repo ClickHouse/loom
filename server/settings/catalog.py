@@ -3553,7 +3553,8 @@ class KnowledgeSettings(BaseModel):
     # The default vector search method of memories: `exact`, `codes_first` (exact on a
     # table without a codec) or `hnsw`. A memory search and the write-time conflict
     # check's candidate read rank a scope with no `method` row by it, and `hnsw` by the
-    # scan: a graph is built only for a namespace whose `method` row says `hnsw`.
+    # scan: a graph is built only for a namespace whose `method` row says `hnsw`. The
+    # main fact leg reads codes first unless it is `exact`.
     vector_method_default_memory: Annotated[Literal["exact", "codes_first", "hnsw"], LIVE] = (
         "codes_first"
     )

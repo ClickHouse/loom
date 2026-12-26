@@ -370,9 +370,9 @@ CANDIDATES = (
 )
 
 # The settings of a search's filter counts (`head_counts`, `kept_count`): the source's,
-# the text index's direct read off as on the fact statement, for the same FINAL read,
-# and a time limit past which a count fails rather than stop where it is. They go in the
-# statement's text: a search's client sends no settings of its own.
+# the text index's direct read off as on the fact statement, whose identity `PREWHERE`
+# they share, and a time limit past which a count fails rather than stop where it is.
+# They go in the statement's text: a search's client sends no settings of its own.
 FILTER_COUNT_SETTINGS: dict[str, Any] = {
     **SOURCE_SETTINGS,
     "query_plan_direct_read_from_text_index": 0,
@@ -837,12 +837,13 @@ async def candidates(
 
 def _count_sql(select: str, names: str, terms: Sequence[str]) -> str:
     """A count of the scope's servable heads of the model under the namespace term
-    `names` that `terms` keep, as the fact statement reads them: identity in `PREWHERE`,
-    row state and `terms` after FINAL. The primary key still narrows the read to a sort-key
-    term among them (the agent, the user, the session), which every version of a key
-    shares. It fails past `FILTER_COUNT_SECONDS` (`FILTER_COUNT_SETTINGS`): the sort key
-    leads with those columns, so a count stopped part way would hold the rows of the
-    agents and users that sort first."""
+    `names` that `terms` keep: identity in `PREWHERE`, row state and `terms` on each key's
+    head, which FINAL keeps here and the fact statement's head test there
+    (`fact_sql.head_test_sql`). The primary key still narrows the read to a sort-key term
+    among them (the agent, the user, the session), which every version of a key shares.
+    It fails past `FILTER_COUNT_SECONDS` (`FILTER_COUNT_SETTINGS`): the sort key leads
+    with those columns, so a count stopped part way would hold the rows of the agents and
+    users that sort first."""
     where = " AND ".join([_SERVABLE, "embedding_dim > 0", *terms])
     return (
         f"SELECT {select} FROM loom.memory_embeddings AS e FINAL "

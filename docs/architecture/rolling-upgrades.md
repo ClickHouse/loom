@@ -13123,7 +13123,7 @@ in ClickHouse as before.
      call cut to its reply budget as a handle that `cut.next` pages, with the call that
      made them on the first page. N-1 does not know the table: its namespace and user
      erasures have no `live_handles.delete` step, and its residue census does not count
-     it. So `handles.store` writes nothing until `machines.fleet_at_cached` says every
+     it. So `handles.store` writes nothing until `instances.fleet_at_cached` says every
      live replica runs migration 318; until then, or while no heartbeat has been read, a
      cut call answers its preview and `cut` with no `handle` and no `next`, and
      `loom.live.handle_refusals` counts it under `reason: fleet`. No row exists while N-1
@@ -13743,7 +13743,7 @@ in ClickHouse as before.
      `evidence_class` to `loom.documents`, `loom.document_drafts`, `loom.memory` and
      `loom.memory_versions` (with the insert trigger's query), and `exclude_authors` to
      `loom.knowledge_source_controls`, every one with a default N-1 reads past. N
-     decides a kind or a class only once `machines.fleet_at_cached` says every live
+     decides a kind or a class only once `instances.fleet_at_cached` says every live
      replica runs the migration: N-1 rewrites a Postgres head, a memory row or a queued
      job without the keys it does not know, so a value written before the gate would be
      lost. A write reads the gate once. Until it holds, new text stores '', and a write
@@ -14557,7 +14557,7 @@ in ClickHouse as before.
      source as a knowledge document at `live-card:<source>:<db.table>`. Its catalogue
      provider adds a `registration` line of each live source and an `operation` line of
      each approved operation to `loom.knowledge_catalog_index` only once
-     `machines.fleet_state_cached` says every live process runs migration 341, and a refresh
+     `instances.fleet_state_cached` says every live process runs migration 341, and a refresh
      that cannot read the fleet keeps the lines it has: N-1 has no live provider, and an
      index refresh N-1 runs (its governance pass, or a change to a document source's card)
      turns each line its build did not produce into a tombstone. Until then N's `catalog`
@@ -14664,7 +14664,7 @@ in ClickHouse as before.
      the source is dated from its registration and may raise `LoomSourceSyncBehind`.
      A worker commits `error: upstream_disabled` only after a claim answer that lists
      the word, and N-1 refuses an error code it does not know with a 422, so N lists
-     the word only once `machines.fleet_at_cached` says every live replica runs the
+     the word only once `instances.fleet_at_cached` says every live replica runs the
      migration: no commit an N claim led to carries the code to N-1.
      `disabled_action` alone N-1 names in `ignored_args`. On a rollback an N replica
      reads the fleet up to `FLEET_CACHE_S` (30 s) late, so for that long a worker may
@@ -16929,7 +16929,7 @@ in ClickHouse as before.
      read a user's chunk rows before the erasure would write their copy rows back after
      its delete, and a training that sampled them would write its centroids back. So N's
      back-fill begins only once every live replica of every deployment runs migration
-     370 (`machines.fleet_at_cached`), which also puts every writer past 361; until then
+     370 (`instances.fleet_at_cached`), which also puts every writer past 361; until then
      the status, the gauge and `loom doctor` count its namespaces `waiting`. The
      fleet's read of the heartbeats is its own, so the gate opens in a workers child,
      which keeps no replica list. N's publication of an embedding rebuild clears the
@@ -17573,7 +17573,7 @@ in ClickHouse as before.
      person's notes before it files the session's text in a team. N-1 ignores the field,
      names it in `ignored_args` and saves the text in the team's namespace, and it files a
      session's text whole. So N opens private saves only once every live server runs the
-     migration (`machines.fleet_at_cached`): until then such a call answers 503
+     migration (`instances.fleet_at_cached`): until then such a call answers 503
      `OVERLOADED` (`reason: "rollout_incomplete"`) and saves nothing, the MCP listing
      leaves `private` out and `GET /v1/whoami` says `why: "rollout"`. The cutting does not
      wait for the fleet: N cuts what repeats a note that exists, whatever servers run. A
@@ -17870,7 +17870,7 @@ in ClickHouse as before.
      `OVERLOADED` (`reason: "rollout_incomplete"`, `retry_after_s` 30), a dry run excepted,
      which writes nothing, and approve and remove find no row. The provider adds a
      `composite` line to `loom.knowledge_catalog_index` only once
-     `machines.fleet_state_cached` says every live process runs migration 383, and a
+     `instances.fleet_state_cached` says every live process runs migration 383, and a
      refresh that cannot read the fleet keeps the lines it has, since an index refresh N-1
      runs turns each line its build did not produce into a tombstone (rule 640). N answers
      `knowledge.get` of `catalog://<namespace>/composite/<name>` with the card when the
@@ -18725,7 +18725,7 @@ in ClickHouse as before.
      says every live process runs the marker (503 `OVERLOADED`, reason
      `rollout_incomplete`, `retry_after_s` 30 until then): N-1 refuses such a config as
      an unknown key. The defaults apply to every recording source N syncs, `ids` included,
-     so a turn reads the fleet too (`machines.fleet_at_cached`): N-1's store check and
+     so a turn reads the fleet too (`instances.fleet_at_cached`): N-1's store check and
      follow-the-store sweeps read every copy a recording source wrote, and would ask the
      store about a meeting transcript's copy or a summary as about a cloud transcript,
      find it missing, and under follow-the-store remove it. While both builds serve:
@@ -20288,7 +20288,7 @@ in ClickHouse as before.
      says every live process runs the migration: before that a `knowledge.source.update`
      with `bot_threads` answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`) on N,
      and N-1 names the field in `ignored_args` and stores nothing. N's sync applies a
-     stored rule only while `machines.fleet_at_cached` holds, so while N-1 serves, N copies
+     stored rule only while `instances.fleet_at_cached` holds, so while N-1 serves, N copies
      every thread as N-1 does and the two builds never take turns removing and writing
      one. N-1 carries no column of the table: each controls row N-1 writes (an update of
      the source's controls, or a retention or store check change applied) leaves the three
@@ -20298,7 +20298,7 @@ in ClickHouse as before.
      rule id `bot_thread`; N-1's hold release finds no such entry in the source's
      `exclude_authors` and keeps the copy (`cancel`), so N's next read of the thread
      removes it again, and N's release answers `keep` for such a record until
-     `machines.fleet_at_cached` holds. N-1 serves no `bot_threads` on
+     `instances.fleet_at_cached` holds. N-1 serves no `bot_threads` on
      `knowledge.source.list` or `inspect` and no `sync.bot_threads_left_out` or
      `sync.bot_threads_forgotten`, which clients read as absent and 0. N-1 keeps N's
      `slack_bot_threads_lists` key and `slack_bot_threads_left_out` map as it keeps any
@@ -20885,7 +20885,7 @@ in ClickHouse as before.
      (`loom.knowledge_source_passes`, migration `426_knowledge_source_passes.sql`): N
      writes one row per sync turn, and per worker turn that ends or lapses, only once
      every live replica runs migration 426 (`source_passes.record`,
-     `machines.fleet_at_cached`): N-1's namespace erasure has no statement for the
+     `instances.fleet_at_cached`): N-1's namespace erasure has no statement for the
      table, so a row written beside it could outlive the namespace's erasure. Reads wait
      for the same mark, so before it `knowledge.source.list` and
      `knowledge.source.inspect` answer with an empty `last_good_pass`, and their
@@ -21235,7 +21235,7 @@ in ClickHouse as before.
      records the summary of what a complete full listing did not read in the sync
      state's `unread` at every such listing, and inserts its sample of addresses only
      once every live replica runs migration 434 (`source_unread.flush`,
-     `machines.fleet_at_cached`), since N-1's namespace erasure has no statement for the
+     `instances.fleet_at_cached`), since N-1's namespace erasure has no statement for the
      table. Before the mark inspect answers the summary's counts and keep-out lines with
      no sampled row. N-1 copies the `unread` key it does not know when it rewrites a state
      and never moves it, so while both builds run a source shows the last listing a turn
@@ -21471,7 +21471,7 @@ in ClickHouse as before.
      erases the copy too. N stores a chunk of a namespace whose vector is in the copy
      (`vector_copy.drops_vector`: every namespace but an access mirror and a derived
      shadow) with an empty `embedding` beside its width only while
-     `machines.fleet_at_cached` says every live replica of every deployment runs
+     `instances.fleet_at_cached` says every live replica of every deployment runs
      migration 441 (`chunk_writes.vectors_dropped`, asked at every write, so an N-1
      replica that starts again closes it), and the `chunk_vector_clear` worker
      empties the vectors older rows hold only behind the same gate
@@ -21485,7 +21485,7 @@ in ClickHouse as before.
      so the upgrade keeps N-1 from running one past migration 441: the runner refuses
      every migration while a model change is pending (`boot.migrations_fence`), and N
      neither acknowledges a model change nor runs its steps until
-     `machines.fleet_at_cached` says every live replica runs migration 441
+     `instances.fleet_at_cached` says every live replica runs migration 441
      (`provider_coordinator.coordinate_once`), so N-1's coordinator, whose barrier waits
      for every participant, runs none once an N process enrolled, which it does before
      it migrates (`provider_barrier.enroll_before_migrations`). A change N-1 began after

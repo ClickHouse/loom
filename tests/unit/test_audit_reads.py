@@ -26,7 +26,7 @@ from server.auth import directory as directory_module
 from server.auth.context import OrgScopeFilter, collections_where
 from server.auth.directory import ClassificationUnavailable
 from server.auth.jwt import AuthInfo
-from server.core import grant_cache, request_work
+from server.core import grant_cache, instances, request_work
 from server.core.cursor_envelope import filters_digest
 from server.core.cursors import encode_bound_cursor
 from server.core.datetimes import as_aware_utc
@@ -217,7 +217,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(context, "readable_collections", readable_collections)
     monkeypatch.setattr(sharing, "roles", roles)
     monkeypatch.setattr(context, "rollup_member_namespaces", rollup_member_namespaces)
-    monkeypatch.setattr(machines, "fleet_at_cached", fleet)
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet)
     monkeypatch.setattr(receipts, "read_page", w.read_page)
     monkeypatch.setattr(reads, "get_client", lambda: object())
     monkeypatch.setattr(reads, "utc_now", lambda: w.now)

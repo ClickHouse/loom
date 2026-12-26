@@ -6,10 +6,11 @@ vector method (`methods.method_for`), and what it reports of it.
 scope whose graph is ready and vouched for proposes keys instead: the nearest rows of
 either leg (a memory's value vector and its key vector) in the scope's partition of
 `loom.memory_vectors`, one per memory key (`vector_index.candidates`). The fact
-statement then ranks those keys' rows of `loom.memory_embeddings FINAL` with today's
-rank expression and every term of the request, so a key's live head alone is served: a
-key an old version's row proposed is ranked by its head, or left out when the key has
-none, and a filter or a label removal the graph cannot see still decides.
+statement then ranks those keys' rows of `loom.memory_embeddings` with today's rank
+expression, its head test (`fact_sql.head_test_sql`) and every term of the request, so a
+key's live head alone is served: a key an old version's row proposed is ranked by its
+head, or left out when the key has none, and a filter or a label removal the graph
+cannot see still decides.
 
 The scan serves, and the leg is named with why, when:
 
@@ -226,7 +227,7 @@ def _request_reason(q: SearchQuery) -> str:
     if q.search_mode not in GRAPH_MODES or _widened(q):
         return vi.SKIP_FILTERED
     # The graph holds the namespace's own rows: a readable shadow's are in no partition.
-    if label_scope.names_read(label_of(q)) != [q.namespace]:
+    if label_scope.read_names(label_of(q)) != [q.namespace]:
         return vi.SKIP_FILTERED
     return ""
 

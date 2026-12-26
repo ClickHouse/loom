@@ -48,6 +48,7 @@ from typing import Any
 import httpx
 import pytest
 
+from server.core import instances
 from server.core.hashing import sha256_value
 from server.llm.client import LLMResult
 from server.llm.fake import FakeLLMClient
@@ -14973,7 +14974,6 @@ async def test_a_meeting_s_media_job_is_answered_to_no_reader_of_the_namespace(
     waits: `knowledge.ingest_status` with its id answers as for an id never queued, and
     `knowledge.inspect` names neither the job nor its source. The control: the job is in
     the mirror, at the source's job address."""
-    from server.auth import machines
     from server.knowledge.app import ingest_jobs, media_sources, mirrors
     from server.knowledge.domain import media
     from server.knowledge.store import sources
@@ -14984,7 +14984,7 @@ async def test_a_meeting_s_media_job_is_answered_to_no_reader_of_the_namespace(
     async def current(migration: int) -> bool:
         return True
 
-    monkeypatch.setattr(machines, "fleet_at_cached", current)
+    monkeypatch.setattr(instances, "fleet_at_cached", current)
     async with process_stores(control_plane_url):
         held = await sources.get_source(t.org, t.ns, "meeting-calls")
         assert held is not None
@@ -15011,7 +15011,6 @@ async def test_a_worker_original_s_media_job_is_answered_to_no_reader_of_the_nam
     `knowledge.ingest_status` with its id answers as for an id never queued, and
     `knowledge.inspect` names neither the job, its source nor its title. The control: the
     job is in the mirror, at the copy's job address, holding the title."""
-    from server.auth import machines
     from server.knowledge.app import extractors, ingest_jobs, media_sources, mirrors
     from server.knowledge.domain import access_list, media
     from server.knowledge.domain.assigned_source import assigned_uri
@@ -15028,7 +15027,7 @@ async def test_a_worker_original_s_media_job_is_answered_to_no_reader_of_the_nam
     async def routed(fmt: str, media_type: str = "") -> object:
         return object()
 
-    monkeypatch.setattr(machines, "fleet_at_cached", current)
+    monkeypatch.setattr(instances, "fleet_at_cached", current)
     monkeypatch.setattr(extractors, "media_route", routed)
     title = _canary()
     async with process_stores(control_plane_url):
@@ -15146,7 +15145,6 @@ async def test_private_channel_listing_and_catalogue_per_viewer(
     and a viewer neither the channel nor its id. No caller's `loom_search` for the
     channel's name has a catalogue hit that names it. A caller of another namespace is
     answered list and inspect as for a namespace that does not exist."""
-    from server.auth import machines
     from server.knowledge.app import catalog_section
     from server.knowledge.domain.listing_visibility import NAME_ONLY_FIELDS
     from tests.integration._consolidation import process_stores
@@ -15193,7 +15191,7 @@ async def test_private_channel_listing_and_catalogue_per_viewer(
     async def every_replica_current(ch: Any, migration: int) -> bool | None:
         return True  # this process sends no heartbeat
 
-    monkeypatch.setattr(machines, "fleet_state", every_replica_current)
+    monkeypatch.setattr(instances, "fleet_state", every_replica_current)
     async with process_stores(t.base):
         assert await catalog_section.refresh_index(t.org, t.ns)
     # A private channel has no index line, so no viewer's search finds it by its name,
@@ -21341,7 +21339,6 @@ async def test_an_entity_address_resolves_only_through_the_namespaces_the_caller
     change neither the targets nor the outcome, an address only A's records hold stays
     unresolved, and A's record reads as a missing one. Fails when an unreadable
     namespace's rows reach the read, crowd Z's out of it or show in the answer."""
-    from server.auth import machines
     from server.auth.context import current_auth_var
     from server.auth.jwt import AuthInfo
     from server.core import keyed_hash
@@ -21356,7 +21353,7 @@ async def test_an_entity_address_resolves_only_through_the_namespaces_the_caller
         return True
 
     # The gates are their own tests'; a test key keeps the deployment's out of this one.
-    monkeypatch.setattr(machines, "fleet_at_cached", opened)
+    monkeypatch.setattr(instances, "fleet_at_cached", opened)
     monkeypatch.setattr(item_links_write, "links_open", opened)
     monkeypatch.setattr(keyed_hash, "_label_keys", {})
     keyed_hash.set_entity_key(b"k" * keyed_hash.ENTITY_KEY_BYTES)
@@ -21423,7 +21420,6 @@ def test_an_entity_held_only_in_an_unreadable_namespace_fetches_as_an_unknown_ad
     mention's end with no record. A viewer of both reads the record and walks to the item
     from it (the positive control). Fails when the fetch confirms the record, names it or
     reaches its mentions for a reader of `pub` alone."""
-    from server.auth import machines
     from server.core import keyed_hash
     from server.core.datetimes import naive_utc_now_ms
     from server.knowledge.app import item_links_write
@@ -21445,7 +21441,7 @@ def test_an_entity_held_only_in_an_unreadable_namespace_fetches_as_an_unknown_ad
         return True
 
     # The gates are their own tests'; a test key keeps the deployment's out of this one.
-    monkeypatch.setattr(machines, "fleet_at_cached", opened)
+    monkeypatch.setattr(instances, "fleet_at_cached", opened)
     monkeypatch.setattr(item_links_write, "links_open", opened)
     monkeypatch.setattr(keyed_hash, "_label_keys", {})
     keyed_hash.set_entity_key(b"k" * keyed_hash.ENTITY_KEY_BYTES)
@@ -21512,7 +21508,6 @@ async def test_a_fresh_fetch_of_an_entity_runs_only_for_a_reader_of_its_namespac
     answer of a key no record holds, byte for byte, and no fresh read of it is started.
     The control: a reader of A gets the record, and its fresh read is started. Fails when
     an unreadable record, its binding or a fresh read of it reaches the answer."""
-    from server.auth import machines
     from server.core import keyed_hash
     from server.knowledge.app import entity_fresh, item_links_write
     from server.memory.app import entity_read, entity_records
@@ -21523,7 +21518,7 @@ async def test_a_fresh_fetch_of_an_entity_runs_only_for_a_reader_of_its_namespac
         return True
 
     # The gates are their own tests'; a test key keeps the deployment's out of this one.
-    monkeypatch.setattr(machines, "fleet_at_cached", opened)
+    monkeypatch.setattr(instances, "fleet_at_cached", opened)
     monkeypatch.setattr(entity_read, "fleet_at_cached", opened)
     monkeypatch.setattr(item_links_write, "links_open", opened)
     monkeypatch.setattr(keyed_hash, "_label_keys", {})
@@ -21593,7 +21588,6 @@ def test_a_catalogue_search_names_no_card_of_a_namespace_the_caller_cannot_read(
     for the cards the caller is shown). The page of the cards a reply budget cut from A's
     answer serves them to A, and answers another reader of A, or a reader of B in its
     own namespace, as an unknown handle, naming none of them."""
-    from server.auth import machines
     from server.knowledge.app import catalog_admin, catalog_section
     from server.knowledge.domain.sources import KnowledgeSource
     from server.knowledge.store import sources
@@ -21601,7 +21595,7 @@ def test_a_catalogue_search_names_no_card_of_a_namespace_the_caller_cannot_read(
     async def every_replica_current(ch: Any, migration: int) -> bool | None:
         return True  # this process sends no heartbeat
 
-    monkeypatch.setattr(machines, "fleet_state", every_replica_current)
+    monkeypatch.setattr(instances, "fleet_state", every_replica_current)
     org, tag = unique_org("leak-catalog"), uuid.uuid4().hex[:6]
     ns_a, ns_b = f"a-{tag}", f"b-{tag}"
     names = [f"zq-{_canary()}" for _ in range(4)]
@@ -23383,7 +23377,6 @@ async def test_a_mention_resolves_through_no_catalogue_the_reader_cannot_read(
     nothing of the catalogue; a reader of the catalogue resolves each, so the empty
     answer is not one the setup gives everyone. Fails when an unreadable namespace's
     aliases, records, joins or suggestions reach the links read's resolution."""
-    from server.auth import machines
     from server.auth.context import current_auth_var
     from server.auth.jwt import AuthInfo
     from server.core import keyed_hash
@@ -23399,7 +23392,7 @@ async def test_a_mention_resolves_through_no_catalogue_the_reader_cannot_read(
         return True
 
     # The gates are their own tests'; a test key keeps the deployment's out of this one.
-    monkeypatch.setattr(machines, "fleet_at_cached", opened)
+    monkeypatch.setattr(instances, "fleet_at_cached", opened)
     monkeypatch.setattr(entity_read, "fleet_at_cached", opened)
     monkeypatch.setattr(item_links_write, "links_open", opened)
     monkeypatch.setattr(keyed_hash, "_label_keys", {})

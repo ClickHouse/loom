@@ -28,8 +28,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import timedelta
 from typing import Any
 
-from server.auth import machines
-from server.core import request_work
+from server.core import instances, request_work
 from server.core.ch import query_tag
 from server.core.datetimes import iso_seconds, utc_now
 from server.core.diagnostics import private_work
@@ -59,7 +58,7 @@ async def record(records: Sequence[passes.PassRecord]) -> None:
         return
     try:
         with query_tag("knowledge.source_passes.record"):
-            if not await machines.fleet_at_cached(store.PASSES_MIGRATION):
+            if not await instances.fleet_at_cached(store.PASSES_MIGRATION):
                 metrics.record_source_pass_records("waiting", len(records))
                 return
             await store.insert(records)
@@ -183,7 +182,7 @@ async def coverage(
     try:
         with query_tag("knowledge.source_passes.read"), private_work() if mirror else nullcontext():
             # Nothing is recorded before every live replica writes the records.
-            if await machines.fleet_at_cached(store.PASSES_MIGRATION):
+            if await instances.fleet_at_cached(store.PASSES_MIGRATION):
                 nss = sorted({namespace, mirror} - {""})
                 synced = [s.source_id for s in srcs if s.name in sync_block_shown]
                 # Only a source whose counts the caller is shown answers its rate.
