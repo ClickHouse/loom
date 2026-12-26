@@ -52,7 +52,8 @@ DRAFT_OUTCOMES = frozenset({"text_write", "per_entry"})
 # an entity record's
 CALLER_TEXT_OUTCOMES = frozenset({"text_write", "per_entry", "job"})
 # The routes that only remove a document: the one way a caller clears a document from an
-# address no route stores at, such as one a build before the refusal stored
+# address no caller's route stores at, such as one an import or a build before the
+# refusal stored
 REMOVAL_ROUTES = frozenset({"knowledge.delete", "knowledge.bulk_delete", "knowledge.dedup_resolve"})
 # the outcomes whose act over a live document needs a person under Agent drafts: a draft
 # holds no original for a job, and a promotion held as one would answer as published
@@ -369,12 +370,13 @@ def needs_rules(route_name: str, *, actor: str, owner_kind: str) -> bool:
 
 
 def refuse_reserved_address(route_name: str, uri: str, *, exists: bool) -> None:
-    """ValidationError 422 for an act through `route_name` at an address no document
-    belongs at. `closing_address`: any act at a `code:closing/` address, whether or not a
-    document is live there, but an exempt route's and a removal (`REMOVAL_ROUTES`). The
-    code plane owns each change's closing links and derivation record there
-    (`pr_links.OWNER_PREFIX`), and a document's write would replace that record with its
-    own and retract those links. Then, for a write that stores a caller's text and would
+    """ValidationError 422 for a caller's act through `route_name` at an address no
+    document belongs at. `closing_address`: any act at a `code:closing/` address, whether
+    or not a document is live there, but an exempt route's (a source's, an import's, an
+    internal rewrite's) and a removal (`REMOVAL_ROUTES`). The code plane owns each
+    change's closing links and derivation record there (`pr_links.OWNER_PREFIX`), and a
+    document an exempt route stores there keeps no record of its own
+    (`item_links_write._beside`). Then, for a write that stores a caller's text and would
     store a new document where no live document is (`exists`), at an address
     `knowledge.get` reads as something else: `card_address` at a `catalog://` address, a
     catalogue card's, and `entity_address` at an `entity:<kind>/<key>` address, an entity

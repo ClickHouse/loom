@@ -18,12 +18,14 @@ import pytest
 
 from server.auth import namespace_labels
 from server.auth.namespace_labels import ShadowSet
+from server.code.domain import pr_links
 from server.core import authority_copy, ch_params, governance_journal, label_scope
 from server.core.ch import sequential_reads_active
 from server.core.ch_writes import sequential_quorum_insert_settings
 from server.core.governance_journal import GovernanceBypass
 from server.core.label_scope import RETIRED_ITEM, ItemRef, item_set_id
 from server.knowledge.app.removal_audit import address_sha256
+from server.knowledge.domain import link_checks
 from server.knowledge.store import document_purge
 from server.knowledge.store.document_purge import FULL
 from server.memory.app import labels
@@ -1640,6 +1642,65 @@ async def test_a_whole_purge_leaves_no_row_the_item_owns(world: _World, tmp_path
     assert (
         await document_purge.residue_by_uri(
             ORG, NS, ["a.md"], **removed, ch=_residue_client({}, links=tmp_path)
+        )
+        == {}
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_whole_purge_at_a_closing_owner_keeps_the_code_planes_rows(
+    world: _World, tmp_path: Path
+) -> None:
+    """A document an import or an earlier build stored where the code plane keeps a
+    change's closing links: the purge removes every row the document owns, and keeps the
+    closing extractor's link with its ends and its target's check and the change's
+    derivation record, written from the change's ledger row; the residue counts none of
+    them."""
+    kept = _linked(tmp_path)
+    owner = pr_links.owner_of(pr_links.change_address("o/n", 5))
+    issue = "github://o/n/issues/12"
+    await _seed_owned(kept, owner, revision=1)
+    links = item_link_rows
+    closing = links.link(owner, issue, ns=NS, asserter=pr_links.asserter(1), relation="fixes")
+    await links.insert(kept, "loom.item_links", [closing])
+    await links.insert(
+        kept,
+        "loom.link_target_checks",
+        [
+            link_checks.check_row(
+                links.end_of(closing),
+                source_name=pr_links.CODE_SOURCE_KEY,
+                state="unresolved",
+                holders=(),
+                mirrored=False,
+                at=REMOVED,
+            )
+        ],
+    )
+    record = links.derivation(
+        owner, ns=NS, revision=107, version=2, source_name=pr_links.CODE_SOURCE_KEY
+    )
+    await links.insert(kept, "loom.item_derivations", [record])
+    world.heads = {owner: _head(1, "A", live=False)}
+    removed = _removed({owner: {"A"}})
+
+    await document_purge.purge_documents(
+        ORG, NS, [owner], **removed, vectors="window", ch=_client(world, links=tmp_path)
+    )
+    assert await _rows_of(kept, owner) == {
+        **dict.fromkeys(_LINK_TABLES, 0),
+        "loom.item_links": 1,
+        "loom.item_link_ends": 2,
+        "loom.link_target_checks": 1,
+        "loom.item_derivations": 1,
+    }
+    [left] = await kept.query_all("SELECT asserter, relation, to_address FROM loom.item_links")
+    assert left == {"asserter": pr_links.asserter(1), "relation": "fixes", "to_address": issue}
+    [kept_record] = await kept.query_all("SELECT source_name, revision FROM loom.item_derivations")
+    assert kept_record == {"source_name": pr_links.CODE_SOURCE_KEY, "revision": 107}
+    assert (
+        await document_purge.residue_by_uri(
+            ORG, NS, [owner], **removed, ch=_residue_client({}, links=tmp_path)
         )
         == {}
     )

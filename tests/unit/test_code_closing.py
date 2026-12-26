@@ -5,9 +5,10 @@ batch writes after its rows, and the readers that give closure from links."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from types import SimpleNamespace
 from typing import Any
 
@@ -32,6 +33,8 @@ from server.knowledge.app.item_links_read import (
 from server.knowledge.app.item_links_write import Asserted
 from server.knowledge.domain.item_links import Authority, ItemRef
 from server.knowledge.domain.source_profile import digest_text
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+from server.knowledge.store.documents import DocumentRow
 from server.observability import degradations
 from server.operations.base import Role
 from server.workers import pass_context
@@ -464,28 +467,78 @@ async def test_a_failed_record_leaves_the_owner_for_the_next_catch_up(
     assert links.newest_records()[(ORG, NS, _owner(7))]["revision"] == 107
 
 
-@pytest.mark.parametrize("tags", [(), ("source:docs",)])
+# Who stored a document at a change's owner: an import or an earlier build, with or
+# without a source's tag, or a source's sync, whose row the wave would derive
+# (`item_links_write.written_by_source`) but for the owner.
+_STORED_BY = [("ops@example.com", ()), ("ops@example.com", ("source:docs",))]
+_STORED_BY += [(SYNC_WORKER_ACTOR, ("source:docs",))]
+
+
+def _at_owner(owner: str, actor: str, tags: tuple[str, ...]) -> DocumentRow:
+    row = labelled(doc(owner, namespace=NS, actor=actor, tags=tags), 9, REMOVAL)
+    assert item_links_write.written_by_source(row) is (actor == SYNC_WORKER_ACTOR)
+    return row
+
+
+def _aliases(links: Store, owner: str) -> list[int]:
+    """Whether each lookup alias the owner holds is removed, newest version of each."""
+    return [a["removed"] for a in links.newest_aliases().values() if a["owner_uri"] == owner]
+
+
+@pytest.mark.parametrize(("actor", "tags"), _STORED_BY)
 async def test_a_document_at_a_changes_owner_leaves_its_links_and_record(
-    links: Store, tags: tuple[str, ...]
+    links: Store, actor: str, tags: tuple[str, ...]
 ) -> None:
-    """A document an exempt route or an earlier build stored at a change's owner, with or
-    without a source's tag: its failed wave, its write and its deletion leave the change's
-    closing links and derivation record as the code plane wrote them, so its closure needs
-    no catch-up pass to come back; the document's own lookup alias comes and goes."""
+    """A document stored at a change's owner: its failed wave, its write and its deletion
+    leave the change's closing links and derivation record as the code plane wrote them,
+    so its closure needs no catch-up pass to come back; the document's own lookup alias
+    comes and goes."""
     await _batch(_asserted(7, "Closes #12", 107))
     owner = _owner(7)
     record, closes = links.newest_records()[(ORG, NS, owner)], links.live(owner, NS)
-    row = labelled(doc(owner, namespace=NS, actor="ops@example.com", tags=tags), 9, REMOVAL)
+    row = _at_owner(owner, actor, tags)
     links.fail = {"aliases": 1}
     await item_links_write.on_wave([stored(row)])
     await item_links_write.on_wave([stored(row)])
-    aliases = [a for a in links.newest_aliases().values() if a["owner_uri"] == owner]
-    assert [a["removed"] for a in aliases] == [0]
+    assert _aliases(links, owner) == [0]
     await item_links_write.on_wave([deleted(row)])
     assert links.newest_records()[(ORG, NS, owner)] == record
     assert links.live(owner, NS) == closes and len(closes) == 1
-    aliases = [a for a in links.newest_aliases().values() if a["owner_uri"] == owner]
-    assert [a["removed"] for a in aliases] == [1]
+    assert _aliases(links, owner) == [1]
+
+
+@pytest.mark.parametrize(("actor", "tags"), _STORED_BY)
+async def test_a_catch_up_wave_over_a_document_at_a_changes_owner_leaves_its_rows(
+    links: Store, monkeypatch: pytest.MonkeyPatch, actor: str, tags: tuple[str, ...]
+) -> None:
+    """The alias pass and the repair of a failed wave reach a document at a change's
+    owner through `catch_up_wave`: a failed wave of it marks no record `pending`, a live
+    one takes its lookup alias and a deleted one loses it, and the change's links and
+    record stay as the code plane wrote them."""
+    await _batch(_asserted(7, "Closes #12", 107))
+    owner = _owner(7)
+    record, closes = links.newest_records()[(ORG, NS, owner)], links.live(owner, NS)
+    heads = [_at_owner(owner, actor, tags)]
+
+    @contextlib.asynccontextmanager
+    async def claimed(*_: Any, **__: Any) -> AsyncIterator[bool]:
+        yield True
+
+    async def read(*_: Any, **__: Any) -> list[DocumentRow]:
+        return heads
+
+    monkeypatch.setattr(item_links_write, "claim_sources", claimed)
+    monkeypatch.setattr(item_links_write.documents_store, "get_many_by_uris", read)
+    links.fail = {"aliases": 1}
+    with pytest.raises(ConnectionError):
+        await item_links_write.catch_up_wave(ORG, NS, [owner])
+    assert await item_links_write.catch_up_wave(ORG, NS, [owner]) == 1
+    assert _aliases(links, owner) == [0]
+    heads[0] = heads[0].model_copy(update={"superseded_at": heads[0].ingested_at})
+    assert await item_links_write.catch_up_wave(ORG, NS, [owner]) == 0
+    assert links.newest_records()[(ORG, NS, owner)] == record
+    assert links.live(owner, NS) == closes and len(closes) == 1
+    assert _aliases(links, owner) == [1]
 
 
 # ---- readers ----------------------------------------------------------------------------

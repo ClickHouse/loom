@@ -8368,13 +8368,14 @@ and one that does not run an entity's live call answers `fresh_unavailable`.
 stored at such an address is still listed, searched, written and deleted, and
 `knowledge.get` reads its address as the entity's.
 
-No document is written at a `code:closing/` address, where the code plane keeps a pull
-request's closing links
+A caller's write stores no document at a `code:closing/` address, where the code plane
+keeps a pull request's closing links
 ([which changes close an issue](code-index/history-and-prs.md#which-changes-close-an-issue)):
 `knowledge.add`, `.upsert`, `.bulk_add`, `.ingest`, `.update_metadata`, `.move`,
 `.restore`, `.dataset_approve` and a draft's publish there answer 422
 `VALIDATION_FAILED` with `detail.reason` `closing_address`, whether or not a document is
-live. A document an earlier release stored at such an address is still listed and
+live. A source's sync, `instance.import` and Loom's own rewrites are not refused. A
+document an import or an earlier release stored at such an address is still listed and
 searched; `knowledge.delete` and `.bulk_delete` delete it, and `.dedup_resolve` retires
 it.
 

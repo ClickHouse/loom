@@ -45,6 +45,7 @@ from datetime import datetime
 from types import MappingProxyType
 from typing import Any, Final, Literal
 
+from server.code.domain import pr_links
 from server.core import authority_copy, ch_params, pg
 from server.core.ch import decision_settings, sequential_reads
 from server.core.ch_writes import sequential_quorum_insert_settings
@@ -285,6 +286,34 @@ _OWNER_COLUMN: Final[Mapping[str, str]] = MappingProxyType(
         RUN_READS_TABLE: "item",
     }
 )
+# The code plane's rows at a change's closing owner (`pr_links.OWNER_PREFIX`), where no
+# caller's route writes a document but an import or an earlier build may have stored
+# one: the closing extractor's links (`pr_links.ASSERTER_CLASS`) with their ends and
+# their targets' checks, and the change's derivation record (`pr_links.CODE_SOURCE_KEY`).
+# A whole purge of that document leaves them. The closing catch-up wrote them from the
+# change's ledger row, and they hold the change's and its issues' addresses, no text of
+# the document; every row the document's own writes left still goes, so the purge stays
+# complete for what the document wrote. A namespace's erasure deletes them with the rest.
+_CLOSING_LINK: Final = (
+    " AND NOT (startsWith(owner_uri, {closing_owner:String})"
+    " AND startsWith(asserter, {closing_asserter:String}))"
+)
+_KEEPS_CLOSING: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        **dict.fromkeys((ENDS_TABLE, CHECKS_TABLE, LINK_TABLE), _CLOSING_LINK),
+        DERIVATION_TABLE: (
+            " AND NOT (startsWith(source_uri, {closing_owner:String})"
+            " AND source_name = {closing_source:String})"
+        ),
+    }
+)
+_CLOSING: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "closing_owner": pr_links.OWNER_PREFIX,
+        "closing_asserter": pr_links.ASSERTER_CLASS,
+        "closing_source": pr_links.CODE_SOURCE_KEY,
+    }
+)
 # The tables of WHOLE_ONLY a new write at an address reaches before any `loom.documents`
 # row (a queued ingestion, a draft of a document not yet published): a whole purge takes
 # only their rows written before the address's removal, so a job or a draft written
@@ -484,8 +513,9 @@ def _whole_only(
 ) -> Iterator[tuple[str, str, str, dict[str, Any]]]:
     """Each table of `WHOLE_ONLY` with the column naming its owner document, its predicate
     over the whole addresses `full` and its parameters: a table of `WRITTEN_FIRST` only
-    below each address's removal time, the decision proposals by the document they quote
-    and the label items by their mirror."""
+    below each address's removal time, the decision proposals by the document they quote,
+    the label items by their mirror, and the code plane's closing rows left out
+    (`_KEEPS_CLOSING`)."""
     scope = {"org": org, "ns": namespace, "full": full}
     before = {**scope, "removed_at": [removed_at[u] for u in full]}
     for table in WHOLE_ONLY:
@@ -495,6 +525,10 @@ def _whole_only(
             yield table, "source_uri", _QUOTING_SCOPE, scope
         elif table == LABEL_ITEMS_TABLE:
             yield table, "source_uri", _ITEM_SCOPE, scope
+        elif table in _KEEPS_CLOSING:
+            col = _OWNER_COLUMN.get(table, "source_uri")
+            where = f"{_NS} AND {col} IN {{full:Array(String)}}{_KEEPS_CLOSING[table]}"
+            yield table, col, where, {**scope, **_CLOSING}
         else:
             col = _OWNER_COLUMN.get(table, "source_uri")
             yield table, col, f"{_NS} AND {col} IN {{full:Array(String)}}", scope
