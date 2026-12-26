@@ -62,19 +62,24 @@ from server.settings import settings
 # SCIM's revocation key prefix as a SQL literal: its NUL escaped, as ClickHouse reads it.
 _SCIM = SCIM_PREFIX.replace("\x00", "\\0")
 # The subjects among {lowered} revoked outright, by an operator or by SCIM and under any
-# case (grants fold case), read through `revoked_among`.
+# case (grants fold case), each as its key holds it, read through `revoked_among`. This
+# read and `_REVOKED_IN_ORG` fold the keys asked and the keys stored with lowerUTF8, and
+# their callers fold what they return with Python's `str.lower`, as the server does:
+# lowerUTF8 may know letters of a later Unicode version than `str.lower`, so a key folded
+# by one would miss a row folded by the other.
 REVOKED = (
-    f"SELECT lowerUTF8(replaceOne(jti, '{_SCIM}', '')) AS subject, reason "
+    f"SELECT replaceOne(jti, '{_SCIM}', '') AS subject, reason "
     "FROM loom.revoked_tokens FINAL "
-    f"WHERE lowerUTF8(replaceOne(jti, '{_SCIM}', '')) IN {{lowered:Array(String)}} "
+    f"WHERE lowerUTF8(replaceOne(jti, '{_SCIM}', '')) IN "
+    "(SELECT lowerUTF8(arrayJoin({lowered:Array(String)}))) "
     "AND issued_before IS NULL AND expires_at > now()"
 )
-# The revocations in one org whose key lower-cased is among {keys} (`revocation.in_org_key`
-# of an org and a subject, lower-cased), revoked outright, each with its key as stored, for
+# The revocations in one org whose key is among {keys} (`revocation.in_org_key` of an org
+# and a subject) under any case, revoked outright, each with its key as stored, for
 # `org_revoked`.
 _REVOKED_IN_ORG = (
     "SELECT jti AS key, reason FROM loom.revoked_tokens FINAL "
-    "WHERE lowerUTF8(jti) IN {keys:Array(String)} "
+    "WHERE lowerUTF8(jti) IN (SELECT lowerUTF8(arrayJoin({keys:Array(String)}))) "
     "AND issued_before IS NULL AND expires_at > now()"
 )
 # The registry rows naming one of {emails} (lower-cased) as their contact, in any org
@@ -375,7 +380,7 @@ async def org_revoked(ch: Any, named: Collection[tuple[str, str]]) -> dict[tuple
             for r in await pg_revocation.org_outright_among(pairs[start : start + PG_PAGE])
         ]
     else:
-        keys = sorted({in_org_key(org, k).lower() for org, k in pairs})
+        keys = sorted({in_org_key(org, k) for org, k in pairs})
         rows = []
         for part in chunks(keys):
             for r in await ch.query_all(_REVOKED_IN_ORG, params={"keys": part}):
@@ -412,8 +417,9 @@ async def _deactivated(ch: Any, users: Sequence[tuple[str, str]]) -> list[tuple[
 
 
 async def revoked_among(ch: Any, lowered: Sequence[str]) -> list[dict[str, Any]]:
-    """`REVOKED` over `lowered`, in parts one form field carries (`ch_params.chunks`); from
-    Postgres under the Postgres authority, `PG_PAGE` subjects a statement."""
+    """The subjects among `lowered` revoked outright, each lower-cased by Python: `REVOKED`,
+    in parts one form field carries (`ch_params.chunks`); from Postgres under the Postgres
+    authority, `PG_PAGE` subjects a statement."""
     from server.core.ch_params import chunks
 
     if pg.enabled():
@@ -423,7 +429,9 @@ async def revoked_among(ch: Any, lowered: Sequence[str]) -> list[dict[str, Any]]
             for r in await pg_revocation.outright_among(lowered[start : start + PG_PAGE])
         ]
     return [
-        r for part in chunks(lowered) for r in await ch.query_all(REVOKED, params={"lowered": part})
+        {"subject": str(r["subject"]).lower(), "reason": r["reason"]}
+        for part in chunks(lowered)
+        for r in await ch.query_all(REVOKED, params={"lowered": part})
     ]
 
 
@@ -569,7 +577,7 @@ def _revocation_keys(
     actors: Iterable[tuple[str, str]],
 ) -> list[tuple[str, str]]:
     """The (org, key) pairs the source may have revoked a subject the bundle brings under in
-    its org, keys lower-cased as `REVOKED` compares them: each namespace's name (an
+    its org, keys lower-cased as `revoked_among` compares them: each namespace's name (an
     account's) and owner, each grant's subject and each end user of the rows, an end user's
     under its org (`end_user_revocation_subject`), as no token's is revoked bare."""
     from server.core.principals import USER, end_user_revocation_subject

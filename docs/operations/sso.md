@@ -1320,14 +1320,15 @@ working, and a person with accounts in several orgs is revoked by one request pe
 org. A token of no one org (`*`) is refused by its subject's revocation in any
 org; an `sa:` subject's revocation and one written before revocations named their
 org hold in every org ([tokens](../architecture/security.md#tokens)). An `org`
-this deployment does not know answers 422 and nothing is revoked, since a
-revocation there would refuse no token. `org` also picks the directory the
-spellings come from and the audit log each `token.revoked` row lands in, and an
-end user's subject, `<org>/user:<id>`, must name its own org. When the directory
-cannot be read, nothing is revoked and the request fails. A repeat answers the
-same and writes nothing more, so a caller retries until it gets a 200; a failure
-after the revocations landed (marking the tokens did not finish) is finished by
-the retry.
+that is blank or holds `*` answers 422 and nothing is revoked, since it names no
+one org. So does `-` or an org this deployment does not know, since a revocation
+there would refuse no token, except for an `sa:` subject and an end user's, each
+revoked on its own key. `org` also picks the directory the spellings come from
+and the audit log each `token.revoked` row lands in, and an end user's subject,
+`<org>/user:<id>`, must name its own org. When the directory cannot be read,
+nothing is revoked and the request fails. A repeat answers the same and writes
+nothing more, so a caller retries until it gets a 200; a failure after the
+revocations landed (marking the tokens did not finish) is finished by the retry.
 
 Since the revocation also refuses the subject's tokens that act in every org,
 Loom writes it with auth off, or for a caller every org of the namespace

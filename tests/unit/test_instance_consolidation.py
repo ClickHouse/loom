@@ -832,13 +832,13 @@ def test_an_orgs_own_refusal_holds_in_that_org_alone() -> None:
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-def test_the_export_reads_the_revocation_of_every_subject_it_brings() -> None:
+async def test_the_export_reads_the_revocation_of_every_subject_it_brings() -> None:
     """Each namespace's name and owner, each grant's subject, each end user of the rows,
     an end user's under its org, whether it wrote rows or only holds a grant, and each
     subject that verified or locked a row or wrote a policy or guide revision: one the
     source revoked outright reaches the bundle, a lapsed revocation and a subject the
     bundle does not bring do not. Case folds beyond ASCII, as the server's check does."""
-    from server.cli.instance_export import REVOKED, _revocation_keys
+    from server.cli.instance_export import _revocation_keys, revoked_among
 
     rows = [
         {"org": "acme", "namespace": "Alice", "owner_email": "alice"},
@@ -869,7 +869,7 @@ def test_the_export_reads_the_revocation_of_every_subject_it_brings() -> None:
         "('owner', now() - 3600, 'lapsed'), ('carl', now() + 3600, 'op'), "
         "('\\0scim:Zed', now() + 3600, 'scim')",  # SCIM's key, its prefix stripped
     ]
-    revoked = run(setup, REVOKED, {"lowered": [*(k for _, k in keys), "zed"]})
+    revoked = await revoked_among(LocalCH(*setup), [*(k for _, k in keys), "zed"])
     assert sorted(r["subject"] for r in revoked) == [
         "acme/user:7",
         "beta/user:9",
@@ -5216,6 +5216,26 @@ async def test_a_revocation_in_one_org_holds_in_no_org_spelt_with_other_capitals
     named = [("Acme", "ida"), ("acme", "ida")]
     assert await exp.org_revoked(Local(), named) == {("Acme", "ida"): "left"}
     assert await exp.org_revoked(Local(), [("acme", "ida")]) == {}
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_export_keeps_a_revocation_python_and_clickhouse_fold_apart() -> None:
+    """The server folds a subject with Python's `str.lower`, which leaves some letters
+    ClickHouse's `lowerUTF8` lowers, such as U+A7CB on Python 3.12. Fails when a key Python
+    lowered is matched against one ClickHouse lowered, so the subject's revocation, in its
+    org or on its own key, is left out and the revoked account lands with its access."""
+    from server.cli import instance_export as exp
+
+    ida = "\ua7cbda"  # Python lowers none of it; lowerUTF8 lowers its first letter
+    db = LocalCH(
+        ddl("revoked_tokens"),
+        "INSERT INTO loom.revoked_tokens (jti, reason, expires_at) VALUES "
+        f"('\\0in_org:acme/{ida}', 'left', now() + 3600), ('{ida}', 'op', now() + 3600), "
+        "('\\0in_org:acme/ɤda', 'other', now() + 3600)",  # a name lowerUTF8 folds alike
+    )
+    assert await exp.org_revoked(db, [("acme", ida.lower())]) == {("acme", ida.lower()): "left"}
+    revoked = await exp.revoked_among(db, [ida.lower()])
+    assert revoked == [{"subject": ida.lower(), "reason": "op"}]
 
 
 async def test_the_dry_run_refuses_a_created_name_in_use_on_the_target(
