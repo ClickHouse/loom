@@ -2654,7 +2654,7 @@ async def _pack_procedures(st: _PackState) -> None:
             prone = list(getattr(m, "fail_prone_steps", []) or [])
             avoid = f" | pitfalls: {'; '.join(prone[:3])}" if prone else ""
             lines.append(_procedure_line(m, label, steps, avoid))
-        # A match names no class of its own: its guidance names its row's.
+        # A match's guidance names its row's class, `unknown` for a row that stores none.
         guides = [getattr(m, "use_guidance", None) for m in matches]
         guides_copied = [_guidance_copied(g) for g in guides]
         st.put(

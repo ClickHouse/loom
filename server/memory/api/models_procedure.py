@@ -165,6 +165,11 @@ class _ProcedureMatch(BaseModel):
     # Who wrote the procedure (`human:<subject>` / `process:<subject>`); "" when unrecorded.
     # context.pack and memory.stack auto-inject only the caller's own.
     actor: str = ""
+    # Provenance class of the memory row the body was read from: asserted | extracted |
+    # observed | derived | imported | external, and `imported` for a row that stores no
+    # class or one this build does not know (`provenance.fenced_class`), so the prompt
+    # fence reads its text as copied.
+    source_class: str = ""
 
 
 class ProcedureMatchOutput(AudienceEcho):
@@ -206,10 +211,17 @@ class _ProcedureSummary(BaseModel):
     tags: Annotated[list[str], CONTENT]
     memory_key: str
     created_at: datetime
+    # Provenance class of the memory row the name, situation and tags were read from, the
+    # listed row for a procedure whose body the list does not read and the strictest of
+    # the two for tags read from the listed row beside a body: asserted | extracted |
+    # observed | derived | imported | external, and `imported` for a row that stores no
+    # class or one this build does not know (`provenance.fenced_class`), so the prompt
+    # fence reads its text as copied.
+    source_class: str = ""
 
 
 class ProcedureListOutput(AudienceEcho):
-    # The namespace's procedures (name, situation, tags, key, creation time).
+    # The namespace's procedures (name, situation, tags, key, creation time, class).
     procedures: list[_ProcedureSummary]
 
 
@@ -344,6 +356,11 @@ class ProcedureEvolveOutput(AudienceEcho):
     # consecutive runs whose first succeeded, how many of their seconds did,
     # and the rate. A stable procedure reproduces its successes.
     retention: dict[str, float] = Field(default_factory=dict)
+    # Provenance class of the memory row this call read the steps from: asserted |
+    # extracted | observed | derived | imported | external, and `imported` for a row that
+    # stores none or one this build does not know. The prompt fence reads the text beside
+    # a copied class as copied.
+    source_class: str = ""
 
 
 class ProcedureReviseInput(PerItemInput, AudienceInput):
@@ -390,6 +407,11 @@ class ProcedureReviseOutput(AudienceEcho):
     # `opened` (a revision under test), `superseded` (it replaced one under test) or
     # `withdrawn` (the accepted graph was proposed again: nothing is under test).
     outcome: Literal["opened", "superseded", "withdrawn"] = "opened"
+    # Provenance class of the memory row this call read and wrote over: asserted |
+    # extracted | observed | derived | imported | external, and `imported` for a row that
+    # stores none or one this build does not know. The prompt fence reads the steps beside
+    # a copied class as copied.
+    source_class: str = ""
 
 
 class ProcedureForkInput(PerItemInput, AudienceInput):
@@ -429,6 +451,11 @@ class ProcedureForkOutput(AudienceEcho):
     # Lineage: source org, namespace, key, revision, digest, template flag, run stats,
     # who forked it, why, and when.
     forked_from: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
+    # Provenance class of the source's memory row, which the name and steps were copied
+    # from: asserted | extracted | observed | derived | imported | external, and `imported`
+    # for a row that stores none or one this build does not know. The prompt fence reads
+    # the text beside a copied class as copied.
+    source_class: str = ""
 
 
 class ProcedureLocateInput(ReplyResume, PerItemInput, AudienceInput):
@@ -488,3 +515,7 @@ class ProcedureLocateOutput(AudienceEcho):
     run_stats: dict[str, int] = Field(default_factory=dict)
     # `{total, ok}` for the calling agent; empty for `*`, `-` or no runs.
     for_agent: dict[str, int] = Field(default_factory=dict)
+    # Provenance class of the procedure's memory row: asserted | extracted | observed |
+    # derived | imported | external, and `imported` for a row that stores none or one this
+    # build does not know. The prompt fence reads the text beside a copied class as copied.
+    source_class: str = ""

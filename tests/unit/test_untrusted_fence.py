@@ -2595,6 +2595,13 @@ _LESSON = "server.code.domain.lesson:CodeLesson."
 _ANCHORS = "server.knowledge.api.models_anchors"
 _KNOWLEDGE = "server.knowledge.api.models_knowledge"
 _GUIDANCE = "server.memory.domain.use_guidance"
+_PROCEDURE = "server.memory.api.models_procedure"
+_LOCATED = (
+    "an open object of `procedure.locate`, whose fields the census cannot see: the fence "
+    "wraps its text by name (the node's `text`, a transition's text under `hops`, a note "
+    "under `failure_notes`; `test_procedure_reads_name_their_class.py` holds each), and "
+    "leaves the node ids and tool name beside it, which a call sends back to name a node"
+)
 # Each content field of an item a walked op serves (`_walked_verdicts`) that names its
 # class (`source_class`), or of a record nested in one, that the fence leaves as it is, by
 # its census key (`server.operations.content.field_key`), and why.
@@ -2789,6 +2796,19 @@ FENCE_EXEMPT: dict[str, str] = {
     "server.memory.api.models_brief:MemoryBriefOutput.grounding": (
         "`memory.ask`'s grounding of the answer, one of Loom's words (`memory`, `mixed`)"
     ),
+    **dict.fromkeys(
+        (
+            f"{_PROCEDURE}:ProcedureLocateOutput.active",
+            f"{_PROCEDURE}:ProcedureLocateOutput.hops",
+            f"{_PROCEDURE}:ProcedureLocateOutput.failure_notes",
+        ),
+        _LOCATED,
+    ),
+    f"{_PROCEDURE}:ProcedureForkOutput.forked_from": (
+        "the lineage Loom writes of a fork: its source's scope, key, revision, digest, "
+        "template flag and two run counts, the caller's subject and the reason the "
+        "caller's own request gave, with no text of the source's row"
+    ),
 }
 
 
@@ -2815,9 +2835,10 @@ def _fenced_path(names: list[str], held_under: str = "") -> bool:
 
 
 # The families of ops the census walks whole: the knowledge ops serve a copied document's
-# text or the lines that name it, and the memory ops a copied memory's text with what Loom
-# read about it, so an op added to either is walked with no list to update.
-_WALKED_FAMILIES = ("knowledge.", "memory.")
+# text or the lines that name it, the memory ops a copied memory's text with what Loom
+# read about it, and the procedure ops a copied procedure's text, so an op added to any
+# of them is walked with no list to update.
+_WALKED_FAMILIES = ("knowledge.", "memory.", "procedure.")
 # The fields that hold the text a decision's writer chose, on any record an op serves,
 # whatever the census calls them: a decision's maker is free text its writer sent, which
 # a question's answer names as who answered it when a decision settled it.
@@ -3110,8 +3131,9 @@ _FINDING = (
     "or link as the document declares it, as `FENCE_EXEMPT` keeps those"
 )
 _CHECKED = "the text the request sends (`check_texts`), checked and not stored"
-# The reads that serve a copied document's text, or the lines that name it, from records
-# that each name their class (`source_class`), so the fence reaches them.
+# The reads that serve a copied document's text, or the lines that name it, and the ops
+# that serve a procedure's text, from records that each name their class
+# (`source_class`), so the fence reaches them.
 CLASSED_READS = frozenset(
     {
         "knowledge.inspect",
@@ -3119,6 +3141,12 @@ CLASSED_READS = frozenset(
         "knowledge.list",
         "knowledge.outline",
         "knowledge.grep",
+        "procedure.match",
+        "procedure.list",
+        "procedure.locate",
+        "procedure.evolve",
+        "procedure.revise",
+        "procedure.fork",
     }
 )
 _M = "server.memory.api"

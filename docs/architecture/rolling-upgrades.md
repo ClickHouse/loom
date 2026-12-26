@@ -21105,6 +21105,38 @@ in ClickHouse as before.
      gate and `tests/unit/test_erasure_census_speaker.py` ties the constant to the file;
      the mixed-version gate does not check this rule.
 
+NNN. **A procedure read names the class its text is read by** (no migration; one response
+     field added to six ops). N names `source_class` on each match of `procedure.match`,
+     the class of the memory row its body was read from; on each row of `procedure.list`,
+     the class of the row its name, situation and tags were read from, the listed row
+     itself for a procedure whose body the list does not read and the strictest class of
+     the two rows when the body holds no tags; on the answers of `procedure.locate`,
+     `procedure.evolve` and `procedure.revise`, the class of the row they read; and on
+     the answer of `procedure.fork`, the class of its source's row. It is the class the
+     row stores, and `imported` for a row that stores none or a class N does not know
+     (`provenance.fenced_class`). N-1 serves no such field, which a client reads as its
+     default `""`, and an N-1 client ignores the one N serves. So over MCP N fences a
+     copied or unclassed procedure's `name`, `situation`, `steps`, `fail_prone_steps`,
+     `tags` and `metadata` on its match, with every string value of its `graph`,
+     `quarantined` and `rejected_revisions`; its `name`, `situation` and `tags` on its
+     listed row; the `name` and `rendered` text of `procedure.locate`, the text of its
+     `active` node, each transition's next node text, condition, guidance and pitfalls
+     in `hops` and the note of each of its `failure_notes`; the `dead_end_steps` and
+     `fail_prone_steps` of `procedure.evolve`; the `steps` of `procedure.revise`; and
+     the `name` and `steps` of `procedure.fork`. N-1 serves them as written. Each
+     process fences its own answers, so while both builds serve, the same call reads
+     that text fenced from N and as written from N-1. Over HTTP both serve the text as
+     stored. N answers `for_agent` on `procedure.locate` and the `run_stats` of a fork's
+     `forked_from` as the counts `total` and `ok` alone, where N-1 answers every key the
+     row holds there; a fork N writes stores those two counts in its lineage, which no
+     procedure op of either build reads. The order of the matches, the use guidance a
+     match carries, what `context.pack` and `memory.stack` print of a procedure and the
+     class a write stores are the same on both builds. N reads the `source_class` both
+     builds' statements already select, so a rollback needs no step.
+     `tests/unit/test_procedure_reads_name_their_class.py` and
+     `tests/unit/test_procedure_fork.py` check N's side; the mixed-version gate does not
+     check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

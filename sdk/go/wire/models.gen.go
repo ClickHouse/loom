@@ -24407,6 +24407,7 @@ type ProcedureEvolveOutput struct {
 	Strikes              *int64              `json:"strikes,omitempty"`
 	Quarantined          *bool               `json:"quarantined,omitempty"`
 	Retention            *map[string]float64 `json:"retention,omitempty"`
+	SourceClass          *string             `json:"source_class,omitempty"`
 }
 
 // ProcedureForkInput is the request to procedure.fork.
@@ -24437,6 +24438,7 @@ type ProcedureForkOutput struct {
 	Name        string                      `json:"name"`
 	Steps       *[]string                   `json:"steps,omitempty"`
 	ForkedFrom  *map[string]json.RawMessage `json:"forked_from,omitempty"`
+	SourceClass *string                     `json:"source_class,omitempty"`
 }
 
 // ProcedureListInput is the request to procedure.list.
@@ -24510,6 +24512,7 @@ type ProcedureLocateOutput struct {
 	Rendered     *string                              `json:"rendered,omitempty"`
 	RunStats     *map[string]int64                    `json:"run_stats,omitempty"`
 	ForAgent     *map[string]int64                    `json:"for_agent,omitempty"`
+	SourceClass  *string                              `json:"source_class,omitempty"`
 }
 
 // ProcedureMatch is a model used by Loom operations.
@@ -24538,6 +24541,7 @@ type ProcedureMatch struct {
 	ForAgent          *map[string]int64                    `json:"for_agent,omitempty"`
 	RunStatsByAgent   *map[string]map[string]int64         `json:"run_stats_by_agent,omitempty"`
 	Actor             *string                              `json:"actor,omitempty"`
+	SourceClass       *string                              `json:"source_class,omitempty"`
 }
 
 // ProcedureMatchInput is the request to procedure.match.
@@ -24634,15 +24638,17 @@ type ProcedureReviseOutput struct {
 	Digest        string             `json:"digest"`
 	Steps         *[]string          `json:"steps,omitempty"`
 	Outcome       *string            `json:"outcome,omitempty"`
+	SourceClass   *string            `json:"source_class,omitempty"`
 }
 
 // ProcedureSummary is a model used by Loom operations.
 type ProcedureSummary struct {
-	Name      string   `json:"name"`
-	Situation string   `json:"situation"`
-	Tags      []string `json:"tags"`
-	MemoryKey string   `json:"memory_key"`
-	CreatedAt string   `json:"created_at"`
+	Name        string   `json:"name"`
+	Situation   string   `json:"situation"`
+	Tags        []string `json:"tags"`
+	MemoryKey   string   `json:"memory_key"`
+	CreatedAt   string   `json:"created_at"`
+	SourceClass *string  `json:"source_class,omitempty"`
 }
 
 // ProfileActivityEntry is a model used by Loom operations.

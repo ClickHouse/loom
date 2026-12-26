@@ -25741,6 +25741,7 @@ export interface ProcedureEvolveOutput {
   strikes?: number;
   quarantined?: boolean;
   retention?: Record<string, number>;
+  source_class?: string;
 }
 
 export interface ProcedureForkInput {
@@ -25766,6 +25767,7 @@ export interface ProcedureForkOutput {
   name: string;
   steps?: string[];
   forked_from?: Record<string, unknown>;
+  source_class?: string;
 }
 
 export interface ProcedureListInput {
@@ -25792,6 +25794,7 @@ export interface ProcedureSummary {
   tags: string[];
   memory_key: string;
   created_at: string; // date-time
+  source_class?: string;
 }
 
 export interface ProcedureListOutput {
@@ -25837,6 +25840,7 @@ export interface ProcedureLocateOutput {
   rendered?: string;
   run_stats?: Record<string, number>;
   for_agent?: Record<string, number>;
+  source_class?: string;
 }
 
 export interface ProcedureMatchInput {
@@ -25888,6 +25892,7 @@ export interface ProcedureMatch {
   for_agent?: Record<string, number>;
   run_stats_by_agent?: Record<string, Record<string, number>>;
   actor?: string;
+  source_class?: string;
 }
 
 export interface ProcedureMatchOutput {
@@ -25944,6 +25949,7 @@ export interface ProcedureReviseOutput {
   digest: string;
   steps?: string[];
   outcome?: "opened" | "superseded" | "withdrawn";
+  source_class?: string;
 }
 
 export interface ProfileActivityInput {

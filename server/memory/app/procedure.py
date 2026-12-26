@@ -9,7 +9,7 @@ ledger and the evolve gate's statistics live in memory.app.procedure_ledger.
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, NamedTuple
 
 from server.core import label_scope
 from server.core.ch import own_write_reads
@@ -40,6 +40,7 @@ from server.memory.domain.pack_rule import PackRule, rule_of
 from server.memory.domain.procedural_contract import PROCEDURAL_TYPE
 from server.memory.domain.procedure_evidence import two_axis_score
 from server.memory.domain.procedure_graph import utility_from_stats
+from server.memory.domain.provenance import fenced_class, strictest_of
 from server.memory.domain.sensitivity import ATTRIBUTE_TAG_PREFIX, SENSITIVITY_TAG_PREFIX
 from server.memory.domain.trust import row_content_sha256
 from server.observability import degradations
@@ -77,6 +78,21 @@ def _procedure_status(value: dict[str, Any]) -> ProcedureStatus:
 
 _PROCEDURE_KEY_PREFIX = "procedure_"
 _PROCEDURE_TAG = "procedure"
+
+
+def _row_class(row: Any) -> str:
+    """The class the text of a procedure's `row` is read by, which the answer built from
+    it names so the prompt fence can read it: the class the row names, and `imported` for
+    one that names none or a class Loom does not know (`provenance.fenced_class`)."""
+    return fenced_class(row.source_class)
+
+
+def _run_counts(stats: Any) -> dict[str, int]:
+    """The `{total, ok}` counts a procedure's value holds at `stats`, and nothing else of
+    it: an answer serves no other key a row holds there, and a count that is no integer
+    as 0."""
+    held = stats if isinstance(stats, dict) else {}
+    return {k: int(n) if isinstance(n := held.get(k), int) else 0 for k in ("total", "ok")}
 
 
 def _procedure_memory_key(name: str) -> str:
@@ -435,6 +451,7 @@ async def _matched(
                 score=round(axes + input.tool_boost * overlap + u_weight * utility, 6),
                 for_agent=by_agent.get(input.agent, {}) if input.agent not in ("*", "-") else {},
                 actor=str(getattr(row, "actor", "") or ""),
+                source_class=_row_class(row),
                 run_stats_by_agent=by_agent,
                 rejected_revisions=[
                     {k: r.get(k) for k in _REJECTED_PUBLIC_KEYS}
@@ -518,7 +535,13 @@ async def handle_procedure_list(input: ProcedureListInput) -> ProcedureListOutpu
     for row in list_out.entries:
         body = bodies.get((input.namespace, row.memory_key))
         expired = body is not None and body.expires_at is not None and body.expires_at <= now
-        value: dict[str, Any] = body.value if body is not None and not expired else {}
+        # The rows the summary's text is read from: the body's, with the listed row for
+        # the tags a body does not hold, or the listed row alone when no body is read.
+        # Under the wildcard agent the two can be different writers' rows of the key, so
+        # the summary names the strictest class of the rows read.
+        read = body if body is not None and not expired else None
+        value: dict[str, Any] = read.value if read is not None else {}
+        rows_read = [r for r in (read, None if "tags" in value else row) if r is not None]
         # The caller's tags, without the ones procedure.add and memory.set add themselves.
         row_tags = [
             t
@@ -533,6 +556,7 @@ async def handle_procedure_list(input: ProcedureListInput) -> ProcedureListOutpu
                 tags=list(value.get("tags", row_tags)),
                 memory_key=row.memory_key,
                 created_at=row.created_at,
+                source_class=strictest_of(*map(_row_class, rows_read)),
             )
         )
         if input.tags and not set(input.tags) & set(summaries[-1].tags):
@@ -540,13 +564,23 @@ async def handle_procedure_list(input: ProcedureListInput) -> ProcedureListOutpu
     return ProcedureListOutput(procedures=summaries)
 
 
+class _ProcedureRead(NamedTuple):
+    """A procedure's row as `_load_procedure_value` read it."""
+
+    value: dict[str, Any]
+    # The optimistic-concurrency token for the write-back.
+    content_sha256: str
+    # The agent, user and session the row is held under, as the answer names them.
+    stored: dict[str, str]
+    # The class the row's text is read by (`_row_class`), for the answer that serves it.
+    source_class: str
+
+
 async def _load_procedure_value(
     org: str, namespace: str, agent: str, user_id: str, session_id: str, memory_key: str
-) -> tuple[dict[str, Any], str, dict[str, str]]:
-    """Return (value, content_sha256, stored) for a procedure row. The hash is the
-    optimistic-concurrency token for the write-back, and `stored` the agent, user and
-    session the row is held under, as the answer names them: `memory.get` finds the same
-    user's row under another agent or session, and the hash is of that row."""
+) -> _ProcedureRead:
+    """The procedure row at `memory_key`. `memory.get` finds the same user's row under
+    another agent or session, and the hash and the identity answered are of that row."""
     from server.memory.app.handlers import handle_memory_get
 
     get_input = MemoryGetInput(
@@ -574,7 +608,7 @@ async def _load_procedure_value(
         "user_id": get_out.user_id,
         "session_id": get_out.session_id,
     }
-    return value, get_out.content_sha256, stored
+    return _ProcedureRead(value, get_out.content_sha256, stored, _row_class(get_out))
 
 
 async def handle_procedure_record_run(
@@ -591,14 +625,16 @@ async def handle_procedure_record_run(
     from server.memory.app import procedure_ledger
 
     steps_taken = int(input.steps_taken) if input.steps_taken is not None else len(input.path)
-    value, _, _ = await _load_procedure_value(
-        input.org,
-        input.namespace,
-        input.agent,
-        input.user_id,
-        input.session_id,
-        input.memory_key,
-    )
+    value = (
+        await _load_procedure_value(
+            input.org,
+            input.namespace,
+            input.agent,
+            input.user_id,
+            input.session_id,
+            input.memory_key,
+        )
+    ).value
     revision = int(value.get("revision", 1) or 1)
     await procedure_ledger.record(
         org=input.org,
@@ -651,7 +687,7 @@ async def handle_procedure_locate(input: ProcedureLocateInput) -> ProcedureLocat
         steps_to_graph,
     )
 
-    value, _, _ = await _load_procedure_value(
+    read = await _load_procedure_value(
         input.org,
         input.namespace,
         input.agent,
@@ -659,6 +695,7 @@ async def handle_procedure_locate(input: ProcedureLocateInput) -> ProcedureLocat
         input.session_id,
         input.memory_key,
     )
+    value = read.value
     raw_graph = value.get("graph")
     graph = (
         ProcedureGraph.model_validate(raw_graph)
@@ -668,7 +705,6 @@ async def handle_procedure_locate(input: ProcedureLocateInput) -> ProcedureLocat
     at = input.at or (input.recent_path[-1] if input.recent_path else "")
     ctx = localize(graph, at, hops=input.hops, recent_path=list(input.recent_path))
     name = str(value.get("name", ""))
-    raw_stats = value.get("run_stats") or {}
 
     notes: list[dict[str, Any]] = []
     if input.include_notes and input.max_notes and ctx.matched:
@@ -698,9 +734,9 @@ async def handle_procedure_locate(input: ProcedureLocateInput) -> ProcedureLocat
         )
     by_agent = value.get("run_stats_by_agent")
     for_agent = (
-        dict(by_agent.get(input.agent) or {})
+        by_agent.get(input.agent)
         if isinstance(by_agent, dict) and input.agent not in ("*", "-")
-        else {}
+        else None
     )
     return ProcedureLocateOutput(
         memory_key=input.memory_key,
@@ -716,9 +752,7 @@ async def handle_procedure_locate(input: ProcedureLocateInput) -> ProcedureLocat
         exits=list(ctx.exits),
         failure_notes=notes,
         rendered=rendered,
-        run_stats={
-            "total": int(raw_stats.get("total", 0) or 0),
-            "ok": int(raw_stats.get("ok", 0) or 0),
-        },
-        for_agent={k: int(v) for k, v in for_agent.items()} if for_agent else {},
+        run_stats=_run_counts(value.get("run_stats")),
+        for_agent=_run_counts(for_agent) if for_agent else {},
+        source_class=read.source_class,
     )
