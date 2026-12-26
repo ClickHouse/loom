@@ -74,8 +74,8 @@ CLOSED = {
     # An answer's support grade and whether a citation or a name failed its check.
     "grade",
     "check_failed",
-    # The `after_write.schedule` step gauge's step: the name each `after_write.schedule`
-    # call gives, a fixed one or an op's name with a fixed suffix (`<op>.follow`).
+    # An `after_write.schedule` step's name: a fixed one, or an op's name with a fixed
+    # suffix (`<op>.follow`).
     "step",
 }
 JOB = 'job="__JOB__"'

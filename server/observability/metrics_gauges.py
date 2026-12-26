@@ -2858,7 +2858,7 @@ def _oldest_steps(_options: Any) -> Any:
         running = list(_steps_running.values())
         ages = dict.fromkeys(_steps_seen, 0.0)
     for step, queued in running:
-        ages[step] = max(now - queued, ages.get(step, 0.0))
+        ages[step] = max(ages[step], now - queued)
     return [Observation(age, attributes={"step": s}) for s, age in ages.items()]
 
 

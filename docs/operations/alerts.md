@@ -246,7 +246,8 @@ queued under [private work](../architecture/live-broker.md#private-work) or late
 [marked request](../architecture/live-broker.md#marked-requests). The steps run in the
 process that queued them, beside its requests or its passes, and wait on what their
 statements and model calls wait on: the process's ClickHouse pool, the service's inserts, a
-provider.
+provider and, under the Postgres memory authority, the process's Postgres pool, where a step
+waits as background work does.
 
 First step: `memory.ask.deferred_consistency` waits on the consistency judge's model call,
 each attempt bounded by `llm_request_timeout_s`: look at the model provider. For any other
@@ -266,7 +267,8 @@ none), so a stuck one has none yet, but the steps that ended around it show wher
 went: a `provider_ms` near `latency_ms` points at the model provider, and `span_ms` names
 the span that grew ([where a write's time
 went](../guides/debugging.md#where-a-writes-time-went)). Then the process's ClickHouse pool
-([LoomClickHousePoolSaturated](#loomclickhousepoolsaturated)).
+([LoomClickHousePoolSaturated](#loomclickhousepoolsaturated)) and, under the Postgres memory
+authority, its Postgres pool ([LoomPostgresPoolSaturated](#loompostgrespoolsaturated)).
 
 ```sql
 SELECT toStartOfFiveMinutes(ts) AS t, count() AS steps,

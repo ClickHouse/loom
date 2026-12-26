@@ -121,7 +121,7 @@ async def _guard_statement(
     return extra
 
 
-# The longest op name and a kept 64-character request id, with two step names after them.
+# not a setting: room for the longest op name, a kept 64-character request id, two steps
 _QUERY_TAG_MAX = 200
 
 
