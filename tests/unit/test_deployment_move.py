@@ -3099,7 +3099,8 @@ def test_the_gate_seeds_each_namespace_on_a_token_of_its_own(
 ) -> None:
     """A bot's write takes the label of what its token read: one token that seeded `team`
     would have its writes in `notes` stored in the shadow of `notes`, which a reader of
-    `notes` alone does not read."""
+    `notes` alone does not read, and the first facts of `notes`, which declare content
+    from outside Loom, refused."""
     from scripts.gates import deployment_moves
 
     ran: list[tuple[str, str, str]] = []

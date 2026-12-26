@@ -8,10 +8,11 @@ expectations file; `verify` reads every item back through the build that serves 
 then writes once more, so a deployment that reads but cannot write fails.
 
     deployment_scenario.py seed   --url URL --token-file F --org ORG --tag a \
-                                  --namespace team --out exp.json
-    deployment_scenario.py label  --url URL --token-file F --expect exp.json \
+                                  --namespace NS --out exp-NS.json
+    deployment_scenario.py label  --url URL --token-file F --expect exp-notes.json \
                                   --namespace notes --label-from team
-    deployment_scenario.py verify --url URL --token-file F --expect exp.json [--expect ...]
+    deployment_scenario.py verify --url URL --token-file F --expect exp-team.json \
+                                  [--expect ...]
 
 `label` writes, through the build that serves now, a memory into `--namespace` derived
 from `--label-from`, and adds it to the expectations file in place. It fails unless the
@@ -19,9 +20,10 @@ build stored the memory in the namespace's derived shadow, labelled with `--labe
 and reads it back: a deployment a release seeded takes its shadow from it.
 
 `seed` writes each `--namespace`, `team` and `notes` when none is named. A build that
-labels writes takes one namespace per token: the first facts declare content from outside
-Loom (`labels: []`), which that build refuses once the token has read another namespace,
-so the gate seeds each namespace on a token of its own (`deployment_moves.seed`).
+labels writes takes one namespace per bot's token: the first facts declare content from
+outside Loom (`labels: []`), which that build refuses a bot once its token has read
+another namespace, so the gate seeds each namespace on a token of its own
+(`deployment_moves.seed`).
 
 `--tag` makes each installation's values its own, so the expectations of several seeded
 installations can all be verified on the deployment they were merged into. `verify`
@@ -297,10 +299,8 @@ def seed(
         )
         memories: dict[str, str] = {}
         # A bot's write on a token that has read nothing declares where its content comes
-        # from: `labels: []`, from outside Loom. A build that labels writes refuses the
-        # declaration once the token has read another namespace, so a caller with a token
-        # seeds one namespace per token. A build without labels stores the write and names
-        # the field in `ignored_args`.
+        # from: `labels: []`, from outside Loom. A build without labels stores the write
+        # and names the field in `ignored_args`.
         fact = {**base, "agent": agent, "labels": []}
         for i in range(5):
             key = f"fact-{tag}-{i}"
@@ -678,7 +678,7 @@ def main(argv: list[str] | None = None) -> int:
                 action="append",
                 default=None,
                 help="a namespace to seed, repeatable (team and notes by default); one per "
-                "token on a build that labels writes",
+                "bot's token on a build that labels writes",
             )
             s.add_argument(
                 "--owner-email",

@@ -461,12 +461,13 @@ def seed(
     their expectations in `out` as one. A bot's write takes the label of what its token
     read, and a labelled write is stored in its target's derived shadow, which a reader of
     the target alone does not read: one token that seeded a namespace would label its
-    writes in the next. With `label`, each namespace after the first takes a memory
-    derived from the first, which a build that labels writes stores in that shadow. With
-    `require_label` the seed fails unless it is stored there: set for a deployment that
-    serves this checkout with sign-in on, never for a release or Loom Lite, which store it
-    in the namespace itself. A merge reads an export, which leaves shadows out, so its
-    source is seeded without one."""
+    writes in the next, and a build that labels writes refuses the next's first facts,
+    which declare content from outside Loom. With `label`, each namespace after the
+    first takes a memory derived from the first, which a build that labels writes stores
+    in that shadow. With `require_label` the seed fails unless it is stored there: set
+    for a deployment that serves this checkout with sign-in on, never for a release or
+    Loom Lite, which store it in the namespace itself. A merge reads an export, which
+    leaves shadows out, so its source is seeded without one."""
     from scripts.gates.deployment_scenario import DEFAULT_NAMESPACES
 
     first = DEFAULT_NAMESPACES[0]
