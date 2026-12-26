@@ -46,9 +46,10 @@ access ([worker status](monitoring.md#worker-status)).
   `timeoutSeconds`, 15 minutes by default), so a
   release that exports nothing pages once, as LoomTelemetryAbsent.
 - **Groups.** `requests`, `objectives`, `clickhouse`, `process`, `workers`, `code-tiers`,
-  `vector-index`, `search`, `auth`, `retention`, `meter`, `sources`, `access` and `governance`
-  always render; `postgres` and `delivery` render with `postgres.host`, under the Postgres
-  memory authority. The thresholds are starting values: the ones the chart takes from
+  `vector-index`, `search`, `auth`, `retention`, `meter`, `erasure`, `labels`, `live`,
+  `sources`, `access`, `governance`, `backup`, `credentials`, `links` and `answers` always
+  render; `postgres` and `delivery` render with `postgres.host`, under the Postgres memory
+  authority. The thresholds are starting values: the ones the chart takes from
   `alerts.prometheusRule` state their formula in `values.yaml`.
 - The usage meter's rules (the `meter` group) cover server and worker processes. A `loom`
   command exports no metrics: its lost meter increments are in its own ERROR line
@@ -1248,8 +1249,10 @@ of the newest round, with the answer's status and refusal code or why it did not
 
 ## LoomRetentionRestampBehind
 
-A table's oldest retention change is not on the rows written before it after two days.
-The runbook is in [monitoring](monitoring.md#retention-restamp-behind).
+A table's oldest retention change is not on the rows written before it after the later of
+two days and two of the table's restamp intervals: by default a day each, or a week each
+where a restamp rewrites the table's parts, as it does on ClickHouse 26.12 and later. The
+runbook is in [monitoring](monitoring.md#retention-restamp-behind).
 
 ## LoomRetentionHoldUnapplied
 
@@ -2497,6 +2500,42 @@ Then, for that source:
   read the whole directory in one turn.
 - Designate another source with `org.set_identity_source` only if this one no longer
   reads the directory; the new source's first complete turn replaces the evidence.
+
+## LoomAnswerQualityShift
+
+Within a day of a build or live-settings change, the share of assistant answers that are
+`unsupported` or have a citation or name that failed its check rose above
+`answerTrailShiftRatio` (1.5) times its share over the 7 days before, over at least
+`answerTrailMinAnswers` (50) answers in the last 24 hours (`loom.answer.support`). The
+change is the later of this build's first start among the live processes and the newest
+live-settings override (`loom.config.changed_at_seconds`), which only a process with a
+live read of the heartbeat rows reports. A week before with no such answer sets the bar at
+0, so after a change any such answer counts once the minimum is met. A restart reads as a
+build change too whenever it removes the build's oldest live process while every other
+process of the build started within the day: a node drain, the eviction or out-of-memory
+kill of the oldest replica while the others are new from a scale-up or a crash, or any
+restart of a single replica. The ratio and the minimum still need a real rise, but that
+rise then has no build or setting behind it.
+
+The 24 hours hold the hours before the change too. At a steady answer rate, a rise to r
+times the week's share passes a ratio R after 24 × (R − 1) / (r − 1) hours and fires half
+an hour later: at 1.5, a doubling fires about 12.5 hours after the change, a rise to 1.6
+times about 20.5 hours after it, and a rise to about 1.5 times or less never does. The
+group runs every 10 minutes, as each comparison reads a week of samples of every series.
+
+First step: tell a restart from a change. Read the time of the change,
+`max(loom_config_changed_at_seconds)`, against the deploys and `loom settings history`
+(every setting's changes, newest first): a time that matches neither is a restart, which
+the pods' restart counts and ages confirm. The rise is then real but no change caused it,
+so revert nothing and read what rose as below.
+
+Then find what rose and since when, with
+`sum by (grade, check_failed) (increase(loom_answer_support_total[24h]))` against the
+same with `offset 24h`, and compare the `assistant.ask` rows of `loom.agent_events` on
+each side of the change: `args['out_support']` and `args['out_check_failed']` by
+`build_commit` tell a build from a setting, and `loom settings history <name>` names how
+a setting changed ([quality trail](../architecture/assistant.md#quality-trail)). Revert
+the build or the setting that changed.
 
 ## Related
 

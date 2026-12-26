@@ -1127,9 +1127,8 @@ class KnowledgeSearchOutput(AudienceEcho):
     vector_methods: list[str] = Field(default_factory=list)
     # Each namespace ranked otherwise than by its method, as `{namespace, reason}`:
     # `building`, `merging`, `filtered`, `permission`, `page_size`, `version_resolved`,
-    # `requested`, `unverified` or `failed`. A namespace scanned in place of its complete
-    # coded copy is named too, `failed` when a read of the copy failed. Empty when there is
-    # none.
+    # `requested`, `unverified` or `failed`. A namespace scanned in place of its copy read
+    # is named too, `failed` when that read failed. Empty when there is none.
     vector_index_skipped: list[VectorIndexSkip] = Field(default_factory=list)
     # What ranked the lexical leg: `postings` (a namespace's stored term counts), `text`
     # (its chunks' text) or both, when the search read namespaces in both states; empty

@@ -23,12 +23,13 @@ value from the file. The codes are `unreadable`, `not_a_mapping`, `duplicate_key
 `help_pointer_form`, `email_domains_empty`, `canary_is_person`, `delegation_needs_key`,
 `delegation_return_url_required`, `delegation_state_key_required`,
 `audience_names_person`, `audience_map_not_group`, `audience_map_duplicate`,
-`owner_contact_required` and `personal_namespace`. `serve` then asks Loom what only Loom
-can tell, and refuses the same way with `unmapped_service_refused` and a reason
-(`audit_reads_required`, `restricted_namespace`, `not_trusted_caller` or `unchecked`)
-before it opens the platform's event connection. With `delegation.enabled` it also
-refuses a `delegation.state_key_file` it cannot read (`unreadable`) or that holds under 32
-bytes (`invalid_value`).
+`owner_contact_required`, `personal_namespace`, `marks_not_distinct` and
+`history_messages_over_cap`. `serve` then asks Loom what only Loom can tell, and refuses
+the same way with `unmapped_service_refused` and a reason (`audit_reads_required`,
+`restricted_namespace`, `not_trusted_caller` or `unchecked`) before it opens the
+platform's event connection. With `delegation.enabled` it also refuses a
+`delegation.state_key_file` it cannot read (`unreadable`) or that holds under 32 bytes
+(`invalid_value`).
 
 | Key                                | Default                      | Meaning                                                                                                                |
 | ---------------------------------- | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
@@ -55,7 +56,15 @@ bytes (`invalid_value`).
 | `audience.group_check_s`           | 3600 (600–86400)             | seconds between counts of the full members outside each group `workspace` or `private` names                           |
 | `audience.public_while_incomplete` | `everyone`                   | a public conversation's audience while that group misses full members: `everyone`, or `keep` the group                 |
 | `ui.help_pointer`                  | `""`                         | where a person gets help, on one line of at most 200 characters with no end mark                                       |
+| `ui.marks.start`                   | `eyes`                       | the platform mark, such as a reaction name, on a question while it is answered                                         |
+| `ui.marks.done`                    | `white_check_mark`           | the mark that replaces `start` once the question is answered or stopped                                                |
+| `ui.marks.failed`                  | `x`                          | the mark that replaces `start` once the question failed                                                                |
 | `ui.marks.limited`                 | `hourglass`                  | the platform mark, such as a reaction name, on a question past `limits.per_person`                                     |
+| `ui.stop_button`                   | `true`                       | a Stop button on the progress message, which only the asker may use                                                    |
+| `ui.late_reply_after_s`            | 60 (10–3600)                 | seconds after its question past which an answer starts with how many messages were posted since                        |
+| `ui.edit_window_s`                 | 240 (10–3600)                | seconds after a message in a direct conversation within which an edit adding the app's mention asks it                 |
+| `threads.history_messages`         | 50 (1–50)                    | the newest messages of its thread a follow-up sends; above 50 is refused with `history_messages_over_cap`              |
+| `threads.dm_message_cap`           | 50 (1–500)                   | human messages in a thread of a direct conversation after which a question gets the cap note                           |
 | `store.dsn_file`                   | none                         | a file holding a Postgres DSN: the shared store, for two or more replicas                                              |
 | `store.embedded_file`              | `/var/lib/chat-app/turns.db` | the SQLite file of the embedded store, used without `store.dsn_file`, for exactly one replica                          |
 | `store.retention_days`             | 7 (1–90)                     | days a turn or a fallback feedback row is kept                                                                         |

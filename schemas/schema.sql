@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 328 tables + 8 views + 29 materialized views.
+-- Counts: 329 tables + 8 views + 29 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (328)
+-- Tables (329)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -386,6 +386,49 @@ CREATE TABLE IF NOT EXISTS loom.analysis_secrets
 ENGINE = ReplacingMergeTree(version)
 ORDER BY id
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
+-- loom.answer_feedback
+CREATE TABLE IF NOT EXISTS loom.answer_feedback
+(
+    `answered_at` DateTime64(3),
+    `ts` DateTime64(3) DEFAULT now64(3),
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `run_id` String,
+    `kind` LowCardinality(String),
+    `labeler` String DEFAULT '',
+    `labeler_kind` LowCardinality(String) DEFAULT '',
+    `label` LowCardinality(String) DEFAULT '',
+    `criteria` Map(LowCardinality(String), LowCardinality(String)) DEFAULT map(),
+    `note` String DEFAULT '',
+    `answer_sha256` String DEFAULT '',
+    `fingerprint` String DEFAULT '',
+    `namespaces_read` Array(String) DEFAULT [],
+    `citations` Array(Tuple(
+        kind LowCardinality(String),
+        namespace String,
+        item_key String,
+        version UInt64,
+        chunk_idx Int32,
+        verified UInt8,
+        doc_id String)) DEFAULT [],
+    `audience` String DEFAULT '',
+    `closed_at` DateTime64(3) DEFAULT toDateTime64(0, 3),
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `actor` String DEFAULT '',
+    `source_class` LowCardinality(String) DEFAULT '',
+    `retention_days` UInt16 DEFAULT 365,
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
+    INDEX run_id_bloom_idx run_id TYPE bloom_filter(0.01) GRANULARITY 1,
+    CONSTRAINT ordinary_namespaces_only CHECK NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived)$')
+)
+ENGINE = ReplacingMergeTree(version)
+PARTITION BY toYYYYMM(answered_at)
+ORDER BY (org, namespace, run_id, kind, labeler)
+TTL toDateTime(answered_at) + toIntervalDay(retention_days)
+SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
 
 -- loom.assistant_service
 CREATE TABLE IF NOT EXISTS loom.assistant_service
@@ -751,7 +794,7 @@ CREATE TABLE IF NOT EXISTS loom.chunks
     `doc_superseded_at` Nullable(DateTime),
     `embedding_model` LowCardinality(String),
     `embedding_dim` UInt16 DEFAULT 0,
-    `embedding` Array(BFloat16) CODEC(Quantized('rabitq', 3072, 0)),
+    `embedding` Array(BFloat16) CODEC(NONE),
     `created_at` DateTime DEFAULT now(),
     `embed_attempts` UInt16 DEFAULT 0,
     `embed_last_error` String DEFAULT '',
@@ -6735,7 +6778,8 @@ CREATE TABLE IF NOT EXISTS loom.namespaces
     `memory_protection` LowCardinality(String) DEFAULT '',
     `clean_up_auto` LowCardinality(String) DEFAULT '',
     `facet_person_grouping` LowCardinality(String) DEFAULT 'allow',
-    `writer_proposals` LowCardinality(String) DEFAULT ''
+    `writer_proposals` LowCardinality(String) DEFAULT '',
+    `assistant_default_namespaces` Array(String) DEFAULT []
 )
 ENGINE = ReplacingMergeTree(updated_at)
 PARTITION BY org

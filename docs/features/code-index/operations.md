@@ -842,15 +842,24 @@ lookup routes, recognized file mentions, filtered searches other than `path_pref
 fan-out, fan-in sorting or filtering, abstentions and results a reranker already
 ordered.
 
+A Python function hit can start at a decorator above the definition. The
+walk accepts that earlier line only when a live chunk for the same symbol
+at the file's indexed revision spans the definition and starts on that
+line. Call sites still have to lie inside the definition itself.
+
 The walk starts from at most eight definitions. It admits at most 256 nodes,
 1,024 call sites and 32 neighbors per node. When callers and callees together
 exceed 32 neighbors, the walk samples them, favoring query matches and
-connecting functions. Every page reports `partial` with the sampling reason.
+connecting functions. Each direction also has a limit of 32 sites per
+function. When the first hop exceeds that limit, the search keeps its original
+order. On the second hop, the walk can rank on a sample even when several
+sites call the same neighbor. Every sampled page reports `partial` with the
+sampling reason.
 The walk reads callers and callees concurrently only when both per-symbol
 limits fit its remaining site budget. It makes at most 16 read attempts through Loom's ClickHouse client,
 including its retries. Each read can scan up to 250,000 rows and 32 MB.
 The walk gets 150 ms or the remaining request budget less 50 ms for the page,
-whichever is shorter. A truncated read, exceeded budget, failed read, stale binding
+whichever is shorter. A truncated batch, exceeded budget, failed read, stale binding
 or pending dependency repair leaves the search order intact and sets `partial`
 with a reason on every page. The walk checks the versions of the indexed head,
 compiler watermarks, name table, shipment and repair counters at both ends.

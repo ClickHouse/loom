@@ -795,11 +795,10 @@ async def group_nearest(
     shared_only: bool = False,
     include_hidden: bool = False,
     pruning: Pruning | None = None,
-    copy: bool = False,
 ) -> list[dict[str, Any]]:
     """The `places` nearest chunks under `where` whose score has exactly `bits`, as
     `lexical.tie_group` orders them: by distance alone, rows and not keys, from their
-    copy rows with `copy`. The group's ids come from the postings, by the ranking's own
+    copy rows. The group's ids come from the postings, by the ranking's own
     aggregate, over the candidates of the ranking's `pruning`: the group scores at least
     the ranking's depth, so a pruned ranking's candidates hold every chunk of it."""
     pruned, bound = _pruned_where(pruning)
@@ -816,7 +815,6 @@ async def group_nearest(
         [tied],
         lexical._without(params, "top_k") | bound | {"bits": int(bits)},
         places=places,
-        copy=copy,
     )
 
 

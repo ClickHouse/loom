@@ -25,6 +25,7 @@ import {
   hitIdentity,
   rowIdOf,
 } from "../lib/memoriesSearch";
+import { pastCoverage } from "../lib/pastTimeWords";
 import { notesOf, withNotes, withPrivateHits } from "../lib/privateNotes";
 
 // The fields the page and its cards read. Field names are a quarter of a row, so a field
@@ -972,10 +973,10 @@ const PAST_LIST_FIELDS = ["memory_key", "memory_type", "value", "agent", "user_i
 /** The keys one page of a list at another time reduces. */
 export const PAST_PAGE = 100;
 
-/** An answer without `coverage` is today's rows from a server that did not read the time
- *  fields: it is an error, never shown as the rows of then. */
+/** An answer whose `coverage` has no `clock` is today's rows from a server that did not
+ *  read the time fields: it is an error, never shown as the rows of then. */
 export const LIST_NOT_ANSWERED =
-  "The server did not answer for the time asked: its answer carries no coverage. Nothing is shown; try again.";
+  "The server did not answer for the time asked: its answer carries no coverage of that time. Nothing is shown; try again.";
 
 /** What a list of the namespace at the chosen times answered so far. */
 export type PastList =
@@ -1030,12 +1031,13 @@ export function usePastMemoryList(
       try {
         const r = await page(signal);
         if (!live()) return;
+        const coverage = pastCoverage(r.coverage);
         setList(
-          r.coverage
+          coverage
             ? {
                 state: "answered",
                 entries: r.entries,
-                coverage: r.coverage,
+                coverage,
                 nextCursor: r.next_cursor ?? null,
                 lastEmpty: r.entries.length === 0,
                 more: false,
@@ -1061,7 +1063,7 @@ export function usePastMemoryList(
     };
     page(read.signal, cursor)
       .then((r) => {
-        const coverage = r.coverage;
+        const coverage = pastCoverage(r.coverage);
         settle((was) =>
           coverage
             ? {

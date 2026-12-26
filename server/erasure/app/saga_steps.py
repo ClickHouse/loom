@@ -24,7 +24,7 @@ from collections.abc import (
 )
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
-from typing import Any, Final
+from typing import Any
 
 from server.auth import alias_rows, namespace_labels, namespace_rows
 from server.auth.grant_claims import account_change, collections_change, group_change
@@ -99,7 +99,7 @@ from server.knowledge.app import (
     org_identity,
     source_claims,
     speaker_documents,
-    vector_copy_backfill,
+    vector_copy_state,
     vector_ivf_maintenance,
 )
 from server.knowledge.app import mirrors as knowledge_mirrors
@@ -345,6 +345,14 @@ async def _step_delete_read_receipts_by_user(org: str, user_id: str) -> int:
     (`actor`), the person read for (`person`) or a `user:` entry of the audience, under any
     spelling the directory ties to the user."""
     return await ledger_steps.delete_read_receipts_by_user(
+        org, await folded_spellings(org, user_id)
+    )
+
+
+async def _step_delete_answer_feedback_by_user(org: str, user_id: str) -> int:
+    """The user's labels and notes, the answers they asked, and answers for them alone,
+    under any spelling the directory ties to the user."""
+    return await ledger_steps.delete_answer_feedback_by_user(
         org, await folded_spellings(org, user_id)
     )
 
@@ -747,9 +755,6 @@ def _dependents(
     )
 
 
-# The key of a user saga's ledger row `detail` that pins the person hashes of the user's
-# verified emails (`pin_person_hashes`).
-PINNED_PERSON_HASHES: Final = "person_hashes"
 # The ledger row of the user saga whose steps or census run (`pinning_in`); None outside one.
 _PIN_ROW: contextvars.ContextVar[Mapping[str, Any] | None] = contextvars.ContextVar(
     "loom_erasure_pin_row", default=None
@@ -762,21 +767,12 @@ async def pin_person_hashes(org: str, user_id: str, row: RequestRow) -> None:
     `detail`, which each checkpoint writes, and under Postgres in the saga's Postgres ledger
     row too, which keeps the first pin and which a replay after a ClickHouse restore reads.
     Each run writes the pin there again. Raises when the directory cannot be read."""
-    hashes = pinned_person_hashes(row)
+    hashes = receipts.pinned_person_hashes(row)
     if hashes is None:
         hashes = await _verified_person_hashes(org, user_id)
-        row["detail"] = pin_detail(hashes, str(row.get("detail") or ""))
+        row["detail"] = receipts.pin_detail(hashes, str(row.get("detail") or ""))
     if pg.enabled():
         await erasure_pg_ledger.pin_person_hashes(org, str(row["id"]), hashes)
-
-
-def pin_detail(hashes: Sequence[str] | None, detail: str = "") -> str:
-    """The ledger row `detail` of a user saga that pins `hashes`, with every other key of
-    `detail` kept (`receipts.with_key`), such as a run's record of the copies it reached;
-    `detail` as it is for None, no pin, and for one that is no JSON object."""
-    if hashes is None:
-        return detail
-    return receipts.with_key(detail, PINNED_PERSON_HASHES, list(hashes))
 
 
 @contextmanager
@@ -790,13 +786,6 @@ def pinning_in(row: Mapping[str, Any]) -> Iterator[None]:
         _PIN_ROW.reset(token)
 
 
-def pinned_person_hashes(row: Mapping[str, Any]) -> list[str] | None:
-    """The person hashes a user saga's ledger row pins in its `detail`; None while it
-    pins none, as a row an older build wrote."""
-    hashes = receipts.key_of(str(row.get("detail") or ""), PINNED_PERSON_HASHES)
-    return [str(h) for h in hashes] if isinstance(hashes, list) else None
-
-
 async def verified_contact_keys(org: str, user_id: str) -> list[str]:
     """The entity person keys of the user's verified emails (`aliases.verified_spellings`):
     an address the account only claims reaches no one's entity rows, since a tie to
@@ -807,7 +796,7 @@ async def verified_contact_keys(org: str, user_id: str) -> list[str]:
     email and the entity hash key cannot be loaded: the step fails closed and the saga
     runs it again."""
     row = _PIN_ROW.get()
-    hashes = None if row is None else pinned_person_hashes(row)
+    hashes = None if row is None else receipts.pinned_person_hashes(row)
     if hashes is None:
         hashes = await _verified_person_hashes(org, user_id)
     if not hashes:
@@ -1641,7 +1630,7 @@ async def _drop_index_by_ns(spec: IndexSpec, org: str, namespace: _NS, sleep: _S
 
 
 async def _clustered_of(
-    org: str, user_id: str, state: vector_copy_backfill.ClusterState
+    org: str, user_id: str, state: vector_copy_state.ClusterState
 ) -> tuple[list[str], list[str]]:
     """Of the org's namespaces, in its `state`, where the user wrote a document: those
     whose `ivf` build is under way, whose generation goes with the user's erasure, since
@@ -1667,10 +1656,11 @@ async def _clustered_of(
 
 
 async def _forget_centroids(org: str, namespaces: Sequence[str]) -> None:
-    """Delete every generation of the document centroids of `namespaces`, the copies the
-    back-fill clustered that no read serves yet (`vector_copy_backfill.trained_namespaces`),
-    whose centroids are means of a sample of chunk rows; then each copy's row that names a
-    generation the back-fill trained forgets it (`vector_copy_backfill.forget_clusters`),
+    """Delete every generation of the document centroids of `namespaces`, the copies an
+    earlier build's back-fill clustered that no read serves
+    (`vector_copy_state.trained_namespaces`), whose centroids are means of a sample of chunk
+    rows; then each copy's row that names a generation the back-fill trained forgets it
+    (`vector_copy_state.forget_clusters`),
     and only then each `generation` row a check named one in meanwhile names none,
     keeping only the keys of its detail the next training reads
     (`methods.GENERATION_RETRAIN_KEYS`), so reads scan the copy as one cluster. A saga
@@ -1680,7 +1670,7 @@ async def _forget_centroids(org: str, namespaces: Sequence[str]) -> None:
     keep = set(namespaces)
     with doc_filter_scope(None):
         await memory_steps.delete_document_centroids(org, sorted(keep))
-    await vector_copy_backfill.forget_clusters(org, keep, actor=ERASURE_ACTOR)
+    await vector_copy_state.forget_clusters(org, keep, actor=ERASURE_ACTOR)
     rows = await index_state.read_slots(DOCUMENT_INDEX, [methods.GENERATION_SLOT], org=org)
     for row in rows:
         if row["value"] and row["namespace"] in keep:
@@ -1699,11 +1689,12 @@ async def _forget_centroids(org: str, namespaces: Sequence[str]) -> None:
 
 
 async def wait_out_copy_fill(org: str, namespaces: Sequence[str] | None, sleep: _Sleep) -> None:
-    """Wait until no batch or training of the copy back-fill in these namespaces, or in
-    any of the org for None, can still write: a batch that read a chunk row before
-    `chunks.supersede` ended would write its copy row back after the delete, and a
-    training that sampled it would write centroids the erasure did not see. The
-    back-fill records each one's start on the namespace's `copy/documents` row first."""
+    """Wait until no batch or training of the copy back-fill of a build of the previous
+    release, which may still serve beside this one, in these namespaces, or in any of the
+    org for None, can still write: a batch that read a chunk row before `chunks.supersede`
+    ended would write its copy row back after the delete, and a training that sampled it
+    would write centroids the erasure did not see. The back-fill records each one's start
+    on the namespace's `copy/documents` row first."""
     wait_s = await memory_steps.fill_wait_seconds(memory_steps.COPY_FILL, org, namespaces)
     if wait_s > 0:
         await sleep(wait_s)
@@ -1712,28 +1703,28 @@ async def wait_out_copy_fill(org: str, namespaces: Sequence[str] | None, sleep: 
 async def _step_delete_chunk_ivf_by_user(
     org: str, user_id: str, *, sleep: _Sleep = asyncio.sleep
 ) -> int:
-    """The vector copy rows of the user's chunks. It first waits out every fill of the
-    org, the index builds' and the copy back-fill's: one that read the user's chunk rows
-    before `chunks.supersede` ended has then committed, so the namespaces read next hold
-    its rows, and a training that sampled them has written its centroids. The centroids
-    the copy back-fill trained and no read serves yet, for the namespaces it touches and
-    each whose trained walk is under way, are deleted and their clusters forgotten
-    (`_forget_centroids`). Then each namespace that holds a row of the user, and each
-    where the user wrote a document whose `ivf` build is under way or that serves a
-    generation (`_clustered_of`), is re-centred under its clusters lease before the rows
-    go (`vector_ivf_maintenance.recentre_and_delete`). A saga that stops inside the step
-    finds the same namespaces again by the rows and documents left, and goes on from the
-    clusters its earlier runs moved."""
+    """The vector copy rows of the user's chunks. It first waits out every fill of the org,
+    the index builds' and an earlier build's copy back-fill's: one that read the user's
+    chunk rows before `chunks.supersede` ended has then committed, so the namespaces read
+    next hold its rows, and a training that sampled them has written its centroids. The
+    centroids that back-fill trained and no read serves, for the namespaces the step
+    touches, are deleted and their clusters forgotten (`_forget_centroids`). Then each
+    namespace that holds a row of the user, and each where the user wrote a document whose
+    `ivf` build is under way or that serves a generation (`_clustered_of`), is re-centred
+    under its clusters lease before the rows go
+    (`vector_ivf_maintenance.recentre_and_delete`). A saga that stops inside the step finds
+    the same namespaces again by the rows and documents left, and goes on from the clusters
+    its earlier runs moved."""
     await wait_out_fill(DOCUMENT_INDEX, org, None, sleep)
     await wait_out_copy_fill(org, None, sleep)
     scope = memory_steps.chunk_ivf_of_user(user_id)
     erased = memory_steps.erasable(scope)
     models = await vector_ivf_maintenance.erased_models(org, erased)
-    state = await vector_copy_backfill.cluster_state(org)
-    if trained := vector_copy_backfill.trained_namespaces(state, models):
+    state = await vector_copy_state.cluster_state(org)
+    if trained := vector_copy_state.trained_namespaces(state, models):
         await _forget_centroids(org, trained)
         # a build may have moved on while the centroids were deleted
-        state = await vector_copy_backfill.cluster_state(org)
+        state = await vector_copy_state.cluster_state(org)
     building, serving = await _clustered_of(org, user_id, state)
     return await vector_ivf_maintenance.recentre_and_delete(
         org,
@@ -2179,6 +2170,7 @@ _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
     ("run_reads.delete", ledger_steps.delete_run_reads_by_namespace),
     ("pg_run_reads.delete", pg_steps.delete_pg_run_reads_by_namespace),
     ("pg_run_read_items.delete", pg_steps.delete_pg_run_read_items_by_namespace),
+    ("answer_feedback.delete", ledger_steps.delete_answer_feedback_by_namespace),
     ("memory_usage_events.delete", _step_delete_usage_events_by_ns),
     ("search_trace_log.delete", ledger_steps.delete_search_trace_log_by_namespace),
     ("code_search_trace.delete", ledger_steps.delete_code_search_trace_by_namespace),
@@ -2227,6 +2219,7 @@ _LATE_STEPS_USER: tuple[UserStep, ...] = (
     ("run_reads.delete", _step_delete_run_reads_by_user),
     ("pg_run_reads.delete", _step_delete_pg_run_reads_by_user),
     ("pg_run_read_items.delete", _step_delete_pg_run_read_items_by_user),
+    ("answer_feedback.delete", _step_delete_answer_feedback_by_user),
     ("code_search_trace.delete", _step_delete_code_search_trace_by_user),
     ("live_handles.delete", _step_delete_live_handles_by_user),
     ("search_misses.delete", _step_delete_search_misses_by_user),

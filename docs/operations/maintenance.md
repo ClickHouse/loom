@@ -623,6 +623,37 @@ each consistency check (after the copy or the repair, before the swap, and after
 reads every row of both tables, vectors included, so set the timeout to cover one full
 read of the table.
 
+### Moving `chunks` off the codec
+
+A fresh install creates `chunks.embedding` plain: it holds the vectors of access
+mirrors' and derived shadows' chunks alone, every other document chunk's vector being in
+`chunk_ivf`. An install whose `chunks.embedding` was created with the Quantized codec
+keeps it coded, and a coded column cannot store an empty array: each chunk write keeps a
+placeholder as wide as a vector there, and the `chunk_vector_clear` worker empties
+nothing. Rebuild the column plain in a maintenance window, after the upgrade that
+applied migration 441:
+
+```bash
+uv run python -P -m scripts.ops.vector_codec_rebuild --table chunks --columns embedding --plain --dry-run
+uv run python -P -m scripts.ops.vector_codec_rebuild --table chunks --columns embedding --plain --yes
+uv run python -P -m scripts.ops.vector_codec_rebuild --table chunks --columns embedding --plain --drop-pre-rebuild --yes
+```
+
+The twin declares the column `Array(BFloat16) CODEC(NONE)`, as a fresh install does,
+and keeps the vector of an access mirror's and a derived shadow's chunks; every other
+row is copied with an empty array, its `embedding_dim` kept. The copy runs one partition
+a statement, so the abort file stops it between two. The consistency gate hashes the
+source's vectors as the twin stores them and compares each kept vector bit for bit;
+there is no recall gate, since the twin holds no codes. Besides the preconditions above,
+the run refuses (exit 3) until the migration ledger records `chunk_vectors_in_copy.sql`,
+and while a live server process of any deployment runs an older release or the
+processes cannot be read: an older release reads the chunks' vectors. Keep every server
+stopped for the window. The twin needs free disk for the table without the emptied
+vectors (its other columns, the kept vectors and the arrays' offsets), and the swap
+keeps the old table, every vector included, as `chunks_pre_rebuild` until
+`--drop-pre-rebuild`, so keep erasure stopped until then. Without `--plain`, a rebuild
+of `chunks` exits 2.
+
 ### What the checks after a swap find
 
 The run after the swap fails its postcondition (exit 7) and `--drop-pre-rebuild`

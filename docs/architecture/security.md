@@ -4861,7 +4861,8 @@ the deployment's runs only on a namespace admin's recorded override
 - **Updating.** `knowledge.source.update` with `tier` alone (`tier_alone` otherwise), for
   a namespace admin, stores the tier it is sent, a mismatch included: the source is then
   held. A reason sent with it records an override for the new pair; a stored override for
-  another pair goes.
+  another pair goes. A request narrowed to an audience counts as no admin's, as on an
+  add: it records no override (403 `admin_required`) and is answered no reason.
 - **Holds.** A held source's sync turns, source media jobs, change-notification renewals,
   worker claims and uploads stop before any upstream call or write ([a source of another
   environment tier](document-sources.md#a-source-of-another-environment-tier)), and it

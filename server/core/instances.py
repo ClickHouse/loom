@@ -70,6 +70,7 @@ from server.core import (
 from server.core.background import create_deferred_task
 from server.core.cell_ch import WHOLE_SQL
 from server.core.ch import heartbeat_slot, query_tag, set_query_tag
+from server.core.datetimes import as_aware_utc, parse_iso_dt
 from server.core.election_fence import Term
 from server.settings import settings
 
@@ -439,7 +440,35 @@ def live_rows() -> list[dict[str, Any]]:
 
 def every_row_at(rows: Iterable[Mapping[str, Any]], migration: int) -> bool:
     """Whether the process of each live row runs `migration` or later."""
-    return all(int(r["schema_version"] or 0) >= migration for r in rows)
+    return not any(_below(r, migration) for r in rows)
+
+
+def rows_below(rows: Iterable[Mapping[str, Any]], migration: int) -> list[Mapping[str, Any]]:
+    """The live rows whose process runs a migration before `migration`."""
+    return [r for r in rows if _below(r, migration)]
+
+
+def _below(row: Mapping[str, Any], migration: int) -> bool:
+    return int(row["schema_version"] or 0) < migration
+
+
+def build_started_s() -> float | None:
+    """Unix seconds of the first start of this build (`settings.build_commit`) among the
+    live processes of this deployment as of the last read. It moves later when the build's
+    oldest live process leaves, so a restart can read as a build change. None without such
+    a read: a process that writes no instance row (the workers child), one before its first
+    beat, or one whose read is older than the live window, whose own start is no change.
+    Reads no store."""
+    starts = [_started_s(r) for r in live_rows() if r.get("build_commit") == settings.build_commit]
+    return min((s for s in starts if s is not None), default=None)
+
+
+def _started_s(row: dict[str, Any]) -> float | None:
+    """A live row's start in Unix seconds: Postgres reads it as a datetime, ClickHouse as
+    a UTC string (the client's session time zone)."""
+    started = row.get("started_at")
+    at = started if isinstance(started, datetime) else parse_iso_dt(started)
+    return None if at is None else as_aware_utc(at).timestamp()
 
 
 def every_live_replica_at(migration: int, live: Sequence[Mapping[str, Any]] | None = None) -> bool:
@@ -676,6 +705,7 @@ __all__ = [
     "TABLE",
     "beat",
     "boot_allowance_s",
+    "build_started_s",
     "cell_beat",
     "cell_row",
     "copy_step",
