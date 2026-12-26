@@ -969,6 +969,133 @@ async def test_a_hold_through_the_committed_head_placed_since_the_rewrite_wins_o
     assert run.counts["documents_rewritten"] == 0
 
 
+def _purges_below(world: World, uri: str) -> list[str]:
+    """The purge calls below a head that name `uri`."""
+    return [c for c in world.calls if c.startswith("purge_below:") and uri in c]
+
+
+def _listed_above_a_version(world: World) -> None:
+    """PLANNING with Ana's turn in its head and in one version below it, listed `held` in
+    the saga's items."""
+    world.below_head(sw.meeting(PLANNING, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)], revision=1))
+    world.add(_planning())
+    world.item_store[(sw.ERASURE_ID, "held", NS, PLANNING)] = ""
+
+
+async def test_the_saga_holds_an_address_it_listed_that_a_wait_row_of_the_erasure_names(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`_held` answers the addresses the saga listed `held` that a wait row of the erasure
+    names: an address with the item alone or the row alone is not among them, and a page
+    with no address listed reads no wait row."""
+    run = _run(world, selection=_selected(PLANNING, STANDUP, INTERVIEW))
+    await run.record([("held", NS, u, "") for u in (PLANNING, STANDUP)])
+    world.rows([PLANNING, INTERVIEW], speaker_entries.entry_id_of(sw.ERASURE_ID, NS))
+    stored_rows = hold_waits.store.stored_rows
+    asked: list[list[str]] = []
+
+    async def counted(
+        org: str, ns: str, erasure_id: str, uris: Sequence[str]
+    ) -> dict[str, dict[str, Any]]:
+        asked.append(list(uris))
+        return await stored_rows(org, ns, erasure_id, uris)
+
+    monkeypatch.setattr(hold_waits.store, "stored_rows", counted)
+    assert await speaker_saga._held(run, NS, [PLANNING, STANDUP, INTERVIEW]) == {PLANNING}
+    assert asked == [[PLANNING, STANDUP]]
+    assert await speaker_saga._held(run, NS, [INTERVIEW]) == set()
+    assert len(asked) == 1
+
+
+async def test_a_listed_address_no_wait_row_names_is_purged_below_its_head_and_counted(
+    world: World,
+) -> None:
+    """An address listed `held` that no wait row of the erasure names is read as any
+    other: with no hold on it, the purge takes the versions below the rewritten head,
+    counts the document, and the census counts nothing there."""
+    _listed_above_a_version(world)
+    run = _run(world, selection=_selected(PLANNING))
+    assert await speaker_saga.step_rewrite(run) == 1
+    await speaker_saga.step_purge_versions(run)
+    assert world.below[(NS, PLANNING)] == 0
+    assert f"purge_below:{PLANNING}" in world.calls
+    assert world.waits == []
+    assert run.counts["documents_rewritten"] == 1
+    assert await speaker_saga.speaker_residue(run) == {}
+
+
+async def test_the_purge_lists_again_a_listed_address_no_wait_row_names_that_a_hold_covers(
+    world: World,
+) -> None:
+    """The census counts an address listed `held` that no wait row names, and the purge
+    reads the holds before it purges there: under a hold it writes the wait row, lists
+    the address and purges nothing, and from then on the saga holds it."""
+    _listed_above_a_version(world)
+    world.holds[(NS, PLANNING)] = (7,)
+    run = _run(world, selection=_selected(PLANNING))
+    rewritten = {
+        "rev": 2,
+        "turns": 1,
+        "participants": 1,
+        "retitled": False,
+        "new": False,
+        "removed": [],
+    }
+    await run.record([("document", NS, PLANNING, speaker_items.dumps(rewritten))])
+    assert await speaker_saga.speaker_residue(run) == {
+        "loom.discussion_turns": 2,
+        "versions:loom.chunks": 1,
+    }
+    await speaker_saga.step_purge_versions(run)
+    assert [w["docs"] for w in world.waits] == [{PLANNING: (7,)}]
+    assert PLANNING in world.wait_rows
+    assert world.below[(NS, PLANNING)] == 1
+    assert _purges_below(world, PLANNING) == []
+    assert set(world.recorded("held", NS)) == {PLANNING}
+    assert await speaker_saga.speaker_residue(run) == {}
+
+
+async def test_a_document_listed_under_a_hold_stays_held_once_the_hold_is_released(
+    world: World,
+) -> None:
+    """A document the rewrite listed under a hold has its wait row and its item: with the
+    hold released before the purge, the purge and the census leave the address to the
+    release of its wait row."""
+    world.below_head(sw.meeting(PLANNING, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)], revision=1))
+    world.add(_planning())
+    world.holds[(NS, PLANNING)] = (7,)
+    run = _run(world, selection=_selected(PLANNING))
+    assert await speaker_saga.step_rewrite(run) == 0
+    assert PLANNING in world.wait_rows
+    del world.holds[(NS, PLANNING)]
+    await speaker_saga.step_purge_versions(run)
+    assert world.below[(NS, PLANNING)] == 1
+    assert _purges_below(world, PLANNING) == []
+    assert await speaker_saga.speaker_residue(run) == {}
+
+
+async def test_an_erased_address_listed_held_that_no_wait_row_names_is_purged_below_its_head(
+    world: World,
+) -> None:
+    """A listed document whose head holds none of the person's turns above a version that
+    does is recorded `erased`; listed `held` with no wait row and no hold, the purge
+    takes the version below its head and counts the copy."""
+    d = sw.timed(PLANNING, [("Ana Ruiz", SHIP, 1_000), ("Ben Ode", DEMO, 9_000)])
+    world.add(d)
+    world.preview(d)
+    world.add(sw.timed(PLANNING, [("Ben Ode", DEMO, 9_000)], (BEN,), revision=3))
+    world.below_head(d)
+    world.item_store[(sw.ERASURE_ID, "held", NS, PLANNING)] = ""
+    run = _from_preview(world)
+    await _all_steps(run)
+    assert set(world.recorded("erased", NS)) == {PLANNING}
+    assert world.below[(NS, PLANNING)] == 0
+    assert f"purge_below:{PLANNING}" in world.calls
+    assert run.counts["copies_purged"] == 1
+    assert world.waits == []
+    assert await speaker_saga.speaker_residue(run) == {}
+
+
 def _kept_out_of_planning(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     """PLANNING a live meeting held through its committed head (H-7 on `plans`), in a
     namespace whose one entry keeps the person out: what `after_mined` reads."""
@@ -1077,6 +1204,25 @@ async def test_the_census_counts_a_turn_a_decision_and_a_row_below_a_head(
     with pytest.raises(saga_steps.ErasureResidueError):
         await speaker_saga.step_verify(run, holder)
     assert holder["count"] == 2
+
+
+@pytest.mark.parametrize(
+    ("deleted", "counted"),
+    [(False, {"loom.discussion_turns": 2}), (True, {"loom.documents": 1})],
+    ids=["live", "deleted"],
+)
+async def test_the_census_counts_a_listed_head_until_a_wait_row_of_the_erasure_names_it(
+    world: World, deleted: bool, counted: dict[str, int]
+) -> None:
+    """The census counts what a selected head listed `held` holds of the person, live
+    (her turn and her participant) or deleted (the document), and nothing there once a
+    wait row of the erasure names the address."""
+    world.add(_planning(), deleted=deleted)
+    world.item_store[(sw.ERASURE_ID, "held", NS, PLANNING)] = ""
+    run = _run(world, selection=_selected(PLANNING))
+    assert await speaker_saga.speaker_residue(run) == counted
+    world.rows([PLANNING], speaker_entries.entry_id_of(sw.ERASURE_ID, NS))
+    assert await speaker_saga.speaker_residue(run) == {}
 
 
 async def test_a_removed_turn_back_under_another_label_is_residue(world: World) -> None:
@@ -2257,6 +2403,27 @@ async def test_a_held_copy_in_an_included_mirror_is_erased_once_its_hold_is_rele
     )
     assert SHIP not in world.head(PLANNING, ns=MIRROR).text
     assert DEMO in world.head(PLANNING, ns=MIRROR).text
+
+
+async def test_the_census_reads_a_held_copy_in_an_included_mirror_by_its_wait_row(
+    world: World,
+) -> None:
+    """A copy a hold covers in an included mirror, whose documents the census reads from
+    the versions alone, is listed `held` there with a wait row in the mirror: the census
+    counts nothing of it while the row names it, and her turn and her participant in the
+    copy's head where none does."""
+    copy = sw.meeting(PLANNING, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)], ns=MIRROR)
+    world.add(_planning(), copy)
+    world.preview(_planning())
+    world.live_mirrors = {NS: MIRROR}
+    world.holds[(MIRROR, PLANNING)] = (7,)
+    run = _from_preview(world, mirrors={MIRROR: "include"})
+    await _all_steps(run)
+    assert set(world.recorded("held", MIRROR)) == {PLANNING}
+    assert PLANNING in world.wait_rows
+    assert await speaker_saga.speaker_residue(run) == {}
+    world.wait_rows.clear()
+    assert await speaker_saga.speaker_residue(run) == {"loom.discussion_turns": 2}
 
 
 # ---- an included mirror's versions below the head ----
