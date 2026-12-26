@@ -126,7 +126,9 @@ async def test_an_update_that_moves_only_the_end_keeps_a_value_planned_at_that_e
             return any(h.memory_key == PLAN_KEY for h in hits)
 
         await eventually(indexed, description="the plan's embedding is readable")
-        first = await a.memory.set(NEW_KEY, NEW_VALUE, valid_to=datetime(2099, 3, 1), **SEMANTIC)
+        first = await a.memory.set(
+            NEW_KEY, NEW_VALUE, valid_to=datetime(2099, 3, 1), **SEMANTIC, wait_for_verdict=True
+        )
         assert first["conflict_verdict"] == "conflict"
         new_id = str(first["memory_id"])
         if by_id:
@@ -160,7 +162,9 @@ async def test_an_update_that_sends_no_validity_keeps_a_value_planned_after_the_
             return any(h.memory_key == PLAN_KEY for h in hits)
 
         await eventually(indexed, description="the plan's embedding is readable")
-        first = await a.memory.set(NEW_KEY, NEW_VALUE, valid_at=datetime(2099, 1, 1), **SEMANTIC)
+        first = await a.memory.set(
+            NEW_KEY, NEW_VALUE, valid_at=datetime(2099, 1, 1), **SEMANTIC, wait_for_verdict=True
+        )
         assert first["conflict_verdict"] == "conflict"
         new_id = str(first["memory_id"])
         revised = f"{NEW_VALUE} Jr"
