@@ -213,8 +213,7 @@ async def _no_transaction() -> AsyncIterator[None]:
     yield None
 
 
-# A journal partition a drop cut off after its detach left out of the journal, which the
-# boot seals right after the journal.
+# A journal partition left detached, which the boot seals right after the journal.
 _LEFT_OUT = dataclasses.replace(sealed_memory.JOURNAL, table="memory_journal_2026010203")
 _MEMORY_TABLES = (
     sealed_memory.HEADS,
@@ -563,9 +562,8 @@ async def test_a_clickhouse_only_boot_seals_nothing(monkeypatch: pytest.MonkeyPa
 
 
 class _BootSession:
-    """A boot's session that answers `fetchval` from `answers` in turn and records each
-    statement it sends with `fetchval` or `execute`. It finds no journal partition left out
-    of the journal."""
+    """A boot's session that answers `fetchval` from `answers` in turn and records every
+    statement. It finds no journal partition left detached."""
 
     def __init__(self, *answers: Any) -> None:
         self.answers = list(answers)
@@ -576,6 +574,7 @@ class _BootSession:
         return self.answers.pop(0)
 
     async def fetchrow(self, sql: str, *_args: Any) -> dict[str, Any]:
+        self.statements.append(sql)
         return {"now": datetime(2026, 1, 2), "tables": [], "attached": []}
 
     async def execute(self, sql: str, *_args: Any) -> None:
@@ -609,8 +608,10 @@ async def test_a_new_deployments_boot_sets_the_mark_without_a_wait_or_a_rewrite(
     conn = _BootSession(False, True, False, True)  # no mark, the lock, no mark, no page
     _boot_on(monkeypatch, conn)
     assert await content_keys.seal_at_boot(boot.sealed_tables()) == 0
-    assert conn.statements[2:] == [
-        content_keys.SEALED_MARK,
+    mark, partitions, *rest = conn.statements[2:]
+    assert mark == content_keys.SEALED_MARK
+    assert "'loom.memory_journal'::regclass" in partitions
+    assert rest == [
         content_keys._NO_PAGES,
         "INSERT INTO loom.content_seal (done_at) VALUES (now()) ON CONFLICT DO NOTHING",
     ]

@@ -361,16 +361,15 @@ WHERE c.relkind = 'r'
 
 
 async def _with_left_out(conn: Any, tables: Sequence[SealedTable]) -> list[SealedTable]:
-    """`tables`, each hourly one followed by its tables named as partitions but not
-    attached, sealed as it is: a drop cut off between its detach and its drop leaves one,
-    which a later drop attaches again when a delivery or a marker points into it
-    (`pg_journal._drop`)."""
+    """`tables`, each hourly one followed by its partitions left detached or pending
+    (`SealedTable.hourly`)."""
     out: list[SealedTable] = []
     for t in tables:
         out.append(t)
         if t.hourly:
             found = await hourly_partitions.existing(t.table, conn)
-            out += [replace(t, table=n) for n in sorted(found.tables - found.attached)]
+            left_out = sorted(found.tables - found.attached)
+            out += [replace(t, table=n, hourly=False) for n in left_out]
     return out
 
 

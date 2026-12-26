@@ -845,8 +845,8 @@ deliveries, and the replay answers; `server/boot.py` names them) in key order, a
 rows a transaction, seals each plain row under its key, rewrites the tables with
 `VACUUM FULL`, so no plain copy an update left in a freed page stays, and sets the mark. It
 walks and rewrites each journal partition left out of the journal as it does the journal: a
-drop cut off between its detach and its drop leaves one, which a later drop attaches again
-when a delivery or a marker points into it
+drop that stops before its `DROP TABLE` leaves one, detached or with its detach pending,
+which a later drop attaches again when a delivery or a marker points into it
 ([the journal](#the-journal-and-the-vector-stage)).
 `VACUUM FULL` keeps a dead row version that an older snapshot can still see, and its own
 snapshot counts every transaction of the server that holds an xid as running, so before it
