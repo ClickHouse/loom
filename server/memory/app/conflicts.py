@@ -1468,8 +1468,9 @@ async def mark_judged_write(
         def _left(row: Any) -> bool:
             if _moved(row) or held(row):
                 return True
-            retired = update(row).get("status") == "duplicate"
-            return persons is not None and retired and persons(row)
+            if persons is None:
+                return False
+            return update(row).get("status") == "duplicate" and persons(row)
 
         return await memory_repo.write_versions_by_ids(
             org,
