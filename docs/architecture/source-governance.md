@@ -579,7 +579,7 @@ the lease are bounded: a confirm that deletes nothing takes at most 7, one that 
 change at most 8 (10 when it also rewrites an unreadable controls row), a cancel 7.
 Turning `follow_store` on also re-reads the store check: at most 8 when it deletes
 nothing (10 when the check found transcripts whose copies are gone already, since it
-writes `unsettled`, 2 statements), 9 when it opens a change (11 with the rewrite).
+writes `unsettled`, 2 statements), 9 when it opens a change.
 Turning it off takes at most 9, since it also writes `unsettled`; starting a check takes 5.
 Governance takes the source's turn lease first, then the sources lease, the same order a
 sync turn takes them.

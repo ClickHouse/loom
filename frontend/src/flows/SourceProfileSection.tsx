@@ -502,7 +502,8 @@ export function SourceProfileSection({
       const answer = await setSourceProfile({ org, namespace }, name, body);
       setApplied(answer);
       setPreviewed(null);
-      // The read this apply asks for answers alone.
+      // Drop a failure of an earlier read that a dialog answer settled, so the read this
+      // apply starts is the only one shown.
       setReadError(null);
       setApplies((n) => n + 1);
       if (answer.changed) onApplied?.();
