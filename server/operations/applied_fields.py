@@ -627,7 +627,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
 # A field a current server names for a reason the request shows stays checked, since the
 # caller can leave it out: `knowledge.get` names `links` and `explain` at a past time and
 # `links` for a catalogue card. `tests/unit/test_ignored_args_census.py` holds every field
-# a pinned op's handler names in `ignored_args` to its explicit row or to this table.
+# a pinned op's handler module, or a `server.` module it imports, names in `ignored_args`
+# to the op's explicit row or to this table.
 UNCHECKED_CONTRACT_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.catalog": {
         "lint": (

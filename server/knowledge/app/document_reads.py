@@ -1342,8 +1342,12 @@ async def _past_answer(input: KnowledgeGetInput, keep: frozenset[str] | None) ->
     await item_labels.label_answer(input.org, output, input.namespace)
     # Only the namespace's own document is read at a past time; masked before it is paged.
     await field_masking.mask_document(input.org, output, (input.namespace, input.source_uri))
-    now_only = (("links", input.links), ("explain", input.explain))
-    if ignored := [name for name, sent in now_only if sent is not None]:
+    ignored: list[str] = []
+    if input.links is not None:
+        ignored.append("links")
+    if input.explain is not None:
+        ignored.append("explain")
+    if ignored:
         output.ignored_args = ignored
     output._projection = keep
     unit = _PAST_UNITS.get(output.as_recorded)

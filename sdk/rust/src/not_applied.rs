@@ -8,7 +8,6 @@
 
 use std::{collections::HashSet, fmt};
 
-use memchr::memmem;
 use serde::{
     de::{IgnoredAny, MapAccess, Visitor},
     Deserialize, Deserializer,
@@ -157,7 +156,8 @@ pub(crate) fn not_applied(
             proved |= !proof.is_empty();
         }
     }
-    if !any || (!proved && memmem::find(answer, IGNORED_ARGS_KEY).is_none()) {
+    let named = || answer.windows(IGNORED_ARGS_KEY.len()).any(|w| w == IGNORED_ARGS_KEY);
+    if !any || (!proved && !named()) {
         return None;
     }
     let answer: Shown = decode_answer(answer).ok()?;
