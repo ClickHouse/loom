@@ -23,8 +23,8 @@ import pytest
 from tests.integration._resources import minted_identity
 
 AGENT = "writer"
-# What an answer for another time carries: an entry of a bulk read or of a list of the
-# present carries none of these.
+# What an answer for another time carries: an entry of a bulk read of the present or of
+# a list of the present carries none of these.
 PAST_FIELDS = {
     "verdict",
     "coverage",

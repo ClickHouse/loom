@@ -501,11 +501,9 @@ class Store:
                     "LOOM_BASE_URL": self.base_url,
                     "LOOM_API_KEY": self.token,
                 }
-                # The suite's declaration, which `conftest._record_loom_requests` sets in
-                # this process's environment, is passed on unless the case is marked
-                # `undeclared`: `conftest._undeclared_mark` drops the variable for such a
-                # case. A deployment that holds a mirror refuses an undeclared
-                # `memory.search`.
+                # The declaration `conftest._record_loom_requests` sets, absent in a case
+                # marked `undeclared` (`conftest._undeclared_mark`): a deployment that holds
+                # a mirror refuses an undeclared `memory.search`.
                 if declared := os.environ.get(_session_protection.ENV):
                     env[_session_protection.ENV] = declared
                 return subprocess.run(
