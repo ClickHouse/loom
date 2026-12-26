@@ -1205,10 +1205,11 @@ SSO or device sign-in shows a denied page, an OAuth token or refresh request ans
 token for `everyone` is. Its subject stays revocable by name in each org (`loom
 revoke-token --subject public --org <org>`, `POST /v1/admin/revoke_subject`), which ends
 the tokens a replica of the previous release still serves. A new grant to its verified
-email is refused, since it would be written under the handle, and so is that person's
-`namespace.join` where it would write over a row the handle holds; the grants it holds
-keep serving its email, read through the directory as before. An instance import and a
-snapshot restore leave out a grant they would write under `public` and count it as
+email is refused, since it would be written under the handle. A grant row under the
+handle serves no token of that email, and no read of the person's grants counts it: their
+`namespace.join`, `namespace.leave` and `namespace.cancel_request` leave it as it is, and
+their namespace lists name no role from it. An instance import and a snapshot restore
+leave out a grant they would write under `public` and count it as
 `grants_public_reserved`. No migration is involved.
 
 Before upgrading, list such accounts and their live grant rows, and give each person an

@@ -368,12 +368,16 @@ def test_the_gates_spellings_leave_public_to_the_public_principal(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the gate's uncached read or the ClickHouse-only list counts a grant row
-    under `public` for a person whose account's handle is `public`: the cached map ranks
-    that row for the public principal alone, and the two reads would disagree."""
+    under `public` for a person whose account's handle is `public`, or a row under that
+    person's email for the public principal: the cached map ranks a row under `public`
+    for the public principal alone and reads no tie for it, and the two reads would
+    disagree."""
     from server.auth.context import _person_spellings
 
     async def _aliases(org: str, subject: str, **_: Any) -> list[str]:
-        return [subject, "Public"] if subject == "a@corp.example" else [subject]
+        # The directory ties the account's handle and its verified email both ways.
+        tie = {"a@corp.example": "Public", "public": "a@corp.example"}
+        return [subject, tie[subject]]
 
     monkeypatch.setattr("server.auth.aliases.subject_aliases", _aliases)
     world.held["a@corp.example"] = ("public", "a@old.example")

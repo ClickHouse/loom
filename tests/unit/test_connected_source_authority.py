@@ -209,8 +209,8 @@ class _World:
     def code_entry(self, _org: str, _namespace: str) -> None:
         return None
 
-    async def active(self, org: str, spellings: list[str]) -> bool:
-        assert org == "team" and "person" in spellings
+    async def active(self, org: str, owners: list[str], holders: list[str]) -> bool:
+        assert org == "team" and "person" in owners and "person" in holders
         return self.account_active
 
     async def deactivated(self, email: str, *, org: str = "") -> bool:

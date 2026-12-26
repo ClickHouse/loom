@@ -187,8 +187,8 @@ class _World:
             }
         ]
 
-    async def account_active(self, org: str, spellings: list[str]) -> bool:
-        assert org == "team" and "person" in spellings
+    async def account_active(self, org: str, owners: list[str], holders: list[str]) -> bool:
+        assert org == "team" and "person" in owners and "person" in holders
         return self.active
 
     async def deactivated(self, _email: str, *, org: str = "") -> bool:

@@ -630,16 +630,22 @@ async def test_the_token_list_reads_its_accounts_from_postgres_and_the_rest_from
 ) -> None:
     seen: list[Any] = []
 
-    async def listed_for(org: str, subs: list[str], limit: int) -> list[dict[str, Any]]:
-        seen.append((org, subs, limit))
+    async def listed_for(
+        org: str, makers: list[str], admins: list[str], limit: int
+    ) -> list[dict[str, Any]]:
+        seen.append((org, makers, admins, limit))
         return [_account()]
 
     monkeypatch.setattr(pg_service_accounts, "listed_for", listed_for)
     postgres.answers = {
         "FROM loom.subject_last_seen": [{"subject": "sa:ci-1", "last_used": datetime(2026, 2, 1)}],
     }
-    rows = await me_service_accounts._listed_postgres("acme", ["alice@x.io"])
-    assert seen == [("acme", ["alice@x.io"], me_service_accounts.LIST_MAX)]
+    rows = await me_service_accounts._listed_postgres(
+        "acme", ["alice@x.io", "public"], ["alice@x.io"]
+    )
+    assert seen == [
+        ("acme", ["alice@x.io", "public"], ["alice@x.io"], me_service_accounts.LIST_MAX)
+    ]
     assert rows[0]["last_used_at"] == datetime(2026, 2, 1)
     last_used = next(q for q in postgres.statements if "subject_last_seen" in q)
     assert "subject IN {subjects:Array(String)}" in last_used
@@ -657,11 +663,17 @@ async def test_the_token_list_reads_the_admin_namespaces_in_its_one_statement(
 
     monkeypatch.setattr(mode_steps, "_passed", {pg_service_accounts.STEP})
     monkeypatch.setattr(pg, "fetch", fetch)
-    assert await pg_service_accounts.listed_for("acme", ["alice@x.io", "a\x00"], 200) == []
+    spellings = ["alice@x.io", "a\x00"]
+    assert (
+        await pg_service_accounts.listed_for("acme", [*spellings, "public"], spellings, 200) == []
+    )
     ((sql, args),) = sent
-    assert args == ("acme", ["alice@x.io"], 200)  # no row holds a NUL
-    # The admin grants, one probe of the person's index per spelling.
-    assert "namespaces && ARRAY(" in sql and pg_registry.each_spelling("$2::text[]") in sql
+    assert args == ("acme", ["alice@x.io", "public"], ["alice@x.io"], 200)  # no row holds a NUL
+    # A token's maker is any spelling of the person; an admin grant only one that holds it,
+    # one probe of the person's index per such spelling.
+    assert f"{pg_registry.folded('created_by')} = ANY($2::text[])" in sql
+    assert "namespaces && ARRAY(" in sql and pg_registry.each_spelling("$3::text[]") in sql
+    assert pg_registry.each_spelling("$2::text[]") not in sql
     assert "org = $1 AND lower(subject) = s.spelling AND role = 'admin' AND revoked_at" in sql
 
 

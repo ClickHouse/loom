@@ -639,8 +639,10 @@ async def handle_grants_pending_for_me(
     (`_decidable`). The caller is the request's principal (all spellings); their
     own requests are not approvals. For a token with a role map, a delegation token
     included, the statement reads only the namespaces its map names at admin, the only
-    ones the gate admits it to as their admin."""
-    from server.auth.aliases import subject_aliases
+    ones the gate admits it to as their admin. A row under the reserved subject `public`
+    is the public principal's: neither the caller's admin grant nor their own request
+    (`aliases.grant_spellings`)."""
+    from server.auth.aliases import grant_spellings, subject_aliases
 
     auth = current_auth()
     if auth is None or not auth.subject:
@@ -654,7 +656,8 @@ async def handle_grants_pending_for_me(
     )
     if within == []:
         return GrantsPendingForMeOutput(rows=[])
-    subjects = await subject_aliases(input.org, auth.subject)
+    tied = await subject_aliases(input.org, auth.subject)
+    subjects = grant_spellings(auth.subject, tied)
     flat_admin = auth.has_role(Role.ADMIN) and not auth.has_ns_roles()
     claim = _claim_names(auth, input.org) if flat_admin else []
     rows = await _decidable(
@@ -777,12 +780,12 @@ async def _live_grant_rows(
     accounts naming it (`aliases.spellings`). The public principal's rows are its own:
     a revoke of `public` takes them alone, and a revoke of a person tied to the spelling
     `public` leaves them."""
-    from server.auth.aliases import spellings, verified_tie
+    from server.auth.aliases import grant_spellings, spellings, verified_tie
 
     if is_public(subject):
         return await _rows_under(org, namespace, [PUBLIC]), False
     verified, held = await verified_tie(org, subject)
-    verified = [s for s in verified if not is_public(s)]
+    verified = grant_spellings(subject, verified)
     # A verified account holding the address is the person (by its verified email,
     # or a handle that is the address): an unverified account naming it too is
     # someone else, whose rows and tokens stay.
@@ -793,9 +796,8 @@ async def _live_grant_rows(
     if await grants_repo.stored_spellings(org, namespace, verified, rows="all"):
         return [], unheld  # revoked already: a retry takes nothing more
     seen = {s.lower() for s in verified}
-    others = [
-        s for s in await spellings(org, subject) if s.lower() not in seen and not is_public(s)
-    ]
+    reached = grant_spellings(subject, await spellings(org, subject))
+    others = [s for s in reached if s.lower() not in seen]
     return await _rows_under(org, namespace, others), unheld
 
 

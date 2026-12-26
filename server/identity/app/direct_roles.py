@@ -20,9 +20,10 @@ async def direct_roles(org: str, namespace: str, subjects: Iterable[str]) -> dic
     """The role each of `subjects` holds on (org, namespace) through a live direct
     grant, None for none. One statement reads the namespace's grants, however many
     subjects are asked about. A subject that holds less than writer under its own
-    spelling is looked up in the same rows under the account's other spellings, so a
-    grant under either counts. A failed alias read leaves the subject's own spelling
-    (`aliases.subject_aliases`): toward a refusal, never toward access."""
+    spelling is looked up in the same rows under the account's other spellings that hold
+    its grants (`aliases.grant_spellings`), so a grant under either counts. A failed alias
+    read leaves the subject's own spelling (`aliases.subject_aliases`): toward a refusal,
+    never toward access."""
     wanted = list(dict.fromkeys(s.lower() for s in subjects if s))
     if not wanted:
         return {}
@@ -36,7 +37,8 @@ async def direct_roles(org: str, namespace: str, subjects: Iterable[str]) -> dic
     for subject in wanted:
         role = rank_role(ranks.get(subject, 0))
         if role is None or role < Role.WRITER:
-            spellings = aliases.lowered(await aliases.subject_aliases(org, subject))
+            tied = await aliases.subject_aliases(org, subject)
+            spellings = aliases.lowered(aliases.grant_spellings(subject, tied))
             role = rank_role(max(ranks.get(s, 0) for s in spellings))
         held[subject] = role
     return held

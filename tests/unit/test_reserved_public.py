@@ -5,32 +5,54 @@ principal's, never the grant of an older account whose handle is `public`."""
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import re
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 
-from server.auth import aliases
-from server.auth.jwt import mint_token
-from server.core import principals
+from server.auth import aliases, authz, delegation, personal_namespace, service_accounts
+from server.auth.jwt import AuthInfo, mint_token
+from server.auth.reader_identity import ReaderIdentity
+from server.code.app.index import maintainers
+from server.core import pg, principals
 from server.core.errors import ValidationError
 from server.identity.api.models import (
+    NamespaceCancelRequestInput,
     NamespaceJoinInput,
     NamespaceJoinOutput,
+    NamespaceLeaveInput,
+    NamespaceListMineInput,
     NamespaceRegisterInput,
 )
 from server.identity.api.models_grants import (
     GrantsApproveInput,
     GrantsApproveOutput,
     GrantsCreateInput,
+    GrantsPendingForMeInput,
 )
-from server.identity.app import grants, invites
+from server.identity.app import (
+    caller_home,
+    grants,
+    invites,
+    me_callers,
+    me_routes,
+    me_service_accounts,
+    token_grants,
+)
 from server.identity.app import namespace as registry
+from server.identity.app import namespace_membership as ns
+from server.identity.app.direct_roles import direct_roles
+from server.identity.app.namespace_autoregister import AUTO_REGISTER_TAG
 from server.identity.domain.grants import GrantState
 from server.identity.store import grants as grants_repo
+from server.knowledge.app import connected_accounts as connections
+from server.operations.base import Role
+from server.settings import settings
+from server.tracker.app import sources as tracker_sources
 from tests.unit.join_fake import JoinCH, directory_row, wire_join
 
 # An account made before `public` was reserved: its login handle is `public` and its
@@ -322,9 +344,10 @@ async def test_a_revoke_of_the_account_named_public_leaves_the_public_rows(
 
 @pytest.fixture
 def over_public(monkeypatch: pytest.MonkeyPatch) -> Callable[[str, GrantState], JoinCH]:
-    """Wires `namespace.join` as `_ADDRESS` on `team`, a memory namespace joined by a
-    policy, where their older account's handle `public` holds their one row there; the
-    fake's `inserted` collects the rows the join writes."""
+    """Wires `namespace.join`, `namespace.leave` and `namespace.cancel_request` as
+    `_ADDRESS` on `team`, a memory namespace joined by a policy, where the one row is
+    stored under `public`, their older account's handle; the fake's `inserted` collects
+    the rows written."""
 
     def wire(policy: str, row: GrantState) -> JoinCH:
         async def tie(org: str, subject: str, **_: Any) -> tuple[list[str], bool]:
@@ -333,19 +356,25 @@ def over_public(monkeypatch: pytest.MonkeyPatch) -> Callable[[str, GrantState], 
         async def find(org: str, namespace: str, subject: str) -> GrantState | None:
             return row if subject == "public" else None
 
+        async def quiet(*_: Any, **__: Any) -> None:
+            return None
+
         ch = wire_join(monkeypatch, directory_row(kind="memory", join_policy=policy))
         monkeypatch.setattr(registry, "resolve_subject", lambda *_a, **_k: _ADDRESS)
         monkeypatch.setattr(aliases, "verified_tie", tie)
         monkeypatch.setattr(grants_repo, "find_any_grant", find)
+        monkeypatch.setattr(grants_repo, "find_active_grant", find)
+        monkeypatch.setattr(grants, "audit_stored_row", quiet)
+        monkeypatch.setattr(ns, "tell_admins", quiet)
         return ch
 
     return wire
 
 
 async def _join(role: str) -> NamespaceJoinOutput:
-    from server.identity.app.namespace_membership import handle_namespace_join
-
-    return await handle_namespace_join(NamespaceJoinInput(org="acme", namespace="team", role=role))
+    return await ns.handle_namespace_join(
+        NamespaceJoinInput(org="acme", namespace="team", role=role)
+    )
 
 
 def _row(role: str, status: str = "active") -> GrantState:
@@ -355,35 +384,76 @@ def _row(role: str, status: str = "active") -> GrantState:
 
 
 @pytest.mark.parametrize(
-    ("policy", "row", "role"),
+    ("policy", "row", "role", "written"),
     [
-        ("open", _row("writer", "pending"), "viewer"),  # the request becomes a grant
-        ("approval", _row("viewer"), "writer"),  # a request for more joins the grant
+        ("open", _row("writer", "pending"), "viewer", "active"),
+        ("open", _row("writer"), "viewer", "active"),
+        ("approval", _row("viewer"), "writer", "pending"),
     ],
-    ids=["viewer_over_a_request", "request_over_a_grant"],
+    ids=["beside_a_request", "beside_a_higher_grant", "a_request_beside_a_grant"],
 )
-async def test_a_join_writes_no_row_under_it(
-    over_public: Callable[[str, GrantState], JoinCH], policy: str, row: GrantState, role: str
+async def test_a_join_counts_and_writes_no_row_under_it(
+    over_public: Callable[[str, GrantState], JoinCH],
+    policy: str,
+    row: GrantState,
+    role: str,
+    written: str,
 ) -> None:
-    """Fails when a person whose older account holds a row under the handle `public` joins
-    over it: a row a later build would read as the public principal, and a request no
-    admin could approve."""
+    """Fails when a join by a person whose older account's handle is `public` counts the
+    row under it as theirs, is answered with its role, which the gate admits them at
+    nowhere, or writes over it: the row is the public principal's, and the join writes the
+    person's own under the spelling they signed in by."""
     ch = over_public(policy, row)
+    joined = await _join(role)
+    assert (joined.joined, joined.role, joined.status) == (written == "active", role, written)
+    assert [(r["subject"], r["role"], r["status"], r["pending_role"]) for r in ch.inserted] == [
+        (_ADDRESS, role, written, None)
+    ]
+
+
+async def test_a_join_as_it_writes_no_row(
+    over_public: Callable[[str, GrantState], JoinCH], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a join as `public`, a subject only a server with sign-in off takes from
+    a request, writes a grant under the reserved subject."""
+    ch = over_public("open", _row("writer", "pending"))
+    monkeypatch.setattr(registry, "resolve_subject", lambda *_a, **_k: "public")
     with pytest.raises(ValidationError) as e:
-        await _join(role)
+        await _join("viewer")
     _refused(e)
     assert ch.inserted == []
 
 
-async def test_a_join_that_writes_nothing_is_answered_over_it(
+async def test_a_leave_takes_no_row_under_it(
     over_public: Callable[[str, GrantState], JoinCH],
 ) -> None:
-    """Fails when a join at or below the role the row under `public` holds, which writes
-    nothing, is refused rather than answered with that role."""
-    ch = over_public("open", _row("writer"))
-    joined = await _join("viewer")
-    assert (joined.joined, joined.role) == (False, "writer")
-    assert ch.inserted == []
+    """Fails when a leave by a person whose older account's handle is `public` revokes the
+    row under it: the public principal's grant, which every caller reads by."""
+    ch = over_public("open", _row("viewer"))
+    left = await ns.handle_namespace_leave(NamespaceLeaveInput(org="acme", namespace="team"))
+    assert (left.left, ch.inserted) == (False, [])
+
+
+async def test_a_cancelled_request_takes_no_row_under_it(
+    over_public: Callable[[str, GrantState], JoinCH],
+) -> None:
+    """Fails when that person's `namespace.cancel_request` withdraws a request stored under
+    `public`, a row that is not theirs."""
+    ch = over_public("approval", _row("writer", "pending"))
+    done = await ns.handle_namespace_cancel_request(
+        NamespaceCancelRequestInput(org="acme", namespace="team")
+    )
+    assert (done.cancelled, ch.inserted) == (False, [])
+
+
+async def test_a_row_under_it_is_no_standing_of_its_person(
+    over_public: Callable[[str, GrantState], JoinCH],
+) -> None:
+    """Fails when the row under `public` counts as a grant or request of that person on
+    the namespace, which confirms a closed or restricted name to them
+    (`namespace_membership.kept_from`)."""
+    over_public("open", _row("viewer"))
+    assert await ns.holds_live_row("acme", "team", _ADDRESS) is False
 
 
 @pytest.mark.parametrize("subject", ["public", " Public"])
@@ -409,3 +479,304 @@ async def test_a_revoke_of_public_takes_the_public_rows_alone(
     assert found == [("public", live["public"])] and unheld is False
     found, _ = await grants._live_grant_rows("acme", "team", _ADDRESS)
     assert found == [(_ADDRESS, live[_ADDRESS])]
+
+
+def test_the_spellings_that_hold_a_subjects_grants_leave_it_to_the_public_principal() -> None:
+    """Fails when `public` counts among the spellings whose grant rows are a person's, or
+    a person's email among the public principal's: the directory ties the two both ways
+    for an account made before the name was reserved."""
+    assert aliases.grant_spellings(_ADDRESS, [_ADDRESS, "public", " Public "]) == [_ADDRESS]
+    assert aliases.grant_spellings("ann", ["ann", "Ann@x.io"]) == ["ann", "Ann@x.io"]
+    for principal in ("public", " Public"):
+        assert aliases.grant_spellings(principal, [principal, _ADDRESS]) == [principal]
+
+
+class _Reads:
+    """A ClickHouse client that keeps what each statement binds and reads no row."""
+
+    def __init__(self) -> None:
+        self.bound: list[dict[str, Any]] = []
+
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> None:
+        self.bound.append(params or {})
+
+    async def query_all(
+        self, sql: str, params: dict[str, Any] | None = None, **_: Any
+    ) -> list[dict[str, Any]]:
+        self.bound.append(params or {})
+        return []
+
+    def took(self, name: str) -> list[Any]:
+        """What each statement that binds `name` bound to it."""
+        return [p[name] for p in self.bound if name in p]
+
+
+@pytest.fixture
+def reads(directory: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch) -> Iterator[_Reads]:
+    """The client the grant statements go to on a server with sign-in on, where every
+    route's caller is `_ADDRESS`, whom the `directory` ties to the handle `public`, and
+    the service account `sa:helper` inherits from them."""
+    ch = _Reads()
+
+    async def caller(*_: Any, **__: Any) -> tuple[str, str]:
+        return _ADDRESS, "acme"
+
+    async def creator(org: str, subject: str, **_: Any) -> str | None:
+        return _ADDRESS if subject == "sa:helper" else None
+
+    async def provisioned(*_: Any, **__: Any) -> None:
+        return None
+
+    for module in ("server.core.ch", registry.__name__, ns.__name__):
+        monkeypatch.setattr(f"{module}.get_client", lambda: ch)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(registry, "resolve_subject", lambda *_a, **_k: _ADDRESS)
+    monkeypatch.setattr(me_callers, "caller_identity", caller)
+    monkeypatch.setattr(me_callers, "require_authed_caller", caller)
+    monkeypatch.setattr(service_accounts, "inheriting_creator", creator)
+    monkeypatch.setattr(service_accounts, "read_inheriting_creator", creator)
+    monkeypatch.setattr(personal_namespace, "ensure_personal_namespace", provisioned)
+    yield ch
+    personal_namespace._seen.clear()
+    delegation._account_active.clear()
+
+
+_Read = Callable[[_Reads], Awaitable[Any]]
+# Each reader of a subject's grants, with the parameter its statement matches a grant
+# row's subject against.
+_GRANT_READS: dict[str, tuple[_Read, str]] = {
+    "personal_namespace": (
+        lambda ch: personal_namespace.ensure_personal_namespace_cached(
+            org="acme", subject=_ADDRESS, is_service_account=False
+        ),
+        "subs",
+    ),
+    "directory_standing": (lambda ch: registry._my_standing("acme", _ADDRESS), "subjects"),
+    "admin_of": (lambda ch: me_callers.caller_admin_of("acme", "team", _ADDRESS), "subs"),
+    "role_on": (lambda ch: me_callers.caller_role_on("acme", "team", _ADDRESS), "subs"),
+    "sharing_summary": (lambda ch: me_routes.me_sharing_summary(cast(Request, None)), "subs"),
+    "own_admin": (lambda ch: maintainers.holds_own_admin(ch, "acme", "team", _ADDRESS), "subs"),
+    "tracker_sources": (
+        lambda ch: tracker_sources._caller_grants("acme", _ADDRESS, ["team"]),
+        "subs",
+    ),
+    "list_mine": (
+        lambda ch: ns.handle_namespace_list_mine(NamespaceListMineInput(org="acme")),
+        "subs",
+    ),
+    "taken_up": (lambda ch: ns._grant_state(ch, "acme", _ADDRESS), "subs"),
+    "inherited_list": (lambda ch: ns._inherited_rows(ch, "acme", "sa:helper", set()), "subs"),
+}
+
+
+@pytest.mark.parametrize("reader", sorted(_GRANT_READS))
+async def test_no_grant_statement_of_its_person_matches_a_row_under_it(
+    reads: _Reads, reader: str
+) -> None:
+    """Fails when a statement that reads the grants of a person whose older account's
+    handle is `public`, or of a token that inherits from them, matches the subject
+    `public`: the row under it is the public principal's, which the gate counts for no
+    person."""
+    read, name = _GRANT_READS[reader]
+    await read(reads)
+    assert {tuple(bound) for bound in reads.took(name)} == {(_ADDRESS,)}
+
+
+async def test_the_tokens_listed_to_its_person_are_theirs_and_no_namespace_it_administers(
+    reads: _Reads,
+) -> None:
+    """Fails when the token list of that person names a namespace as theirs to administer
+    through the row under `public`, or leaves out a token they made under that handle."""
+    await me_service_accounts.me_service_accounts_list(cast(Request, None))
+    assert reads.bound[-1] == {"org": "acme", "subs": [_ADDRESS, "public"], "admins": [_ADDRESS]}
+
+
+def _matched(sql: str, column: str, params: dict[str, Any]) -> list[str]:
+    """The list a statement matches `lower(column)` against."""
+    found = re.search(rf"lower\({column}\) IN \{{(\w+):Array\(String\)\}}", sql)
+    assert found is not None, sql
+    return list(params[found.group(1)])
+
+
+class _Deactivated:
+    """A ClickHouse client over an org whose one account, the one under the handle
+    `public`, is deactivated and whose one grant row is the public principal's live viewer
+    grant: `query_one` answers a standing statement from the lists it matches an owner and
+    a grant's subject against."""
+
+    async def query_one(self, sql: str, params: dict[str, Any], **_: Any) -> dict[str, int]:
+        owned = int("public" in _matched(sql, "owner_email", params))
+        held = int("public" in _matched(sql, "subject", params))
+        return {
+            "owned": owned,
+            "owned_live": 0,
+            "granted": held,
+            "granted_live": held,
+            "best_rank": held,
+        }
+
+
+async def test_a_creators_standing_counts_its_account_and_no_row_under_it(
+    reads: _Reads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the standing a delegated token's gate reads of its creator counts the
+    public principal's grant as the highest the creator holds, or leaves the account under
+    the handle `public` out of the creator's."""
+    monkeypatch.setattr("server.core.ch.get_client", _Deactivated)
+    account = await delegation._creator_account("acme", _ADDRESS)
+    assert (account.active, account.best_grant) == (False, None)
+
+
+async def test_an_owner_is_not_in_standing_through_a_row_under_it(
+    reads: _Reads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a connected account's owner whose account under the handle `public` is
+    deactivated stays in standing through the public principal's live grant."""
+
+    async def reader(org: str, subject: str) -> ReaderIdentity:
+        return ReaderIdentity(subject, frozenset(), frozenset())
+
+    monkeypatch.setattr("server.core.ch.get_client", _Deactivated)
+    monkeypatch.setattr(connections, "resolve_reader", reader)
+    with pytest.raises(connections.OwnerUnavailable):
+        await connections._standing("acme", _ADDRESS, 0)
+
+
+async def test_under_postgres_a_standing_matches_its_grants_against_the_holders(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a standing statement on the Postgres heads matches a grant's subject
+    against the list it matches an account's owner against, which keeps `public`."""
+    asked: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def tied(org: str, subject: str, **_: Any) -> list[str]:
+        return [_ADDRESS, "public"]
+
+    async def fetch_rows(sql: str, *args: Any) -> list[dict[str, Any]]:
+        asked.append((sql, args))
+        return []
+
+    monkeypatch.setattr(aliases, "subject_aliases", tied)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch_rows", fetch_rows)
+    delegation._account_active.clear()
+    try:
+        await delegation._creator_account("acme", _ADDRESS)
+    finally:
+        delegation._account_active.clear()
+    await connections.store.account_active("acme", [_ADDRESS, "public"], [_ADDRESS])
+    for sql, args in asked:
+        # Each half probes its index once per spelling of its own list.
+        owners, grants_read = sql.split("CROSS JOIN (")
+        assert "owner_email" in owners and "$2::text[]" in owners and "$3" not in owners
+        assert "lower(subject) = s.spelling" in grants_read
+        assert "$3::text[]" in grants_read and "$2" not in grants_read
+        assert args == ("acme", [_ADDRESS, "public"], [_ADDRESS])
+    assert len(asked) == 2
+
+
+async def test_a_direct_role_of_its_person_is_not_read_from_a_row_under_it(
+    directory: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the public principal's grant is answered as the direct role of that
+    person."""
+
+    async def active_on(org: str, namespace: str, **_: Any) -> list[dict[str, Any]]:
+        return [{"subject": "public", "role": "admin"}]
+
+    monkeypatch.setattr(grants_repo, "active_on", active_on)
+    assert await direct_roles("acme", "team", [_ADDRESS]) == {_ADDRESS: None}
+
+
+async def test_a_row_under_it_is_another_holders_to_its_person(
+    reads: _Reads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when that person completes, without admin, the registration of a namespace
+    the public principal holds a grant on: nobody else may hold one there."""
+
+    async def held_by_others(
+        org: str, namespaces: list[str], subjects: list[str], **_: Any
+    ) -> set[str]:
+        # The one live grant there is the public principal's.
+        return set() if "public" in subjects else set(namespaces)
+
+    monkeypatch.setattr(grants_repo, "held_by_others", held_by_others)
+    row = {"tags": [AUTO_REGISTER_TAG], "owner_email": _ADDRESS}
+    assert await registry.owners_complete("acme", {"team": row}, _ADDRESS) == set()
+
+
+async def test_the_requests_its_person_decides_are_read_under_their_own_spellings(
+    directory: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the requests that person may decide are read as for an admin of the
+    namespaces the public principal holds a grant on, or leave out a request under
+    `public` as their own."""
+    auth = AuthInfo(
+        subject=_ADDRESS,
+        org="acme",
+        namespaces=("*",),
+        roles=(Role.ADMIN,),
+        is_service_account=False,
+    )
+    read: list[list[str]] = []
+
+    async def decidable(auth: AuthInfo, org: str, subjects: list[str], **_: Any) -> list[Any]:
+        read.append(subjects)
+        return []
+
+    monkeypatch.setattr(grants, "current_auth", lambda: auth)
+    monkeypatch.setattr(grants, "_decidable", decidable)
+    await grants.handle_grants_pending_for_me(GrantsPendingForMeInput(org="acme"))
+    assert read == [[_ADDRESS]]
+
+
+async def test_a_row_under_it_keeps_no_grant_of_its_persons_tokens(
+    reads: _Reads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the revoke of an address no verified account holds keeps the grants of
+    the tokens that person made, as for an account that still holds an active grant of
+    its own there, because the public principal holds one."""
+    revoked = "old@example.com"
+    creators: list[list[str]] = []
+
+    async def reached(org: str, subject: str, **_: Any) -> list[str]:
+        return [revoked, _ADDRESS]
+
+    async def stored(org: str, namespace: str, spellings: list[str], **_: Any) -> list[str]:
+        return [s for s in spellings if s == "public"]
+
+    async def tokens_of(org: str, made_by: list[str], **_: Any) -> list[str]:
+        creators.append(made_by)
+        return []
+
+    monkeypatch.setattr(aliases, "spellings", reached)
+    monkeypatch.setattr(grants_repo, "stored_spellings", stored)
+    monkeypatch.setattr(token_grants, "_unrevoked_tokens_of", tokens_of)
+    await token_grants.cascade_revoke_to_created_tokens("acme", "team", revoked, unheld=True)
+    assert creators == [[revoked, _ADDRESS]]
+
+
+async def test_the_grants_that_rank_a_default_namespace_leave_out_a_row_under_it(
+    reads: _Reads,
+) -> None:
+    """Fails when the grants that rank that person's default namespace, or that of a
+    token inheriting from them, include the public principal's."""
+    assert await caller_home._ranked_subjects(None, "acme", _ADDRESS) == [_ADDRESS]
+    assert await caller_home._ranked_subjects(None, "acme", "sa:helper") == ["sa:helper", _ADDRESS]
+
+
+async def test_a_join_of_an_inheriting_token_reads_no_row_under_its_creators_handle(
+    reads: _Reads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the role a join answers an inheriting service account with is read from
+    the row under `public`, for a creator whose older account's handle it is."""
+    read: list[list[str]] = []
+
+    async def role(org: str, namespace: str, spellings: list[str]) -> Role | None:
+        read.append(spellings)
+        return None
+
+    monkeypatch.setattr(authz, "read_grant_role", role)
+    asked = NamespaceJoinInput(org="acme", namespace="team", role="viewer")
+    assert await ns._inherited_role(asked, "sa:helper") is None
+    assert read == [[_ADDRESS]]

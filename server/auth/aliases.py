@@ -21,6 +21,9 @@ the grant folds (`server.identity.store.grants`: `grants.list`, its member count
 person but let only the rows the gate reads set the person's role. Where reaching
 further fails closed, an unverified pair still ties: the grant map reads it
 to cap a claim, never to admit one, and a revocation (`spellings`) reaches it.
+A reader that matches a grant row's subject against a subject's spellings takes
+them through `grant_spellings`, which leaves the reserved subject `public` to
+the public principal.
 
 A person's verified aliases (`server.auth.alias_rows`: an address an org admin entered
 and the person proved by signing in with it) name the person as a verified email does,
@@ -83,6 +86,20 @@ def lowered(subjects: Iterable[str]) -> list[str]:
     """`subjects` in lower case, in order and once each: a stored subject matches a
     person's spelling in any case."""
     return list(dict.fromkeys(s.lower() for s in subjects))
+
+
+def grant_spellings(subject: str, tied: Iterable[str]) -> list[str]:
+    """Of `tied`, the spellings a read ties to `subject`, those whose grant rows are
+    `subject`'s, in order: what a reader matches a grant row's subject against. A row
+    under `public` is the public principal's alone, as the gate's grant map ranks it
+    (`grant_cache._read`), and an account made before that name was reserved ties it to
+    its person. So `public` is left out for every other subject, and the public
+    principal's rows are those under its own subject, never the ones under that person's
+    email. The tie itself keeps `public`: it still names the person's accounts, the rows
+    they wrote and the tokens they made, and a revocation or an erasure reaches it."""
+    if is_public(subject):
+        return [subject]
+    return [s for s in tied if not is_public(s)]
 
 
 async def subject_aliases(org: str, subject: str, *, ch: object | None = None) -> list[str]:
@@ -838,6 +855,7 @@ __all__ = [
     "aliases_of",
     "canonical_subject",
     "generation",
+    "grant_spellings",
     "held_by_loom_principal",
     "invalidate",
     "invalidate_org",

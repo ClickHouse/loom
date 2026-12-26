@@ -167,10 +167,10 @@ async def _caller_grants(org: str, subject: str, names: list[str]) -> dict[str, 
     """The caller's live grant per tracker namespace: {namespace: {role, pending_role}}."""
     if not subject or not names:
         return {}
-    from server.auth.aliases import subject_aliases
+    from server.auth.aliases import grant_spellings, subject_aliases
     from server.core.ch import get_client
 
-    subs = await subject_aliases(org, subject)
+    subs = grant_spellings(subject, await subject_aliases(org, subject))
     if pg.enabled():
         rows = await pg.fetch_rows(
             "SELECT namespace, role, status, coalesce(pending_role, '') AS pending_role"

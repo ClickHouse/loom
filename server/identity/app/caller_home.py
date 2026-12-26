@@ -312,15 +312,16 @@ async def _first_admitted(names: list[str], admits: Admits, role: Role) -> str:
 
 
 async def _ranked_subjects(auth: Any, org: str, home: str) -> list[str]:
-    """Whose grants rank the default: the home's spellings, plus the creator
-    a service account reads through (`service_accounts.inheriting_creator`)."""
-    from server.auth.aliases import subject_aliases
+    """Whose grants rank the default: the home's spellings that hold its grants
+    (`aliases.grant_spellings`), plus those of the creator a service account reads through
+    (`service_accounts.inheriting_creator`)."""
+    from server.auth.aliases import grant_spellings, subject_aliases
     from server.auth.service_accounts import inheriting_creator
 
-    subjects = await subject_aliases(org, home)
+    subjects = grant_spellings(home, await subject_aliases(org, home))
     creator = None if getattr(auth, "creator", "") else await inheriting_creator(org, home)
     if creator:
-        subjects += await subject_aliases(org, creator)
+        subjects += grant_spellings(creator, await subject_aliases(org, creator))
     return subjects
 
 

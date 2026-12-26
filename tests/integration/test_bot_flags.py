@@ -739,8 +739,8 @@ def test_a_grant_row_under_public_is_not_an_older_accounts_persons(
     control_plane_url: str, mint_test_token: Mint
 ) -> None:
     """Fails when a grant row under `public` serves the person of an account made before
-    the handle was reserved, when a revoke of that person's email takes the row, or when a
-    new grant to the email is written under the handle."""
+    the handle was reserved, when a revoke of that person's email or their own leave takes
+    the row, or when a new grant to the email is written under the handle."""
     base, org = control_plane_url, unique_org("bot-tie")
     team, other, email = f"team-{_hex()}", f"other-{_hex()}", f"x-{_hex()}@example.com"
 
@@ -759,6 +759,8 @@ def test_a_grant_row_under_public_is_not_an_older_accounts_persons(
     assert wrote.status_code == 403, wrote.text[:300]
     revoked = _post(base, admin, "grants.revoke", {"org": org, "namespace": team, "subject": email})
     assert revoked.status_code == 200 and revoked.json()["revoked"] is False, revoked.text[:300]
+    left = _post(base, person, "namespace.leave", {"org": org, "namespace": team})
+    assert left.status_code == 200 and left.json()["left"] is False, left.text[:300]
     r = _post(
         base,
         admin,
@@ -767,8 +769,14 @@ def test_a_grant_row_under_public_is_not_an_older_accounts_persons(
     )
     assert r.status_code == 422, r.text[:300]
     assert r.json()["detail"]["reason"] == "public_reserved"
+    # The two namespaces under test alone: the person's own place is not this case's.
     grants = _stores(base, lambda ch: stored_grants(ch, org))
-    assert {(g["namespace"], str(g["subject"])) for g in grants} == {(team, "public")}
+    held = {
+        (g["namespace"], str(g["subject"]), g["revoked_at"])
+        for g in grants
+        if g["namespace"] in (team, other)
+    }
+    assert held == {(team, "public", None)}
 
 
 @pytest.mark.slow
