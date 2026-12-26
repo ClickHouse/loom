@@ -761,6 +761,7 @@ paused method's first, which it does not send.
 | The app was removed from the channel            | Stops reading it and removes nothing; invite the app back, then read it again.                       |
 | The channel was deleted                         | Removes the threads it read from it; remove the channel from the source.                             |
 | The channel was archived                        | Keeps its threads and reads nothing new.                                                             |
+| The channel was renamed                         | Reads on, and names the channel anew in the titles of the documents it writes from then on.          |
 
 On a source of private channels, a deleted channel is handled as one the app was removed
 from ([private channels](#private-channels)).
@@ -944,3 +945,75 @@ at most once an hour, and the first reading of a channel's earlier threads write
 all, as does the reading a wider window starts, over as many turns as that takes. When a
 source's turns stop at the document limit (`cut_reason` `documents`) and its follow
 times fall behind, raise it.
+
+## Acceptance pass
+
+`scripts/gates/slack_acceptance.py` runs a `slack` source against a test workspace and
+checks what a fake Slack cannot show: Slack's real scopes header, rate limits and
+`Retry-After`, edits, deletions, reactions and channel changes made through Slack's Web
+API. It runs by hand, from a checkout with its development environment, and is not part
+of CI. Each item of its results names the unit tests that check the same behaviour
+against a fake Slack.
+
+It needs:
+
+- A test workspace, and in it a public channel used for nothing else.
+- The app of [step 1](#1-create-an-internal-app) with every optional scope, installed
+  and invited to the channel. Its bot token goes in `SLACK_ACCEPT_BOT_TOKEN`, the
+  channel's ID in `SLACK_ACCEPT_CHANNEL`.
+- A test member in the channel whose profile has an email address, and their user token
+  (`xoxp-`) from a second internal app with the user scopes `chat:write`,
+  `reactions:write` and `channels:write`, in `SLACK_ACCEPT_WRITER_TOKEN`. The pass posts,
+  edits, deletes and reacts as that member, and creates, renames and archives one channel
+  a run. Before it adds a channel to the source, the member posts there the notice Loom
+  answers, and the pass then attests that it was posted (`members_notified`), as the
+  person adding a source does.
+- Optionally, in `SLACK_ACCEPT_WIDE_TOKEN`, the bot token of a third app that also holds
+  `chat:write`, which Loom must refuse; and `SLACK_ACCEPT_BACKFILL_DAYS`, the source's
+  window, 3 by default.
+- A ClickHouse that is empty or that only this pass has used, in `LOOM_CH_HOST`,
+  `LOOM_CH_PORT`, `LOOM_CH_USER` and `LOOM_CH_PASSWORD`: the sync worker reads every
+  source it holds. Under the Postgres authority, also `LOOM_STORAGE_AUTHORITY` and
+  `LOOM_PG_DSN`, and `LOOM_PG_DURABILITY=local` for a Postgres with no synchronous
+  standby.
+
+```bash
+export SLACK_ACCEPT_BOT_TOKEN=xoxb-… SLACK_ACCEPT_WRITER_TOKEN=xoxp-… SLACK_ACCEPT_CHANNEL=C0123ABCD
+export LOOM_CH_HOST=localhost LOOM_CH_PORT=18123 LOOM_CH_USER=loom LOOM_CH_PASSWORD=…
+python scripts/gates/slack_acceptance.py --work /tmp/slack-accept-1 --out slack-accept.json
+```
+
+The script starts this checkout's server on a free loopback port with sign-in off, the
+sync worker on with a 60-second interval, and no language model. The server applies the
+migrations as it starts, gets none of the caller's other `LOOM_*` variables, and writes
+its logs to the `--work` directory, which must not exist yet. The items run in this order:
+
+| Item                       | What the pass does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `scopes`                   | Reads the bot token's `x-oauth-scopes`, checks them against the allowed list and dry-runs the add; with `SLACK_ACCEPT_WIDE_TOKEN`, the add must be refused `scope_refused`, naming the scope.                                                                                                                                                                                                                                                                                                                              |
+| `pacing`                   | Sends `conversations.info` (Tier 3) and `users.info` (Tier 4) through Loom's Slack client and the upstream budget for over a minute each: neither may go more than 5% faster than its tier, and Slack must answer none of them with a rate limit.                                                                                                                                                                                                                                                                          |
+| `backfill_restart`         | Adds the source with `knowledge_source_sync_documents_per_turn` at 3 over six threads the pass keeps in the channel, older than the last two days every sync lists, so that the channel's first daily read alone writes them. Once a recorded turn wrote some of them, it restarts the server without that cap: the daily read must go on where it stopped and end dated by its start before the restart, with each thread written once. The first run posts those threads; the item is skipped until they are old enough. |
+| `participant_email`        | A thread the pass posts must name the test member with the email `users.info` answers: the email a [participant's review](../features/memory/history-and-provenance.md#reviewing-a-decision-decisionreview) matches.                                                                                                                                                                                                                                                                                                       |
+| `edits_deletions`          | Edits and deletes thread starters, replies and channel-day messages: the copies must change at the next sync, a reply edit must be held once `slack_reply_edits_reflected_at` passes it, and a full sync must move `slack_changes_reflected_at` past them.                                                                                                                                                                                                                                                                 |
+| `old_reply_edits`          | Edits the reply of a thread more than eight days old and waits for `slack_old_reply_edits_reflected_at`. The first run posts that thread and keeps it; the item is skipped until it is old enough.                                                                                                                                                                                                                                                                                                                         |
+| `optout_reaction`          | Sets the opt-out reaction, reacts on one thread before it is read and on another after it is read, takes the second reaction off, then clears the setting: the first thread must stay out until then, and the second must leave and come back, as [the opt-out reaction](#the-opt-out-reaction) says.                                                                                                                                                                                                                      |
+| `channel_renamed_archived` | Creates a channel, adds it, renames it and archives it, checking each change as [when a channel changes](#when-a-channel-changes) says.                                                                                                                                                                                                                                                                                                                                                                                    |
+| `retry_after`              | Sends `conversations.history` until Slack answers 429, and keeps it limited while a sync turn runs: the turn must end `rate_limited` with `sync.paused_until` near the `Retry-After`, and the turn after the pause must end `ok`.                                                                                                                                                                                                                                                                                          |
+| `channel_made_private`     | Manual: Slack's Web API makes a public channel private only through its admin methods, on an Enterprise org.                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `participant_confirms`     | Manual: confirming a mined decision needs a person signed in and a language model.                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `org_install`              | Manual: an app installed for a whole org needs an Enterprise org.                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+
+The results file holds, for each item, its status (`pass`, `fail`, `skipped` with the
+reason, or `manual` with a person's steps), when it started, how many seconds it took,
+what it saw and the unit tests that cover it; the script exits 1 when an item failed. An
+item is skipped, not failed, when Slack refuses a request of the pass's own, such as a
+workspace that does not let members create channels, or answers it with something other
+than a Slack answer, such as an error page. A reply round re-reads about one thread with
+a message in the last 7 days a sync turn on a small channel, so `edits_deletions` waits
+up to an hour for it. At the end the pass removes the source, archives the channel it
+created if `channel_renamed_archived` did not, and deletes what it posted in the test
+channel, except the threads it keeps for later runs: the older thread and the six
+threads of `backfill_restart`. The source's window is
+`SLACK_ACCEPT_BACKFILL_DAYS`, widened to reach the kept threads the run uses. A run whose
+kept threads are more than 30 days old posts a new set beside them, which later runs use
+once it is old enough, so the window stays a few weeks long.
