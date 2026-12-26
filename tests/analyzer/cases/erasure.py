@@ -882,7 +882,7 @@ def _code_rows() -> Callable[[str, dict[str, Any]], list[dict[str, Any]]]:
 
     def rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         if "SELECT pr_number, groupUniqArray(merged_at) AS merged" in sql:
-            return [{"pr_number": 7, "merged": []}]
+            return [{"pr_number": 7, "merged": [datetime(2026, 1, 1)]}]
         if sql.startswith("SELECT count() AS n FROM") and " FINAL WHERE " in sql:
             counted[sql] = counted.get(sql, 0) + 1
             return [{"n": counted[sql] % 2}]

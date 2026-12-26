@@ -1,5 +1,6 @@
 """Whose decision a person's erasure takes by a pull request's number, on a real store
-(`speaker_saga.step_decisions`, `speaker_decisions.read_back`).
+and which queued description it empties
+(`speaker_decisions.read_back`, `speaker_code_rows.strip_text_rows`).
 
 An entry named after another repository than its remote can hold rows of both: the other
 one's from a build that read by the name, and its remote's. Two pull requests of one number
@@ -10,21 +11,23 @@ from __future__ import annotations
 
 import json
 import uuid
+from collections.abc import AsyncIterator
 from datetime import datetime, timedelta
 
 import pytest
 
 from server.clients.github import MergedPR
 from server.code.domain.index.repos import RepoConfig, set_registry_repos
-from server.code.store.index import CodeRepo
+from server.code.store.index import CodeRepo, pr_decision_reads
 from server.code.workers.pr_history import pr_rows
 from server.core import pg
 from server.core.ch import get_client
-from server.core.datetimes import naive_utc_now
+from server.core.datetimes import naive_utc_now, to_naive_utc
+from server.core.hashing import sha256_text
 from server.erasure.app import speaker_saga
 from server.erasure.domain import scopes
 from server.erasure.domain.speaker_match import HashedPerson
-from server.erasure.store import pg_ledger
+from server.erasure.store import pg_ledger, speaker_code_rows
 from server.memory.domain.lineage import EXTRACTOR_AGENT, LineageEdge
 from server.memory.store import decision_sources
 from tests.integration._resources import unique_org
@@ -66,6 +69,35 @@ async def _mined(
         pass_id="",
     )
     await decision_sources.write_edges([edge])
+
+
+async def _queued(cfg: RepoConfig, author: str, merged: datetime, number: int) -> None:
+    """The description of `author`'s pull request `number`, waiting for read-back."""
+    row = pr_decision_reads.ReadRow(
+        org=cfg.org,
+        namespace=cfg.namespace,
+        pr_number=number,
+        body_sha256=sha256_text(author),
+        repo_id="r",
+        title="t",
+        body=f"{author} decided",
+        block_claims=(),
+        files=(),
+        merged_at=merged,
+        author_association="",
+        forge="github",
+        queued_at=NOW,
+    )
+    await pr_decision_reads.enqueue(get_client(), [row])
+
+
+async def _queue(cfg: RepoConfig) -> dict[datetime, str]:
+    rows = await get_client().query_all(
+        "SELECT merged_at, body FROM loom.code_pr_decision_reads FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String}",
+        {"org": cfg.org, "ns": cfg.namespace},
+    )
+    return {to_naive_utc(r["merged_at"]): str(r["body"]) for r in rows}
 
 
 async def _decisions(cfg: RepoConfig) -> set[str]:
@@ -116,9 +148,10 @@ async def _erase(cfg: RepoConfig, login: str) -> None:
     await speaker_saga.step_decisions(run)
 
 
-async def test_an_erasure_leaves_the_decision_of_another_repositorys_pull_request() -> None:
+@pytest.fixture
+async def cfg() -> AsyncIterator[RepoConfig]:
     await get_client().connect()
-    cfg = RepoConfig(
+    entry = RepoConfig(
         org=unique_org("readback"),
         namespace=f"code-app-{uuid.uuid4().hex[:6]}",
         repo="org/app",
@@ -129,19 +162,36 @@ async def test_an_erasure_leaves_the_decision_of_another_repositorys_pull_reques
         github_token="",
         source="registry",
     )
-    set_registry_repos([cfg], frozenset())
-    try:
-        # org/app's 4 was replaced by the fork's, a version ago; its 5 never was.
-        await _store(cfg, "ann", ORGS, 4)
-        await _store(cfg, "ann", ORGS, 5)
-        await _store(cfg, "ben", FORKS, 4)
-        await _mined(cfg, "ann-4", 4, ORGS, "org/app")
-        await _mined(cfg, "ben-4", 4, FORKS)
-        await _mined(cfg, "ben-5", 5, FORKS)
-        await _mined(cfg, "undated-5", 5, None)
-        await _erase(cfg, "ann")
-        assert await _decisions(cfg) == {"ben-4", "ben-5"}
-        await _erase(cfg, "ben")
-        assert await _decisions(cfg) == {"ben-5"}
-    finally:
-        set_registry_repos([], frozenset())
+    set_registry_repos([entry], frozenset())
+    yield entry
+    set_registry_repos([], frozenset())
+
+
+async def test_an_erasure_leaves_the_decision_of_another_repositorys_pull_request(
+    cfg: RepoConfig,
+) -> None:
+    # org/app's 4 was replaced by the fork's, a version ago; its 5 never was.
+    await _store(cfg, "ann", ORGS, 4)
+    await _store(cfg, "ann", ORGS, 5)
+    await _store(cfg, "ben", FORKS, 4)
+    await _mined(cfg, "ann-5", 5, ORGS, "org/app")
+    await _mined(cfg, "ben-4", 4, FORKS)
+    await _mined(cfg, "ben-5", 5, FORKS)
+    await _mined(cfg, "undated-5", 5, None)
+    await _erase(cfg, "ann")
+    assert await _decisions(cfg) == {"ben-4", "ben-5"}
+    await _erase(cfg, "ben")
+    assert await _decisions(cfg) == {"ben-5"}
+
+
+async def test_an_erasure_leaves_the_queued_description_of_another_repositorys_pull_request(
+    cfg: RepoConfig,
+) -> None:
+    """The fork's description is queued before its history row replaces the other one's."""
+    await _store(cfg, "ann", ORGS, 5)
+    await _queued(cfg, "ann", ORGS, 5)
+    await _queued(cfg, "ben", FORKS, 5)
+    await speaker_code_rows.strip_text_rows(cfg.org, cfg.namespace, ["ann"])
+    assert await _queue(cfg) == {ORGS: "", FORKS: "ben decided"}
+    left = await speaker_code_rows.count_code_rows(cfg.org, [cfg.namespace], ["ann"])
+    assert set(left.values()) == {0}

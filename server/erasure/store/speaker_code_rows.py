@@ -24,15 +24,15 @@ CHANGES_PAGE = 1_000  # not a setting: change numbers one read lists and one sta
 AUTHOR_TABLES = ("loom.code_gh_items", "loom.code_pr_history", "loom.code_pr_reviews")
 # Each code table that names a change's author (`census.CODE_AUTHOR_TABLES` takes its
 # names from here) and its rows of the person: by `author`, or for a decision read by the
-# change it read, whose history row names the author, as a person preview lists them
-# (`pr_history.rows_by_author`). Every version, tombstoned ones included. A change's
-# `assignees` name logins but hold none of their words, which is what a person erasure
-# removes, so a row that only assigns the person is not counted.
+# change it read, by number and merge time, whose history row names the author. Every
+# version, tombstoned ones included. A change's `assignees` name logins but hold none of
+# their words, which is what a person erasure removes, so a row that only assigns the
+# person is not counted.
 CODE_ROWS: dict[str, str] = {
     "loom.code_gh_items": _AUTHORED,
     "loom.code_pr_decision_reads": (
-        f"{_SCOPE} AND (namespace, pr_number) IN "
-        f"(SELECT namespace, pr_number FROM loom.code_pr_history WHERE {_AUTHORED})"
+        f"{_SCOPE} AND (namespace, pr_number, merged_at) IN "
+        f"(SELECT namespace, pr_number, merged_at FROM loom.code_pr_history WHERE {_AUTHORED})"
     ),
     "loom.code_pr_history": _AUTHORED,
     "loom.code_pr_reviews": _AUTHORED,
@@ -91,7 +91,8 @@ async def strip_text_rows(
     """Each of the person's rows in `ns` that holds text written again under a newer
     version with its text columns empty and every other column kept, then every version
     that still holds text deleted, so no older version keeps the text until a merge. A
-    decision read is selected by the numbers of the changes `logins` authored, read first
+    decision read is selected by the number and merge time of the changes `logins` authored,
+    since two repositories' changes can share a number, read first
     CHANGES_PAGE at a time: no delete reads another table, and no statement binds more
     numbers than one page. Run again, it finds nothing left. The rows written."""
     if not logins:
@@ -105,8 +106,9 @@ async def strip_text_rows(
     while prs := await authored_changes(
         org, ns, logins, after=after, limit=CHANGES_PAGE, ch=client
     ):
-        chosen = f"{_ONE} AND pr_number IN {{prs:Array(UInt32)}}"
-        written += await _strip(client, _READS, chosen, {**params, "prs": list(prs)})
+        chosen = f"{_ONE} AND (pr_number, merged_at) IN {{prs:Array(Tuple(UInt32, DateTime))}}"
+        merges = [(n, at) for n, merged in prs.items() for at in merged]
+        written += await _strip(client, _READS, chosen, {**params, "prs": merges})
         if len(prs) < CHANGES_PAGE:
             break
         after = max(prs)

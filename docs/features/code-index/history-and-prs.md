@@ -92,7 +92,8 @@ GitHub repository than its remote, such as a fork indexed under its original's n
 therefore still hold pull requests, issues, review comments and decisions of that other
 repository. Signs of it are titles or authors that do not belong to the remote, and decisions
 that cite the other repository. Loom does not remove them. A stored pull request or issue is
-replaced when the remote's own of the same number is read, and reading goes on from where it
+replaced when the remote's own of the same number is read, and a person's erasure then no
+longer finds the decisions read back from the replaced one. Reading goes on from where it
 stood, so older ones of the remote may be missing.
 
 A description can end with a Loom decisions block: the decisions behind the change,
