@@ -1,10 +1,12 @@
 """An answer bound for an audience wider than its asker passes the outbound screen before
 its first byte leaves (`runtime._screened`): its text frames are held, a term set to block
-withholds the whole answer (`withheld.screen`, outcome `no_answer`, `screen_withheld`), one
-set to redact masks it in every frame sent, what a destination shows of a citation and
-the searches the answer lists are screened with it, a citation whose address holds a term
-is left out with its marker, and a screen that cannot run withholds. The same answer to
-its asker alone streams as before."""
+withholds the whole answer (`withheld.screen`, outcome `no_answer`, `screen_withheld`)
+while its ledger row keeps what it searched, one set to redact masks it in every frame
+sent, what a destination shows of a citation, the searches the answer lists and the names
+its coverage shows are screened with it, a citation whose address holds a term or an
+email address is left out with its marker while a long id in its link is no phone number,
+and a screen that cannot run withholds. The same answer to its asker alone streams as
+before."""
 
 from __future__ import annotations
 
@@ -14,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from server.assistant.app import runtime
+from server.assistant.app import ledger_facts, runtime
 from server.assistant.domain.answer_set import AnswerSet
 from server.auth import reach
 from server.knowledge.app import outbound_screen
@@ -90,7 +92,7 @@ def _hit(**fields: Any) -> ToolAnswer:
     the group, so the answer reads it."""
 
     def answer(name: str, arguments: dict[str, Any]) -> Any:
-        found = _search(None)(name, arguments)
+        found: Any = _search(None)(name, arguments)
         if found.get("results"):
             found["results"] = [{**HIT, "namespace": NAMESPACE, **fields}]
         return found
@@ -131,7 +133,7 @@ def test_a_citations_shown_text_is_screened_with_the_answer(
 
     def tools_answer(name: str, arguments: dict[str, Any]) -> Any:
         found = _search(GROUP)(name, arguments)
-        result = getattr(found, "result", found)
+        result: Any = getattr(found, "result", found)
         if result.get("results"):
             result["results"] = [hit]
         return found
@@ -175,6 +177,78 @@ def test_a_citation_whose_address_holds_a_term_is_left_out_with_its_marker(
     assert answer.citations == [] and _citations(events) == []
     assert "".join(answer.text) == _text(events) == "Deploys freeze on Friday."
     assert "falcon" not in json.dumps(events)
+
+
+@pytest.mark.parametrize(
+    ("link", "kept"),
+    [
+        ("https://wiki.example.com/wiki/spaces/ENG/pages/2345678901/Deploy-freeze", True),
+        ("https://wiki.example.com/pages/viewpage?pageId=2345678901", True),
+        ("https://wiki.example.com/people/ops@example.com", False),
+    ],
+)
+def test_a_citations_link_is_read_by_the_terms_and_the_email_detector_alone(
+    monkeypatch: pytest.MonkeyPatch, link: str, kept: bool
+) -> None:
+    _terms(monkeypatch, "redact", "falcon")
+    answer, events = _answer(monkeypatch, tools_answer=_hit(source_link=link))
+    assert [c.link for c in answer.citations] == ([link] if kept else [])
+    assert [c["link"] for c in _citations(events)] == ([link] if kept else [])
+    assert (CITED in _text(events)) is kept
+
+
+def test_an_answers_namespace_holding_a_term_is_masked_in_all_but_its_echo(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _terms(monkeypatch, "redact", "acme")
+    coverage = {
+        "complete": False,
+        "legs": [
+            {
+                "leg": "knowledge",
+                "state": "partial",
+                "reason": "fanout_limit",
+                "namespaces": [NAMESPACE],
+            }
+        ],
+        "sources": [{"name": "acme-wiki", "kind": "wiki", "state": "behind"}],
+        "summary": "",
+    }
+
+    def tools_answer(name: str, arguments: dict[str, Any]) -> Any:
+        found: Any = _hit()(name, arguments)
+        if found.get("results"):
+            found["coverage"] = coverage
+        return found
+
+    alone, _ = _answer(monkeypatch, tools_answer=tools_answer, enabled=False)
+    assert alone.citations and alone.coverage is not None
+    assert "acme-wiki" in alone.coverage.summary, "unscreened, the summary names the source"
+    answer, events = _answer(monkeypatch, tools_answer=tools_answer)
+    assert answer.citations == [] and _citations(events) == []
+    assert "".join(answer.text) == "Deploys freeze on Fridays."
+    assert answer.coverage is not None
+    assert answer.coverage.legs[0].namespaces == ["[removed: term]-handbook"]
+    assert [s.name for s in answer.coverage.sources] == ["[removed: term]-wiki"]
+    assert "acme" not in answer.coverage.summary
+    # The echo a host checks against the namespaces it asked for is not screened.
+    cited = next(e for e in events if isinstance(e, dict) and e.get("object") == "loom.citations")
+    assert cited.pop("namespaces_read") == [NAMESPACE]
+    assert "acme" not in json.dumps(cited)
+
+
+def test_a_withheld_answers_ledger_row_keeps_what_it_searched(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recorded: dict[str, Any] = {}
+    monkeypatch.setattr(
+        ledger_facts, "record", lambda _work, _state, **facts: recorded.update(facts)
+    )
+    _terms(monkeypatch, "block")
+    answer, _ = _answer(monkeypatch, calls=[(SEARCH, {"query": "deploy freeze"})])
+    assert answer.screen_withheld == "block" and answer.searched == []
+    assert recorded["searched"] == ["all sources"]
+    assert recorded["coverage"] is None or "screen" not in recorded["coverage"].withheld
 
 
 def test_a_screen_that_cannot_run_withholds(monkeypatch: pytest.MonkeyPatch) -> None:

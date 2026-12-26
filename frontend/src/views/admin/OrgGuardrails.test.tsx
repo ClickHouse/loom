@@ -120,8 +120,12 @@ describe("OrgGuardrails", () => {
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     await userEvent.click(toggle);
     expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(toggle).toHaveAccessibleName("Hide the terms");
     expect(await screen.findByText("Project Falcon")).toBeInTheDocument();
     expect(terms.screenTermsList).toHaveBeenCalledTimes(1);
+    await userEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(toggle).toHaveAccessibleName("Show the terms");
   });
 
   it("switches the org's model calls off only after a confirmation", async () => {

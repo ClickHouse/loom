@@ -1366,10 +1366,14 @@ The blacklist keeps a value out of memory; the outbound screen keeps it out of a
 that reaches more people than the one who asked. With `outbound_screen_enabled`, an
 `assistant.ask` answer or a chat answer bound for an audience wider than its asker (a
 group, a channel, `everyone`) is screened before its first byte leaves: the answer's
-text is held back, screened with the searches and names it lists and with every field of
-text or names its citations show (a title, a passage, a key, a link, tags, a source),
-and only then sent. A citation whose key, link or namespace held a redacted span is
-left out, with its marker. An answer for the asker alone streams as before.
+text is held back, screened with the searches and names it lists, with every field of
+text or names its citations show (a title, a passage, a key, a link, tags, a source) and
+with the names its coverage shows, and only then sent. A citation's key, link and
+namespace are read by the terms and the email detector only, since an id in a link is
+often a long run of digits. A citation whose key, link or namespace held a redacted span
+is left out, with its marker. A host compares `namespaces_read` and `audience` with what
+it asked for and does not show them, so they are not screened. An answer for the asker
+alone streams as before.
 
 The screen finds spans with three detectors (email addresses, phone numbers, and payment
 card numbers that pass the Luhn check) and with the org's own terms. A term matches
@@ -1389,9 +1393,9 @@ only block. A screen that cannot run (the term list cannot be read or holds more
 classifier fails or gives no clear verdict, or the answer is longer than
 `outbound_screen_max_chars`) withholds the answer: it is never sent unscreened. A
 withheld answer has no text and no citations, its outcome is `no_answer`, its coverage
-counts `withheld.screen`, and `loom.done` and the `assistant.ask` answer carry
-`screen_withheld` (`block` or `unavailable`). The chat app then tells the asker, in a
-private note, that the screen held the answer back. Health shows
+counts `withheld.screen` and names nothing, and `loom.done` and the `assistant.ask`
+answer carry `screen_withheld` (`block` or `unavailable`). The chat app then tells the
+asker, in a private note, that the screen held the answer back. Health shows
 `outbound_screen_unavailable` while a replica could not run the screen.
 
 The org's admins keep the terms on the dashboard's **Guardrails** page, under **Outbound
@@ -1411,7 +1415,8 @@ character, and starts and ends with a letter, a digit or an underscore. Two spel
 that differ only in case are one term. A host that posts text itself (a bot, a
 connector) checks it first with `content.screen`, naming where the text goes: it answers
 `pass`, `redact` with the redacted text, or `block`, with each span's place and kind. No
-answer, refusal, log line or audit row quotes a term or the screened text.
+screen answer names the term that matched, and no refusal, log line or audit row quotes a
+term or the screened text.
 
 A change that would grow the list past `outbound_screen_terms_max` is refused. After the
 setting is lowered under a stored list, removes and action changes still pass, so `set

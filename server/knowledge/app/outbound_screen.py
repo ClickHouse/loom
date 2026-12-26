@@ -2,19 +2,20 @@
 answer with what its citations show, or a host's text through `content.screen`.
 
 `screen` runs the detectors and the org's terms (`screen.screen_outbound`) over every
-part, then, with `outbound_screen_classifier_model` set and nothing blocked, asks that
-model whether the answer may go, which can only block. A screen that cannot load the
-terms, holds more terms than `outbound_screen_terms_max`, reads more than
-`outbound_screen_max_chars`, outlasts `outbound_screen_timeout_ms` or gets no clear
-verdict from the classifier answers `unavailable`: the caller withholds the text, never
-sends it unscreened.
+part, the email detector alone of them over an address a destination links by, then,
+with `outbound_screen_classifier_model` set and nothing blocked, asks that model whether
+the answer may go, which can only block. A screen that cannot load the terms, holds more
+terms than `outbound_screen_terms_max`, reads more than `outbound_screen_max_chars`,
+outlasts `outbound_screen_timeout_ms` or gets no clear verdict from the classifier
+answers `unavailable`: the caller withholds the text, never sends it unscreened.
 
 The terms are kept per org (at most `_ORGS_MAX` orgs and `_TERMS_KEPT_MAX` terms across
-them), checked against the store on every screen by one cheap read (`store.probe`), so a
-change made through any replica applies to the next screen; concurrent screens of one org
-whose list changed share one read of it. Nothing screened is stored, cached, traced or
-logged: the classifier's call skips the response cache and the tracer, and a log line
-names the org and a reason.
+them), checked against the store on every screen by one cheap read of the rows' newest
+version and count (`store.probe`), so a change made through any replica, this one
+included, applies to the next screen; concurrent screens of one org whose list changed
+share one read of it. Nothing screened is stored, cached, traced or logged: the
+classifier's call skips the response cache and the tracer, and a log line names the org
+and a reason.
 """
 
 from __future__ import annotations
@@ -34,6 +35,7 @@ from opentelemetry.instrumentation.utils import suppress_instrumentation
 from server.core import request_work
 from server.core.datetimes import utc_now
 from server.knowledge.domain.screen import (
+    ADDRESS_DETECTORS,
     DETECTOR_KINDS,
     NO_TERMS,
     OutboundVerdict,
@@ -152,29 +154,27 @@ async def terms_for(org: str) -> TermList:
     return terms
 
 
-def forget(org: str) -> None:
-    """Drop `org`'s kept list: the next screen reads it again."""
-    _terms.pop(org, None)
-
-
-async def screen(org: str, parts: Sequence[str]) -> ScreenOutcome:
-    """The outbound screen of `parts`, one answer's texts, under `org`'s terms; counted in
-    `loom.outbound_screen.*` and noted on the request's ledger row, never its text. A text
-    longer than `outbound_screen_max_chars` in all is not screened in part: it is
-    `unavailable` (`too_long`)."""
-    if sum(map(len, parts)) > settings.outbound_screen_max_chars:
+async def screen(org: str, parts: Sequence[str], addresses: Sequence[str] = ()) -> ScreenOutcome:
+    """The outbound screen of `parts`, one answer's texts, and of `addresses`, what a
+    destination links its citations by, under `org`'s terms; counted in
+    `loom.outbound_screen.*` and noted on the request's ledger row, never its text. An
+    address is read by the terms and `ADDRESS_DETECTORS` alone. The outcome numbers
+    `parts`, then `addresses`. Texts longer than `outbound_screen_max_chars` in all are
+    not screened in part: they are `unavailable` (`too_long`)."""
+    texts = (*parts, *addresses)
+    if sum(map(len, texts)) > settings.outbound_screen_max_chars:
         return _unavailable(org, "too_long")
     revision = ""
     try:
         async with asyncio.timeout(settings.outbound_screen_timeout_ms / 1000):
             terms = await terms_for(org)
             revision = terms.revision
-            verdicts = await asyncio.to_thread(_screened, parts, terms)
+            verdicts = await asyncio.to_thread(_screened, parts, addresses, terms)
             if settings.outbound_screen_classifier_model and all(
                 v.verdict != "block" for v in verdicts
             ):
                 if await _classifier_blocks([v.redacted for v in verdicts]):
-                    verdicts = [classifier_block(p) for p in parts]
+                    verdicts = [classifier_block(t) for t in texts]
     except TimeoutError:
         return _unavailable(org, "timeout", revision)
     except ScreenUnavailable as e:
@@ -201,8 +201,12 @@ def recent_unavailable() -> Reason:
     return last[1] if last is not None and utc_now() - last[0] <= UNAVAILABLE_SHOWN else ""
 
 
-def _screened(parts: Sequence[str], terms: TermList) -> list[OutboundVerdict]:
-    return [screen_outbound(p, terms) for p in parts]
+def _screened(
+    parts: Sequence[str], addresses: Sequence[str], terms: TermList
+) -> list[OutboundVerdict]:
+    return [screen_outbound(p, terms) for p in parts] + [
+        screen_outbound(a, terms, detectors=ADDRESS_DETECTORS) for a in addresses
+    ]
 
 
 def _unavailable(org: str, reason: Reason, revision: str = "") -> ScreenOutcome:
@@ -250,7 +254,6 @@ __all__ = [
     "SCREEN_TERMS_MIGRATION",
     "ScreenOutcome",
     "ScreenUnavailable",
-    "forget",
     "held",
     "recent_unavailable",
     "reset_for_tests",

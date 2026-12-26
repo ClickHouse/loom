@@ -252,6 +252,25 @@ async def test_a_screen_masks_each_part_and_reports_the_spans(
     assert out.revision == build_terms(ROWS).revision
 
 
+async def test_an_address_is_read_by_the_terms_and_the_email_detector_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stored(monkeypatch, ROWS)
+    page = "https://wiki.example.com/pages/2345678901/Deploys"
+    out = await outbound_screen.screen(
+        "acme",
+        [f"See {page}."],
+        [page, "https://wiki.example.com/people/ada@example.com", "handbook/Project Falcon.md"],
+    )
+    assert out.parts == (
+        "See https://wiki.example.com/pages/[removed: phone]/Deploys.",
+        page,
+        "https://wiki.example.com/people/[removed: email]",
+        "handbook/[removed: term].md",
+    )
+    assert [(p, k) for p, _, _, k in out.spans] == [(0, "phone"), (2, "email"), (3, "term")]
+
+
 async def test_a_store_that_cannot_be_read_withholds(monkeypatch: pytest.MonkeyPatch) -> None:
     async def probe(org: str) -> tuple[int, int]:
         raise ConnectionError("down")
@@ -275,6 +294,9 @@ async def test_a_text_past_the_limit_is_not_screened_in_part(
     _stored(monkeypatch, ROWS)
     monkeypatch.setattr(settings, "outbound_screen_max_chars", 1000)
     out = await outbound_screen.screen("acme", ["x" * 600, "y" * 600])
+    assert (out.verdict, out.reason) == ("unavailable", "too_long")
+    # An answer's addresses count with its texts.
+    out = await outbound_screen.screen("acme", ["x" * 600], ["y" * 600])
     assert (out.verdict, out.reason) == ("unavailable", "too_long")
 
 

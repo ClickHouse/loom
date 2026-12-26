@@ -1,9 +1,10 @@
 """`content.screen` and the outbound screen's term ops against a live server: an org admin's
 term flags a viewer's text for a group as a `term` span that never names the term, the
-caller alone is never screened, a detector's action set by the admin holds, and the list
-shows the term with its author. Another org's caller is answered as for an org nobody
-registered and never reads or changes this org's terms; a namespace's admin or viewer is
-refused the term ops. The role cases need a server that enforces auth."""
+caller alone is never screened, a detector redacts by default and blocks once the admin
+sets it to, and the list shows the term with its author. Another org's caller is answered
+as for an org nobody registered and never reads or changes this org's terms; a
+namespace's admin or viewer is refused the term ops. The role cases need a server that
+enforces auth."""
 
 from __future__ import annotations
 
@@ -100,20 +101,29 @@ def test_a_term_blocks_a_text_for_a_group_and_names_no_term(
     assert listed[0]["author"]
 
 
+def _detector(base_url: str, token: str, action: str) -> None:
+    r = _post(
+        base_url, token, "content.screen_terms.set", {"org": ORG, "detectors": {"email": action}}
+    )
+    assert r.status_code == 200, r.text
+
+
 def test_a_detector_redacts_until_set_to_block(
     control_plane_url: str, tokens: dict[str, str]
 ) -> None:
     text = "Write to ada@example.com today."
-    set_to = _post(
-        control_plane_url,
-        tokens["org_admin"],
-        "content.screen_terms.set",
-        {"org": ORG, "detectors": {"email": "redact"}},
-    )
-    assert set_to.status_code == 200, set_to.text
     out = _screen(control_plane_url, tokens["viewer"], text, "everyone")
     assert out["verdict"] == "redact" and "ada@example.com" not in out["redacted"]
     assert [s["kind"] for s in out["spans"]] == ["email"]
+    _detector(control_plane_url, tokens["org_admin"], "block")
+    try:
+        out = _screen(control_plane_url, tokens["viewer"], text, "everyone")
+        assert out["verdict"] == "block" and out["redacted"] == ""
+        assert [s["kind"] for s in out["spans"]] == ["email"]
+    finally:
+        _detector(control_plane_url, tokens["org_admin"], "redact")
+    out = _screen(control_plane_url, tokens["viewer"], text, "everyone")
+    assert out["verdict"] == "redact"
 
 
 def test_content_screen_terms_set_out_of_reach_answers_as_missing(

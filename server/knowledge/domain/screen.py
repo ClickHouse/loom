@@ -33,7 +33,8 @@ The outbound screen (`screen_outbound`) is the other direction: what an answer b
 an audience wider than its asker may carry. The email, phone and card detectors and an
 org's admin terms (literal, case-insensitive, word-bounded) each find spans whose action
 is `redact` or `block`; overlapping spans join, `block` wins, and a blocked text has no
-redacted form at all, so nothing of it leaves.
+redacted form at all, so nothing of it leaves. An address a destination links by is read
+by the terms and the email detector alone (`ADDRESS_DETECTORS`).
 """
 
 from __future__ import annotations
@@ -43,7 +44,7 @@ import hmac
 import re
 import unicodedata
 from bisect import bisect_left, bisect_right
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import cached_property
 from typing import Any, Final, Literal, NamedTuple
@@ -719,6 +720,15 @@ Action = Literal["redact", "block"]
 ACTIONS: Final[tuple[Action, ...]] = ("redact", "block")
 DetectorKind = Literal["email", "phone", "card"]
 DETECTOR_KINDS: Final[tuple[DetectorKind, ...]] = ("email", "phone", "card")
+# The detectors that read an address a destination links by (a key, a link, a
+# namespace): the phone and card detectors match a long run of digits, which in an
+# address is most often an id.
+ADDRESS_DETECTORS: Final[tuple[DetectorKind, ...]] = ("email",)
+_DETECTOR_SPANS: Final[Mapping[DetectorKind, Callable[[str], Iterable[tuple[int, int]]]]] = {
+    "email": sensitivity.email_spans,
+    "phone": sensitivity.phone_spans,
+    "card": sensitivity.card_spans,
+}
 SpanKind = Literal["email", "phone", "card", "term", "classifier"]
 Verdict = Literal["pass", "redact", "block"]
 OUTBOUND_MASK: Final = "[removed: {kind}]"
@@ -821,20 +831,21 @@ def build_terms(rows: Sequence[Mapping[str, Any]]) -> TermList:
 NO_TERMS: Final = build_terms(())
 
 
-def screen_outbound(text: str, terms: TermList, *, detectors: bool = True) -> OutboundVerdict:
-    """What `text` may not carry to an audience wider than its asker: the detectors'
-    spans (with `detectors`), then at each word one span over the longest of `terms` that
-    starts there, which blocks when any term matched there blocks. A term matches
-    literally after case folding and ends at a word boundary, so `secret` does not match
-    `secretary`. Linear in the text: a word looks up one slice per length of the terms
-    that start with it (`TermList.index`). A term whose folding changes its length (`ß`)
-    matches only text of the same length."""
-    spans: list[tuple[int, int, SpanKind, Action]] = []
-    if detectors:
-        acts = terms.detectors
-        spans += [(s, e, "email", acts["email"]) for s, e in sensitivity.email_spans(text)]
-        spans += [(s, e, "phone", acts["phone"]) for s, e in sensitivity.phone_spans(text)]
-        spans += [(s, e, "card", acts["card"]) for s, e in sensitivity.card_spans(text)]
+def screen_outbound(
+    text: str, terms: TermList, *, detectors: Collection[DetectorKind] = DETECTOR_KINDS
+) -> OutboundVerdict:
+    """What `text` may not carry to an audience wider than its asker: the spans of
+    `detectors` (`ADDRESS_DETECTORS` for an address), then at each word one span over the
+    longest of `terms` that starts there, which blocks when any term matched there
+    blocks. A term matches literally after case folding and ends at a word boundary, so
+    `secret` does not match `secretary`. Linear in the text: a word looks up one slice
+    per length of the terms that start with it (`TermList.index`). A term whose folding
+    changes its length (`ß`) matches only text of the same length."""
+    spans: list[tuple[int, int, SpanKind, Action]] = [
+        (s, e, kind, terms.detectors[kind])
+        for kind in detectors
+        for s, e in _DETECTOR_SPANS[kind](text)
+    ]
     index, size = terms.index, len(text)
     if index:
         for m in _WORD.finditer(text):
@@ -890,6 +901,7 @@ def _merged(
 
 __all__ = [
     "ACTIONS",
+    "ADDRESS_DETECTORS",
     "ALLOW_PATTERNS_MAX",
     "ALLOW_PATTERN_CHARS_MAX",
     "DETECTOR_ERROR",

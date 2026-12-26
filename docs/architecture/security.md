@@ -5253,11 +5253,17 @@ The outbound screen (`server/knowledge/app/outbound_screen.py`, its matcher in
 `server/knowledge/domain/screen.py`) keeps what an org marked as not for a wider
 audience out of an answer that reaches one. With `outbound_screen_enabled`, the
 assistant runtime holds every text frame of an answer whose audience reaches past its
-asker, screens the whole text with the searches and names it lists and every field of
-text or names its citations show, and sends the screened answer or none. A citation
-whose key, link or namespace the screen masked is left out with its marker, since a
-host links it by them. An answer for the asker alone is not held.
+asker, screens the whole text with the searches and names it lists, every field of text
+or names its citations show and the names its coverage shows, and sends the screened
+answer or none. An answer for the asker alone is not held.
 
+- **Addresses.** A citation's key, link and namespace are what a host links it by. The
+  terms and the email detector read them, but the phone and card detectors do not,
+  since an id in a link is often a long run of digits. A citation whose address the
+  screen masked is left out with its marker.
+- **Echoes.** `namespaces_read` and `audience` are not screened. A host compares them
+  with what it asked for and does not show them, and a masked name would fail that
+  check.
 - **Detectors.** Email addresses and phone numbers in the shapes the sensitivity
   classifier reads, and payment card numbers that pass the Luhn check.
 - **Terms.** An org admin's list (`content.screen_terms.set`), matched literally after
@@ -5272,21 +5278,25 @@ host links it by them. An answer for the asker alone is not held.
   withholds the answer as `unavailable` (reason `classifier`).
 - **Withholding.** A list that cannot be read or holds more than
   `outbound_screen_terms_max` terms, a screen past `outbound_screen_timeout_ms` and a
-  text past `outbound_screen_max_chars` withhold the answer, counted as
-  `withheld.screen`; nothing is sent unscreened. `content.screen` answers 503
-  `screen_unavailable` instead.
-- **Never stored.** No answer, refusal, log line, metric or ledger row quotes a term or
-  the screened text: a span names its place and kind, a refused term its index, and the
-  ledger keeps the verdict, the span kinds with their counts, and the revision.
+  text past `outbound_screen_max_chars` withhold the answer. A withheld answer's coverage
+  counts `withheld.screen` and names nothing; nothing is sent unscreened.
+  `content.screen` answers 503 `screen_unavailable` instead.
+- **Never quoted.** No screen answer names the term that matched, and no refusal, log
+  line, metric or ledger row quotes a term or the screened text. A span names its place
+  and kind, and a refused term its index. The ledger keeps the verdict, the span kinds
+  with their counts and the revision. An answer's own facts on its row, such as how
+  many searches it ran and its coverage's leg states, are taken before the screen, so a
+  withheld answer's row still counts what it searched.
 
 The list is one org's rows in `loom.content_screen_terms`. A replica keeps it and checks
-it on every screen with one read of the rows' newest version, so a set through any
-replica applies to the next screen; concurrent screens of an org whose list changed
-share one read of it. A replica keeps the lists of the orgs it screened most recently, at
-most 200,000 terms across them. A set is refused 503 `rollout_incomplete` until every
-live replica runs the table's migration, and refused 422 `screen_terms_over_limit` only
-when it grows the list past `outbound_screen_terms_max`. The security canary's
-`outbound_screen` check sends a synthetic address for `everyone` and expects a span.
+it on every screen with one read of the rows' newest version and their count, so a set
+through any replica applies to the next screen; concurrent screens of an org whose list
+changed share one read of it. A replica keeps the lists of the orgs it screened most
+recently, at most 200,000 terms across them. A set is refused 503 `rollout_incomplete`
+until every live replica runs the table's migration, and refused 422
+`screen_terms_over_limit` only when it grows the list past `outbound_screen_terms_max`.
+The security canary's `outbound_screen` check sends a synthetic address for `everyone`
+and expects a span.
 
 ## Outbound hosts
 

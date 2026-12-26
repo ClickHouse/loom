@@ -290,7 +290,7 @@ function OutboundScreenTerms() {
           setOpened(true);
         }}
       >
-        Show the terms
+        {open ? "Hide the terms" : "Show the terms"}
       </Button>
       <div id={region} hidden={!open}>
         {opened && (

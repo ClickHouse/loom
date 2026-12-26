@@ -894,6 +894,10 @@ async def _stream(
         else None
     )
     step_events = _StepEvents(ticket, answer, held=held is not None)
+    # What the searches covered as they ran, for the ledger row, the operator's: the
+    # outbound screen masks or clears the answer's copy for its destination (`_screened`).
+    ran_searched: list[str] = []
+    ran_coverage: Coverage | None = None
     try:
         async with asyncio.timeout_at(state.ends):
             try:
@@ -905,13 +909,14 @@ async def _stream(
                             yield chunk
             finally:
                 # However the loop ended: a failed answer's row says what it searched too.
-                answer.searched = searched(state.receipts)
-                answer.coverage = coverage_union(
+                ran_searched = searched(state.receipts)
+                ran_coverage = coverage_union(
                     state.receipts,
                     state.extra_legs,
                     audience_withheld=sum(r.withheld for r in state.receipts),
                     narrowed=_narrowed(ticket.answer_reach),
                 )
+                answer.searched, answer.coverage = ran_searched, ran_coverage
                 if (used := state.history_used) is not None:
                     answer.history_used = AssistantHistoryUsed(**asdict(used))
             answer.prompt_tokens, answer.completion_tokens = state.input_tokens, state.output_tokens
@@ -962,8 +967,8 @@ async def _stream(
         ledger_facts.record(
             ticket.work,
             answer.state,
-            searched=answer.searched,
-            coverage=answer.coverage,
+            searched=ran_searched,
+            coverage=ran_coverage,
             completion=answer.completion,
             turn_key_checked=ticket.turn.checked,
             turn_key_state=ticket.turn.state,
@@ -1050,16 +1055,14 @@ class _HeldFrames:
 
 
 # What a destination shows of a citation, which the outbound screen reads with its answer:
-# every field of text or names, but not its kind, reason, dates, digests or fixed words.
+# every field of text or names but its addresses, and not its kind, reason, dates,
+# digests or fixed words.
 _SHOWN_FIELDS: Final[dict[str, Any]] = {
     **dict.fromkeys(
         (
             "text",
-            "ref",
             "title",
-            "link",
             "origin",
-            "namespace",
             "source",
             "topic",
             "tags",
@@ -1071,58 +1074,78 @@ _SHOWN_FIELDS: Final[dict[str, Any]] = {
     ),
     "doc_sets": {"__all__": {"name", "predicate", "query", "tags", "prefix", "sources", "kinds"}},
 }
-# A host links a citation by these: one the screen masked would link nowhere.
-_ADDRESS_FIELDS: Final = ("ref", "link", "namespace")
+# What a host links a citation by, which the screen reads as addresses: by the terms and
+# the email detector alone (`screen.ADDRESS_DETECTORS`), since an id in a link or a key
+# is often a long run of digits. A citation whose address it masked would link nowhere.
+_ADDRESS_FIELDS: Final[set[str]] = {"ref", "link", "namespace"}
+# The names a coverage block shows, which the screen reads with its answer: each leg's
+# name and the namespaces it concerns, the sources that are not current, those to connect
+# or an admin withheld, the refs whose recheck failed and its summary; not its states,
+# reasons or counts.
+_COVERAGE_NAMES: Final[dict[str, Any]] = {
+    "legs": {"__all__": {"leg": True, "namespaces": True, "vector": {"__all__": {"namespace"}}}},
+    "sources": {"__all__": {"name"}},
+    "connect_to_read": {"__all__": {"name", "namespace", "link"}},
+    "source_withheld": {"__all__": {"name", "namespace", "link"}},
+    "recheck_unavailable": True,
+    "summary": True,
+}
 
 
 async def _screened(ticket: Ticket, answer: Answer, held: _HeldFrames) -> list[bytes]:
     """The frames of an answer held for an audience wider than its asker, once the outbound
-    screen ran over its text, the searches and names it lists and what a destination shows
-    of each citation (`_SHOWN_FIELDS`). Under `pass` or `redact`, each as screened, less a
-    citation whose address the screen masked, which is left out with its marker. Under
-    `block` or `unavailable`, no text, citation, name or search: the answer is withheld
-    (`withheld.screen`, `screen_withheld`) and claims nothing, so its outcome is
-    `no_answer`. Either way the calls it did not send are labelled by their ops' fixed
-    words, as its steps are (`unnamed`)."""
+    screen ran over its text, the searches and names it lists, what a destination shows
+    of each citation (`_SHOWN_FIELDS`, its addresses apart: `_ADDRESS_FIELDS`) and the
+    names its coverage shows (`_COVERAGE_NAMES`). Under `pass` or `redact`, each as
+    screened, less a citation whose address the screen masked, which is left out with its
+    marker. Under `block` or `unavailable`, no text, citation, name or search, and a
+    coverage that counts the withhold alone: the answer is withheld (`withheld.screen`,
+    `screen_withheld`) and claims nothing, so its outcome is `no_answer`. Either way the
+    calls it did not send are labelled by their ops' fixed words, as its steps are
+    (`unnamed`). The echo of what it read (`read_echo`) is not screened: a host compares
+    it with what it asked for, and a masked name would fail that check."""
     answer.not_checked = [
         AssistantNotChecked(op=n.op, label=LABEL_BY_OP.get(n.op, n.label))
         for n in answer.not_checked
     ]
+    coverage = answer.coverage
     shown: dict[str, Any] = {
         "text": "".join(answer.text),
         "searched": answer.searched,
         "unknown_names": answer.unknown_names,
         "citations": [c.model_dump(include=_SHOWN_FIELDS) for c in answer.citations],
+        "coverage": coverage.model_dump(include=_COVERAGE_NAMES) if coverage else {},
     }
+    addresses = [c.model_dump(include=_ADDRESS_FIELDS) for c in answer.citations]
     # The stream can run in another task than its request: its ledger row takes the notes.
     with request_work.bind(ticket.work):
-        out = await outbound_screen.screen(ticket.org, list(_strings(shown)))
+        out = await outbound_screen.screen(
+            ticket.org, list(_strings(shown)), list(_strings(addresses))
+        )
     if out.verdict == "block" or out.verdict == "unavailable":
         answer.text, answer.citations = [], []
         answer.unknown_names, answer.searched = [], []
         answer.support, answer.screen_withheld = NONE, out.verdict
-        # Counted even for an answer that read nothing, which has no coverage of its own.
-        cov = answer.coverage or Coverage(complete=True, summary="")
-        coverage_withhold(cov, "screen", 1)
-        empty = sum(leg.hits or 0 for leg in cov.legs) == 0
-        answer.coverage = finish_coverage(cov, empty=empty, view="summary", narrowed=True)
+        withheld = Coverage(complete=True, summary="")
+        coverage_withhold(withheld, "screen", 1)
+        answer.coverage = finish_coverage(withheld, empty=True, view="summary", narrowed=True)
         return held.released("")
-    screened = _restrung(shown, iter(out.parts))
+    strings = iter(out.parts)
+    screened, linked = _restrung(shown, strings), _restrung(addresses, strings)
     text: str = screened["text"]
-    answer.searched, answer.unknown_names = screened["searched"], screened["unknown_names"]
     kept = []
-    for c, was, now in zip(
-        answer.citations, shown["citations"], screened["citations"], strict=True
+    for c, now, address, was in zip(
+        answer.citations, screened["citations"], linked, addresses, strict=True
     ):
-        if any(now[f] != was[f] for f in _ADDRESS_FIELDS):
+        if address != was:
             if marker := now["text"]:
                 text = re.sub(" ?" + re.escape(marker), "", text)
             continue
-        sets = [
-            s.model_copy(update=d) for s, d in zip(c.doc_sets, now.pop("doc_sets"), strict=True)
-        ]
-        kept.append(c.model_copy(update={**now, "doc_sets": sets}))
+        kept.append(_overlaid(c, now))
     answer.text, answer.citations = [text], kept
+    answer.searched, answer.unknown_names = screened["searched"], screened["unknown_names"]
+    if coverage is not None:
+        answer.coverage = _overlaid(coverage, screened["coverage"])
     return held.released(text)
 
 
@@ -1149,6 +1172,17 @@ def _restrung(value: Any, strings: Iterator[str]) -> Any:
     if isinstance(value, list):
         return [_restrung(v, strings) for v in value]
     return value
+
+
+def _overlaid(value: Any, part: Any) -> Any:
+    """`value` with `part`, a dump of some of its fields, put back in place: a model as a
+    copy updated with each field `part` holds, a list of models item by item."""
+    if isinstance(value, pydantic.BaseModel):
+        update = {k: _overlaid(getattr(value, k), v) for k, v in part.items()}
+        return value.model_copy(update=update)
+    if isinstance(value, list) and value and isinstance(value[0], pydantic.BaseModel):
+        return [_overlaid(v, p) for v, p in zip(value, part, strict=True)]
+    return part
 
 
 async def _ended(

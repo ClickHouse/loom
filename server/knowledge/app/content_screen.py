@@ -110,7 +110,6 @@ async def handle_content_screen_terms_set(
         store.term_row(inp.org, DETECTOR_ID_PREFIX + k, "", a, author) for k, a in detectors.items()
     ]
     await store.write(rows)
-    outbound_screen.forget(inp.org)
     stored: list[dict[str, Any]] = [
         {"term_id": i, "term": term, "action": a} for i, (term, a) in after.items()
     ]
