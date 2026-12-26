@@ -19,6 +19,7 @@ from server.core.hashing import sha256_value
 from server.core.vectors.index import state as index_state
 from server.memory import store as M
 from server.memory.domain.vector_index import MEMORY_INDEX
+from server.memory.store.rows import IDENTITY_COLUMNS
 from tests.unit.memory_store import heads_from, pair_read_from
 
 
@@ -658,9 +659,7 @@ async def test_an_older_high_set_paused_after_its_insert_does_not_retire_a_newer
     monkeypatch.setattr(set_commit, "insert_memory_versions", insert_then_writer_b_lands)
     monkeypatch.setattr(set_commit, "_project_set_entities_fail_open", no_projection)
     monkeypatch.setattr(set_commit, "project_stated_relations", no_projection)
-    ident = {
-        k: _LIVE[k] for k in ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
-    }
+    ident = {c: _LIVE[c] for c in IDENTITY_COLUMNS}
     existing = M.MemoryRow.from_snapshot({**ident, "memory_type": "semantic", "value": "old"})
     w = set_commit._SetWrite(
         input=MemorySetInput(

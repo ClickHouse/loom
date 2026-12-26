@@ -72,7 +72,11 @@ async def test_contended_value_write_publishes_no_embedding(
         elif operation == "bulk_high":
             await bulk_set._land_batch(
                 ch,
-                SimpleNamespace(memory_rows=[memory], embedding_rows=[], existing_rows={}),
+                SimpleNamespace(
+                    memory_rows=[memory],
+                    embedding_rows=[],
+                    existing_rows={source.memory_key: source},
+                ),
                 None,
                 {},
             )
@@ -88,7 +92,11 @@ async def test_contended_value_write_publishes_no_embedding(
             )
         else:
             await bulk_set._insert_batch(
-                SimpleNamespace(memory_rows=[memory], embedding_rows=[embedding], existing_rows={}),
+                SimpleNamespace(
+                    memory_rows=[memory],
+                    embedding_rows=[embedding],
+                    existing_rows={source.memory_key: source},
+                ),
                 ch,
             )
     assert inserted == {}, "a refused write must never be searchable"
@@ -204,7 +212,12 @@ async def test_high_write_cancelled_during_holder_release_still_fences_search(
         )
         if operation == "set"
         else bulk_set._land_batch(
-            ch, SimpleNamespace(memory_rows=[memory], embedding_rows=[], existing_rows={}), None, {}
+            ch,
+            SimpleNamespace(
+                memory_rows=[memory], embedding_rows=[], existing_rows={source.memory_key: source}
+            ),
+            None,
+            {},
         )
     )
     task = asyncio.create_task(call)
@@ -251,7 +264,11 @@ async def test_cancelled_high_send_fences_and_preserves_the_cancellation(monkeyp
         else:
             await bulk_set._land_batch(
                 ch,
-                SimpleNamespace(memory_rows=[memory], embedding_rows=[], existing_rows={}),
+                SimpleNamespace(
+                    memory_rows=[memory],
+                    embedding_rows=[],
+                    existing_rows={memory["memory_key"]: _row()},
+                ),
                 None,
                 {},
             )
@@ -565,7 +582,11 @@ async def test_bulk_embedding_failure_still_announces_acknowledged_memory(monkey
     with pytest.raises(failure) as caught:
         await bulk_set._land_batch(
             CH(),
-            SimpleNamespace(memory_rows=[memory], embedding_rows=[], existing_rows={}),
+            SimpleNamespace(
+                memory_rows=[memory],
+                embedding_rows=[],
+                existing_rows={memory["memory_key"]: _row()},
+            ),
             None,
             {},
         )
@@ -611,7 +632,7 @@ async def test_bulk_followup_finishes_under_repeated_cancellation(monkeypatch, c
             SimpleNamespace(
                 memory_rows=[store.build_memory_version_row(_row())],
                 embedding_rows=[],
-                existing_rows={},
+                existing_rows={_row().memory_key: _row()},
             ),
             None,
             {},
