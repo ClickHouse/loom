@@ -8,7 +8,9 @@ suite closes the pool a test left on the shared loop at its teardown (conftest),
 `drain` under the Postgres authority.
 
 `served` is the server itself in this process, inside `stores`: the real operations,
-gates, handlers and request tail over HTTP and MCP. `listening` is that server on a port,
+gates, handlers and request tail over HTTP and MCP. `application` is that server's app, for
+a client that reaches it through a transport of its own, such as an answer's tools
+(`server.assistant.app.tools.set_app`). `listening` is that server on a port,
 for a client that is another process; such a test starts the client with
 `asyncio.create_subprocess_exec`, since a call that blocks the loop blocks the server.
 """
@@ -29,7 +31,7 @@ import uvicorn
 from server.transport.request_scope import HTTPApplication
 from tests.integration._stores import drain, stores
 
-__all__ = ["drain", "listening", "run", "served", "stores"]
+__all__ = ["application", "drain", "listening", "run", "served", "stores"]
 
 
 @contextlib.asynccontextmanager
@@ -67,6 +69,15 @@ async def _app(
         mcp_transport.attach(app)
         yield app
     set_current_auth(None)
+
+
+@contextlib.asynccontextmanager
+async def application(
+    monkeypatch: pytest.MonkeyPatch, *, live_hosts: str = "", without: Collection[str] = ()
+) -> AsyncIterator[HTTPApplication]:
+    """`_app`, which takes the same arguments."""
+    async with _app(monkeypatch, live_hosts=live_hosts, without=without) as app:
+        yield app
 
 
 @contextlib.asynccontextmanager

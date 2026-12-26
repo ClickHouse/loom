@@ -7,9 +7,8 @@ names, never one the host computes again. Each query or live part of a composite
 named by the part's own receipt digest, the one its `cite` marker gives. A
 `knowledge.query` result carries no digest, so it alone is named by the host's digest of
 its op, arguments, statement, columns and rows, which the model is shown beside the
-result. A shape these rules do not cover
-gives no receipt, never an error. Pure: the app layer's charts read them
-(docs/architecture/assistant.md#charts)."""
+result. A shape these rules do not cover gives no receipt, never an error. Pure: the app
+layer's charts read them (docs/architecture/assistant.md#charts)."""
 
 from __future__ import annotations
 
@@ -17,7 +16,7 @@ import hashlib
 import json
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Final, Literal
 
 from server.assistant.domain import composite_parts, live_cites
@@ -57,10 +56,10 @@ class QueryReceipt:
     """One query result a chart may plot: the digest it is named by, as the op returned
     it (a `knowledge.query` result's is the host's, shown as `loom_receipt`), its op, the
     live call's id ('' for the other ops; `<call id>/<part id>` for a composite call's
-    part), the digest of the statement it ran, its
-    columns, how each reads (`kinds`, one per column) and its rows, each the width of the
-    columns. `lower_bound`: a document set or a dataset read was cut, so a count is at
-    least the one shown. `rows_cut`: not every row of the result is in `rows`."""
+    part), the digest of the statement it ran, its columns, how each reads (`kinds`, one
+    per column) and its rows, each the width of the columns. `lower_bound`: a document set
+    or a dataset read was cut, so a count is at least the one shown. `rows_cut`: not every
+    row of the result is in `rows`."""
 
     digest: str
     op: str
@@ -139,10 +138,15 @@ def _insights(_arguments: Mapping[str, Any], result: Mapping[str, Any]) -> tuple
 
 
 def _knowledge(arguments: Mapping[str, Any], result: Mapping[str, Any]) -> tuple[QueryReceipt, ...]:
-    table = _knowledge_table(result)
-    if table is None:
+    columns = _named_columns(result.get("columns"))
+    receipt = result.get("receipt")
+    if columns is None or not isinstance(receipt, Mapping):
         return ()
-    statement, columns, rows = table
+    rows = _rows(result.get("rows"), len(columns))
+    if rows is None:
+        return ()
+    ran = {"sql": receipt.get("sql"), "params": receipt.get("params")}
+    statement = "sha256:" + hashlib.sha256(canonical(ran)).hexdigest()
     names = tuple(name for name, _ in columns)
     named = ["knowledge.query", arguments, statement, names, rows]
     return (
@@ -160,22 +164,6 @@ def _knowledge(arguments: Mapping[str, Any], result: Mapping[str, Any]) -> tuple
     )
 
 
-def _knowledge_table(
-    result: Mapping[str, Any],
-) -> tuple[str, list[tuple[str, str]], tuple[tuple[Any, ...], ...]] | None:
-    """A `knowledge.query` result's statement digest (of the SQL and the parameters its
-    `receipt` holds), its (name, type) columns and its rows; None for any other shape."""
-    columns = _named_columns(result.get("columns"))
-    receipt = result.get("receipt")
-    if columns is None or not isinstance(receipt, Mapping):
-        return None
-    rows = _rows(result.get("rows"), len(columns))
-    if rows is None:
-        return None
-    ran = {"sql": receipt.get("sql"), "params": receipt.get("params")}
-    return "sha256:" + hashlib.sha256(canonical(ran)).hexdigest(), columns, rows
-
-
 def _live(_arguments: Mapping[str, Any], result: Mapping[str, Any]) -> tuple[QueryReceipt, ...]:
     found = [_live_call(call) for call in live_cites.calls(result)]
     found += [
@@ -187,42 +175,27 @@ def _live(_arguments: Mapping[str, Any], result: Mapping[str, Any]) -> tuple[Que
 
 
 def _composite_part(call: Mapping[str, Any], part: Mapping[str, Any]) -> QueryReceipt | None:
-    """A usable query or live part's receipt, named by the part's own digest: its columns,
-    kinds and rows as a `knowledge.query` result's or a live call's are read, a lower
-    bound for a `partial` part or a query part whose sets were cut; None for a part of
-    another kind, without a digest, or of a shape those rules do not cover."""
-    digest = composite_parts.part_digest(part)
-    kind, result = part.get("kind"), part["result"]
-    if not digest or kind not in composite_parts.ROW_KINDS:
+    """A usable query or live part's receipt: its result read as the op it ran reads one
+    (`_knowledge`, `_live_call`), named by the part's own digest and `<call id>/<part
+    id>`, a lower bound for a `partial` part too; None for a part of another kind, without
+    a digest, or of a shape those rules do not cover."""
+    digest, kind, result = composite_parts.part_digest(part), part["kind"], part["result"]
+    if not digest:
         return None
-    named = f"{call.get('id')}/{part.get('id')}"
-    partial = part.get("status") == "partial"
     if kind == "query":
-        table = _knowledge_table(result)
-        if table is None:
-            return None
-        statement, columns, rows = table
-        names = tuple(name for name, _ in columns)
-        kinds = tuple(_KNOWLEDGE_KINDS.get(typed, "other") for _, typed in columns)
-        lower_bound = partial or result.get("complete") is False
+        read = next(iter(_knowledge({}, result)), None)
+    elif kind == "live":
+        read = _live_call({**result, "status": part["status"], "receipt": {"digest": digest}})
     else:
-        live = _live_table(result.get("columns"), result.get("rows"), result.get("constants"))
-        if live is None:
-            return None
-        names, rows = live
-        kinds = tuple(_inferred_kind(row[at] for row in rows) for at in range(len(names)))
-        ran = result.get("operation_digest") or result.get("statement_digest")
-        statement, lower_bound = ran if isinstance(ran, str) else "", partial
-    return QueryReceipt(
+        return None
+    if read is None:
+        return None
+    return replace(
+        read,
         digest=digest,
         op="live.query",
-        part=named,
-        statement_digest=statement,
-        columns=names,
-        kinds=kinds,
-        rows=rows,
-        lower_bound=lower_bound,
-        rows_cut=_cut(result) or bool(result.get("handle")),
+        part=f"{call.get('id')}/{part.get('id')}",
+        lower_bound=read.lower_bound or part["status"] == "partial",
     )
 
 

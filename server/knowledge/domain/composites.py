@@ -649,8 +649,8 @@ _TYPE_WORDS: Final[Mapping[ParamType, str]] = MappingProxyType(
 )
 # The kinds of part that answer rows, which a later part selects a column of.
 ROW_KINDS: Final = frozenset({"query", "live"})
-# A fetch's linked items a later part reads: those that still answer.
-_ADDRESS_STATES: Final = frozenset({"live", "revised"})
+# A fetch's linked items a later part reads, and an answer cites: those that still answer.
+ADDRESS_STATES: Final = frozenset({"live", "revised"})
 # The part statuses that answered, in full or in part; a part that reads from another
 # runs only when each one it reads from answered.
 ANSWERED: Final = frozenset({"ok", "partial"})
@@ -861,7 +861,7 @@ def selected(kind: PartKind, select: str, result: Mapping[str, Any]) -> list[Any
             for n in nodes or ()
             if isinstance(n, Mapping)
             and (n.get("hop") or 0) >= 1
-            and n.get("state") in _ADDRESS_STATES
+            and n.get("state") in ADDRESS_STATES
         ]
     )
 

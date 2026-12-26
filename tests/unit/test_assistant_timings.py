@@ -1,7 +1,8 @@
 """The result an answer's model reads leaves out the time its read took (a coverage leg's
 `ms` and `tier`, a memory search's `fallback_elapsed_ms` and work ledger, a document set's
-`resolve_ms`, a live call's `stats.elapsed_ms`), on every route, and keeps every other value; and those are the only read
-times the output models of the assistant's roster declare."""
+`resolve_ms`, a live call's `stats.elapsed_ms`, a composite call's part's `elapsed_ms`), on
+every route, and keeps every other value; and those are the only read times the output
+models of the assistant's roster declare."""
 
 from __future__ import annotations
 
@@ -216,6 +217,64 @@ def test_a_result_loses_the_time_its_read_took_and_nothing_else() -> None:
     assert result["coverage"]["legs"][0]["ms"] == 41
 
 
+def test_a_composite_calls_parts_lose_the_time_they_took_and_nothing_else() -> None:
+    """Fails when a part of a composite call keeps the time it took, its own `elapsed_ms`,
+    its coverage leg's `ms` or a live part's call's `stats.elapsed_ms`, or loses any other
+    value, such as a live part's row column of the same name."""
+
+    def leg(part: str, **times: Any) -> dict[str, Any]:
+        return {"legs": [{"leg": f"part:{part}", "state": "searched", "hits": 1, **times}]}
+
+    live = {
+        "id": "status",
+        "kind": "live",
+        "status": "ok",
+        "coverage": leg("status", ms=4),
+        "elapsed_ms": 4,
+        "result": {
+            "rows": [{"branch": "main", "elapsed_ms": 7}],
+            "stats": {"elapsed_ms": 3, "upstream_calls": 1},
+        },
+    }
+    search = {
+        "id": "blockers",
+        "kind": "search",
+        "status": "ok",
+        "coverage": leg("blockers", ms=5),
+        "elapsed_ms": 5,
+        "result": {"knowledge": {"results": [HIT]}, "stats": {"elapsed_ms": 2}},
+    }
+    call = {
+        "id": "1",
+        "op": f"{NAMESPACE}/composite/blocker_fixes",
+        "status": "ok",
+        "coverage": leg("status", ms=9),
+        "parts": [live, search],
+        "stats": {"elapsed_ms": 9, "upstream_calls": 1},
+    }
+    assert untimed({"calls": [call]}) == {
+        "calls": [
+            {
+                **call,
+                "coverage": leg("status"),
+                "parts": [
+                    {
+                        **{k: v for k, v in live.items() if k != "elapsed_ms"},
+                        "coverage": leg("status"),
+                        "result": {**live["result"], "stats": {"upstream_calls": 1}},
+                    },
+                    # Only a live part's result is a live call's answer.
+                    {
+                        **{k: v for k, v in search.items() if k != "elapsed_ms"},
+                        "coverage": leg("blockers"),
+                    },
+                ],
+                "stats": {"upstream_calls": 1},
+            }
+        ]
+    }
+
+
 # Each read time an output model of the assistant's roster declares, by its path in the
 # output with the shape of each step (`[]` a list's items, `{}` a mapping's values), the
 # shapes `untimed` reads: what it drops (a coverage leg's `tier` goes with its `ms`), and
@@ -227,6 +286,9 @@ _DROPPED = {
     ".retrieval_work",
     ".doc_sets[].resolve_ms",
     ".calls[].stats.elapsed_ms",
+    ".calls[].coverage.legs[].ms",
+    ".calls[].parts[].coverage.legs[].ms",
+    ".calls[].parts[].elapsed_ms",
 }
 # `knowledge.get`'s past-time block, which `server.core.past_time.build_coverage` builds
 # with no legs.

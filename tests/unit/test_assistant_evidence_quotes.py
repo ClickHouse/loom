@@ -27,7 +27,7 @@ def _receipt(op: str, result: dict[str, Any], **arguments: Any) -> Receipt:
 
 def _match(text: str, receipts: list[Receipt], *, require_quotes: bool = False) -> evidence.Match:
     (citation,) = parse(text)
-    return evidence.match(citation, receipts, require_quotes=require_quotes)
+    return evidence.match(citation, evidence.Pool.of(receipts), require_quotes=require_quotes)
 
 
 def _search(*hits: dict[str, Any]) -> Receipt:

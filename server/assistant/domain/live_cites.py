@@ -9,7 +9,6 @@ app layer."""
 
 from __future__ import annotations
 
-import re
 from collections.abc import Mapping, Sequence
 from typing import Any, Final
 
@@ -17,7 +16,6 @@ from server.assistant.domain import composite_parts
 
 # The hex digits of a receipt digest a citation writes: the grammar's minimum.
 CITE_LEN: Final = 12
-_HEX64: Final = re.compile(r"[0-9a-f]{64}")
 # The statuses of a call that answered; every other is a refusal of the call.
 _ANSWERED: Final = ("ok", "partial")
 
@@ -45,11 +43,9 @@ def digest(call: Mapping[str, Any]) -> str:
     """The call's own receipt digest, lower-cased; "" when the call has none or it is not
     64 hex digits."""
     receipt = call.get("receipt")
-    value = receipt.get("digest") if isinstance(receipt, Mapping) else None
-    if not isinstance(value, str):
-        return ""
-    value = value.lower()
-    return value if _HEX64.fullmatch(value) else ""
+    return composite_parts.receipt_digest(
+        receipt.get("digest") if isinstance(receipt, Mapping) else None
+    )
 
 
 def handle_id(call: Mapping[str, Any]) -> str:
@@ -83,10 +79,26 @@ def _marked(call: Any, paged: str) -> Any:
     if not isinstance(call, dict) or call.get("status") not in _ANSWERED:
         return call
     if isinstance(call.get("composite"), Mapping):
-        return composite_parts.mark_parts(call, _cite)
+        return _marked_parts(call)
     if own := digest(call):
         return {**call, "cite": _cite(own)}
     return {**call, "cite": paged} if paged else call
+
+
+def _marked_parts(call: dict[str, Any]) -> dict[str, Any]:
+    """A composite call with each usable query or live part that carries a receipt digest
+    given its own marker; every other part as it is."""
+    rows = {
+        id(p): _cite(own)
+        for p in composite_parts.usable_parts(call)
+        if p["kind"] in composite_parts.ROW_KINDS and (own := composite_parts.part_digest(p))
+    }
+    if not rows:
+        return call
+    return {
+        **call,
+        "parts": [{**p, "cite": rows[id(p)]} if id(p) in rows else p for p in call["parts"]],
+    }
 
 
 def _cite(own: str) -> str:

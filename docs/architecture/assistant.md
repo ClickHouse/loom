@@ -722,36 +722,45 @@ when it answered `ok` or `partial` and kept its result: a part that answered `no
 out, holds nothing to cite, so an address that appears only in a part outside the
 asker's reach verifies no citation.
 
-| Part kind | What it makes citable                                                                                                                                                                   |
-| --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `search`  | the hits of its result, as a `search.query` call's: a memory citation from its `memory` hits, a document citation from its `knowledge` hits, never an address inside a hit's text       |
-| `fetch`   | the document it read, as a `knowledge.get` call's; a fetch of several documents makes each document of its `items` that was found citable as a read of one document is                  |
-| `query`   | its rows, by the part's own `cite` marker, `[live:<12 hex>]`: the first 12 hex digits of the part's receipt digest, which covers its op, its id, its bound request and its whole result |
-| `live`    | its rows, by the part's own `cite` marker, as for `query`                                                                                                                               |
+| Part kind | What it makes citable                                                                                                                                                                                              |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `search`  | the hits of its result, as a `search.query` call's: a memory citation from its `memory` hits, a document citation from its `knowledge` hits, never an address inside a hit's text                                  |
+| `fetch`   | the document it read, as a `knowledge.get` call's, each document of its `items` for a fetch of several; and each item of its graph that still answers (`live` or `revised`), for a citation of that document alone |
+| `query`   | its rows, by the part's own `cite` marker, `[live:<12 hex>]`: the first 12 hex digits of the part's receipt digest, which covers its op, its id, its bound request and its whole result                            |
+| `live`    | its rows, by the part's own `cite` marker, as for `query`                                                                                                                                                          |
 
 A part is matched with no arguments, so a rule that reads a call's arguments (a memory's
-versions, a statement's binding) matches no part. A fetch part's graph verifies no
-citation, as a direct fetch's does: a node it names was not read. A query or live part's
+versions, a statement's binding) matches no part. A fetch part read a document only when
+its result holds the document's text (`content`, or a past revision's `passages`): one
+that named `fields` without it, such as one that read the graph alone, read none, as a
+direct fetch that names `fields` reads none. A node of a fetch part's graph carries an
+address and a title, never text, a section or a revision: it verifies a citation of its
+document with no section and no revision, as a grep line does, holds no quote, and
+verifies a citation only where no read of the document does. A query or live part's
 citation verifies as a live call's does, by the part whose digest starts with the cited
 one, and carries `operation` `<namespace>/composite/<name>#<part>`, the composite's
 approved digest as `parameter_digest`, the part's `row_count`, its live `source` and
 `fetched_at` where the part's result names them, and `complete`: the part answered `ok`
-and its rows were not cut. Its rows are a chart's receipt too, named by the part's digest
-([charts](#charts)). The composite call itself carries no receipt and no marker. A live
-request whose composite call has a search or fetch part that answered, or a query or
-live part with a digest, is a read the [support](#support) counts.
+and its rows were not cut. A quote of its rows is checked against each row's cells joined
+by a space. Its rows are a chart's receipt too, named by the part's digest
+([charts](#charts)), and a live part's handle pages the rest of them under its marker.
+The composite call itself carries no receipt and no marker. A live request whose
+composite call has a search or fetch part that answered, or a query or live part with a
+digest, is a read the [support](#support) counts.
 
 The answer offers `live.query` when its catalogue holds an approved composite read's card
 and its `live` option is not `false`, as it does when it has an approved operation. The
 catalogue is read under the answer's token, so it holds the cards of the namespaces the
 answer reads, and only for an approved version. `live.query`'s description then says how
-a composite read is called and how its parts are cited, and lists each composite after
-the operations, under the same byte bound: its address, each parameter's name and type,
-the required ones marked, and each part's id and kind, never a description a writer
-wrote. A composite call is checked as any live call: its keys, its namespace in the
-answer's set, one tool call against the budget. The answer's ledger row carries
+a composite read is called and how its parts are cited, and lists each composite on its
+own lines after the operations, under the same byte bound: its address, each parameter's
+name and type, the required ones marked, and each part's id and kind, never a description
+a writer wrote. A composite call is checked as any live call: its keys, its namespace in
+the answer's set, one tool call against the budget. The time each part took stays out of
+the tool message ([read times](#read-times)). The answer's ledger row carries
 `out_composite_part_states`, each status its composite calls' parts answered and how
-often (`ok=3,not_found=1`), never a part's id or result.
+often (`not_found=1,ok=3`), as a `live.query` row counts them, never a part's id or
+result.
 
 ### Charts
 
@@ -1122,6 +1131,8 @@ A tool message holds the call's result without the time its read took
   took `LOOM_VECTOR_COLD_READ_MS`);
 - from each `doc_sets` entry: `resolve_ms`;
 - from the `stats` of each call of a live request: `elapsed_ms`;
+- from each part of a composite call: `elapsed_ms`, and from a live part's result, the
+  `stats` of its one live call: `elapsed_ms`;
 - nothing inside JSON a writer shaped (a memory's `value`, a document's `metadata` and
   `properties`), whatever its keys are named.
 

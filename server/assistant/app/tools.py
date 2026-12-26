@@ -608,14 +608,14 @@ class Tools:
     def _live_answered(
         self, result: dict[str, Any], args: Mapping[str, Any], search: str
     ) -> dict[str, Any]:
-        """A live request's result as its receipt and the model read it: each call that
-        answered takes its `cite` marker, after the result bounds, which hold the result as
-        it came, so the receipt and the model read the same marked calls; a page read's
-        calls take the marker of the call whose stored rows they read. Each handle a call
-        names is kept with the request that stored it, `search`, which its expiry frees to
-        run again (`dispatch`)."""
+        """A live request's result as its receipt and the model read it: each call and
+        composite part that answered takes its `cite` marker, after the result bounds,
+        which hold the result as it came, so the receipt and the model read the same marked
+        calls; a page read's calls take the marker of the call or part whose stored rows
+        they read. Each handle a call or part names is kept with the request that stored
+        it, `search`, which its expiry frees to run again (`dispatch`)."""
         result = live_cites.annotate(result, paged=self.live_cites.get(_live_handle(args), ""))
-        for call in live_cites.calls(result):
+        for call in live_cites.cited_calls(result):
             if named := live_cites.handle_id(call):
                 self.pages.setdefault(named, search)
                 if cite := call.get("cite"):

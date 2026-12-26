@@ -41,12 +41,19 @@ def read_text(node: Mapping[str, Any]) -> str:
 
 
 def call_text(call: Mapping[str, Any]) -> str:
-    """One live call's rows as text: each row's cells joined by a space, rows by newlines."""
+    """One live call's rows as text, one row a line (`_row_text`)."""
     rows = call.get("rows")
-    return "\n".join(
-        " ".join(map(str, row.values())) if isinstance(row, Mapping) else str(row)
-        for row in (rows if isinstance(rows, list) else ())
-    )
+    return "\n".join(_row_text(row) for row in (rows if isinstance(rows, list) else ()))
+
+
+def _row_text(row: Any) -> str:
+    """A row's cells joined by a space: an object's values or a table row's entries; any
+    other value as it reads."""
+    if isinstance(row, Mapping):
+        return " ".join(map(str, row.values()))
+    if isinstance(row, list | tuple):
+        return " ".join(map(str, row))
+    return str(row)
 
 
 __all__ = [

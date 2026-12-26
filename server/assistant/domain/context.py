@@ -326,15 +326,17 @@ def live_description(
     (`COMPOSITE_DESCRIPTION`), in order while they fit the smaller of `LIVE_LISTED_BYTES`
     and `LIVE_LISTED_SHARE` of `context_bytes`, the answer's context bound, and counting
     the rest. A line takes what it adds to the request's JSON, which that bound measures:
-    its escaped UTF-8 bytes and the newline before it."""
+    its escaped UTF-8 bytes and the newline before it. The first listing's heading ends
+    the description's sentences; the second's starts a line of its own."""
     if not operations and not composites:
         return LIVE_DESCRIPTION
     room = min(LIVE_LISTED_BYTES, int(context_bytes * LIVE_LISTED_SHARE))
     text = LIVE_DESCRIPTION + (f" {COMPOSITE_DESCRIPTION}" if composites else "")
     sections = (
-        (" Approved operations:", [live_operation(a, op) for a, op in operations.items()]),
-        (" Composite reads:", [composite_line(card) for card in composites]),
+        ("Approved operations:", [live_operation(a, op) for a, op in operations.items()]),
+        ("Composite reads:", [composite_line(card) for card in composites]),
     )
+    opened = " "
     for heading, lines in sections:
         if not lines:
             continue
@@ -345,7 +347,8 @@ def live_description(
             if room < 0:
                 break
             listed.append(line)
-        text += heading + "".join("\n" + line for line in listed)
+        text += opened + heading + "".join("\n" + line for line in listed)
         if unlisted := len(lines) - len(listed):
             text += f"\n- and {unlisted} more, not listed"
+        opened = "\n"
     return text

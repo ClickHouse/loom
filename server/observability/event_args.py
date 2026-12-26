@@ -44,7 +44,8 @@ import functools
 import hashlib
 import json
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections import Counter
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from types import MappingProxyType
 from typing import Any, Final
 
@@ -1242,26 +1243,43 @@ _COMPOSITE_PARTS_MAX: Final = 32
 _COMPOSITE_PARTS_CHARS: Final = 512
 
 
-def _composite_columns(result: Mapping[str, Any], *, names: bool) -> dict[str, str]:
-    """The composite calls of a `live.query` answer: `out_composite`, `<name>@<the
-    digest's first 12 characters>` of the first four, comma-joined; `out_composite_parts`,
-    `<part>=<status>:<ms>` of each part in call order, at most 32 entries and 512
-    characters; `out_composite_part_states`, `<status>=<count>` over every part, sorted.
-    `names` False keeps the counts alone."""
-    calls = [
+def _composite_calls(result: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The calls of a `live.query` answer that ran a composite read."""
+    return [
         c
         for c in result.get("calls") or ()
         if isinstance(c, Mapping) and isinstance(c.get("composite"), Mapping)
     ]
-    parts = [p for c in calls for p in c.get("parts") or () if isinstance(p, Mapping)]
+
+
+def _composite_parts(calls: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """Every part of the composite calls `calls`, in call order."""
+    return [p for c in calls for p in c.get("parts") or () if isinstance(p, Mapping)]
+
+
+def composite_part_states(results: Iterable[Mapping[str, Any]]) -> str:
+    """`<status>=<count>` over every part of the composite calls of the `live.query`
+    answers `results`, sorted by status and comma-joined; '' when they ran none: a
+    `live.query` row's `out_composite_part_states`, and an answer's over its requests."""
+    return _part_states(p for r in results for p in _composite_parts(_composite_calls(r)))
+
+
+def _part_states(parts: Iterable[Mapping[str, Any]]) -> str:
+    states = Counter(str(p.get("status")) for p in parts)
+    return ",".join(f"{status}={n}" for status, n in sorted(states.items()))
+
+
+def _composite_columns(result: Mapping[str, Any], *, names: bool) -> dict[str, str]:
+    """The composite calls of a `live.query` answer: `out_composite`, `<name>@<the
+    digest's first 12 characters>` of the first four, comma-joined; `out_composite_parts`,
+    `<part>=<status>:<ms>` of each part in call order, at most 32 entries and 512
+    characters; `out_composite_part_states` (`composite_part_states`). `names` False
+    keeps the counts alone."""
+    calls = _composite_calls(result)
+    parts = _composite_parts(calls)
     out: dict[str, str] = {}
-    states: dict[str, int] = {}
-    for p in parts:
-        states[str(p.get("status"))] = states.get(str(p.get("status")), 0) + 1
-    if states:
-        out[RESULT_PREFIX + "composite_part_states"] = ",".join(
-            f"{status}={n}" for status, n in sorted(states.items())
-        )
+    if states := _part_states(parts):
+        out[RESULT_PREFIX + "composite_part_states"] = states
     if not names or not calls:
         return out
     out[RESULT_PREFIX + "composite"] = ",".join(

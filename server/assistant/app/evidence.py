@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, Final
 
 from pydantic import TypeAdapter, ValidationError
@@ -78,23 +78,53 @@ def _read(receipt: Receipt) -> bool:
 
 
 def _with_parts(receipts: Sequence[Receipt]) -> list[Receipt]:
-    """`receipts`, each `live.query` one followed by what each search or fetch part of its
+    """The receipts a memory, document or code citation is matched against: `receipts`,
+    each `live.query` one in its place replaced by what each search or fetch part of its
     composite calls read (`composite_parts.read_bodies`), as a receipt of the op the part
-    ran with no arguments: a part's hits and documents verify a citation as a direct read
-    of its op does, and a rule that reads a call's arguments matches no part. A part
-    that answered nothing holds no body."""
-    out: list[Receipt] = []
+    ran with no arguments, then the `live.query` ones, whose fetch parts' graph nodes
+    verify a document citation only where no read does (`_graph_nodes`). A part's hits
+    and documents verify a citation as a direct read of its op does, and a rule that reads
+    a call's arguments matches no part. A part that answered nothing holds no body."""
+    reads: list[Receipt] = []
+    live: list[Receipt] = []
     for receipt in receipts:
-        out.append(receipt)
         if receipt.op != LIVE_OP:
+            reads.append(receipt)
             continue
-        out.extend(
-            replace(receipt, op=composite_parts.part_op(part), arguments={}, result=dict(body))
+        live.append(receipt)
+        reads.extend(
+            replace(receipt, op=composite_parts.part_op(part), arguments={}, result=body)
             for call in composite_parts.composite_calls(receipt.result)
             for part in composite_parts.usable_parts(call)
             for body in composite_parts.read_bodies(part)
         )
-    return out
+    return [*reads, *live]
+
+
+@dataclass(frozen=True)
+class Pool:
+    """What the citations of one check are matched against, built once (`of`) so that
+    every item a citation may match lives as long as the check: the answer's `receipts`,
+    those a memory, document or code citation is matched against (`reads`,
+    `_with_parts`), each call and composite part a live citation may name with its
+    receipt (`live`, `live_cites.cited_calls`), and the folded text of each item a quote
+    was checked against, by the item's id, which no other item takes while the pool holds
+    them all."""
+
+    receipts: Sequence[Receipt]
+    reads: Sequence[Receipt]
+    live: Sequence[tuple[Receipt, dict[str, Any]]]
+    folded: dict[int, str] = field(default_factory=dict)
+
+    @classmethod
+    def of(cls, receipts: Sequence[Receipt]) -> Pool:
+        live = [
+            (receipt, call)
+            for receipt in receipts
+            if receipt.op == LIVE_OP
+            for call in live_cites.cited_calls(receipt.result)
+        ]
+        return cls(receipts, _with_parts(receipts), live)
 
 
 # Only structured result containers are walked. Text, snippets, arbitrary records
@@ -175,13 +205,36 @@ def _search_hits(
             yield hit, _returned_section(citation, hit)
 
 
+def _graph_nodes(
+    citation: Citation, result: dict[str, Any]
+) -> Iterator[tuple[dict[str, Any], bool]]:
+    """The graph nodes of the fetch parts of a `live.query` result's composite calls that
+    name `citation`'s document (`composite_parts.doc_nodes`). A node carries an address
+    and a title, no text, section or revision: it verifies a citation of the document
+    alone, as a grep line does, and holds no quote."""
+    if citation.revision:
+        return
+    for call in composite_parts.composite_calls(result):
+        for part in composite_parts.usable_parts(call):
+            if part["kind"] != "fetch":
+                continue
+            for node in composite_parts.doc_nodes(part["result"]):
+                if node.get("address") == citation.source_uri:
+                    yield node, not citation.section
+
+
 def _candidates(citation: Citation, receipt: Receipt) -> Iterator[tuple[dict[str, Any], bool]]:
     """Each item of `receipt`'s result that names `citation`'s source, with whether it
-    returned the cited section (always, for a citation that names none): the
-    `memory.history` rows of its version, a `search.query` section's hits, the document a
-    `knowledge.get` read, else each walked node (a memory, a search hit, a grep line, a
-    code unit). A statement is bound across every receipt (`_sql_match`)."""
+    returned the cited section (always, for a citation that names none): a composite
+    fetch part's graph nodes, the `memory.history` rows of its version, a `search.query`
+    section's hits, the document a `knowledge.get` read, else each walked node (a memory,
+    a search hit, a grep line, a code unit). A statement is bound across every receipt
+    (`_sql_match`)."""
     result, op = receipt.result, receipt.op
+    if op == LIVE_OP:
+        if citation.kind == "doc":
+            yield from _graph_nodes(citation, result)
+        return
     if op == "search.query":
         yield from _search_hits(citation, result)
         return
@@ -260,57 +313,42 @@ class Match:
 
 
 def _live_call(
-    citation: Citation, receipts: Sequence[Receipt]
+    citation: Citation, live: Sequence[tuple[Receipt, dict[str, Any]]]
 ) -> tuple[Receipt, dict[str, Any]] | Failure:
     """The call a live citation names, with its receipt: the first of the calls and
-    composite parts of this answer's `live.query` receipts (`live_cites.cited_calls`) that
-    answered (`ok` or `partial`) under a receipt digest starting with the cited one, when
-    they share one digest; else why none."""
-    pool = [
-        (receipt, call)
-        for receipt in receipts
-        if receipt.op == LIVE_OP
-        for call in live_cites.cited_calls(receipt.result)
-    ]
-    hits = live_cites.matches([call for _, call in pool], citation.digest)
+    composite parts of this answer's `live.query` receipts (`Pool.live`) that answered
+    (`ok` or `partial`) under a receipt digest starting with the cited one, when they
+    share one digest; else why none."""
+    hits = live_cites.matches([call for _, call in live], citation.digest)
     if len(hits) != 1:
         return "live_ambiguous" if hits else "live_not_run"
     (hit,) = hits.values()
-    return next((receipt, call) for receipt, call in pool if call is hit)
+    return next((receipt, call) for receipt, call in live if call is hit)
 
 
-def match(
-    citation: Citation,
-    receipts: Sequence[Receipt],
-    *,
-    require_quotes: bool,
-    folded: dict[int, str] | None = None,
-) -> Match:
-    """What verifies `citation` among `receipts`, or the failure that leaves it unverified:
-    a help citation by its page (`_help`), a statement by the one call it binds to
+def match(citation: Citation, pool: Pool, *, require_quotes: bool) -> Match:
+    """What verifies `citation` in `pool`, or the failure that leaves it unverified: a
+    help citation by its page (`_help`), a statement by the one call it binds to
     (`_sql_match`), a live citation by the one call or composite part its digest names,
-    any other by the items naming its source that returned its section (`_candidates`),
-    a composite's search and fetch parts read as the reads they ran (`_with_parts`). A
-    quote must be in the text of the item it is checked against (a live call's rows), and
-    the first item holding it is the one matched; with `require_quotes` a doc, memory or
-    live citation without one fails. `folded` keeps each item's folded text across the
-    citations of one check."""
+    any other by the items naming its source that returned its section (`_candidates`)
+    in the reads of the answer and of its composite parts (`Pool.reads`). A quote must be
+    in the text of the item it is checked against (a live call's rows), and the first
+    item holding it is the one matched; with `require_quotes` a doc, memory or live
+    citation without one fails."""
     if citation.kind == "help":
-        source = _help(citation, receipts)
+        source = _help(citation, pool.receipts)
         return Match(None, help=source) if source else Match("not_read")
     if citation.kind == "sql":
-        bound = _sql_match(citation, receipts)
+        bound = _sql_match(citation, pool.receipts)
         return Match(bound) if isinstance(bound, str) else Match(None, bound, bound.result)
     text_of: Callable[[Mapping[str, Any]], str]
     if citation.kind == "live":
-        hit = _live_call(citation, receipts)
+        hit = _live_call(citation, pool.live)
         if isinstance(hit, str):
             return Match(hit)
         held, text_of = [hit], quotes.call_text
     else:
-        found = [
-            (r, node, ok) for r in _with_parts(receipts) for node, ok in _candidates(citation, r)
-        ]
+        found = [(r, node, ok) for r in pool.reads for node, ok in _candidates(citation, r)]
         if not found:
             return Match("not_read")
         held, text_of = [(r, node) for r, node, ok in found if ok], quotes.read_text
@@ -319,7 +357,7 @@ def match(
     if citation.quote:
         if not quotes.quote_fits(citation.quote):
             return Match("quote_length")
-        wanted, texts = fold(citation.quote), {} if folded is None else folded
+        wanted, texts = fold(citation.quote), pool.folded
         for receipt, node in held:
             if id(node) not in texts:
                 texts[id(node)] = fold(text_of(node))
@@ -333,8 +371,9 @@ def match(
 
 def _matching_node(citation: Citation, receipt: Receipt) -> dict[str, Any] | None:
     """The item of `receipt`'s result that verifies `citation`, the one holding its quote
-    when it has one; None when it verifies none, and for a help citation."""
-    return match(citation, [receipt], require_quotes=False).node
+    when it has one; None when it verifies none, and for a help citation. `receipt` is
+    matched alone, as one of the reads it was expanded into (`Pool.reads`)."""
+    return match(citation, Pool((receipt,), (receipt,), ()), require_quotes=False).node
 
 
 def _applied(arguments: dict[str, Any]) -> dict[str, Any]:
@@ -402,17 +441,17 @@ def cited_items(
     """The memory and document citations of `text` that the answer's checks verified,
     whose texts are `verified`, so one whose provider span failed its quote check is left
     out: one item per (kind, namespace, key, version), at most MAX_CITED_ITEMS, in
-    citation order, each read from the receipt that holds it. A document's revision comes from the
-    citation, else from the node that verified it, and its `doc_id` only from a
-    `knowledge.get` read; a memory's version from the citation, digits by its pattern. A
-    revision that is no integer reads as 0, unknown."""
+    citation order, each read from the receipt that holds it, a composite part's read as
+    the read it ran (`_with_parts`). A document's revision comes from the citation, else
+    from the node that verified it, and its `doc_id` only from a `knowledge.get` read; a
+    memory's version from the citation, digits by its pattern. A revision that is no
+    integer reads as 0, unknown."""
     items: dict[tuple[str, str, str, int], CitedItem] = {}
+    reads = _with_parts(receipts)
     for citation in parse(text):
         if citation.kind not in ("memory", "doc") or citation.text not in verified:
             continue
-        # A live request holds no memory or document of its own: its composite parts'
-        # reads follow it, each as the read it ran.
-        for receipt in (r for r in _with_parts(receipts) if r.op != LIVE_OP):
+        for receipt in reads:
             node = _matching_node(citation, receipt)
             if node is None:
                 continue
@@ -547,10 +586,10 @@ def _verified(
     its citation the read text of the blocks it cites as its snippet, never the provider's
     quote, which only has to fold to a part of them."""
     failed, quoted = _span_checks(spans, run_id)
-    folded: dict[int, str] = {}
+    pool = Pool.of(receipts)
     out: list[tuple[AssistantCitation, Failure | None]] = []
     for citation in parse(text):
-        found = match(citation, receipts, require_quotes=require_quotes, folded=folded)
+        found = match(citation, pool, require_quotes=require_quotes)
         failure: Failure | None = "span_not_found" if citation.text in failed else found.failure
         if failure is not None:
             cited = AssistantCitation(

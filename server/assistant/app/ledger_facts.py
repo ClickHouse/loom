@@ -16,13 +16,16 @@ from typing import TYPE_CHECKING, TypedDict, Unpack
 
 from server.assistant.api.models import AssistantChart, AssistantCompletion, ChartDropped
 from server.assistant.app.tools import LIVE_OP
-from server.assistant.domain import composite_parts
 from server.assistant.domain.answer_set import AnswerSet
 from server.assistant.domain.receipts import bare
 from server.auth.reach import AudienceKind
 from server.core.read_envelope import Coverage
 from server.core.request_work import RequestWork
-from server.observability.event_args import RESULT_PREFIX, coverage_columns
+from server.observability.event_args import (
+    RESULT_PREFIX,
+    composite_part_states,
+    coverage_columns,
+)
 
 if TYPE_CHECKING:
     from server.assistant.app.agent import State
@@ -65,8 +68,8 @@ def facts(state: State | None, **answer: Unpack[AnswerFacts]) -> dict[str, str]:
       `failed`, which tells a failed read from a namespace without a corpus; once it
       fitted the caller's history, `history_used` as `read/left_out/cut`, counts alone;
       and, once it ran a composite read, `composite_part_states`, each status its parts
-      answered and how often (`status=n`, comma-joined in status order), never a part's
-      id or result.
+      answered and how often, as a `live.query` row counts them
+      (`event_args.composite_part_states`), never a part's id or result.
     - With `searched`: `searched_count`, how many distinct sets of search filters it used.
     - With a coverage block: `coverage_complete` and `coverage_legs` as a search's own
       row has them (`event_args.coverage_columns`): leg states and reasons, never a
@@ -100,7 +103,8 @@ def facts(state: State | None, **answer: Unpack[AnswerFacts]) -> dict[str, str]:
             out["catalogue_read"] = "failed" if state.catalogue.failed else "ok"
         if (used := state.history_used) is not None:
             out["history_used"] = f"{used.read}/{used.left_out}/{used.cut}"
-        if states := _part_states(state):
+        live = (r.result for r in state.receipts if r.op == LIVE_OP)
+        if states := composite_part_states(live):
             out["composite_part_states"] = states
     if (searched := answer.get("searched")) is not None:
         out["searched_count"] = str(len(searched))
@@ -124,20 +128,6 @@ def facts(state: State | None, **answer: Unpack[AnswerFacts]) -> dict[str, str]:
         reasons = Counter(d.reason for d in dropped)
         out["charts_dropped"] = ",".join(f"{reason}:{n}" for reason, n in reasons.items())
     return out
-
-
-def _part_states(state: State) -> str:
-    """Each status the parts of the answer's composite calls answered, and how often, as
-    `status=n` comma-joined in status order; '' when it ran none."""
-    states = Counter(
-        str(part.get("status"))
-        for receipt in state.receipts
-        if receipt.op == LIVE_OP
-        for call in composite_parts.composite_calls(receipt.result)
-        for part in call["parts"]
-        if isinstance(part, dict)
-    )
-    return ",".join(f"{status}={n}" for status, n in sorted(states.items()))
 
 
 def record(work: RequestWork | None, state: State | None, **answer: Unpack[AnswerFacts]) -> None:

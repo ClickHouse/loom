@@ -19,6 +19,9 @@ seed's inverse `fixed_by`). It also states a path through `ops`: the third issue
 by `OPS_TARGET` too, and `ops` states that `OPS_TARGET` carries the fix to the first
 change.
 
+Every link is a lead, read with `authority: all`; `strong_fix_links` states tracker_a's
+`fixed_by` and `backport` links strong, so a read at the default authority follows them.
+
 Each item, link, alias and facet row is written as the link writer stores it, through the
 link store's row builders, one insert per table; the documents through
 `tests/integration/_mirrored_copy`, the entity record through the record writer, whose
@@ -148,11 +151,20 @@ def link(
     relation: str = REFERENCES,
     asserter: str = "",
     namespace: str = ENG,
+    authority: Authority = Authority.LEAD,
     **kw: Any,
 ) -> dict[str, Any]:
-    """A version of the link `owner` of `source` in `namespace` states to `to`."""
+    """A version of the link `owner` of `source` in `namespace` states to `to`, a lead
+    unless `authority` is strong, as the profile rule `refs` trusting it stores it."""
+    rule = "refs" if authority == Authority.STRONG else ""
     a = LinkAssertion(
-        relation, owner, to, Basis.STATED, Authority.LEAD, asserter or field_asserter("refs")
+        relation,
+        owner,
+        to,
+        Basis.STATED,
+        authority,
+        asserter or field_asserter("refs"),
+        authority_rule=rule,
     )
     item = ItemRef(org, namespace, owner, 1, source)
     return links_store.link_row(
@@ -182,7 +194,8 @@ async def seed(org: str, ch_client: Any, *, version: int) -> Corpus:
     insert(ch_client, "loom.item_derivations", records)
     corpus = Corpus(org, copy.mirror, copy.public_uri, version)
     insert(ch_client, "loom.item_links", _links(corpus))
-    insert(ch_client, "loom.document_facets", [_facet(org, c, version) for c in CHANGES])
+    facets = [facet(org, c, "target_branch", BRANCHES[c], version) for c in CHANGES]
+    insert(ch_client, "loom.document_facets", facets)
     _register_service(ch_client, org)
     await entity_records.put_records(
         org,
@@ -232,10 +245,7 @@ def _links(c: Corpus) -> list[dict[str, Any]]:
     def a(owner: str, to: str, relation: str = REFERENCES) -> dict[str, Any]:
         return link(c.org, owner, to, source=TRACKER_A, version=c.version, relation=relation)
 
-    rows = [a(issue, change, FIXED_BY) for issue, change in zip(ISSUES, CHANGES, strict=True)]
-    rows += [
-        a(change, later, BACKPORT) for change, later in zip(CHANGES, CHANGES[1:], strict=False)
-    ]
+    rows = [a(owner, to, relation) for relation, owner, to in _fix_ends()]
     rows += [a(ISSUES[0], to) for to in (OPS_TARGET, c.mirror_target, ENTITY_TARGET)]
     for item in TRACKER_B_ITEMS:
         rows += [
@@ -245,16 +255,44 @@ def _links(c: Corpus) -> list[dict[str, Any]]:
     return rows
 
 
-def _facet(org: str, change: str, version: int) -> dict[str, Any]:
+def _fix_ends() -> list[tuple[str, str, str]]:
+    """(relation, owner, target) of each `fixed_by` and `backport` link of tracker_a."""
+    fixes = [(FIXED_BY, issue, change) for issue, change in zip(ISSUES, CHANGES, strict=True)]
+    return fixes + [
+        (BACKPORT, change, later) for change, later in zip(CHANGES, CHANGES[1:], strict=False)
+    ]
+
+
+def strong_fix_links(ch_client: Any, c: Corpus) -> None:
+    """Each `fixed_by` and `backport` link of tracker_a stated strong, a version later, so
+    a read at the default authority follows it."""
+    rows = [
+        link(
+            c.org,
+            owner,
+            to,
+            source=TRACKER_A,
+            version=c.version + 1,
+            relation=relation,
+            authority=Authority.STRONG,
+        )
+        for relation, owner, to in _fix_ends()
+    ]
+    insert(ch_client, "loom.item_links", rows)
+
+
+def facet(org: str, item: str, field: str, value: str, version: int) -> dict[str, Any]:
+    """The keyword facet value `value` of `field` that tracker_a's `item` carries in `eng`,
+    as the facet writer stores it."""
     return {
         "org": org,
         "namespace": ENG,
-        "field": "target_branch",
-        "value": BRANCHES[change],
-        "source_uri": change,
+        "field": field,
+        "value": value,
+        "source_uri": item,
         "value_type": "keyword",
         "source_name": TRACKER_A,
-        "rule_id": "target_branch",
+        "rule_id": field,
         "revision": 1,
         "user_id": WRITER.user_id,
         "actor": WRITER.actor,
