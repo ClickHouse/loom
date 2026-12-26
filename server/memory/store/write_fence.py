@@ -17,7 +17,7 @@ from server.memory.domain.admission import admit, other_names
 from server.memory.domain.expire_reasons import is_sweep_tombstone
 from server.memory.domain.proposal_review import other_name
 from server.memory.store import protection_gate, review_gate, suite_gate
-from server.memory.store.pg_memory import AdmissionContendedError, HeadMoved
+from server.memory.store.pg_memory import AdmissionContendedError, HeadMoved, SourceDeletedError
 from server.memory.store.reads import memory_rows_by_identity_keys
 from server.memory.store.rows import IdentityKey, MemoryRow, identity_key, memory_head_state
 from server.observability.otel import traced
@@ -55,6 +55,32 @@ def _unread_deletion(key: IdentityKey, live: MemoryRow | None, read: MemoryRow |
     )
 
 
+def _check_deletions(
+    rows: Sequence[Mapping[str, Any]],
+    current: Mapping[IdentityKey, MemoryRow],
+    read_heads: Mapping[IdentityKey, MemoryRow | None],
+    *,
+    starts_over: bool,
+    copies: bool,
+) -> None:
+    """Refuse a write over a tombstone it did not read, as `checked_write` says of
+    `starts_over` and `copies`. Called before `admit`, which would judge the write over a
+    head it is about to read again."""
+    for key, read in read_heads.items() if starts_over else ():
+        live = current.get(key)
+        if live is not None and is_sweep_tombstone(live) and _unread_deletion(key, live, read):
+            raise HeadMoved
+    for row in rows if copies else ():
+        key = identity_key(row)
+        read = read_heads.get(key)
+        if (
+            read is not None
+            and row.get("tombstoned_at") is None
+            and _unread_deletion(key, current.get(key), read)
+        ):
+            raise SourceDeletedError("the memory was deleted while it was read")
+
+
 @asynccontextmanager
 async def checked_write(
     rows: Sequence[Mapping[str, Any]],
@@ -63,6 +89,7 @@ async def checked_write(
     ch: _CHClient,
     read_heads: Mapping[IdentityKey, MemoryRow | None] | None = None,
     starts_over: bool = False,
+    copies: bool = False,
     refuse_values: bool = False,
 ) -> AsyncIterator[None]:
     """Every value writer takes these fences too, closing the check/insert window.
@@ -87,6 +114,8 @@ async def checked_write(
     may hold the text the sweep refuses, checked before the pattern was added, or a clean
     rewrite its tombstone would hide. A plain delete's is left to `app/write_fence.py`,
     which lifts the write above it.
+    `copies`: each row carries what its head in `read_heads` holds. One written live over a
+    head deleted since would bring the deleted text back, so it raises `SourceDeletedError`.
     A row stored in a derived shadow takes the fence of its key under the target too, so a
     check that reads a key under both names (`admission.other_names`) excludes a write
     under either. A row of the target takes its own fence alone.
@@ -130,12 +159,7 @@ async def checked_write(
                 sequential=True,
                 include_tombstoned=True,
             )
-        # Before `admit`: a refusal it raised would be judged over a head the write is about
-        # to read again.
-        for key, read in (read_heads or {}).items() if starts_over else ():
-            live = current.get(key)
-            if live is not None and is_sweep_tombstone(live) and _unread_deletion(key, live, read):
-                raise HeadMoved
+        _check_deletions(rows, current, read_heads or {}, starts_over=starts_over, copies=copies)
         admit(
             rows,
             current,

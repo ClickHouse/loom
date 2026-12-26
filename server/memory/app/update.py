@@ -98,6 +98,7 @@ from server.memory.store.pg_memory import AdmissionContendedError, ContendedBefo
 from server.memory.store.rows import (
     Identity,
     identity_key,
+    json_column,
     row_field,
     serves_unread_text,
     version_over,
@@ -1590,13 +1591,12 @@ async def _write_revision(
         held=behind.held,
     )
     duplicate_of_id, status_cols = status_columns(conflict_result)
-    # value_json only for dict-shaped values (CH JSON rejects primitives).
     # memory_id is preserved (carried from `existing`) — usage events and
     # peers' conflict_with arrays key on it, so rotating it would dangle them.
     memory_row = memory_repo.build_memory_version_row(
         existing,
         value=serialized_value,
-        value_json=(serialized_value if isinstance(new_value, dict) else "{}"),
+        value_json=json_column(new_value, serialized_value),
         version=new_version,
         updated_at=memory_repo.written_now(),
         run_id=_revision_run_id(input, existing),

@@ -218,6 +218,14 @@ The count alone cannot tell which path answers each question.
 These are suggestions for what to inspect. Verify the relevant source
 before editing or explaining a dependency.
 
+For repeated questions about a handoff, pass `include_links=True` to
+`file_catalog`. This asks the server to check for calls and inheritance
+between files. The catalog can suggest a pair when it finds a named
+endpoint, matching words at the other end and a link between the two.
+For example, a question can name `send_batch` and describe the packet
+encoder it calls. If several pairs match, use live search. The extra
+read and response bytes apply only when you ask for links.
+
 Each local lookup uses the original snapshot and makes no request. A
 same-commit repair, erasure or change to access can make that snapshot
 outdated. Keep it with the reader and repository that requested it. Discard
@@ -244,6 +252,18 @@ The listing must fit the reply budget, a 2 MiB serialized size limit and a total
 of 8,192 declaration rows across both tiers before duplicates are combined.
 Check that the response is complete and every file has the field before using
 the declarations. A filtered listing says nothing about files outside the filter.
+
+To request the same evidence on a file listing, set both
+`include_declarations=True` and `include_links=True`. Each file can then
+have a `links` list. For example, `[1, 3, 0, "calls"]` means the parser saw
+a call from declaration 1 of this file to declaration 0 of file 3.
+All positions start at zero and refer to this reply only. The other
+kind, `inherits`, points from a derived type to a base type.
+
+Use links as leads. A missing link does not rule out a dependency.
+Loom skips test files and uncertain owners. It can omit all links when
+the graph is unavailable, the reply would exceed its budget or the
+bounded read runs out of time. Declarations can still be available.
 
 ## Inspect Python methods in a checkout
 
@@ -298,6 +318,13 @@ Check the source before editing.
 A single call matching a helper declaration hit can shorten the caller
 to its signature and call site. Names alone cannot establish a call
 relationship. Pass `compress_callers=False` to keep more of the caller.
+
+Pass `compact=True` to omit weak matches for a second method or a called
+helper. In a long body, repeated words in the question can narrow the
+window around matching identifiers. This can hide useful context, and
+reallocating space between methods can yield a longer excerpt. Leave
+`compact` off for the usual selection. The `compress_callers` option
+works independently.
 
 Supply exactly the named repository-relative `.py` files, each at most
 256 KiB in UTF-8, and a question of at most 4,096 characters. The parser

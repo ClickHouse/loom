@@ -22377,9 +22377,21 @@ in ClickHouse as before.
      `memory.bulk_set` can still land under the tombstone of a sweep N runs, and a write of
      either build that lands while a sweep N-1 runs is under way can end under its
      tombstone, each answered as stored. N-1's sweeps and `memory.dedup_resolve` can still
-     answer a row that a newer write kept as deleted. The Keeper fences are the ones both
-     builds take. A rollback needs no step.
+     answer a row that a newer write kept as deleted. A copy of a memory deleted since it
+     was read (a conflict mark, a touch, an unpin) is refused by N and still brings the
+     memory back when N-1 writes it. The Keeper fences are the ones both builds take. A
+     rollback needs no step.
      `tests/unit/test_sweep_write_races_sql.py` and `tests/integration/test_blacklist.py`
+     check N; the mixed-version gate does not check this rule.
+919. **An object that gives one path two values, or a value and members, is stored in the
+     row's text, with `{}` in its JSON column** (no migration, no new stored form): nothing
+     is gated. N-1 serves such a row from its text, as it does an object whose only member
+     is null. On N-1 a write of the first form still answers 500, and one of the second
+     stores a column whose text both builds serve a value short on ClickHouse, until N
+     writes the key's value again or restores the row. Under Postgres a row of the first
+     form N-1 commits keeps the column text ClickHouse refuses, so its delivery fails on
+     both builds until N writes the key's value again. A rollback needs no step.
+     `tests/unit/test_nesting.py` and `tests/integration/test_structured_value_strings.py`
      check N; the mixed-version gate does not check this rule.
 
 ## What checks them
