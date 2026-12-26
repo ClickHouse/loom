@@ -166,6 +166,7 @@
  "insights_doc_set_resolve_timeout_s",
  "insights_doc_sets_max",
  "jwt_revocation_full_read_seconds",
+ "kept_label_max_items",
  "knowledge_bm25_capped_blocks_max",
  "knowledge_bm25_corpus_ttl_s",
  "knowledge_bm25_prune_min_chunks",
@@ -765,6 +766,7 @@
  "worker_backoff_cap_s",
  "worker_partial_retry_s",
  "working_memory_lease_wait_s",
+ "write_label_max_items",
  "write_label_max_namespaces",
  "write_trace_enabled"
 ]

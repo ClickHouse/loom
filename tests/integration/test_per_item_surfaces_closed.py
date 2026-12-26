@@ -21,6 +21,7 @@ from tests.integration.per_item_world import (  # noqa: F401 — fixture reuse
     ENG,
     SHADOW,
     PerItemWorld,
+    labelled_reads,
     per_item,
     served,
 )

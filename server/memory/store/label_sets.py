@@ -40,6 +40,14 @@ WHERE org = {{org:String}} AND namespace = {{target:String}}
   AND (removed_namespace, incarnation, rule) IN {{keys:Array(Tuple(String, UInt64, String))}}
 LIMIT {_ENTRIES_MAX}
 """
+# The item set each live label set asked by (shadow, id) carries: a primary-key read.
+_ITEMS_CARRIED_SQL: Final = f"""
+SELECT namespace, label_set_id, item_set_id, item_count
+FROM {SETS} FINAL
+WHERE org = {{org:String}}
+  AND (namespace, label_set_id) IN {{keys:Array(Tuple(String, UInt64))}}
+  AND removed = 0
+"""
 # The live label sets of any shadow that carry one of the item sets asked: few per org,
 # read in the org's range.
 _CARRYING_SQL: Final = f"""
@@ -102,6 +110,24 @@ async def insert_set(
         "item_count": item_count,
     }
     await ch.get_client().insert(SETS, [row], settings=sequential_quorum_insert_settings())
+
+
+async def items_carried(
+    org: str, keys: Iterable[tuple[str, int]]
+) -> dict[tuple[str, int], tuple[int, int]]:
+    """For each live label set of `keys` (shadow, label set id), the item set it carries
+    (0 for none) and that set's size, read with sequential consistency, one statement per
+    part of the keys that fits a form field. A key no live set holds answers none."""
+    out: dict[tuple[str, int], tuple[int, int]] = {}
+    with ch.query_tag("labels.items_carried"), ch.sequential_reads():
+        for part in ch_params.chunks(sorted(set(keys))):
+            rows = await ch.get_client().query_all(
+                _ITEMS_CARRIED_SQL, {"org": org, "keys": part}, settings=ch.decision_settings()
+            )
+            for r in rows:
+                key = (str(r["namespace"]), int(r["label_set_id"]))
+                out[key] = (int(r["item_set_id"]), int(r["item_count"]))
+    return out
 
 
 async def carrying(org: str, item_set_ids: Iterable[int]) -> list[tuple[str, int, int]]:

@@ -23,6 +23,7 @@ from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.hashing import served_content_sha256
 from server.core.naming import SENTINEL, is_shadow, named
+from server.core.per_item_scope import Rows
 from server.embedding import get_embedder
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import (
@@ -1139,6 +1140,7 @@ async def conflict_check(
             ended=memory_stage.row_ended(w.memory_row),
             label_set_id=_label_set_id(input),
             inserted=inserted,
+            per_item=_dry_run_per_item(input),
             **check_kwargs,
         )
     # An undecided write, or a distilled event, disputes nothing: its conflict lands clear,
@@ -1195,6 +1197,7 @@ async def _pg_peer_rows(w: _SetWrite, cfg: Any) -> str:
                         write_scope=_write_scope(input),
                         from_heads=True,
                         label_set_id=_label_set_id(input),
+                        per_item=_dry_run_per_item(input),
                     )
     return str(policy)
 
@@ -1220,6 +1223,13 @@ def _label_set_id(input: MemorySetInput) -> int:
     """The label set the write's row is stored with, 0 for an unlabelled one: its peers are
     the rows of the same readers (`conflicts.check_on_commit`)."""
     return input._label.label_set_id if input._label is not None else 0
+
+
+def _dry_run_per_item(input: MemorySetInput) -> Rows | None:
+    """The per-item mode a write's conflict check reads under: `none` for a dry run,
+    which serves and records nothing per-item and so is checked as if no row whose label
+    carries items were there; the request's own for a write."""
+    return Rows.NONE if input.dry_run else None
 
 
 def _writers_own(row: Any, input: MemorySetInput) -> bool:

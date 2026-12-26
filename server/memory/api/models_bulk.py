@@ -37,7 +37,14 @@ from server.memory.api.models_crud import (
     entity_types_field,
     ontology_notes_field,
 )
-from server.memory.api.models_labels import DerivedFrom, LabelFields, LabelReply
+from server.memory.api.models_labels import (
+    DerivedFrom,
+    LabelFields,
+    LabelReply,
+    PerItemApplied,
+    PerItemOutcomeField,
+    PerItemRow,
+)
 from server.memory.domain.delete_marks import caller_trace
 from server.memory.domain.fact_scope import OnlyFor
 from server.memory.domain.fix_record import MAX_NAMES, NAME_CHARS
@@ -186,7 +193,7 @@ class _BulkSetEntry(LabelFields):
         return v
 
 
-class MemoryBulkSetInput(_Identity, PerItemInput, AudienceInput):
+class MemoryBulkSetInput(_Identity, PerItemInput, AudienceInput, PerItemOutcomeField):
     """Insert many memory entries in one batched CH insert.
 
     All entries share the caller's (org, namespace, agent, user_id,
@@ -601,7 +608,7 @@ REFUSED = frozenset(
 )
 
 
-class _BulkSetResult(LabelReply):
+class _BulkSetResult(LabelReply, PerItemRow):
     memory_key: str
     version: int
     # The id of the row this entry wrote; empty when nothing was inserted.
@@ -622,13 +629,13 @@ class _BulkSetResult(LabelReply):
     # writer's review whose text that writer dropped in review before, version 0), or
     # the reason a write of the entry alone would be refused for its label
     # (`derivation_required`, `derivation_unknown`, `derived_from_mirror`,
-    # `label_too_wide`, `label_shadow`, `label_person`, `label_alias`,
-    # `declares_derivation_required`, `person_entry_user`; version 0, `next` says why), or
-    # `labelled_entries_over_limit` (an entry to be written alone for its label past the
-    # first 200 of the call, and every later entry of its key; version 0, written when sent
-    # again in another call), or `write_refused` (an entry written alone for its label
-    # whose write refused it with another code; version 0, `next` names the code and why).
-    # Empty when the entry was not checked (non-searchable, past the cap).
+    # `per_item_label_over_limit`, `label_too_wide`, `label_shadow`, `label_person`,
+    # `label_alias`, `declares_derivation_required`, `person_entry_user`; version 0, `next`
+    # says why), or `labelled_entries_over_limit` (an entry to be written alone for its
+    # label past the first 200 of the call, and every later entry of its key; version 0,
+    # written when sent again in another call), or `write_refused` (an entry written alone
+    # for its label whose write refused it with another code; version 0, `next` names the
+    # code and why). Empty when the entry was not checked (non-searchable, past the cap).
     conflict_verdict: str = ""
     peers: list[MemorySetPeer] = Field(default_factory=list)
     # The op to reach for, as memory.set's `next`. For an entry a later one of this call
@@ -662,7 +669,7 @@ def refused_facts(results: list[_BulkSetResult]) -> list[_RefusedFact]:
     ]
 
 
-class MemoryBulkSetOutput(AudienceEcho):
+class MemoryBulkSetOutput(AudienceEcho, PerItemApplied):
     # One result per entry, in order: key, version (0 when not inserted) and verdict. A
     # replay of a commit whose answer was lost (`idempotent_replay: committed`) names only
     # the rows the batch committed, in their commit order.
