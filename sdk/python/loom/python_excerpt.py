@@ -451,13 +451,12 @@ def _named_lines(method: _Method, query: _Question) -> Iterator[int]:
 
 
 def _identified(method: _Method, query: _Question) -> bool:
+    exact = query.specific | query.explicit
     return (
         method.qualified
-        or method.fn.name in query.explicit | query.specific
+        or method.fn.name in exact
         or (method.type_query and method.fn.name in query.names)
-        or bool(
-            query.specific and query.specific.intersection(re.findall(rf"\b{_NAME}\b", method.text))
-        )
+        or bool(exact and exact.intersection(re.findall(rf"\b{_NAME}\b", method.text)))
         or _mentioned(method, query)
         or any(_named_lines(method, query))
     )

@@ -862,6 +862,7 @@ def test_compact_keeps_short_protocols_on_a_named_type() -> None:
         ("X-Id", 'headers["x-id"]'),
         ("row.limit", "sorted(rows, key=lambda row: row.limit)"),
         ("X-Id", 'sorted(rows, key=lambda row: row["x-id"])'),
+        ("verify()", "verify(value)"),
     ],
 )
 def test_compact_keeps_the_only_mention_of_a_named_field(name: str, field: str) -> None:
@@ -911,16 +912,23 @@ def test_compact_keeps_a_qualified_field_outside_the_repeated_terms(field: str) 
     )
 
 
-def test_compact_keeps_a_helper_that_reads_a_qualified_field() -> None:
+@pytest.mark.parametrize(
+    ("clue", "check"),
+    [
+        ("self.limit", "value <= self.limit"),
+        ("verify()", "verify(value)"),
+        ("`verify`", "verify(value)"),
+        ("verify()", "any(map(lambda x: verify(x), value))"),
+    ],
+)
+def test_compact_keeps_a_helper_with_named_evidence(clue: str, check: str) -> None:
     source = (
         "class Parser:\n    def parse(self, value):\n"
         + "        step()\n" * 6
         + "        return self.validate(value)\n"
-        "    def validate(self, value):\n"
-        + "        step()\n" * 6
-        + "        return value <= self.limit\n"
+        "    def validate(self, value):\n" + "        step()\n" * 6 + f"        return {check}\n"
     )
     result = python_edit_excerpt(
-        "Check Parser.parse against self.limit", [("a.py", 2)], {"a.py": source}, compact=True
+        f"Check Parser.parse against {clue}", [("a.py", 2)], {"a.py": source}, compact=True
     )
-    assert "return value <= self.limit" in result.context
+    assert f"return {check}" in result.context
