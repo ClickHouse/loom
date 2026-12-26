@@ -525,13 +525,6 @@ def _heads_of(ch: RecordingCH, **values: Any):
     return answer
 
 
-def test_a_rewrite_never_takes_the_stance_and_versions_but_from_a_placement() -> None:
-    lineage = {column for column, _type in store._LINEAGE}
-    assert lineage == {"said_at", "speaker", "speaker_keys", "scope"}
-    for columns in (store._REWRITE_COLUMNS["plain"], store._REWRITE_COLUMNS["lineage"]):
-        assert not {"stance", "record_ids"} & {column for column, _type in columns}
-
-
 async def _rewrite_insert(**kw: Any) -> Any:
     """The INSERT of one edge's rewrite made with `kw`."""
     edge = _edge(record_ids=("v2",), stance="changes", speaker="Ana", speaker_keys=("k-ana",))
@@ -541,29 +534,63 @@ async def _rewrite_insert(**kw: Any) -> Any:
     return insert
 
 
+def _outer_values(sql: str) -> dict[str, str]:
+    """Each table column's expression in a rewrite's INSERT ... SELECT list."""
+    parts, depth, part = [], 0, ""
+    for c in _outer_list(sql):
+        depth += {"(": 1, ")": -1}.get(c, 0)
+        if c == "," and depth == 0:
+            parts.append(part.strip())
+            part = ""
+        else:
+            part += c
+    return dict(zip(store._TABLE_COLUMNS, [*parts, part.strip()], strict=True))
+
+
+def _bound(insert: Any, form: store.RewriteForm) -> dict[str, tuple[int, Any]]:
+    """Each column of the one edge's tuple in {vals}: its place in the tuple and value."""
+    (values,) = insert.params["vals"]
+    columns = [column for column, _type in store._REWRITE_COLUMNS[form]]
+    return {c: (n, v) for n, (c, v) in enumerate(zip(columns, values, strict=True), 1)}
+
+
 async def test_a_rewrite_before_the_versions_gate_keeps_the_stored_lineage_columns() -> None:
     """Fails when a rewrite made while the versions gate is closed writes the said time,
     speaker, person keys or scope of the caller's edge, which holds none then: a placed
     edge's would be lost, where an older build's rewrite keeps the stored ones."""
     kept, wrote = await _rewrite_insert(), await _rewrite_insert(form="lineage")
-    width = len(store._REWRITTEN)
-    lineage = [f"tupleElement(v, {width + n})" for n in range(1, len(store._LINEAGE) + 1)]
-    assert len(kept.params["vals"][0]) == width
-    assert not any(column in _outer_list(kept.sql) for column in lineage)
-    assert len(wrote.params["vals"][0]) == len(store._REWRITE_COLUMNS["lineage"])
-    assert wrote.params["vals"][0][width + 1 : width + 3] == ("Ana", ["k-ana"])
-    assert all(column in _outer_list(wrote.sql) for column in lineage)
+    lineage = [column for column, _type in store._LINEAGE]
+    assert lineage == ["said_at", "speaker", "speaker_keys", "scope"]
+    assert not set(lineage) & set(_bound(kept, "plain"))
+    assert all(_outer_values(kept.sql)[column] == column for column in lineage)
+    bound = _bound(wrote, "lineage")
+    assert (bound["speaker"][1], bound["speaker_keys"][1]) == ("Ana", ["k-ana"])
+    outer = _outer_values(wrote.sql)
+    assert all(outer[c] == f"tupleElement(v, {bound[c][0]})" for c in lineage)
+
+
+@pytest.mark.parametrize("form", ["plain", "lineage"])
+async def test_a_re_mine_keeps_what_the_rows_own_edge_supports(form: store.RewriteForm) -> None:
+    """Fails when a rewrite other than a placement's replaces the versions and stance of
+    the row's own edge, which only a placement or a pin sets; or keeps those of an earlier
+    incarnation's edge, so a decision written again over a deleted one reads its document
+    as one of several sources, supporting a version of the gone row."""
+    insert = await _rewrite_insert(form=form)
+    bound, outer = _bound(insert, form), _outer_values(insert.sql)
+    assert bound["memory_id"][0] == 1
+    for column in ("record_ids", "stance"):
+        fresh = f"tupleElement(v, {bound[column][0]})"
+        assert outer[column] == f"if(memory_id = tupleElement(v, 1), {column}, {fresh})"
+    assert (bound["record_ids"][1], bound["stance"][1]) == (["v2"], "changes")
 
 
 async def test_a_placements_rewrite_writes_the_versions_and_stance_it_names() -> None:
     """Fails when a placement's rewrite of this document's stored edge keeps the versions
     and stance it stored: the edge would go on naming the version the document no longer
     states, so the retire step keeps that version and the next mining places the change
-    again; or when a re-mine's rewrite replaces them."""
-    kept, wrote = await _rewrite_insert(form="lineage"), await _rewrite_insert(form="placed")
-    width = len(store._REWRITE_COLUMNS["lineage"])
-    support = [f"tupleElement(v, {width + n})" for n in (1, 2)]
-    assert len(kept.params["vals"][0]) == width
-    assert not any(column in _outer_list(kept.sql) for column in support)
-    assert wrote.params["vals"][0][width:] == (["v2"], "changes")
-    assert all(column in _outer_list(wrote.sql) for column in support)
+    again."""
+    wrote = await _rewrite_insert(form="placed")
+    bound, outer = _bound(wrote, "placed"), _outer_values(wrote.sql)
+    for column in ("record_ids", "stance"):
+        assert outer[column] == f"tupleElement(v, {bound[column][0]})"
+    assert (bound["record_ids"][1], bound["stance"][1]) == (["v2"], "changes")

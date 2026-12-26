@@ -35,7 +35,11 @@ most 600 characters), the support check's flags, and the edge's `state`, `cause`
 serve "the decisions of a document" and "the edge of a row". The columns of a decision's
 versions, `said_at`, `speaker` and `speaker_keys`, `record_ids`, `scope` and `stance`
 ([versions and their sources](#versions-and-their-sources)), are written by the extractor
-([versions and scopes](#versions-and-scopes)) and copied by every rewrite.
+([versions and scopes](#versions-and-scopes)). A re-mine's rewrite writes `said_at`,
+`speaker`, `speaker_keys` and `scope` once every live server keeps one record per mined
+decision, and keeps the stored ones before then. It keeps the stored `record_ids` and
+`stance`, which only a placement or a version write's pin sets, except over an earlier
+incarnation's edge, whose versions and stance are of a row that is gone.
 
 | State     | Meaning                                                                                                                 |
 | --------- | ----------------------------------------------------------------------------------------------------------------------- |

@@ -214,6 +214,8 @@ async def test_a_history_version_keeps_the_ordinal_and_is_stitched_by_said_time(
     assert closed.fields["owner"].value == "Ben Ode"
     assert closed.fields["decision_maker_basis"].value == "stated"
     assert closed.valid_at == _at(2) and closed.valid_to == _at(3)
+    # Stored as the current version's record is, with no memory id.
+    assert closed.memory_id is None
     (changes,) = reads.restamps
     assert changes["v1"].valid_to == _at(2).replace(tzinfo=None)
     assert changes["v1"].read_version == 101

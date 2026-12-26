@@ -194,11 +194,12 @@ async def record_mined(
     mined decision) rewrites a stored edge's lineage columns too, which it keeps
     otherwise. The `placed` form (a placement's edges, which name the version they
     support) rewrites those and a stored edge's versions and stance, so a document that
-    now states a decision otherwise supports its change alone. An edge at another address
-    is never touched. Answers the fresh edges whose rewrite did not land: the stored edge
-    moved since the read (an erasure stamp, which stays, or another writer's rewrite); a
-    stored edge `edge_wanted` keeps is neither written nor answered. Raises what a read or
-    a write raises."""
+    now states a decision otherwise supports its change alone; another form rewrites them
+    only on an earlier incarnation's edge, which supports none of the row's versions. An
+    edge at another address is never touched. Answers the fresh edges whose rewrite did
+    not land: the stored edge moved since the read (an erasure stamp, which stays, or
+    another writer's rewrite); a stored edge `edge_wanted` keeps is neither written nor
+    answered. Raises what a read or a write raises."""
     if not mined:
         return []
     stored = await store.edges_of_decisions(org, [fresh.key for _row, fresh in mined])

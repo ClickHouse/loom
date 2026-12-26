@@ -22481,14 +22481,18 @@ in ClickHouse as before.
      proposal included, so no edge left live reads the tombstone as a person's delete.
      **Rollback**: the versions, edges and proposals stay; N-1 serves the current version,
      and its next mining of a source of a decision with several sources acts on that
-     decision as on one with a single source. An edge N wrote with origin `email` or
-     `issue` keeps it, and N-1 copies the stored origin onto the decision's rows as it
-     reads it (its models take the value unchecked and serialize
-     it as stored), so its answers name an origin its wire model does not list: a typed
-     SDK of N-1 refuses such a row, N-1's dashboard has no words for it and does not
-     render the decision's panel, and N-1's review queue, which lists meeting and chat
-     decisions, leaves the decision out. Roll forward to read those decisions again;
-     nothing stored is lost.
+     decision as on one with a single source. N-1's world-time `memory.record.query`
+     reads as applying at `as_of` the record first written last among those started by
+     then, and serves it only while its interval holds: a version N placed in a
+     decision's history was written after the versions said after it, so from the end
+     of its interval onward, now included, N-1 serves nothing for that decision. An edge
+     N wrote with origin `email` or `issue` keeps it, and N-1 copies the stored origin
+     onto the decision's rows as it reads it (its models take the value unchecked and
+     serialize it as stored), so its answers name an origin its wire model does not
+     list: a typed SDK of N-1 refuses such a row, N-1's dashboard has no words for it and
+     does not render the decision's panel, and N-1's review queue, which lists meeting
+     and chat decisions, leaves the decision out. Roll forward to read those decisions
+     again; nothing stored is lost.
      `tests/integration/test_mixed_version_decision_lineage.py` checks the gate and an
      older rewrite; the mixed-version gate does not check this rule.
 

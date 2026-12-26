@@ -4,6 +4,7 @@ version (`server.memory.app.decision_current.settled_changes`)."""
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -11,10 +12,6 @@ import pytest
 
 from server.core.paths import MIGRATIONS_DIR
 from server.memory.app import decision_current
-
-# The gate as the module defines it, taken before the unit conftest replaces it for every
-# test; it reads the people marks and the fleet through the module at call time.
-from server.memory.app.decision_gates import versions_ready as _VERSIONS_READY
 from server.memory.app.records import UNSET
 from server.memory.domain import decision_versions as dv
 from server.memory.domain.decision_versions import VersionStamp
@@ -220,12 +217,16 @@ def test_the_versions_gate_names_its_comment_only_migration() -> None:
 
 
 async def test_the_versions_gate_waits_for_the_people_marks_and_its_own(
+    _decision_marks_unset: tuple[Callable[[], Awaitable[bool]], ...],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a placement is open while a live server runs below the versions mark or
     before the people marks hold."""
     from server.core import instances
     from server.memory.app import decision_gates
+
+    # The real gate, which reads the people marks and the fleet through the module.
+    versions_ready = _decision_marks_unset[4]
 
     for people_held, marked, want in (
         (False, True, False),
@@ -241,4 +242,4 @@ async def test_the_versions_gate_waits_for_the_people_marks_and_its_own(
 
         monkeypatch.setattr(decision_gates, "people_ready", people)
         monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
-        assert await _VERSIONS_READY() is want, (people_held, marked)
+        assert await versions_ready() is want, (people_held, marked)

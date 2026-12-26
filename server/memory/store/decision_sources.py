@@ -549,9 +549,7 @@ async def _delete_keys(org: str, edges: Sequence[LineageEdge], ch: _CHClient) ->
 
 
 # The columns a rewrite takes from the caller's edge, with their types: one tuple per
-# edge in {vals}, in this order. The rest are the stored head's, `stance` and `record_ids`
-# among them: a re-mine keeps what its edge supports, which only a placement (`_SUPPORT`)
-# or a version write's pin (`pin_edges`) sets.
+# edge in {vals}, in this order. The rest are the stored head's.
 _REWRITTEN: Final = (
     ("memory_id", "UUID"),
     ("source_name", "String"),
@@ -580,32 +578,44 @@ _LINEAGE: Final = (
     ("speaker_keys", "Array(String)"),
     ("scope", "String"),
 )
-# A placement's rewrite also names what its edge supports: the version and its stance.
+# What an edge supports: the versions and its stance. A placement's rewrite writes the
+# caller's. Any other keeps the stored head's when the head names the caller's row, since
+# a re-mine keeps what its edge supports, which only a placement or a version write's pin
+# (`pin_edges`) sets; over an earlier incarnation's edge it writes the caller's, as that
+# edge's versions and stance are of a row that is gone.
 _SUPPORT: Final = (("record_ids", "Array(String)"), ("stance", "String"))
 
 
-def _values_rewrite(columns: Sequence[tuple[str, str]]) -> str:
-    """The rewrite of each head from its edge's tuple of `columns` in {vals}. `v` is the
+def _values_rewrite(columns: Sequence[tuple[str, str]], *, placed: bool) -> str:
+    """The rewrite of each head from its edge's tuple of `columns` in {vals}; without
+    `placed`, a head naming the edge's row keeps what it supports (`_SUPPORT`). `v` is the
     edge's tuple, picked in the inner read beside `i`, so {vals} is bound once."""
     at = {column: n for n, (column, _type) in enumerate(columns, 1)}
     row = f", arrayElement({{vals:Array(Tuple({', '.join(t for _, t in columns)}))}}, i) AS v"
-    values = {
-        **{column: f"tupleElement(v, {n})" for column, n in at.items()},
-        "changed_at": f"if(state != tupleElement(v, {at['state']}), now64(3), changed_at)",
+    values = {column: f"tupleElement(v, {n})" for column, n in at.items()}
+    if not placed:
+        own = f"memory_id = {values['memory_id']}"
+        values |= {column: f"if({own}, {column}, {values[column]})" for column, _ in _SUPPORT}
+    values |= {
+        "changed_at": f"if(state != {values['state']}, now64(3), changed_at)",
         "version": "version + 1",
     }
     return _rewrite_sql(values, row=row)
 
 
 # What a rewrite takes from the caller's edge: `plain`, the columns every build writes;
-# `lineage`, those and the lineage columns; `placed`, those and what the edge supports.
+# `lineage`, those and the lineage columns; `placed`, those and what the edge supports,
+# which every form binds (`_SUPPORT`).
 RewriteForm = Literal["plain", "lineage", "placed"]
 _REWRITE_COLUMNS: Final[Mapping[RewriteForm, tuple[tuple[str, str], ...]]] = {
-    "plain": _REWRITTEN,
-    "lineage": _REWRITTEN + _LINEAGE,
+    "plain": _REWRITTEN + _SUPPORT,
+    "lineage": _REWRITTEN + _LINEAGE + _SUPPORT,
     "placed": _REWRITTEN + _LINEAGE + _SUPPORT,
 }
-_REWRITES: Final = {form: _values_rewrite(c) for form, c in _REWRITE_COLUMNS.items()}
+_REWRITES: Final = {
+    form: _values_rewrite(columns, placed=form == "placed")
+    for form, columns in _REWRITE_COLUMNS.items()
+}
 _REWRITE_BACK: Final = f"""SELECT {_KEY_COLUMNS}, version, memory_id, state, cause, doc_revision,
     pass_id
     FROM loom.decision_sources FINAL
@@ -640,9 +650,11 @@ async def rewrite_edges(
     (every live server keeps one record per mined decision) also writes the edge's said
     time, speaker, person keys and scope, which the stored head keeps otherwise; the
     `placed` form (a placement's edge, made only then) writes those and the versions the
-    edge supports and its stance. Answers the edges whose rewrite did not land: the head
-    moved since its read (an erasure stamp, or another writer's rewrite). The address is
-    the sort key and is never rewritten: an edge at another address is another row."""
+    edge supports and its stance, which another form writes only over an earlier
+    incarnation's edge (a head naming another row). Answers the edges whose rewrite did
+    not land: the head moved since its read (an erasure stamp, or another writer's
+    rewrite). The address is the sort key and is never rewritten: an edge at another
+    address is another row."""
     if not pairs:
         return []
     if any(over <= 0 for _edge, over in pairs):

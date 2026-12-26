@@ -2639,9 +2639,9 @@ async def _reconcile(
                 section,
                 texts,
                 state,
-                still,
-                dry_run,
-                names,
+                still=still,
+                dry_run=dry_run,
+                names=names,
             )
         if same and not stale_row:
             return await _unchanged(rec, row, t, dry_run=dry_run, frozen=bool(frozen))
@@ -2760,6 +2760,7 @@ async def _a_source(
     section: str,
     texts: list[str],
     state: _Kept,
+    *,
     still: bool | None,
     dry_run: bool,
     names: list[str],
