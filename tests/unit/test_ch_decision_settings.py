@@ -227,6 +227,7 @@ from server.knowledge.store import group_members as identity_groups
 from server.knowledge.store import mirrors as knowledge_mirrors
 from server.knowledge.store import org_identity as org_identity_store
 from server.knowledge.store import rolling as rolling_store
+from server.knowledge.store import screen_terms as screen_terms_store
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.ingestions import Lane
 
@@ -2207,6 +2208,19 @@ async def _duplicate_preview(client: _SettingsRecorder) -> None:
     assert not ch.sequential_reads_active()
 
 
+async def _screen_term_reads(client: _SettingsRecorder) -> None:
+    """The reads of an org's outbound screen terms, which decide what an answer for a
+    shared audience may carry: the screen's probe and load (`outbound_screen.held`) and a
+    page of the list. Each reads at sequential consistency too, so a change through one
+    replica applies to the next screen on another."""
+    recorder: Any = client
+    await screen_terms_store.probe("acme", ch=recorder)
+    await screen_terms_store.load("acme", 10, ch=recorder)
+    await screen_terms_store.page("acme", after="", limit=10, contains="x", ch=recorder)
+    assert len(client.sent) == 3
+    assert all(sent.get("select_sequential_consistency") == 1 for _, sent in client.sent)
+
+
 # An agent's change of an assignment over MCP, which keeps the digest the source holds.
 _ASSIGNMENT = KnowledgeSourceWorkerAssignInput(
     org="acme",
@@ -2268,6 +2282,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "speaker people-field decisions": _speaker_people_fields,
     "speaker upstream person keys": _speaker_upstream_keys,
     "speaker kept decisions": _speaker_kept_decisions,
+    "outbound screen term reads": _screen_term_reads,
     "speaker release runner": _speaker_release,
     "speaker selection": _speaker_selection,
     "speaker decisions below a head": _speaker_quoting_below,

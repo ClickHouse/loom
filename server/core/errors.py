@@ -2297,9 +2297,10 @@ class OverloadedError(LoomServerError):
     `due` or `evidence`, a person erasure (`erasure.request`, scope `speaker`) whose
     preview record holds a derived document, memory or shadow row, a
     group consent (`delegation.admin_consent.set`) or a member's opt-out of one
-    (`delegation.revoke`), and a `learnings.review` promote of a proposed live operation,
-    which a later build approves; a live source's add, rotate or remove while another change of
-    the namespace's live sources holds their claim (`retry_after_s` 1; nothing was
+    (`delegation.revoke`), a `content.screen_terms.set` while a live replica lacks the
+    outbound screen's terms table, and a `learnings.review` promote of a proposed live
+    operation, which a later build approves; a live source's add, rotate or remove while
+    another change of the namespace's live sources holds their claim (`retry_after_s` 1; nothing was
     written); an archive import
     while the org already runs `knowledge_source_archive_jobs_max_per_org` jobs (`reason: "busy"`,
     `retry_after_s` 60; nothing was written); an archive import's undo while a document
@@ -2676,6 +2677,11 @@ class BackendUnavailableError(LoomServerError):
     "audience_directory_unread"` and `retryable: true` when the namespace directory or the
     repositories' audience grants, which decide the repositories the audience reads, could
     not be read: nothing was served, so resend the read.
+
+    `content.screen` answers it with `reason: "screen_unavailable"` and a 5 s wait when
+    the outbound screen could not run: the org's terms could not be read, they are more
+    than `outbound_screen_terms_max`, the screen outlasted `outbound_screen_timeout_ms`,
+    or the classifier gave no clear verdict. Post nothing; resend, or ask an org admin.
 
     The router sends the code without raising this class; on an operator change it means
     the change may have been made.

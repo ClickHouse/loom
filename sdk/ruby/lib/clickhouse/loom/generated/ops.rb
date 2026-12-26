@@ -53,7 +53,7 @@ module ClickHouse
         "code.edit_context" => OpSpec.new("code.edit_context", "code", "edit_context", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set include_lessons lesson_namespaces org namespace agent user_id consumer name flow_to clues names source_mode include_related_source at_commit diff token_budget include_per_item].freeze, [].freeze),
         "code.enclosing" => OpSpec.new("code.enclosing", "code", "enclosing", true, true, "viewer", "stable", %w[audience reply_chars reply_offset reply_item_offset reply_set include_lessons lesson_namespaces org namespace agent user_id consumer locations include_body token_budget neighbours neighbour_k include_per_item].freeze, %w[locations].freeze),
         "code.examples" => OpSpec.new("code.examples", "code", "examples", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace agent user_id consumer name symbol_id top_k include_per_item].freeze, [].freeze),
-        "code.files" => OpSpec.new("code.files", "code", "files", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace agent user_id consumer glob stem path_prefix limit include_per_item].freeze, [].freeze),
+        "code.files" => OpSpec.new("code.files", "code", "files", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace agent user_id consumer glob stem path_prefix limit include_declarations include_per_item].freeze, [].freeze),
         "code.first_build" => OpSpec.new("code.first_build", "code", "first_build", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace agent user_id consumer sha pr_number include_per_item].freeze, [].freeze),
         "code.grep" => OpSpec.new("code.grep", "code", "grep", true, true, "viewer", "stable", %w[audience reply_chars reply_offset reply_item_offset reply_set include_lessons lesson_namespaces focus_paths org namespace agent user_id consumer pattern prioritize_patterns regex related_on_miss related_on_prefix include_dependencies case_sensitive context_lines prefer_complete_context path_prefix cursor exclude_unit_ids mode include_body limit path_globs exclude_globs langs namespaces repo_group neighbours neighbour_k deadline_ms lead at_commit include_per_item].freeze, %w[pattern].freeze),
         "code.history" => OpSpec.new("code.history", "code", "history", true, true, "viewer", "stable", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace agent user_id consumer name symbol_id path numbers limit offset reviews_per_pr include_per_item].freeze, [].freeze),
@@ -118,6 +118,9 @@ module ClickHouse
         "connection.disconnect" => OpSpec.new("connection.disconnect", "connection", "disconnect", true, false, "viewer", "experimental", %w[org kind].freeze, %w[org kind].freeze),
         "connection.list" => OpSpec.new("connection.list", "connection", "list", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org].freeze, %w[org].freeze),
         "consolidations.list" => OpSpec.new("consolidations.list", "consolidations", "list", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace agent user_id session_id run_id limit].freeze, %w[org namespace].freeze),
+        "content.screen" => OpSpec.new("content.screen", "content", "screen", true, true, "viewer", "experimental", %w[reply_chars org namespace text destination].freeze, %w[org namespace text].freeze),
+        "content.screen_terms.list" => OpSpec.new("content.screen_terms.list", "content", "screen_terms_list", true, false, "org_admin", "experimental", %w[org after limit contains].freeze, %w[org].freeze),
+        "content.screen_terms.set" => OpSpec.new("content.screen_terms.set", "content", "screen_terms_set", true, false, "org_admin", "experimental", %w[org add remove detectors].freeze, %w[org].freeze),
         "context.fetch" => OpSpec.new("context.fetch", "context", "fetch", true, true, "viewer", "experimental", %w[audience reply_chars org namespace agent user_id session_id run_id blob_key offset limit pattern context_lines include_per_item].freeze, %w[org namespace agent blob_key].freeze),
         "context.offload" => OpSpec.new("context.offload", "context", "offload", true, false, "writer", "experimental", %w[audience org namespace agent user_id session_id run_id content blob_key content_type summary ttl_seconds include_per_item].freeze, %w[org namespace agent content].freeze),
         "context.pack" => OpSpec.new("context.pack", "context", "pack", true, true, "viewer", "stable", %w[audience reply_chars org namespace agent user_id session_id run_id query situation procedure_explore_rate token_budget top_k exclude_keys read_scope namespace_scope mode startup_pins_only include_knowledge include_conversations history_cue include_runs runs_limit include_chunks section_token_budgets block_order session_block only_sections include_decisions reviewed_only deadline_ms scoped_ended_since attention_slot include_vocabulary vocabulary_seen vocabulary_query vocabulary_manifest include_per_item].freeze, %w[org namespace agent].freeze),
@@ -1808,6 +1811,30 @@ module ClickHouse
         # Required: org, namespace.
         def list(body = nil, request_options: nil, **fields)
           call_op("consolidations.list", body, fields, request_options)
+        end
+      end
+
+      # The `content.*` operations.
+      class ContentOps < OpGroup
+        # `content.screen` (viewer, read-only, experimental).
+        # Check text a host is about to post where more people than the caller read it: what to
+        # Required: org, namespace, text.
+        def screen(body = nil, request_options: nil, **fields)
+          call_op("content.screen", body, fields, request_options)
+        end
+
+        # `content.screen_terms.list` (org_admin, Idempotency-Key, experimental).
+        # List the org's outbound screen terms by id, a page at a time, with each detector's
+        # Required: org.
+        def screen_terms_list(body = nil, request_options: nil, **fields)
+          call_op("content.screen_terms.list", body, fields, request_options)
+        end
+
+        # `content.screen_terms.set` (org_admin, Idempotency-Key, experimental).
+        # Change the org's outbound screen terms and each detector's action: add a term, give
+        # Required: org.
+        def screen_terms_set(body = nil, request_options: nil, **fields)
+          call_op("content.screen_terms.set", body, fields, request_options)
         end
       end
 
@@ -5447,6 +5474,7 @@ module ClickHouse
         "conflicts" => ConflictsOps,
         "connection" => ConnectionOps,
         "consolidations" => ConsolidationsOps,
+        "content" => ContentOps,
         "context" => ContextOps,
         "conversation" => ConversationOps,
         "cost" => CostOps,
@@ -5546,6 +5574,10 @@ module ClickHouse
 
         def consolidations
           op_group("consolidations")
+        end
+
+        def content
+          op_group("content")
         end
 
         def context

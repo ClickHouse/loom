@@ -197,6 +197,8 @@ _audit_notes_unchecked: Any = None
 _audit_receipts_sealed: Any = None
 _compliance_exports: Any = None
 _security_canary_checks: Any = None
+_outbound_screen_verdicts: Any = None
+_outbound_screen_unavailable: Any = None
 _compliance_export_bytes: Any = None
 _compliance_export_duration: Any = None
 _auth_refusals: Any = None
@@ -1631,6 +1633,7 @@ def _init_audit_instruments(meter: Any) -> None:
     _init_audit_chain_instruments(meter)
     _init_compliance_instruments(meter)
     _init_security_canary_instruments(meter)
+    _init_outbound_screen_instruments(meter)
 
 
 def _init_audit_chain_instruments(meter: Any) -> None:
@@ -1664,6 +1667,24 @@ def _init_security_canary_instruments(meter: Any) -> None:
         name="loom.security_canary.checks",
         description="Security canary checks by check and result: pass, fail or not_run (the "
         "check could not run: no answer, a server error, the round's deadline or request cap)",
+        unit="1",
+    )
+
+
+def _init_outbound_screen_instruments(meter: Any) -> None:
+    """The outbound screen's counters: its verdicts and the screens that could not run."""
+    global _outbound_screen_verdicts, _outbound_screen_unavailable
+    _outbound_screen_verdicts = meter.create_counter(
+        name="loom.outbound_screen.verdicts",
+        description="Outbound screens of text bound for an audience wider than its asker, by "
+        "verdict (pass, redact, block) and span kind (email, phone, card, term, classifier; "
+        "none for a pass), once per distinct kind a screen found",
+        unit="1",
+    )
+    _outbound_screen_unavailable = meter.create_counter(
+        name="loom.outbound_screen.unavailable",
+        description="Outbound screens that could not run, so their text was withheld, by "
+        "reason (load, over_limit, timeout, classifier, too_long)",
         unit="1",
     )
 
@@ -2164,8 +2185,8 @@ def _init_assistant_instruments(meter: Any) -> None:
         name="loom.assistant.charts_dropped",
         description=(
             "Charts native assistant answers declared and left out, by reason (unknown_receipt,"
-            " missing_column, non_numeric, too_many_points, too_many_series, too_many_charts"
-            " or rows_cut)"
+            " missing_column, non_numeric, too_many_points, too_many_series, too_many_charts,"
+            " rows_cut or screened)"
         ),
         unit="1",
     )
@@ -3243,6 +3264,28 @@ def record_security_canary_check(check: str, result: str) -> None:
     try:
         if _security_canary_checks is not None:
             _security_canary_checks.add(1, attributes={"check": check, "result": result})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_outbound_screen_verdict(verdict: str, kinds: Sequence[str]) -> None:
+    """One outbound screen's verdict: one tick of `loom.outbound_screen.verdicts` per
+    span kind it found, `kinds` each named once (`none` for a pass). No org, never a term.
+    Never raises."""
+    try:
+        if _outbound_screen_verdicts is not None:
+            for kind in kinds:
+                _outbound_screen_verdicts.add(1, attributes={"verdict": verdict, "kind": kind})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_outbound_screen_unavailable(reason: str) -> None:
+    """One outbound screen that could not run: `loom.outbound_screen.unavailable`, by its
+    reason. Never raises."""
+    try:
+        if _outbound_screen_unavailable is not None:
+            _outbound_screen_unavailable.add(1, attributes={"reason": reason})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

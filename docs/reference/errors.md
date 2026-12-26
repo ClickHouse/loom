@@ -332,6 +332,8 @@ namespaces the refused write read. The token exchange's other refusals, such as
 | `derivation_pending` | 503 | `BACKEND_UNAVAILABLE` | yes | Retry after `retry_after_s` seconds, or shortly when the body names none. | - |
 | `rate_limiter_unavailable` | 503 | `BACKEND_UNAVAILABLE` | yes | Retry after `retry_after_s` seconds, or shortly when the body names none. | - |
 | `evidence_unavailable` | 503 | `BACKEND_UNAVAILABLE` | yes | Retry after `retry_after_s` seconds, or shortly when the body names none. | - |
+| `screen_unavailable` | 503 | `BACKEND_UNAVAILABLE` | yes | Retry after `retry_after_s` seconds, or shortly when the body names none. | - |
+| `screen_text_too_long` | 422 | `VALIDATION_FAILED` | no | Screen the text in parts, or post nothing. | - |
 | `rollout_incomplete` | 503 | `OVERLOADED` | yes | Retry after `retry_after_s` seconds, or shortly when the body names none. | - |
 | `fleet_not_ready` | 409 | `PRECONDITION_FAILED` | no | Set the value once every replica runs this version. | - |
 | `bot_flags_pending` | 503 | `AUTH_UNAVAILABLE` | yes | Retry after `retry_after_s` seconds, or shortly when the body names none. | - |
