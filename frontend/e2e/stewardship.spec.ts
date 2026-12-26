@@ -755,6 +755,8 @@ for (const width of [375, 1280]) {
     await picker.fill("ops");
     await expect(dialog.getByText(/No matching|No eligible/)).toHaveCount(0);
     await expect(dialog.getByText("Loading groups…")).toBeVisible();
+    await picker.fill("group:ops");
+    await expect(dialog.getByText("Loading groups…")).toBeVisible();
     release();
     await expect(dialog.getByRole("option", { name: /group:ops/ })).toBeVisible();
     await expect(dialog.getByText("Loading groups…")).toHaveCount(0);

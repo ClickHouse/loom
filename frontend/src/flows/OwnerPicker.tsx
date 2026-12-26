@@ -116,9 +116,9 @@ export function OwnerPicker({
   }
   const term = (query ?? "").trim().toLowerCase();
   const matches = choices.filter((p) => p.subject.toLowerCase().includes(term));
-  const message = status || (loadingGroups ? "Loading groups…" : "");
   const active = matches.findIndex((item) => item.subject === highlight);
   const group = value.trim().toLowerCase().startsWith("group:");
+  const message = (!group && status) || (loadingGroups ? "Loading groups…" : "");
   const expanded = query !== null && !disabled;
   const open = expanded && matches.length > 0;
   // A second page of people can move a highlighted group down the list.
@@ -227,7 +227,7 @@ export function OwnerPicker({
             </li>
           ))}
       </ul>
-      {expanded && !group && (message || !matches.length) && (
+      {expanded && (message || (!group && !matches.length)) && (
         <p role="status" className="mt-1 text-xs text-text-muted">
           {message ||
             (allowGroup

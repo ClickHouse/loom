@@ -277,8 +277,14 @@ describe("the Stewardship tab", () => {
     await userEvent.type(picker, "ops");
     expect(screen.queryByText(/No matching|No eligible/)).toBeNull();
     expect(screen.getByText("Loading groups…")).toBeVisible();
+    await userEvent.clear(picker);
+    await userEvent.type(picker, "group:ops");
+    expect(screen.getByText("Loading groups…")).toBeVisible();
     await act(async () => land({ ...LIST, items: found ? ITEMS : [] }));
     expect(screen.queryByText("Loading groups…")).toBeNull();
+    expect(screen.queryByText(/No matching|No eligible/)).toBeNull();
+    await userEvent.clear(picker);
+    await userEvent.type(picker, "ops");
     if (found) {
       expect(screen.getByRole("option", { name: /group:ops/ })).toBeVisible();
       expect(screen.queryByText(/No matching|No eligible/)).toBeNull();
