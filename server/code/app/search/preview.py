@@ -21,8 +21,8 @@ from server.core import ch
 from server.core.errors import BackendUnavailableError, LoomServerError, OverloadedError
 from server.observability import degradations
 
-_MAX_FILES = 3
-_MAX_LINES = 3
+_MAX_FILES = 3  # not a setting: the preview's wire shape, which the `bodies` field documents
+_MAX_LINES = 3  # not a setting: the preview's wire shape, which the `bodies` field documents
 _LINE_CHARS = 144
 _MAX_SECONDS = 0.5  # not a setting: the optional verification's share of one search
 _PAGE_RESERVE_MS = 50  # not a setting: leave time for the freshness check
