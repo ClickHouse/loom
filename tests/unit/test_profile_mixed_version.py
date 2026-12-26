@@ -9,7 +9,7 @@ another."""
 from __future__ import annotations
 
 import json
-from types import SimpleNamespace
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -26,6 +26,7 @@ from server.knowledge.app.item_links_write import on_wave
 from server.knowledge.domain import source_profile as profiles
 from server.knowledge.domain.source_profile import SourceProfile
 from server.knowledge.store import source_rules
+from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from server.transport import arg_check
 from tests.unit.source_profile_world import AT, SOURCE, ProfileWorld
@@ -271,7 +272,7 @@ def _older(name: str, model: type[BaseModel], *dropped: str) -> Any:
     """The op `name` as a build whose `model` predates the fields `dropped` reads it."""
     fields: Any = {f: (i.annotation, i) for f, i in model.model_fields.items() if f not in dropped}
     older = create_model(f"Older{model.__name__}", __config__=model.model_config, **fields)
-    return SimpleNamespace(name=name, read_only=False, input_model=older)
+    return replace(OPERATIONS_BY_NAME[name], input_model=older)
 
 
 def test_a_build_before_profiles_writes_nothing_a_profile_call_asks() -> None:
