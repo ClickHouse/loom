@@ -1,6 +1,6 @@
 """The fault gate's client (scripts/gates/testsupport/fault_gate/workload.py): the token
-each request carries, what an answer says when none came, and how long its search check
-waits for a write."""
+each request carries, what an answer says when none came, how long its search check waits
+for a write, and which writes an erasure stops."""
 
 from __future__ import annotations
 
@@ -15,7 +15,8 @@ import httpx
 import pytest
 
 from scripts.gates.testsupport.fault_gate import workload
-from scripts.gates.testsupport.fault_gate.oracle import Write
+from scripts.gates.testsupport.fault_gate.oracle import Erasure, Write
+from scripts.gates.testsupport.fault_gate.schedule import Op
 from scripts.gates.testsupport.fault_gate.workload import Answer, Client, Tokens, Workload
 from tests.unit.clock_fake import ManualClock, idle_time
 
@@ -78,3 +79,16 @@ async def test_the_search_check_gives_a_pending_write_the_orphan_scans_time(
         "request 80 (fg-a/ns-1/k-80) not found by search in 180 s",
         "request 81 (fg-a/ns-1/k-81) not found by search in 60 s",
     ]
+
+
+def test_a_user_erasure_stops_its_users_writes_and_not_the_namespaces_documents(
+    tmp_path: Path,
+) -> None:
+    """A document is stored under no user, so a quiet user erasure leaves document writes
+    going, and a namespace erasure stops them."""
+    load = Workload(7, {"A": "http://a"}, tmp_path)
+    load.ledger.erasures.append(Erasure(1, "user_id", "fg-a", "u-1", math.inf))
+    assert load.blocked(Op("memory.set", "fg-a", "ns-1", "u-1", "s-1", "k-1"))
+    assert not load.blocked(Op("knowledge.upsert", "fg-a", "ns-1", "u-1", "s-1", "k-1"))
+    load.ledger.erasures.append(Erasure(2, "namespace", "fg-a", "ns-1", math.inf))
+    assert load.blocked(Op("knowledge.upsert", "fg-a", "ns-1", "u-1", "s-1", "k-1"))

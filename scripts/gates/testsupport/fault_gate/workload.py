@@ -552,6 +552,9 @@ class Workload:
         from t_stop to t_done)."""
         if op.org in self.stopped_orgs:
             return True
+        user_id, session_id = op.user_id, op.session_id
+        if op.op == "knowledge.upsert":
+            user_id = session_id = "-"  # where `write` stores a document
         probe = Write(
             0,
             op.op,
@@ -559,8 +562,8 @@ class Workload:
             op.namespace,
             op.key,
             agent=AGENT,
-            user_id=op.user_id,
-            session_id=op.session_id,
+            user_id=user_id,
+            session_id=session_id,
         )
         for e in self.ledger.erasures:
             if not e.holds(probe):
