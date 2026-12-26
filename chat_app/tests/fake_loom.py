@@ -17,7 +17,8 @@ answers `health_status`.
 
 The stream's `loom.citations` event echoes what the answer read, as Loom does: the home
 namespace and the namespaces the request's `loom` object named, and the audience it sent,
-lower-cased, with `echo` replacing fields (`ABSENT` drops one) and `coverage`, when set,
+lower-cased, and `history_used` reporting every history message the request sent as read,
+with `echo` replacing fields (`ABSENT` drops one) and `coverage`, when set,
 replacing the fixture's coverage. `/v1/identity.members_in` answers whether every person
 is in `members[group]`, with `members_answer`, when set, sent as the answer instead and
 `members_error` refusing instead.
@@ -88,6 +89,7 @@ class FakeLoom:
         self.token_forms: list[dict[str, str]] = []  # each token request's form
         self.redeem_error: tuple[int, dict[str, Any]] | None = None  # status, body
         self.questions: list[str] = []
+        self.messages: list[list[dict[str, Any]]] = []  # each request's messages, in order
         # The request id, the person acted for and the unmapped person of each request.
         self.headers: list[dict[str, str]] = []
         self.who: dict[str, Any] = {}  # fields replacing whoami's answer
@@ -176,6 +178,7 @@ class FakeLoom:
             self.requests.append(key)
             self.bearers.append(request.headers.get("Authorization", ""))
             self.questions.append(question)
+            self.messages.append(list(body["messages"]))
             self.headers.append(sent)
         if question in self.errors:
             status, detail = self.errors[question]
@@ -186,7 +189,10 @@ class FakeLoom:
                 self.refused[reason] += 1
             status, detail = refusal(reason, run_id)
             return JSONResponse({"detail": detail}, status, {"X-Request-Id": request_id})
-        events = [self._echoed(e, options) for e in _replaced(self.events, "<run_id>", run_id)]
+        read = len(body["messages"]) - 1
+        events = [
+            self._echoed(e, options, read) for e in _replaced(self.events, "<run_id>", run_id)
+        ]
         if question in self.stream_errors:
             events = [events[0], {"error": self.stream_errors[question]}]
         answer = self.answers.get(question)
@@ -196,12 +202,13 @@ class FakeLoom:
             headers={"X-Request-Id": request_id},
         )
 
-    def _echoed(self, event: Any, options: dict[str, Any]) -> Any:
+    def _echoed(self, event: Any, options: dict[str, Any], read: int) -> Any:
         if not isinstance(event, dict) or event.get("object") != "loom.citations":
             return event
         echo: dict[str, Any] = {
             "namespaces_read": ["handbook", *(options.get("namespaces") or [])],
             "namespaces_unread_count": 0,
+            "history_used": {"read": read, "left_out": 0, "cut": 0},
         }
         if options.get("audience") is not None:
             echo["audience"] = str(options["audience"]).strip().lower()

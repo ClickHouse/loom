@@ -87,6 +87,9 @@ class Rendered:
     text: str
     vars: Mapping[str, str]
     omitted: int = 0
+    # Nodes of other entries put before the entry's own, such as an answer's delivery
+    # header and late-reply line.
+    header: tuple[Node, ...] = ()
     _: KW_ONLY
     # Not kept on the instance and without a default, so `dataclasses.replace` refuses a
     # call that does not pass it again.

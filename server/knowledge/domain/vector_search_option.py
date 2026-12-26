@@ -166,6 +166,11 @@ DETAIL: Final[Mapping[str, str]] = {
     vi.RECALL_CHECK_FAILED: (
         "The recall check measured {recall} (needs {floor}); {serving} keeps serving."
     ),
+    vi.MATERIALIZE_FAILED: (
+        "ClickHouse could not build the graph: the mutation that builds it was killed or "
+        "still failed an hour after it was created (system.mutations says why); {serving} "
+        "keeps serving. Setting {configured} again builds the graph again."
+    ),
     vi.DELETES_UNAPPLIED: _DELETES_LEFT + "{serving} keeps serving.",
     vi.QUEUED: (
         "The build waits for a free slot under {limit}. It starts on its own, oldest "
@@ -213,10 +218,11 @@ HELD_UNNAMED: Final = (
     "The build is held: its loaded bytes would pass the vector index memory budget; "
     "{serving} serves until memory is freed or the budget is raised."
 )
-# A held build whose graphs fit again, behind a bound on the builds in flight.
+# A held build whose graphs fit again, behind a bound on the builds in flight: it filled
+# its staging table, and waits to build its graphs there or to check their recall.
 HELD_FOR_SLOT: Final = (
-    "The build's graphs fit the vector index memory budget, and its recall check waits "
-    "for a free slot under {limit}; {serving} serves until it is ready."
+    "The build's graphs fit the vector index memory budget, and it waits for a free slot "
+    "under {limit} to build them or check their recall; {serving} serves until it is ready."
 )
 _SLOT_SETTINGS: Final = frozenset({VECTOR_BUILDS_SETTING, VECTOR_ORG_BUILDS_SETTING})
 _METHOD_KEYS: Final = ("serving", "configured")
@@ -386,6 +392,26 @@ def _failed(index: vi.IndexState) -> bool:
     )
 
 
+def _held(index: vi.IndexState) -> bool:
+    """Whether the build row says the build of the newest reset is held for the memory
+    budget. A held row of an older reset is begun again by the next pass."""
+    return index.held() and index.detail.get("reset") == index.reset
+
+
+def failed_reason(index: vi.IndexState) -> str:
+    """Why the build of the newest reset failed, as its row names it, one of
+    `vi.GRAPH_FAIL_REASONS`; '' when it did not fail or names none of them."""
+    reason = str(index.detail.get("reason") or "")
+    return reason if _failed(index) and reason in vi.GRAPH_FAIL_REASONS else ""
+
+
+def rebuild_reason(index: vi.IndexState) -> str:
+    """Why a rebuild whose searches still read the graph it is to replace has not
+    replaced it: held for the memory budget (`vi.HELD`), or failed (`failed_reason`);
+    '' while it is under way."""
+    return vi.HELD if _held(index) else failed_reason(index)
+
+
 def graph_ready(index: vi.IndexState, *, model: str, width: int) -> bool:
     """Whether the build row says the graph of the newest reset, `model` and `width` is
     built: the graph a search reads."""
@@ -406,15 +432,13 @@ def not_serving(
         return ""
     if index.reset_pending:
         return REASON_ERASURE
-    if index.held() and index.detail.get("reset") == index.reset:
-        # A held row of an older reset is begun again by the next pass.
+    if _held(index):
         return vi.HELD
     if index.build == vi.QUEUED:
         # A queued row names no reset: it waits for a slot whichever reset is newest.
         return vi.QUEUED
     if _failed(index):
-        reason = str(index.detail.get("reason") or "")
-        return reason if reason == vi.RECALL_CHECK_FAILED else vi.SKIP_BUILDING
+        return failed_reason(index) or vi.SKIP_BUILDING
     if not fleet_ready or (
         index.build == vi.READY and below_age_ms is not None and index.build_age_ms >= below_age_ms
     ):

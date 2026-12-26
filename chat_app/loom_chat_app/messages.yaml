@@ -94,6 +94,11 @@
   visibility: private
   template:
     - text: "Your message is over 20,000 characters; send the relevant part."
+- id: question_empty
+  trigger: The question has no text once the app's mention is removed
+  visibility: private
+  template:
+    - text: "Write your question in the same message as the mention."
 - id: busy
   trigger: The question waited for an answer slot longer than limits.queue_wait_s
   visibility: private
@@ -163,3 +168,38 @@
   visibility: private
   template:
     - text: "Only the person who asked can stop this answer."
+- id: queued_note
+  trigger: A question while the asker's earlier answer in the thread still runs; it is answered after that one, privately to the asker under delivery to the asker
+  visibility: thread
+  template:
+    - text: "I'll answer this after the current question."
+- id: dm_cap
+  trigger: A message in a thread of a direct conversation past threads.dm_message_cap human messages, in place of an answer
+  visibility: thread
+  template:
+    - text: "This chat is long; start a new chat to ask more."
+- id: dm_header
+  trigger: An answer delivered to the asker's direct conversation starts with the question it answers and a link to it
+  visibility: dm
+  template:
+    - text: "> {question}"
+    - markdown: "[Original message]({link})"
+  example:
+    question: "When are deploys frozen?"
+    link: "https://chat.example.com/archives/C0123456789/p1714813200000100"
+- id: late_reply
+  trigger: An answer posted past ui.late_reply_after_s starts with this line when 2 to 100 messages were posted since its question
+  visibility: thread
+  template:
+    - context: "{n} messages were posted since you asked."
+  example: { n: "3" }
+- id: late_reply_one
+  trigger: An answer posted past ui.late_reply_after_s starts with this line when one message was posted since its question
+  visibility: thread
+  template:
+    - context: "1 message was posted since you asked."
+- id: late_reply_many
+  trigger: An answer posted past ui.late_reply_after_s starts with this line when more than 100 messages were posted since its question
+  visibility: thread
+  template:
+    - context: "More than 100 messages were posted since you asked."

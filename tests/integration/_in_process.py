@@ -29,7 +29,10 @@ import uvicorn
 from server.transport.request_scope import HTTPApplication
 from tests.integration._stores import drain, stores
 
-__all__ = ["drain", "listening", "run", "served", "stores"]
+__all__ = ["BASE_URL", "drain", "listening", "run", "served", "stores"]
+
+# The base URL of the client `served` yields.
+BASE_URL = "http://test"
 
 
 @contextlib.asynccontextmanager
@@ -76,7 +79,7 @@ async def served(
     """A client of `_app`, which takes the same arguments."""
     async with _app(monkeypatch, live_hosts=live_hosts, without=without) as app:
         transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        async with httpx.AsyncClient(transport=transport, base_url=BASE_URL) as client:
             yield client
 
 

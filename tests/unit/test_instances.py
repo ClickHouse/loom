@@ -6,8 +6,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import time
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -947,3 +948,39 @@ def test_stale_publish_config_read_does_not_clobber_newer_live_rows(
         assert [r["instance_id"] for r in instances.live_rows()] == ["fresh"]
 
     asyncio.run(_run())
+
+
+def test_the_build_started_when_its_first_live_process_did(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first start of this build among the live rows, read from ClickHouse's UTC string
+    or Postgres's datetime; another build's rows are not this build's change. With no row
+    of this build, no live read (the workers child, a process before its first beat) or a
+    read older than the live window there is no start: the process's own is no change."""
+    monkeypatch.setattr(settings, "build_commit", "abc123")
+    now = datetime.now(UTC)
+    first = (now - timedelta(hours=2)).replace(microsecond=250000)
+    rows = [
+        {"build_commit": "abc123", "started_at": first.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]},
+        {"build_commit": "abc123", "started_at": now - timedelta(hours=1)},
+        {"build_commit": "old999", "started_at": now - timedelta(days=30)},
+        {"build_commit": "abc123", "started_at": None},
+    ]
+    monkeypatch.setattr(instances, "_live", (time.monotonic(), rows))
+    assert instances.build_started_s() == first.timestamp()
+    monkeypatch.setattr(instances, "_live", (time.monotonic(), rows[2:]))
+    assert instances.build_started_s() is None
+    monkeypatch.setattr(instances, "_live", None)
+    assert instances.build_started_s() is None
+    stale = time.monotonic() - instances.live_window_s() - 1
+    monkeypatch.setattr(instances, "_live", (stale, rows))
+    assert instances.build_started_s() is None
+
+
+def test_two_migrations_named_out_of_order_are_refused_before_any_read() -> None:
+    """The read of the processes below two migrations keeps only those below the later
+    one: a caller that names the later one first is refused, with nothing read."""
+    ch = _Ch()
+    with pytest.raises(ValueError, match="comes before"):
+        asyncio.run(instances.read_below_both(ch, 444, 155))
+    assert ch.read == []

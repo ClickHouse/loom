@@ -7,11 +7,12 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+from collections.abc import Callable
 from typing import Any
 
 import pytest
 
-from server.auth import authz, machines
+from server.auth import authz, machines, reach
 from server.core import environment_tier, request_work
 from server.core.errors import LoomServerError
 from server.knowledge.api.models_sources import (
@@ -25,9 +26,12 @@ from server.knowledge.app import sources as app
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.source_controls import TIER_MISMATCH
 from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.store import sources as sources_store
 from server.settings import settings
+from tests.unit.ch_fake import RecordingCH
 from tests.unit.test_knowledge_sources import NS, ORG, _add, _Store
 from tests.unit.test_knowledge_sources import fake as fake  # the fixture
+from tests.unit.test_source_store_tier import OVERRIDE, _assigned, _registration
 
 KEY = (ORG, NS, "design-decks")
 REASON = "staging copy kept for the migration drill"
@@ -249,34 +253,29 @@ def test_a_source_replaced_since_it_was_read_is_not_written(
 
 
 @pytest.mark.parametrize(
-    ("assigned", "worker", "writer"),
+    "registered",
     [
-        (True, False, "insert_assigned_source"),
-        (False, True, "insert_worker_registration"),
-        (False, False, "insert_source"),
+        _assigned,
+        _registration,
+        lambda: KnowledgeSource(org=ORG, namespace=NS, name="docs", kind="gdrive", source_id="s1"),
     ],
+    ids=["assigned", "worker", "native"],
 )
-def test_each_kind_of_row_is_written_by_its_own_writer(
-    monkeypatch: pytest.MonkeyPatch, assigned: bool, worker: bool, writer: str
+def test_each_kind_of_row_is_stored_with_its_tier_and_its_registration(
+    monkeypatch: pytest.MonkeyPatch, registered: Callable[[], KnowledgeSource]
 ) -> None:
-    calls: list[str] = []
-    src = KnowledgeSource(org=ORG, namespace=NS, name="docs", kind="mcp", source_id="s1")
+    """Fails when a tier write sends a row through a writer its kind does not take, which
+    refuses it, or stores it without its tier or its worker's registration."""
+    ch = RecordingCH(strict=False)
+    monkeypatch.setattr(sources_store, "_default_client", lambda: ch)
+    row = dataclasses.replace(registered(), tier="staging", tier_override=OVERRIDE)
 
-    class _Writers:
-        async def insert_assigned_source(self, _row: KnowledgeSource) -> None:
-            calls.append("insert_assigned_source")
+    asyncio.run(source_tiers._write(row))
 
-        async def insert_worker_registration(self, _row: KnowledgeSource) -> None:
-            calls.append("insert_worker_registration")
-
-        async def insert_source(self, _row: KnowledgeSource) -> None:
-            calls.append("insert_source")
-
-    monkeypatch.setattr(source_tiers, "store", _Writers())
-    monkeypatch.setattr(source_tiers.domain, "is_assigned", lambda _s: assigned)
-    monkeypatch.setattr(source_tiers.domain, "is_worker_source", lambda _s: worker)
-    asyncio.run(source_tiers._write(src))
-    assert calls == [writer]
+    (written,) = ch.inserted("loom.knowledge_sources")
+    stored = sources_store._source(written)
+    assert (stored.tier, stored.tier_override, stored.active) == ("staging", OVERRIDE, True)
+    assert stored.worker_history == row.worker_history
 
 
 def test_the_update_audit_row_names_the_tier_change_and_only_then(
@@ -293,6 +292,40 @@ def test_the_update_audit_row_names_the_tier_change_and_only_then(
     assert subject["tier_check"] == "override"
     assert subject["tier_override"]["reason"]["chars"] == len(REASON)
     assert REASON not in json.dumps(subject, default=str)
+
+
+def test_a_request_narrowed_to_an_audience_records_no_override_and_reads_no_reason(
+    fake: _Store, tiers: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an admin's request narrowed to an audience records an override, which
+    an add refuses it, or is answered the reason list and inspect withhold from it."""
+    _added(fake, tier="staging", tier_override_reason=REASON)
+    written = fake.rows[KEY]
+    monkeypatch.setattr(reach, "narrowed", lambda: True)
+
+    out = asyncio.run(app.handle_knowledge_source_update(_update(tier="staging")))
+    assert out.tier_check is not None and out.tier_check.state == "override"
+    assert out.tier_check.override is not None and out.tier_check.override.reason is None
+    e = _refused(
+        app.handle_knowledge_source_update(_update(tier="development", tier_override_reason=REASON))
+    )
+    assert (e.status_code, e.extra["reason"]) == (403, "admin_required")
+    assert fake.rows[KEY] is written
+
+
+def test_a_retired_source_keeps_its_tier_and_drops_its_override() -> None:
+    """Fails when retirement keeps an admin's override reason on the inactive row."""
+    src = KnowledgeSource(
+        org=ORG,
+        namespace=NS,
+        name="docs",
+        kind="gdrive",
+        source_id="s1",
+        tier="staging",
+        tier_override=OVERRIDE,
+    )
+    retired = domain.retired(src, False)
+    assert (retired.active, retired.tier, retired.tier_override) == (False, "staging", "")
 
 
 # ---- list and inspect ----

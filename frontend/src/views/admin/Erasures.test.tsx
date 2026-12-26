@@ -1144,6 +1144,15 @@ describe("ErasuresPanel", () => {
       expect(await screen.findByText("22 documents, 312 turns, 9 decisions, 3 derived records")).toBeInTheDocument();
     });
 
+    it("counts the kept decisions a speaker erasure removed the person from", async () => {
+      const row = { ...SPEAKER_ROW, decisions_person_removed: 2 };
+      vi.mocked(api.listErasures).mockResolvedValueOnce({ rows: [row] });
+      render(<ErasuresPanel />);
+      expect(
+        await screen.findByText("22 documents, 312 turns, 9 decisions, 2 decisions kept with this person removed"),
+      ).toBeInTheDocument();
+    });
+
     it("finds the speaker erasures of one email for an admin", async () => {
       signIn(["writer"], "admin");
       render(<ErasuresPanel />);
@@ -1185,6 +1194,7 @@ describe("ErasuresPanel", () => {
         titles_rewritten: 3,
         titles_kept: 1,
         decisions_purged: 9,
+        decisions_person_removed: 1,
         decisions_outside_scope: 2,
         found_after_preview: 1,
         name_only_not_erased: 2,
@@ -1193,7 +1203,7 @@ describe("ErasuresPanel", () => {
       expect(within(dialog).getByText("Speaker · a person (2 emails, 1 name)")).toBeInTheDocument();
       expect(
         within(dialog).getByText(
-          "22 documents rewritten · 312 turns removed · 3 titles rewritten · 9 decisions deleted",
+          "22 documents rewritten · 312 turns removed · 3 titles rewritten · 9 decisions deleted · 1 decision kept with this person removed",
         ),
       ).toBeInTheDocument();
       expect(within(dialog).getByText("Deleted documents purged")).toBeInTheDocument();

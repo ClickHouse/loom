@@ -256,6 +256,22 @@ async def _not_serving(
     return reason
 
 
+async def _copied(
+    org: str, namespace: str, index: vi.IndexState, *, model: str, indexed: int
+) -> int:
+    """The rows a graph build has copied: none until its drop runs, while both tables may
+    still hold an earlier build's rows; the staging table's from its fill until its swap
+    (`vi.STAGING_PHASES`), while the index table holds only the graph that keeps serving
+    or what writers added since the drop; the index table's, `indexed`, from the swap
+    on."""
+    phase = index.detail.get("phase") if index.detail.get(vi.STAGING) else None
+    if phase == vi.PHASE_DROP:
+        return 0
+    if phase in vi.STAGING_PHASES:
+        return await repo.staged_rows(org, namespace, model=model)
+    return indexed
+
+
 async def _graph(
     org: str, namespace: str, docs: _Documents, state: methods.MethodState
 ) -> dict[str, Any]:
@@ -265,7 +281,8 @@ async def _graph(
     by no search. The graph's own width is the one the table declares."""
     index = docs.index
     disabled = budget.switched_off()
-    parts = await repo.parts(org, namespace, model=str(index.detail.get("model") or docs.model))
+    model = str(index.detail.get("model") or docs.model)
+    parts = await repo.parts(org, namespace, model=model)
     # No build reads the class default: a scope that follows it has its graph still to
     # build, which a set alone begins. A graph the build rows describe is none a search
     # reads, so its build's phase, times and recall are not reported.
@@ -274,6 +291,12 @@ async def _graph(
         reason = rules.REASON_DEFAULT_NOT_BUILT
     else:
         reason = await _not_serving(org, namespace, docs, state, disabled=disabled)
+    serving = methods.class_scan("documents") if reason else vi.HNSW
+    if not reason:
+        # A rebuild whose searches still read the graph it is to replace says why it
+        # has not replaced it: held for the budget, with the setting that holds it, or
+        # failed.
+        reason = rules.rebuild_reason(index)
     phase: methods.MethodPhase = "queued" if follows_default else state.phase
     built = {} if follows_default else index.detail
     ready = not (disabled or follows_default) and rules.graph_ready(
@@ -282,13 +305,16 @@ async def _graph(
     memory_bytes, counted_by = _loaded(index, parts["part_rows"], docs.dims)
     # A row the release before this one wrote as failed for the index cache names none.
     limit = str(index.detail.get(vi.LIMIT) or "") if reason in (vi.QUEUED, vi.HELD) else ""
-    building = phase == "building" and reason not in _NOT_BUILDING
+    progress = None
+    if phase == "building" and reason not in _NOT_BUILDING:
+        copied = await _copied(org, namespace, index, model=model, indexed=parts["n"])
+        progress = rules.progress(copied, docs.rows)
     return {
-        "serving": methods.class_scan("documents") if reason else vi.HNSW,
+        "serving": serving,
         "phase": phase,
         "reason": reason,
         "detail_facts": {"limit": limit, "recall": built.get("checked_recall")},
-        "progress": rules.progress(parts["n"], docs.rows) if building else None,
+        "progress": progress,
         "recall": _recall(built.get("checked_recall")),
         "indexed_rows": parts["n"],
         "dead_share": int(index.detail.get("dead") or 0) / parts["n"] if parts["n"] else 0.0,

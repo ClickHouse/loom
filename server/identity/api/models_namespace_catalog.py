@@ -542,8 +542,9 @@ class _OntologyEntry(BaseModel):
     entity: EntitySpec | None = None
     # entity_type: the entity type this one is a kind of; '' for a top-level type.
     parent_type: str = ""
-    # relation_verb: the rule a relation computed at read follows; null for a relation
-    # links are stored under.
+    # relation_verb: the rule a relation computed at read follows, with no steps for a
+    # rule stored in a form this server cannot read; null for a relation links are stored
+    # under.
     derived: _OntologyDerivedRule | None = None
     # Digest of this namespace's own entry for the term, or 'absent' when it sets nothing;
     # send it as if_match_sha256 to save only over what you read.

@@ -119,6 +119,15 @@ type AnchoredSection = wire.AnchoredSection
 // AnchoredSymbol is a model used by Loom operations.
 type AnchoredSymbol = wire.AnchoredSymbol
 
+// AnswerCitedItem is a model used by Loom operations.
+type AnswerCitedItem = wire.AnswerCitedItem
+
+// AnswerFeedbackItem is a model used by Loom operations.
+type AnswerFeedbackItem = wire.AnswerFeedbackItem
+
+// AnswerLabelItem is a model used by Loom operations.
+type AnswerLabelItem = wire.AnswerLabelItem
+
 // AppendBatchEntry is a model used by Loom operations.
 type AppendBatchEntry = wire.AppendBatchEntry
 
@@ -173,11 +182,20 @@ type AssistantAskInput = wire.AssistantAskInput
 // AssistantAskOutput is the response from assistant.ask.
 type AssistantAskOutput = wire.AssistantAskOutput
 
+// AssistantChart is a model used by Loom operations.
+type AssistantChart = wire.AssistantChart
+
 // AssistantCitation is a model used by Loom operations.
 type AssistantCitation = wire.AssistantCitation
 
 // AssistantCompletion is a model used by Loom operations.
 type AssistantCompletion = wire.AssistantCompletion
+
+// AssistantFeedbackListInput is the request to assistant.feedback.list.
+type AssistantFeedbackListInput = wire.AssistantFeedbackListInput
+
+// AssistantFeedbackListOutput is the response from assistant.feedback.list.
+type AssistantFeedbackListOutput = wire.AssistantFeedbackListOutput
 
 // AssistantFeedbackSubmitInput is the request to assistant.feedback.submit.
 type AssistantFeedbackSubmitInput = wire.AssistantFeedbackSubmitInput
@@ -460,6 +478,9 @@ type ChangedFile = wire.ChangedFile
 
 // CharRange is a model used by Loom operations.
 type CharRange = wire.CharRange
+
+// ChartDropped is a model used by Loom operations.
+type ChartDropped = wire.ChartDropped
 
 // CheckFlagOut is a model used by Loom operations.
 type CheckFlagOut = wire.CheckFlagOut
@@ -1999,6 +2020,9 @@ type DryRun = wire.DryRun
 
 // DryRunWarning is a model used by Loom operations.
 type DryRunWarning = wire.DryRunWarning
+
+// EffectiveLabel is a model used by Loom operations.
+type EffectiveLabel = wire.EffectiveLabel
 
 // EffectiveRetention is a model used by Loom operations.
 type EffectiveRetention = wire.EffectiveRetention
@@ -7898,6 +7922,19 @@ func (s AssistantService) Ask(ctx context.Context, question string, opts ...Opti
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[AssistantAskOutput](s.client, ctx, "assistant.ask", in)
+}
+
+// FeedbackList calls assistant.feedback.list.
+// Use WithInput to supply additional request fields.
+func (s AssistantService) FeedbackList(ctx context.Context, opts ...Option[AssistantFeedbackListInput]) (*AssistantFeedbackListOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[AssistantFeedbackListOutput](s.client, ctx, "assistant.feedback.list", in)
 }
 
 // FeedbackSubmit calls assistant.feedback.submit.
@@ -16040,6 +16077,7 @@ var operationPolicies = map[string]operationPolicy{
 	"admin.users":                            {idempotent: true, readOnly: false, replays: false},
 	"agents.connected":                       {idempotent: true, readOnly: true, replays: true},
 	"assistant.ask":                          {idempotent: false, readOnly: false, replays: false},
+	"assistant.feedback.list":                {idempotent: true, readOnly: false, replays: false},
 	"assistant.feedback.submit":              {idempotent: true, readOnly: false, replays: true},
 	"audit.list":                             {idempotent: true, readOnly: true, replays: true},
 	"audit.reads":                            {idempotent: true, readOnly: true, replays: true},
@@ -16746,7 +16784,7 @@ var pastTimeOperations = map[string]pastTimeOperation{
 // (empty when ignored_args alone tells). A field of each entries item is written
 // entries[].<name>.
 var appliedFieldOperations = map[string][]appliedField{
-	"assistant.ask":                          {{"namespaces", "namespaces_read"}, {"audience", "audience"}},
+	"assistant.ask":                          {{"live", "live"}, {"namespaces", "namespaces_read"}, {"audience", "audience"}},
 	"audit.list":                             {{"document", ""}, {"document_day", ""}, {"document_source", ""}, {"mirror_purges", ""}, {"term_kind", ""}, {"term_name", ""}, {"reply_offset", ""}},
 	"code.bisect_candidates":                 {{"page", ""}, {"audience", "audience"}},
 	"code.context_pack":                      {{"page", ""}, {"reply_offset", ""}, {"audience", "audience"}},
@@ -16827,6 +16865,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"working_memory.replace":                 {{"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}},
 	"working_memory.set":                     {{"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}},
 	"agents.connected":                       {{"reply_offset", ""}},
+	"assistant.feedback.list":                {{"audience", "audience"}},
 	"blacklist.list":                         {{"reply_offset", ""}, {"audience", "audience"}},
 	"calibration.get":                        {{"reply_offset", ""}},
 	"code.agent_sessions":                    {{"reply_offset", ""}},
@@ -17116,4 +17155,14 @@ var appliedFieldOperations = map[string][]appliedField{
 	"tracker.test_signal":                    {{"reply_offset", ""}, {"audience", "audience"}},
 	"working_memory.get":                     {{"reply_offset", ""}, {"audience", "audience"}},
 	"working_memory.render":                  {{"reply_offset", ""}, {"audience", "audience"}},
+}
+
+// Each refusal reason with an error class of its own, by the class's name: an
+// answer whose code is the class's code and whose reason is listed sets Error.Class.
+var reasonClasses = map[string]string{
+	"delegation_required": "DelegationRequired",
+	"derivation_required": "LabelRefused",
+	"derivation_unknown":  "LabelRefused",
+	"derived_from_mirror": "LabelRefused",
+	"label_too_wide":      "LabelRefused",
 }

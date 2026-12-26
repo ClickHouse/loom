@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import functools
 import string
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from importlib import resources
 from types import MappingProxyType
 from typing import Any, Final, Literal
@@ -158,14 +158,20 @@ def words(entry_id: str) -> Mapping[str, str]:
 
 
 def document(
-    entry_id: str, vars: Mapping[str, str], *, place: ir.Place | None = None
+    entry_id: str,
+    vars: Mapping[str, str],
+    *,
+    place: ir.Place | None = None,
+    header: Sequence[ir.Node] = (),
 ) -> ir.Document:
-    """The entry with `vars` filled in, for its own visibility or `place`: an entry seen
-    by the asker alone goes to their direct conversation when the answer does."""
+    """The entry with `vars` filled in, for its own visibility or `place`, after the
+    `header` nodes: an entry seen by the asker alone goes to their direct conversation
+    when the answer does."""
     entry = _entry(entry_id)
     if missing := entry.example.keys() - vars.keys():
         raise InventoryError(f"entry {entry_id} needs {', '.join(sorted(missing))}")
-    nodes: list[ir.Node] = [
+    nodes: list[ir.Node] = [*header]
+    nodes += [
         _NODES[kind](text.format_map(vars))
         for node in entry.template
         for kind, text in node.items()
@@ -177,13 +183,25 @@ def document(
 
 
 def render(
-    adapter: Adapter, entry_id: str, vars: Mapping[str, str], *, place: ir.Place | None = None
+    adapter: Adapter,
+    entry_id: str,
+    vars: Mapping[str, str],
+    *,
+    place: ir.Place | None = None,
+    header: Sequence[ir.Node] = (),
 ) -> ir.Rendered:
-    """The entry as `adapter` posts it, sealed."""
-    doc = document(entry_id, vars, place=place)
+    """The entry as `adapter` posts it, after the `header` nodes, sealed."""
+    doc = document(entry_id, vars, place=place, header=header)
     payload = adapter.render(doc)
     return ir.Rendered(
-        doc.entry, doc.place, payload.body, payload.text, doc.vars, payload.omitted, _sealed=_SEAL
+        doc.entry,
+        doc.place,
+        payload.body,
+        payload.text,
+        doc.vars,
+        payload.omitted,
+        tuple(header),
+        _sealed=_SEAL,
     )
 
 
@@ -204,12 +222,16 @@ async def post_untracked(
 
 
 def preview(
-    adapter_name: str, entry_id: str, vars: Mapping[str, str] | None = None
+    adapter_name: str,
+    entry_id: str,
+    vars: Mapping[str, str] | None = None,
+    *,
+    header: Sequence[ir.Node] = (),
 ) -> dict[str, Any]:
-    """The payload the named adapter posts for the entry: its example's vars, with
-    `vars` in their place."""
+    """The payload the named adapter posts for the entry, after the `header` nodes: its
+    example's vars, with `vars` in their place."""
     example = _entry(entry_id).example
     if unknown := (vars or {}).keys() - example.keys():
         raise InventoryError(f"entry {entry_id} has no var {', '.join(sorted(unknown))}")
-    doc = document(entry_id, {**example, **(vars or {})})
+    doc = document(entry_id, {**example, **(vars or {})}, header=header)
     return dict(adapters.renderer(adapter_name)(doc).body)

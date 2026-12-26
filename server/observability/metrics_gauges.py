@@ -848,6 +848,35 @@ def _register_process_gauges(meter: Any) -> None:
         _register_scan_pool_gauges(meter)
 
 
+def _register_config_changed_gauge(meter: Any) -> None:
+    """When the deployment last changed its build or a live setting: LoomAnswerQualityShift
+    reads a rise in answers that are unsupported or failed a citation or name check only
+    within a day of it. Both inputs are in memory; no store is touched. A process with no
+    live read of the instance rows observes nothing, so its own start never reads as a
+    change."""
+
+    def _config_changed_cb(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        from server.core import instances, runtime_overrides
+
+        build_s = instances.build_started_s()
+        if build_s is None:
+            return []
+        settings_s = runtime_overrides.newest_version_ns(runtime_overrides.SETTING) / 1e9
+        return [Observation(max(build_s, settings_s))]
+
+    meter.create_observable_gauge(
+        name="loom.config.changed_at_seconds",
+        callbacks=[_config_changed_cb],
+        description="Unix time of the last change of the build or of a live setting: the "
+        "first start of this build among the live processes, or the newest settings "
+        "override set or cleared, whichever is later; nothing from a process with no live "
+        "read of the instance rows",
+        unit="s",
+    )
+
+
 def _register_pg_pool_gauges(meter: Any) -> None:
     """This process's Postgres connections (server/core/pg.py): the pool, the sessions
     it opens outside it by class, and the refusals of each with 503 OVERLOADED. A
@@ -2179,6 +2208,7 @@ def register_state_gauges(
         _register_search_leg_gauges(meter, search_leg_probe)
         _register_backlog_gauges(meter, reading)
         _register_process_gauges(meter)
+        _register_config_changed_gauge(meter)
         _register_read_batch_gauges(meter)
         _register_rerank_gauges(meter)
         _register_store_gauges(meter, reading)

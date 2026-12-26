@@ -191,6 +191,8 @@
           "effort",
           "namespaces",
           "audience",
+          "live",
+          "charts",
           "read_timeout_s",
           "request_id",
           "on_behalf_of",
@@ -211,6 +213,8 @@
           "effort",
           "namespaces",
           "audience",
+          "live",
+          "charts",
           "read_timeout_s",
           "request_id",
           "on_behalf_of",
@@ -359,6 +363,10 @@
           "class": "AssistantOps",
           "methods": {
             "ask": [
+              "body",
+              "options"
+            ],
+            "feedback_list": [
               "body",
               "options"
             ],
@@ -5701,6 +5709,7 @@
     "AgentTools",
     "AnswerAlreadyStarted",
     "AssistantAnswer",
+    "AssistantChart",
     "AssistantCitation",
     "AssistantCompletion",
     "AssistantHistoryUsed",
@@ -5715,6 +5724,7 @@
     "BackendUnavailable",
     "CallResult",
     "Capabilities",
+    "ChartDropped",
     "DEFAULT_RETRY_POLICY",
     "Datapack",
     "DelegatedToken",
@@ -5725,6 +5735,7 @@
     "INVALID_RESPONSE_CODE",
     "IdempotentConflict",
     "LOOM_TOOL_SPECS",
+    "LabelRefused",
     "Locked",
     "LoomError",
     "MemoryGrantStore",

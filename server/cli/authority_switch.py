@@ -605,10 +605,6 @@ _LEDGER_INSERT = (
 )
 
 
-def _json_list(items: Sequence[str] | None) -> str | None:
-    return None if items is None else json.dumps(list(items))
-
-
 async def _copy_ledger(ch: Any, conn: Any) -> int:
     """The erasure ledger's ended requests (completed or abandoned) the Postgres ledger
     keeps, in its shape (`pg_ledger._CH_ROWS`), with what a replay after a ClickHouse
@@ -618,10 +614,9 @@ async def _copy_ledger(ch: Any, conn: Any) -> int:
     from uuid import UUID
 
     from server.core.datetimes import as_aware_utc
-    from server.erasure.app.saga_steps import pinned_person_hashes
     from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX
     from server.erasure.store.ledger import LIVE_LEDGER
-    from server.erasure.store.pg_ledger import _CH_ROWS, _kept_detail
+    from server.erasure.store.pg_ledger import _CH_ROWS, _kept_detail, _pin_json
     from server.settings import settings
 
     select = (
@@ -647,7 +642,7 @@ async def _copy_ledger(ch: Any, conn: Any) -> int:
             [as_aware_utc(r["abandoned_at"]) for r in rows],
             [bool(r["mirror_marked"]) for r in rows],
             [_kept_detail(r) for r in rows],
-            [_json_list(pinned_person_hashes(r)) for r in rows],
+            [_pin_json(r) for r in rows],
         )
         n += len(rows)
     return n

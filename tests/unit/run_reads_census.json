@@ -20,6 +20,7 @@
   },
   "reads": [
     "assistant.ask",
+    "assistant.feedback.list",
     "curator.status",
     "entity.suggestions",
     "erasure.export",

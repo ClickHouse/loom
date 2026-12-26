@@ -781,10 +781,10 @@ does not use itself what its claim and grants reach, and a token of `*` what the
 member, whatever its claim: the namespaces its claim names and its grants reach
 (`context.reads_every_namespace`). The reach never covers:
 
-- a restricted namespace, which is how an org keeps data from its own admins: the
-  restricted gate runs first and asks for a token that names the namespace and a direct
-  grant, and its refusal uses the words a writer gets, never saying the namespace is
-  restricted (a registration already tells that the name is in use);
+- a restricted namespace: the restricted gate runs first and asks for a token that names
+  the namespace and a direct grant, which the org admin gives itself in the open (below).
+  Its refusal of an org admin's own token says the namespace is restricted and names
+  `grants.create` as the way in, since an org admin administers access there anyway;
 - a repository, which its maintainers administer, as with platform reach. Platform reach
   counts a registry row as a repository only while code self-service is on, as the
   snapshot does. Org reach counts a configured entry or a registry row whether or not
@@ -793,10 +793,39 @@ member, whatever its claim: the namespaces its claim names and its grants reach
 - a collection, which `sharing.check` decides;
 - another org's namespace.
 
-`ns_write` still bounds its writes. `grants.pending_for_me` lists the requests of the
-namespaces the reach administers, and the default namespace a call lands in leaves the
-reach out (`CachedGate.admits_without_reach`), so an org admin lands in a namespace of its
-own, not the first of its org's.
+`ns_write` still bounds its writes. The default namespace a call lands in leaves the reach
+out (`CachedGate.admits_without_reach`), so an org admin lands in a namespace of its own,
+not the first of its org's.
+
+**Access administration** (`Operation.administers_access`, `authz._administers_access`). An
+org admin's own token (`authz.holds_org_admin`: one that holds org_admin itself, never a
+platform admin's token of the org) administers access on every namespace of its org but a
+personal collection, the three kinds the reach leaves out included, a shared collection only
+while the collection tree holds it. The ops that change or list who has access
+(`grants.create`, `grants.list`, `grants.resolve`, `grants.revoke`, `grants.approve`,
+`grants.invite`, `grants.list_invites` and `grants.cancel_invite`) pass the gate for it
+before the collection gate, the restricted gate and repository admission, and `ns_write`
+bounds them at writer or above as it bounds the reach. Adoption and a claim's release
+(`/v1/admin/namespace.adopt`, `/v1/admin/claim_release`) admit it on a restricted namespace
+too (`namespace_classification.may_administer`). For the grant ops the gate's label step
+still runs last, so on a namespace with a default label they admit the org admin only where
+it reads every namespace the label names ([labels](labels.md#reading-a-labelled-namespace));
+adoption and a claim's release read no label. An invitation link to an address no account
+holds still stands on its maker's own admin grant (`invites._maker_admin`), and a grant of
+a collection to `public`, whose dry run counts what the collection holds, on its caller's
+(`public_grant.handle_public_grant`;
+[public grants](../features/namespaces-and-sharing.md#public-grants)): an org admin grants
+itself admin before either. The namespace's classification is read first, so
+each such act on a restricted namespace writes its `namespace.restricted_access` audit row
+beside the op's own audit row and the governance journal's grant rows, and a classification
+that cannot be read refuses. That is the audited self-grant: reading stays a grant's, and
+after `grants.create` to itself the org admin reads a restricted namespace as any grantee
+does, from a token that names it, such as a new sign-in. A personal collection is one
+person's, and no org admin grants itself into it. Every other token, a delegated or
+third-party session of an org admin's included, keeps the gate as it is. Why: no namespace
+is ever left without anyone who can administer it, and reading is gated exactly as for
+anyone else. `grants.pending_for_me` lists an org admin the requests on every namespace of
+its org with no admin, the ones `grants.approve` admits it to decide.
 
 The org-wide rollups read the same reach (`context.reads_every_namespace`,
 `context.every_namespace_scope`): `audit.list` and `learnings.quality` with no namespace,
@@ -1639,8 +1668,10 @@ actual heads and counts only after that gate admits the read. Restricted-access 
 behavior also applies to platform administrators. No schema or stored-grant migration is
 needed. Auth-off behavior is unchanged.
 
-No org-readable rule, `visibility=public` or `org_admin` bypasses the restricted gate. If
-the classification cannot be read and no snapshot may stand in for it, access is denied.
+No org-readable rule or `visibility=public` bypasses the restricted gate, and `org_admin`
+passes it only for the ops that administer access
+([access administration](#what-an-org-admin-reaches)). If the classification cannot be
+read and no snapshot may stand in for it, access is denied.
 
 The gate reads the directory rows' classification from a snapshot of the org's restricted
 rows that each process holds (`server/identity/app/namespace_classification.py`) and
@@ -1671,7 +1702,9 @@ exist:
 - The gate refuses a token whose claim does not cover it in the words a name that does
   not exist gets (`authz._unnamed_message`: the uncovered claim's, a scoped token's or a
   delegated token's). One whose claim covers it, by name or `*`, gets the generic
-  "cannot access".
+  "cannot access". An org admin's own token of the org gets the generic words, then that
+  the namespace is restricted and that a role it gives itself with `grants.create` opens
+  it (`authz.ORG_ADMIN_GRANTS_ITSELF`).
 - The listings (`code.repos`, `namespace.browse`) leave it out unless it is a repository
   whose rule resolves to approval (`join_policy.listed_when_restricted`). `code.repos`
   also lists it to a caller who holds a grant or a request there, when its directory row
@@ -1880,15 +1913,13 @@ that served it at once and every other process within 30 seconds, as a namespace
 every namespace they may read.
 
 The org-admin routes that change who administers a namespace (`/v1/admin/namespace.adopt`,
-`/v1/admin/claim_release`) follow the same rule. On a restricted namespace where the
-restricted gate refuses the caller at admin (it needs a token naming the namespace and a
-direct admin grant), they answer `NAMESPACE_NOT_FOUND`. So an org admin cannot adopt an
-orphaned restricted namespace, or a restricted repository no one holds a grant on. For the
-same reason, `grants.pending_for_me` lists an org admin the requests on a namespace with no
-admin only where the gate admits them at admin, which leaves out every restricted one, and
-`namespace.join` refuses a request on a restricted namespace with no admin (409,
-`reason: "no_admin"`) rather than file one nobody can decide
-([sharing](sharing.md#invitations)).
+`/v1/admin/claim_release`) admit on a restricted namespace an org admin's own token of the
+org, which administers access there ([access administration](#what-an-org-admin-reaches)),
+and anyone else only where the restricted gate admits them at admin (a token naming the
+namespace and a direct admin grant). The rest get `NAMESPACE_NOT_FOUND`. So an org admin
+adopts an orphaned restricted namespace, or a restricted repository no one holds a grant
+on. A request there with no admin waits on the org's admins, whom `grants.pending_for_me`
+lists it to ([sharing](sharing.md#invitations)).
 `namespace.adopt` gives the same answer for a name with no directory row and for a
 namespace whose classification cannot be read (counted as restricted, as release counts
 it), so none of the three can be told apart.
@@ -2388,7 +2419,10 @@ of `audit.list` and of `memory.verify` by key ask for the namespace the call nam
 the handler of `extraction_policy.get` for an admin of the namespace whose rules it reads
 and the handler of `namespace.register` for an update of a namespace that is registered,
 and the handler of `code.draft_doc` asks for the namespace it writes to: the one the call
-names, else the repository's trunk. A call to such an op whose handler admits the caller
+names, else the repository's trunk. The handler of `assistant.feedback.submit` asks for the
+answer's home namespace once it has admitted the caller to label the run and checked them
+there as a viewer; a run's asker or audience member that check refuses labels it, and the
+call is filed under no namespace. A call to such an op whose handler admits the caller
 on no single namespace is judged by no namespace's rules
 ([history policies](../features/tasks-and-decisions.md#history-policies) lists them). The
 handler of `knowledge.get` with `items` asks for each other namespace an item is read in,
@@ -3964,7 +3998,7 @@ namespace already holds, the narrowest rule first:
 | `public`                 | a namespace granted to the public principal                                                           |
 | `internal`               | a namespace every member of the org reads                                                             |
 | `members`                | any other: the members its grants name                                                                |
-| `unknown`                | any namespace of the reply, when the classification, the grants or the label state could not be read  |
+| `unknown`                | any namespace of a lookup that could not read the classification, the grants or the label state       |
 
 The label comes from where the row is stored, never from the name the reply shows: a
 mirrored copy served under its original namespace reads `item_access`, and a shadow row
@@ -3972,7 +4006,8 @@ served under its target reads `labelled`, since only readers of every namespace 
 label are served it. Read with no audience, it is the namespace's, not the reader's: two
 callers who read one namespace see the same label, and namespaces a caller cannot read
 never change it. A label never refuses a read, and a lookup that fails labels every
-namespace of the reply `unknown`, never a wider audience; `degraded` names
+namespace it looks up `unknown`, never a wider audience; a namespace an earlier lookup
+of the request labelled keeps that label. `degraded` names
 `audience_label: labels_unknown`.
 
 One lookup labels the memory hits an answer serves, one a `search.query` answer's
@@ -4861,7 +4896,8 @@ the deployment's runs only on a namespace admin's recorded override
 - **Updating.** `knowledge.source.update` with `tier` alone (`tier_alone` otherwise), for
   a namespace admin, stores the tier it is sent, a mismatch included: the source is then
   held. A reason sent with it records an override for the new pair; a stored override for
-  another pair goes.
+  another pair goes. A request narrowed to an audience counts as no admin's, as on an
+  add: it records no override (403 `admin_required`) and is answered no reason.
 - **Holds.** A held source's sync turns, source media jobs, change-notification renewals,
   worker claims and uploads stop before any upstream call or write ([a source of another
   environment tier](document-sources.md#a-source-of-another-environment-tier)), and it

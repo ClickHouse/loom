@@ -173,6 +173,15 @@ ORDER BY posted_at, turn_id
 LIMIT 1
 """
 
+# The predicate on dm_message_key repeats the partial index's, so a generic plan of the
+# prepared statement still reads the index.
+_TURN_BY_DM = """
+SELECT * FROM chat_turns
+WHERE platform = $1 AND workspace = $2 AND dm_conversation = $3 AND dm_message_key = $4
+  AND dm_message_key <> ''
+LIMIT 1
+"""
+
 _OTHER_SESSION_OWNER = """
 SELECT 1 FROM chat_turns
 WHERE platform = $1 AND workspace = $2 AND conversation = $3 AND state = 'running'
@@ -598,6 +607,15 @@ class PostgresStore:
         async with self._conn() as conn:
             rows = await conn.fetch(_STOPS_FOR, holder)
         return [row["turn_id"] for row in rows]
+
+    async def turn_by_dm(
+        self, platform: str, workspace: str, dm_conversation: str, dm_message_key: str
+    ) -> Turn | None:
+        async with self._conn() as conn:
+            row = await conn.fetchrow(
+                _TURN_BY_DM, platform, workspace, dm_conversation, dm_message_key
+            )
+        return None if row is None else _turn(row)
 
     async def open_in_session(
         self, platform: str, workspace: str, conversation: str, thread: str, requester: str

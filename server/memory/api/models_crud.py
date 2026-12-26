@@ -70,6 +70,7 @@ from server.memory.domain.graph_quality import (
 )
 from server.memory.domain.labels import LabelSet
 from server.memory.domain.memory_stage import MemoryStage, SaidBy
+from server.memory.domain.redaction_lineage import caller_redaction_reason
 from server.memory.domain.review_state import CallerReview
 from server.memory.domain.search_text import canonicalize_verb
 from server.memory.domain.sensitivity import Sensitivity
@@ -2163,13 +2164,20 @@ class MemoryRedactInput(BaseModel):
     # The target row's version, from memory.set or memory.history. A decimal string is
     # accepted: a nanosecond version is above 2^53, which a JavaScript number rounds.
     version: int | str
-    reason: str = ""  # short justification; the audit row keeps its length alone
+    # Short justification; the audit row keeps its length alone. "person erasure" is
+    # refused: a person erasure's own scrub stores it.
+    reason: str = ""
     redacted_by: str = ""  # actor for the audit row (caller-supplied)
 
     @field_validator("version")
     @classmethod
     def _decimal(cls, v: int | str) -> int:
         return version_number(v)
+
+    @field_validator("reason")
+    @classmethod
+    def _not_reserved(cls, v: str) -> str:
+        return caller_redaction_reason(v)
 
 
 class MemoryRedactOutput(BaseModel):

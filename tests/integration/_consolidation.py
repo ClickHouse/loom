@@ -60,16 +60,21 @@ def caller(control_plane_url: str, token: str, org: str) -> Call:
     return _call
 
 
-@contextlib.asynccontextmanager
-async def process_stores(control_plane_url: str) -> AsyncIterator[Any]:
-    """`_in_process.stores`. Skips when the server under test is of another storage
-    authority than this process, which would read and write another store."""
+async def same_authority(control_plane_url: str) -> None:
+    """Skips when the server under test is of another storage authority than this
+    process, which would read and write another store."""
     from server.core import pg
 
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=10) as c:
         health = (await c.get("/v1/health")).json()
     if (health.get("storage_authority") == "postgres") != pg.enabled():
         pytest.skip("the pytest process and the server differ in LOOM_STORAGE_AUTHORITY")
+
+
+@contextlib.asynccontextmanager
+async def process_stores(control_plane_url: str) -> AsyncIterator[Any]:
+    """`_in_process.stores`, once `same_authority` holds."""
+    await same_authority(control_plane_url)
     async with _in_process.stores() as ch:
         yield ch
 

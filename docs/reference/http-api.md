@@ -92,6 +92,9 @@ does not return it.
 is served only with `Authorization: DPoP` and a proof of that key
 ([tokens bound to the bot's key](../operations/sso.md#tokens-bound-to-the-bots-key-dpop)).
 
+The whoami answer is a [stable route](./operations.md#stable-contracts) at contract 1: a
+field it answers is neither removed nor retyped without a new contract number.
+
 ### Health and keys
 
 | Method and path                            | Auth | What it is                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
@@ -139,6 +142,12 @@ than 2,048 UTF-8 bytes, with a message that gives the size sent and the bound.
 ([errors](errors.md#the-error-envelope-over-http)). `GET /v1/task/watch` answers
 `422 VALIDATION_FAILED` for such an `org`, with `field` naming it and the same message.
 
+A streamed answer of `POST /v1/assistant/chat/completions` sends one `loom.chart` event
+per chart it declared over the rows of its own queries, after its text and before
+`loom.citations`, which lists the charts it left out as `charts_dropped`; a whole answer
+carries `charts` and `charts_dropped`. `loom.charts: false` in the body offers the answer
+no chart ([charts](../architecture/assistant.md#charts)).
+
 ### MCP, sign-in and OAuth
 
 `/oauth/link`, `/oauth/platform`, `/oauth/handoff`, `/oauth/choose`,
@@ -167,6 +176,15 @@ where auth is required or `LOOM_OAUTH_ENABLED` is on; elsewhere they answer 404.
 | `GET`/`POST /org/find`                                                                                                              | none   | A form that takes an email and mails it a sign-in link for each org where it has an account; the answer is the same page for every address. Served by the first cell's own host under `LOOM_OIDC_JIT_ORG_MODE=personal` where Loom sends mail, 404 elsewhere; 429 past the hourly limits of an address or a mailbox ([platform sign-in](../architecture/cells.md#platform-sign-in)).                                                                                                  |
 | `POST /v1/auth/security-events`                                                                                                     | none   | Security events an identity provider pushes (RFC 8417, push delivery RFC 8935): a verified OpenID CAEP `session-revoked` event revokes the person's earlier tokens. 202 when taken, 400 with an RFC 8935 `err`, 404 without `LOOM_AUTH_SECURITY_EVENT_TRANSMITTERS_JSON` ([session revocation events](../operations/sso.md#session-revocation-events)).                                                                                                                               |
 | `GET /.well-known/oauth-protected-resource`, `POST /oauth/register`, `GET`/`POST /oauth/authorize`, `POST /oauth/authorize/approve` | none   | MCP one-click connect (the last is its consent under SSO), served only with `LOOM_OAUTH_ENABLED=true`; see [MCP](./mcp.md#oauth).                                                                                                                                                                                                                                                                                                                                                     |
+
+A token exchange (`grant_type` `urn:ietf:params:oauth:grant-type:token-exchange`) at
+`POST /oauth/token` answers a [stable route](./operations.md#stable-contracts) at contract 1:
+the token and the consent fields beside it, and the OAuth error body. An exchange the person
+the bot reads as must approve (again) is refused 400 `invalid_grant` with `reason`
+`delegation_required` and, when the server can sign one, `consent_link`, the page to show
+that person alone ([refusal reasons](./errors.md#refusal-reasons)). Its other refusals name
+their `reason` too, such as `invalid_target` with `audience_not_permitted` for an audience
+the person's consent does not bind.
 
 ### SCIM
 
@@ -264,7 +282,7 @@ the same routes), and the curated `agent.deployment` methods over them.
 | `POST /v1/admin/models/reset` | `platform_admin` | Go back to the model settings the environment gives. |
 | `POST /v1/admin/models/retry` | `platform_admin` | Run a failed model transition again. |
 | `POST /v1/admin/models/validate` | `platform_admin` | Check a model setup against the providers before saving it. |
-| `POST /v1/admin/namespace.adopt` | `org_admin` | Install a new admin on a standard namespace that has no remaining active admin grant: the recovery path for an orphaned one. |
+| `POST /v1/admin/namespace.adopt` | `org_admin` | Install a new admin on a namespace that has no remaining active admin grant: the recovery path for an orphaned one, a restricted one included, which an org admin of the org may adopt. |
 | `POST /v1/admin/prompts.evaluate` | `platform_admin` | Compute a should-promote verdict for one prompt version. |
 | `POST /v1/admin/ratelimit.set` | `platform_admin` | Install a per-(namespace\|org) rate-limit override, or a bot's own quota. |
 | `POST /v1/admin/requests.alerts` | `org_admin` | Current request alerts for a signed-in administrator's own organization. |
