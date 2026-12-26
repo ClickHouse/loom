@@ -83,12 +83,19 @@ _COMMON = frozenset(
 )
 
 
+def _plain(text: str) -> str:
+    # Arguments describe the call site. They cannot identify the other file.
+    text = text.replace("::", ".").replace("`", "")
+    return re.sub(r"(?<=\w)\s*\((?:[^()]|\([^()]*\))*\)", "", text)
+
+
 def _terms(text: str) -> set[str]:
     # Names on one side cannot corroborate the other. Keep separate
     # mentions of the same words in the description.
-    text = text.replace("::", ".")
+    text = _plain(text)
     actions: set[str] = set()
-    for name in _ordered_anchors(text):
+    # Strip a qualified name before a second mention can remove just its suffix.
+    for name in sorted(_ordered_anchors(text), key=len, reverse=True):
         identifier = re.escape(name)
         # "Find both files" gives no topic. In "how does X find a packet",
         # find describes the operation whose other end we are looking for.
@@ -141,6 +148,7 @@ _FORWARD = re.compile(
     r"(?:@\s+(?:calls?|invokes?|uses?|creates?|instantiates?|delegates? to|"
     r"inherits?|extends?|subclasses?)\b|"
     r"\b(?:called|invoked|used|created|instantiated|extended|inherited) by @|"
+    r"\b(?:calls?|invocations?) (?:to [^@?!]+ )?from @|"
     r"\b(?:caller|subclass|derived (?:type|class))\s+@|"
     r"\b(?:callee|base (?:class|type)) of @|"
     r"\b(?:it (?:calls|invokes|extends|uses)|its (?:\w+\s+){0,4}(?:callee|base (?:class|type)))\b)",
@@ -149,6 +157,7 @@ _FORWARD = re.compile(
 _BACKWARD = re.compile(
     r"(?:@\s+(?:(?:is|was|gets)\s+)?(?:called|used|invoked|extended|instantiated)\b|"
     r"\b(?:calls?|invokes?|extends?|uses?|inherits? from|derived from|subclasses?)\s+@|"
+    r"\b(?:calls?|invocations?) (?:from [^@?!]+ )?to @|"
     r"\b(?:callee|base (?:type|class))\s+@|"
     r"\b(?:caller|subclass|derived (?:type|class)) of @|"
     r"\b(?:its (?:\w+\s+){0,4}(?:caller|subclass|derived (?:type|class))|"
@@ -159,10 +168,7 @@ _BACKWARD = re.compile(
 
 def _roles(query: str, name: str) -> tuple[bool, bool]:
     # The order of the questions and the direction of the dependency can differ.
-    text = re.sub(
-        r"(?<!\w)" + re.escape(name) + r"(?!\w)", "@", query.replace("@", " ").replace("::", ".")
-    )
-    text = re.sub(r"@\s*\(\s*\)", "@", text.replace("`", ""))
+    text = re.sub(r"(?<!\w)" + re.escape(name) + r"(?!\w)", "@", _plain(query.replace("@", " ")))
     return bool(_FORWARD.search(text)), bool(_BACKWARD.search(text))
 
 

@@ -68,6 +68,11 @@ def test_one_named_endpoint_and_a_second_topic_can_identify_a_pair():
     [
         ("Trace packet.encoder.send_batch", "packet_encoder"),
         ("Trace packet::encoder::send_batch", "packet_encoder"),
+        ("Trace send_batch to packet.encoder.send_batch", "packet_encoder"),
+        ("Trace packet.encoder.send_batch to send_batch", "packet_encoder"),
+        ("Trace send_batch to packet::encoder::send_batch", "packet_encoder"),
+        ("Trace packet::encoder::send_batch to send_batch", "packet_encoder"),
+        ("Trace send_batch(packet, encoder)", "packet_encoder"),
         ("Trace send_batch to a packet", "trace_packet"),
         ("Find both send_batch and a packet", "find_packet"),
         ("Which files implement send_batch and a packet?", "packet_files"),
@@ -314,12 +319,16 @@ async def test_only_an_explicit_request_uses_links():
         ("Where is the packet encoder and where does send_batch invoke it?", False),
         ("Trace send_batch to the packet encoder it calls", False),
         ("Trace the packet encoder called by send_batch", False),
+        ("Trace the call from send_batch to the packet encoder", False),
+        ("Trace the call to the packet encoder from send_batch", False),
+        ("Trace the call to send_batch from the packet encoder", True),
+        ("Trace the call from the packet encoder to send_batch", True),
         ("Trace send_batch and its caller, the packet encoder", True),
         ("Where is send_batch called by the packet encoder and where is it defined?", True),
     ],
 )
 @pytest.mark.parametrize(
-    "spelling", ["send_batch", "`send_batch`", "send_batch()", "`send_batch()`"]
+    "spelling", ["send_batch", "`send_batch`", "send_batch()", "`send_batch()`", "send_batch(rows)"]
 )
 def test_explicit_call_direction_must_agree_with_the_edge(query, reverse, spelling):
     query = query.replace("send_batch", spelling)
