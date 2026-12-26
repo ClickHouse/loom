@@ -1325,7 +1325,7 @@ def test_pg_written_after_counts_the_conversation_heads_written_since(
     """A message head counts by its version, the commit's clock in microseconds, and in a
     user's scope by its saver or its releaser, whom a release names alone; a thread head
     counts by its last write. A session counts its own heads the same way, its run reads by
-    their first read and their item entries by their newest."""
+    their first read and their item entries by their newest read."""
     import contextlib
 
     from server.core import pg

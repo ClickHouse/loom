@@ -89,6 +89,7 @@ def _pair(
         store = stores[base_url]
 
         async def set_(memory_key: str, value: str, *, wait_for_verdict: bool = False) -> None:
+            assert wait_for_verdict, "the pair searches before the write's verdict"
             store[memory_key] = value
 
         async def search(query: str) -> list[SimpleNamespace]:

@@ -1017,8 +1017,9 @@ async def test_the_read_of_the_host_lists_tells_a_server_without_the_user_on_cli
 
 # The first ClickHouse release whose `system.users` shows the network `::ffff:0.0.0.0/96` as
 # it was set. The releases before it, down to the oldest Loom runs on (`MIN_VERSION`), show
-# `::ffff:/96`, which no release parses.
+# it as `_MAPPED_NETWORK_SHOWN_BEFORE`, which no release parses.
 _MAPPED_NETWORK_SHOWN_AS_SET = (26, 11)
+_MAPPED_NETWORK_SHOWN_BEFORE = "::ffff:/96"
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="needs the clickhouse binary")
@@ -1033,9 +1034,13 @@ def test_a_network_clickhouse_shows_in_a_form_it_cannot_parse_fails_the_lift() -
         [create], "SELECT *, version() AS v FROM system.users WHERE name = 'u'"
     )
     release = version_key(str(row["v"]))[:2]
-    shown = "::ffff:/96" if release < _MAPPED_NETWORK_SHOWN_AS_SET else "::ffff:0.0.0.0/96"
+    shown = (
+        _MAPPED_NETWORK_SHOWN_BEFORE
+        if release < _MAPPED_NETWORK_SHOWN_AS_SET
+        else "::ffff:0.0.0.0/96"
+    )
     assert {c: tuple(sorted(row[c])) for c in mover.HOST_LISTS} == {**_NONE, "host_ip": (shown,)}
-    shown_before_26_11 = {**_NONE, "host_ip": ("::ffff:/96",)}
+    shown_before_26_11 = {**_NONE, "host_ip": (_MAPPED_NETWORK_SHOWN_BEFORE,)}
     with pytest.raises(AssertionError, match="Invalid address"):
         clickhouse_local.run(
             [create, mover.hosts_statement("u", shown_before_26_11, "")], "SELECT 1"

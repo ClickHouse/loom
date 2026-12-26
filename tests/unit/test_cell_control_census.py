@@ -421,7 +421,8 @@ GENERIC_SQL_EXCLUSIONS = {
     # loom.knowledge_reports; `_CORRECTIONS`, loom.corrections); a user erasure's principal
     # rewrite of the memory heads and journal rows naming the user (`_MEMORY_HEADS`,
     # loom.memory_current; `_MEMORY_JOURNAL`, loom.memory_journal); and a namespace's, a
-    # user's or a session's run-read records a page at a time (`_RUN_READS`, loom.run_reads).
+    # user's or a session's run-read records or their item entries a page at a time
+    # (`_RUN_READS`, loom.run_reads; `_RUN_READ_ITEMS`, loom.run_read_items).
     "server/erasure/store/steps_pg.py": {
         ("_delete_worker_metadata", "DELETE FROM", "{table}"): 1,
         ("delete_pg_suites_by_namespace", "DELETE FROM", "{table}"): 1,

@@ -3935,9 +3935,12 @@ async def test_two_merges_into_one_namespace_land_an_address_once(
             ("notes", "own.md"),
             ("notes", "new.md"),
         ):
-            new = {"author_kind": "agent", "unfurl_json": quoted.json(row_sha256="c" * 64)}
-            more = new if uri == "new.md" else {}
-            sink.write({"org": "acme", "namespace": ns, "source_uri": uri, "content": ns} | more)
+            extra = (
+                {"author_kind": "agent", "unfurl_json": quoted.json(row_sha256="c" * 64)}
+                if uri == "new.md"
+                else {}
+            )
+            sink.write({"org": "acme", "namespace": ns, "source_uri": uri, "content": ns} | extra)
     _finish(w, {"source": {"deployment_id": SOURCE}})
     landed: list[tuple[str, str | None, unfurl.Sections | None]] = []
     counted: list[str] = []
