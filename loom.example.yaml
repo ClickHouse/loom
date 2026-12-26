@@ -4068,15 +4068,14 @@ settings:
 
   # Share of its method threshold, 0.1 to 1.0, at which knowledge.vector_search_report
   # lists a vector scope and an incident opens; it stays listed until the clear share.
-  # [restart]
+  # Above the clear share and at most the check share, a live change included. [live]
   # vector_method_report_share: 0.8
 
   # Share of its method threshold, 0.1 to 2.0, past which a scope reads `over` and `loom
-  # doctor --capacity --check` fails. [restart]
+  # doctor --capacity --check` fails. [live]
   # vector_method_check_share: 1.0
 
-  # Share of its method threshold, 0.1 to 1.0, below which a listed scope clears.
-  # [restart]
+  # Share of its method threshold, 0.1 to 1.0, below which a listed scope clears. [live]
   # vector_method_clear_share: 0.5
 
   # Share of a graph scope's vector reads, 0.1 to 1.0, that are filtered, key-range or

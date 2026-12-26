@@ -38,6 +38,7 @@ from server.knowledge.domain.vector_search_option import (
 from server.settings import (
     VECTOR_BUDGET_SETTING,
     VECTOR_MIN_CHUNKS_SETTING,
+    VECTOR_NOT_HELPING_SETTING,
     VECTOR_ORG_SHARE_SETTING,
     VECTOR_PART_BUDGET_SETTING,
 )
@@ -103,6 +104,10 @@ SCOPED_GRAPH: Final = (
 DEFAULT_NOT_BUILT: Final = (
     "No graph or clusters are built yet for a scope that follows the class default, "
     "{default}: it is read by a scan of its vectors, and a graph it holds is dropped."
+)
+RARELY_SERVED: Final = (
+    "{percent} of this scope's searches in the last hour were filtered, key-range or "
+    "version-resolved, which a graph does not serve: they would still scan."
 )
 INDEX_ROWS_EXPIRE: Final = (
     "The graph's rows expire with their chunks, {window} after they are written: a TTL "
@@ -283,6 +288,18 @@ def dry_run(
         scan_setting=scan_setting,
     )
     return dry._replace(warnings=cautions)
+
+
+def rarely_served(dry: DryRun, filtered: float | None, cut: float) -> DryRun:
+    """`dry` of a graph, warning `rarely_served` when the share of the scope's searches
+    the threshold watch last found filtered (`filtered`: None under its fewest reads, or
+    with no finding) reaches `cut`, the share past which a built graph reads as not
+    helping."""
+    if filtered is None or filtered < cut:
+        return dry
+    text = RARELY_SERVED.format(percent=f"{filtered:.0%}")
+    caution = Caution("rarely_served", VECTOR_NOT_HELPING_SETTING, text)
+    return dry._replace(warnings=(*dry.warnings, caution))
 
 
 def unbuilt_default(scan: DryRun, default: Method) -> DryRun:

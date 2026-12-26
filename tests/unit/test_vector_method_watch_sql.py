@@ -1,16 +1,17 @@
 """The vector method threshold watch's statements, run on clickhouse-local against the
 table definitions of schemas/schema.sql: the size read of every vector base table and
-graph table, the ledger's vector legs and conflict check p95, the live chunk count the
-watch reads with `knowledge.vector_search_set`'s own reader, and the threshold slots
-written to and read back from both state tables.
+graph table, the ledger's vector legs of both streams and its conflict check p95, the
+live chunk count the watch reads with `knowledge.vector_search_set`'s own reader, and the
+threshold slots written to and read back from both state tables.
 
 A defect these fail on: a size read that names a column one class's table lacks, or
 groups a memory scope by its enum's number instead of its name; a graph read whose part
 count is not the scope's active parts; a ledger read that drops a leg of a request that
-noted several, or counts one outside its window; a conflict p95 that reads another stage
-whose name ends in `conflict`, or another operation's; a live chunk count that counts a
-hidden chunk, a superseded or retired one, or another model's; and a slot written to the
-wrong state table, read back without its latest value, or read beside an index slot.
+noted several, or of a mirror-marked request, or counts one outside its window; a
+conflict p95 that reads another stage whose name ends in `conflict`, or another
+operation's; a live chunk count that counts a hidden chunk, a superseded or retired one,
+or another model's; and a slot written to the wrong state table, read back without its
+latest value, or read beside an index slot.
 """
 
 from __future__ import annotations
@@ -153,17 +154,23 @@ async def test_the_size_reads_count_every_class_table_by_scope(tmp_path: Path) -
 
 
 _EVENT = (
-    "INSERT INTO loom.agent_events (ts, org, namespace, agent, user_id, session_id, "
+    "INSERT INTO {table} (ts, org, namespace, agent, user_id, session_id, "
     "operation, request_id, latency_ms, success, args) VALUES (now64(3) - "
-    "toIntervalSecond({age:UInt32}), 'acme', {ns:String}, 'a', 'u', 's', {op:String}, "
-    "{op:String}, 5, true, mapFromArrays({keys:Array(String)}, {values:Array(String)}))"
+    "toIntervalSecond({{age:UInt32}}), 'acme', {{ns:String}}, 'a', 'u', 's', {{op:String}}, "
+    "{{op:String}}, 5, true, mapFromArrays({{keys:Array(String)}}, {{values:Array(String)}}))"
 )
 
 
 async def _event(
-    ch: KeptCH, operation: str, args: dict[str, str], *, age: timedelta, ns: str = "support"
+    ch: KeptCH,
+    operation: str,
+    args: dict[str, str],
+    *,
+    age: timedelta,
+    ns: str = "support",
+    table: str = "loom.agent_events",
 ) -> None:
-    """One ledger row of `operation`, `age` ago."""
+    """One ledger row of `operation`, `age` ago, in the stream `table`."""
     params = {
         "age": int(age.total_seconds()),
         "ns": ns,
@@ -171,19 +178,23 @@ async def _event(
         "keys": list(args),
         "values": list(args.values()),
     }
-    await ch.execute(_EVENT, params)
+    await ch.execute(_EVENT.format(table=table), params)
 
 
 async def test_the_ledger_read_counts_each_leg_of_the_window(tmp_path: Path) -> None:
-    ch = _tables(tmp_path, "agent_events")
+    ch = _tables(tmp_path, "agent_events", "agent_events_private")
     minute, key = timedelta(minutes=1), "out_vector_legs"
     await _event(ch, "memory.search", {key: json.dumps([SHARED, PRIVATE])}, age=minute)
     await _event(ch, "knowledge.search", {key: json.dumps([SHARED])}, age=2 * minute)
+    # A request that read a mirror files its row in the private stream.
+    marked = "loom.agent_events_private"
+    await _event(ch, "knowledge.search", {key: json.dumps([SHARED])}, age=minute, table=marked)
     # Outside the window, and a request that noted no leg.
     await _event(ch, "memory.search", {key: json.dumps([PRIVATE])}, age=120 * minute)
+    await _event(ch, "memory.search", {key: json.dumps([PRIVATE])}, age=120 * minute, table=marked)
     await _event(ch, "memory.search", {}, age=minute)
     legs = await store.ledger_legs(window_s=3600, ch=ch)  # type: ignore[arg-type]
-    assert sorted(legs) == [("acme", PRIVATE, 1), ("acme", SHARED, 2)]
+    assert sorted(legs) == [("acme", PRIVATE, 1), ("acme", SHARED, 3)]
 
 
 async def test_the_conflict_p95_reads_the_conflict_stage_of_memory_set(tmp_path: Path) -> None:

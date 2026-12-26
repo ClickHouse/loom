@@ -38,6 +38,17 @@ def test_a_conflict_check_reads_its_template() -> None:
         "write-time conflict check p95 at 112% of its 200 ms target"
     )
     told = report_detail(
-        "conflict_scan", 1.12, "codes_first", None, ["hnsw"], "private", None, None
+        "conflict_scan",
+        1.12,
+        "codes_first",
+        None,
+        recommended=["hnsw"],
+        scope="private",
+        pending_build=None,
+        graph_refused=None,
     )
     assert told == ("write-time conflict check p95 at 112% of its 200 ms target; recommended: hnsw")
+
+
+def test_an_ivf_scope_past_its_cluster_cap_reads_its_template() -> None:
+    assert binding_text("ivf_clusters", 1.05, "ivf", None) == "105% of the 32,768-cluster cap"

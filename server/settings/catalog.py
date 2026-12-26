@@ -3640,12 +3640,13 @@ class KnowledgeSettings(BaseModel):
     vector_method_threshold_exact_other: Annotated[int, LIVE] = Field(default=160_000, ge=1_000)
     # Share of its method threshold, 0.1 to 1.0, at which knowledge.vector_search_report
     # lists a vector scope and an incident opens; it stays listed until the clear share.
-    vector_method_report_share: float = Field(default=0.8, ge=0.1, le=1.0)
+    # Above the clear share and at most the check share, a live change included.
+    vector_method_report_share: Annotated[float, LIVE] = Field(default=0.8, ge=0.1, le=1.0)
     # Share of its method threshold, 0.1 to 2.0, past which a scope reads `over` and
     # `loom doctor --capacity --check` fails.
-    vector_method_check_share: float = Field(default=1.0, ge=0.1, le=2.0)
+    vector_method_check_share: Annotated[float, LIVE] = Field(default=1.0, ge=0.1, le=2.0)
     # Share of its method threshold, 0.1 to 1.0, below which a listed scope clears.
-    vector_method_clear_share: float = Field(default=0.5, ge=0.1, le=1.0)
+    vector_method_clear_share: Annotated[float, LIVE] = Field(default=0.5, ge=0.1, le=1.0)
     # Share of a graph scope's vector reads, 0.1 to 1.0, that are filtered, key-range or
     # version-resolved (at least 100 reads) past which the graph is reported as not
     # helping its searches; a scope that never built its graph is never reported.

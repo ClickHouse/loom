@@ -1942,6 +1942,7 @@ export type VectorThresholdState = "clear" | "report" | "over";
 /** What a report's `share` is a share of. */
 export type VectorBinding =
   | "vector_rows"
+  | "ivf_clusters"
   | "conflict_scan"
   | "graph_memory"
   | "graph_parts"
@@ -2009,7 +2010,8 @@ export interface VectorSearchReportEntry {
   /** Every served method that would bring the scope under the report share, cheapest
    *  first; empty for a mirror and for a scope none brings under it. */
   recommended: VectorSearchMethod[];
-  /** What a change to the first recommended method takes; null with none. */
+  /** What a change to the first recommended method takes, a graph or `ivf` clusters;
+   *  null for a scan and with none. */
   cost: { storage_bytes: number; memory_bytes: number; build_seconds: number } | null;
   flags: VectorReportFlag[];
   evaluated_at: string;

@@ -92429,6 +92429,8 @@ pub enum VectorSearchReportEntryThresholdState {
 pub enum VectorSearchReportEntryBinding {
     #[serde(rename = "vector_rows")]
     VectorRows,
+    #[serde(rename = "ivf_clusters")]
+    IvfClusters,
     #[serde(rename = "conflict_scan")]
     ConflictScan,
     #[serde(rename = "graph_memory")]
@@ -92817,6 +92819,8 @@ pub enum ScopeWarningCode {
     IndexRowsExpire,
     #[serde(rename = "kept_by_upgrade")]
     KeptByUpgrade,
+    #[serde(rename = "rarely_served")]
+    RarelyServed,
     #[serde(other)]
     Unknown,
 }
@@ -92881,6 +92885,8 @@ pub enum ScopeThresholdGraphRefused {
 pub enum ScopeThresholdBinding {
     #[serde(rename = "vector_rows")]
     VectorRows,
+    #[serde(rename = "ivf_clusters")]
+    IvfClusters,
     #[serde(rename = "conflict_scan")]
     ConflictScan,
     #[serde(rename = "graph_memory")]
@@ -93074,6 +93080,8 @@ pub enum DryRunWarningCode {
     IndexRowsExpire,
     #[serde(rename = "kept_by_upgrade")]
     KeptByUpgrade,
+    #[serde(rename = "rarely_served")]
+    RarelyServed,
     #[serde(other)]
     Unknown,
 }

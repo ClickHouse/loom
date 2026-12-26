@@ -8,11 +8,11 @@ through a graph. Its share is that of the method it serves now, whose rows
 
 - `exact`: rows over the exact threshold;
 - `codes_first`: rows over the scan threshold;
+- `ivf`: the rows of the clusters a read probes over the scan threshold, or its
+  clusters over the router's 32,768-cluster cap, the larger; a copy not yet clustered
+  reads whole, as one cluster;
 - `hnsw`: the largest of the graph's loaded bytes over the org's share of the index
   memory budget, its parts over the part budget, and its rebuild time over 22 hours.
-
-A scope that serves another method is not judged (`JUDGED`): an `ivf` read scans the
-clusters it probes, which the scope's rows do not bound.
 
 A memory scope whose vector share is below the report share reads the share of its
 write-time conflict check's p95 over 200 ms where that is larger: a wall time stands in
@@ -32,11 +32,17 @@ scope no longer holds a built graph. A scope that never built one is never flagg
 document namespace configured `hnsw` below the minimum serves the scan, as it should.
 
 The methods recommended are the class's scan (`codes_first` where its base column carries
-a codec, else `exact`) and `hnsw`. A graph that would help but that the deployment
-refuses now is withheld, and the judgement names the refusal (`GraphRefusal`). Whether a
-new graph would help weighs its own modelled bytes against the org's share of the memory
-budget; the budget's refusal, which also counts the graphs already held, is the watch's
-to name.
+a codec, else `exact`), `hnsw` and `ivf`, cheapest first, each where the class serves it.
+A graph that would help but that the deployment refuses now is withheld, and the
+judgement names the refusal (`GraphRefusal`). Whether a new graph would help weighs its
+own modelled bytes against the org's share of the memory budget; the budget's refusal,
+which also counts the graphs already held, is the watch's to name. Whether `ivf` would
+help weighs the clusters a build of the scope's rows trains, read at the settings'
+probes.
+
+A scope whose searches are mostly filtered, key-range or version-resolved and that no
+graph serves is `rarely_served`: a graph would serve few of its searches, which a dry
+run of `hnsw` warns of.
 
 Pure: no I/O.
 """
@@ -51,11 +57,13 @@ from typing import Final, Literal
 from pydantic import BaseModel
 
 from server.core.capacity_class import CONFLICT_P95_MS, TARGETS
+from server.core.vectors.index import ivf
 from server.core.vectors.index.classes import Method, VectorClass
 
 ReportState = Literal["clear", "report", "over"]
 Binding = Literal[
     "vector_rows",
+    "ivf_clusters",
     "conflict_scan",
     "graph_memory",
     "graph_parts",
@@ -89,18 +97,17 @@ EXPIRED_S: Final = 2 * REWRITE_S
 MIN_READS: Final = 100
 # The longest a graph rebuild may take: 22 hours.
 REBUILD_BOUND_S: Final = 79_200.0
-# The methods whose share `method_share` measures; a scope serving another is not judged,
-# and `recommend` never names one outside it.
-JUDGED: Final[frozenset[Method]] = frozenset({"exact", "codes_first", "hnsw"})
 
 
 class GraphEstimate(BaseModel):
-    """What an HNSW index of a scope's rows takes."""
+    """What building the first recommended method takes for a scope's rows: an HNSW
+    index, or the clusters of an `ivf` copy."""
 
-    # Bytes the index table adds on disk: the vectors a second time, and the graph.
+    # Bytes the index table adds on disk: the vectors a second time, and the graph; 0 for
+    # `ivf`, whose coded copy is there already.
     storage_bytes: int
-    # Bytes the graph takes in ClickHouse's vector index cache once loaded: the
-    # allocator's block model of one graph of the scope's rows.
+    # Bytes the index takes once loaded: the allocator's block model of one graph of the
+    # scope's rows in ClickHouse's vector index cache, or an `ivf` router's centroids.
     memory_bytes: int
     # Seconds the build takes, at least.
     build_seconds: int
@@ -134,6 +141,9 @@ class ScopeFacts:
     # The phase of the graph the scope's own `method` row set, while it serves nothing
     # yet; None otherwise, and on a failed build, which a set starts again.
     pending_build: PendingBuild | None = None
+    # A set of `ivf` would serve the scope: its class serves `ivf`, the scope is a
+    # namespace's whole one with no graph in place, and the deployment takes the set.
+    clustered: bool = False
     # Vector legs over the scope in the window, and those that were filtered, key-range
     # or version-resolved.
     reads: int = 0
@@ -145,6 +155,13 @@ class ScopeFacts:
     rebuild_s: float = 0.0
     # The loaded bytes a graph of the scope's rows would take, as the budget models it.
     model_bytes: int = 0
+    # The clusters of the `ivf` generation the scope serves, and the probes its reads
+    # take; 0 clusters for a copy not yet clustered, which reads whole.
+    clusters: int = 0
+    probes: int = 0
+    # The clusters an `ivf` build of the scope's rows trains (`ivf.clusters_for`); 0
+    # below the scan threshold, where the copy reads as one cluster.
+    clusters_at: int = 0
     rate_source: RateSource = "default"
 
 
@@ -164,6 +181,8 @@ class Thresholds:
     # index is turned off, which leaves the memory term unjudged.
     graph_memory: int
     part_budget: int
+    # The clusters a new `ivf` generation's reads probe: `vector_ivf_probes`.
+    ivf_probes: int
 
 
 @dataclass(frozen=True)
@@ -172,6 +191,7 @@ class Prev:
 
     state: ReportState = "clear"
     not_helping: bool = False
+    rarely_served: bool = False
 
 
 @dataclass(frozen=True)
@@ -190,11 +210,19 @@ class Judgement:
     # The refusal that kept a graph that would help out of `recommended`; None when none
     # was kept out.
     graph_refused: GraphRefusal | None
+    # The scope's searches are mostly filtered and no graph serves it (`rarely_served`).
+    rarely_served: bool = False
 
     @property
     def listed(self) -> bool:
         """Whether the report lists the scope."""
         return self.state != "clear" or self.not_helping
+
+    @property
+    def kept(self) -> bool:
+        """Whether the scope's slots say something a reader acts on: it is listed, or a
+        dry run of `hnsw` warns that it is rarely served."""
+        return self.listed or self.rarely_served
 
 
 def flags(state: str, not_helping: bool) -> list[Flag]:
@@ -227,11 +255,25 @@ def rows_share(cls: VectorClass, method: Method, rows: int, t: Thresholds) -> fl
     return rows / bound
 
 
+def ivf_share(rows: int, clusters: int, probes: int, scan_rows: int) -> tuple[float, Binding]:
+    """An `ivf` read's share, with the term that binds it: the rows of the `probes`
+    clusters it reads, of `rows` spread over `clusters`, over the scan threshold, or its
+    clusters over the router's cap, the larger. With no more clusters than probes, or none
+    yet, the read covers the whole copy."""
+    probed = rows * probes / clusters if clusters > probes else rows
+    terms: list[tuple[float, Binding]] = [
+        (probed / scan_rows, "vector_rows"),
+        (clusters / ivf.MAX_CLUSTERS, "ivf_clusters"),
+    ]
+    return max(terms, key=lambda term: term[0])
+
+
 def method_share(f: ScopeFacts, t: Thresholds) -> tuple[float, Binding]:
-    """The serving method's share of its threshold, with the term that binds it; the
-    serving method is one of `JUDGED`."""
+    """The serving method's share of its threshold, with the term that binds it."""
     if f.serving == "hnsw":
         return _graph_share(f, t)
+    if f.serving == "ivf":
+        return ivf_share(f.rows, f.clusters, f.probes, t.scan_rows[f.cls])
     return rows_share(f.cls, f.serving, f.rows, t), "vector_rows"
 
 
@@ -286,18 +328,37 @@ def graph_share_at(f: ScopeFacts, t: Thresholds) -> float:
 
 def _graph_would_open(f: ScopeFacts, t: Thresholds) -> bool:
     """Whether a graph of the scope would read as not helping at once."""
+    return _mostly_filtered(f, t) or f.rows < 0.5 * t.min_rows
+
+
+def _mostly_filtered(f: ScopeFacts, t: Thresholds) -> bool:
+    """Whether the not-helping share or more of the scope's reads, from `MIN_READS`, were
+    filtered: the cut that opens a graph's not-helping."""
     share = filtered_share(f)
-    return (share is not None and share >= t.not_helping) or f.rows < 0.5 * t.min_rows
+    return share is not None and share >= t.not_helping
+
+
+def rarely_served(f: ScopeFacts, t: Thresholds) -> bool:
+    """Whether a graph would serve few of the scope's searches: a scope an admin sets
+    that a graph could serve but none does, whose reads are mostly filtered by the
+    not-helping cut."""
+    return (
+        f.graphed
+        and f.kind in ("namespace", "memory")
+        and f.serving != "hnsw"
+        and _mostly_filtered(f, t)
+    )
 
 
 def recommend(f: ScopeFacts, t: Thresholds, state: ReportState, not_helping: bool) -> list[Method]:
     """The methods that would change the scope and bring it back under the report share,
     cheapest first: the class's scan (`ScopeFacts.scan`) where its share at the scope's
     rows is below the report share, then `hnsw` where a new graph would help
-    (`_graph_helps`), refused or not: `judge` withholds a refused one. A not-helping scope
-    whose threshold is clear lists the scan whatever its share, since most of its reads
-    scan already, and a clear scope lists nothing otherwise. The serving method changes
-    nothing. A mirror's method is fixed: it lists none."""
+    (`_graph_helps`), refused or not: `judge` withholds a refused one, then `ivf` where
+    its clusters would (`_ivf_helps`). A not-helping scope whose threshold is clear lists
+    the scan whatever its share, since most of its reads scan already, and a clear scope
+    lists nothing otherwise. The serving method changes nothing. A mirror's method is
+    fixed: it lists none."""
     if f.kind == "mirror":
         return []
     scan = [f.scan] if f.scan != f.serving else []
@@ -306,6 +367,8 @@ def recommend(f: ScopeFacts, t: Thresholds, state: ReportState, not_helping: boo
     out = [m for m in scan if rows_share(f.cls, m, f.rows, t) < t.report]
     if _graph_helps(f, t, not_helping):
         out.append("hnsw")
+    if _ivf_helps(f, t):
+        out.append("ivf")
     return out
 
 
@@ -325,6 +388,15 @@ def _graph_helps(f: ScopeFacts, t: Thresholds, not_helping: bool) -> bool:
         and not _graph_would_open(f, t)
         and graph_share_at(f, t) < t.report
     )
+
+
+def _ivf_helps(f: ScopeFacts, t: Thresholds) -> bool:
+    """Whether clustering the scope's copy would change the scope and help it: a set of
+    `ivf` would serve it (`ScopeFacts.clustered`), it serves another method and waits on
+    no build its own row set, and a read of the clusters a build of its rows trains, at
+    the settings' probes, is below the report share."""
+    share, _ = ivf_share(f.rows, f.clusters_at, t.ivf_probes, t.scan_rows[f.cls])
+    return f.clustered and f.serving != "ivf" and f.pending_build is None and share < t.report
 
 
 def judge(f: ScopeFacts, t: Thresholds, prev: Prev) -> Judgement:
@@ -348,6 +420,7 @@ def judge(f: ScopeFacts, t: Thresholds, prev: Prev) -> Judgement:
         filtered_share=None if (fs := filtered_share(f)) is None else round(fs, 4),
         recommended=tuple(m for m in would if m != "hnsw" or refused is None),
         graph_refused=refused,
+        rarely_served=rarely_served(f, t),
     )
 
 

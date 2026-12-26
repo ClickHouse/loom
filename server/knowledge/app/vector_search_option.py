@@ -28,7 +28,9 @@ Setting the configured method again writes nothing, except on a failed build, wh
 queued again. A dry run (`reference.dry_run`) states the change's parts, memory,
 storage, build, rebuild and cold-load times, dead-row rebuild cadence, search time and
 budget shares, with a warning for each figure worth reading first; a memory graph's
-figures are those of the rows its build copies. A cleared override
+figures are those of the rows its build copies. A graph of a scope whose searches the
+threshold watch found mostly filtered (`vector_method_not_helping_share` or more of 100
+reads or more) warns `rarely_served`. A cleared override
 whose class default is a graph or clusters costs the class's scan, and says so: no
 build reads it yet.
 
@@ -58,10 +60,10 @@ A namespace admin's status carries the org's use of the memory budget (`org_budg
 and each scope's refusals, and on each scope what the vector method threshold watch last
 found of it (`threshold`, from the watch's slots, one read per class): on the memory
 class's namespace-wide scope, the most pressing of the `private`, `shared` and `chunks`
-scopes whose method it sets; null while the watch has not judged the scope and, with
-`degraded` naming `threshold_unread`, when its slots cannot be read. Its share of the
-deployment's scan CPU and its graph refusals are an admin's to read, as the report is an
-org admin's. A viewer's (`rules.redact`) holds the sizes of the documents class's
+scopes whose method it sets; null while the watch has nothing to report of the scope
+and, with `degraded` naming `threshold_unread`, when its slots cannot be read. What the
+watch advises is an admin's to read (the rule `vector_search_report` states). A viewer's
+(`rules.redact`) holds the sizes of the documents class's
 whole-namespace scope alone, and reads each agent scope as `agent#<n>`.
 """
 
@@ -156,8 +158,9 @@ _IVF_REASONS: Final = frozenset(
 # that waits.
 _NOT_BUILDING: Final = frozenset({vi.QUEUED, vi.HELD})
 # The memory scopes the threshold watch judges whose method the namespace-wide memory
-# scope sets.
+# scope sets, and of those the ones its graph serves.
 _MEMORY_SCOPES: Final = ("private", "shared", "chunks")
+_MEMORY_GRAPH_SCOPES: Final = ("private", "shared")
 
 
 async def _read[T](what: str, reading: Awaitable[T]) -> T | None:
@@ -866,7 +869,26 @@ async def _dry_run(
         scan_setting=thresholds.setting(cls),
         target_cluster_rows=settings.vector_ivf_target_cluster_rows,
     )
-    return reference.unbuilt_default(dry, change.method) if unbuilt else dry
+    if unbuilt:
+        return reference.unbuilt_default(dry, change.method)
+    if method == vi.HNSW:
+        filtered = await _filtered_share(org, namespace, cls, change.scope)
+        return reference.rarely_served(dry, filtered, settings.vector_method_not_helping_share)
+    return dry
+
+
+async def _filtered_share(org: str, namespace: str, cls: VectorClass, scope: str) -> float | None:
+    """The largest share of searches the threshold watch last found filtered over a scope
+    a graph of (`cls`, `scope`) serves, which the memory class's namespace-wide graph
+    holds for its `private` and `shared` scopes; None with no such finding."""
+    found = await _thresholds(org, namespace, cls)
+    scopes = _MEMORY_GRAPH_SCOPES if cls == "memory" and not scope else (scope,)
+    shares = [
+        t.filtered_share
+        for s in scopes
+        if (t := found.get(s)) is not None and t.filtered_share is not None
+    ]
+    return max(shares, default=None)
 
 
 def _asks_index(change: methods.Switch) -> bool:

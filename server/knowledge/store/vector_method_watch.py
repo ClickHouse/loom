@@ -73,12 +73,21 @@ def _graph_sql(table: str, scope: str) -> str:
     )
 
 
-# Every vector leg of the window, by org and leg note.
+# The ledger rows of the window that noted a vector leg, of one stream.
+_LEGS_OF: Final = (
+    "SELECT org, args FROM {table} "
+    "WHERE ts >= now64(3) - toIntervalSecond({{window:UInt32}}) "
+    "AND mapContains(args, 'out_vector_legs')"
+)
+# Every vector leg of the window, by org and leg note, from both streams of the ledger: a
+# request that read a mirror files its row in `loom.agent_events_private`.
 LEDGER_LEGS_SQL: Final = (
-    "SELECT org, leg, count() AS reads FROM loom.agent_events "
-    "ARRAY JOIN JSONExtract(args['out_vector_legs'], 'Array(String)') AS leg "
-    "WHERE ts >= now64(3) - toIntervalSecond({window:UInt32}) "
-    "AND mapContains(args, 'out_vector_legs') GROUP BY org, leg"
+    "SELECT org, leg, count() AS reads FROM ("
+    + " UNION ALL ".join(
+        _LEGS_OF.format(table=t) for t in ("loom.agent_events", "loom.agent_events_private")
+    )
+    + ") ARRAY JOIN JSONExtract(args['out_vector_legs'], 'Array(String)') AS leg "
+    "GROUP BY org, leg"
 )
 # The write-time conflict check's p95 wall time of each namespace in the window, from the
 # `conflict` stage memory.set marks.

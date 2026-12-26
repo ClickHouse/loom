@@ -4,12 +4,20 @@ ranked by their share of the deployment's scan CPU.
 
 Every entry is named by the address an admin sets the scope by: a mirror's slots, which
 live under the mirror's own name, are reported under the namespace that owns it, with
-scope `mirror`, and a mirror the registry has written deleted is left out. So the
+scope `mirror`, and a mirror the registry has written deleted is left out. An owner's
+mirrors share that address, so they are one entry, the most pressing of theirs. So the
 restricted filter, the ranking, the cursor and the incidents never read a mirror's name.
 
 A scope whose slots are `EXPIRED_S` old reads as never evaluated: the watch rewrites the
-slots of every scope it judges each `REWRITE_S`, so it no longer judges this one (its
-rows are gone, or its org takes no work).
+slots of every scope it keeps (`Judgement.kept`) each `REWRITE_S`, so it no longer judges
+this one (its rows are gone, or its org takes no work), or has found nothing to report of
+it since.
+
+What the watch advises is an admin's to read: the methods recommended, why none are (a
+graph the deployment refuses among them) and the scope's share of the deployment's scan
+CPU. The report and its incidents (`advice_text`) answer an org admin or a platform
+admin alone, as only they read an org whole (`ops.incidents`' `org_whole_read`), and a
+scope's status carries them for an admin of its namespace (`scope_threshold`).
 """
 
 from __future__ import annotations
@@ -39,6 +47,7 @@ from server.knowledge.api.models_vector_search import (
     VectorSearchReportOutput,
 )
 from server.knowledge.domain import vector_method_report as report
+from server.knowledge.domain.vector_search_option import report_detail
 from server.knowledge.store import mirrors
 from server.knowledge.store import vector_method_watch as store
 from server.observability import degradations
@@ -142,10 +151,13 @@ def _entry(
 
 
 def scope_threshold(slots: Mapping[str, store.SlotRow]) -> ScopeThreshold | None:
-    """What one scope's slots say for its status; None before the watch evaluated it,
-    once its slots expired, or for a detail this release cannot read."""
+    """What one scope's slots say for its status; None while they say nothing to act on
+    (clear, its graph helping, not rarely served), before the watch evaluated it, once its
+    slots expired, or for a detail this release cannot read."""
     h = _held(slots, utc_now()) if slots else None
-    if h is None:
+    if h is None or (
+        h.state == "clear" and not h.not_helping and h.detail.get("rarely_served") is not True
+    ):
         return None
     try:
         return ScopeThreshold.model_validate(
@@ -162,13 +174,30 @@ def scope_threshold(slots: Mapping[str, store.SlotRow]) -> ScopeThreshold | None
         return None
 
 
+def _urgency(t: ScopeThreshold | VectorSearchReportEntry) -> tuple[int, bool, float]:
+    """How far past its threshold a finding is: `over`, then `report`, then not helping,
+    then the larger share."""
+    return _URGENCY[t.threshold_state], "method_not_helping" in t.flags, t.share
+
+
 def most_pressing(found: Iterable[ScopeThreshold]) -> ScopeThreshold | None:
-    """Of several scopes' findings, the one furthest past its threshold: `over`, then
-    `report`, then not helping, then the larger share; None of none."""
-    return max(
-        found,
-        key=lambda t: (_URGENCY[t.threshold_state], "method_not_helping" in t.flags, t.share),
-        default=None,
+    """Of several scopes' findings, the one furthest past its threshold (`_urgency`);
+    None of none."""
+    return max(found, key=_urgency, default=None)
+
+
+def advice_text(e: VectorSearchReportEntry) -> str:
+    """One entry as a line in method ids: its binding text, then the methods recommended
+    or the sentence that says why there are none."""
+    return report_detail(
+        e.binding,
+        e.share,
+        e.serving,
+        e.filtered_share,
+        recommended=e.recommended,
+        scope=e.scope,
+        pending_build=e.pending_build,
+        graph_refused=e.graph_refused,
     )
 
 
@@ -189,7 +218,8 @@ async def rows(
     org: str | None, cls: VectorClass | None, *, ch: _CHClient | None = None
 ) -> list[VectorSearchReportEntry]:
     """Every scope of `org` (every org's with None) the watch lists, of `cls` (every
-    class with None), at its control's address, unranked."""
+    class with None), at its control's address, unranked; of an owner's mirrors, the
+    most pressing (`_urgency`), then the one taking the most scan CPU."""
     found = await store.report_slots(org, ch=ch)
     scopes: dict[tuple[str, str, str], dict[str, store.SlotRow]] = defaultdict(dict)
     for r in found:
@@ -200,15 +230,24 @@ async def rows(
     owners = await mirrors.owners_of(keys, live_only=True, ch=ch)
     labels = await _labels({o for o, _, rest in scopes if rest.startswith("code/")})
     now = utc_now()
-    out: list[VectorSearchReportEntry] = []
+    out: dict[tuple[str, str, str, str], VectorSearchReportEntry] = {}
     for (o, ns, _), held in scopes.items():
         namespace = owners.get((o, ns)) if naming.is_mirror_name(ns) else naming.target_of(ns)
         if namespace is None:
             continue
         entry = _entry(o, namespace, held, labels, now)
-        if entry is not None and (cls is None or entry.vector_class == cls):
-            out.append(entry)
-    return out
+        if entry is None or (cls is not None and entry.vector_class != cls):
+            continue
+        at = (o, namespace, entry.vector_class, entry.scope)
+        kept = out.get(at)
+        if kept is None or _folded(entry) > _folded(kept):
+            out[at] = entry
+    return list(out.values())
+
+
+def _folded(e: VectorSearchReportEntry) -> tuple[tuple[int, bool, float], float]:
+    """Which of the entries at one address (an owner's mirrors) is reported."""
+    return _urgency(e), e.scan_cpu_share
 
 
 RankKey = tuple[float, float, str, str, str, str]

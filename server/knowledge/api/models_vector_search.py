@@ -221,16 +221,17 @@ class ScopeThreshold(BaseModel):
     # The share of the bound `binding` names: 1.0 is at it.
     share: float
     # What `share` is a share of: `vector_rows` (the serving method's row threshold),
-    # `conflict_scan` (a memory scope's write-time conflict check p95 bound),
+    # `ivf_clusters` (an `ivf` router's 32,768-cluster cap), `conflict_scan` (a memory
+    # scope's write-time conflict check p95 bound),
     # `graph_memory`, `graph_parts` or `graph_rebuild` (a graph's memory, part and rebuild
     # bounds); for a graph not helping with its threshold clear, `filtered_share` or
     # `below_minimum`; null for a scope clear with its graph helping.
     binding: Binding | None = None
     # Every method this release serves that would bring the scope back under the report
     # share, cheapest first: the class's scan (`codes_first` where its vector column
-    # carries a codec, else `exact`), then `hnsw`; empty when none would. A scope whose
-    # threshold is clear lists the scan while its graph is not helping, and nothing
-    # otherwise.
+    # carries a codec, else `exact`), then `hnsw`, then `ivf`; empty when none would. A
+    # scope whose threshold is clear lists the scan while its graph is not helping, and
+    # nothing otherwise.
     recommended: list[Method] = Field(default_factory=list, max_length=4)
     # The physical rows the serving method scans or its graph holds.
     scope_vectors: int
@@ -322,9 +323,9 @@ class ScopeStatus(BaseModel):
     warnings: list[ScopeWarning] = Field(default_factory=list, max_length=16)
     # What the threshold watch last found of the scope, for an admin of the namespace: on
     # the memory class's namespace-wide scope, the most pressing of the `private`,
-    # `shared` and `chunks` scopes whose method it sets. Null for a viewer, while the
-    # watch has never listed the scope (it has not evaluated it, or has found it clear
-    # each time), and again once the watch no longer evaluates it.
+    # `shared` and `chunks` scopes whose method it sets. Null for a viewer, and while the
+    # watch has nothing to report of the scope: it has not evaluated it lately, or found
+    # it clear, its graph helping and its searches not mostly filtered.
     threshold: ScopeThreshold | None = None
 
 
@@ -436,12 +437,13 @@ class VectorSearchReportEntry(BaseModel):
     rate_source: RateSource
     # Every method this release serves that would bring the scope back under the report
     # share, cheapest first: the class's scan (`codes_first` where its vector column
-    # carries a codec, else `exact`), then `hnsw`; empty for a mirror, whose method is
-    # fixed, and for a scope no served method brings under it. A not-helping scope whose
-    # threshold is clear lists the scan.
+    # carries a codec, else `exact`), then `hnsw`, then `ivf`; empty for a mirror, whose
+    # method is fixed, and for a scope no served method brings under it. A not-helping
+    # scope whose threshold is clear lists the scan.
     recommended: list[Method] = Field(default_factory=list, max_length=4)
-    # What a change to the first recommended method takes: an HNSW index's estimate;
-    # null for a scan, which builds nothing, and with no recommendation.
+    # What a change to the first recommended method takes: an HNSW index's or an `ivf`
+    # copy's clusters' estimate; null for a scan, which builds nothing, and with no
+    # recommendation.
     cost: GraphEstimate | None = None
     flags: list[Flag] = Field(default_factory=list, max_length=2)
     evaluated_at: datetime

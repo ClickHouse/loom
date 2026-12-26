@@ -10692,7 +10692,7 @@
           "maximum": 1.0,
           "minimum": 0.1,
           "type": "number",
-          "description": "Share of its method threshold, 0.1 to 1.0, at which knowledge.vector_search_report lists a vector scope and an incident opens; it stays listed until the clear share."
+          "description": "Share of its method threshold, 0.1 to 1.0, at which knowledge.vector_search_report lists a vector scope and an incident opens; it stays listed until the clear share. Above the clear share and at most the check share, a live change included."
         },
         "vector_method_threshold_code": {
           "default": 1070000,

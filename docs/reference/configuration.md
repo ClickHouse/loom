@@ -1195,9 +1195,9 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_VECTOR_METHOD_THRESHOLD_EXACT_ENTITIES` | `int` | `160000` | live | The exact-scan threshold of entities, at least 1,000. |
 | `LOOM_VECTOR_METHOD_THRESHOLD_EXACT_TRACKER` | `int` | `160000` | live | The exact-scan threshold of tracker items, at least 1,000. |
 | `LOOM_VECTOR_METHOD_THRESHOLD_EXACT_OTHER` | `int` | `160000` | live | The exact-scan threshold of categories and query nodes, at least 1,000. |
-| `LOOM_VECTOR_METHOD_REPORT_SHARE` | `float` | `0.8` |  | Share of its method threshold, 0.1 to 1.0, at which knowledge.vector_search_report lists a vector scope and an incident opens; it stays listed until the clear share. |
-| `LOOM_VECTOR_METHOD_CHECK_SHARE` | `float` | `1.0` |  | Share of its method threshold, 0.1 to 2.0, past which a scope reads `over` and `loom doctor --capacity --check` fails. |
-| `LOOM_VECTOR_METHOD_CLEAR_SHARE` | `float` | `0.5` |  | Share of its method threshold, 0.1 to 1.0, below which a listed scope clears. |
+| `LOOM_VECTOR_METHOD_REPORT_SHARE` | `float` | `0.8` | live | Share of its method threshold, 0.1 to 1.0, at which knowledge.vector_search_report lists a vector scope and an incident opens; it stays listed until the clear share. Above the clear share and at most the check share, a live change included. |
+| `LOOM_VECTOR_METHOD_CHECK_SHARE` | `float` | `1.0` | live | Share of its method threshold, 0.1 to 2.0, past which a scope reads `over` and `loom doctor --capacity --check` fails. |
+| `LOOM_VECTOR_METHOD_CLEAR_SHARE` | `float` | `0.5` | live | Share of its method threshold, 0.1 to 1.0, below which a listed scope clears. |
 | `LOOM_VECTOR_METHOD_NOT_HELPING_SHARE` | `float` | `0.5` | live | Share of a graph scope's vector reads, 0.1 to 1.0, that are filtered, key-range or version-resolved (at least 100 reads) past which the graph is reported as not helping its searches; a scope that never built its graph is never reported. |
 | `LOOM_VECTOR_HNSW_EF_SEARCH` | `int` | `256` | live | Candidates an HNSW graph keeps while a search walks it, 16 to 10,000; a read that asks for more candidates keeps that many. |
 | `LOOM_VECTOR_HNSW_RESCORE_MULTIPLIER` | `float` | `8.0` | live | Candidates a search through an HNSW graph, or through an `ivf` namespace's clusters, asks for per row it serves, 1 to 100, and at least 60, each rescored at full precision. |

@@ -10,6 +10,7 @@ describe("vector threshold report words", () => {
 
   it("fill a template with whole percents and the serving method", () => {
     expect(bindingText("vector_rows", 0.844, "codes_first", null)).toBe("84% of the codes_first row threshold");
+    expect(bindingText("ivf_clusters", 1.05, "ivf", null)).toBe("105% of the 32,768-cluster cap");
     expect(bindingText("conflict_scan", 1.12, "codes_first", null)).toBe(
       "write-time conflict check p95 at 112% of its 200 ms target",
     );

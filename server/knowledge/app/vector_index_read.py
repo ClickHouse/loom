@@ -610,9 +610,10 @@ async def plan(
         if copies and exact_scan and values and not _copy_refused(q)
         else {}
     )
-    scope = await _read_legs(
+    placed, scope = await _read_legs(
         q, ch, legs, graph, clusters, copied, exact_scan, removals=removals, scan=scan
     )
+    legs.update(placed)
     would = await _scan_would_skips(q, scans, removals=removals, scope=scope)
     return Plan(tuple(with_would_skip(legs[ns], would.get(ns, "")) for ns in names))
 
@@ -620,7 +621,7 @@ async def plan(
 async def _read_legs(
     q: search.HybridSearchQuery,
     ch: search._CHClient,
-    legs: dict[str, LegPlan],
+    legs: Mapping[str, LegPlan],
     graph: list[str],
     clusters: list[str],
     copied: Mapping[str, int],
@@ -628,13 +629,14 @@ async def _read_legs(
     *,
     removals: bool,
     scan: Method,
-) -> label_scope.LabelScope | None:
-    """Place in `legs` the legs of the namespaces read through their graph (`graph`),
-    their clusters (`clusters`) or their copy (`copied`, each with its copy's `total`),
-    after one read of the withheld sources. Returns the label scope it read, None when
-    it read none."""
+) -> tuple[dict[str, LegPlan], label_scope.LabelScope | None]:
+    """The legs, by namespace, of the namespaces read through their graph (`graph`),
+    their clusters (`clusters`) or their copy (`copied`, each with its copy's `total`, in
+    place of its planned leg in `legs`), after one read of the withheld sources; and the
+    label scope it read, None when it read none."""
+    placed: dict[str, LegPlan] = {}
     if not (graph or clusters or copied):
-        return None
+        return placed, None
     withheld = copy_freshness.withheld(q.org, q.namespaces, ch=ch)
     reps: tuple[warm.ReplicaStart, ...] | None = None
     if graph:
@@ -649,16 +651,16 @@ async def _read_legs(
     )
     if graph:
         served = await _graph_legs(q, graph, ch, held, reps, scope, scan=scan)
-        legs.update((leg.namespace, leg) for leg in served)
+        placed.update((leg.namespace, leg) for leg in served)
     if clusters:
         # The probed clusters are the query's nearest whatever the reader may see in them:
         # rows the label condition leaves out make the page short.
         out = held | {ns for ns in clusters if scope is not None and scope.leaves_out(ns)}
-        legs.update((leg.namespace, leg) for leg in _clustered(q, clusters, out, scan))
+        placed.update((leg.namespace, leg) for leg in _clustered(q, clusters, out, scan))
     if copied:
         ready = {ns: rows for ns, rows in copied.items() if ns not in held}
-        legs.update((leg.namespace, leg) for leg in _through_copy(q, legs, ready, exact_scan))
-    return scope
+        placed.update((leg.namespace, leg) for leg in _through_copy(q, legs, ready, exact_scan))
+    return placed, scope
 
 
 async def _scan_would_skips(

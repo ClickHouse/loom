@@ -67,6 +67,9 @@ class World:
         # the (org, namespace)s whose graph the budget weighed.
         self.graph_bytes = HeldBytes(0, 0, 0)
         self.budget_read: list[tuple[str, str]] = []
+        # The documents `generation` rows, and how many times the pass read them.
+        self.generations: list[dict[str, Any]] = []
+        self.generations_read = 0
 
     def slot_rows(self) -> list[store.SlotRow]:
         """What the slots hold after the writes so far."""
@@ -146,6 +149,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         w.memory_read.append((org, namespace))
         return w.memory_rows.get((org, namespace), 2_000_000)
 
+    async def read_slots(spec: Any, slots: Any, **_: Any) -> list[dict[str, Any]]:
+        assert spec == DOCUMENT_INDEX and list(slots) == [methods.GENERATION_SLOT]
+        w.generations_read += 1
+        return w.generations
+
     async def graph_bytes_held(spec: Any, org: str, namespace: str, **_: Any) -> HeldBytes:
         if spec == DOCUMENT_INDEX:
             w.budget_read.append((org, namespace))
@@ -156,6 +164,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(watch.index_state, "slot_values", slot_values)
     monkeypatch.setattr(watch.index_state, "declared_width", width)
     monkeypatch.setattr(watch.index_state, "org_build_states", none)
+    monkeypatch.setattr(watch.index_state, "read_slots", read_slots)
     monkeypatch.setattr(org_registry, "work_refused", refused)
     monkeypatch.setattr(org_registry, "takes_work", lambda org, refused: True)
     monkeypatch.setattr(watch.mirrors, "owners_of", owners)
@@ -228,7 +237,8 @@ def test_an_expired_slot_holds_no_hysteresis(world: World) -> None:
     """A slot as old as `EXPIRED_S` reads as never evaluated: a scope at 0.6 of its
     threshold after it judges `clear`, where a fresh `over` slot would hold it `report`."""
     world.sizes = [store.Sized("memory", "acme", "support", "shared", 642_000, graphed=True)]
-    for age, judged in ((EXPIRED_S - 60, "report"), (EXPIRED_S, "clear")):
+    # Judged clear after an expired slot, the scope has nothing to report: none is written.
+    for age, judged in ((EXPIRED_S - 60, ["report"]), (EXPIRED_S, [])):
         at = datetime.now(UTC) - timedelta(seconds=age)
         world.slots = [
             store.SlotRow("acme", "support", "threshold/memory/shared", "over", {}, at),
@@ -236,7 +246,7 @@ def test_an_expired_slot_holds_no_hysteresis(world: World) -> None:
         ]
         world.written = []
         run(world)
-        assert written(world)["support", "threshold/memory/shared"].value == judged
+        assert [r.value for r in written(world).values()] == judged
 
 
 def test_a_listed_scope_the_watch_no_longer_judges_expires(world: World) -> None:
@@ -258,12 +268,18 @@ def test_a_listed_scope_the_watch_no_longer_judges_expires(world: World) -> None
 
 
 def test_a_scope_that_shrinks_below_the_clear_share_is_written_clear(world: World) -> None:
+    """It is written clear once, and then not again: a scope with nothing to report keeps
+    no slot fresh, and its status reads none, as for a scope never listed."""
     world.sizes = [store.Sized("memory", "acme", "support", "shared", 984_400, graphed=True)]
     run(world)
     world.slots, world.written = world.slot_rows(), []
     world.sizes = [store.Sized("memory", "acme", "support", "shared", 400_000, graphed=True)]
     run(world)
     assert written(world)["support", "threshold/memory/shared"].value == "clear"
+    world.slots, world.written = world.slot_rows(), []
+    world.slots = [r._replace(written_at=r.written_at - _aged(60)) for r in world.slots]
+    assert run(world)["written"] == 0
+    assert report_app.scope_threshold({r.slot.partition("/")[0]: r for r in world.slots}) is None
 
 
 def test_an_unreadable_setting_writes_nothing_and_raises(
@@ -281,14 +297,27 @@ def test_an_unreadable_setting_writes_nothing_and_raises(
 
 
 def test_a_new_document_namespace_configured_hnsw_is_never_flagged(world: World) -> None:
+    """Below the graph minimum on the scan, it opens no not-helping slot, raises no entry
+    or incident and adds nothing to the gauge. Its mostly filtered searches keep its
+    slots as rarely served, which a dry run of `hnsw` warns of."""
     world.values[False] = SlotValues({("fresh", "method"): "hnsw"})
     world.sizes = [store.Sized("documents", "acme", "fresh", "", 50_000, graphed=True)]
     world.legs = [("acme", leg("fresh", "documents", "", "codes_first", "filtered"), 500)]
-    run(world)
-    assert world.written == []
+    assert run(world)["listed"] == 0
+    hurt = written(world, store.NOT_HELPING)["fresh", "not_helping/documents/"]
+    assert hurt.value == "clear" and hurt.detail["rarely_served"] is True
+    assert hurt.detail["filtered_share"] == 1.0
+    world.slots = world.slot_rows()
+    assert asyncio.run(report_app.rows("acme", None)) == []
     levels = thresholds.levels()
     assert levels is not None and levels.not_helping["documents"] == 0
     assert levels.rows["documents", "codes_first"] == 50_000
+    # Once its reads are no longer mostly filtered, it is written once more and expires.
+    world.written, world.legs = [], []
+    assert run(world)["written"] == 1
+    assert written(world)["fresh", "threshold/documents/"].detail["rarely_served"] is False
+    world.slots, world.written = world.slot_rows(), []
+    assert run(world)["written"] == 0
 
 
 def test_a_documents_namespace_on_the_default_graph_is_told_to_set_it(
@@ -565,18 +594,70 @@ def test_a_graph_not_helping_on_a_column_without_a_codec_is_told_the_exact_scan(
     assert written(world)["big", "threshold/documents/"].value == "clear"
 
 
-def test_a_scope_that_serves_a_method_no_share_is_measured_for_is_not_judged(
+def test_a_scope_serving_ivf_is_judged_by_its_generations_clusters_and_probes(
+    world: World,
+) -> None:
+    """The `generation` row of the generation a scope reads records its clusters and the
+    probes its build's recall check settled on; a read takes the larger of those and the
+    settings'. A scope at the router's cap binds `ivf_clusters`, and none is told the
+    method it serves."""
+    gen = methods.generation_value(3, "a1b2c3d4")
+    world.values[False] = SlotValues(
+        {
+            (ns, slot): value
+            for ns in ("big", "wide")
+            for slot, value in (("method", "ivf"), ("build", "ready"), ("generation", gen))
+        }
+    )
+    world.generations = [
+        {
+            "org": "acme",
+            "namespace": "big",
+            "value": gen,
+            "detail": {"clusters": 1_000, "probes": 80},
+        },
+        {"org": "acme", "namespace": "wide", "value": gen, "detail": {"clusters": 32_768}},
+    ]
+    world.sizes = [
+        store.Sized("documents", "acme", "big", "", 22_000_000, graphed=True),
+        store.Sized("documents", "acme", "wide", "", 400_000_000, graphed=True),
+    ]
+    assert run(world)["listed"] == 2 and world.generations_read == 1
+    big = written(world)["big", "threshold/documents/"]
+    # 80 probes of 1,000 clusters of 22,000,000 rows: 0.64 at the settings' 64.
+    assert (big.value, big.detail["binding"], big.detail["share"]) == ("report", "vector_rows", 0.8)
+    wide = written(world)["wide", "threshold/documents/"]
+    assert (wide.value, wide.detail["binding"], wide.detail["share"]) == (
+        "over",
+        "ivf_clusters",
+        1.0,
+    )
+    assert "ivf" not in big.detail["recommended"] + wide.detail["recommended"]
+    levels = thresholds.levels()
+    assert levels is not None and levels.share["documents", "ivf"] == 1.0
+
+
+def test_a_documents_namespace_past_its_scan_threshold_is_told_ivf_where_a_graph_would_not_fit(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A scope serving `ivf` is past no threshold its rows measure: it is never judged
-    against the scan's, so a large one is not listed."""
-    served = {**methods.SERVED, "documents": methods.SERVED["documents"] | {"ivf"}}
-    monkeypatch.setattr(methods, "SERVED", served)
-    world.values[False] = SlotValues({("big", "method"): "ivf"})
-    world.sizes = [store.Sized("documents", "acme", "big", "", 5_000_000, graphed=True)]
-    assert run(world) == {"scopes": 0, "listed": 0, "written": 0}
-    levels = thresholds.levels()
-    assert levels is not None and levels.share == {}
+    """Past the scan threshold a build clusters the copy: `ivf` comes after a graph the
+    budget refuses, with the clusters' estimate as its cost. A deployment that refuses
+    the set of `ivf` too is not told it, and a pass with no scope serving `ivf` reads no
+    `generation` row."""
+    monkeypatch.setattr(settings, "vector_method_default_documents", "hnsw")
+    world.graph_bytes = HeldBytes(64 * 1024**3, 0, 0)
+    world.sizes = [store.Sized("documents", "acme", "big", "", 3_000_000, graphed=True)]
+    run(world)
+    row = written(world)["big", "threshold/documents/"]
+    assert (row.value, row.detail["recommended"]) == ("over", ["ivf"])
+    assert row.detail["graph_refused"] == "memory_budget"
+    # 300 clusters of 1,024 float32 dimensions, nothing more on disk.
+    assert row.detail["cost"]["memory_bytes"] == 300 * 1024 * 4
+    assert row.detail["cost"]["storage_bytes"] == 0 and world.generations_read == 0
+    world.written, world.fleet = [], False
+    run(world)
+    row = written(world)["big", "threshold/documents/"]
+    assert (row.detail["recommended"], row.detail["graph_refused"]) == ([], "fleet_upgrading")
 
 
 def test_the_gauge_levels_lapse_once_no_pass_completes(
@@ -609,6 +690,23 @@ def test_a_mirror_is_reported_under_its_owner_and_its_slots_stay_under_its_own_n
     # A mirror the registry wrote deleted, or names no owner for, is left out.
     world.owners = {}
     assert asyncio.run(report_app.rows("acme", None)) == []
+
+
+def test_an_owners_mirrors_are_one_entry_the_most_pressing_of_theirs(
+    world: World, fresh_watch: None
+) -> None:
+    """Two mirrors of one namespace share its address: the report, the incidents and the
+    cursor read one entry, the mirror furthest past its threshold."""
+    other = "acl-89abcdef0123456789abcdef"
+    world.owners = {("acme", MIRROR): "handbook", ("acme", other): "handbook"}
+    world.sizes = [
+        store.Sized("documents", "acme", MIRROR, "", 1_900_000, graphed=True),
+        store.Sized("documents", "acme", other, "", 2_300_000, graphed=True),
+    ]
+    assert run(world)["listed"] == 2
+    (entry,) = _report(world, org="acme").entries
+    assert (entry.namespace, entry.scope, entry.threshold_state) == ("handbook", "mirror", "over")
+    assert entry.scope_vectors == 2_300_000
 
 
 def test_a_mirror_without_a_live_owner_is_not_judged(world: World) -> None:
@@ -793,7 +891,8 @@ def test_reported_scopes_are_incidents_for_a_caller_that_reads_the_org_whole(
     ]
     run(world)
     world.slots = world.slot_rows()
-    found = {i.subject: i for i in asyncio.run(incidents._vector_methods("acme"))}
+    entries = asyncio.run(incidents._vector_methods("acme"))
+    found = {i.subject: i for i in incidents._vector_incidents(entries)}
     assert found["support/memory/shared"].severity == "error"
     assert found["support/memory/shared"].kind == "vector_method_threshold"
     assert found["support/memory/shared"].detail.endswith("; recommended: hnsw")

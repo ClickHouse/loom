@@ -18,11 +18,12 @@ worker incident carries an error's kind, never its text, and the request counts 
 sources are those of the org the call acts in, read only by a token over every namespace
 of it (the rollup keeps no namespace or user; a source names its namespace). The vector
 scopes the threshold watch lists (`knowledge.vector_search_report`) are incidents for a
-caller that reads the org whole. In each process, each of its reads runs at most once per
-`_READ_TTL_S` (the ping, the worker streaks, and per org the request counts, the vector
-scopes and the limits' usage), and the
-failing sources once per `_SOURCES_TTL_S` (per org and collection reach), so clients
-polling during an outage do not add load. Each read is cut at a readiness check's bound
+caller that reads the org whole: at most one per kind and severity, naming the scope that
+takes the most scan CPU and how many more share it, so they never crowd out the others.
+In each process, each of its reads runs at most once per `_READ_TTL_S` (the ping, the
+worker streaks, and per org the request counts, the vector scopes and the limits' usage),
+and the failing sources once per `_SOURCES_TTL_S` (per org and collection reach), so
+clients polling during an outage do not add load. Each read is cut at a readiness check's bound
 (`readiness_check_timeout_s`) on both sides, and one that does not answer within it is
 named in the answer's `degraded` as long as that failure is cached; the others still
 answer, so the op answers during a ClickHouse outage too. The caller's collection reach,
@@ -34,7 +35,8 @@ from __future__ import annotations
 
 import asyncio
 import math
-from collections.abc import Awaitable, Callable
+from collections import defaultdict
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple
 
@@ -56,6 +58,7 @@ from server.insights.api.models_ops import (
 )
 from server.insights.domain.objectives import LATENCY, SERVER_FAULTS, Calls, Objective
 from server.insights.store import ops as ops_store
+from server.knowledge.api.models_vector_search import VectorSearchReportEntry
 from server.observability import degradations, provider_health
 from server.settings import settings
 
@@ -254,35 +257,44 @@ async def _quota_read(org: str) -> list[OpsIncident]:
     return found
 
 
-async def _vector_methods(org: str) -> list[OpsIncident]:
-    """One incident per vector scope of the org the threshold watch lists: its threshold
-    while it is past the report share (`error` past the check share), else its graph not
-    helping."""
+async def _vector_methods(org: str) -> list[VectorSearchReportEntry]:
+    """The vector scopes of the org the threshold watch lists."""
     from server.knowledge.app import vector_search_report
-    from server.knowledge.domain.vector_search_option import report_detail
 
-    return [
-        OpsIncident(
-            kind=(
-                "vector_method_threshold"
-                if e.threshold_state != "clear"
-                else "vector_method_not_helping"
-            ),
-            subject=f"{e.namespace}/{e.vector_class}/{e.scope}",
-            severity="error" if e.threshold_state == "over" else "warn",
-            detail=report_detail(
-                e.binding,
-                e.share,
-                e.serving,
-                e.filtered_share,
-                e.recommended,
-                e.scope,
-                e.pending_build,
-                e.graph_refused,
-            ),
+    return await vector_search_report.rows(org, None)
+
+
+def _vector_incidents(entries: Sequence[VectorSearchReportEntry]) -> list[OpsIncident]:
+    """At most one incident per kind and severity of the listed vector scopes: their
+    threshold while past the report share (`error` past the check share), else their
+    graph not helping. Each names the scope that takes the most scan CPU, with the
+    watch's advice for it (`vector_search_report.advice_text`), then how many more share
+    it."""
+    from server.knowledge.app import vector_search_report
+
+    groups: dict[tuple[str, str], list[VectorSearchReportEntry]] = defaultdict(list)
+    for e in entries:
+        kind = (
+            "vector_method_threshold"
+            if e.threshold_state != "clear"
+            else "vector_method_not_helping"
         )
-        for e in await vector_search_report.rows(org, None)
-    ]
+        groups[kind, "error" if e.threshold_state == "over" else "warn"].append(e)
+    out: list[OpsIncident] = []
+    for (kind, severity), listed in groups.items():
+        top = min(listed, key=vector_search_report.rank_key)
+        detail = vector_search_report.advice_text(top)
+        if (more := len(listed) - 1) > 0:
+            detail += f" ({more} more {'scope' if more == 1 else 'scopes'})"
+        out.append(
+            OpsIncident(
+                kind=kind,  # type: ignore[arg-type]
+                subject=f"{top.namespace}/{top.vector_class}/{top.scope}",
+                severity=severity,  # type: ignore[arg-type]
+                detail=detail,
+            )
+        )
+    return out
 
 
 async def _reads_org_whole(org: str) -> OrgRead:
@@ -584,19 +596,21 @@ def _with_imports(
 
 async def _org_reads(
     org: str, minutes: int
-) -> tuple[_OrgCalls, OrgRead, _SourceReads, list[OpsIncident]]:
+) -> tuple[_OrgCalls, OrgRead, _SourceReads, list[VectorSearchReportEntry]]:
     """The org's request incidents and objectives, whether its counts were read, its
     failing sources, its sources with a channel waiting too long for its notice and its
-    contract incidents, and the incidents of its vector scopes past their method's
-    threshold. No single org to read (an org-wide token that named none) is
-    `not_permitted`, as is a token that may not read the whole org."""
+    contract incidents, and its vector scopes the threshold watch lists. No single org to
+    read (an org-wide token that named none) is `not_permitted`, as is a token that may
+    not read the whole org."""
     whole: OrgRead = await _reads_org_whole(org) if org and org != "*" else "not_permitted"
     if whole != "read":
         return _OrgCalls([], None), whole, _SourceReads(OpsIncidentSources(read=whole), []), []
     (calls, answered), sources, (vectors, _) = await asyncio.gather(
         _cached("requests", org, lambda: _requests(org, minutes), _OrgCalls([], None)),
         _sources_read(org),
-        _cached("vector_methods", org, lambda: _vector_methods(org), list[OpsIncident]()),
+        _cached(
+            "vector_methods", org, lambda: _vector_methods(org), list[VectorSearchReportEntry]()
+        ),
     )
     return calls, "read" if answered else "unread", sources, vectors
 
@@ -639,7 +653,7 @@ async def handle_ops_incidents(input: OpsIncidentsInput) -> OpsIncidentsOutput:
         *calls.incidents,
         *quota,
         *sources.contract,
-        *vectors,
+        *_vector_incidents(vectors),
     ]
     incidents.sort(key=lambda i: (i.severity != "error", i.kind, i.subject))
     return OpsIncidentsOutput(

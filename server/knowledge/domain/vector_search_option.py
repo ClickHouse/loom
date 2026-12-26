@@ -50,6 +50,7 @@ WarningCode = Literal[
     "default_not_built",
     "index_rows_expire",
     "kept_by_upgrade",
+    "rarely_served",
 ]
 
 # How every sentence names a method: the dashboard's short method labels.
@@ -236,6 +237,7 @@ QUEUED_FOR_PASS: Final = (
 # frontend/src/lib/vectorBindingText.fixture.json.
 BINDING_TEXT: Final[dict[str, str]] = {
     "vector_rows": "{share}% of the {method} row threshold",
+    "ivf_clusters": "{share}% of the 32,768-cluster cap",
     "conflict_scan": "write-time conflict check p95 at {share}% of its 200 ms target",
     "graph_memory": "{share}% of the organization's share of index memory",
     "graph_parts": "{share}% of the index part budget",
@@ -312,6 +314,7 @@ def report_detail(
     share: float,
     method: str,
     filtered: float | None,
+    *,
     recommended: Sequence[str],
     scope: str,
     pending_build: str | None,

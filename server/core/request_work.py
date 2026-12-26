@@ -284,7 +284,9 @@ class RequestWork:
     # The vector legs the request ran (`note_vector_leg`), at most _MAX_VECTOR_LEGS, each
     # `namespace|class|scope|method|skipped|would_skip|stage` with `-` for no reason: the
     # threshold watch counts each scope's reads, and those a filter or a version
-    # resolution would keep from a graph, from the ledger.
+    # resolution would keep from a graph, from the ledger. Each names closed words and a
+    # namespace an admin sets, never a row, so a row whose arguments are withheld, or a
+    # mirror-marked one, keeps them (`event_args.private_vector_legs`).
     vector_legs: list[str] = field(default_factory=list)
 
     def mark(self, name: str) -> float:
@@ -1161,11 +1163,15 @@ def note_vector_leg(
     """One vector leg over a scope: the method that ranked it, why it is not its own
     method (`skipped`), why a graph could not serve it whatever the scope's method
     (`would_skip`: a filter, label removals or a past record time) and the stage that
-    read it (`search`, or `conflict` for a write's conflict check). A mirror's leg is
-    never noted: no ledger row names a mirror. No bag bound: nothing happens."""
+    read it (`search`, or `conflict` for a write's conflict check). A leg is named by the
+    address its control sets it by: a derived shadow's as its target's scope `derived`,
+    and a mirror's not at all, as no ledger row names a mirror. No bag bound: nothing
+    happens."""
     bag = current()
     if bag is None or len(bag.vector_legs) >= _MAX_VECTOR_LEGS or naming.is_mirror_name(namespace):
         return
+    if naming.is_shadow(namespace):
+        namespace, scope = naming.target_of(namespace), "derived"
     fields = (namespace, cls, scope, method, skipped or "-", would_skip or "-", stage)
     bag.vector_legs.append("|".join(fields))
 

@@ -33294,6 +33294,7 @@ class VectorSearchReportEntry(TypedDict, total=False):
     binding: Required[
         Literal[
             "vector_rows",
+            "ivf_clusters",
             "conflict_scan",
             "graph_memory",
             "graph_parts",
@@ -33315,7 +33316,7 @@ class VectorSearchReportEntry(TypedDict, total=False):
 
 
 class GraphEstimate(TypedDict, total=False):
-    "What an HNSW index of a scope's rows takes."
+    "What building the first recommended method takes for a scope's rows: an HNSW"
 
     storage_bytes: Required[int]
     memory_bytes: Required[int]
@@ -33467,6 +33468,7 @@ class ScopeWarning(TypedDict, total=False):
             "default_not_built",
             "index_rows_expire",
             "kept_by_upgrade",
+            "rarely_served",
         ]
     ]
     text: Required[str]
@@ -33486,6 +33488,7 @@ class ScopeThreshold(TypedDict, total=False):
         Optional[
             Literal[
                 "vector_rows",
+                "ivf_clusters",
                 "conflict_scan",
                 "graph_memory",
                 "graph_parts",
@@ -33551,6 +33554,7 @@ class DryRunWarning(TypedDict, total=False):
             "default_not_built",
             "index_rows_expire",
             "kept_by_upgrade",
+            "rarely_served",
         ]
     ]
     setting: NotRequired[Optional[str]]

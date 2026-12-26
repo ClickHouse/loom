@@ -513,12 +513,13 @@ target, with scope `derived`). Its share is that of the method it serves now:
 
 - `exact`: its rows over the exact-scan threshold of its class;
 - `codes_first`: its rows over the scan threshold of its class;
+- `ivf`: the rows of the clusters a read probes (its rows over its clusters, times the
+  probes its generation's reads take) over the scan threshold of its class, or its
+  clusters over the router's cap of 32,768 (binding `ivf_clusters`), the larger; a
+  coded copy not yet clustered reads whole;
 - `hnsw`: the largest of its graph's loaded bytes over the org's share of the vector
   index memory budget, its active parts over the part budget, and its rebuild time over
   22 hours.
-
-A scope that serves `ivf` is not measured: its reads scan the clusters they probe, which
-its rows do not bound. It is never listed, and no recommendation names `ivf`.
 
 The private memory scope, below the report share, reads its write-time conflict check's
 p95 over 200 ms instead when that is larger: `binding` says which term binds. A scope is
@@ -535,15 +536,22 @@ serves under its filters is not counted as filtered, nor is one the scan answere
 another reason, such as a failed graph read. On a scope a scan serves, every read under a
 filter, a past record time or label removals the caller does not hold counts as
 filtered. A namespace configured `hnsw` that never built its graph is never reported as
-not helping: it serves the scan, as it should. A scope the watch no longer measures (its
-rows are gone, or its org takes no work) leaves the list two hours after its last
-measurement.
+not helping: it serves the scan, as it should. Its searches can still be mostly filtered,
+and a dry run of `hnsw` then warns `rarely_served`: a graph would serve few of them. A
+scope the watch no longer measures (its rows are gone, or its org takes no work), or that
+it finds clear, its graph helping and its searches not mostly filtered, leaves the list,
+and its status, at once or two hours after its last finding.
 
 Each entry gives the scope's rows, its share, the term that binds it, its projected p95
 and CPU time per search at its read rate (measured over the last hour, a scope with fewer
 than 100 reads counted at 100), its share of the deployment's scan CPU, and the served
 methods other than the one serving it that would bring it back under the report share,
-cheapest first, with the estimate of the first. The scan an entry recommends is the
+cheapest first (the scan, `hnsw`, then `ivf`), with the estimate of the first. `ivf` is
+recommended where the clusters a build of the scope's rows trains, read at
+`LOOM_VECTOR_IVF_PROBES`, would bring it under the report share, where the class serves
+`ivf` (documents), and where the set would take it: never with a graph in place, with
+every vector index turned off, or while a process is below the migration the set waits
+for. The scan an entry recommends is the
 class's, the one `brute_force` reads as: `codes_first`, or `exact` on a table whose
 vector column carries no codec. A graph that is not helping and whose threshold is clear
 is told that scan, since most of its reads scan already. A namespace whose `hnsw` is the
@@ -564,8 +572,9 @@ documents by their live chunks not past their expiry, its memory by the rows its
 copies). Whether a graph would help weighs its own modelled
 bytes against the org's share of the budget, and with every index turned off its rebuild
 time alone. A mirror's method is fixed, so its entry recommends nothing, and the `chunks`
-memory scope has no graph, so its entry never recommends `hnsw`. The list is ranked by
-scan CPU share, then share.
+memory scope has no graph, so its entry never recommends `hnsw`. A namespace's mirrors
+are one entry, the most pressing of theirs. The list is ranked by scan CPU share, then
+share.
 
 Where to read it:
 
@@ -582,7 +591,9 @@ Where to read it:
   carries the most pressing of the `private`, `shared` and `chunks` scopes whose method it
   sets;
 - the incidents `vector_method_threshold` and `vector_method_not_helping`
-  ([`ops.incidents`](../reference/operations/ops.md#opsincidents)) and the alerts
+  ([`ops.incidents`](../reference/operations/ops.md#opsincidents)), at most one per kind
+  and severity, each naming the scope that takes the most scan CPU and how many more
+  share it, for an org admin, and the alerts
   [`LoomVectorMethodThreshold`](../operations/alerts.md#loomvectormethodthreshold) and
   [`LoomVectorMethodNotHelping`](../operations/alerts.md#loomvectormethodnothelping),
   from the gauges `loom.vector.threshold_share`, `loom.vector.scope_rows` and
@@ -627,10 +638,11 @@ read the setting. The chosen methods stay: with the budget unset or above `0` ag
 each index is built from nothing. What ClickHouse must be given for the index is in
 [deployment](../operations/deployment.md#document-vector-index).
 
-Three more settings, read at startup, set the report's shares of a threshold:
+Three more settings set the report's shares of a threshold:
 `LOOM_VECTOR_METHOD_REPORT_SHARE` (`0.8`), `LOOM_VECTOR_METHOD_CHECK_SHARE` (`1.0`) and
-`LOOM_VECTOR_METHOD_CLEAR_SHARE` (`0.5`). The clear share must be below the report share,
-which must not exceed the check share.
+`LOOM_VECTOR_METHOD_CLEAR_SHARE` (`0.5`). Each can be changed live, and a change is taken
+only while the clear share stays below the report share, which must not exceed the check
+share.
 
 ## Where to use it
 

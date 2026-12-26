@@ -1271,8 +1271,10 @@ A vector scope has been at or above 0.8 of its serving method's threshold for 15
 by its class and method: the share of `loom.vector.threshold_share`, which the vector
 method threshold watch's lease holder reports from its last pass. A scan's threshold is
 the rows it scans (`vector_method_threshold_<class>`, `vector_method_threshold_exact_<class>`);
-a graph's is the largest of its loaded bytes against the org's share of the index memory,
-its parts against `vector_index_part_budget` and its rebuild time against 22 hours. The
+an `ivf` copy's is the larger of the rows its probed clusters hold against the scan
+threshold and its clusters against the router's 32,768; a graph's is the largest of its
+loaded bytes against the org's share of the index memory, its parts against
+`vector_index_part_budget` and its rebuild time against 22 hours. The
 private memory scope also counts its write-time conflict check's p95 against 200 ms. 0.8
 is the default of `vector_method_report_share`; a deployment that changes the setting
 reads the scopes listed at its own share in the report. The watch changes no method.
@@ -1282,9 +1284,9 @@ report share, ranked by its share of the scan CPU, with the methods that would b
 back under the share and the cost of the first. An admin of the namespace applies one
 with `loom knowledge vector-search set <method> --namespace <ns> --class <class> --apply`:
 `hnsw` for its documents (scope `whole namespace`) or its memory, whose one graph serves
-both the `private` and the `shared` scope, and the class's scan (`codes_first`, or
-`exact` where the vector column carries no codec) with `brute_force`, which reads as the
-class's scan method. A scope whose graph is set and still to serve names its build's
+both the `private` and the `shared` scope, `ivf` for its documents, and the class's scan
+(`codes_first`, or `exact` where the vector column carries no codec) with `brute_force`,
+which reads as the class's scan method. A scope whose graph is set and still to serve names its build's
 phase in place of a recommendation, and
 `loom knowledge vector-search status --namespace <ns>` says what holds it; a failed build
 is recommended `hnsw` again, since a set starts it again. A scope whose graph would help

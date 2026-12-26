@@ -46,7 +46,7 @@ import json
 import re
 from collections.abc import Callable, Mapping, Sequence
 from types import MappingProxyType
-from typing import Any, Final
+from typing import Any, Final, get_args
 
 from pydantic import BaseModel
 from pydantic.fields import FieldInfo
@@ -55,8 +55,10 @@ from server.auth.directory import DirectoryNotWired, directory
 from server.core.credential_fields import alias_keys, without_credentials
 from server.core.fresh import outcome as fresh_outcome
 from server.core.listed_names import LINE_PLACE_CHARS, line_place
+from server.core.naming import is_reserved_name
 from server.core.operation_privacy import PRIVATE_STATUSES
 from server.core.request_work import IDEMPOTENT_ANSWERS
+from server.core.vectors.index.classes import VECTOR_CLASSES, Method
 from server.observability.audit import is_vocabulary, marks_credential, names_a_hash
 from server.operations.arguments import CARRIED_KEYS, IDENTITY_KEYS, known_fields
 from server.operations.base import LEDGER_HIDDEN, WITHHELD_READ_CHARS, LedgerWithheld
@@ -2120,11 +2122,11 @@ _WRITER_WORD: Final = re.compile(r"[a-z_]{1,32}")
 
 def private_work_columns(columns: dict[str, str]) -> dict[str, str]:
     """What a row whose arguments are withheld keeps of its request's work columns
-    (`request_work_columns`): the numeric counters and waits a marked row keeps
-    (`marked_request_args`), how its idempotency key answered it, and the writer rule and
-    kind of the label its write computed, each a closed word. Never a section, a table, a
-    cut or an answer fact: a marked or covering section names a document's address, a
-    shadow's among them, before the answer renames it."""
+    (`request_work_columns`): the numeric counters, waits and vector legs a marked row
+    keeps (`marked_request_args`), how its idempotency key answered it, and the writer
+    rule and kind of the label its write computed, each a closed word. Never a section, a
+    table, a cut or an answer fact: a marked or covering section names a document's
+    address, a shadow's among them, before the answer renames it."""
     kept = marked_request_args(columns)
     replay = columns.get(RESULT_PREFIX + "idempotent_replay")
     if replay in IDEMPOTENT_ANSWERS:
@@ -2136,8 +2138,9 @@ def private_work_columns(columns: dict[str, str]) -> dict[str, str]:
 
 
 def marked_request_args(args: dict[str, str]) -> dict[str, str]:
-    """A marked row keeps numeric work, a closed outcome status and the MCP listing the
-    request came from (a closed label), never result identifiers or error prose."""
+    """A marked row keeps numeric work, a closed outcome status, the MCP listing the
+    request came from (a closed label) and its vector legs (`private_vector_legs`), never
+    result identifiers or error prose."""
     integer_fields = (
         "out_ch_statements",
         "out_ch_read_rows",
@@ -2170,7 +2173,37 @@ def marked_request_args(args: dict[str, str]) -> dict[str, str]:
         kept["out_status"] = args["out_status"]
     if toolset := named_toolset(args.get("toolset")):
         kept["toolset"] = toolset
-    return kept
+    return kept | private_vector_legs(args)
+
+
+# A vector leg a marked or withheld row keeps (`request_work.note_vector_leg`): a
+# namespace, then closed words, the scope's among them.
+_PRIVATE_LEG: Final = re.compile(
+    rf"(?P<namespace>[^|]+)\|(?:{'|'.join(VECTOR_CLASSES)})\|[a-z_]{{0,32}}"
+    rf"\|(?:{'|'.join(get_args(Method))})\|(?:[a-z_]{{1,32}}|-)\|(?:[a-z_]{{1,32}}|-)"
+    r"\|(?:search|conflict)"
+)
+
+
+def private_vector_legs(args: Mapping[str, str]) -> dict[str, str]:
+    """`out_vector_legs` as a marked or withheld row keeps it: the legs of the shape
+    `note_vector_leg` writes that name no mirror, code store or derived shadow, so the
+    threshold watch counts the reads of a request that touched a labelled row or read a
+    mirror. A leg names a namespace an admin sets and closed words, never a row."""
+    try:
+        legs = json.loads(args.get(RESULT_PREFIX + "vector_legs") or "[]")
+    except ValueError:
+        return {}
+    if not isinstance(legs, list):
+        return {}
+    kept = [
+        leg
+        for leg in legs
+        if isinstance(leg, str)
+        and (m := _PRIVATE_LEG.fullmatch(leg)) is not None
+        and not is_reserved_name(m["namespace"])
+    ]
+    return {RESULT_PREFIX + "vector_legs": _json_list(kept)} if kept else {}
 
 
 __all__ = [
@@ -2189,6 +2222,7 @@ __all__ = [
     "held_args",
     "is_count",
     "marked_request_args",
+    "private_vector_legs",
     "private_work_columns",
     "project_args",
     "project_result",

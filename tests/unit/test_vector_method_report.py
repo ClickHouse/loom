@@ -1,5 +1,6 @@
 """A vector scope's threshold report: its share of its serving method's threshold, the
-state that moves with hysteresis, whether its graph helps, and the methods recommended."""
+state that moves with hysteresis, whether its graph helps, whether a graph would serve
+its searches, and the methods recommended."""
 
 from __future__ import annotations
 
@@ -25,6 +26,7 @@ T = r.Thresholds(
     min_rows=200_000,
     graph_memory=8 * GiB,
     part_budget=2_500,
+    ivf_probes=64,
 )
 
 
@@ -70,12 +72,28 @@ def test_a_scan_scope_reads_the_share_of_its_serving_methods_threshold() -> None
     assert r.method_share(exact, T) == (0.5, "vector_rows")
 
 
-def test_only_the_methods_a_share_is_measured_for_are_judged() -> None:
-    """An `ivf` read scans the clusters it probes, which the scope's rows do not bound:
-    no share is measured for it, and no recommendation names it."""
-    assert r.JUDGED == {"exact", "codes_first", "hnsw"}
-    past = facts(cls="documents", scope="", kind="namespace", serving="exact", rows=2_400_000)
-    assert set(r.judge(past, T, r.Prev()).recommended) <= r.JUDGED
+def _ivf(**kw: object) -> r.ScopeFacts:
+    """A documents namespace serving `ivf`."""
+    base: dict[str, object] = {"configured": "ivf", "serving": "ivf"}
+    return facts(cls="documents", scope="", kind="namespace", **(base | kw))
+
+
+def test_an_ivf_scope_reads_its_probed_rows_or_its_cluster_cap() -> None:
+    """An `ivf` read covers the rows of the clusters it probes: a scope's rows over its
+    clusters, times its probes, against the scan threshold, or its clusters against the
+    router's 32,768, whichever is larger."""
+    probed = _ivf(rows=22_000_000, clusters=1_000, probes=80)
+    assert r.method_share(probed, T) == (0.8, "vector_rows")
+    # A scope at the cap binds it, whatever few rows its probes read.
+    capped = _ivf(rows=400_000_000, clusters=32_768, probes=64)
+    assert r.method_share(capped, T) == (1.0, "ivf_clusters")
+    assert r.judge(capped, T, r.Prev()).state == "over"
+    near = r.judge(replace(capped, clusters=27_034), T, r.Prev())
+    assert (near.state, near.binding, near.share) == ("report", "ivf_clusters", 0.825)
+    # A copy not yet clustered, or with no more clusters than probes, reads whole.
+    whole = _ivf(rows=1_980_000)
+    assert r.method_share(whole, T) == (0.9, "vector_rows")
+    assert r.method_share(replace(whole, clusters=50, probes=64), T) == (0.9, "vector_rows")
 
 
 def test_a_graph_scope_reads_its_largest_term() -> None:
@@ -283,6 +301,51 @@ def test_recommend_names_no_graph_for_a_scope_no_graph_table_holds() -> None:
     assert j.state == "report" and j.recommended == ()
 
 
+def test_recommend_names_ivf_where_its_clusters_would_bring_the_scope_under() -> None:
+    """`ivf` comes after the scan and the graph, where a set of it would serve the scope
+    and a read of the clusters a build of its rows trains, at the settings' probes, is
+    below the report share: past the scan threshold, and where the graph would not fit."""
+    big = facts(cls="documents", scope="", kind="namespace", configured="hnsw", rows=3_000_000)
+    big = replace(big, clustered=True, clusters_at=300, model_bytes=7 * GiB)
+    j = r.judge(big, T, r.Prev())
+    assert (j.state, j.recommended) == ("over", ("ivf",))
+    assert r.judge(replace(big, model_bytes=GiB), T, r.Prev()).recommended == ("hnsw", "ivf")
+    # A graph the deployment refuses is withheld beside it.
+    refused = r.judge(replace(big, model_bytes=GiB, graph_refused="memory_budget"), T, r.Prev())
+    assert (refused.recommended, refused.graph_refused) == (("ivf",), "memory_budget")
+    # Below the scan threshold a build trains no clusters: the copy would read whole.
+    below = replace(big, rows=2_000_000, clusters_at=0)
+    assert r.judge(below, T, r.Prev()).recommended == ()
+    # Not where the set would not serve it, nor while its own row's graph is to serve.
+    assert r.judge(replace(big, clustered=False), T, r.Prev()).recommended == ()
+    assert r.judge(replace(big, pending_build="building"), T, r.Prev()).recommended == ()
+    # An `ivf` scope past its share is not told the method it serves.
+    served = _ivf(rows=400_000_000, clusters=32_768, probes=64, clustered=True, clusters_at=32_768)
+    assert "ivf" not in r.judge(served, T, r.Prev()).recommended
+
+
+def test_a_scope_whose_searches_are_mostly_filtered_is_rarely_served() -> None:
+    """No graph serves it, a graph could, and the not-helping cut or more of its reads
+    from 100 are filtered: a dry run of `hnsw` warns, so its slots are kept though it is
+    clear."""
+    scan = facts(cls="documents", scope="", kind="namespace", rows=50_000, reads=100)
+    j = r.judge(replace(scan, filtered=80), T, r.Prev())
+    assert (j.state, j.not_helping, j.rarely_served, j.listed, j.kept) == (
+        "clear",
+        False,
+        True,
+        False,
+        True,
+    )
+    assert not r.judge(replace(scan, reads=99, filtered=99), T, r.Prev()).rarely_served
+    assert not r.judge(replace(scan, filtered=49), T, r.Prev()).kept
+    # A graph serving it is judged by not helping instead, and no graph serves `chunks`.
+    built = replace(scan, configured="hnsw", serving="hnsw", graph_built=True, filtered=80)
+    assert not r.judge(built, T, r.Prev()).rarely_served
+    assert not r.judge(replace(scan, graphed=False, filtered=80), T, r.Prev()).rarely_served
+    assert not r.judge(replace(scan, kind="derived", filtered=80), T, r.Prev()).rarely_served
+
+
 def test_recommend_gives_a_mirror_none_and_a_shadow_no_graph() -> None:
     mirror = facts(cls="documents", scope="mirror", kind="mirror", rows=2_100_000)
     assert r.judge(mirror, T, r.Prev()).recommended == ()
@@ -317,18 +380,34 @@ def test_a_not_helping_scope_whose_threshold_is_clear_is_told_the_class_scan() -
 
 
 def test_the_incident_detail_names_the_recommendation_or_why_there_is_none() -> None:
-    told = report_detail("vector_rows", 0.844, "codes_first", None, ["hnsw"], "shared", None, None)
-    assert told == "84% of the codes_first row threshold; recommended: hnsw"
-    mirror = report_detail("vector_rows", 0.92, "codes_first", None, [], "mirror", None, None)
+    def detail(
+        share: float,
+        recommended: list[str],
+        scope: str,
+        pending: str | None = None,
+        refused: str | None = None,
+    ) -> str:
+        return report_detail(
+            "vector_rows",
+            share,
+            "codes_first",
+            None,
+            recommended=recommended,
+            scope=scope,
+            pending_build=pending,
+            graph_refused=refused,
+        )
+
+    assert detail(0.844, ["hnsw"], "shared") == (
+        "84% of the codes_first row threshold; recommended: hnsw"
+    )
+    mirror = detail(0.92, [], "mirror")
     assert mirror == f"92% of the codes_first row threshold. {NO_RECOMMENDATION['mirror']}"
-    other = report_detail("vector_rows", 1.3, "codes_first", None, [], "shared", None, None)
+    other = detail(1.3, [], "shared")
     assert other.endswith(NO_RECOMMENDATION["other"])
     assert "hnsw" not in mirror + other
-    waiting = report_detail("vector_rows", 0.9, "codes_first", None, [], "", "building", None)
-    assert waiting.endswith(NO_RECOMMENDATION["building"])
-    refused = report_detail(
-        "vector_rows", 0.9, "codes_first", None, [], "", None, "fleet_upgrading"
-    )
+    assert detail(0.9, [], "", "building").endswith(NO_RECOMMENDATION["building"])
+    refused = detail(0.9, [], "", refused="fleet_upgrading")
     assert refused.endswith(NO_RECOMMENDATION["fleet_upgrading"])
 
 

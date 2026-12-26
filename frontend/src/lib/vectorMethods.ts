@@ -8,6 +8,7 @@ import type { VectorBinding, VectorGraphRefusal, VectorPendingBuild } from "../a
  *  whole percents, `{method}` the serving method. */
 export const BINDING_TEXT: Record<VectorBinding, string> = {
   vector_rows: "{share}% of the {method} row threshold",
+  ivf_clusters: "{share}% of the 32,768-cluster cap",
   conflict_scan: "write-time conflict check p95 at {share}% of its 200 ms target",
   graph_memory: "{share}% of the organization's share of index memory",
   graph_parts: "{share}% of the index part budget",

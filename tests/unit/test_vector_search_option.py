@@ -57,6 +57,7 @@ from server.knowledge.app import (
 )
 from server.knowledge.app import vector_search_option as option
 from server.knowledge.domain import vector_method_reference as reference
+from server.knowledge.domain import vector_method_report as report
 from server.knowledge.domain import vector_search_option as rules
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_method_watch as watch_store
@@ -1770,6 +1771,33 @@ async def test_the_memory_scope_carries_the_most_pressing_of_the_scopes_it_sets(
     assert (held.threshold_state, held.share, held.binding) == ("over", 1.12, "conflict_scan")
     assert held.flags == ["method_threshold_passed"]
     assert _scope(answer).threshold is None
+
+
+@pytest.mark.parametrize(("reads", "warned"), [(100, True), (99, False)])
+async def test_a_graph_over_mostly_filtered_searches_warns_it_is_rarely_served(
+    world: World, reads: int, warned: bool
+) -> None:
+    """The dry run of a graph over a scan scope whose legs were filtered on 80 of 100
+    reads warns `rarely_served`, naming the not-helping share; under 100 reads the watch
+    holds no filtered share, so it does not."""
+    facts = report.ScopeFacts(
+        ORG, NS, "documents", "", "namespace", "codes_first", "codes_first", "codes_first",
+        graphed=True, graph_refused=None, rows=1_000, graph_built=False, reads=reads,
+        filtered=80,
+    )  # fmt: skip
+    slots = _report_slots(datetime.now(UTC).replace(microsecond=0), state="clear")
+    # The two rows share one detail, as the watch writes them.
+    slots[0].detail.update(filtered_share=report.filtered_share(facts), rarely_served=warned)
+    world.threshold = slots
+    answer = await _set(dry_run=True)
+    assert answer.dry_run is not None
+    found = [w for w in answer.dry_run.warnings if w.code == "rarely_served"]
+    if not warned:
+        assert found == []
+        return
+    [warning] = found
+    assert warning.setting == "vector_method_not_helping_share"
+    assert warning.text.startswith("80% of this scope's searches in the last hour")
 
 
 async def test_a_viewer_reads_no_threshold_and_no_slot_of_the_watch(world: World) -> None:
