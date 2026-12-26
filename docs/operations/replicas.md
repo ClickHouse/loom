@@ -194,5 +194,6 @@ A stopped Loom replica is not a stopped ClickHouse replica. When a ClickHouse re
 before the stopped one returns ([LoomReplicaDown](alerts.md#loomreplicadown)). While a
 ClickHouse replica is down or restarting, searches read no document vector index graph: each
 is cold until the replica answers and an index build pass has loaded the graph on it, and
-searches scan the namespaces' coded copies meanwhile
-([warm-up after a restart](../features/document-vector-search.md#warm-up-after-a-restart)).
+searches read each namespace's fallback meanwhile: its coded copy, through its clusters
+once they are verified, or the exact scan where its fallback says `exact`
+([warm-up and fallback](../features/document-vector-search.md#warm-up-and-fallback)).

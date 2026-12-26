@@ -948,6 +948,7 @@ async def _vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     for days in (0, 7):
         await V.live_chunks(ORG, NS, model="m", days=days, ch=ch)
     await V.written_7d(ORG, NS, model="m", ch=ch)
+    await V.fallback_searches(ORG, NS, ch=ch)
     await S.graph_bytes_held(DOCS, ORG, NS, ch=ch)
     # The upgrade's reads, and the method rows it writes for the namespaces holding none.
     await V.staging_applied_at(ch=ch)

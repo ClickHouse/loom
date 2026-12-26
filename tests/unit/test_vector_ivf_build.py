@@ -19,18 +19,21 @@ it, a user erasure that leaves a stored centroid equal to an erased chunk's vect
 its retrain fails, a training past the pass's deadline or deaf to the pass's stop, a
 turn taken with every index turned off or beside a process below
 the centroids' migration, a batch, a training or a serve that writes copy rows,
-centroids or state rows after an erasure's reset, and a rewrite or a prune that deletes
-outside the build's journal path.
+centroids or state rows after an erasure's reset, a rewrite or a prune that deletes
+outside the build's journal path, and a graph namespace's clusters build that writes the
+graph build's `build` row, runs for a small graph or goes on once the method is another.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import time
 from collections import Counter
 from collections.abc import Awaitable, Callable, Collection
 from contextlib import asynccontextmanager
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -814,6 +817,64 @@ async def test_no_turn_with_every_index_turned_off(
         vi.RECALL_CHECK_FAILED,
         vi.DELETES_UNAPPLIED,
     }
+
+
+async def test_a_large_graph_clusters_its_copy_in_its_clusters_row(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A namespace whose method is `hnsw` and whose graph build counted half the
+    threshold's rows has its copy clustered and checked by the same build, which keeps
+    its progress in the `clusters` row and leaves the graph build's `build` row alone;
+    the generation is named once it passed its check, and a namespace whose method is no
+    longer `hnsw`, or whose graph counts fewer rows, gets no turn."""
+    w = world()
+    graph = {"reset": w.reset, "model": MODEL, "width": DIM, "rows": BLOBS * PER_BLOB}
+    w.build = {"value": vi.READY, "detail": graph, "age_ms": 0}
+    method = [vi.HNSW]
+
+    async def build_state(spec: Any, org: str, namespace: str, *, ch: Any = None) -> IndexState:
+        return w.state(method=method[0])
+
+    async def read_below(ch: Any, migration: int) -> tuple[int, bool]:
+        return 0, False
+
+    monkeypatch.setattr(index_state, "build_state", build_state)
+    monkeypatch.setattr(instances, "read_below", read_below)
+    monkeypatch.setattr(ivf_build, "get_client", lambda: None)
+    monkeypatch.setattr(
+        ivf_build, "get_embedder", lambda: SimpleNamespace(model_name=MODEL, dim=DIM)
+    )
+    monkeypatch.setattr(org_registry, "takes_work", lambda org, refused: True)
+
+    def now(states: list[IndexState]) -> build.AfterPass:
+        return dataclasses.replace(_after(states), started=time.monotonic())
+
+    first = await ivf_build.run_once(now([w.state(method=vi.HNSW)]))
+    assert first == {f"ivf.{w.slots[methods.CLUSTERS_SLOT]['value']}": 1}
+    outcomes = [first]
+    while outcomes[-1] != {"ivf.ready": 1} and len(outcomes) < 10:
+        outcomes.append(await ivf_build.run_once(now([w.state(method=vi.HNSW)])))
+
+    assert outcomes[-1] == {"ivf.ready": 1}
+    assert w.written("build") == [] and w.build == {"value": vi.READY, "detail": graph, "age_ms": 0}
+    phases = {(v, d.get("phase")) for v, d in w.written(methods.CLUSTERS_SLOT)}
+    assert {(vi.CLUSTERING, vi.PHASE_TRAIN), (vi.VERIFYING, vi.PHASE_VERIFY)} <= phases
+    assert w.generations_named() == [2]
+    [(_, served)] = w.written(GEN)
+    assert served["recall"] >= vi.RECALL_FLOOR_METHOD
+    # Once its method is another, the namespace gets no turn, wherever its clusters were.
+    w.writes.clear()
+    w.slots[methods.CLUSTERS_SLOT] = {"value": vi.CLUSTERING, "detail": {}}
+    method[0] = "codes_first"
+    assert await ivf_build.run_once(now([w.state(method="codes_first")])) == {}
+    assert w.writes == []
+    # A graph below half the threshold reads nothing either.
+    half = int(settings.vector_method_threshold_documents * ivf_build.GRAPH_CLUSTERS_SHARE)
+    assert ivf_build._large_graph(w.state(method=vi.HNSW, detail=graph | {"rows": half}))
+    small = graph | {"rows": half - 1}
+    w.build = {"value": vi.READY, "detail": small, "age_ms": 0}
+    assert await ivf_build.run_once(now([w.state(method=vi.HNSW)])) == {}
+    assert w.writes == []
 
 
 @pytest.mark.parametrize("value", [vi.QUEUED, vi.VERIFYING, vi.FAILED, vi.READY])

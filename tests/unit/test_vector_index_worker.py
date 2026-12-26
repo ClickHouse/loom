@@ -88,9 +88,9 @@ from tests.unit.clock_fake import ManualClock
 S = index_state.sql(DOCUMENT_INDEX)
 # The deployment-wide read of the slots the clusters' upkeep reads each pass after the
 # `hnsw` turns (`vector_index_build._after_pass`) when a namespace holds a state row: its
-# `maintenance` and `generation` rows.
+# `maintenance`, `generation` and `clusters` rows.
 _UPKEEP_SLOTS = index_state.read_slots_sql(DOCUMENT_INDEX.state_table).replace("<of>", "")
-_UPKEEP_SLOT_NAMES = {"generation", "maintenance"}
+_UPKEEP_SLOT_NAMES = {"generation", "maintenance", "clusters"}
 # The times, as ages in seconds, of a ready index whose parts the build moved in twice
 # the fake's TTL merge period and an audit period ago (`Pass.ttl_grace_s`).
 _MERGED = {vi.STARTED_AT: 34_000, vi.DROPPED_AT: 33_990, vi.READY_AT: 33_000}

@@ -19,7 +19,9 @@ alone widen that the answer names, which tells the caller a row is hidden, or on
 not cut logged as cut; a facet filter whose count names a parameter it does not bind, so
 that every faceted search takes the scan; groups of graph legs other than those the
 audience cut reserves pool slots for; a page too large for any graph read through one;
-and coverage that does not name each namespace's path and skip.
+coverage that does not name each namespace's path and skip; and a graph namespace that
+cannot serve read otherwise than its fallback says, through clusters no verified
+generation serves, or kept off its graph by a failed read of its clusters.
 """
 
 from __future__ import annotations
@@ -59,7 +61,16 @@ _SLOT_VALUES = index_state.slot_values
 _FILTER_MATCHES = repo.filter_matches
 
 
-def _method(configured: str, serving: str | None = None, phase: str = "ready") -> MethodState:
+def _method(
+    configured: str,
+    serving: str | None = None,
+    phase: str = "ready",
+    *,
+    fallback: methods.Fallback = "copy",
+    generation: int = 0,
+) -> MethodState:
+    """A documents scope as `methods.method_from` reads it, with the deployment's default
+    fallback, `copy`, and no generation unless asked."""
     return MethodState(
         "documents",
         "",
@@ -68,6 +79,8 @@ def _method(configured: str, serving: str | None = None, phase: str = "ready") -
         phase=phase,  # type: ignore[arg-type]
         source="override",
         reason=None if (serving or configured) == configured else "not_built",
+        generation=generation,
+        fallback=fallback,
     )
 
 
@@ -709,3 +722,66 @@ async def test_coverage_names_each_namespace_s_path_and_skip(world: _World) -> N
         VectorLeg(namespace="w", method=SCAN, skipped="filtered"),
     ]
     assert report.vector_methods() == sorted({vi.BRUTE_FORCE, "hnsw"})
+
+
+# --- What a graph namespace falls to ---
+
+
+async def test_an_exact_fallback_reads_a_graph_that_cannot_serve_at_full_precision(
+    world: _World,
+) -> None:
+    """A namespace whose fallback is `exact` takes the full-precision scan while its graph
+    is built, and a graph read of it that gives no page takes it too; one whose fallback
+    is `copy` takes the class's scan, which ranks its coded copy."""
+    world.on("b", _method("hnsw", SCAN, "building", fallback="exact"))
+    world.on("h", _method("hnsw", fallback="exact"))
+    world.on("c", _method("hnsw", SCAN, "building"))
+
+    plan = await _plan(_q("b", "h", "c"))
+
+    assert _paths(plan) == {
+        "b": ("exact", "building"),
+        "h": ("hnsw", None),
+        "c": (SCAN, "building"),
+    }
+    assert plan.routed() == {"exact": ("h",)}
+    assert _paths(plan.failed({"h": vi.SKIP_FAILED}))["h"] == ("exact", vi.SKIP_FAILED)
+    # A brute-force request reads every namespace at full precision, as it names.
+    plan = await _plan(_q("b", "c", brute_force=True))
+    assert set(_paths(plan).values()) == {("exact", "requested")}
+
+
+async def test_a_copy_fallback_reads_the_clusters_once_a_generation_is_verified(
+    world: _World,
+) -> None:
+    """Under `copy`, a namespace whose clusters passed their recall check is read through
+    them while its graph cannot serve, named with the graph's reason; one with none yet
+    and a request the clusters do not serve take the class's scan."""
+    world.on("v", _method("hnsw", SCAN, "building", generation=3))
+    world.on("u", _method("hnsw", SCAN, "clustering"))
+
+    plan = await _plan(_q("v", "u"))
+
+    assert _paths(plan) == {"v": ("ivf", "building"), "u": (SCAN, "building")}
+    assert plan.clustered() == ("v",)
+    hidden = await _plan(_q("v", include_hidden=True))
+    assert _paths(hidden) == {"v": (SCAN, "building")}
+
+
+async def test_a_failed_cluster_read_skips_the_clusters_and_keeps_the_graph(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A clustered read that fails skips those clusters for the next searches: the
+    namespace whose graph cannot serve takes the class's scan, and a graph that serves
+    is still read."""
+    world.on("v", _method("hnsw", SCAN, "building", generation=3))
+    world.on("h", _method("hnsw", generation=3))
+
+    async def failing(*_: Any) -> Any:
+        raise TimeoutError("clusters")
+
+    monkeypatch.setattr(vector_index_read, "_ivf_whole_page", failing)
+    page = await vector_index_read.ivf_page(_q("v"), ("v",), object())  # type: ignore[arg-type]
+
+    assert page.hits is None
+    assert _paths(await _plan(_q("v", "h"))) == {"v": (SCAN, "building"), "h": ("hnsw", None)}

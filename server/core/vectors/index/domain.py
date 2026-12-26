@@ -22,6 +22,11 @@ writer, so no writer overwrites another's fact:
   ivf`. The build's `generation`, `copy` and `table` rows say which centroids reads
   route by, whether the namespace's coded copy is complete, and the band its copy rows
   take (`server/knowledge/app/vector_ivf_build.py`).
+- `clusters` of a namespace whose method is `hnsw`: the build of its coded copy's
+  clusters once the copy holds the scan threshold's rows, in the states and detail of an
+  `ivf` build's `build` row, which is the graph build's here; and `fallback`, what its
+  searches read while the graph cannot serve, `copy` or `exact`
+  (`server/core/vectors/index/methods.py`).
 - `build` of a move to `exact`, `codes_first` or `ivf` (`move_of`): the check of the
   move, `queued`, `verifying` while a pass's budget cut it, `ready` once it passed or
   `failed` below its floor. Its `detail` names the method under `method` and what

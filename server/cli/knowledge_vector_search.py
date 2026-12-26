@@ -5,13 +5,15 @@ vector class and scope, over a running server's `knowledge.vector_search_status`
 `status` prints one block per class that holds a scope, each scope on one line with its
 sentence, warnings, clusters, figures and a line per ClickHouse replica of a graph a
 search may read, then the other classes' defaults and the org's use of the memory
-budget. `set` sends a dry run first and prints what the change costs; only `--apply`
-sends the change, and only when the server took every field the dry run sent: a server
-that ignores `vector_class` or `scope` would set the documents method in place of the
-scope asked for. Behind one load balancer the apply can still reach such a server after
-another answered the dry run, so an apply whose answer ignored either field says where
-the server applied the method instead and exits 1. With `--json` either command prints
-the op's answer.
+budget. `set` names a method, what a documents scope reads while its graph cannot serve
+(`--fallback`), or both. It sends a dry run first and prints what the change costs, the
+fallback's share of the searches and CPU among it; only `--apply` sends the change, and
+only when the server took every field the dry run sent: a server that ignores
+`vector_class` or `scope` would set the documents method in place of the scope asked
+for, and one that ignores `fallback` would change nothing the call asked for. Behind one
+load balancer the apply can still reach such a server after another answered the dry
+run, so an apply whose answer ignored either field says where the server applied the
+method instead and exits 1. With `--json` either command prints the op's answer.
 """
 
 from __future__ import annotations
@@ -21,10 +23,11 @@ import json
 import sys
 from typing import Any, Final
 
-from server.cli._client import print_notes, refuse_unapplied, unapplied
+from server.cli._client import print_notes, refuse_unapplied, stored_without, unapplied
 from server.cli.knowledge_source import _call, _common
 from server.core.vectors.index.classes import VECTOR_CLASSES
 from server.knowledge.domain.vector_search_option import (
+    NOTHING_TO_SET,
     REASON_DEFAULT_NOT_BUILT,
     duration_text,
     size,
@@ -33,6 +36,11 @@ from server.knowledge.domain.vector_search_option import (
 _OP_STATUS: Final = "knowledge.vector_search_status"
 _OP_SET: Final = "knowledge.vector_search_set"
 _METHODS: Final = ("exact", "codes_first", "hnsw", "ivf", "brute_force", "default")
+_FALLBACKS: Final = ("copy", "exact")
+# What each fallback reads, as the cost line, the status and the dashboard name it.
+FALLBACK_WORDS: Final = {"copy": "coded copy", "exact": "exact scan"}
+# A set with neither a method nor a fallback: the server's sentence, with the flag's name.
+_NOTHING: Final = NOTHING_TO_SET.replace("a fallback", "--fallback")
 # A scope's phase as the status line prints it.
 PHASE_TEXT: Final = {
     "ready": "ready",
@@ -76,18 +84,27 @@ def register_knowledge_vector_search_cli(ksub: Any) -> None:
     p_status.add_argument("--json", action="store_true", help="Print the op's answer as JSON")
     p_status.set_defaults(func=_cmd_status)
     set_help = (
-        "Set the method of one class and scope. It prints a dry run first, what the "
+        "Set the method of one class and scope, what a documents scope reads while its "
+        "graph cannot serve (--fallback), or both. It prints a dry run first, what the "
         f"change costs; only --apply changes it ({_OP_SET})."
     )
     p_set = vsub.add_parser("set", help=set_help, description=set_help)
     _common(p_set, "The namespace whose method is set")
     p_set.add_argument(
         "method",
+        nargs="?",
         choices=_METHODS,
         help="exact: a full-precision scan. codes_first: a scan of compressed codes, "
         "rescored. hnsw: a graph index; approximate, loaded in memory. ivf: clustered "
         "codes. brute_force: the class's scan. default: clear the override, so the scope "
-        "follows the class default",
+        "follows the class default. Left out, the method stays as it is",
+    )
+    p_set.add_argument(
+        "--fallback",
+        choices=_FALLBACKS,
+        help="What a documents scope set to hnsw reads while its graph cannot serve a "
+        "search: copy, its coded copy (through its clusters once they are verified), or "
+        "exact, a full-precision scan",
     )
     _class_option(p_set, "documents", "The vector class (default: documents)")
     p_set.add_argument(
@@ -116,9 +133,10 @@ def scope_name(scope: dict[str, Any]) -> str:
 
 
 def scope_line(scope: dict[str, Any]) -> str:
-    """`<scope>: configured <m>; serving <m>[, <n> clusters][; <phase>[ <p>%]]`. A scope
-    that follows the class default gets no build until its method is set for it, so its
-    line names no phase: the server's sentence below it says why."""
+    """`<scope>: configured <m>; serving <m>[, <n> clusters][; <phase>[ <p>%]][; fallback
+    <f>]`, the fallback on a documents scope. A scope that follows the class default gets
+    no build until its method is set for it, so its line names no phase: the server's
+    sentence below it says why."""
     serving = scope["serving"]
     if scope.get("clusters"):
         serving += f", {scope['clusters']:,} clusters"
@@ -128,7 +146,10 @@ def scope_line(scope: dict[str, Any]) -> str:
     phase = PHASE_TEXT.get(scope["phase"], scope["phase"])
     if scope.get("progress") is not None:
         phase += f" {scope['progress']}%"
-    return f"{line}; {phase}"
+    line = f"{line}; {phase}"
+    if scope.get("fallback"):
+        line += f"; fallback {scope['fallback']}"
+    return line
 
 
 def _figures(scope: dict[str, Any]) -> list[str]:
@@ -258,8 +279,20 @@ def _cmd_status(args: argparse.Namespace) -> int:
 # --- The set ---
 
 
-def dry_run_lines(dry: dict[str, Any]) -> list[str]:
-    """What the change costs, one figure a line, then each warning with its setting."""
+def fallback_cost_line(fallback: str, cost: dict[str, Any]) -> str:
+    """`When the graph cannot serve, the exact scan: 12% of 0.5 searches a second, 0.25
+    CPU seconds each, 0.015 CPU seconds a second (estimated).`"""
+    return (
+        f"When the graph cannot serve, the {FALLBACK_WORDS.get(fallback, fallback)}: "
+        f"{cost['share']:.0%} of {cost['searches_per_second']:,.3g} searches a second, "
+        f"{cost['cpu_seconds_per_search']:,.3g} CPU seconds each, "
+        f"{cost['cpu_seconds_per_second']:,.3g} CPU seconds a second ({cost['source']})."
+    )
+
+
+def dry_run_lines(dry: dict[str, Any], fallback: str | None = None) -> list[str]:
+    """What the change costs, one figure a line, the `fallback` the call names among
+    them, then each warning with its setting."""
     lines = []
     if dry["parts"]:
         lines.append(
@@ -290,6 +323,8 @@ def dry_run_lines(dry: dict[str, Any]) -> list[str]:
         lines.append(f"Deployment share of loaded memory: {dry['deployment_share']:.0%}")
     if dry.get("clusters") is not None:
         lines.append(f"Clusters: {dry['clusters']:,}")
+    if fallback and dry.get("fallback_cost"):
+        lines.append(fallback_cost_line(fallback, dry["fallback_cost"]))
     for w in dry.get("warnings") or []:
         lines.append(f"Warning: {w['text']}" + (f" ({w['setting']})" if w.get("setting") else ""))
     return lines
@@ -313,9 +348,17 @@ def _print(lines: list[str]) -> None:
 
 
 def _cmd_set(args: argparse.Namespace) -> int:
+    if args.method is None and args.fallback is None:
+        print(_NOTHING, file=sys.stderr)
+        return 2
     # The class and the scope only away from their defaults: a plain documents call
-    # reads the same to every server, and only one away from them can be ignored.
-    body: dict[str, Any] = {"method": args.method}
+    # reads the same to every server, and only one away from them can be ignored. The
+    # method and the fallback only when given.
+    body: dict[str, Any] = {}
+    if args.method is not None:
+        body["method"] = args.method
+    if args.fallback is not None:
+        body["fallback"] = args.fallback
     if args.vector_class != "documents":
         body["vector_class"] = args.vector_class
     if args.scope:
@@ -357,15 +400,22 @@ def _cmd_set(args: argparse.Namespace) -> int:
         _print([*_dry_run_text(args, body, dry), "", f"{verb}: {shown}"])
         print_notes(applied)
     cls = "documents" if "vector_class" in missed else args.vector_class
-    return refuse_unapplied(applied, sent, then=_SET_ELSEWHERE.format(cls=cls)) or 0
+    # A server that ignores only the fallback stored nothing else the call asked for.
+    then = _SET_ELSEWHERE.format(cls=cls) if {"vector_class", "scope"} & set(missed) else None
+    return refuse_unapplied(applied, sent, then=then or stored_without(missed)) or 0
 
 
 def _dry_run_text(args: argparse.Namespace, body: dict[str, Any], dry: dict[str, Any]) -> list[str]:
-    """The dry run's header, `Dry run: nothing changed. <class> <scope>: <method>.`, then
-    its lines. `default` names the method it resolves to."""
+    """The dry run's header, `Dry run: nothing changed. <class> <scope>: <method>[,
+    fallback <f>].`, naming what the call sends, then its lines. `default` names the
+    method it resolves to."""
     cost = dry.get("dry_run")
-    what = body["method"]
-    if what == "default" and cost:
-        what = f"default ({cost['method']})"
+    sent = []
+    if method := body.get("method"):
+        sent.append(f"default ({cost['method']})" if method == "default" and cost else method)
+    fallback = body.get("fallback")
+    if fallback:
+        sent.append(f"fallback {fallback}")
+    what = ", ".join(sent)
     head = f"Dry run: nothing changed. {_scope_label(args.vector_class, args.scope)}: {what}."
-    return [head, *(dry_run_lines(cost) if cost else [])]
+    return [head, *(dry_run_lines(cost, fallback) if cost else [])]

@@ -97,6 +97,10 @@ class World:
         self.generation: list[dict[str, Any]] = []
         # The oldest generation of centroids the namespace stores (0 for none).
         self.oldest = 0
+        # The `total` each row's detail records, by (namespace, slot): a copy's live rows.
+        self.totals: dict[tuple[str, str], int] = {}
+        # The namespace's searches of the last day, and those its fallback answered.
+        self.searches: tuple[int, int] | Exception = (0, 0)
 
     def indexed(self, build: str = vi.READY, *, age_s: float = 20, **detail: Any) -> vi.IndexState:
         """The namespace's method is `hnsw`, with a build row of the newest reset, the
@@ -204,8 +208,9 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
 
     async def slot_values(spec: vi.IndexSpec, org: str, **_: Any) -> index_state.SlotValues:
         upgraded = w.upgraded if spec == DOCUMENT_INDEX else set()
+        totals = w.totals if spec == DOCUMENT_INDEX else {}
         return index_state.SlotValues(
-            w.values(spec), w.serving_graphs(spec), upgraded, w.moves(spec)
+            w.values(spec), w.serving_graphs(spec), upgraded, w.moves(spec), totals
         )
 
     async def namespace_slots(spec: vi.IndexSpec, org: str, namespace: str) -> dict[str, str]:
@@ -298,6 +303,7 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(vector_centroids, "generation_span", generation_span)
     monkeypatch.setattr(repo, "live_chunks", live_chunks)
     monkeypatch.setattr(repo, "written_7d", written_7d)
+    monkeypatch.setattr(repo, "fallback_searches", lambda *a, **k: _value(w.searches))
     monkeypatch.setattr(memory_build, "graph_rows", graph_rows)
     monkeypatch.setattr(class_index_build, "graph_rows", class_graph_rows)
     monkeypatch.setattr(repo, "parts", lambda *a, **k: _value(w.parts))
