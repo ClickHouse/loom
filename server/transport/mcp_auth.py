@@ -714,15 +714,17 @@ async def _branch_namespace(
     *,
     role: Role,
 ) -> str | dict[str, Any] | None:
-    """For a code tool's `namespace` spelled `<repository>@<branch>` (as
-    `gates.with_branch_name` reads it on every transport): the namespace of that
-    branch, written into `args`; the UNKNOWN_BRANCH result, ledgered, for a branch the
-    caller cannot read; the refusal of the name given, ledgered as the server's, when
-    a read check could not run; None for any other name. `org` is the one the branch
-    resolves in, `gates.org_for_op`'s, as on HTTP."""
+    """For the `namespace` of a tool that may name a branch (`nr.names_branch`) spelled
+    `<repository>@<branch>` (as `gates.with_branch_name` reads it on every transport):
+    the namespace of that branch, written into `args`; the UNKNOWN_BRANCH result,
+    ledgered, for a branch the caller cannot read; the refusal of the name given,
+    ledgered as the server's, when a read check could not run; None for any other name.
+    `org` is the one the branch resolves in, `gates.org_for_op`'s, as on HTTP."""
     from server.transport import namespace_resolve as nr
+    from server.transport.mcp_op import TOOLS_BY_NAME
 
-    if "@" not in req_ns or not str(tool_name or "").startswith("loom_code_"):
+    op = TOOLS_BY_NAME.get(str(tool_name or ""))
+    if "@" not in req_ns or op is None or not nr.names_branch(op.name):
         return None
 
     async def readable(ns: str) -> tuple[bool, bool]:

@@ -403,6 +403,39 @@ The status of such a namespace reads source `upgrade` and, past that size, warns
 makes the choice the admin's
 ([document vector search](../features/document-vector-search.md#namespaces-the-upgrade-kept-on-their-scan)).
 
+## Class graph indexes
+
+Migration 454 creates a graph table, a staging table and a state table for each of the
+vector classes `code`, `conversations`, `entities`, `tracker` and `other`
+([the class graph tables](../architecture/clickhouse.md#the-class-graph-tables)). They
+start empty, and every search of those classes reads the scan it read before. No
+class build begins while a process below migration 454 is live
+([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 913).
+
+A namespace admin moves a namespace's class to a graph with `knowledge.vector_search_set`,
+as for documents, here the code class of the namespace that indexes the branch `main` of
+`acme/webapp`. A dry run prints what the graph costs, and `--apply` writes the
+namespace's `hnsw` row in the class's state table; the worker `code_vector_index` then
+builds the graph, and searches read it once the build is ready:
+
+```bash
+loom knowledge vector-search set hnsw --class code --namespace acme/webapp@main
+loom knowledge vector-search set hnsw --class code --namespace acme/webapp@main --apply
+```
+
+A class default of `hnsw` builds no graph. A set to `codes_first` or `exact` turns the
+namespace back to the scan, and the build then drops its partitions. A conversation's
+graph holds a partition for each agent and serves the reads of one agent; a read across
+agents scans, and an agent's scope takes a scan alone.
+
+A build below migration 454 kept these classes' `method` and `build` rows in
+`loom.chunk_vector_state`, under `method/<class>/<scope>` and `build/<class>/<scope>`,
+and no step copies them into the class state tables. A scan override set there is not
+read once the upgrade is done: the scope reads its class default until an admin sets it
+again. List the overrides with `loom knowledge vector-search status` before the upgrade,
+and set each again with `loom knowledge vector-search set` once every process runs the
+new build.
+
 ## Session search's word indexes and statistics
 
 Two migrations add what `conversation.search` ranks words with
@@ -3453,7 +3486,10 @@ it lists was set to a scan or cleared to its class default, and only the newer b
 drops its graph. One still listed after the rollback keeps its graph, and an erasure the
 older build runs waits for a drop that never comes: write `brute_force` over its
 `method` row with the second statement
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 735). That turns a
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 735). A namespace whose
+move to `codes_first`, or under `default` to a class default of `codes_first` or `ivf`,
+failed its recall check keeps its `build` row `failed` and stays listed: the second
+statement is its step too (rule 912). That turns a
 cleared override (`method` `default`) into a `brute_force` override, which stays after
 the roll forward: note those namespaces from the first query, and once the newer build
 serves again clear each with

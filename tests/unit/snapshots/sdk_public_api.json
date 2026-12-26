@@ -3260,7 +3260,8 @@
           "glob",
           "stem",
           "path_prefix",
-          "limit"
+          "limit",
+          "include_declarations"
         ],
         "first_build": [
           "sha",

@@ -142,10 +142,53 @@ can take precedence over a broader filename when the opening repeats the phrase
 and the file ranks first in text search. A question about two declarations can
 match one by name and the other by the words in its name.
 
+For a topic such as `read frame`, the host can suggest a Go package function
+such as `ReadFrame` or a TypeScript module function such as `readFrame`. The
+function name must match two distinct words in the topic. The host checks the
+indexed scope and spelling against the path and the first source line, which
+must show a simple signature and the opening brace. This check skips methods
+and runs only when the question names no symbols and the preview has no
+Python implementation files.
+
 A preview always leaves `path` unset and keeps the server order and trace.
 An empty tuple leaves the choice open. A suggestion can omit relevant files,
 especially for a question that spans modules. Use the full evidence for a
 change or explanation.
+
+Loom Lite can keep chunk text, descriptions, locations, search terms and
+symbol names in memory for repeated preview searches. The first lexical
+or hybrid search builds this index. With the default local model, a
+repository with at most 4,096 chunks can qualify. The process keeps up
+to three such indexes by default, each for two minutes. Size limits can
+rule out a smaller repository too.
+
+Loom checks the underlying tables and the erasure ledger before reuse.
+A changed table invalidates the prepared data even when the commit stays
+the same. Searches with path or language filters, requests with a deadline
+and reads that cannot confirm freshness use regular database queries.
+Loom computes vector scores when requested and verifies excerpts against
+the indexed source.
+
+## List declarations across files
+
+Use `await agent.code.files(glob="**", limit=500, include_declarations=True)`
+to request declarations in the current code namespace. The glob includes files at
+the repository root. Use a narrower glob such as `**/*.py` to limit the listing
+to Python files. The default listing contains file metadata only.
+
+Each file's `declarations` list gives the `kind`, `qualified_name`, `name`,
+`start_line`, `end_line` and `tier` of each indexed declaration. The kinds are
+function, method, fixture, class, struct, interface, enum, type, trait and record.
+The tier identifies the source of the line span. An empty list means the index has
+no declaration of those kinds for that file. Each span belongs to the file's
+`indexed_commit`, which can predate the repository head for an unchanged file.
+
+Loom omits `declarations` from every file if the listing is truncated, an index
+error affects any listed file, or freshness or line spans cannot be confirmed.
+The listing must fit the reply budget, a 2 MiB serialized size limit and a total
+of 8,192 declaration rows across both tiers before duplicates are combined.
+Check that the response is complete and every file has the field before using
+the declarations. A filtered listing says nothing about files outside the filter.
 
 ## Read bounded results
 

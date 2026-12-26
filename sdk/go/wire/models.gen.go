@@ -3361,21 +3361,22 @@ type CodeExamplesOutput struct {
 
 // CodeFilesInput is the request to code.files.
 type CodeFilesInput struct {
-	Audience        Optional[string] `json:"audience,omitempty"`
-	ReplyChars      Optional[int64]  `json:"reply_chars,omitempty"`
-	ReplyOffset     Optional[int64]  `json:"reply_offset,omitempty"`
-	ReplyItemOffset Optional[int64]  `json:"reply_item_offset,omitempty"`
-	ReplySet        Optional[string] `json:"reply_set,omitempty"`
-	Org             *string          `json:"org,omitempty"`
-	Namespace       *string          `json:"namespace,omitempty"`
-	Agent           *string          `json:"agent,omitempty"`
-	UserID          *string          `json:"user_id,omitempty"`
-	Consumer        *string          `json:"consumer,omitempty"`
-	Glob            *string          `json:"glob,omitempty"`
-	Stem            *string          `json:"stem,omitempty"`
-	PathPrefix      *string          `json:"path_prefix,omitempty"`
-	Limit           *int64           `json:"limit,omitempty"`
-	IncludePerItem  json.RawMessage  `json:"include_per_item,omitempty"`
+	Audience            Optional[string] `json:"audience,omitempty"`
+	ReplyChars          Optional[int64]  `json:"reply_chars,omitempty"`
+	ReplyOffset         Optional[int64]  `json:"reply_offset,omitempty"`
+	ReplyItemOffset     Optional[int64]  `json:"reply_item_offset,omitempty"`
+	ReplySet            Optional[string] `json:"reply_set,omitempty"`
+	Org                 *string          `json:"org,omitempty"`
+	Namespace           *string          `json:"namespace,omitempty"`
+	Agent               *string          `json:"agent,omitempty"`
+	UserID              *string          `json:"user_id,omitempty"`
+	Consumer            *string          `json:"consumer,omitempty"`
+	Glob                *string          `json:"glob,omitempty"`
+	Stem                *string          `json:"stem,omitempty"`
+	PathPrefix          *string          `json:"path_prefix,omitempty"`
+	Limit               *int64           `json:"limit,omitempty"`
+	IncludeDeclarations *bool            `json:"include_declarations,omitempty"`
+	IncludePerItem      json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // CodeFilesOutput is the response from code.files.

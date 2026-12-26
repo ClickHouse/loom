@@ -553,6 +553,7 @@ class _Src:
         components=None,
         repo=None,
         extra=None,
+        model="",
     ):
         self.calls.append(
             (
