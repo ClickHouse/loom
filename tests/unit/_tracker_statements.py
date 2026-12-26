@@ -204,14 +204,14 @@ class NoNeighbours:
 
 
 def readers() -> set[str]:
-    """Every public reader of `TrackerSource` that is called after `(org, namespace)`.
+    """Every public reader of `TrackerSource` that takes `(org, namespace)` first.
     `checks_source` (the label of the CI history it binds), `lacking` (what the source
     holds), `read_scope` (what the caller reads of it), `reads_loom` (which store it
     reads), `admitted_on_loom` (the same, once a binding on Loom's store is admitted) and
     `repos` (the repositories it binds) send no statement of their own. `located` takes
     addresses alone and reads Loom's store under the caller's read scope: its statement is
     held by `test_tracker_loom_reads.py`."""
-    not_readers = (
+    left_out = (
         "admitted_on_loom",
         "checks_source",
         "lacking",
@@ -223,7 +223,7 @@ def readers() -> set[str]:
     return {
         name
         for name, fn in inspect.getmembers(TrackerSource, inspect.iscoroutinefunction)
-        if not name.startswith("_") and name not in not_readers
+        if not name.startswith("_") and name not in left_out
     }
 
 
