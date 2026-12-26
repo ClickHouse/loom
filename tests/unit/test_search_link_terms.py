@@ -8,17 +8,19 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import uuid
+from datetime import datetime
 from typing import Any
 
 import pytest
 
 from server.core import ch_params
-from server.core.errors import CursorInvalidError, DateRangeEmptyError, ValidationError
+from server.core.errors import CursorFiltersChangedError, DateRangeEmptyError, ValidationError
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app import knowledge_search
 from server.knowledge.app.knowledge_search import SearchScope
 from server.knowledge.app.link_filters import LinkFilterTerms
 from server.knowledge.app.search import HybridSearchQuery, _common_where, filtered, hybrid_search
+from server.knowledge.domain import search_cursor
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, COPIED_CHUNKS, LocalCH, ddl
 
@@ -253,11 +255,18 @@ async def test_a_search_compiles_its_link_filters_once(monkeypatch: pytest.Monke
     assert compiled == [["ns", "team"]] * 2
 
 
+# A cursor a search by date issued for other filters: a position, and the digest of a
+# request this test's search is not.
+_STALE_CURSOR = search_cursor.encode(
+    (datetime(2026, 1, 5), "ns", "issues/1.md", 1), "digest-of-other-filters"
+)
+
+
 @pytest.mark.parametrize(
     ("fields", "refusal"),
     [
         # Ordered by date, so `search_cursor.decode` refuses it, not `check_order`.
-        ({"cursor": "not-a-cursor", "order": "recent"}, CursorInvalidError),
+        ({"cursor": _STALE_CURSOR, "order": "recent"}, CursorFiltersChangedError),
         ({"since": "2026-02-01T00:00:00Z", "until": "2026-01-01T00:00:00Z"}, DateRangeEmptyError),
     ],
     ids=["cursor", "dates"],
@@ -266,8 +275,8 @@ async def test_a_refused_search_compiles_no_link_filter(
     monkeypatch: pytest.MonkeyPatch, fields: dict[str, Any], refusal: type[ValidationError]
 ) -> None:
     """Fails when a link-filtered search resolves its scope or reads links before the
-    refusals that come before any read: a cursor of a search by date that does not
-    decode, `until` earlier than `since`."""
+    refusals that come before any read: a cursor a search by date made for other filters,
+    `until` earlier than `since`."""
     from server.knowledge.app import link_filters
 
     reads: list[str] = []

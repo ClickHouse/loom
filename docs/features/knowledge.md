@@ -8527,7 +8527,9 @@ as ranked, unexpanded, and the leg is `unavailable`. A search with `known_as_of`
 they stand now. A server a release behind names `expand` in `ignored_args`. A later
 page of a `search.query` listing by date expands the documents it lists past its
 cursor as the first page does, with a `links_expand` leg of its own; the parked hits it
-serves again carry no linked item.
+serves again carry no linked item. The page's `next` carries the first call's `expand`,
+so the `knowledge.get` a reply budget names for a hit's shed linked items reads the same
+relations at the same authority.
 
 Under a reply budget (`reply_chars`, or `mcp_reply_max_chars` over MCP), the linked
 items are the first thing a cut gives up: before any hit is dropped or clipped, hits

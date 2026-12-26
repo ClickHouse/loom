@@ -6,9 +6,10 @@ import { ROLLOUT_LINE } from "../lib/errorWords";
 import type { SourceCaller } from "../lib/knowledgeSources";
 import type { ProfilePreview, SourceProfile } from "../lib/sourceProfile";
 import { axeViolations } from "../test/axe";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import {
   PROFILE_PREVIEWING,
+  PROFILE_READ_AGAIN,
   PROFILE_UNREAD,
   PROFILE_UNSERVED,
   type ProfileDetail,
@@ -141,6 +142,13 @@ function applyRereads() {
   };
 }
 
+/** Runs `step`, then lets every promise it settled resolve and the section render. */
+const settle = (step: () => void) =>
+  act(async () => {
+    step();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+
 // Braced: a function the hook returns is run as its teardown.
 beforeEach(() => {
   vi.mocked(post).mockReset();
@@ -209,7 +217,7 @@ describe("SourceProfileSection", () => {
     await waitFor(() => expect(dryRun()).toBeDisabled());
   });
 
-  it("offers no dry run until the apply's read lands, and offers one again when that read fails", async () => {
+  it("offers no dry run until the apply's read lands, nor after it fails, and reads it again on request", async () => {
     const answer = { profile_version: 2, digest: "links=0123456789abcdef", changed: true };
     const { calls, applyDraft, fail, land } = applyRereads();
     await open();
@@ -221,15 +229,26 @@ describe("SourceProfileSection", () => {
     expect(await screen.findByRole("alert")).toBeInTheDocument();
     expect(screen.getByText("Applied: profile version 2.")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Link profile" })).toBeInTheDocument();
-    // The failed read settles the apply's, and the next apply reads the profile again.
-    await waitFor(() => expect(dryRun()).toBeEnabled());
-    await applyDraft({ ...answer, changed: false }, "Nothing changed: the profile sent equals the stored one.");
+    // Against the profile read before the apply, a change that reverts it would send nothing.
     expect(dryRun()).toBeDisabled();
-    expect(inspects(calls)).toHaveLength(2);
-    land(1, { ...STORED, person_edges: true });
-    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+    await userEvent.click(screen.getByRole("button", { name: PROFILE_READ_AGAIN }));
+    await waitFor(() => expect(inspects(calls)).toHaveLength(2));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(dryRun()).toBeDisabled();
+    await settle(() => land(1, { ...STORED, person_edges: true }));
     expect(personEdges()).toBeChecked();
     expect(dryRun()).toBeDisabled();
+    // Reverting the applied change is now a change to send.
+    await userEvent.click(personEdges());
+    await userEvent.click(dryRun());
+    await waitFor(() => expect(apply()).toBeEnabled());
+    expect(updates(calls).at(-1)).toEqual({
+      org: "acme",
+      namespace: "eng",
+      name: "tickets",
+      profile: { person_edges: false },
+      dry_run: true,
+    });
   });
 
   it("edits the dialog's answer after the apply's own read fails, and offers a dry run of it", async () => {
@@ -260,12 +279,24 @@ describe("SourceProfileSection", () => {
     await userEvent.click(personEdges());
     await userEvent.click(dryRun());
     expect(await screen.findByText("Previewed 200 items")).toBeInTheDocument();
-    // The section's read replaces the draft, and the preview of the one it replaced.
-    land(0, applied);
-    await waitFor(() => expect(screen.queryByText("Previewed 200 items")).not.toBeInTheDocument());
+    // The section's read answers the profile edited: the edit and its preview stay.
+    await settle(() => land(0, applied));
+    expect(personEdges()).not.toBeChecked();
+    expect(screen.getByText("Previewed 200 items")).toBeInTheDocument();
+    expect(dryRun()).toBeEnabled();
+    expect(apply()).toBeEnabled();
+  });
+
+  it("replaces the profile edited when the apply's read answers another", async () => {
+    const answer = { profile_version: 2, digest: "links=0123456789abcdef", changed: true };
+    const { applyDraft, land } = applyRereads();
+    await open();
+    await userEvent.click(personEdges());
+    await applyDraft(answer, "Applied: profile version 2.");
+    await settle(() => land(0, { ...STORED, person_edges: true, link_edges: false }));
     expect(personEdges()).toBeChecked();
+    expect(screen.getByRole("switch", { name: "Write links" })).not.toBeChecked();
     expect(dryRun()).toBeDisabled();
-    expect(apply()).toBeDisabled();
   });
 
   it("edits a later answer of the dialog whose profile differs", async () => {

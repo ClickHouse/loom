@@ -100,12 +100,11 @@ from server.knowledge.app.source_search_proofs import SearchProofs
 from server.knowledge.domain import exact_keys, mark_notes, search_cursor
 from server.knowledge.domain import lifecycle as lifecycle_domain
 from server.knowledge.domain.chunking import embedding_text
-from server.knowledge.domain.date_range import date_range
+from server.knowledge.domain.date_range import created_kinds, date_filters, date_range
 from server.knowledge.domain.docset import DocSetFilter, FacetPredicate
 from server.knowledge.domain.document_review import ReviewRules
 from server.knowledge.domain.documents import check_search_limits
 from server.knowledge.domain.hit_folding import CopyKey, Document
-from server.knowledge.domain.kinds import created_date_kinds
 from server.knowledge.domain.search_cursor import PageEdge, Position
 from server.knowledge.domain.search_match import check_every_token
 from server.knowledge.domain.search_order import (
@@ -2041,7 +2040,7 @@ def _cursor_digest(input: KnowledgeSearchInput) -> str:
     exact += ("rewrite",) if input.rewrite != "off" else ()
     # The kinds an unset date compares by creation: a listing whose dated arm differs never
     # pages on the same cursor.
-    by_creation = _created_kinds(input)
+    by_creation = created_kinds(input)
     links = {
         name: sent.model_dump(mode="json")
         for name in ("linked_to", "not_linked")
@@ -2058,29 +2057,6 @@ def _cursor_digest(input: KnowledgeSearchInput) -> str:
             **facets,
         }
     )
-
-
-def date_filters(input: KnowledgeSearchInput) -> dict[str, Any]:
-    """The date bounds a search of `input` reads by, as its query and a link filter's
-    candidates (`link_filters._candidates`) both take them, so the candidates stay a
-    superset of what the legs read: `since` and `until` on each document's date, or on
-    its creation under `date: "created"`, and the kinds an unset `date` compares by
-    their creation (`_created_kinds`)."""
-    window = date_range(input.since, input.until)
-    created = input.date == "created"
-    return {
-        "dated": None if created else window,
-        "created": window if created else None,
-        "created_kinds": _created_kinds(input),
-    }
-
-
-def _created_kinds(input: KnowledgeSearchInput) -> tuple[str, ...]:
-    """The kinds whose documents an unset `date` compares by their creation, when a bound
-    is set; () otherwise."""
-    if input.date is not None or (input.since is None and input.until is None):
-        return ()
-    return created_date_kinds()
 
 
 def _position(hit: _SearchHit) -> Position:

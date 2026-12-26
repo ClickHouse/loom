@@ -639,8 +639,21 @@ async def continue_listing(call: SearchInput, knowledge: dict[str, Any], note: R
     if note.cursor is None:
         return
     handle = await _store(current_auth(), call, _recent_blob(note, [], 0))
-    next_call = _next("search.query", call, handle)
+    next_call = _listing_next(call, handle, note)
     knowledge["cut"] = Cut(reason="limit", next=next_call).model_dump(exclude_none=True)
+
+
+def _listing_next(call: SearchInput, handle: str, note: RecentNote) -> NextCall:
+    """The call that reads the page `handle` of the listing `note` continues (`_next`),
+    with the `expand` its first call sent. The page expands the documents it lists past
+    its cursor under the stored `expand`, and a reply budget builds the fetch of a hit's
+    shed linked items from the call's own arguments (`links_expand.shed_linked`), so the
+    call carries it as it carries `fields`."""
+    next_call = _next("search.query", call, handle)
+    expand = note.args.get("expand")
+    if expand is None:
+        return next_call
+    return next_call.model_copy(update={"arguments": {**next_call.arguments, "expand": expand}})
 
 
 def parker(op: str) -> Callable[[Any, AuthInfo | None, BaseModel], Any]:
@@ -666,7 +679,7 @@ def parker(op: str) -> Callable[[Any, AuthInfo | None, BaseModel], Any]:
             if refs is None or (not refs and note.cursor is None):
                 return None
             blob = _recent_blob(note, refs, kept)
-            return _next("search.query", input, await _store(auth, input, blob))
+            return _listing_next(input, await _store(auth, input, blob), note)
 
         return park_dropped
 

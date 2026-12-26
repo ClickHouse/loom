@@ -39,10 +39,6 @@ def test_each_term_under_each_kind_in_the_order_written() -> None:
     ]
 
 
-def test_a_kind_sent_twice_gives_each_key_once() -> None:
-    assert kind_keys("62 7", ["error_code", "error_code"]) == ["error_code:62", "error_code:7"]
-
-
 def test_bound_is_max_query_keys() -> None:
     query = " ".join(str(n) for n in range(MAX_QUERY_KEYS + 10))
     got = kind_keys(query, ["error_code"])

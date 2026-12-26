@@ -1739,7 +1739,9 @@ coverage leg `links_expand`; `item_links_read.expand` reads the links.
   the linked items up before the transport drops or clips any hit, a step at a time
   from the last hit: first `linked`, the hit keeping a `linked_cut` with reason
   `reply_budget` and the fetch that reads them, then that cut, which leaves the hit as a
-  search without `expand` serves it. The fit does not rewrite the leg, whose `hits`
+  search without `expand` serves it. The fetch is built from the call's own `expand`, so
+  a page of a `search.query` listing by date names its next page with the first call's
+  `expand` (`parked._listing_next`), as it names `fields`. The fit does not rewrite the leg, whose `hits`
   counts the hits as expanded: a budgeted reply with `expand` keeps the hits,
   `truncated` and `cut` of the same reply without it, and a hit left with neither field
   is still counted.
@@ -2884,6 +2886,14 @@ answer as `NotAppliedError` naming `links`, and an HTTP or MCP caller sees `link
 A build that predates the search filters names `linked_to` and `not_linked` in
 `ignored_args` and searches unfiltered; a cursor or a parked page of a filtered search
 crosses the builds as [rolling upgrades](rolling-upgrades.md) states.
+
+A build that does not expand a later page of a `search.query` listing by date serves
+that page without `linked` and without a `links_expand` leg. The page's `next` that
+this build names carries the first call's `expand`, which the older build accepts on a
+page and does not use. The `next` that the older build names carries no `expand`: this
+build still expands the page under the stored call's `expand`, but a reply budget that
+sheds a hit's linked items there names a `knowledge.get` with every relation at the
+default authority. The page after it carries `expand` again. Nothing is stored.
 
 The extractors' serving state is computed at each read and never stored, so builds that
 compute it differently answer differently while both serve. A build that predates

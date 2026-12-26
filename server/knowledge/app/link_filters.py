@@ -36,6 +36,7 @@ from server.knowledge.app.item_links_read import Address, LinkScope, SeedRef
 from server.knowledge.app.readable import readable_named
 from server.knowledge.app.source_filter import SourceSelection
 from server.knowledge.domain.addresses import canonical, strip_mirror
+from server.knowledge.domain.date_range import date_filters
 from server.knowledge.domain.item_links import LINK_STORE_MIGRATION, AuthorityTerms
 from server.knowledge.domain.source_links import document_addresses
 from server.knowledge.store import item_links as store
@@ -219,9 +220,6 @@ def _candidates(
     """The documents `input`'s legs may read, a superset: those of `namespaces` and of
     the mirrors that hold copies of sources registered there, under the filters a
     document row answers as its chunks do, its date bounds as the legs read them."""
-    # Imported here: the search imports this module.
-    from server.knowledge.app.knowledge_search import date_filters
-
     mirrors = {m for (m, _), registered in scope.plan.sources.items() if registered in namespaces}
     return store.CandidateFilter(
         namespaces=tuple(sorted({*namespaces, *mirrors})),

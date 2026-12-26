@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+import uuid
 from collections.abc import Callable, Sequence
 from datetime import datetime
 from typing import Any
@@ -232,6 +233,48 @@ def test_bulk_path_reads_a_sources_profile_once_for_its_entries(
             )
         )
     assert reads == [["decks"]]
+
+
+def test_bulk_path_reads_a_mirrored_sources_registration_once_for_its_entries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a bulk add reads the registration of one mirrored source (its mirror's
+    owner and the active registrations there) again for each of its entries outside a
+    sync pass, beside its profile."""
+    sid = str(uuid.UUID(int=7))
+    owners: list[list[str]] = []
+    registrations: list[list[str]] = []
+    reads: list[tuple[str, list[str]]] = []
+
+    async def mirror_owners(org: str, namespaces: Sequence[str]) -> dict[str, str]:
+        owners.append(list(namespaces))
+        return {ns: "home" for ns in namespaces}
+
+    async def active_sources(org: str, namespaces: Sequence[str]) -> list[dict[str, Any]]:
+        registrations.append(list(namespaces))
+        return [{"source_id": sid, "namespace": "home", "name": "decks"}]
+
+    async def profile_rows(org: str, ns: str, names: Sequence[str]) -> dict[str, list[Any]]:
+        reads.append((ns, list(names)))
+        return {n: [] for n in names}
+
+    monkeypatch.setattr(item_links_write.legal_holds, "mirror_owners", mirror_owners)
+    monkeypatch.setattr(item_links_write.source_access, "active_sources", active_sources)
+    monkeypatch.setattr(source_profile, "read_profile_rows", profile_rows)
+    _Store(monkeypatch)
+    tags = ["source:decks", f"source-id:{sid}"]
+    entries = [
+        {"source_uri": f"doc-{name}#{sid}", "content": "error 62", "tags": tags}
+        for name in ("a", "b")
+    ]
+    with pipeline_actor(SYNC_WORKER_ACTOR):
+        asyncio.run(
+            kh.handle_knowledge_bulk_add(
+                KnowledgeBulkAddInput(org="o", namespace="n", entries=entries)
+            )
+        )
+    assert owners == [["n"]] and registrations == [["home"]]
+    assert reads == [("home", ["decks"])]
 
 
 def test_keys_leave_the_embed_input_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -574,7 +617,7 @@ async def test_a_write_compiles_and_matches_only_its_key_rules_in_one_worker_thr
     monkeypatch.setattr(reference_rules, "compiled_json", compiled_json)
     got = await _keyed("error 62 in OPS-7")
     assert got.chunks[0].keys == ("error_code:62",)
-    assert len(hops) == 1 and compiled == ["error_codes"]
+    assert hops == [key_outputs._compiled_spans] and compiled == ["error_codes"]
 
 
 async def test_a_sync_write_keyed_by_no_profile_names_an_empty_digest(
