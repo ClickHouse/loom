@@ -4160,7 +4160,9 @@ def test_a_mirrored_turn_records_unread_when_it_dates_its_last_full_listing(
 ) -> None:
     """Fails when the unread record of a mirrored source tests a walk time against a row
     other than the mirror row `last_full_at` is dated from: the namespace row keeps no
-    `full_listed_at`, so every turn would record while `last_full_at` stays."""
+    `full_listed_at`, so every turn would record while `last_full_at` stays; or when a
+    mirror row that cannot be read for the record fails the turn before its state is
+    written."""
     src = _source(access=MIRRORED_ACCESS)
     world.sources = [src]
     walked, later = "2026-03-01T10:00:00+00:00", "2026-03-01T11:00:00+00:00"
@@ -4199,6 +4201,20 @@ def test_a_mirrored_turn_records_unread_when_it_dates_its_last_full_listing(
     moved = _end(later)
     assert moved["unread"]["private"]["counts"] == {"excluded": 1}
     assert moved["last_full_at"] != walked and len(counted) == 1
+    # A mirror row the record cannot read records nothing, and the state is still written.
+    read = source_sync.mirror_state
+    fails = [RuntimeError("down")]
+
+    async def mirror_state(source: Any, mirror: str) -> dict[str, str]:
+        if fails:
+            raise fails.pop()
+        return await read(source, mirror)
+
+    monkeypatch.setattr(source_sync, "mirror_state", mirror_state)
+    newest = "2026-03-01T12:00:00+00:00"
+    unrecorded = _end(newest)
+    assert unrecorded["full_listed_at"] == newest and not fails
+    assert unrecorded["unread"] == moved["unread"] and len(counted) == 1
 
 
 @pytest.mark.parametrize(
