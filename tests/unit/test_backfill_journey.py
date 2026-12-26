@@ -10,13 +10,15 @@ each SDK step reads its answer through the op's output model. `loom settings set
 and the re-chunk's counts are given. A field renamed or dropped by an op the journey
 crosses fails here; so does a backfill setting that no longer changes live, or no longer
 resets to the value the deployment started with, a CLI line a step reads that changed,
-the page's endpoint entry refused by the settings, or a load report row, segment field or
-verdict the load harness no longer names."""
+the page's endpoint entry refused by the settings, a backfill report field the worker
+backfill leg no longer reports, or a load report row or verdict the load harness no
+longer names."""
 
 from __future__ import annotations
 
 import asyncio
 import json
+import time
 from collections import deque
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -26,9 +28,8 @@ import httpx
 import pytest
 from loom import Agent
 
-from bench import documents_scale_load
+from bench import documents_scale, documents_scale_load
 from bench._gate import VERDICTS
-from bench.scale_load import LoopResult
 from server.auth import machines
 from server.cli import app as cli_app
 from server.cli import knowledge_source, ops, settings_cmd
@@ -39,12 +40,15 @@ from server.core.read_envelope import rerank_leg
 from server.insights.app.admin_models import RatelimitSetInput, RatelimitSetOutput
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import Settings, rerank_endpoints, rerank_unmatched, settings
+from tests.unit import test_bench_documents_scale as worker_leg
 from tests.unit._docs_tables import ROOT
+from tests.unit.clock_fake import ManualClock
 from tests.unit.test_assistant_journey_fixtures import problems
 from tests.unit.test_reranker_operations_page import ENTRY, page_entry
 
 FIXTURES = ROOT / "tests" / "fixtures" / "journeys" / "backfill"
 LOAD_REPORT = ROOT / "tests" / "fixtures" / "backfill_load_report.json"
+WORKER_REPORT = ROOT / "tests" / "fixtures" / "backfill_worker_report.json"
 RULES = ROOT / "deploy" / "helm" / "loom" / "rules" / "sources.rules.yaml"
 LOOM = "http://loom.example.com"
 RATELIMIT = "/v1/admin/ratelimit.set"
@@ -61,7 +65,7 @@ TURNS = "knowledge_source_worker_turn_concurrency"
 WORKER = "source.worker.write"
 BUCKET = ("org=acme", f"op_class={WORKER}")
 RAISED = ("capacity:=600", "rate:=60")
-# The rate a backfill keeps beside the load test's search load.
+# The documents an hour the worker-backfill leg stores.
 BACKFILL_PER_HOUR = 100_000
 EMBEDDER = "acme-embed"
 QUERY = {"query": "refund window", "sections": ["knowledge"]}
@@ -226,6 +230,21 @@ def _hits(answer: Any) -> list[Evidence]:
     return [Evidence.model_validate(h) for h in answer.knowledge["results"]]
 
 
+def _worker_row() -> dict[str, Any]:
+    """A row the worker-backfill leg of `bench/documents_scale.py` reports, from a short
+    run of six-word documents against the scripted server of that leg's tests, on a manual
+    clock: the fields a backfill report holds."""
+    clock = ManualClock(t=time.monotonic())
+    fake = worker_leg._Server(clock)
+    client, transport = httpx.Client, httpx.MockTransport(fake.answer)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(time, "monotonic", clock.monotonic)
+        mp.setattr(time, "sleep", clock.sleep)
+        mp.setattr(documents_scale, "WORKER_WORDS", 6)
+        mp.setattr(httpx, "Client", lambda **kw: client(transport=transport, **kw))
+        return documents_scale.worker_backfill(worker_leg._worker_run(fake), lambda _row: None)
+
+
 def test_an_operator_backfills_at_scale_and_returns_to_steady_settings(
     server: _Server,
     stored: dict[tuple[str, ...], Any],
@@ -266,11 +285,15 @@ def test_an_operator_backfills_at_scale_and_returns_to_steady_settings(
     found = _hits(_ask("search.query", **QUERY))
     assert found and all(NOW - datetime.fromisoformat(h.created_at or "") <= RECENT for h in found)
 
-    # 4. The graph index serves the whole namespace, warm.
+    # 4. The graph index serves the whole namespace, warm on every replica.
     rc, out, _ = loom(
         "knowledge", "vector-search", "status", "--org", "acme", "--namespace", "docs"
     )
-    assert rc == 0 and "  whole namespace: configured hnsw; serving hnsw; ready" in out.splitlines()
+    lines = [line.strip() for line in out.splitlines()]
+    assert rc == 0 and "whole namespace: configured hnsw; serving hnsw; ready" in lines
+    replicas = [line for line in lines if line.startswith("Replica ")]
+    assert [r.partition(": warm since ")[0] for r in replicas] == ["Replica 1", "Replica 2"]
+    assert "cold" not in out
 
     # 5. The sync's embedding spend is booked to the source under the embedding model, an
     # unchanged re-sync books none, and a re-chunk reuses the unchanged windows' vectors.
@@ -326,29 +349,15 @@ def test_an_operator_backfills_at_scale_and_returns_to_steady_settings(
     cleared = RatelimitSetOutput.model_validate_json(out)
     assert rc == 0 and cleared.cleared and (cleared.key, cleared.op_class) == ("acme", WORKER)
 
-    # Outcome: the load test kept the backfill rate beside its search load, refused
-    # nothing with a 429 and passed.
+    # Outcome: the worker-backfill leg stored the backfill rate and met its bars, and the
+    # load test beside the search load refused nothing with a 429 and passed.
     assert not server.steps, "a step's answer was never read"
+    backfilled = json.loads(WORKER_REPORT.read_text(encoding="utf-8"))
+    assert backfilled.keys() == _worker_row().keys()
+    assert backfilled["misses"] == [] and backfilled["docs_per_hour"] >= BACKFILL_PER_HOUR
     report = json.loads(LOAD_REPORT.read_text(encoding="utf-8"))
     rows = report["rows"]
     assert set(rows) == set(documents_scale_load.RUN_ROWS)
     assert {row["verdict"] for row in rows.values()} <= set(VERDICTS)
-    segments = rows["rate"]["segments"]
-    [backfill] = [s for s in segments if s["segment"] == "backfill"]
-    # The backfill segment is the load harness's report of a backfill that started the
-    # calls for BACKFILL_PER_HOUR documents within the hour, at the dispatch lag the
-    # report measured: a renamed field or a rate in another unit fails here.
-    calls = -(-BACKFILL_PER_HOUR // documents_scale_load.BACKFILL_BATCH)
-    kept = LoopResult(
-        scheduled=calls,
-        started=calls,
-        skipped=0,
-        span_s=3600.0,
-        took_s=3600.0,
-        lag_p99_ms=backfill["lag_p99_ms"],
-    )
-    [reported] = documents_scale_load.rate_row([], {"backfill": kept})["segments"]
-    assert all(s.keys() == reported.keys() for s in segments)
-    assert backfill == reported
     assert rows["refusals"]["verdict"] == "pass" and rows["refusals"]["by_tier"] == {}
     assert report["verdict"]["verdict"] == "pass"

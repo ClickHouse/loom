@@ -113,13 +113,13 @@ PYTHONPATH=$PWD .venv/bin/python bench/rerank_profile.py --org dev --namespace d
   --precision int8 --cores 16 --placement dedicated --heads 20,30,40 --markdown
 ```
 
-The run writes nothing and calls no LLM or reranker provider; each fetch embeds its query
-with the deployment's embedder, once per query. It prints one table row per head in this
-page's columns, and refuses fewer than 100 queries or any failed call. Its JSON records
-the `machine`, `cpu_count` and 1-minute load, before and after the measured calls, of the
-node the harness runs on. When the endpoint shares that node, the load of a `dedicated`
-row stays near the endpoint's own cores; when the endpoint runs on another node, read
-that node's load there.
+The run writes nothing and calls no LLM and no builtin reranker: only the endpoint under
+test scores, and each fetch embeds its query with the deployment's embedder, once per
+query. It prints one table row per head in this page's columns, and refuses fewer than
+100 queries or any failed call. Its JSON records the `machine`, `cpu_count` and 1-minute
+load, before and after the measured calls, of the node the harness runs on. When the
+endpoint shares that node, the load of a `dedicated` row stays near the endpoint's own
+cores; when the endpoint runs on another node, read that node's load there.
 
 ## Change the default reranker
 

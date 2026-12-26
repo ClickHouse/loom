@@ -14,10 +14,12 @@ from __future__ import annotations
 
 import re
 
+import pytest
+
 from bench import rerank_profile, retrieval_gate
 from server.knowledge.app.knowledge_search import index_head_max
 from server.knowledge.app.search_legs import fused_rows
-from server.settings import Settings, rerank_endpoints, rerank_unmatched
+from server.settings import Settings, rerank_endpoints, rerank_unmatched, settings
 from tests.unit._docs_tables import ROOT, section, table
 
 PAGE = ROOT / "docs" / "operations" / "reranker.md"
@@ -95,15 +97,19 @@ def test_rows_cover_sizes_and_core_counts() -> None:
     assert len({r["Head"] for r in default if int(r["Cores"]) == widest}) >= 2
 
 
-def test_head_rule() -> None:
+def test_head_rule(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The page states the bound at the candidate settings' defaults, whatever this
+    # environment sets them to.
+    per_row = Settings.model_fields["vector_hnsw_rescore_multiplier"].default
+    ceiling = Settings.model_fields["vector_index_candidate_ceiling"].default
+    monkeypatch.setattr(settings, "vector_hnsw_rescore_multiplier", per_row)
+    monkeypatch.setattr(settings, "vector_index_candidate_ceiling", ceiling)
     text = _text("### Head rule")
     bound = index_head_max()
     assert "head ≤ budget × pairs per second" in text
     assert f"head ≤ {bound}" in text and "LOOM_KNOWLEDGE_SEARCH_RERANK_TOP" in text
     # the candidate chain the bound comes from, as the page states it
     assert f"fetch {fused_rows(100) // 100} rows for each head row" in text
-    per_row = Settings.model_fields["vector_hnsw_rescore_multiplier"].default
-    ceiling = Settings.model_fields["vector_index_candidate_ceiling"].default
     assert f"`LOOM_VECTOR_HNSW_RESCORE_MULTIPLIER` ({per_row:g}) candidates for each" in text
     assert f"at most `LOOM_VECTOR_INDEX_CANDIDATE_CEILING` ({ceiling:,})" in text
     assert f"LOOM_KNOWLEDGE_SEARCH_RERANK_TOP` is {HEAD}" in text

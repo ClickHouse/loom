@@ -11,7 +11,7 @@
         "embedding_dim": 1024,
         "vector_copy": null,
         "scopes": [
-          {"scope": "", "label": "", "configured": "hnsw", "serving": "hnsw", "phase": "ready", "source": "default", "reason": "", "detail": "", "progress": null, "recall": 0.97, "clusters": null, "rows": 5000000, "indexed_rows": 5000000, "memory_bytes": 21474836480, "memory_counted_by": "observed", "parts": 12, "warnings": []}
+          {"scope": "", "label": "", "configured": "hnsw", "serving": "hnsw", "phase": "ready", "source": "default", "reason": "", "detail": "", "progress": null, "recall": 0.97, "clusters": null, "rows": 5000000, "indexed_rows": 5000000, "memory_bytes": 21474836480, "memory_counted_by": "observed", "parts": 12, "warnings": [], "replicas": [{"replica": "1", "warm": true, "warmed_at": "2030-02-28T22:10:00Z"}, {"replica": "2", "warm": true, "warmed_at": "2030-02-28T22:12:00Z"}]}
         ]
       }
     ],

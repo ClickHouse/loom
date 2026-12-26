@@ -1,0 +1,34 @@
+{
+  "documents": 100000,
+  "batch": 500,
+  "stored": 100000,
+  "elapsed_s": 2880.0,
+  "docs_per_hour": 125000,
+  "per_source": {"corpus": {"stored": 100000, "docs_per_hour": 125000}},
+  "per_process": {"server": {"stored": 100000, "docs_per_hour": 125000}},
+  "batches": {"500": 200},
+  "batch_seconds": {"p50": 13.8, "p99": 21.4, "max": 24.0},
+  "waits_429": 0,
+  "turns": [
+    {"claim_seq": 1, "seconds": 570.2, "batches": 40, "statements": 80, "rows_read": 406000},
+    {"claim_seq": 2, "seconds": 571.4, "batches": 40, "statements": 80, "rows_read": 410000},
+    {"claim_seq": 3, "seconds": 569.8, "batches": 40, "statements": 80, "rows_read": 412000},
+    {"claim_seq": 4, "seconds": 572.1, "batches": 40, "statements": 80, "rows_read": 414000},
+    {"claim_seq": 5, "seconds": 570.9, "batches": 40, "statements": 80, "rows_read": 418000}
+  ],
+  "limits": {"namespace": {"capacity": 40, "rate": 0.5}, "org": {"capacity": 200, "rate": 20}},
+  "window_settings": {
+    "knowledge_window_tokens_prose": 400,
+    "knowledge_window_tokens_code": 400,
+    "knowledge_window_tokens_tables": 400,
+    "knowledge_window_tokens_chat": 400,
+    "knowledge_window_tokens_transcript": 400,
+    "knowledge_window_tokens_cjk": 400,
+    "knowledge_window_stride_share": 0.82
+  },
+  "rows_read_per_turn": {"max": 418000, "mean": 412000},
+  "live_copies": 100000,
+  "searchable": 100000,
+  "windows_per_document": 4.6,
+  "misses": []
+}
