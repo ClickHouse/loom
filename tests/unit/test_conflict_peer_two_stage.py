@@ -328,9 +328,9 @@ def test_a_full_precision_stage_a_sends_no_codes_flag(monkeypatch: pytest.Monkey
 def test_the_serving_method_is_the_private_memory_scopes(
     monkeypatch: pytest.MonkeyPatch, values: dict[tuple[str, str], str] | None, serving: str
 ) -> None:
-    async def slot_values(spec: Any, org: str) -> dict[tuple[str, str], str] | None:
+    async def slot_values(spec: Any, org: str) -> index_state.SlotValues | None:
         assert spec.state_table == "loom.memory_vector_state" and org == "o"
-        return values
+        return None if values is None else index_state.SlotValues(values)
 
     monkeypatch.setattr(index_state, "slot_values", slot_values)
     monkeypatch.setattr(settings, "vector_method_default_memory", "codes_first")

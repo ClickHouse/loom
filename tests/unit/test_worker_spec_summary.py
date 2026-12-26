@@ -30,28 +30,33 @@ DIGEST = "ab" * 32
 NOW = datetime(2026, 3, 10, 12, 0, tzinfo=UTC)
 
 
-def _report(
+def _qualification(
     ran_at: str,
     *,
     digest: str = DIGEST,
     api_version: str = "2026-01",
     proven: tuple[str, ...] = ("listing",),
-) -> str:
-    """A sync state `detail` holding a live report of `digest` that proves `proven`."""
+) -> KnowledgeSourceWorkerQualification:
+    """A live report of `digest` that proves `proven`."""
     results: list[dict[str, Any]] = [
         {"word": word, "outcome": "proven", "fixture": "fixtures"}
         if word in proven
         else {"word": word, "outcome": "not_claimed"}
         for word in source_contract.WORDS
     ]
-    report = KnowledgeSourceWorkerQualification(
+    return KnowledgeSourceWorkerQualification(
         spec_digest=digest,
         stage="live",
         api_version=api_version,
         results=results,
         ran_at=datetime.fromisoformat(ran_at),
     )
-    return json.dumps({conformance.REPORT_KEY: conformance.report_json(report, now=NOW)})
+
+
+def _report(ran_at: str, **report: Any) -> str:
+    """A sync state `detail` holding a live report (`_qualification`)."""
+    stored = conformance.report_json(_qualification(ran_at, **report), now=NOW)
+    return json.dumps({conformance.REPORT_KEY: stored})
 
 
 def _row(
@@ -190,3 +195,32 @@ def test_a_previews_ceiling_is_judged_for_the_source_it_previews(store: _Store) 
     summary = _summaries(DIGEST, judged_on=previewed)[DIGEST]
     assert summary.ceiling == "none" and summary.data_sets[0].ceiling == "none"
     assert summary.data_sets[0].declared_words == ["listing", "service_auth"]
+
+
+def test_a_revisions_report_answers_for_its_digest_before_its_approval(store: _Store) -> None:
+    """Fails when the report of a revision a source qualified beside its assigned spec
+    does not answer for the revision's digest, so an admin who previews assigning the
+    revision sees no summary until the approval, or answers for the assigned digest."""
+    revision = "cd" * 32
+    store.assign("wiki")
+    qualified = _qualification("2026-03-05T10:00:00+00:00", digest=revision, api_version="2")
+    detail, status = conformance.revision_recorded(
+        {},
+        qualified,
+        digest=revision,
+        contract=None,
+        pattern=None,
+        check=None,
+        now=NOW,
+        claimed_at=NOW,
+    )
+    assert status == "stored_revision"
+    store.details[(ORG, HOME, "wiki")] = json.dumps(detail)
+
+    summaries = _summaries(DIGEST, revision)
+
+    assert list(summaries) == [revision]
+    summary = summaries[revision]
+    assert summary.api_version == "2" and summary.transport == "http"
+    assert summary.qualified_at == datetime(2026, 3, 5, 10, 0, tzinfo=UTC)
+    assert summary.data_sets[0].declared_words == ["listing"]

@@ -17,6 +17,7 @@ import json
 import logging
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import datetime
 from html import escape
 from typing import Any, Final
@@ -24,7 +25,15 @@ from typing import Any, Final
 from fastapi import HTTPException
 
 from server.auth import machines
-from server.core import governance_journal, label_scope, lease_writes, naming, pg, request_work
+from server.core import (
+    audit_label,
+    governance_journal,
+    label_scope,
+    lease_writes,
+    naming,
+    pg,
+    request_work,
+)
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import naive_utc_now as _now
 from server.core.errors import BackendUnavailableError, ValidationError
@@ -270,6 +279,14 @@ def _version_over(rows: Sequence[dict[str, Any]]) -> int:
     return version_over(max(int(r["version"]) for r in rows)) if rows else next_version()
 
 
+def _note_served(head: dict[str, Any] | None) -> None:
+    """Note the block's served head when it is labelled (`audit_label.note`), so the
+    request's ledger row, filed under the namespace, names no block the namespace's other
+    readers are not served. A hidden row is not noted: the caller is served none of it."""
+    if head is not None:
+        audit_label.note(head)
+
+
 def _new_row(
     input: Any,
     pair: Pair[dict[str, Any]],
@@ -284,6 +301,8 @@ def _new_row(
     lack that label's set (`_new_set`, over the same head). `now` is the write's time, None
     where the store stamps it."""
     head = _live(pair.served)
+    # Before the change, which may refuse with the block's key in its message.
+    _note_served(head)
     content, char_limit = change(head)
     stored = _stored_label(head, label, keeps_text=keeps_text)
     row = {
@@ -299,6 +318,9 @@ def _new_row(
         "version": _version_over(pair.live),
         **labels.label_columns(stored),
     }
+    # A block stored labelled makes the request one that touched a labelled row, so its
+    # ledger row, filed under the namespace, names no block (`request_work.touched_labelled`).
+    audit_label.note(row)
     return row, stored, _new_set(stored, label, head)
 
 
@@ -369,9 +391,11 @@ async def _delete_block(input: Any) -> bool:
         live = [r for r in rows if not _tombstoned(r)]
         if not live:
             raise _NoBlock
+        served = _live(_pair(rows, scope).served)
+        _note_served(served)
         version, now = _version_over(rows), _now()
         await _insert(uncertain, [_tombstone(input, r, version, now) for r in live])
-        return _live(_pair(rows, scope).served) is not None
+        return served is not None
 
 
 @asynccontextmanager
@@ -464,7 +488,9 @@ async def _delete_pg(input: Any) -> bool:
     def decide(rows: list[dict[str, Any]]) -> pg_working_memory.Decided[bool]:
         if not rows:
             raise _NoBlock
-        return pg_working_memory.Decided(None, _pair(rows, scope).served is not None)
+        served = _pair(rows, scope).served
+        _note_served(served)
+        return pg_working_memory.Decided(None, served is not None)
 
     return (await _pg_write(identity, input, decide)).out
 
@@ -483,6 +509,80 @@ async def _pg_write[T](
         raise
     request_work.note_accepted()
     return decided
+
+
+@dataclass(frozen=True, slots=True)
+class BlockAt:
+    """A block's identity, as the write functions read it: `namespace` is its target."""
+
+    org: str
+    namespace: str
+    agent: str
+    user_id: str
+    session_id: str
+    run_id: str
+    block_key: str
+
+
+def _relabelled(
+    block: BlockAt, rows: Sequence[dict[str, Any]], at: tuple[str, int], label: LabelSet
+) -> dict[str, Any] | None:
+    """The block's row of namespace and version `at` with `label`'s columns, under the
+    name the label selects, above every row of the block; None when no live row is at `at`
+    any more. The block keeps its text, its time and the run it was derived in."""
+    held = next(
+        (r for r in rows if (str(r["namespace"]), int(r["version"])) == at and not _tombstoned(r)),
+        None,
+    )
+    if held is None:
+        return None
+    return {
+        **_row_identity(block),
+        "namespace": labels.store_namespace(block.namespace, label),
+        "block_key": block.block_key,
+        "content": held["content"],
+        "char_limit": int(held["char_limit"]),
+        "created_at": held.get("created_at"),
+        "updated_at": None if pg.enabled() else _now(),
+        "tombstoned_at": None,
+        "version": _version_over(rows),
+        **labels.label_columns(label),
+        "derived_from_run": str(held.get("derived_from_run") or ""),
+    }
+
+
+async def relabel_block(block: BlockAt, *, at: tuple[str, int], label: LabelSet) -> bool:
+    """Store the block's row of namespace and version `at` again with `label`'s columns, a
+    declassification's rewrite, under the block's lease (its transaction, under Postgres):
+    under the name the label selects, the row under the other name retired, so the block
+    keeps one head. The label's set is stored before (`labels.record_write`). False,
+    writing nothing, when the row moved since it was selected. The rows are read whole,
+    whatever the caller reads: the declassifier need not read them."""
+    if pg.enabled():
+        identity = _identity_storable(block)
+
+        def decide(rows: list[dict[str, Any]]) -> pg_working_memory.Decided[bool]:
+            row = _relabelled(block, rows, at, label)
+            if row is None:
+                raise _NoBlock
+            return pg_working_memory.Decided(row, True)
+
+        try:
+            return (await _pg_write(identity, block, decide)).out
+        except _NoBlock:
+            return False
+    async with _block_lease(block) as uncertain:
+        rows = await _block_rows(block)
+        row = _relabelled(block, rows, at, label)
+        if row is None:
+            return False
+        retired = [
+            _tombstone(block, r, row["version"], _now())
+            for r in rows
+            if not _tombstoned(r) and r["namespace"] != row["namespace"]
+        ]
+        await _insert(uncertain, [row, *retired])
+    return True
 
 
 def _mutation_output(row: dict[str, Any], label: LabelSet) -> WorkingMemoryMutationOutput:

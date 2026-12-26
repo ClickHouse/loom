@@ -129,6 +129,27 @@
           "type": "integer",
           "description": "Characters of the source catalogue in a corpus answer's system block. A facet-fields line takes up to a quarter of it first; past the rest, item descriptions, then item names, then counts and dates are left out, and a line says so."
         },
+        "assistant_chart_max_points": {
+          "default": 1000,
+          "maximum": 10000,
+          "minimum": 10,
+          "type": "integer",
+          "description": "Rows one chart may plot: a result with more is refused as too_many_points, which bounds the answer's payload and the client's drawing."
+        },
+        "assistant_chart_max_series": {
+          "default": 5,
+          "maximum": 20,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Series one chart may draw (distinct color values, or an arc's slices); more is refused as too_many_series."
+        },
+        "assistant_charts_per_answer": {
+          "default": 2,
+          "maximum": 8,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Charts one answer may declare over its query results; 0 offers no chart tool, and a declaration past the limit is left out as too_many_charts."
+        },
         "assistant_concurrent_answers": {
           "default": 2,
           "maximum": 50,
@@ -732,7 +753,7 @@
           "default": "default",
           "pattern": "^[A-Za-z0-9_.-]*$",
           "type": "string",
-          "description": "The cluster `clusterAllReplicas` reads to find a stopped Loom process's queries on every node (`default` on ClickHouse Cloud). A server without it answers for itself; '' reads only the connected server."
+          "description": "The cluster `clusterAllReplicas` reads on every node (`default` on ClickHouse Cloud): a stopped Loom process's queries, and the replicas that must each hold a document vector index's graphs before a search reads them. A server without it answers for itself; '' reads only the connected server. A ClickHouse of more than one replica sets it to the cluster that holds `loom.chunk_vectors`: under a name the server does not know the gate checks only the server each read reaches, and a cluster with a replica that does not answer leaves every graph cold."
         },
         "ch_database": {
           "default": "loom",
@@ -1829,8 +1850,9 @@
         },
         "code_ingest_max_pass_seconds": {
           "default": 900,
+          "minimum": 60,
           "type": "integer",
-          "description": "The ingest pass's own deadline (seconds), kept at the supervisor's cap; `code_ingest_pass_budget_fraction` keeps a pass under it."
+          "description": "The ingest pass's own deadline (seconds, at least 60), kept at the supervisor's cap; `code_ingest_pass_budget_fraction` keeps a pass under it."
         },
         "code_ingest_pass_budget_fraction": {
           "default": 0.75,
@@ -3356,6 +3378,13 @@
           "type": "boolean",
           "description": "Runs the cascade of decision_cascade: decisions mined from a document that left every read are retired (a restorable removal), deleted (a privacy removal) or kept (a person stood behind them). False stops it in an incident: no row is retired, deleted or kept while off, edges stay as they are, and the next pass after it is turned on resumes."
         },
+        "declassify_rows_max": {
+          "default": 100,
+          "maximum": 10000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Most rows one governance.declassify call may select; a larger selection is refused 422 SCOPE_TOO_LARGE and is narrowed by run or time range."
+        },
         "default_daily_cost_cap_usd": {
           "default": 1.0,
           "type": "number",
@@ -3723,6 +3752,12 @@
           "minimum": 1,
           "type": "integer",
           "description": "Bytes of text after which an `erasure.export` page ends its `conversations`, `items`, `derived_rows`, `decisions` or `added_rows` section: up to this plus the row that crosses it."
+        },
+        "erasure_held_out_read_s": {
+          "default": 5.0,
+          "exclusiveMinimum": 0,
+          "type": "number",
+          "description": "Seconds the words-kept-out list gives its count of documents kept out whole, all its statements together (at most the read timeout); past it the page answers without it."
         },
         "erasure_keep_out_max_entries": {
           "default": 10000,
@@ -5019,7 +5054,7 @@
           "maximum": 1.0,
           "minimum": 0.0,
           "type": "number",
-          "description": "The share of the copies of a source assigned to a worker subject that one full turn may retire because its listing no longer names them. A turn that finds more absent retires none of them until `knowledge.source.sync_now` with `accept_absent` accepts the loss. Also the share of a recording source's copies that its store deletions may remove while it follows the store: past it, none is removed until following is turned off. A source of fewer than 20 copies is not held; 1 never holds."
+          "description": "The share of the copies of a source assigned to a worker subject that one full turn may retire because its listing no longer names them. A turn that finds more absent retires none of them until `knowledge.source.sync_now` with `accept_absent` accepts the loss. Also the share of a recording source's copies its open store deletions may be while it follows the store: past it, each governance pass removes none until one finds them within it, and turning following off cancels them. A source of fewer than 20 copies is not held; 1 never holds."
         },
         "knowledge_source_acl_max_entries": {
           "default": 10000,
@@ -5289,7 +5324,7 @@
           "maximum": 2147483648,
           "minimum": 1048576,
           "type": "integer",
-          "description": "Largest original a source worker uploads under its turn's claim (POST /v1/knowledge.upload with X-Loom-Source-Claim), in bytes; a larger body is refused with 413, and a put naming a larger file answers `too_large` before any upload. A replica holds about five times this in memory while a worker uploads one or a put reads a transcript original back, apart from the plain uploads: lower it on a small pod."
+          "description": "Largest original a source worker uploads under its turn's claim, in bytes (larger: 413, or `too_large` to its put); a replica holds five times this while it takes one."
         },
         "knowledge_source_worker_publication_timeout_s": {
           "default": 2.0,
@@ -10487,7 +10522,7 @@
             }
           ],
           "default": null,
-          "description": "Bytes of each ClickHouse replica's vector index cache that every vector index graph of the deployment may take, counted as loaded: the cache's growth when a build loaded the graph, else the allocator's block model. Unset = 80% of the replica's vector_similarity_index_cache_size. 0 turns every index off: no search reads one, no write copies a vector into one and the index workers drop every partition. Set 0 and wait for loom.chunk_vectors and loom.memory_vectors to empty before a rollback to a build without the indexes."
+          "description": "Bytes of each ClickHouse replica's vector index cache that every vector index graph of the deployment may take, counted as loaded: the cache's growth when a build loaded the graph, else the allocator's block model. Unset = 80% of the replica's vector_similarity_index_cache_size. 0 turns every index off: no search reads one, no write copies a vector into one and the index workers drop every partition. Set 0 and wait for loom.chunk_vectors, loom.memory_vectors and their staging tables to empty before a rollback to a build without the indexes or the staging tables."
         },
         "vector_index_memory_org_share_max": {
           "default": 1.0,
@@ -10502,6 +10537,13 @@
           "minimum": 10,
           "type": "integer",
           "description": "Active parts one vector index or coded copy table may take, 10 to 10,000; on a managed service, whose part limit counts every table, the service's active parts within 4 times this. A clustered copy gets partitions of its own only within it."
+        },
+        "vector_index_read_timeout_ms": {
+          "default": 1000,
+          "maximum": 5000,
+          "minimum": 100,
+          "type": "integer",
+          "description": "Milliseconds a search's read of an HNSW graph may take, 100 to 5,000; a slower read is answered by the scan, and that namespace scans for 30 seconds in this process."
         },
         "vector_ivf_codes_multiplier": {
           "default": 50,

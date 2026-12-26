@@ -150,10 +150,12 @@ UNTRUSTED_TEXT_FIELDS: Final = (
     "span",
     "locator",
     "tags",
-    # a memory's entity names, the ones it shares with another memory and those of the
-    # memory a related read starts from, the files a file read matched it by, the files it
-    # names and the tags a person's decision of it keeps
+    # a memory's entity names, with their types (`entity_types`, keyed by name), the ones
+    # it shares with another memory and those of the memory a related read starts from,
+    # the files a file read matched it by, the files it names and the tags a person's
+    # decision of it keeps
     "entities",
+    "entity_types",
     "shared_entities",
     "source_entities",
     "matched_files",
@@ -269,9 +271,12 @@ UNTRUSTED_ANY_CLASS_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
 }
 # The fields of `UNTRUSTED_TEXT_FIELDS` whose mappings' keys their writer chose too, so
 # the keys are fenced as well: a document's metadata (any key on a pushed row) and
-# frontmatter properties, a memory's value, and a demonstration answer's vote by label.
-# Not a locator's keys (`line_start`, `authors`), which Loom names.
-UNTRUSTED_KEYED_FIELDS: Final = frozenset({"metadata", "properties", "value", "votes"})
+# frontmatter properties, a memory's value and its entity types by entity name, and a
+# demonstration answer's vote by label. Not a locator's keys (`line_start`, `authors`),
+# which Loom names.
+UNTRUSTED_KEYED_FIELDS: Final = frozenset(
+    {"metadata", "properties", "value", "entity_types", "votes"}
+)
 # The fields fenced exactly as written, their links kept: a repository path, a file a
 # memory matched or names, an uploaded file's name, a fresh read's permalink, a
 # memory's source and provenance pointer, and that pointer as a clean-up row serves it

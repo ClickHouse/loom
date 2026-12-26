@@ -340,8 +340,8 @@ async def read_carried_participants(
 async def read_live(
     ch: Any, *, all_deployments: bool = False, cache: bool = True
 ) -> list[dict[str, Any]]:
-    """Newest live beat per process. Ordinary reads cache this process's kind
-    (`live_rows`), but for a caller that keeps its own read (`cache` off); security
+    """Newest live beat per process. A read of this process's kind is cached
+    (`live_rows`) unless `cache` is off, for a caller that keeps its own read; security
     checks can include every process sharing the database."""
     global _live, _live_seq, _live_cached_seq
     _live_seq += 1
@@ -413,21 +413,34 @@ async def read_below(ch: Any, migration: int) -> tuple[int, bool]:
     the milliseconds since the newest of their beats, kept for good (`_prune`), and whether
     one of them is live, both judged on that store's clock. With no such process the age is
     the time since the epoch."""
+    age_ms, live, _ = await read_below_both(ch, migration, migration)
+    return age_ms, live
+
+
+async def read_below_both(ch: Any, migration: int, later: int) -> tuple[int, bool, bool]:
+    """`read_below(ch, migration)` and whether a process below `later`, a migration no
+    earlier than `migration`, is live, from one read of the processes. Raises on a
+    `later` before `migration`: the read keeps only the processes below `later`."""
+    if later < migration:
+        raise ValueError(f"migration {later} comes before {migration}")
     if pg.enabled():
-        return await pg_instances.below(migration, live_s=live_window_s())
+        return await pg_instances.below(migration, later, live_s=live_window_s())
     row = await ch.query_one(
         f"""
-        SELECT dateDiff('millisecond', max(heartbeat_at), now64(3)) AS newest_age_ms,
-               countIf(heartbeat_at > now64(3) - toIntervalMillisecond({{live:UInt32}})
-                       AND stopped = 0) AS live
+        WITH heartbeat_at > now64(3) - toIntervalMillisecond({{live:UInt32}})
+                 AND stopped = 0 AS beating,
+             schema_version < {{migration:UInt32}} AS older
+        SELECT dateDiff('millisecond', maxIf(heartbeat_at, older), now64(3)) AS newest_age_ms,
+               countIf(beating AND older) AS live,
+               countIf(beating) AS later_live
         FROM {TABLE}
-        WHERE schema_version < {{migration:UInt32}}
+        WHERE schema_version < {{later:UInt32}}
         """,
-        {"live": int(live_window_s() * 1000), "migration": migration},
+        {"live": int(live_window_s() * 1000), "migration": migration, "later": later},
     )
     if row is None:
         raise ValueError(f"{TABLE} returned no row")
-    return int(row["newest_age_ms"]), bool(row["live"])
+    return int(row["newest_age_ms"]), bool(row["live"]), bool(row["later_live"])
 
 
 def live_rows() -> list[dict[str, Any]]:

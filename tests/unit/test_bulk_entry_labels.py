@@ -23,8 +23,9 @@ from server.core.errors import (
 )
 from server.memory.api.models_bulk import MemoryBulkSetInput, MemoryBulkSetOutput, _BulkSetResult
 from server.memory.api.models_common import ChecksHeld
-from server.memory.api.models_crud import MemorySetInput
+from server.memory.api.models_crud import MemorySetInput, MemorySetOutput, OntologyNote
 from server.memory.app import bulk_labels, labels, write
+from server.memory.app.write_notes import Noted
 from server.memory.domain.labels import LabelSet, Pair
 from server.memory.domain.suite_gate import Held
 
@@ -93,6 +94,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
             "retyped_from": "",
             "noop": body.dry_run,
             "dry_run": body.dry_run,
+            "ontology_notes": [],
             "_label": None,
             "_refusal": None,
         }
@@ -416,6 +418,36 @@ async def test_an_entry_written_alone_is_listed_where_the_batch_lists_its_verdic
     assert all(r.version == 2 for r in out.written if r.memory_key != "merge")
 
 
+async def test_an_entry_written_alone_answers_its_notes_and_counts_its_types(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an entry written alone drops the ontology notes its write answered, or
+    when the call's `types_resolved` leaves out the types that write stored."""
+    note = OntologyNote(kind="entity_type", name="srv", reason="type_unregistered", text="t")
+
+    async def typed(body: Any, **_: Any) -> MemorySetOutput:
+        out = MemorySetOutput(version=2, memory_id="m1", ontology_notes=[note])
+        out._states_facts, out._types_resolved = True, 1  # `api`: `srv` names no type
+        return out
+
+    monkeypatch.setattr(write, "handle_memory_set", typed)
+    out, _ = await bulk_labels.write_labelled(
+        _input(
+            {
+                "memory_key": "labelled",
+                "value": "one",
+                "labels": ["r1"],
+                "entities": ["api", "db"],
+                "entity_types": {"api": "service", "db": "srv"},
+            },
+            {"memory_key": "plain", "value": "two"},
+        ),
+        op="memory.bulk_set",
+    )
+    assert out.written[0].ontology_notes == [note]
+    assert out.types_resolved == 1
+
+
 async def test_the_lists_name_the_batchs_and_the_alone_entries_in_request_order(
     calls: Calls, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -484,7 +516,14 @@ async def test_a_merge_reinforces_the_row_merged_into_only_when_asked(
     monkeypatch.setattr(set_commit, "record_drop", lambda *_, **__: None)
     body = MemorySetInput(org="acme", namespace="c", agent="a", memory_key="k", value="v")
     body._reinforce = reinforce
-    w = SimpleNamespace(input=body, retyped_from="", version=1, new_sha="sha", stored_apart=False)
+    w = SimpleNamespace(
+        input=body,
+        retyped_from="",
+        version=1,
+        new_sha="sha",
+        stored_apart=False,
+        noted=Noted([], None),
+    )
     verdict = SimpleNamespace(existing_memory_id="m0", merge_scope="", peers=[], refines=[])
     out = await set_commit._set_merge(w, None, None, verdict, [])
     assert (out.conflict_verdict, out.memory_id) == ("merge", "m0")

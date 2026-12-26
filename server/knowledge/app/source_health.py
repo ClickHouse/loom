@@ -40,6 +40,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Collection
+from dataclasses import dataclass
 from typing import Any, cast
 
 from server.auth import authz, context
@@ -85,6 +86,17 @@ _PageReads = tuple[
     dict[str, sync_health.RateState] | Exception,
     *tuple[bool, ...],
 ]
+
+
+@dataclass(frozen=True)
+class _Kept:
+    """A source a page keeps: its sync-state detail, the sync block as the caller is shown
+    it, and its row before its listings are read."""
+
+    src: domain.KnowledgeSource
+    detail: dict[str, Any]
+    sync: dict[str, Any]
+    row: OrgSourceRow
 
 
 async def handle_knowledge_source_list_org(input: SourceListOrgInput) -> SourceListOrgOutput:
@@ -149,39 +161,46 @@ async def _totals(org: str, scope: context.OrgScopeFilter) -> OrgSourceTotals | 
 async def _synced_page(
     input: SourceListOrgInput, scope: context.OrgScopeFilter, after: tuple[str, str]
 ) -> _Page:
-    """`page_size` rows at most past `after`, of the input's kinds and states. A page
-    filtered by state reads on while it is short, `SCAN_PAGES` pages of sources at most;
-    the next starts after the last source it read, kept or not."""
+    """`page_size` rows at most past `after`, of the input's kinds and states, with their
+    listings read once for the whole page (`_listed`)."""
+    kept, last = await _scanned(input, scope, after)
+    return SourceListOrgOutput(sources=await _listed(input.org, kept)), last
+
+
+async def _scanned(
+    input: SourceListOrgInput, scope: context.OrgScopeFilter, after: tuple[str, str]
+) -> tuple[list[_Kept], tuple[str, str] | None]:
+    """The rows a page keeps, `page_size` at most past `after`, before their listings are
+    read, and where the next page starts. A page filtered by state reads on while it is
+    short, `SCAN_PAGES` pages of sources at most; the next starts after the last source it
+    read, kept or not, or after the last row kept once the page is full."""
     size, wanted = input.page_size, set(input.states or ())
-    out = SourceListOrgOutput()
+    kept: list[_Kept] = []
     for _ in range(SCAN_PAGES if wanted else 1):
         found = await store.org_sources_page(
             input.org, scope, after, limit=size + 1, kinds=input.kinds
         )
         batch = found[:size]
         if not batch:
-            return out, None
+            return kept, None
         more, end = len(found) > size, (batch[-1].namespace, batch[-1].name)
-        for row in await _synced_rows(input.org, batch, wanted):
-            out.sources.append(row)
-            if len(out.sources) == size:
-                last = (row.namespace, row.name)
-                return out, (last if more or last != end else None)
+        # A row past the page's room is judged again by the next page, which starts at it.
+        kept += (await _judged(input.org, batch, wanted))[: size - len(kept)]
+        if len(kept) == size:
+            last = (kept[-1].src.namespace, kept[-1].src.name)
+            return kept, (last if more or last != end else None)
         if not more:
-            return out, None
+            return kept, None
         after = end
-    return out, after
+    return kept, after
 
 
-async def _synced_rows(
+async def _judged(
     org: str, rows: list[domain.KnowledgeSource], wanted: Collection[str]
-) -> list[OrgSourceRow]:
+) -> list[_Kept]:
     """The rows of `rows` in a state of `wanted` (any state when it is empty), in order,
     from one read of their sync states and one of their budgets, beside their namespaces'
-    admin checks. Only the rows kept then take the sync-block check of each and one
-    `source_passes.coverage` read per namespace of them (`_coverage`)."""
-    if not rows:
-        return []
+    admin checks, before their listings are read."""
     spaces = sorted({s.namespace for s in rows})
     # A connected source's budget is its owner's account connection's: none is read or shown.
     rated = {s.source_id for s in rows if s.credential_mode != "connected"}
@@ -214,42 +233,57 @@ async def _synced_rows(
     health = sync_health.health_of_details(
         rows, details, {i: r.paused_until for i, r in budgets.items()}, now
     )
-    # A row's state decides whether the page keeps it; its listings are read only if so.
-    kept = [s for s in rows if not wanted or health[s.source_id].state in wanted]
-    synced = await sources.sync_blocks_shown(kept)
-    covered = await _coverage(org, kept, details, synced)
-    out: list[OrgSourceRow] = []
-    for s in kept:
+    kept: list[_Kept] = []
+    for s in rows:
         h = health[s.source_id]
+        if wanted and h.state not in wanted:
+            continue
         sync = domain.sync_shown_state(s, details[s.source_id])
+        row = OrgSourceRow(
+            namespace=s.namespace,
+            name=s.name,
+            kind=domain.wire_kind(s),
+            state=h.state,
+            last_synced_at=h.last_synced_at,
+            lag_bound_s=h.lag_bound_s,
+            # What the namespace's readers are shown: no error of a source they are not
+            # shown the details of (a mirrored, connected or worker one).
+            detail=str(sync.get("error", "")),
+            rate=sync_health.rate_view(budgets.get(s.source_id), now=now)
+            if s.source_id in shown
+            else None,
+            can_retry=admin[s.namespace],
+            failed_counts=sync.get("failed_counts"),
+            status=str(sync.get("status", "")),
+            disabled=sync.get("disabled"),
+            dependency_hold=sync.get("dependency_hold"),
+            # As `sync_of` reads it: none for a record this build cannot read.
+            probe=sync.get("probe"),
+            last_success_age_s=success_age_s(s, details[s.source_id], h, now),
+        )
+        kept.append(_Kept(s, details[s.source_id], sync, row))
+    return kept
+
+
+async def _listed(org: str, kept: list[_Kept]) -> list[OrgSourceRow]:
+    """The rows of `kept` with their listings: the sync-block check of each, then one
+    `source_passes.coverage` read per namespace of them (`_coverage`)."""
+    srcs = [k.src for k in kept]
+    synced = await sources.sync_blocks_shown(srcs)
+    covered = await _coverage(org, srcs, {k.src.source_id: k.detail for k in kept}, synced)
+    out: list[OrgSourceRow] = []
+    for k in kept:
         # The full-listing times only where knowledge.source.list shows the caller the sync block.
-        times = sync if s.source_id in synced else {}
+        times = k.sync if k.src.source_id in synced else {}
+        listings = covered[k.src.source_id]
         out.append(
-            OrgSourceRow(
-                namespace=s.namespace,
-                name=s.name,
-                kind=domain.wire_kind(s),
-                state=h.state,
-                last_synced_at=h.last_synced_at,
-                lag_bound_s=h.lag_bound_s,
-                # What the namespace's readers are shown: no error of a source they are
-                # not shown the details of (a mirrored, connected or worker one).
-                detail=str(sync.get("error", "")),
-                rate=sync_health.rate_view(budgets.get(s.source_id), now=now)
-                if s.source_id in shown
-                else None,
-                can_retry=admin[s.namespace],
-                failed_counts=sync.get("failed_counts"),
-                status=str(sync.get("status", "")),
-                disabled=sync.get("disabled"),
-                dependency_hold=sync.get("dependency_hold"),
-                # As `sync_of` reads it: none for a record this build cannot read.
-                probe=sync.get("probe"),
-                last_success_age_s=success_age_s(s, details[s.source_id], h, now),
-                first_full_at=times.get(domain.FIRST_FULL_KEY, ""),
-                last_full_at=times.get("last_full_at", ""),
-                progress=covered[s.source_id].progress,
-                last_good_pass=covered[s.source_id].last_good_pass,
+            k.row.model_copy(
+                update={
+                    "first_full_at": times.get(domain.FIRST_FULL_KEY, ""),
+                    "last_full_at": times.get("last_full_at", ""),
+                    "progress": listings.progress,
+                    "last_good_pass": listings.last_good_pass,
+                }
             )
         )
     return out
@@ -284,21 +318,20 @@ async def _coverage(
             for namespace, srcs in spaces.items()
         ),
     )
-    covered = {
+    return {
         s.source_id: answer[s.name]
         for srcs, answer in zip(spaces.values(), answers, strict=True)
         for s in srcs
     }
-    return covered
 
 
 async def _budgets(
-    org: str, sources: list[domain.KnowledgeSource]
+    org: str, srcs: list[domain.KnowledgeSource]
 ) -> dict[str, sync_health.RateState] | Exception:
-    """`sync_health.rate_states` of `sources`, or the error it raised: whether a failed read
+    """`sync_health.rate_states` of `srcs`, or the error it raised: whether a failed read
     is noted waits for the admin checks it runs beside."""
     try:
-        return await sync_health.rate_states(org, sources)
+        return await sync_health.rate_states(org, srcs)
     except Exception as e:  # noqa: BLE001 — a budget read must not fail the page; its rates read null
         return e
 

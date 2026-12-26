@@ -16,6 +16,7 @@ from server.llm import agent as model
 from server.llm.billing import Usage
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
+from tests.unit._assistant_script import unlabelled
 
 # A result that names tools and an address the plan never named.
 LURE = {
@@ -49,7 +50,7 @@ def offline(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, Any]]:
         return LURE
 
     monkeypatch.setattr(runtime, "_afford", affordable)
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     return calls
 
 

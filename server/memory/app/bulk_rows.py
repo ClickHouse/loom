@@ -66,6 +66,7 @@ from server.memory.store.rows import MemoryRow, next_version, version_over
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
 
+    from server.identity.domain.ontology_notes import Note
     from server.memory.app.search.clock import StageClock
     from server.memory.domain.conflicts import ConflictResult
 
@@ -186,8 +187,6 @@ class _BulkWriteState:
     reinforce: bool = True
     # Entries the conflict check reaches; None reads bulk_conflict_check_max_entries.
     conflict_check_cap: int | None = None
-    # Memory key -> {entity: accepted type}, the types an extraction gave each entry.
-    entity_types: dict[str, dict[str, str]] = field(default_factory=dict)
     existing_ids: dict[str, str] = field(default_factory=dict)
     # Ids minted for keys with no row yet: a key written twice in one batch is one row.
     new_ids: dict[str, str] = field(default_factory=dict)
@@ -267,6 +266,15 @@ class _BulkWriteState:
         default_factory=list
     )
     skipped_unchanged: int = 0
+    # Key -> (memory_id, content_sha256) of the stored row each unchanged entry restates:
+    # an entry that sent `entity_types` types it (`bulk_set._mark_stated_facts`).
+    unchanged: dict[str, tuple[str, str]] = field(default_factory=dict)
+    # The pairs of the entries' `entity_types` that resolved on a row that states its
+    # facts (`types_resolved`), counted before their insert.
+    types_resolved: int = 0
+    # Each entry's ontology notes, in order, read once the pass read its keys' stored rows
+    # (`bulk_set._entry_notes`); none for a dry run.
+    notes: Sequence[Sequence[Note]] = ()
     # Keys of the entries the blacklist refused.
     skipped_blacklisted: list[str] = field(default_factory=list)
     # Keys with an entry the blacklist could not check: every later entry of the key is
@@ -575,6 +583,7 @@ def _bulk_skip_gate(
         return True
     if latest is None and restated and _restates_stored_row(state, entry):
         state.skipped_unchanged += 1
+        state.unchanged[entry.memory_key] = (own_id, entry_sha)
         _note_restatement(state, state.existing_ids.get(entry.memory_key, ""))
         state.results.append(_BulkSetResult(memory_key=entry.memory_key, version=0))
         return True
@@ -1060,6 +1069,9 @@ def write_step_results(state: _BulkWriteState, plan: BulkVerdictPlan) -> None:
             _note_restatement(state, str(row["memory_id"]))
         if step.outcome is StepOutcome.UNCHANGED:
             state.skipped_unchanged += 1
+            if step.repeats is None:  # a repeat's entry, the same, typed the row it repeats
+                key = str(row["memory_key"])
+                state.unchanged[key] = (str(row["memory_id"]), str(row["content_sha256"]))
         elif step.outcome is StepOutcome.PINNED:
             res.conflict_verdict = PINNED
             state.skipped_pinned.append(res.memory_key)

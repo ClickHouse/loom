@@ -112,8 +112,12 @@ def test_a_label_keeps_neither_the_citations_nor_the_audience_of_its_answer() ->
 
 
 def test_every_read_keeps_a_row_within_both_retention_bounds() -> None:
-    sql = feedback_store._ANSWER_BY_RUN_SQL
-    assert feedback_store.LIVE_ROWS_SQL in sql and "FINAL" in sql
+    for sql in (
+        feedback_store._ANSWER_BY_RUN_SQL,
+        feedback_store._PAGE_SELECT,
+        feedback_store._RUN_ROWS_FROM,
+    ):
+        assert feedback_store.LIVE_ROWS_SQL in sql and "FINAL" in sql
     assert "toIntervalDay({retention:UInt16})" in feedback_store.LIVE_ROWS_SQL
     assert "toIntervalDay(retention_days) > now()" in feedback_store.LIVE_ROWS_SQL
 

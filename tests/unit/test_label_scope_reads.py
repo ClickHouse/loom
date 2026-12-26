@@ -75,7 +75,8 @@ _WITHHOLD = (
 _OPERATOR = "called only by the CLI, an operator's tool"
 _PERSON_ERASURE = (
     "a person erasure's or an attribution opt-out's read of the documents it previews, "
-    "rewrites or deletes: it covers every row of its scope, whatever a reader may see"
+    "rewrites or deletes, or of the decisions it judges: it covers every row of its scope, "
+    "whatever a reader may see"
 )
 _REDACTION = (
     "a redaction's read of the version it scrubs and of the key's copies and derived rows: "
@@ -544,11 +545,11 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.vector_copy:touched_clusters",
             "server.knowledge.store.vector_copy:unheld_copies",
             "server.knowledge.store.vector_index:_counts",
+            "server.knowledge.store.vector_index:_fill",
+            "server.knowledge.store.vector_index:_missing_rows",
             "server.knowledge.store.vector_index:batch_end",
-            "server.knowledge.store.vector_index:exact_neighbours",
-            "server.knowledge.store.vector_index:fill",
             "server.knowledge.store.vector_index:fill_versions",
-            "server.knowledge.store.vector_index:missing",
+            "server.knowledge.store.vector_index:staging_exact_neighbours",
             "server.knowledge.store.vector_recentre:_held",
             "server.memory.app.edge_repair:close_overtaken_values",
             "server.memory.app.edge_repair:value_ended_at",
@@ -791,6 +792,28 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         _BACKGROUND,
     ),
     "server.memory.store.usage:newest_key_ids": _USAGE_LEDGER,
+    **dict.fromkeys(
+        ("server.memory.store.declassify:heads", "server.memory.store.declassify:sql"), _BUILDER
+    ),
+    "server.memory.store.declassify:page": (
+        "a labelled list's page of the rows a declassify role answers for: it reads every "
+        "row of the target and its shadow, and the caller gives a title only for a row its "
+        "own scope admits"
+    ),
+    **dict.fromkeys(
+        ("server.memory.store.declassify:select", "server.memory.store.declassify:_select_pg"),
+        (
+            "a declassification's selection of the rows it rewrites: it reads every row of "
+            "the target and its shadow that carries a dropped entry, and the caller gives a "
+            "title only for a row its own scope admits"
+        ),
+    ),
+    "server.memory.store.declassify:write_heads": (
+        "the rows a declared list's writes stored, read by the ids their audit rows name: "
+        "the caller gives a title only for a row its own scope admits"
+    ),
+    "server.memory.store.declassify:target_counts": _STATISTICS,
+    "server.memory.store.declassify:waiting_runs": _STATISTICS,
     # A thread's metadata row and head, which writes rewrite and the titler re-checks:
     # every row is read, each write carries its title's removals, and the request path
     # (`thread_heads`) applies `admits` to what it serves.
@@ -843,6 +866,11 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     "server.knowledge.domain.docset:facet_sql": _FACET_TERM,
     "server.tracker.domain.store_loom:_render_bound": _BUILDER,
+    "server.tracker.store.source.items:located": (
+        "runs `store_loom.located_sql` under the label condition of the request's read scope "
+        "(`SourceBase.read_scope`), which the gate takes from `label_scope.namespaces_sql` "
+        "(`loom_gate.read_scope`)"
+    ),
     "server.knowledge.store.document_facets:facets_record": _ADMITTED,
     **dict.fromkeys(
         (
@@ -979,6 +1007,15 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.speaker_matches:top_labels",
             "server.knowledge.store.speaker_matches:unchecked_counts",
             "server.knowledge.store.speaker_matches:versions_naming",
+            "server.memory.store.decision_purge:holding_of",
+            "server.memory.store.decision_purge:keys_holding",
+            "server.memory.store.decision_purge:people_left",
+            "server.memory.store.decision_purge:records_holding",
+            "server.memory.store.decision_purge:scrub_left",
+            "server.memory.store.decision_purge:tagged_heads",
+            "server.memory.store.decision_purge:version_ids",
+            "server.memory.store.pg_memory:tagged_left",
+            "server.memory.store.records:decision_namespaces",
         ),
         _PERSON_ERASURE,
     ),
@@ -1210,6 +1247,14 @@ async def through_constant(ch, org):
     return await ch.query_all(f"SELECT 1 FROM {TABLE} FINAL WHERE org = {{org:String}}", {})
 
 
+DESCRIBED = {"document": Described(table="loom.documents", live="superseded_at IS NULL")}
+
+
+async def through_described(ch, org):
+    t = DESCRIBED["document"]
+    return await ch.query_all(f"SELECT 1 FROM {t.table} FINAL WHERE {t.live}", {})
+
+
 async def converted(ch, org, ns):
     params = {"org": org}
     names = await label_scope.where(params, org=org, targets=[ns])
@@ -1333,20 +1378,21 @@ def test_the_check_finds_a_plain_filter_and_a_hand_built_scope() -> None:
 
 def test_the_check_tells_an_unguarded_read_from_a_converted_one() -> None:
     """Fails when the check passes a read of a labelled table that takes no condition
-    (named directly, through a constant, or through a statement builder it hands the
-    plain namespace term), filters by the names alone (`key_sql` over a computed
-    `scope`), or calls a parameter named as a guarded nested function or method; or a
-    converted read that keeps its own namespace term; or fails one that takes the
-    condition itself, through a condition builder, a labelled org scope or a nested
-    function, or hands it to a statement builder, or keeps a namespace term on a table
-    without labels read beside it; or passes a term left in a statement that joins a
-    labelled table to one without labels."""
+    (named directly, through a constant, through a constant built of calls that each name a
+    table, or through a statement builder it hands the plain namespace term), filters by
+    the names alone (`key_sql` over a computed `scope`), or calls a parameter named as a
+    guarded nested function or method; or a converted read that keeps its own namespace
+    term; or fails one that takes the condition itself, through a condition builder, a
+    labelled org scope or a nested function, or hands it to a statement builder, or keeps
+    a namespace term on a table without labels read beside it; or passes a term left in a
+    statement that joins a labelled table to one without labels."""
     module = label_reads.parse("server.fixture", "server/fixture.py", _FIXTURE)
     index = label_reads.analyse([module], {"server.fixture:_statement"})
     reads = {fn.name: fn for fn in index["server.fixture"].functions if fn.tables}
     assert set(reads) == {
         "unguarded",
         "through_constant",
+        "through_described",
         "converted",
         "names_alone",
         "converted_keeping_its_term",
@@ -1364,6 +1410,7 @@ def test_the_check_tells_an_unguarded_read_from_a_converted_one() -> None:
     assert {name for name, fn in reads.items() if not fn.guarded} == {
         "unguarded",
         "through_constant",
+        "through_described",
         "names_alone",
         "org_wide_unlabelled",
         "_statement",

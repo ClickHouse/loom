@@ -547,9 +547,9 @@ async def test_a_write_over_a_document_its_caller_is_not_served_answers_as_over_
     a first write's at an empty address (`unchanged` for the same text, a conflict that
     names that document), or its row carries that document's label or settings. That
     document goes, as one the caller is not served goes with a delete."""
-    from tests.unit.test_knowledge_write_overtaken import _Writes
+    from tests.unit.document_store_fake import DocumentWrites
 
-    store = _Writes(monkeypatch)
+    store = DocumentWrites(monkeypatch)
     removed: list[DocumentRow] = []
 
     async def remove_unserved(org: str, docs: list[DocumentRow]) -> int:
@@ -593,9 +593,9 @@ async def test_a_write_over_a_document_its_caller_is_not_served_answers_as_over_
 async def test_a_refusal_to_remove_a_hidden_document_still_reads_the_head(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from tests.unit.test_knowledge_write_overtaken import _Writes
+    from tests.unit.document_store_fake import DocumentWrites
 
-    store = _Writes(monkeypatch)
+    store = DocumentWrites(monkeypatch)
     previous = _doc(SHADOW, 1)
     newer = _doc(SHADOW, 2)
     store.documents[URI] = previous

@@ -11,6 +11,7 @@ import httpx
 import pytest
 
 from server.assistant.app import agent, evidence, runtime, service, tools
+from server.assistant.app.charts import CHART_TOOL
 from server.assistant.app.tools import Receipt
 from server.assistant.domain import context, history
 from server.assistant.domain.answer_set import AnswerSet
@@ -29,7 +30,7 @@ from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from server.transport import mcp_call
 from server.transport.reply_budget import HTTP_MEASURE, fit_reply, shape_of
-from tests.unit._assistant_script import tool_call
+from tests.unit._assistant_script import tool_call, unlabelled
 
 # The set of an answer that reads the namespace `ns` alone.
 ALONE = AnswerSet("ns", ("ns",))
@@ -54,7 +55,7 @@ def offline(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, Any]]:
         return {"results": []}
 
     monkeypatch.setattr(runtime, "_afford", affordable)
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     return calls
 
 
@@ -415,11 +416,11 @@ def test_the_roster_is_the_same_whatever_the_question(
     monkeypatch.setattr(model, "model_for", lambda *_: Replay())
     run(question)
     # The tools lead the prefix the provider caches: only the host's first reads follow
-    # the question.
+    # the question. With a query op among them, the chart tool is offered last.
     (descriptors,) = sent
-    assert {t["function"]["name"] for t in descriptors} == {
-        OPERATIONS_BY_NAME[op].mcp_tool_name for op in context.ROSTER
-    }
+    names = [t["function"]["name"] for t in descriptors]
+    assert set(names[:-1]) == {OPERATIONS_BY_NAME[op].mcp_tool_name for op in context.ROSTER}
+    assert names[-1] == CHART_TOOL
     assert {"loom_insights_catalog", "loom_insights_query", "loom_namespace_worklist"} <= {
         t["function"]["name"] for t in descriptors
     }
@@ -896,7 +897,7 @@ def test_the_model_reads_a_long_document_on_by_its_cut_next(
                 turn.stop, turn.text = "stop", "The handbook reads first, then the rest."
                 yield turn.text
 
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     monkeypatch.setattr(model, "model_for", lambda *_: Replay())
     state, _ = run()
     assert state.turns == 3 and len(pages) == 2
@@ -951,7 +952,7 @@ def test_the_model_reads_the_rest_of_a_cut_document_search_by_its_cut_next(
                 turn.stop, turn.text = "stop", "The runbook, then the deploy guide."
                 yield turn.text
 
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     monkeypatch.setattr(model, "model_for", lambda *_: Replay())
     state, _ = run()
     assert state.turns == 3 and len(searches) == 2
@@ -1007,7 +1008,7 @@ def test_the_model_reads_the_rest_of_any_cut_reply_by_its_position(
                 turn.stop, turn.text = "stop", "Rotate it, then revoke the old one."
                 yield turn.text
 
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     monkeypatch.setattr(model, "model_for", lambda *_: Replay())
     state, _ = run()
     assert state.turns == 3 and len(asked) == 2
@@ -1081,7 +1082,7 @@ def test_the_model_reads_the_rest_of_a_cut_code_read_by_its_position(
                 turn.stop, turn.text = "stop", "It checks the token's scope."
                 yield turn.text
 
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     monkeypatch.setattr(model, "model_for", lambda *_: Replay())
     state, _ = run()
     assert state.turns == 3 and len(asked) == 2
@@ -1118,7 +1119,7 @@ def test_a_code_read_unlike_the_cut_next_a_reply_named_is_checked_as_sent(
     async def request(self: tools.Tools, name: str, args: dict[str, Any]) -> dict[str, Any]:
         return first
 
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
 
     async def scenario() -> None:
         tool = tools.Tools("org", "ns", "t", "run")
@@ -1287,7 +1288,7 @@ def test_deadline_joins_blocked_tool(offline: list, monkeypatch: pytest.MonkeyPa
         finally:
             closed.append(True)
 
-    monkeypatch.setattr(tools.Tools, "_request", blocked)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(blocked))
     monkeypatch.setattr(settings, "assistant_answer_ttl_s", 0.02)
     ticket = runtime.Ticket("org", "ns", "t", 1, "viewer", ALONE, reader_digest="reader")
 
@@ -1903,7 +1904,7 @@ def _trailed(
         async def request(self: tools.Tools, name: str, args: dict[str, Any]) -> dict[str, Any]:
             return found
 
-        monkeypatch.setattr(tools.Tools, "_request", request)
+        monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     bag = request_work.RequestWork()
     with request_work.bind(bag):
         answer, received = _whole_answer(monkeypatch, text, mirrored=mirrored)
@@ -2246,7 +2247,7 @@ def test_tool_result_character_bound_uses_the_model_json_shape(monkeypatch, text
             with pytest.raises(AssistantUpstreamError, match="response bound"):
                 await tool._request("loom_memory_get", {})
         else:
-            assert await tool._request("loom_memory_get", {}) == {"data": text}
+            assert await tool._request("loom_memory_get", {}) == ({"data": text}, None)
 
     asyncio.run(scenario())
 
@@ -2319,7 +2320,7 @@ def test_tool_failure_records_no_receipt_and_withholds_done(offline, monkeypatch
             if False:
                 yield ""
 
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     monkeypatch.setattr(model, "model_for", lambda *_: Followup())
 
     async def scenario():
@@ -2478,7 +2479,7 @@ def test_prior_value_question_reads_and_cites_authoritative_history(offline, mon
                 )
                 yield turn.text
 
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     monkeypatch.setattr(model, "model_for", lambda *_: Replay())
     state, chunks = run(
         "Has the default public API rate limit changed over time? What was it before?"
@@ -2670,7 +2671,7 @@ def test_writer_population_question_reads_authoritative_inventory(offline, monke
                         turn.text += " This top list is incomplete."
                 yield turn.text
 
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     monkeypatch.setattr(model, "model_for", lambda *_: Replay())
     state, chunks = run("Which agents have written to this namespace?")
     text = "".join(
@@ -2858,7 +2859,7 @@ def test_a_worklist_answer_completes_when_it_names_its_rows_in_plain_words(
             )
             yield turn.text
 
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     monkeypatch.setattr(model, "model_for", lambda *_: Replay())
 
     answer = runtime.Answer(ALONE)

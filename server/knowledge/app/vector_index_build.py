@@ -1,9 +1,9 @@
 """The build of each namespace's document vector index: core's build
 (`server/core/vectors/index/build.py`) over the chunk statements of
-`server/knowledge/store/vector_index.py`, with the erasure steps, the embedder and the
-worker's pass context as its hooks, then the `ivf` build of each namespace whose method
-is `ivf` (`vector_ivf_build`), then the count of every namespace's coded copy
-(`vector_copy_state`), then the upkeep of every clustered copy
+`server/knowledge/store/vector_index.py`, with the erasure steps, the embedder, the
+audit log and the worker's pass context as its hooks, then the `ivf` build of each
+namespace whose method is `ivf` (`vector_ivf_build`), then the count of every
+namespace's coded copy (`vector_copy_state`), then the upkeep of every clustered copy
 (`vector_ivf_maintenance`)."""
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ from server.knowledge.app import vector_copy_state, vector_ivf_build, vector_ivf
 from server.knowledge.domain import vector_index as docs
 from server.knowledge.store import vector_index as repo
 from server.memory.domain.vector_index import INDEX_SPECS
+from server.observability import audit
 from server.workers import pass_context
 
 WORKER = docs.DOCUMENT_INDEX.worker
@@ -42,6 +43,8 @@ async def _after_pass(after: build.AfterPass) -> dict[str, int]:
 HOOKS = build.BuildHooks(
     drop=saga_steps.drop_chunk_vectors_of_build,
     delete_build_row=saga_steps.delete_chunk_vector_build_row,
+    drop_partitions=saga_steps.drop_vector_partitions_of_build,
+    audit=audit.emit,
     model=_model,
     check_stop=pass_context.check_stop,
     note_failure=pass_context.note_failure,
@@ -58,6 +61,7 @@ DOCUMENTS = build.Plane(
     worn=docs.worn,
     indexes=INDEX_SPECS,
     after_pass=_after_pass,
+    searched=True,
 )
 
 

@@ -344,6 +344,7 @@ def main(argv: list[str] | None = None) -> int:
             args,
             hit_labels(base, args.top_k),
             hit_labels(s, args.top_k),
+            judge=None,
             clusters=cl,
             seed=args.seed,
             expected=[str(i) for i in range(len(qs))],

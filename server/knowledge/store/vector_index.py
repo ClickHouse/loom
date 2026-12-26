@@ -1,17 +1,22 @@
 """The chunk statements of a namespace's document vector index: the rows a write copies
 into `loom.chunk_vectors`, their vectors read from the coded copy (`loom.chunk_ivf`), and
 what the index build (`server/core/vectors/index/build.py`) sends on `loom.chunks`, the
-copy and the index table. The module is the build's `IndexStore`. The
-statements on `loom.chunk_vector_state` are core's (`server/core/vectors/index/state.py`).
+copy, the index table and its staging table, `loom.chunk_vectors_staging`. The module is
+the build's `IndexStore`. The statements on `loom.chunk_vector_state` are core's
+(`server/core/vectors/index/state.py`), and so are the ones on the staging table that
+every plane shares (`server/core/vectors/index/staging.py`).
 
 Every insert into `loom.chunk_vectors` carries `materialize_skip_indexes_on_insert = 0`:
 the part is written without its graph, so the statement costs what the chunk insert
-beside it costs, and a merge builds the graph. A part without a graph is scanned.
+beside it costs, and a merge builds the graph. A part without a graph is scanned. The
+build fills the staging table the same way, and its merges build no graph either
+(`exclude_materialize_skip_indexes_on_merge`): the build asks for the graphs once, with
+`MATERIALIZE INDEX` on its own partition, so no build mutation runs on the table
+searches read.
 """
 
 from __future__ import annotations
 
-import re
 from collections.abc import Sequence
 from typing import Any, Final, Protocol
 
@@ -19,12 +24,15 @@ from server.core import pg
 from server.core.ch import statement_timeout
 from server.core.ch_class_settings import traffic_class_settings
 from server.core.repo_base import _CHClient, _default_client
-from server.core.vectors.index import pg_state
+from server.core.vectors.index import pg_state, staging
+from server.core.vectors.index import warm as warm_replicas
 from server.core.vectors.index.domain import (
     COUNT_NAMES,
+    FILL_SECONDS,
     FILL_TIME_LIMIT_SECONDS,
     METHOD,
     RESCORED_ROWS_PER_GRAPH,
+    SEARCH_READ_MARGIN_SECONDS,
 )
 from server.knowledge.domain.live_chunks import live_chunk_sql, live_copy_sql
 from server.knowledge.domain.vector_copy import TABLE as COPY_TABLE
@@ -81,10 +89,13 @@ _TAKEN = (
 )
 
 
-def _from_copy(columns: str, pick: str, addresses: str) -> str:
-    """The insert of the index rows `columns` names, of the chunks of `{ns:String}` that
-    `pick` selects, their vectors from the copy rows at `addresses`."""
-    return f"INSERT INTO loom.chunk_vectors {_INDEX_COLUMNS} " + keyed_copy_sql(
+def _from_copy(
+    columns: str, pick: str, addresses: str, *, table: str = "loom.chunk_vectors"
+) -> str:
+    """The insert into `table`, the index table unless named, of the rows `columns` names,
+    of the chunks of `{ns:String}` that `pick` selects, their vectors from the copy rows
+    at `addresses`."""
+    return f"INSERT INTO {table} {_INDEX_COLUMNS} " + keyed_copy_sql(
         columns, pick, namespace="{ns:String}", addresses=addresses
     )
 
@@ -141,11 +152,14 @@ FILL_VERSIONS = _from_copy(
 
 # --- The index build (`server/core/vectors/index/build.py`) ---
 #
-# It issues two kinds of statement on `loom.chunk_vectors`: the `INSERT` below and the
-# erasure step's `DROP PARTITION ID`. No row leaves the table one by one, and no
-# statement asks for a merge.
+# It issues three kinds of statement on `loom.chunk_vectors`: the catch-up's `INSERT`,
+# the `REPLACE PARTITION` that moves the staging table's parts in, and the erasure
+# step's `DROP PARTITION ID`. On the staging table it adds `MATERIALIZE INDEX`. The swap
+# and the mutation are core's (`server/core/vectors/index/staging.py`). No row leaves
+# either table one by one, and no statement asks for a merge.
 
-
+_INDEX = DOCUMENT_INDEX.index_table
+_STAGING = DOCUMENT_INDEX.staging_table
 _OF_INDEX = "org = {org:String} AND namespace = {ns:String} AND embedding_model = {model:String}"
 _KEY = "source_uri, chunk_idx, doc_version"
 _LIVE = live_chunk_sql(namespace="ns", model="model")
@@ -156,31 +170,38 @@ BATCH_END = (
     "SELECT max(source_uri) AS upto, count() AS n FROM (SELECT source_uri FROM loom.chunks "
     f"WHERE {_OF_INDEX} AND source_uri > {{after:String}} ORDER BY source_uri LIMIT {{n:UInt32}})"
 )
-# The live chunks of a range of addresses that hold no index row: live chunks only, of
-# the index's model and width only. One row per key: a key is in a partition once.
-_MISSING_ROWS = (
-    f"FROM loom.chunks WHERE org = {{org:String}} AND namespace = {{ns:String}} AND {_INDEXABLE} "
-    f"AND {_LIVE} AND {_RANGE} AND ({_KEY}) NOT IN (SELECT {_KEY} FROM loom.chunk_vectors "
-    f"WHERE {_OF_INDEX} AND {_RANGE}) LIMIT 1 BY {_KEY}"
-)
-MISSING = f"SELECT count() AS n FROM (SELECT {_KEY} {_MISSING_ROWS})"
-# The fill: the index rows of at most `rows` of those chunks, copied inside ClickHouse.
-# The limit bounds one statement by rows, whatever a single address holds. Run again,
-# it copies the next rows, and nothing once the range lacks none. The copy is read at
-# the range's addresses, which its `source_bloom` index prunes by in a clustered copy too.
-FILL = _from_copy(
-    _TAKEN,
-    f"SELECT {_PICKED} {_MISSING_ROWS} LIMIT {{rows:UInt32}}",
-    f"c.source_uri IN (SELECT source_uri FROM loom.chunks WHERE {_OF_INDEX} AND {_RANGE})",
-)
-# How much sooner than FILL_TIME_LIMIT_SECONDS a fill statement is stopped. A drop waits
-# that limit from the fill start, which is stamped before the statement begins, and a
-# statement stopped at its own limit has ended, with no part left to commit, by then.
-# not a setting: the wait before a drop is derived from the same limit.
-FILL_COMMIT_MARGIN_SECONDS = 20
-# The fill statement's limit, in ClickHouse and in this process: the client drops a
-# statement at its class deadline unless a scope names another.
-FILL_SECONDS = FILL_TIME_LIMIT_SECONDS - FILL_COMMIT_MARGIN_SECONDS
+
+
+def _missing_rows(table: str) -> str:
+    """The live chunks of a range of addresses that hold no row in `table`: live chunks
+    only, of the index's model and width only. One row per key: a key is in a partition
+    once."""
+    return (
+        f"FROM loom.chunks WHERE org = {{org:String}} AND namespace = {{ns:String}} "
+        f"AND {_INDEXABLE} AND {_LIVE} AND {_RANGE} AND ({_KEY}) NOT IN (SELECT {_KEY} "
+        f"FROM {table} WHERE {_OF_INDEX} AND {_RANGE}) LIMIT 1 BY {_KEY}"
+    )
+
+
+def _fill(table: str) -> str:
+    """The fill: the rows of at most `rows` of those chunks, copied into `table` inside
+    ClickHouse. The limit bounds one statement by rows, whatever a single address holds.
+    Run again, it copies the next rows, and nothing once the range lacks none. The copy
+    is read at the range's addresses, which its `source_bloom` index prunes by in a
+    clustered copy too."""
+    return _from_copy(
+        _TAKEN,
+        f"SELECT {_PICKED} {_missing_rows(table)} LIMIT {{rows:UInt32}}",
+        f"c.source_uri IN (SELECT source_uri FROM loom.chunks WHERE {_OF_INDEX} AND {_RANGE})",
+        table=table,
+    )
+
+
+MISSING = f"SELECT count() AS n FROM (SELECT {_KEY} {_missing_rows(_INDEX)})"
+FILL = _fill(_INDEX)
+MISSING_STAGING = f"SELECT count() AS n FROM (SELECT {_KEY} {_missing_rows(_STAGING)})"
+FILL_STAGING = _fill(_STAGING)
+# The fill statement stops at `FILL_SECONDS`, before the drop's wait from its start ends.
 FILL_SETTINGS: dict[str, Any] = {**INDEX_INSERT_SETTINGS, "max_execution_time": FILL_SECONDS}
 
 
@@ -201,10 +222,17 @@ COUNTS = _counts(_RANGE)
 # whose chunks are gone lie there too.
 COUNTS_TAIL = _counts("source_uri > {after:String}")
 COUNTS_SETTINGS: dict[str, Any] = {"max_execution_time": FILL_TIME_LIMIT_SECONDS}
-PARTITION_IDS = (
-    "SELECT DISTINCT _partition_id AS partition_id FROM loom.chunk_vectors "
-    f"WHERE {_OF_INDEX} ORDER BY partition_id"
-)
+
+
+def _partition_ids(table: str) -> str:
+    return (
+        f"SELECT DISTINCT _partition_id AS partition_id FROM {table} "
+        f"WHERE {_OF_INDEX} ORDER BY partition_id"
+    )
+
+
+PARTITION_IDS = _partition_ids(_INDEX)
+PARTITION_IDS_STAGING = _partition_ids(_STAGING)
 # The active parts of those partitions on the replica that answers. `estimate` is the
 # rows a candidate read fetches at full precision: `graph_rows` at most from a part
 # that holds a graph, and every row of a part that holds none, which is scanned.
@@ -225,14 +253,21 @@ WRITTEN_7D = (
     f"SELECT count() AS n FROM loom.chunks WHERE {_OF_INDEX} "
     "AND created_at >= now() - INTERVAL 7 DAY"
 )
-_SAMPLE = f"SELECT {_KEY} FROM loom.chunk_vectors WHERE {_OF_INDEX}"
-# The key of one stored vector, and of a spread of them.
-SAMPLE_ONE = f"{_SAMPLE} LIMIT 1"
-SAMPLE = f"{_SAMPLE} ORDER BY cityHash64({_KEY}), {_KEY} LIMIT {{n:UInt32}}"
-# How many of the keys a recall check kept the index holds, as the replica that answers
-# reads it: a kept key names a stored vector only while its row is there.
-HELD_KEYS = (
-    f"SELECT uniqExact({_KEY}) AS n FROM loom.chunk_vectors WHERE {_OF_INDEX} "
+
+
+def _sample(table: str) -> str:
+    return f"SELECT {_KEY} FROM {table} WHERE {_OF_INDEX}"
+
+
+# The key of one stored vector of the index or of its staging table, and of a spread of
+# the staging table's, which the recall check scores the graphs on.
+SAMPLE_ONE = f"{_sample(_INDEX)} LIMIT 1"
+SAMPLE_ONE_STAGING = f"{_sample(_STAGING)} LIMIT 1"
+SAMPLE_STAGING = f"{_sample(_STAGING)} ORDER BY cityHash64({_KEY}), {_KEY} LIMIT {{n:UInt32}}"
+# How many of the keys a recall check kept the staging table holds, as the replica
+# that answers reads it: a kept key names a stored vector only while its row is there.
+HELD_KEYS_STAGING = (
+    f"SELECT uniqExact({_KEY}) AS n FROM {_STAGING} WHERE {_OF_INDEX} "
     f"AND ({_KEY}) IN {{keys:Array(Tuple(String, UInt32, UInt64))}}"
 )
 # The candidates of a vector search through the index. Its `WHERE` holds partition-key
@@ -242,16 +277,22 @@ HELD_KEYS = (
 # version is flagged, not filtered. The settings travel beside the text: ClickHouse
 # 26.4 refuses a bound parameter in a `SETTINGS` clause.
 _REFERENCE = "{q:Array(Float32)}"
-CANDIDATES = (
-    "SELECT namespace, source_uri, chunk_idx, doc_version, "
-    f"cosineDistance(embedding, {_REFERENCE}) AS distance, "
-    "(org, namespace, embedding_model, source_uri, doc_version) IN ("
-    "SELECT org, namespace, embedding_model, source_uri, doc_version "
-    "FROM loom.chunk_supersessions "
-    "WHERE org = {org:String} AND namespace IN {idx:Array(String)}) AS retired "
-    "FROM loom.chunk_vectors WHERE org = {org:String} AND namespace IN {idx:Array(String)} "
-    "AND embedding_model = {model:String} ORDER BY distance ASC LIMIT {c:UInt32}"
-)
+
+
+def _candidates(table: str) -> str:
+    return (
+        "SELECT namespace, source_uri, chunk_idx, doc_version, "
+        f"cosineDistance(embedding, {_REFERENCE}) AS distance, "
+        "(org, namespace, embedding_model, source_uri, doc_version) IN ("
+        "SELECT org, namespace, embedding_model, source_uri, doc_version "
+        "FROM loom.chunk_supersessions "
+        "WHERE org = {org:String} AND namespace IN {idx:Array(String)}) AS retired "
+        f"FROM {table} WHERE org = {{org:String}} AND namespace IN {{idx:Array(String)}} "
+        "AND embedding_model = {model:String} ORDER BY distance ASC LIMIT {c:UInt32}"
+    )
+
+
+CANDIDATES = _candidates(_INDEX)
 # How many chunk rows of one namespace a search's filters keep, of the model, with a
 # vector and not hidden, every version counted as the index keeps a retired one's row:
 # over the rows the build counted, the share that decides whether its graph serves the
@@ -272,12 +313,26 @@ FILTER_MATCH_SECONDS: Final = 0.25
 # sampled therefore fails the statement at the first row it compares: a stored vector
 # and an empty one differ in size.
 _OF_KEY = "({of_uri:String}, {of_idx:UInt32}, {of_v:UInt64})"
-_STORED_VECTOR = (
-    "(SELECT any(CAST(embedding AS Array(Float32))) FROM loom.chunk_vectors "
-    f"WHERE {_OF_INDEX} AND ({_KEY}) = {_OF_KEY})"
-)
-# The candidate statement with the stored vector as its reference.
-CANDIDATES_OF_STORED = f"WITH {_STORED_VECTOR} AS q {CANDIDATES.replace(_REFERENCE, 'q')}"
+
+
+def _stored_vector(table: str) -> str:
+    return (
+        f"(SELECT any(CAST(embedding AS Array(Float32))) FROM {table} "
+        f"WHERE {_OF_INDEX} AND ({_KEY}) = {_OF_KEY})"
+    )
+
+
+def _candidates_of_stored(table: str) -> str:
+    """The candidate statement on `table` with its stored vector as the reference."""
+    return f"WITH {_stored_vector(table)} AS q {_candidates(table).replace(_REFERENCE, 'q')}"
+
+
+CANDIDATES_OF_STORED = _candidates_of_stored(_INDEX)
+# What each replica runs of the build's warm-up read (`warm`): that candidate read,
+# which loads the namespace's graphs into the replica's cache.
+WARM_EACH = warm_replicas.each_warmed(CANDIDATES_OF_STORED)
+
+
 # What a reader keeps of those candidates: the nearest `k` keys, each once and with its
 # distance, without the retired versions and without the chunk the vector came from.
 # The candidate statement is the subquery: ClickHouse reads the graph for the inner
@@ -285,26 +340,46 @@ CANDIDATES_OF_STORED = f"WITH {_STORED_VECTOR} AS q {CANDIDATES.replace(_REFEREN
 # candidates. Chunks at one distance (one text under many addresses) order by key, as
 # the exact scan orders them. That orders the candidates the graph returned: of more
 # such chunks than candidates it returns some, and the scan names others, so the recall
-# check compares the distances as well (`neighbours_found`).
-NEAREST_KEYS = (
-    f"SELECT {_KEY}, distance FROM ({CANDIDATES_OF_STORED}) WHERE NOT retired "
+# check compares the distances as well (`neighbours_found`). The recall check reads the
+# staging table's graphs.
+_CANDIDATES_STAGED = _candidates_of_stored(_STAGING)
+NEAREST_KEYS_STAGING = (
+    f"SELECT {_KEY}, distance FROM ({_CANDIDATES_STAGED}) WHERE NOT retired "
     f"AND ({_KEY}) != {_OF_KEY} "
     f"ORDER BY distance ASC, {_KEY} LIMIT 1 BY {_KEY} LIMIT {{k:UInt32}}"
 )
 # The nearest live chunks of that vector by the exact scan of the namespace's coded copy,
 # without codes, each with its distance, the chunk the vector came from left out: what
 # the recall check compares with. One row per key, its nearest: the copy can hold a key
-# in two rows, and the index holds it once.
-EXACT_NEIGHBOURS = (
-    f"SELECT {_KEY}, cosineDistance(embedding, {_STORED_VECTOR}) AS distance "
+# in two rows, and the index holds it once. Only the chunks the staging table holds a
+# row of: rows written after the fill reach the index by the catch-up after the swap,
+# and no graph of the staging table can return them. Each probe builds that key set
+# again: it reads the keys alone, a small part of what the exact scan reads.
+EXACT_NEIGHBOURS_STAGING = (
+    f"SELECT {_KEY}, cosineDistance(embedding, {_stored_vector(_STAGING)}) AS distance "
     f"FROM {COPY_TABLE} WHERE {_OF_INDEX} AND hidden = 0 "
     f"AND {live_copy_sql(namespace='ns', model='model')} AND ({_KEY}) != {_OF_KEY} "
+    f"AND ({_KEY}) IN (SELECT {_KEY} FROM {_STAGING} WHERE {_OF_INDEX}) "
     f"ORDER BY distance ASC, {_KEY} LIMIT 1 BY {_KEY} LIMIT {{k:UInt32}}"
 )
-# The candidate read of a stored vector, counted on the replica that runs it: it loads
-# the graphs of the namespace's parts there, which the build measures the cache's
-# growth by.
-LOAD_PROBE = f"SELECT hostName() AS replica, count() AS n FROM ({CANDIDATES_OF_STORED})"
+# The candidate read of a stored vector of the staging table, counted on the replica
+# that runs it: it loads the graphs of the namespace's staging parts there, which the
+# build measures the cache's growth by.
+LOAD_PROBE_STAGING = f"SELECT hostName() AS replica, count() AS n FROM ({_CANDIDATES_STAGED})"
+
+# The build's statements that read or fill the index table, and those of its staging
+# table (`_reads`).
+_INDEX_READS: Final = staging.BuildReads(_INDEX, MISSING, FILL, PARTITION_IDS, SAMPLE_ONE)
+_STAGING_READS: Final = staging.BuildReads(
+    _STAGING, MISSING_STAGING, FILL_STAGING, PARTITION_IDS_STAGING, SAMPLE_ONE_STAGING
+)
+
+
+def _reads(staged: bool) -> staging.BuildReads:
+    """The build's statements on the staging table with `staged`, else the index table's."""
+    return _STAGING_READS if staged else _INDEX_READS
+
+
 # The namespaces that hold a row of the index table, read from the table's partition
 # metadata, and of those the ones that hold no `method` row.
 INDEXED = "SELECT org, namespace FROM loom.chunk_vectors GROUP BY org, namespace"
@@ -313,7 +388,6 @@ ORPHANS = (
     "WHERE (org, namespace) NOT IN (SELECT org, namespace FROM loom.chunk_vector_state FINAL "
     f"WHERE slot = '{METHOD}') ORDER BY org, namespace"
 )
-_HEX = re.compile(r"[0-9a-f]+")
 
 
 async def insert_index_rows(rows: list[dict[str, Any]], *, ch: _CHClient | None = None) -> None:
@@ -442,11 +516,13 @@ async def missing(
     dim: int,
     after: str,
     upto: str,
+    staged: bool = False,
     ch: _CHClient | None = None,
 ) -> int:
-    """The live chunks of a range of addresses that hold no index row."""
+    """The live chunks of a range of addresses that hold no index row, or no row of the
+    staging table with `staged`."""
     row = await (ch or _default_client()).query_one(
-        MISSING, _range_params(org, namespace, model, dim, after, upto)
+        _reads(staged).missing, _range_params(org, namespace, model, dim, after, upto)
     )
     return int((row or {}).get("n") or 0)
 
@@ -460,15 +536,16 @@ async def fill(
     after: str,
     upto: str,
     rows: int,
+    staged: bool = False,
     ch: _CHClient | None = None,
 ) -> None:
-    """Copy the index rows of at most `rows` of those chunks, inside ClickHouse: no
-    vector passes through the process, and the part is written without its graph. The
-    statement runs at the `background` traffic class's priority, below every read a
-    request makes."""
+    """Copy the index rows of at most `rows` of those chunks into the index table, or
+    the staging table with `staged`, inside ClickHouse: no vector passes through the
+    process, and the part is written without its graph. The statement runs at the
+    `background` traffic class's priority, below every read a request makes."""
     with statement_timeout(FILL_SECONDS):
         await (ch or _default_client()).execute(
-            FILL,
+            _reads(staged).fill,
             params={**_range_params(org, namespace, model, dim, after, upto), "rows": rows},
             settings={**traffic_class_settings("background"), **FILL_SETTINGS},
         )
@@ -496,6 +573,18 @@ async def counts(
     return {name: int(rows[0][name]) for name in COUNT_NAMES}
 
 
+async def partition_ids(
+    org: str, namespace: str, *, model: str, staged: bool = False, ch: _CHClient | None = None
+) -> list[str]:
+    """The ids of the namespace's partitions of `model` in the index table, or the
+    staging table with `staged`, read under the namespace's own predicate."""
+    reads = _reads(staged)
+    rows = await (ch or _default_client()).query_all(
+        reads.partition_ids, params={"org": org, "ns": namespace, "model": model}
+    )
+    return staging.checked_ids(reads.table, (str(row["partition_id"]) for row in rows))
+
+
 async def parts(
     org: str, namespace: str, *, model: str, ch: _CHClient | None = None
 ) -> dict[str, Any]:
@@ -505,10 +594,7 @@ async def parts(
     partition ids are read under the namespace's own predicate and checked to be
     hexadecimal before they name a partition."""
     ch = ch or _default_client()
-    rows = await ch.query_all(PARTITION_IDS, params={"org": org, "ns": namespace, "model": model})
-    ids = [str(row["partition_id"]) for row in rows]
-    if not all(_HEX.fullmatch(i) for i in ids):
-        raise ValueError("loom.chunk_vectors returned a partition id that is not hexadecimal")
+    ids = await partition_ids(org, namespace, model=model, ch=ch)
     names = ("parts", "n", "estimate", "disk_bytes")
     if not ids:
         return {**dict.fromkeys(names, 0), "part_rows": [], "partitions": 0}
@@ -523,6 +609,14 @@ async def parts(
         "part_rows": [int(n) for n in row["part_rows"] or ()],
         "partitions": len(ids),
     }
+
+
+async def staged_rows(org: str, namespace: str, *, model: str, ch: _CHClient | None = None) -> int:
+    """The namespace's rows of `model` in the staging table, from its active parts on the
+    replica that answers: what a build has copied there."""
+    ch = ch or _default_client()
+    ids = await partition_ids(org, namespace, model=model, staged=True, ch=ch)
+    return int((await staging.parts(DOCUMENT_INDEX, ids, ch=ch))["n"])
 
 
 async def live_chunks(org: str, namespace: str, *, model: str, ch: _CHClient | None = None) -> int:
@@ -541,20 +635,29 @@ async def written_7d(org: str, namespace: str, *, model: str, ch: _CHClient | No
     return int((row or {}).get("n") or 0)
 
 
-async def sample(
+async def stored_key(
+    org: str, namespace: str, *, model: str, staged: bool = False, ch: _CHClient | None = None
+) -> tuple[str, int, int] | None:
+    """The key of one stored vector of the index, or of the staging table with
+    `staged`; None when it holds none."""
+    row = await (ch or _default_client()).query_one(
+        _reads(staged).sample_one, {"org": org, "ns": namespace, "model": model}
+    )
+    return _key(row) if row else None
+
+
+async def staging_sample(
     org: str, namespace: str, *, model: str, vectors: int, ch: _CHClient | None = None
 ) -> list[tuple[str, int, int]]:
-    """The keys of up to `vectors` stored vectors of the index."""
-    params: dict[str, Any] = {"org": org, "ns": namespace, "model": model}
-    client = ch or _default_client()
-    if vectors == 1:
-        rows = await client.query_all(SAMPLE_ONE, params=params)
-    else:
-        rows = await client.query_all(SAMPLE, params={**params, "n": vectors})
+    """The keys of up to `vectors` stored vectors of the staging table, spread by the
+    hash of the key."""
+    rows = await (ch or _default_client()).query_all(
+        SAMPLE_STAGING, params={"org": org, "ns": namespace, "model": model, "n": vectors}
+    )
     return [_key(r) for r in rows]
 
 
-async def held_keys(
+async def staging_held_keys(
     org: str,
     namespace: str,
     *,
@@ -562,9 +665,9 @@ async def held_keys(
     keys: Sequence[tuple[str, int, int]],
     ch: _CHClient | None = None,
 ) -> int:
-    """How many of `keys` the index holds."""
+    """How many of `keys` the staging table holds."""
     row = await (ch or _default_client()).query_one(
-        HELD_KEYS, {"org": org, "ns": namespace, "model": model, "keys": list(keys)}
+        HELD_KEYS_STAGING, {"org": org, "ns": namespace, "model": model, "keys": list(keys)}
     )
     return int((row or {}).get("n") or 0)
 
@@ -579,7 +682,7 @@ def _distances(rows: list[dict[str, Any]]) -> dict[tuple[str, int, int], float]:
     return {_key(r): float(r["distance"]) for r in rows}
 
 
-def _search_settings(count: int, candidate_list: int, seconds: int) -> dict[str, Any]:
+def _search_settings(count: int, candidate_list: int, seconds: float) -> dict[str, Any]:
     """What a read through the index's graph of `count` candidates, its `LIMIT`, is sent
     with. ClickHouse reads no graph for a `LIMIT` above
     `max_limit_for_vector_search_queries` and scans instead, without saying so: each
@@ -589,6 +692,7 @@ def _search_settings(count: int, candidate_list: int, seconds: int) -> dict[str,
         "hnsw_candidate_list_size_for_search": candidate_list,
         "max_limit_for_vector_search_queries": count,
         "max_execution_time": seconds,
+        "timeout_overflow_mode": "throw",
     }
 
 
@@ -616,13 +720,14 @@ async def candidates(
     vector: Sequence[float],
     count: int,
     candidate_list: int,
-    seconds: int,
+    seconds: float,
     ch: _SearchReader | None = None,
 ) -> list[dict[str, Any]]:
     """The `count` index rows of the namespaces nearest to `vector`, nearest first, each
     with its exact distance and whether its version is retired: a search's read
-    through the index. The read has `seconds`, in ClickHouse and in this process."""
-    with statement_timeout(seconds):
+    through the index. The read has `seconds` in ClickHouse, which throws past them, and
+    `SEARCH_READ_MARGIN_SECONDS` more in this process."""
+    with statement_timeout(seconds + SEARCH_READ_MARGIN_SECONDS):
         return await (ch or _default_client()).query_all(
             CANDIDATES,
             params={
@@ -659,7 +764,7 @@ async def filter_matches(
     return int(rows[0]["n"]) if rows else 0
 
 
-async def candidates_of_stored(
+async def warm(
     org: str,
     namespace: str,
     *,
@@ -669,19 +774,21 @@ async def candidates_of_stored(
     candidate_list: int,
     seconds: int,
     ch: _CHClient | None = None,
-) -> list[dict[str, Any]]:
-    """The `count` index rows of the namespace nearest to the stored vector of the key
-    `of`, nearest first, each with its exact distance and whether its version is
-    retired. The read has `seconds`, in ClickHouse and in this process."""
+) -> dict[str, float]:
+    """Load the namespace's graphs on every replica with the candidate read of the stored
+    vector of the key `of`; each replica that returned candidates, with its clock's time
+    then. A replica that does not answer is left out (`skip_unavailable_shards`). The
+    read has `seconds`, in ClickHouse and in this process."""
     with statement_timeout(seconds):
-        return await (ch or _default_client()).query_all(
-            CANDIDATES_OF_STORED,
-            params=_stored_params(org, namespace, model, of, count),
-            settings=_search_settings(count, candidate_list, seconds),
+        return await warm_replicas.warm_up(
+            ch or _default_client(),
+            WARM_EACH,
+            _stored_params(org, namespace, model, of, count),
+            read_settings=_search_settings(count, candidate_list, seconds),
         )
 
 
-async def load_probe(
+async def staging_load_probe(
     org: str,
     namespace: str,
     *,
@@ -692,18 +799,18 @@ async def load_probe(
     seconds: int,
     ch: _CHClient | None = None,
 ) -> str:
-    """Load the namespace's graphs with the candidate read of the stored vector of the
-    key `of`; the replica that ran it. The read has `seconds`."""
+    """Load the graphs of the namespace's staging parts with the candidate read of the
+    stored vector of the key `of`; the replica that ran it. The read has `seconds`."""
     with statement_timeout(seconds):
         rows = await (ch or _default_client()).query_all(
-            LOAD_PROBE,
+            LOAD_PROBE_STAGING,
             params=_stored_params(org, namespace, model, of, count),
             settings=_search_settings(count, candidate_list, seconds),
         )
     return str(rows[0]["replica"]) if rows else ""
 
 
-async def nearest_keys(
+async def staging_nearest_keys(
     org: str,
     namespace: str,
     *,
@@ -716,18 +823,18 @@ async def nearest_keys(
     ch: _CHClient | None = None,
 ) -> dict[tuple[str, int, int], float]:
     """The nearest `keys` keys among the `count` candidates of the stored vector of the
-    key `of` in the namespace's index, each once with its distance and nearest first,
-    without the retired versions and without the chunk `of`."""
+    key `of` in the namespace's staging table, each once with its distance and nearest
+    first, without the retired versions and without the chunk `of`."""
     with statement_timeout(seconds):
         rows = await (ch or _default_client()).query_all(
-            NEAREST_KEYS,
+            NEAREST_KEYS_STAGING,
             params={**_stored_params(org, namespace, model, of, count), "k": keys},
             settings=_search_settings(count, candidate_list, seconds),
         )
     return _distances(rows)
 
 
-async def exact_neighbours(
+async def staging_exact_neighbours(
     org: str,
     namespace: str,
     *,
@@ -737,11 +844,11 @@ async def exact_neighbours(
     count: int,
     ch: _CHClient | None = None,
 ) -> dict[tuple[str, int, int], float]:
-    """The keys of the `count` live chunks nearest to the stored vector of the key `of`
-    by the exact scan of their copy rows, each with its distance and nearest first,
-    without the chunk `of`."""
+    """The keys of the `count` live chunks the staging table holds nearest to its stored
+    vector of the key `of`, by the exact scan of their copy rows, each with its distance
+    and nearest first, without the chunk `of`."""
     rows = await (ch or _default_client()).query_all(
-        EXACT_NEIGHBOURS,
+        EXACT_NEIGHBOURS_STAGING,
         params={
             "org": org,
             "ns": namespace,

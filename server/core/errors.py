@@ -14,6 +14,7 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Final, Literal, get_args
 
 from server.core.listed_names import KEY_NOT_SHOWN, quoted_name, quoted_names, shown_loc
+from server.core.refusals import next_step_for
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -398,6 +399,13 @@ class ValidationError(LoomServerError):
     rows whose value a previous deletion refuses, with `refused_rows`, the first 50 of
     them by `memory_key`, `agent`, `user_id` and `session_id`, and `refused_rows_total`,
     the count of all (`server.memory.domain.refused_rows`): no memory is written.
+    `erasure.suppressions_remove` with `address` answers it with `reason`
+    `confirm_is_entry_id` for a `confirm` equal to the entry id, `confirm_required` for one
+    other than the address, `link_not_recognised` for a link that resolves to no address
+    the caller is shown, in Check a link's words, `link_ambiguous` with `addresses` for one
+    that resolves to more than one, `address_not_kept_out` with `entry_id` for an address
+    the entry does not keep out and `address_keeps_units` for one it keeps the person's
+    words out of alone; nothing was removed.
     `memory.set`, `memory.pin` and `knowledge.upsert` answer it when the write's label cannot
     be computed or stored, with `namespaces` naming what the writer read or declared:
     `derivation_required`, `derivation_unknown`, `derived_from_mirror` and
@@ -687,10 +695,13 @@ class OrderRecentNeedsAWordError(ValidationError):
     `search.query` whose query holds no word) names no word, no `contains` and no filter
     that says which documents to list. `detail.admits` names the filters that count and
     `detail.list_op` the op that reads documents by date without any: add a word or one
-    of them, or call `knowledge.list`."""
+    of them, or call `knowledge.list`. `reason` is `order_recent_needs_a_word`."""
 
     code = "ORDER_RECENT_NEEDS_A_WORD"
     status_code = 422
+
+    def __init__(self, message: str, **extra: Any) -> None:
+        super().__init__(message, reason="order_recent_needs_a_word", **extra)
 
 
 class LimitExceededError(ValidationError):
@@ -1232,9 +1243,7 @@ class PreconditionFailedError(LoomServerError):
     correction that is not open, a closed one's `result` beside it: open the same inputs
     again for the next attempt. A checkpoint also answers it with `reason:
     "stage_differs"` when the stage's name is stored with other content: record the
-    stage under another name. `namespace.join` answers it with `reason: "no_admin"` for
-    a request on a restricted namespace with no admin, which nobody could approve: ask
-    again once the namespace has an admin. `knowledge.vector_search_set` answers it with
+    stage under another name. `knowledge.vector_search_set` answers it with
     `reason: "not_eligible"` when the namespace cannot take `hnsw` or `ivf` now (a
     deployment state, or for `ivf` a graph still in place): the message is the sentence
     a namespace admin's `knowledge.vector_search_status` answers for the method in the
@@ -1337,6 +1346,8 @@ class PreconditionFailedError(LoomServerError):
     "preview_required"` for a `preview_sha256` that no dry run of the caller's on the
     collection answered within the last 24 hours: run the dry run again and confirm its
     hash.
+    `governance.declassify` answers it with `reason: "preview_changed"` when the selection
+    changed since the dry run: run the dry run again and confirm its new `preview_sha256`.
     `namespace.confirm_ontology` answers it, with nothing written, for a stale ref in a
     repository the caller cannot read (`reason: "ontology_ref_unreadable"`: an admin who
     reads it confirms), a Missing one (`reason: "ontology_ref_missing"`, with `ref`: remove
@@ -2134,7 +2145,9 @@ class OverloadedError(LoomServerError):
     into service while another such change of the namespace did (`reason: "composite_busy"`,
     `retry_after_s` 1; nothing was written), and `knowledge.composite.set` while a live
     replica lacks the composite reads table (`reason: "rollout_incomplete"`,
-    `retry_after_s` 30; nothing was written); the
+    `retry_after_s` 30; nothing was written); `erasure.suppressions_remove` while another
+    Remove of the same keep-out entry held its claim past the 5 s wait (`retry_after_s` 1;
+    nothing was removed); the
     assistant while this web process already runs its limit of answers in the namespace
     (`reason: "answer_slots"`, `retry_after_s` 5), or under an audience while a live replica
     runs a build that does not read an answer token's audience (`reason:
@@ -2407,6 +2420,9 @@ class BackendUnavailableError(LoomServerError):
     `reason: "ontology_unread"` or `"entity_types_unread"` and a 10 s wait when the
     namespace's vocabulary or its entity types could not be read: nothing was filtered,
     so resend the call.
+    `erasure.suppressions_remove` with `address` answers it when resolving the link could
+    not read what `knowledge.source.locate` reads, or more keep-out entries hold the
+    link's addresses than `erasure_keep_out_max_entries`: nothing was removed.
     `namespace.confirm_ontology` answers it with `reason: "ref_access_unread"` when the
     repository registry or a grant that decides whether the caller reads a stale ref's
     repository could not be read: nothing was written; resend the call.
@@ -2653,6 +2669,8 @@ class DerivationPendingError(BackendUnavailableError):
             return
         super().__init__(message, retry_after_s=None, reason="derivation_pending", retryable=False)
         self.extra["category"] = "configuration"
+        # No resend passes, so the row's retry step does not apply.
+        self.extra["next_step"] = "Begin a new run for this write."
 
 
 class GovernanceOutboxUnavailable(BackendUnavailableError):
@@ -3141,13 +3159,17 @@ def error_class(code: str, status: int) -> tuple[ErrorCategory, bool]:
 
 def classified(detail: dict[str, Any], status: int) -> dict[str, Any]:
     """`detail` with the `category` and `retryable` every coded error body carries,
-    unless the error set them itself."""
+    unless the error set them itself, and the `next_step` of its reason's row
+    (`server.core.refusals`) when it sets none."""
     category, retryable = error_class(str(detail.get("code") or ""), status)
-    return {
+    out = {
         **detail,
         "category": detail.get("category", category),
         "retryable": detail.get("retryable", retryable),
     }
+    if "next_step" not in out and (step := next_step_for(out)) is not None:
+        out["next_step"] = step
+    return out
 
 
 def default_code(status: int) -> str:

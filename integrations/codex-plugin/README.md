@@ -135,8 +135,9 @@ the `url` of a `[mcp_servers.loom]` override in `~/.codex/config.toml`, or run
 `LOOM_TOOLSET` is a label only: the entry's URL decides what Codex lists.
 
 Where the Loom the session talks to holds the checkout's own repository (the
-one at its `origin` remote) in its code index, each prompt is searched there
-and up to three pointers are added to it. Such a checkout needs no instruction
+one at its `origin` remote) in its code index, each qualifying prompt gets
+up to three pointers. A bare “Please continue” skips the code lookup.
+An explicit recheck still qualifies. Such a checkout needs no instruction
 block once its index is ready: the pointer block of a search answer says what
 to do with it. Anywhere else no prompt text is sent to the code index, and
 `LOOM_PROMPT_PACK=off` stops the pointers. Where prompts get none, run the

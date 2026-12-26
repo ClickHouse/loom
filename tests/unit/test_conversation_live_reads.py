@@ -271,7 +271,7 @@ DIGESTS = {
     "embedding_state": "a29fd399524e7e52",
     "export_conversations": "1f1c94baecd46c6d",
     "export_conversations.user": "416f2c089f786ace",
-    "instance_export._left_behind": "3f9b9f741555c571",
+    "instance_export._left_behind": "952d02eda237e131",
     "list_saved_messages": "c0c0fa7a3ae9613c",
     "list_thread.agent": "6d872a9b559f80c8",
     "list_thread.any_agent": "4a5b492303be5c3f",
@@ -714,6 +714,9 @@ ALLOWED = {
     "server/knowledge/api/models_conversations.py": "wire models",
     "server/memory/api/models_context.py": "wire models",
     "server/memory/app/context_pack.py": "the request's user, read through session search",
+    "server/memory/store/declassify.py": (
+        "names loom.conversations among the tables it never rewrites, and reads none of it"
+    ),
     "server/settings/catalog.py": "setting comments",
     "server/transport/lean_results.py": "wire fields",
     "server/transport/mcp_tools.py": "wire fields",

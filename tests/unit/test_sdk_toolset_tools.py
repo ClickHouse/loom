@@ -30,7 +30,14 @@ import httpx
 import pytest
 from loom import Agent, AgentTools
 from loom._mcp_client import PROTOCOL_VERSION, mcp_agent
-from loom.errors import LoomError, NotAppliedError, Overloaded, RateLimited, ValidationError
+from loom.errors import (
+    DelegationRequired,
+    LoomError,
+    NotAppliedError,
+    Overloaded,
+    RateLimited,
+    ValidationError,
+)
 from loom.ops import LOOM_OP_HELP, OPS
 from loom.tools import framework_tools
 from loom.toolset_tools import ToolsetTools
@@ -788,6 +795,32 @@ async def test_an_unlisted_tool_and_a_json_rpc_error_raise() -> None:
     await agent.close()
 
 
+async def test_a_consent_refusal_raises_delegation_required_without_its_link() -> None:
+    """A 401 whose reason is `delegation_required` comes as a JSON-RPC error that names the
+    code: the tool call raises `DelegationRequired` carrying the link, and no message holds
+    it."""
+    link = "https://loom.example/consent/abc"
+
+    def refuse(params: dict[str, Any], n: int) -> httpx.Response:
+        data = {
+            "code": "AUTH_INVALID",
+            "reason": "delegation_required",
+            "consent_link": link,
+            "status": 401,
+        }
+        error = {"code": -32000, "message": "loom_search failed. AUTH_INVALID", "data": data}
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": 9, "error": error})
+
+    agent = _agent(FakeMcp(on_call=refuse))
+    tools = agent.tools(toolset="context")
+    with pytest.raises(DelegationRequired) as raised:
+        await tools.execute("loom_search", {"query": "q"})
+    assert raised.value.consent_link == link
+    assert raised.value.reason == "delegation_required"
+    assert link not in str(raised.value)
+    await agent.close()
+
+
 async def test_a_streamed_answer_is_refused() -> None:
     def stream(request: httpx.Request) -> httpx.Response:
         return httpx.Response(
@@ -872,3 +905,123 @@ async def test_a_framework_refuses_the_verbs_options_beside_tools(named: dict[st
 
 def test_a_help_call_is_read_as_the_server_reads_one() -> None:
     assert mcp_op.LOOM_OP_HELP_NAMES == LOOM_OP_HELP
+
+
+def _file_list() -> dict[str, Any]:
+    return {
+        "results": [{"path": "src/a.py"}, {"path": "lib/b.ts"}],
+        "retrieval_risk": "low",
+        "retrieval_confidence": 0.94,
+        "trace_run_id": "a" * 32,
+        "as_of": {"commit": "b" * 9},
+        "note": "More hits with bodies=auto.",
+    }
+
+
+@pytest.mark.parametrize("direct", [False, True])
+async def test_compact_paths_hands_the_host_the_exact_receipt_before_returning(direct):
+    answer = _file_list()
+    text = json.dumps(answer)
+    listing = await mcp_tools._tools_descriptor(toolset="coding")
+    fake = FakeMcp(tools=listing, on_call=lambda *_: _result(answer, text))
+    agent = _agent(fake)
+    args = {"query": "where are jobs queued", "bodies": "paths"}
+    name = "loom_code_search" if direct else "loom_op"
+    if not direct:
+        args = {"op": "code.search", "arguments": args}
+    saved: list[str] = []
+
+    async def store(receipt: str) -> None:
+        saved.append(receipt)
+
+    async with agent.tools(toolset="coding") as tools:
+        assert await tools.execute(name, args) == text
+        for callback in (store, saved.append):
+            compact = await tools.execute(name, args, compact_paths=callback)
+            assert compact == "src/a.py\nlib/b.ts\nMore hits with bodies=auto."
+        assert saved == [text, text]
+        answer.pop("note")
+        text = json.dumps(dict(reversed(list(answer.items()))))
+        assert await tools.execute(name, args, compact_paths=store) == "src/a.py\nlib/b.ts"
+        assert saved[-1] == text
+    await agent.close()
+
+
+async def test_path_receipts_never_hide_qualifications_or_other_tool_results():
+    reply: dict[str, Any] = {}
+    fake = FakeMcp(on_call=lambda *_: reply)
+    agent = _agent(fake)
+    saved: list[str] = []
+    args = {"op": "code.search", "arguments": {"bodies": "paths", "query": "process jobs"}}
+    async with agent.tools(toolset="context") as tools:
+        for extra in (
+            {"partial": True},
+            {"retrieval_risk": "medium"},
+            {"retrieval_confidence": True},
+            {"as_of": {"commit": "b" * 9, "stale": True}},
+            {"as_of": {}},
+            {"trace_run_id": ""},
+            {"note": "Some sources could not be checked."},
+            {"abstain": True},
+            {"degraded": ["slow"]},
+            {"lessons": ["read me"]},
+            {"next_cursor": "later"},
+            {"results": []},
+            {"results": [{"path": "a", "body": "source"}]},
+            {"results": [{"path": f"{n}.py"} for n in range(6)]},
+            {"results": [{"path": "x"}] * 2},
+            *(
+                {"results": [{"path": p}]}
+                for p in [
+                    "",
+                    "-r",
+                    "src/../x",
+                    "/tmp/file",
+                    "a//b",
+                    "./x",
+                    "x\ny",
+                    "x\u202ey",
+                    "src/a b",
+                    "x" * 1025,
+                    None,
+                ]
+            ),
+        ):
+            answer = _file_list() | extra
+            text = json.dumps(answer)
+            reply = _result(answer, text)
+            assert await tools.execute("loom_op", args, compact_paths=saved.append) == text
+        answer = _file_list()
+        text = json.dumps(answer)
+        reply = _result(answer, text)
+        for other in (
+            {"op": "code.grep", "arguments": {"bodies": "paths"}},
+            {"op": "code.search", "arguments": {"bodies": "paths", "explain": True}},
+            {"op": "code.search", "arguments": {"bodies": "preview"}},
+        ):
+            assert await tools.execute("loom_op", other, compact_paths=saved.append) == text
+        for reply in (
+            _result(answer, text, error=True),
+            _result(answer, "warning\n" + text),
+            _result(answer, '{"retrieval_risk":"high",' + text[1:]),
+            _result(answer, text.replace('"path":', '"path":"conflict","path":', 1)),
+            _result(answer, text) | {"_meta": {"reason": "unknown"}},
+            _result(answer, text) | {"isError": None},
+            _result(answer, text)
+            | {"content": [{"type": "text", "text": text, "annotations": {}}]},
+            _result(answer, json.dumps(answer | {"partial": True})),
+            _result(None, text),
+        ):
+            assert (
+                await tools.execute("loom_op", args, compact_paths=saved.append)
+                == reply["content"][0]["text"]
+            )
+        assert not saved
+        reply = _result(answer, text)
+
+        def failed(receipt: str) -> None:
+            raise RuntimeError("cannot save")
+
+        with pytest.raises(RuntimeError, match="cannot save"):
+            await tools.execute("loom_op", args, compact_paths=failed)
+    await agent.close()

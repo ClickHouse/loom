@@ -187,16 +187,15 @@ async def test_a_stop_once_the_stream_ended_is_ignored_and_the_answer_posts_whol
 ) -> None:
     runner = make_runner()
     tid, task = await running(store, platform, fake_loom, runner)
-    post = runner.post
+    post_parts = runner.post_parts
     posting, release = asyncio.Event(), asyncio.Event()
 
-    async def held(*args: Any, **kwargs: Any) -> Posted | None:
-        if kwargs.get("part") == "answer":
-            posting.set()
-            await release.wait()
-        return await post(*args, **kwargs)
+    async def held(*args: Any, **kwargs: Any) -> list[Posted]:
+        posting.set()
+        await release.wait()
+        return await post_parts(*args, **kwargs)
 
-    monkeypatch.setattr(runner, "post", held)
+    monkeypatch.setattr(runner, "post_parts", held)
     fake_loom.gate.set()
     # Loom's stream ended; the answer's post is under way.
     await asyncio.wait_for(posting.wait(), 5)

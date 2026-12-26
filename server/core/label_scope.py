@@ -252,6 +252,19 @@ def entry_namespace(entry: str) -> str:
     return entry_parts(entry)[0]
 
 
+def label_names(entries: Iterable[str]) -> tuple[list[str], bool]:
+    """What a reader is shown of a label: the namespaces its `entries` name, sorted, a
+    person's entry left out, and whether one of them names a person."""
+    names: set[str] = set()
+    person = False
+    for entry in entries:
+        if is_person_entry(entry):
+            person = True
+        else:
+            names.add(entry_namespace(entry))
+    return sorted(names), person
+
+
 def entry_parts(entry: str) -> tuple[str, int]:
     """`(namespace, incarnation)` of a label entry or a removal's holder
     (`<namespace>#<incarnation>`); a person entry whole, at incarnation 0. The one parser
@@ -1828,6 +1841,9 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
         "loom.shared_versions": _PROMOTED,
         "loom.chunk_vectors": _INDEX_COPY,
         "loom.memory_vectors": _INDEX_COPY,
+        # A build's copies before it moves them into the index table; no search reads them.
+        "loom.chunk_vectors_staging": _INDEX_COPY,
+        "loom.memory_vectors_staging": _INDEX_COPY,
         "loom.vector_centroids": (
             "the cluster centres a vector read routes a query by, each the mean of a cluster "
             "of one namespace's coded copy (`loom.chunk_ivf`): a read takes cluster ids from "

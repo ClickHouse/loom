@@ -650,10 +650,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "once, and a join for more than the caller holds waits for an admin's "
         "grants.approve. A closed namespace, one that is restricted where "
         "the caller has no grant or request (unless a repository, a code "
-        "directory row, whose rule resolves to approval), a request on a "
-        "restricted namespace with no admin, a collection and a repository "
-        "writer join are refused; to a closed or restricted namespace an admin adds a person "
-        "with grants.invite or a service account with grants.create."
+        "directory row, whose rule resolves to approval), a collection and a "
+        "repository writer join are refused; to a closed or restricted namespace "
+        "an admin adds a person with grants.invite or a service account with "
+        "grants.create."
     ),
     "namespace.leave": (
         "Drop the caller's grant on a namespace. Call when the user "
@@ -2100,9 +2100,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "reported, not flagged."
     ),
     "code.search": (
-        "Find implementations by question, behavior or identifier using `query`. "
-        "Returns places with matching lines; `bodies: 'auto'` adds source and `next_cursor`, "
-        "a larger `top_k` or `token_budget` more places. For a definition use "
+        "Find implementations with `query`. "
+        "Get matching lines, `bodies: 'paths'` for file names only in one index, "
+        "`'auto'` for source and `next_cursor`. Raise `top_k` or `token_budget` for more places. "
+        "For a definition use "
         "code.symbol, for callers use code.callers, and for exact text use code.grep. "
         "Use local tools on request, for uncommitted or unindexed code, or if the index "
         "is unavailable or abstains. For synthesized answers use code.ask. "

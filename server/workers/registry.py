@@ -1643,7 +1643,11 @@ ORG_PICKS: dict[str, OrgPicks] = {
         "server.memory.store.copy_rules.due", "server.memory.workers.copy_rule_runs._pass"
     ),
     "label_upkeep": _picks(
-        "server.memory.store.label_removals.orgs", "server.memory.workers.label_upkeep._pass"
+        ("server.memory.store.label_removals.orgs", "server.memory.store.declassify.review_orgs"),
+        (
+            "server.memory.workers.label_upkeep._pass",
+            "server.memory.workers.label_upkeep.backlog_pass",
+        ),
     ),
     # A transfer's orgs are known only once its map is read: it waits as a whole. Under the
     # Postgres authority a transfer job's claim takes it whatever its orgs, under no org,

@@ -14,6 +14,29 @@ from types import SimpleNamespace
 import pytest
 
 from bench import locomo_qa, longmemeval, membench, relied_on_sweep, route_replay
+from bench._gate import JudgeContext
+
+# The judge the judged harnesses' rows name. No trust snapshot measures it, so each judged
+# verdict reads advisory with the statistical one beside it, the one these tests read.
+JF = "jf1:" + "a" * 32
+LME_JUDGES = dict.fromkeys(
+    ("b", "c"),
+    JudgeContext(fingerprint=JF, judge_models=("judge",), snapshot=None, gold="person_verified"),
+)
+
+
+def _stat(gate: dict) -> str:
+    """The verdict the statistics gave, under the trusted or advisory one."""
+    return gate.get("statistical_verdict") or gate["verdict"]
+
+
+def _arm_summary(rows, **kw):
+    return longmemeval.arm_summary(rows, judges=LME_JUDGES, **kw)
+
+
+def _validated(results, frozen, a):
+    judges = route_replay.arm_judges(a, results, route_replay.arm_models("s", "c"))
+    return route_replay.validated_summary(results, frozen, a, judges=judges)
 
 
 def _membench_compare(tmp_path, rows_a, rows_b, *, gate=False) -> dict:
@@ -50,7 +73,10 @@ def test_membench_item_with_no_annotated_evidence_is_a_usable_item(tmp_path):
 
 
 def test_locomo_ingest_error_suppresses_outer_delta(monkeypatch, capsys):
-    a = [{"sample_id": "s", "question_index": "0", "label": "WRONG", "ingest_errors": "1"}]
+    a = [
+        {"sample_id": "s", "question_index": "0", "label": "WRONG", "ingest_errors": "1"}
+        | {"judge": JF}
+    ]
     b = [{**a[0], "label": "CORRECT", "ingest_errors": "0"}]
     monkeypatch.setattr(locomo_qa, "_load_rows", lambda path: a if path == "a" else b)
     locomo_qa.compare_command("a", "b", argparse.Namespace(gate=False))
@@ -68,6 +94,7 @@ def _locomo_rows(labels: list[str], ingest_errors: tuple[int, ...] = ()) -> list
             "label": label,
             "category_name": "multi_hop",
             "ingest_errors": "1" if i in ingest_errors else "0",
+            "judge": JF,
         }
         for i, label in enumerate(labels)
     ]
@@ -87,7 +114,7 @@ def test_locomo_compare_within_the_failure_limit_keeps_its_report(monkeypatch, c
     report, output = _locomo_compare(monkeypatch, capsys, a, b)
     gate = report["gate"]
     # One failed ingest in twenty is at the limit: published, and counted.
-    assert (gate["verdict"], gate["n"], gate["excluded"]) == ("fail", 19, 1)
+    assert (_stat(gate), gate["n"], gate["excluded"]) == ("fail", 19, 1)
     assert "excluded=1" in output
     # The report reads the rows the gate paired.
     assert report["paired_questions"] == gate["n"]
@@ -142,6 +169,7 @@ def _locomo_result(question_index: int) -> locomo_qa.QuestionResult:
         reader_model="r",
         judge_model="j",
         top_keys="",
+        judge=JF,
     )
 
 
@@ -196,7 +224,7 @@ def test_longmemeval_item_that_raises_is_one_error_row_per_arm_and_per_k():
     # The rows are the receipt of the item in every arm of the comparison.
     healthy = _lme_arm("a", ["CORRECT"] * 19) + _lme_arm("b", ["CORRECT"] * 19)
     failed = longmemeval.error_rows(item, "503", judged=True, arms=["a", "b"], sweep_ks=[])
-    gate = longmemeval.arm_summary(healthy + failed)[1]["gate"]
+    gate = _arm_summary(healthy + failed)[1]["gate"]
     assert (gate["n"], gate["excluded"]) == (19, 1)
     assert gate["health_a"]["reasons"] == gate["health_b"]["reasons"] == {"item_error": 1}
 
@@ -215,7 +243,7 @@ def test_longmemeval_wrong_failure_is_not_a_regression():
             judge_rationale=rationale,
         )
 
-    report = longmemeval.arm_summary([row("a", "CORRECT"), row("b", "WRONG", "item error: ingest")])
+    report = _arm_summary([row("a", "CORRECT"), row("b", "WRONG", "item error: ingest")])
     assert report[1]["gate"]["verdict"] == "withheld"
     assert report[1]["delta"] == "withheld"
     assert report[1]["gate"]["health_b"]["reasons"] == {"item_error": 1}
@@ -250,10 +278,10 @@ def test_longmemeval_withheld_pair_leaves_a_healthy_pair_as_it_is():
     a = _lme_arm("a", ["CORRECT"] * 20)
     b = _lme_arm("b", ["WRONG"] * 2 + ["CORRECT"] * 18, failed=(0, 1))
     c = _lme_arm("c", ["WRONG"] * 4 + ["CORRECT"] * 16)
-    healthy = longmemeval.arm_summary(a + c)
+    healthy = _arm_summary(a + c)
     assert [r["judge"] for r in healthy] == ["20/20 (100.0%)", "16/20 (80.0%)"]
     assert healthy[1]["delta"].startswith("-20.0pp [lb ") and "W0/T16/L4" in healthy[1]["delta"]
-    report = longmemeval.arm_summary(a + b + c)
+    report = _arm_summary(a + b + c)
     assert report[1]["gate"]["verdict"] == "withheld"
     assert (report[1]["judge"], report[1]["delta"]) == ("withheld", "withheld")
     # The healthy pair and the baseline read as they do without the withheld arm.
@@ -263,10 +291,10 @@ def test_longmemeval_withheld_pair_leaves_a_healthy_pair_as_it_is():
 def test_longmemeval_published_pair_reads_the_items_the_gate_paired():
     a = _lme_arm("a", ["CORRECT"] * 20)
     b = _lme_arm("b", ["WRONG"] * 3 + ["CORRECT"] * 17, failed=(0,))
-    report = longmemeval.arm_summary(a + b)
+    report = _arm_summary(a + b)
     gate = report[1]["gate"]
     # One errored item in twenty is at the limit: published, and counted.
-    assert (gate["verdict"], gate["n"], gate["excluded"]) == ("fail", 19, 1)
+    assert (_stat(gate), gate["n"], gate["excluded"]) == ("fail", 19, 1)
     assert report[1]["judge"] == "17/19 (89.5%)"
     assert report[1]["delta"].startswith("-10.5pp [lb ") and "W0/T17/L2" in report[1]["delta"]
     assert "excluded=1" in "\n".join(longmemeval.arm_table(report))
@@ -274,7 +302,7 @@ def test_longmemeval_published_pair_reads_the_items_the_gate_paired():
     assert report[0]["judge"] == "20/20 (100.0%)"
     # An item that raised is one error row in every arm, and leaves every cell.
     a = _lme_arm("a", ["WRONG"] + ["CORRECT"] * 19, failed=(0,))
-    report = longmemeval.arm_summary(a + b)
+    report = _arm_summary(a + b)
     assert [r["judge"] for r in report] == ["19/19 (100.0%)", "17/19 (89.5%)"]
 
 
@@ -282,16 +310,16 @@ def test_longmemeval_failed_judge_call_is_a_broken_run_of_its_arm():
     a = _lme_arm("a", ["CORRECT"] * 20)
     # Four answers the judge call failed on are labelled WRONG and say why.
     b = _lme_arm("b", ["WRONG"] * 4 + ["CORRECT"] * 16, (0, 1, 2, 3), "judge error: 503")
-    allowed = longmemeval.arm_summary(a + b, gate_args=argparse.Namespace(gate_failure_limit=0.2))
+    allowed = _arm_summary(a + b, gate_args=argparse.Namespace(gate_failure_limit=0.2))
     gate = allowed[1]["gate"]
-    assert (gate["verdict"], gate["n"], gate["excluded"]) == ("unresolved", 16, 4)
+    assert (_stat(gate), gate["n"], gate["excluded"]) == ("unresolved", 16, 4)
     assert gate["delta_pp"] == 0.0 and gate["health_b"]["reasons"] == {"judge_error": 4}
     assert allowed[1]["judge"] == "16/16 (100.0%)"
-    default = longmemeval.arm_summary(a + b)
+    default = _arm_summary(a + b)
     assert default[1]["gate"]["verdict"] == "withheld" and default[1]["delta"] == "withheld"
     # A repeated item is read by its labels: its first run's rationale is no receipt.
     b[0] = _lme_row("b", "q0", "CORRECT", "judge error: 503", repeat_labels="WRONG|CORRECT|CORRECT")
-    repeated = longmemeval.arm_summary(a + b, gate_args=argparse.Namespace(gate_failure_limit=0.2))
+    repeated = _arm_summary(a + b, gate_args=argparse.Namespace(gate_failure_limit=0.2))
     assert (repeated[1]["gate"]["n"], repeated[1]["gate"]["excluded"]) == (17, 3)
 
 
@@ -299,7 +327,7 @@ def test_longmemeval_unjudged_arms_have_no_gate():
     # Judging is off: no row has a label, an item that raised included.
     a = _lme_arm("a", [None] * 20, failed=(0,))
     b = _lme_arm("b", [None] * 20, failed=(0,))
-    report = longmemeval.arm_summary(a + b)
+    report = _arm_summary(a + b)
     assert "gate" not in report[1] and "gate_lines" not in report[1]
     assert [(r["judge"], r["delta"]) for r in report] == [("—", ""), ("—", "")]
     assert report[1]["not_judged"] == 20
@@ -504,9 +532,7 @@ def test_unjudged_replay_keeps_its_report_and_has_no_gate(capsys):
         "strong": _replay_rows("strong", dict.fromkeys(_QIDS, ""), 0.04),
         "cheap": _replay_rows("cheap", dict.fromkeys(_QIDS, ""), 0.01),
     }
-    summary = route_replay.validated_summary(
-        results, _replay_frozen(_QIDS), argparse.Namespace(judge="")
-    )
+    summary = _validated(results, _replay_frozen(_QIDS), argparse.Namespace(judge=""))
     assert summary == route_replay.summarize(results)
     assert not [key for key in summary if key.endswith("_gate")]
     assert summary["arms"]["cheap"]["cost_usd"] == 0.2
@@ -524,13 +550,13 @@ def test_a_question_with_no_reference_is_no_item_of_the_replay_gate(capsys):
         "strong": _replay_rows("strong", verdicts, 0.04),
         "cheap": _replay_rows("cheap", verdicts, 0.01),
     }
-    summary = route_replay.validated_summary(
+    summary = _validated(
         results,
         _replay_frozen(_QIDS[:10], no_reference=("q07",)),
         argparse.Namespace(judge="fixture"),
     )
     gate = summary["cheap_gate"]
-    assert (gate["verdict"], gate["n"], gate["excluded"]) == ("unresolved", 9, 0)
+    assert (_stat(gate), gate["n"], gate["excluded"]) == ("unresolved", 9, 0)
     assert gate["health_a"]["expected"] == gate["health_b"]["expected"] == 9
     # The unjudged ask keeps its cost and latency in the table.
     assert summary["arms"]["cheap"]["n"] == 10 and summary["arms"]["cheap"]["graded"] == 9
@@ -547,7 +573,7 @@ def test_an_abstention_on_a_question_with_no_reference_is_out_of_the_gate_denomi
         "strong": _replay_rows("strong", {**judged, "q03": "abstained", "q07": "abstained"}, 0.04),
         "cheap": _replay_rows("cheap", {**judged, "q07": ""}, 0.01),
     }
-    summary = route_replay.validated_summary(
+    summary = _validated(
         results,
         _replay_frozen(_QIDS[:10], no_reference=("q07",)),
         argparse.Namespace(judge="fixture"),
@@ -566,9 +592,7 @@ def test_an_abstention_on_a_question_with_no_reference_is_out_of_the_gate_denomi
     # accuracy is read from it.
     asked = {**dict.fromkeys(_QIDS[:10], ""), "q03": "abstained"}
     results = {arm: _replay_rows(arm, asked, 0.01) for arm in ("strong", "cheap")}
-    summary = route_replay.validated_summary(
-        results, _replay_frozen(_QIDS[:10]), argparse.Namespace(judge="")
-    )
+    summary = _validated(results, _replay_frozen(_QIDS[:10]), argparse.Namespace(judge=""))
     arm = summary["arms"]["strong"]
     assert (arm["abstained"], arm["accuracy"], arm["accuracy_abstain_wrong"]) == (1, None, None)
 
@@ -581,10 +605,10 @@ def test_replay_within_the_failure_limit_keeps_its_report_over_the_rows_left(cap
         "cheap": _replay_rows("cheap", cheap, 0.01),
     }
     frozen = _replay_frozen(_QIDS, capture_error=("q00",))
-    summary = route_replay.validated_summary(results, frozen, argparse.Namespace(judge="fixture"))
+    summary = _validated(results, frozen, argparse.Namespace(judge="fixture"))
     gate = summary["cheap_gate"]
     # One capture error in twenty is at the limit: published, and counted.
-    assert (gate["verdict"], gate["n"], gate["excluded"]) == ("fail", 19, 1)
+    assert (_stat(gate), gate["n"], gate["excluded"]) == ("fail", 19, 1)
     assert gate["health_b"]["reasons"] == {"capture_error": 1}
     assert summary["excluded_qids"] == ["q00"]
     # The report reads the rows the gate paired.
@@ -600,14 +624,14 @@ def test_replay_within_the_failure_limit_keeps_its_report_over_the_rows_left(cap
 
     # A question one pair left out leaves every arm's table.
     results["cascade"] = _replay_rows("cascade", {**strong, "q05": "error"}, 0.02)
-    summary = route_replay.validated_summary(
+    summary = _validated(
         results, frozen, argparse.Namespace(judge="fixture", gate_failure_limit=0.1)
     )
     assert (summary["cheap_gate"]["n"], summary["cascade_gate"]["n"]) == (19, 18)
     assert summary["excluded_qids"] == ["q00", "q05"]
     assert {arm: v["n"] for arm, v in summary["arms"].items()} == dict.fromkeys(results, 18)
     # At the default limit the cascade pair is withheld, and no report is published.
-    summary = route_replay.validated_summary(results, frozen, argparse.Namespace(judge="fixture"))
+    summary = _validated(results, frozen, argparse.Namespace(judge="fixture"))
     assert set(summary) == {"cheap_gate", "cascade_gate"}
     assert summary["cascade_gate"]["verdict"] == "withheld"
 
@@ -623,8 +647,9 @@ def test_locomo_compare_prints_the_verdict_block_only_under_gate(monkeypatch, ca
     assert "run health: excluded=0" in printed
     assert "VERDICT" not in printed and "gate: n=" not in printed
     loud, printed = _locomo_compare(monkeypatch, capsys, a, b, gate=True)
-    assert "gate: n=20" in printed and "VERDICT FAIL" in printed
-    assert quiet == loud and (quiet["gate"]["verdict"], quiet["delta_pp"]) == ("fail", -20.0)
+    assert "gate: n=20" in printed and "VERDICT ADVISORY — statistically FAIL" in printed
+    assert quiet == loud and (_stat(quiet["gate"]), quiet["delta_pp"]) == ("fail", -20.0)
+    assert quiet["gate"]["verdict"] == "advisory" and quiet["gate"]["judge"] == JF
 
 
 def test_membench_compare_prints_the_verdict_block_only_under_gate(tmp_path, capsys):
@@ -642,12 +667,12 @@ def test_membench_compare_prints_the_verdict_block_only_under_gate(tmp_path, cap
 
 def test_longmemeval_table_prints_the_verdict_block_only_under_gate():
     rows = _lme_arm("a", ["CORRECT"] * 20) + _lme_arm("b", ["WRONG"] * 4 + ["CORRECT"] * 16)
-    quiet = longmemeval.arm_summary(rows)
+    quiet = _arm_summary(rows)
     table = "\n".join(longmemeval.arm_table(quiet))
     assert "run health: excluded=0" in table and "VERDICT" not in table
-    loud = longmemeval.arm_summary(rows, gate_args=argparse.Namespace(gate=True))
-    assert "VERDICT FAIL" in "\n".join(longmemeval.arm_table(loud))
-    assert quiet[1]["gate"] == loud[1]["gate"] and quiet[1]["gate"]["verdict"] == "fail"
+    loud = _arm_summary(rows, gate_args=argparse.Namespace(gate=True))
+    assert "VERDICT ADVISORY — statistically FAIL" in "\n".join(longmemeval.arm_table(loud))
+    assert quiet[1]["gate"] == loud[1]["gate"] and _stat(quiet[1]["gate"]) == "fail"
     assert quiet[1]["delta"] == loud[1]["delta"] != ""
 
 
@@ -668,14 +693,13 @@ def test_replay_prints_the_verdict_block_only_under_gate(capsys):
         "cheap": _replay_rows("cheap", {**strong, **dict.fromkeys(_QIDS[:4], "wrong")}, 0.01),
     }
     frozen = _replay_frozen(_QIDS)
-    quiet = route_replay.validated_summary(results, frozen, argparse.Namespace(judge="fixture"))
+    quiet = _validated(results, frozen, argparse.Namespace(judge="fixture"))
     printed = capsys.readouterr().out
     assert "run health: excluded=0" in printed and "VERDICT" not in printed
-    loud = route_replay.validated_summary(
-        results, frozen, argparse.Namespace(judge="fixture", gate=True)
-    )
-    assert "VERDICT FAIL" in capsys.readouterr().out
-    assert quiet == loud and quiet["cheap_gate"]["verdict"] == "fail"
+    loud = _validated(results, frozen, argparse.Namespace(judge="fixture", gate=True))
+    assert "VERDICT ADVISORY — statistically FAIL" in capsys.readouterr().out
+    assert quiet == loud and _stat(quiet["cheap_gate"]) == "fail"
+    assert quiet["cheap_gate"]["trust"] == "gold no person wrote or verified"
     assert quiet["cheap_vs_strong"]["accuracy_delta_pp"] == -20.0
 
 
@@ -741,7 +765,7 @@ async def test_rejudge_of_a_limited_replay_publishes(tmp_path, monkeypatch, caps
     capsys.readouterr()
     summary = (await _rejudge(out))["summary"]
     gate = summary["cheap_gate"]
-    assert (gate["verdict"], gate["n"], gate["excluded"]) == ("unresolved", 1, 0)
+    assert (_stat(gate), gate["n"], gate["excluded"]) == ("unresolved", 1, 0)
     assert gate["health_a"]["expected"] == gate["health_b"]["expected"] == 1
     assert summary["arms"]["cheap"]["n"] == 1
     assert summary["config"]["qids"] == ["q0"] and summary["config"]["rejudged"] is True
@@ -757,7 +781,7 @@ async def test_rejudge_counts_no_capture_error_of_a_question_the_replay_left_out
     frozen = _replay_frozen([*_QIDS, "q20"], capture_error=("q20",))
     summary = (await _rejudge(await _replay(tmp_path, frozen, limit=20)))["summary"]
     gate = summary["cheap_gate"]
-    assert (gate["verdict"], gate["n"], gate["excluded"]) == ("unresolved", 20, 0)
+    assert (_stat(gate), gate["n"], gate["excluded"]) == ("unresolved", 20, 0)
     assert gate["health_a"]["reasons"] == gate["health_b"]["reasons"] == {}
 
 
@@ -826,7 +850,7 @@ async def test_rejudge_keeps_an_ask_that_raised_on_its_first_run_an_errored_ask(
     data = await _rejudge(out)
     gate = data["summary"]["cheap_gate"]
     # There is no answer to regrade: the row is an errored ask, not a wrong answer.
-    assert (gate["verdict"], gate["n"], gate["excluded"]) == ("unresolved", 19, 1)
+    assert (_stat(gate), gate["n"], gate["excluded"]) == ("unresolved", 19, 1)
     assert gate["health_a"]["reasons"] == {}
     assert gate["health_b"]["reasons"] == {"all_repeats_errored": 1}
     assert (gate["accuracy_a"], gate["accuracy_b"], gate["delta_pp"]) == (1.0, 1.0, 0.0)
@@ -872,7 +896,7 @@ async def test_rejudge_regrades_an_answer_whose_first_judge_call_failed(tmp_path
     data = await _rejudge(out)
     gate = data["summary"]["cheap_gate"]
     # Every answer is regraded: no row is an errored ask.
-    assert (gate["verdict"], gate["n"], gate["excluded"]) == ("unresolved", 20, 0)
+    assert (_stat(gate), gate["n"], gate["excluded"]) == ("unresolved", 20, 0)
     assert gate["health_b"]["reasons"] == {} and "excluded_qids" not in data["summary"]
     assert len(judged) == 40 and judged.count("cheap q00") == 1
     row = data["rows"]["cheap"][0]
@@ -930,7 +954,7 @@ async def test_rejudge_of_a_file_with_no_saved_inventory_reads_its_rows(
     summary = (await _rejudge(out))["summary"]
     # The union of the arms' rows is the inventory: q2 was never replayed.
     gate = summary["cheap_gate"]
-    assert (gate["verdict"], gate["n"]) == ("unresolved", 2)
+    assert (_stat(gate), gate["n"]) == ("unresolved", 2)
     assert gate["health_a"]["expected"] == 2
     assert "qids" not in summary["config"]
     assert "records no plan" in capsys.readouterr().out
@@ -972,12 +996,14 @@ def test_rejudge_takes_the_gate_flags_of_replay(tmp_path, monkeypatch, capsys):
     capsys.readouterr()
     assert route_replay.main(command + flags) == 0
     gate = json.loads(out.read_text())["summary"]["cheap_gate"]
-    assert (gate["verdict"], gate["n"], gate["excluded"]) == ("pass", 18, 2)
+    assert (_stat(gate), gate["n"], gate["excluded"]) == ("pass", 18, 2)
     assert (gate["failure_limit"], gate["band_pp"], gate["min_delta_pp"]) == (0.1, 2.5, -1.0)
     printed = capsys.readouterr().out
     assert "run health: excluded=2" in printed and "VERDICT" not in printed
-    assert route_replay.main([*command, *flags, "--gate"]) == 0
-    assert "VERDICT PASS" in capsys.readouterr().out
+    # A model wrote the questions and no person checked them: --gate is refused.
+    saved = out.read_text()
+    assert route_replay.main([*command, *flags, "--gate"]) == 2
+    assert "--gate is refused" in capsys.readouterr().err and out.read_text() == saved
     # A rejudge asks the server nothing and regrades one saved answer.
     for flags in (["--credit"], ["--repeats", "3"]):
         with pytest.raises(SystemExit):
@@ -1117,6 +1143,7 @@ def _locomo_conversations(counts: list[str | None]) -> list[dict[str, str]]:
             "label": "CORRECT",
             "category_name": "multi_hop",
             "ingest_errors": "0",
+            "judge": JF,
             **({} if count is None else {"memories_written": count}),
         }
         for i, count in enumerate(counts)
@@ -1133,7 +1160,7 @@ def test_locomo_build_that_wrote_no_memory_is_a_broken_run_of_its_questions(monk
     report, output = _locomo_compare(monkeypatch, capsys, a, reused)
     gate = report["gate"]
     # One in twenty is at the limit: published over the usable questions.
-    assert (gate["verdict"], gate["n"], gate["excluded"]) == ("unresolved", 19, 1)
+    assert (_stat(gate), gate["n"], gate["excluded"]) == ("unresolved", 19, 1)
     assert _reasons(gate) == ({"zero_evidence": 1}, {})
     assert "reasons={'zero_evidence': 1}" in output
     assert (report["paired_questions"], report["accuracy_a"], report["delta_pp"]) == (19, 1.0, 0.0)
@@ -1151,7 +1178,7 @@ def test_locomo_absent_count_is_no_receipt(monkeypatch, capsys):
     old = _locomo_conversations([None] * 20)
     for a, b in ((reused, reused), (old, _locomo_conversations(["31"] * 20)), (old, old)):
         gate = _locomo_compare(monkeypatch, capsys, a, b)[0]["gate"]
-        assert (gate["verdict"], gate["n"], gate["excluded"]) == ("unresolved", 20, 0)
+        assert (_stat(gate), gate["n"], gate["excluded"]) == ("unresolved", 20, 0)
         assert _reasons(gate) == ({}, {})
 
 
@@ -1215,16 +1242,16 @@ def test_longmemeval_build_that_wrote_no_memory_is_a_broken_run_in_every_arm():
     # q0 was ingested in this run and its build wrote nothing: both arms
     # answered it from an empty namespace. Read as an ordinary answer, it stays
     # in both denominators.
-    report = longmemeval.arm_summary(_lme_arms([0] + [9] * 19))
+    report = _arm_summary(_lme_arms([0] + [9] * 19))
     gate = report[1]["gate"]
     # One in twenty is at the limit: published over the usable items.
-    assert (gate["verdict"], gate["n"], gate["excluded"]) == ("unresolved", 19, 1)
+    assert (_stat(gate), gate["n"], gate["excluded"]) == ("unresolved", 19, 1)
     assert _reasons(gate) == ({"zero_evidence": 1}, {"zero_evidence": 1})
     # The baseline reads its own usable items too.
     assert [r["judge"] for r in report] == ["19/19 (100.0%)", "19/19 (100.0%)"]
     assert "reasons={'zero_evidence': 1}" in "\n".join(longmemeval.arm_table(report))
     # Two in twenty are above it.
-    report = longmemeval.arm_summary(_lme_arms([0, 0] + [9] * 18))
+    report = _arm_summary(_lme_arms([0, 0] + [9] * 18))
     assert report[1]["gate"]["verdict"] == "withheld"
     assert _reasons(report[1]["gate"]) == ({"zero_evidence": 2}, {"zero_evidence": 2})
     assert [r["judge"] for r in report] == ["withheld", "withheld"]
@@ -1234,8 +1261,8 @@ def test_longmemeval_reused_namespace_or_empty_haystack_is_no_receipt():
     # A --reuse-csv namespace was built by an earlier run; a haystack with no
     # turn made no extraction call and had no evidence to write.
     for build in ({"built": False}, {"segments": 0}):
-        gate = longmemeval.arm_summary(_lme_arms([0] * 20, **build))[1]["gate"]
-        assert (gate["verdict"], gate["n"], gate["excluded"]) == ("unresolved", 20, 0)
+        gate = _arm_summary(_lme_arms([0] * 20, **build))[1]["gate"]
+        assert (_stat(gate), gate["n"], gate["excluded"]) == ("unresolved", 20, 0)
         assert _reasons(gate) == ({}, {})
 
 
@@ -1244,7 +1271,7 @@ def test_longmemeval_receipt_order_is_item_error_then_zero_evidence_then_judge_e
     rows[0].judge_rationale = "item error: 503"  # q0, first arm
     rows[21].judge_rationale = "judge error: 503"  # q1, second arm
     limit = argparse.Namespace(gate_failure_limit=0.2)
-    gate = longmemeval.arm_summary(rows, gate_args=limit)[1]["gate"]
+    gate = _arm_summary(rows, gate_args=limit)[1]["gate"]
     # One reason per item and arm.
     assert (gate["n"], gate["excluded"]) == (18, 2)
     assert _reasons(gate) == ({"item_error": 1, "zero_evidence": 1}, {"zero_evidence": 2})
@@ -1260,7 +1287,7 @@ def test_longmemeval_build_row_marks_every_k_and_arm_of_its_question():
     # The build rides the first row of an item: its first arm at its first k.
     for i, row in enumerate(rows[:20]):
         _lme_build(row, 0 if i == 0 else 9)
-    gate = longmemeval.arm_summary(rows)[1]["gate"]
+    gate = _arm_summary(rows)[1]["gate"]
     assert (gate["n"], gate["excluded"]) == (38, 2)
     assert _reasons(gate) == ({"zero_evidence": 2}, {"zero_evidence": 2})
 
@@ -1337,9 +1364,9 @@ async def test_longmemeval_first_row_of_an_item_says_whether_this_run_built_it(
         assert [r["built"] for r in csv.DictReader(f)] == ["1", "", "", ""]
     # The rows the harness makes are the receipts the arm comparison reads.
     healthy = _lme_arms([9] * 19)
-    gate = longmemeval.arm_summary(healthy + starved)[1]["gate"]
+    gate = _arm_summary(healthy + starved)[1]["gate"]
     assert (gate["n"], gate["excluded"]) == (19, 1)
     assert _reasons(gate) == ({"zero_evidence": 1}, {"zero_evidence": 1})
     for usable in (built, empty, reused):
-        gate = longmemeval.arm_summary(healthy + usable)[1]["gate"]
+        gate = _arm_summary(healthy + usable)[1]["gate"]
         assert (gate["n"], gate["excluded"]) == (20, 0) and _reasons(gate) == ({}, {})

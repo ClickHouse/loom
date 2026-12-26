@@ -126,6 +126,9 @@ jobs:
           python scripts/codegen/sdk_py_gen.py --check
           python scripts/codegen/sdk_py_client_gen.py --check
           python scripts/codegen/sdk_py_admin_gen.py --check
+      # The SDKs that map refusal reasons read these vectors in their tests.
+      - name: generated sdk/testdata/refusal_vectors.json is current
+        run: python scripts/codegen/refusal_vectors.py --check
       # The SDK's copy of the section split, by which `loom docs stale` hashes a
       # checkout's section as the server does, is the server module byte for byte.
       - name: generated loom/_section_split.py is current
@@ -1538,6 +1541,7 @@ jobs:
           tests/integration/test_assistant_options.py
           tests/integration/test_assistant_turn_keys.py
           tests/integration/test_assistant_answer_set.py
+          tests/integration/test_assistant_sink.py
           tests/integration/test_assistant_live.py
           tests/integration/test_answer_feedback.py
           tests/integration/test_answer_defaults.py
@@ -2220,6 +2224,7 @@ jobs:
           tests/integration/test_memory_set_audit_ack.py::test_a_postgres_write_keeps_its_receipt_when_the_audit_emit_fails
           tests/integration/test_memory_clean_up.py::test_a_listed_memory_expires_at_the_version_listed
           tests/integration/test_clean_up_auto.py::test_a_misleading_memory_expires_once_and_an_undo_brings_it_back
+          tests/integration/test_clean_up_auto.py::test_deleted_only_says_which_deleted_rows_a_restore_would_refuse
           tests/integration/test_consolidate_apply.py
           tests/integration/test_memory_valid_at.py
           tests/integration/test_memory_verify.py
@@ -2330,6 +2335,7 @@ jobs:
           tests/integration/test_namespace_registry_columns.py
           tests/integration/test_namespace_grants_head_pg.py
           tests/integration/test_grant_expiry.py
+          tests/integration/test_org_admin_administers_access.py
           tests/integration/test_groups_collections_head_pg.py
           tests/integration/test_runtime_overrides_head_pg.py
           tests/integration/test_provider_configuration_head_pg.py

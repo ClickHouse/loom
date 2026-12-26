@@ -218,6 +218,7 @@ Check the status of an in-flight erasure request (queued, running, completed, fa
 | `titles_kept` | `int \| None` |  |
 | `decisions_purged` | `int \| None` |  |
 | `decisions_outside_scope` | `int \| None` |  |
+| `decisions_person_removed` | `int \| None` | kept decisions this erasure removed the person from (an earlier version scrubbed, a proposal deleted or the person's keys cleared), each counted once |
 | `found_after_preview` | `int \| None` |  |
 | `name_only_not_erased` | `int \| None` |  |
 | `deleted_documents_purged` | `int \| None` |  |
@@ -270,7 +271,7 @@ The words kept out after speaker erasures in one namespace: one entry per erased
 
 ## `erasure.suppressions_remove`
 
-Stop keeping one erased person's words out of later syncs.
+Let one erased person's words back into later syncs, or, with `address`, one document.
 
 `POST /v1/erasure.suppressions_remove` · not served over MCP · role `admin` · idempotent · audited · experimental
 
@@ -279,11 +280,13 @@ Stop keeping one erased person's words out of later syncs.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `entry_id` | `str` | required | The entry id from erasure.suppressions_list. |
-| `confirm` | `str` | `''` | The entry id again; required. |
+| `address` | `str \| None` | `None` | A link or a stored address: let only this document back, resolved as Check a link resolves it; omitted, the whole entry is removed. |
+| `confirm` | `str` | `''` | The entry id again; with address, the address again, never the entry id: a server a release behind ignores address and would remove the whole entry. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `removed` | `bool` | False: the entry was already removed |
-| `returns` | `str` | What removal changes: documents already rewritten stay as they are; later syncs and uploads include the person's turns again. |
+| `returns` | `str` | What comes back: after removal, later syncs and uploads include the person's turns again and documents already rewritten stay as they are; with `address`, that one document is stored again at its next sync. |
+| `address` | `str` | With `address`: the document's address as Loom stores it, which the link resolved to and the entry no longer holds; '' otherwise. |
 
 <!-- prettier-ignore-end -->

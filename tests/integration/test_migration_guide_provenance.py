@@ -185,4 +185,4 @@ async def test_an_answer_with_its_citations_is_erased_with_its_author_and_one_wi
             server, "erasure.speaker_preview", _preview_request(other, ns), outsider
         )
         [found] = elsewhere["namespaces"]
-        assert (found["documents"], found["derived_rows"]) == ([], [])
+        assert (found["namespace"], found["documents"], found["derived_rows"]) == (ns, [], [])

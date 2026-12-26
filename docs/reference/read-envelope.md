@@ -117,7 +117,9 @@ leads, and `dropped` when it failed; it is absent when neither applied
 ([identifiers in the query](../features/knowledge.md#identifiers-in-the-query)). Its
 `tier` says how its vector reads ran: `cold` when one of their statements took
 `LOOM_VECTOR_COLD_READ_MS` (150) or more of ClickHouse's time, as a read whose vectors are
-not in memory does, else `warm`; it is absent when no vector read ran or none was measured
+not in memory does, or when a namespace's vector index was passed over for its scan
+because a ClickHouse replica had not loaded the index's graphs or a read of them was too
+slow, else `warm`; it is absent when no vector read ran or none was measured
 ([document vector search method](../features/document-vector-search.md#warm-and-cold-reads)).
 
 | State          | Meaning                                         |
@@ -163,6 +165,9 @@ not in memory does, else `warm`; it is absent when no vector read ran or none wa
 | `credential`              | The live source's stored key could not be read.                                 | no      |
 | `upstream_error`          | The live source answered with an error.                                         | no      |
 | `mapping_changed`         | The live source's tool changed and needs approval.                              | no      |
+| `input_unavailable`       | A part this composite part reads from did not return.                           | no      |
+| `input_empty`             | A part this composite part reads from found nothing.                            | yes     |
+| `policy`                  | An access rule denies the leg.                                                  | no      |
 
 A leg `skipped` for a reason that narrows was left out by the request: it is listed, but
 not selected, so it never makes the answer incomplete. A corpus the request did not ask
@@ -621,7 +626,7 @@ page. The refusal carries:
 | ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `min_reply_chars` | The least budget that serves the reply with its `next`: a retry with it serves at least one item, whole or clipped, or text through its first non-blank character, or a page of the whitespace before that character. |
 | `bound_by`        | The bound that set the budget: `call`, `connection` or `transport_ceiling`.                                                                                                                                           |
-| `narrow`          | The input fields that make the reply smaller.                                                                                                                                                                         |
+| `narrow`          | The input fields that make the reply smaller. `snippet_chars` is one of them only when the answer holds a document hit.                                                                                               |
 | `next_step`       | What to do. Only a refusal bound by the call offers a larger `reply_chars`: a connection's value or the transport ceiling caps every call on its own.                                                                 |
 
 Over MCP the refusal is an `isError` result with this body in `structuredContent`. A cut

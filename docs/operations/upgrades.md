@@ -634,6 +634,17 @@ reader of the namespace reads is made of it. A worker release that sends no list
 a mirrored source's turn at its first upload, which the server answers
 `access_missing`, and stores nothing.
 
+## A first-run window on a worker's source
+
+Upgrade the source workers before setting `backfill_days` on a source whose reader
+follows moves. A worker release that sends no `moved_from` reports gone the listed copy
+of a document it finds moved to an id with no copy and last changed before the window:
+the upload answers `unchanged`, the copy is removed, and the window keeps the document
+out from then on, upgraded worker or not. A window on any other source needs nothing of
+the workers: a release that does not read the claim's `item_floor` fetches every item,
+and the server keeps out what the window does
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 850).
+
 ## Source worker settings
 
 A source worker sends a turn's uploads in batches of up to 500
@@ -1597,6 +1608,29 @@ WHERE org = '<org>' AND tombstoned_at IS NULL
 GROUP BY namespace
 ORDER BY escaped DESC
 ```
+
+## Letting one kept-out document back in
+
+`erasure.suppressions_remove` with `address` lets one document a keep-out entry holds whole back
+in, confirmed with the address. A build without it ignores `address` and refuses a `confirm` other
+than the entry id with `CONFIRM_REQUIRED`, removing nothing. While such a build serves, a request
+with `address` may answer that code: the dashboard, the CLI and the Python SDK say "This server
+cannot remove one document yet; nothing was removed." and do not resend. Resend once every replica
+runs the new build. Never resend with the entry id as `confirm`: an older build takes that as a
+removal of the whole entry, and the person's words come back in every later sync of the namespace.
+
+## Tool results checked for an answer's audience
+
+From this release an assistant answer for a group, a person, everyone or the public
+withholds each tool result that holds an item the audience may not read, before its model
+reads it
+([sinks for shared destinations](../architecture/security.md#sinks-for-shared-destinations)).
+The check runs on the replica that streams the answer. During a rolling upgrade, an answer
+a replica of the previous release streams is bounded by its reads alone, as it was before;
+the check holds for every answer once every replica runs this release. No step is needed.
+
+The chat app's check of a conversation just before it posts an answer holds whatever
+release the server runs: it reads only the platform and the audience the answer echoes.
 
 ## Upgrade procedure
 
@@ -3341,15 +3375,19 @@ their tables are empty: an erasure that build runs does not reach the index's ro
 `SELECT count() FROM loom.chunk_vectors` and `SELECT count() FROM loom.memory_vectors`
 until both answer 0; the index builds drop each index about 90 seconds after they read
 the setting, and need the `knowledge_vector_index` and `memory_vector_index` workers
-running. The chosen methods stay stored, and each index is built again once the newer
-build serves alone and the budget is unset
-([rolling upgrades](../architecture/rolling-upgrades.md), rules 141 and 173). A rollback
-to a build that has the indexes but not the memory budget needs no step: that build
-reads its own namespace caps, ignores the budget's settings, and begins every `queued`
-or `held` build again under its cache check (rule 507). A build held under the budget
-may then be built, or fail for the cache, there. Before rolling back to a build without
-`LOOM_RETENTION_MEMORY_USAGE_EVENTS_DAYS` while it is above 0, set it to 0 on every
-running process and wait until the table carries no TTL (rule 231):
+running. Before rolling back below migration 444, also wait until
+`SELECT count() FROM loom.chunk_vectors_staging` and
+`SELECT count() FROM loom.memory_vectors_staging` answer 0: the build before does not
+know the staging tables, and its erasure does not reach them (rule 886). The chosen
+methods stay stored, and each index is built again once the newer build serves alone
+and the budget is unset ([rolling upgrades](../architecture/rolling-upgrades.md),
+rules 141 and 173). A rollback to a build that has the indexes but not the memory budget
+needs no step: that build reads its own namespace caps, ignores the budget's settings,
+and begins every `queued` or `held` build again under its cache check (rule 507). A
+build held under the budget may then be built, or fail for the cache, there. Before
+rolling back to a build without `LOOM_RETENTION_MEMORY_USAGE_EVENTS_DAYS` while it is
+above 0, set it to 0 on every running process and wait until the table carries no TTL
+(rule 231):
 
 ```sql
 SELECT position(engine_full, ' TTL ') > 0 AS has_ttl FROM system.tables

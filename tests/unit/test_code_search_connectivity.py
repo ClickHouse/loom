@@ -320,6 +320,132 @@ def test_whole_name_keeps_an_independent_term_that_shares_a_subtoken(query, exac
         assert list(seeds) == [exact, partial]
 
 
+@pytest.mark.parametrize(
+    ("name", "phrase"),
+    [("GZipDecoder", "gzip decoder"), ("HTTPClient", "http client"), ("row_limit", "row limit")],
+)
+def test_a_full_phrase_keeps_one_eligible_type_in_the_head_without_starting_a_walk(name, phrase):
+    rows = [
+        _row(f"Tests::{name}", "tests/test_type.py"),
+        _row(f"Ambiguous::{name}"),
+        _row(f"One::{name}"),
+        _row(f"Two::{name}"),
+        _row("DataModel"),
+        _row("LimitRow"),
+    ]
+    rows.extend(_row(f"Plain{i}") for i in range(graph._MAX_SEEDS))
+    rows.append(_row("DeepRecord"))
+    units = [unit_from_chunk(row | {"kind": "class_skeleton"}) for row in rows]
+    ids = {row["chunk_id"]: row["symbol_ids"][0] for row in rows if "Ambiguous" not in row["scope"]}
+    seeds, exact = graph._roots(
+        f"where is {phrase} in the data for the model and deep record",
+        units,
+        ids,
+        lambda path: path.startswith("src/"),
+    )
+    assert not seeds
+    assert exact == {f"chunk-One::{name}"}
+
+
+def test_only_a_selected_whole_function_name_gets_a_reserved_slot():
+    rows = [
+        _row("Content", "tests/test_payload.py") | {"kind": "class_skeleton"},
+        _row("Test::content", "tests/test_payload.py"),
+        _row("Unknown::content"),
+        _row("Envelope::content"),
+        _row("Message::content"),
+        _row("decode_body"),
+    ]
+    units = [unit_from_chunk(row) for row in rows]
+    ids = {
+        row["chunk_id"]: row["symbol_ids"][0] for row in rows if row["scope"] != "Unknown::content"
+    }
+    seeds, exact = graph._roots(
+        "how does content reach decode", units, ids, lambda path: path.startswith("src/")
+    )
+    assert list(seeds) == ["Envelope::content", "decode_body"]
+    assert exact == {"chunk-Envelope::content"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["support", "pagerank", "weighted"])
+async def test_homonyms_cannot_crowd_out_a_connector_or_a_named_class(method: str) -> None:
+    repo, st = _Repo(), _state()
+    st.definition_rows = [_row("DataFrame") | {"kind": "class_skeleton"}]
+    rows = [_row("handler"), *st.definition_rows, _row("writer")]
+    rows.extend(
+        [
+            _row("Handler", "tests/test_handler.py") | {"kind": "class_skeleton"},
+            _row("Other::writer"),
+            _row("Tests::handler", "tests/test_handler.py"),
+        ]
+    )
+    units = await graph.rank_connected(
+        repo,
+        "org",
+        "ns",
+        st,
+        [unit_from_chunk(row) for row in rows],
+        {row["chunk_id"]: row["symbol_ids"] for row in rows},
+        query="how does handler reach writer in DataFrame",
+        method=method,
+        path_prefix="",
+    )
+    assert [u.symbol for u in units[:4]] == ["handler", "DataFrame", "writer", "check"]
+    assert {u.symbol for u in units[4:]} == {"Handler", "Other::writer", "Tests::handler"}
+    assert not st.reranked.intersection(u.unit_id for u in units[4:])
+
+
+@pytest.mark.parametrize("phrase", ["for", "from", "with", "the", "how", "files"])
+def test_a_stopword_alone_cannot_connect_an_unrelated_partial_match(phrase):
+    names = ["read_headers", f"build_{phrase}", "parse_encoding"]
+    units = [unit_from_chunk(_row(name)) for name in names]
+    ids = {unit.unit_id: name for unit, name in zip(units, names, strict=True)}
+    seeds, _ = graph._roots(f"headers {phrase} encoding", units, ids, lambda _: True)
+    assert list(seeds) == ["read_headers", "parse_encoding"]
+    seeds, exact = graph._roots(f"headers {names[1]}", units, ids, lambda _: True)
+    assert list(seeds) == [names[1], "read_headers"]
+    assert exact == {units[1].unit_id}
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "query", "expected"),
+    [
+        ("PACKET_READER", "PacketReader", "PacketReader", "PacketReader"),
+        ("PACKET_READER", "PacketReader", "packet reader", "PACKET_READER"),
+        ("RowLimit", "row_limit", "row_limit", "row_limit"),
+        ("RowLimit", "row_limit", "ROW_LIMIT", "row_limit"),
+    ],
+)
+def test_skeletons_share_a_slot_and_the_literal_spelling_wins(first, second, query, expected):
+    units = [unit_from_chunk(_row(name) | {"kind": "class_skeleton"}) for name in (first, second)]
+    ids = {unit.unit_id: unit.symbol for unit in units}
+    _, exact = graph._roots(query, units, ids, lambda _: True)
+    assert exact == {f"chunk-{expected}"}
+
+
+@pytest.mark.parametrize("phrase", ["encoding and headers", "headers for encoding"])
+def test_another_partial_match_needs_a_word_the_first_function_did_not_cover(phrase):
+    names = ["get_encoding_from_headers", "default_headers", "adapter_for", "cookies_for_session"]
+    units = [unit_from_chunk(_row(name)) for name in names]
+    ids = {unit.unit_id: unit.symbol for unit in units}
+    seeds, _ = graph._roots(phrase, units, ids, lambda _: True)
+    assert list(seeds) == names[:1]
+    seeds, _ = graph._roots(f"{phrase} in session", units, ids, lambda _: True)
+    assert list(seeds) == [names[0], names[-1]]
+    seeds, _ = graph._roots(f"{phrase} and default_headers", units, ids, lambda _: True)
+    assert list(seeds) == [names[1], names[0]]
+
+
+def test_partial_seeds_cannot_reuse_a_part_shared_by_two_query_identifiers():
+    names = ["default_headers", "merge_headers", "write_values"]
+    units = [unit_from_chunk(_row(name)) for name in names]
+    ids = {unit.unit_id: unit.symbol for unit in units}
+    for count in (2, 3):
+        seeds, _ = graph._roots("read_headers write_headers", units[:count], ids, lambda _: True)
+        assert list(seeds) == names[:count:2]
+
+
 def test_partial_seeds_fill_only_missing_allowed_concepts():
     names = ["handlerFactory", "writerFactory", "handler", "writer"]
     units = [unit_from_chunk(_row(name)) for name in names]

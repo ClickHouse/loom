@@ -82,7 +82,9 @@ def site(
     async def live_roles(m: Any) -> list[tuple[str, str]]:
         return list(m["ns_roles"])
 
-    async def admits(self: authz.CachedGate, auth: AuthInfo, ns: str, role: Role) -> bool:
+    async def admits(
+        self: authz.CachedGate, auth: AuthInfo, ns: str, role: Role, **_: bool
+    ) -> bool:
         """An org admin's reach admits every namespace; anyone else, their own grants."""
         if seen["unreadable"]:
             fail_closed.note_unreadable()

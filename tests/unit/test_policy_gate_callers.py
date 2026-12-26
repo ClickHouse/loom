@@ -34,11 +34,11 @@ ASKS: dict[tuple[str, str], tuple[str, str]] = {
         "one its client only declared; a user and a session without the white space around "
         "them and an empty one of the three as `-`",
     ),
-    ("server/code/app/lead.py", "_policy"): (
+    (GATE_FILE, "admits_nested"): (
         "the kept call's (`kept_labels`), which are the three the ledger row of the call "
-        "that asked for the lead answer is filed under; with no kept call, the three of "
-        "`exposed_as`",
-        "the leg query's agent and user, `-` for an empty one, and `-` for the session",
+        "that made the nested call (a code lead's leg, a composite read's part) is filed "
+        "under; with no kept call, the three of `exposed_as`",
+        "the nested call's agent and user, `-` for an empty or absent one, and `-` for the session",
     ),
 }
 # (file, function) of each ask for a namespace a handler admitted the caller on beside the
