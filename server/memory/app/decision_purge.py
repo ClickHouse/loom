@@ -194,12 +194,12 @@ async def purge_keys(
     tag: str = "",
 ) -> list[MemoryKey]:
     """`purge_decisions` for the keys of `identity`: a key of another identity raises
-    ValueError. `lineage` (the extractor's decisions, which alone have lineage edges)
-    writes a confirmed key's edges `deleted` and queues the pages resting on it; without
-    it a key is confirmed once its residue check finds nothing left, as the shared
-    records a user erasure removes by their writer are. `tag`: what every mutation the
-    purge sends carries, for its caller to find them by ('' for none). Answers the keys
-    confirmed."""
+    ValueError. `lineage` (the extractor's decisions, which alone have lineage edges and
+    links) deletes a key's lineage links, then writes its edges `deleted` and queues the
+    pages resting on it; without it a key is confirmed once its residue check finds
+    nothing left, as the shared records a user erasure removes by their writer are.
+    `tag`: what every mutation the purge sends carries, for its caller to find them by
+    ('' for none). Answers the keys confirmed."""
     if vectors not in ("now", "window"):
         raise ValueError(f"vectors is 'now' or 'window', not {vectors!r}")
     confirmed: list[MemoryKey] = []

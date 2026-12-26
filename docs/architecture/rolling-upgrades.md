@@ -22593,16 +22593,16 @@ in ClickHouse as before.
      `tests/unit/test_sdk_assistant_client.py` and `sdk/typescript/src/assistant.test.ts`
      check N's side; the mixed-version gate does not check this rule.
 
-916. **A mined decision's lineage links are written only once every live build deletes
-     them with what it removes** (`457_decision_lineage_links_gate.sql`, no statement;
+927. **A mined decision's lineage links are written only once every live build deletes
+     them with what it removes** (`461_decision_lineage_links_gate.sql`, no statement;
      `decision_lineage_links.DECISION_LINKS_MIGRATION`). N sends each mined decision's
      whole lineage link set, with `erase` from its privacy cascade and its decision
      purge, so no link row names a removed item. N-1, which already keeps one record per
-     mined decision (rule 915), purges a decision and keeps one a privacy removal
+     mined decision (rule 923), purges a decision and keeps one a privacy removal
      reached without touching their links, and the document retraction leaves decision
      lineage rows, so a `decided_in` row naming the removed document would stay, owned
      by a decision no later event reaches. So N writes a link only once
-     `decision_gates.links_ready` holds: rule 915's marks and migration 457 on every live
+     `decision_gates.links_ready` holds: rule 923's marks and migration 461 on every live
      process, besides the link writers' own gate. Before that N sends no set and its
      purge erases only where a link row may exist (`item_links_write.may_hold_rows`). A
      decision N-1 changes while N serves keeps the set it had until N's next lineage

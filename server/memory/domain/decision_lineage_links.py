@@ -21,7 +21,7 @@ from server.memory.domain.lineage import SUPPORTING_STATES, LineageEdge
 # and deletes them with the decision and with a source a privacy removal took: a link
 # write waits for it (`decision_gates.links_ready`), so no older build's purge or privacy
 # cascade leaves a row naming what it removed.
-DECISION_LINKS_MIGRATION: Final = 457
+DECISION_LINKS_MIGRATION: Final = 461
 ScopeRelation = Literal["restates", "revises"]
 SCOPE_RELATIONS: Final[tuple[ScopeRelation, ...]] = ("restates", "revises")
 
