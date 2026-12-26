@@ -3987,8 +3987,10 @@ pass's own share.
 Every write that creates or changes memory leaves one hash-only row in `loom.audit_log`
 (`server/observability/audit.py`): no value, only identity, actor, key, id, content hash
 (none for a `high` row, `sensitivity.receipt_hash`), source class and verdict (`pending` for
-a write judged after its answer, whose verdict, once it lands, leaves a `memory.set.verdict`
-row). The row hash and the checkpoint chain are described in
+a write judged after its answer, whose later verdict leaves a row of its own: [a verdict
+reached after the
+answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
+The row hash and the checkpoint chain are described in
 [audit](../features/observability/audit.md).
 
 One write leaves no row of its own on ClickHouse: the tombstone a keyed write or delete

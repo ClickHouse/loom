@@ -852,28 +852,28 @@ All settings are in the [configuration reference](../../reference/configuration.
   the Postgres authority a memory write's audit row is durable in Postgres before the write
   answers ([audit](../../architecture/storage-authority.md#audit)).
 - **A row a process could not write is counted.** Each process counts the rows of its
-  fail-open writes whose insert raised since it started, and its `memory.set` receipts that
-  were not acknowledged, in total and by event type: `GET /v1/health?include=events` reports
-  them under `events.audit` (`dropped`, `by_event_type`), and the `loom.audit.dropped`
-  counter carries the same numbers by `event_type`
-  ([telemetry](./telemetry.md#backlogs-and-process-state)). While the count is above 0 the
-  process lists the problem `audit_writes_dropped` (`warn`) in the `problems` of
-  `/v1/health`, with the total and up to five event types, so the dashboard banner and
-  `loom doctor --client` show it ([problem codes](../../operations/monitoring.md#v1health)).
-  The count is the answering process's own, starts at 0 on a restart and names no org,
-  namespace or actor. The verifier cannot report a row that was not inserted: no hash and no
-  sealed count disagrees. The count is an upper bound on the rows missing from
-  `loom.audit_log`, but for an op's row whose flush failed after ClickHouse queued it, which
-  ClickHouse records in `system.asynchronous_insert_log`, for a `memory.set` receipt that
-  was never sent
-  ([storage authority](../../architecture/storage-authority.md#why-two-stores)) and for the
-  record of a `namespace.restore` that raised after its rows were restored, which a retry of
-  the restore writes. A write that raised after it was sent (one cut at its write deadline,
-  or one whose reply was lost) is counted though its row may be stored. A counted write is
-  not repeated, except a `memory.auto_supersede` record: it is owed to the projection
-  repair, which writes it later
-  ([automatic retirements](../memory/conflicts-and-refusal.md#automatic-retirements)), so
-  that event type's count is of failed attempts, the repair's included.
+  fail-open writes whose insert raised since it started, its `memory.set` receipts that were
+  not acknowledged, and its `memory.set.verdict` rows whose peers could not be read, in
+  total and by event type: `GET /v1/health?include=events` reports them under `events.audit`
+  (`dropped`, `by_event_type`), and the `loom.audit.dropped` counter carries the same
+  numbers by `event_type` ([telemetry](./telemetry.md#backlogs-and-process-state)). While
+  the count is above 0 the process lists the problem `audit_writes_dropped` (`warn`) in the
+  `problems` of `/v1/health`, with the total and up to five event types, so the dashboard
+  banner and `loom doctor --client` show it ([problem
+  codes](../../operations/monitoring.md#v1health)). The count is the answering process's
+  own, starts at 0 on a restart and names no org, namespace or actor. The verifier cannot
+  report a row that was not inserted: no hash and no sealed count disagrees. The count is an
+  upper bound on the rows missing from `loom.audit_log`, but for an op's row whose flush
+  failed after ClickHouse queued it, which ClickHouse records in
+  `system.asynchronous_insert_log`, for a `memory.set` receipt that was never sent ([storage
+  authority](../../architecture/storage-authority.md#why-two-stores)) and for the record of
+  a `namespace.restore` that raised after its rows were restored, which a retry of the
+  restore writes. A write that raised after it was sent (one cut at its write deadline, or
+  one whose reply was lost) is counted though its row may be stored. A counted write is not
+  repeated, except a `memory.auto_supersede` record: it is owed to the projection repair,
+  which writes it later ([automatic
+  retirements](../memory/conflicts-and-refusal.md#automatic-retirements)), so that event
+  type's count is of failed attempts, the repair's included.
 - **Detection, not prevention.** Anyone with write access to the ClickHouse table can
   alter it. The verifier shows the change; it cannot undo it.
 - **Each row is hashed once.** The per-row check verifies each row once its window has

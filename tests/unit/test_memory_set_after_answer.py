@@ -670,6 +670,30 @@ async def test_a_verdict_row_carries_the_label_of_each_row_it_names(
 
 
 @pytest.mark.asyncio
+async def test_a_labelled_writes_verdict_row_carries_its_own_label(monkeypatch) -> None:
+    """A write whose label has removal entries only stays in the target and answers before
+    its verdict; its verdict row carries its label as its receipt does, so a reader the
+    removal keeps from the row is kept from both."""
+    ch, calls = _landing(monkeypatch, "conflict")
+    _heads(monkeypatch, ch, _existing_row())
+
+    async def write_label(*_: Any) -> LabelSet:
+        return LabelSet((), ("org#1:bot",), "bot", "registered_bot")
+
+    async def record_write(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(write_mod, "_write_label", write_label)
+    monkeypatch.setattr(write_mod.labels, "record_write", record_write)
+    out = await write_mod.handle_memory_set(_new(), labelled=True)
+    await _steps_ran()
+    [receipt] = [row for row in calls.audit if row["event_type"] == "memory.set"]
+    labels = receipt["subject"][audit_label.FIELD]
+    assert labels, "the receipt carries the row's label"
+    _assert_verdict_row(calls, out, "conflict", "conflicted", labels=labels)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("read", ["peer_gone", "read_fails"])
 async def test_a_verdict_row_names_no_peer_whose_label_it_cannot_read(
     monkeypatch, read: str
