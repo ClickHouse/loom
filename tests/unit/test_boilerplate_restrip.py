@@ -57,9 +57,9 @@ from server.knowledge.domain.document_gate import HeldDocument
 from server.knowledge.domain.item_derive import MAX_ATTEMPTS
 from server.knowledge.domain.source_profile import BoilerplateRule, SourceProfile, StoredProfile
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
-from server.knowledge.store import chunks as chunks_store
 from server.knowledge.store import discussion_turns
 from server.knowledge.store import documents as documents_store
+from server.knowledge.store import vector_copy as copy_store
 from server.knowledge.store.documents import DocumentRow
 from server.memory.domain.provenance import pipeline_actor
 from server.workers import pass_context
@@ -282,7 +282,7 @@ def test_a_restrip_embeds_only_the_chunk_the_strip_changed(monkeypatch: pytest.M
         return None  # the rewrite screens under the default policy
 
     monkeypatch.setattr(writes, "get_embedder", lambda: embedder)
-    monkeypatch.setattr(chunks_store, "vectors_by_input", vectors)
+    monkeypatch.setattr(copy_store, "vectors_by_input", vectors)
     monkeypatch.setattr(documents_store, "head_columns", heads)
     monkeypatch.setattr(screening.sources_store, "get_source", no_source)
     text = "# One\n\nalpha\n\n# Two\n\nbeta\n-- footer"

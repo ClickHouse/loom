@@ -213,12 +213,14 @@ status that is no success does; where it is a setting or a repository entry's re
 configure the address it redirects to. The cloud credential refresh follows no redirect:
 one fails the refresh as a credential service that cannot be reached does. A client of
 another ClickHouse (a tracker host, a query-history source, a live source, a record
-database) follows none either: `server/core/remote_ch.py` builds each one, a redirect
-fails the statement as any status that is no success does, and a plain connection to a
-vetted address goes through no proxy the environment names. The rule does not cover the
-download of pinned model files, which holds no credential and checks each file by hash,
-or the senders inside libraries, such as the object store and the database driver's
-clients of the deployment's own ClickHouse.
+database, an absorb's source, the ClickHouse servers a deployment move copies between)
+follows none either: `server/core/remote_ch.py` builds each one, a redirect fails the
+statement as any status that is no success does, and a plain connection to a vetted
+address goes through no proxy the environment names. The commands a move runs on its
+target (`loom ch-setup`, `loom migrate`, `loom authority switch`) open it as their own
+deployment's ClickHouse. The rule does not cover the download of pinned model files, which
+holds no credential and checks each file by hash, or the senders inside libraries, such as
+the object store and the database driver's clients of the deployment's own ClickHouse.
 `tests/unit/test_server_senders_follow_no_redirect.py` reads the server with its client
 commands, the extractor and the source worker for a sender that asks otherwise.
 
@@ -303,8 +305,9 @@ hold in every org: an `sa:` subject's, since a bot's name is unique in the deplo
 one written before revocations named their org, which the upgrade never narrows, since the
 directory cannot list every org a subject holds tokens in; an operator narrows one by its
 jti ([deprovisioning](../operations/sso.md#deprovisioning-without-scim)). A revocation in
-`-` or in an org the deployment does not know (no configuration names it and no namespace of
-it is registered) is refused, since it would refuse no token
+`-` or in an org the deployment does not know (no configuration names it, no namespace of it
+is registered, and with no router under the ClickHouse authority its own org directory holds
+no row of it, in any state) is refused, since it would refuse no token
 (`subject_revocation.unknown_org_refusal`).
 
 Operator cutoffs only advance. Every cutoff writer holds the same subject lease while
@@ -1380,7 +1383,8 @@ registration and collection ops name one the caller may not hold yet. They decla
 its own role, and a namespace-scoped token on its best namespace role in its own org.
 The handler then decides. A token with a role map (`ns_roles`) is its own ceiling: the
 handler acts for it only on a namespace its map reaches, and a grant its subject holds
-widens none of it.
+widens none of it. `code.repo.add_branch` passes the gate on the entry it names, and its
+handler checks the branch's new namespace the same way.
 
 | Op                                                                                     | What a namespace-scoped token needs                                                                                                                                                                                                                       |
 | -------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1389,6 +1393,7 @@ widens none of it.
 | `namespace.register`                                                                   | admin on a registered namespace; writer to complete, as its owner, a namespace a first write registered, by a call that sends neither `attribution_opt_out_add` nor `attribution_opt_out_remove`; writer on a new name, which the map must therefore name |
 | `namespace.restore`                                                                    | admin on a registered target; writer on a new one                                                                                                                                                                                                         |
 | `collection.create`                                                                    | writer on the new collection's name, by its map and write claim; writer on the parent it names                                                                                                                                                            |
+| `code.repo.add_branch`                                                                 | admin on the entry; writer on the branch's new namespace, which the map must name                                                                                                                                                                         |
 | `namespace.join`, `namespace.leave`, `namespace.cancel_request`, `namespace.mark_seen` | a role of any rank in the map on the namespace                                                                                                                                                                                                            |
 
 The copy and registration roles are the gate's own check (`authz.row_in_scope`): the map
@@ -1411,8 +1416,14 @@ with the answer to a name already in use, before the single sign-on reservation 
 `u-<local>-<8 hex>` names is checked, so none of the three can be told apart, nor a free
 reserved name from a registered one. A token without a map but with a write claim is held
 to it the same way: `namespace.register` and `namespace.restore` take a new name only
-inside the claim, as `collection.create` does. A join writes a grant for the token's
-subject and leaves the token as it was: its map stays its ceiling.
+inside the claim, as `collection.create` does. So do `code.repo.add` and
+`tracker.source.add`, which make namespaces and name none for the gate, and
+`code.repo.add_branch` for the branch's new namespace: each refuses a name outside the
+token's reach with 403 `AUTH_INSUFFICIENT`, or, for an extra branch of `code.repo.add`,
+lists it in `skipped` with the reason that the token does not write it, before it checks
+whether the name is taken, so a free name and a taken one get the same answer. A join
+writes a grant for the token's subject and leaves the token as it was: its map stays its
+ceiling.
 
 ### Presence across namespaces
 
@@ -1816,12 +1827,12 @@ than its flags. This build enforces all four flags:
   the bot and that audience may read. One that names none is refused 400
   `VALIDATION_FAILED`, reason `audience_required`, before anything is read, over HTTP and
   MCP alike, `GET /v1/knowledge.download` included. The watch stream serves task content
-  and takes no audience, so it refuses the bot's token 403 `audience_unsupported`. The
-  assistant cannot keep its answer to an audience yet: `assistant.ask` answers the bot 400
-  `audience_required` without one and 403 `assistant_audience_unsupported` with one, and
-  the chat route answers 403 `assistant_audience_unsupported`. Routes that answer no
-  content, such as uploads and `/v1/me/*`, serve it, and MCP's startup instructions,
-  prompts and resources serve it without its profile, which is read for the bot alone.
+  and takes no audience, so it refuses the bot's token 403 `audience_unsupported`.
+  `assistant.ask` and the chat route answer the bot 400 `audience_required` without an
+  audience, and with one answer for it ([answer sets](answer-sets.md#audiences)). Routes
+  that answer no content, such as uploads and `/v1/me/*`, serve it, and MCP's startup
+  instructions, prompts and resources serve it without its profile, which is read for the
+  bot alone.
   `audience_required` and `audience_unsupported` count in `loom.auth.refusals`. A
   platform-admin bot takes no such flag, since the admin routes take no audience.
 
@@ -2382,7 +2393,10 @@ on no single namespace is judged by no namespace's rules
 ([history policies](../features/tasks-and-decisions.md#history-policies) lists them). The
 handler of `knowledge.get` with `items` asks for each other namespace an item is read in,
 once it has admitted the caller there as a viewer and before it reads any item
-(`policy_gate.gate_namespace`). In `enforce`:
+(`policy_gate.gate_namespace`). The handler of `knowledge.get` of an entity address asks for
+the namespace that holds the record it serves, when that is another than the call's, once
+the record is found: for a read of one address before the record is served, and for an
+entity item before it reads any item of the call. In `enforce`:
 
 - a denial is 403 `POLICY_FORBIDDEN`;
 - an evaluation error denies a write-shaped op (`writer` or above) and allows a read.
@@ -3751,6 +3765,58 @@ only with a live direct grant there. A row whose person was erased no longer cou
 bot while the ledger cannot be read. Keep such a bot's roles to what everyone it answers
 may read.
 
+### Chat app audiences
+
+An answer posted in a shared conversation is read by everyone in it, so the chat app
+asks Loom to read it under an audience no wider than those readers
+([audiences and delivery](chat-app.md#audiences-and-delivery)). Loom reads the answer
+for the asker and the audience both, and echoes the audience and the namespaces it read;
+an answer whose echo differs from what the app sent is never posted.
+
+- **A private conversation is answered under a group only when every member is in
+  it.** The bot checks its members with `identity.members_in`, which answers one boolean
+  for the whole list and names no person or group. A bot may check only the groups it
+  was registered with (`loom bot create --audience-groups`), and the check is never
+  kept once it fails. A member with no verified email counts as outside. Who the
+  members are is read afresh at least every `audience.membership_cache_s`; each one's
+  guest, deactivated and email flags come from the workspace's directory, which a
+  replica reads every `audience.group_check_s` and serves for up to two of them. So a
+  full member made a guest may still read the answers posted in a conversation they are
+  in for up to two periods, two hours at the default.
+- **An audience never names a person.** The load refuses `user:<person>` as
+  `audience.workspace`, `audience.private` or a map entry (`audience_names_person`):
+  Loom would read the answer for what the asker and that person both read, while every
+  member of the conversation reads it.
+- **A group an audience names is trusted by its count.** A conversation read under
+  `audience.workspace` or `audience.private` is not checked member by member: its group
+  is used while the last count found every full member of the workspace in it. Someone
+  removed from the group, or a full member who joined the workspace after the last
+  count, counts as outside only from the next count that succeeds, so the answers read
+  under the group are posted where that person reads them until then: about a period
+  after the last count plus the next count's own run, or two periods once a count
+  fails. A member the directory does not yet hold is looked up alone, and is not checked
+  against the group either.
+- **A map entry is never used for a public conversation.** Anyone in the workspace can
+  join a public conversation, so its members say nothing of who reads the answer; it is
+  read under the workspace's audience instead, and the owner is told the entry is
+  wrong.
+- **Every fallback narrows what an answer reads.** A failed membership check, a member
+  outside the group, a guest in the conversation, or a group that full members of the
+  workspace are outside sends the answer to the asker alone in a direct message, or
+  reads it under `everyone`, which admits only what everyone may read: never under the
+  group asked for. A lookup of the conversation's members that fails refuses the turn,
+  as does a membership check that finds no reader among them, and a directory read that
+  lists no one fails the group's count: the asker is in both, so neither can be right.
+  A group's count is used for two periods of `audience.group_check_s`, as long as the
+  directory serves a person for, and past them only while the next count runs and none
+  failed since: while counts keep failing, the group falls back as one with someone
+  outside once its last count is two periods old, and from the first failed count
+  readiness warns `audience_group_incomplete` with `unchecked` and the owner is alerted.
+  One operator setting widens: under `audience.public_while_incomplete: keep`, a public
+  conversation is read under its group even while full members are outside it or it is
+  unchecked, and readiness warns `audience_group_incomplete` once a count finds someone
+  outside or fails.
+
 ## Response headers
 
 Every response carries these except an unhandled 500, which Starlette's error middleware
@@ -5047,29 +5113,34 @@ The outbound calls of a server process pass one check, `egress_check` in
 - the object-store and analytics-export boto3 clients run it before each send, and the
   local model download and the cloud credential refresh before they connect. The
   download checks each redirect's host before it follows it: the model hub redirects a
-  file to a file host on another domain.
+  file to a file host on another domain;
+- an absorb's pass checks the hosts of the source deployment's ClickHouse and Postgres,
+  which a platform admin names in `instance.absorb`, before it opens either, and the
+  operation refuses them in `enforce` before it queues the pass. It refuses an address
+  that names more than one host or escapes a character in its host
+  (`server.identity.domain.absorb_source`): the Postgres driver would open hosts of a list
+  the gate never checked, or read `%2F` as a local socket.
 
-ClickHouse, Postgres, the SMTP relay, the telemetry exporter, DNS lookups and the cloud
-SDKs' own credential providers connect to what the deployment configures and are left to
-network rules outside the process. So is the repository code a build runs without the
-sandbox: the sandbox is what confines it. So is the host a listed remote redirects a git
-job to on a host without the sandbox: git follows a redirect of its first request to
-another host, and the check was asked about the remote's host alone. So is a forward
-proxy the process's environment names: the check is asked about each request's
-destination, never about the proxy's host. The HTTP clients connect through
-`HTTPS_PROXY`, `HTTP_PROXY` or `ALL_PROXY`, except one built with `trust_env=False`,
-which uses none of them (`server/knowledge/app/mcp_worker_read.py`,
-`server/router/app.py`, `server/insights/app/cell_admin_auth.py`); the Vertex AI
-credential refresh connects through the same three (`server/llm/vertex_auth.py`); a
-client of another ClickHouse connects through `HTTPS_PROXY` over TLS and `HTTP_PROXY`
-on a plain connection by name, never through `ALL_PROXY`, and through none on a plain
-connection to a vetted address (`server/core/remote_ch.py`); the
-local model download connects through `HTTPS_PROXY`, and the boto3 clients through
-`HTTPS_PROXY`, or `HTTP_PROXY` for an `http` endpoint, neither through `ALL_PROXY`. So is
-an address a resolver or a hosts file maps `localhost` to: loopback is decided on the
-name or the literal, never on a resolved address (`localhost` in any case, bracketed or
-with trailing dots, a literal in 127.0.0.0/8, `::1` and an IPv4-mapped loopback
-address).
+This deployment's ClickHouse and Postgres, the SMTP relay, the telemetry exporter, DNS
+lookups and the cloud SDKs' own credential providers connect to what the deployment
+configures and are left to network rules outside the process. So is the repository code a
+build runs without the sandbox: the sandbox is what confines it. So is the host a listed
+remote redirects a git job to on a host without the sandbox: git follows a redirect of its
+first request to another host, and the check was asked about the remote's host alone. So
+is a forward proxy the process's environment names: the check is asked about each
+request's destination, never about the proxy's host. The HTTP clients connect through
+`HTTPS_PROXY`, `HTTP_PROXY` or `ALL_PROXY`, except one built with `trust_env=False`, which
+uses none of them (`server/knowledge/app/mcp_worker_read.py`, `server/router/app.py`,
+`server/insights/app/cell_admin_auth.py`); the Vertex AI credential refresh connects
+through the same three (`server/llm/vertex_auth.py`); a client of another ClickHouse
+connects through `HTTPS_PROXY` over TLS and `HTTP_PROXY` on a plain connection by name,
+never through `ALL_PROXY`, and through none on a plain connection to a vetted address
+(`server/core/remote_ch.py`); the local model download connects through `HTTPS_PROXY`, and
+the boto3 clients through `HTTPS_PROXY`, or `HTTP_PROXY` for an `http` endpoint, neither
+through `ALL_PROXY`. So is an address a resolver or a hosts file maps `localhost` to:
+loopback is decided on the name or the literal, never on a resolved address (`localhost`
+in any case, bracketed or with trailing dots, a literal in 127.0.0.0/8, `::1` and an
+IPv4-mapped loopback address).
 
 `tests/unit/test_outbound_clients.py` fails on a client built any way the list above
 does not name.

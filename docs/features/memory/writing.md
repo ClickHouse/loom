@@ -1918,11 +1918,13 @@ all pins share. The same report lists the candidates:
 
 ### A model's opinion on a proposal
 
-A namespace whose curator mode is `assist` also gets a model's opinion on each pending
-proposal: whether the fact fits the namespace's guide (`fits`, `does_not_fit` or
-`unclear`) and why (`in_scope`, `outside_scope`, `not_durable`, `sensitive` or
-`unclear`). The scheduled pass asks once for each content of a proposal and each
-revision of the guide, and `curator.status` serves the answers in its `opinions`
+In `assist` mode, the model picks one reason and Loom shows the matching verdict.
+`in_scope` means the fact fits the guide. `outside_scope`, `not_durable` and
+`sensitive` mean it does not fit. `unclear` means the reviewer needs more context.
+The opinion helps a person review the proposal. It cannot publish or reject a fact.
+The scheduled pass checks the proposal text against the current guide. If the model
+gives no usable reason, the proposal can be checked again. `curator.status` lists
+current opinions in its `opinions`
 section, with how many pending proposals have one in `proposals.with_opinion`.
 
 A verdict is served only for the text the proposal holds now, under the guide's current

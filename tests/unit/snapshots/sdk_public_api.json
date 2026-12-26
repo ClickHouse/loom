@@ -189,6 +189,8 @@
           "turn_key",
           "history_budget_chars",
           "effort",
+          "namespaces",
+          "audience",
           "read_timeout_s",
           "request_id",
           "on_behalf_of",
@@ -202,6 +204,8 @@
           "turn_key",
           "history_budget_chars",
           "effort",
+          "namespaces",
+          "audience",
           "read_timeout_s",
           "request_id",
           "on_behalf_of",
@@ -987,6 +991,15 @@
             ]
           }
         },
+        "deployment": {
+          "class": "DeploymentOps",
+          "methods": {
+            "status": [
+              "body",
+              "options"
+            ]
+          }
+        },
         "entity": {
           "class": "EntityOps",
           "methods": {
@@ -1217,6 +1230,10 @@
         "instance": {
           "class": "InstanceOps",
           "methods": {
+            "absorb": [
+              "body",
+              "options"
+            ],
             "bundle_get_part": [
               "body",
               "options"
@@ -1527,6 +1544,10 @@
               "options"
             ],
             "source_live": [
+              "body",
+              "options"
+            ],
+            "source_locate": [
               "body",
               "options"
             ],

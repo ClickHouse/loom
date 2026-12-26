@@ -592,7 +592,9 @@ A head of the scope committed after the erasure's last count of its heads and up
 of the second it completed in, in an org with such a hold, is one of them: it gets its
 `waiting` row, and the release leg erases it.
 After a ClickHouse restore the replay runs the step `erasure_hold_waits.record` last, and its
-completed row names the step. Every head committed since the restore point is owed to
+completed row names the step. The rows it writes carry the reference of the entry it runs,
+and an entry read from the Postgres ledger or made from the journal holds none.
+Every head committed since the restore point is owed to
 ClickHouse again by then, so of the held heads a delivery still owes the step takes
 those the erasure covered, read from the head's own times. For any scope that is a head
 last committed (`committed_at` of `loom.knowledge_heads`) up to the second the erasure
@@ -923,7 +925,7 @@ the index state kept; an unheld namespace's index is dropped with its state as b
 
 **The waits.** The step `erasure_hold_waits.record`, before `verify.residue`, writes one
 `waiting` row per held document of the scope in `loom.erasure_hold_waits`, with the holds
-that cover it and the source its head names.
+that cover it, the source its head names and the reference of its erasure's ledger row.
 For a user's scope the held documents are those with a row of the user's and those that
 name an original of the user's upload records, and both are counted below.
 `erasure.request`, `erasure.status` and
@@ -942,8 +944,10 @@ delivery not yet settled at its address that names an original or an artifact: i
 waits until that delivery lands or is deleted, and a parked delivery lands only after a
 retry. `holds_partial` says the scope
 reaches namespaces whose holds the caller may not read, so both count only the others.
-`knowledge.legal_hold.get` answers `waiting_erasures` on the hold and `waiting_erasure` on
-each document, and a release's `would_run.erasures` names the erasures it lets finish.
+`knowledge.legal_hold.get` answers `waiting_erasures` on the hold, which names each
+erasure by its id and the reference its waiting rows carry, and `waiting_erasure` on each
+document, which is that reference, else the id; a release's `would_run.erasures` names the
+erasures it lets finish.
 
 **The release.** The release leg (`hold_release.run_pass`) walks every namespace with a
 waiting row too. `hold_waits.run_released` reads the waiting rows no active hold covers and

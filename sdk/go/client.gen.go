@@ -8,6 +8,9 @@ import (
 	"github.com/ClickHouse/loom/sdk/go/wire"
 )
 
+// AbsorbSource is a model used by Loom operations.
+type AbsorbSource = wire.AbsorbSource
+
 // AccessListIn is a model used by Loom operations.
 type AccessListIn = wire.AccessListIn
 
@@ -275,6 +278,9 @@ type BlockLink = wire.BlockLink
 // BlockRule is a model used by Loom operations.
 type BlockRule = wire.BlockRule
 
+// BoardView is a model used by Loom operations.
+type BoardView = wire.BoardView
+
 // BoilerplateRule is a model used by Loom operations.
 type BoilerplateRule = wire.BoilerplateRule
 
@@ -520,6 +526,9 @@ type CitedChunk = wire.CitedChunk
 
 // CitedDocument is a model used by Loom operations.
 type CitedDocument = wire.CitedDocument
+
+// ClaimOrder is a model used by Loom operations.
+type ClaimOrder = wire.ClaimOrder
 
 // ClassStatus is a model used by Loom operations.
 type ClassStatus = wire.ClassStatus
@@ -1856,6 +1865,27 @@ type DependencyChange = wire.DependencyChange
 // DependencyHoldOut is a model used by Loom operations.
 type DependencyHoldOut = wire.DependencyHoldOut
 
+// DeploymentAbsorb is a model used by Loom operations.
+type DeploymentAbsorb = wire.DeploymentAbsorb
+
+// DeploymentBringIn is a model used by Loom operations.
+type DeploymentBringIn = wire.DeploymentBringIn
+
+// DeploymentMove is a model used by Loom operations.
+type DeploymentMove = wire.DeploymentMove
+
+// DeploymentNextMove is a model used by Loom operations.
+type DeploymentNextMove = wire.DeploymentNextMove
+
+// DeploymentStatusInput is the request to deployment.status.
+type DeploymentStatusInput = wire.DeploymentStatusInput
+
+// DeploymentStatusOutput is the response from deployment.status.
+type DeploymentStatusOutput = wire.DeploymentStatusOutput
+
+// DeploymentStore is a model used by Loom operations.
+type DeploymentStore = wire.DeploymentStore
+
 // DerivedFromIn is a model used by Loom operations.
 type DerivedFromIn = wire.DerivedFromIn
 
@@ -1978,6 +2008,12 @@ type EntityHistoryInput = wire.EntityHistoryInput
 
 // EntityHistoryOutput is the response from entity.history.
 type EntityHistoryOutput = wire.EntityHistoryOutput
+
+// EntityLive is a model used by Loom operations.
+type EntityLive = wire.EntityLive
+
+// EntityOut is a model used by Loom operations.
+type EntityOut = wire.EntityOut
 
 // EntityResolution is a model used by Loom operations.
 type EntityResolution = wire.EntityResolution
@@ -2518,6 +2554,12 @@ type InspectSettings = wire.InspectSettings
 
 // InspectView is a model used by Loom operations.
 type InspectView = wire.InspectView
+
+// InstanceAbsorbInput is the request to instance.absorb.
+type InstanceAbsorbInput = wire.InstanceAbsorbInput
+
+// InstanceAbsorbOutput is the response from instance.absorb.
+type InstanceAbsorbOutput = wire.InstanceAbsorbOutput
 
 // InstanceBundleGetPartInput is the request to instance.bundle.get_part.
 type InstanceBundleGetPartInput = wire.InstanceBundleGetPartInput
@@ -3221,6 +3263,33 @@ type KnowledgeSourceLiveInput = wire.KnowledgeSourceLiveInput
 // KnowledgeSourceLiveOutput is the response from knowledge.source.live.
 type KnowledgeSourceLiveOutput = wire.KnowledgeSourceLiveOutput
 
+// KnowledgeSourceLocateEntry is a model used by Loom operations.
+type KnowledgeSourceLocateEntry = wire.KnowledgeSourceLocateEntry
+
+// KnowledgeSourceLocateHolder is a model used by Loom operations.
+type KnowledgeSourceLocateHolder = wire.KnowledgeSourceLocateHolder
+
+// KnowledgeSourceLocateInput is the request to knowledge.source.locate.
+type KnowledgeSourceLocateInput = wire.KnowledgeSourceLocateInput
+
+// KnowledgeSourceLocateMatch is a model used by Loom operations.
+type KnowledgeSourceLocateMatch = wire.KnowledgeSourceLocateMatch
+
+// KnowledgeSourceLocateOutput is the response from knowledge.source.locate.
+type KnowledgeSourceLocateOutput = wire.KnowledgeSourceLocateOutput
+
+// KnowledgeSourceLocateUnrecognised is a model used by Loom operations.
+type KnowledgeSourceLocateUnrecognised = wire.KnowledgeSourceLocateUnrecognised
+
+// KnowledgeSourceMailbox is a model used by Loom operations.
+type KnowledgeSourceMailbox = wire.KnowledgeSourceMailbox
+
+// KnowledgeSourceMailboxAttestation is a model used by Loom operations.
+type KnowledgeSourceMailboxAttestation = wire.KnowledgeSourceMailboxAttestation
+
+// KnowledgeSourceMailboxEvidence is a model used by Loom operations.
+type KnowledgeSourceMailboxEvidence = wire.KnowledgeSourceMailboxEvidence
+
 // KnowledgeSourceMissingScope is a model used by Loom operations.
 type KnowledgeSourceMissingScope = wire.KnowledgeSourceMissingScope
 
@@ -3442,6 +3511,12 @@ type KnowledgeSourceWorkerLinkOutput = wire.KnowledgeSourceWorkerLinkOutput
 
 // KnowledgeSourceWorkerLinkPatternCheck is a model used by Loom operations.
 type KnowledgeSourceWorkerLinkPatternCheck = wire.KnowledgeSourceWorkerLinkPatternCheck
+
+// KnowledgeSourceWorkerMailbox is a model used by Loom operations.
+type KnowledgeSourceWorkerMailbox = wire.KnowledgeSourceWorkerMailbox
+
+// KnowledgeSourceWorkerMailboxEvidence is a model used by Loom operations.
+type KnowledgeSourceWorkerMailboxEvidence = wire.KnowledgeSourceWorkerMailboxEvidence
 
 // KnowledgeSourceWorkerObservation is a model used by Loom operations.
 type KnowledgeSourceWorkerObservation = wire.KnowledgeSourceWorkerObservation
@@ -5669,6 +5744,9 @@ type ProposalPolicy = wire.ProposalPolicy
 // ProposalSource is a model used by Loom operations.
 type ProposalSource = wire.ProposalSource
 
+// ProposedBoard is a model used by Loom operations.
+type ProposedBoard = wire.ProposedBoard
+
 // ProtectedCounts is a model used by Loom operations.
 type ProtectedCounts = wire.ProtectedCounts
 
@@ -7488,6 +7566,7 @@ type Client struct {
 	Curator          CuratorService
 	Decision         DecisionService
 	Delegation       DelegationService
+	Deployment       DeploymentService
 	Entity           EntityService
 	Erasure          ErasureService
 	Experiment       ExperimentService
@@ -7552,6 +7631,7 @@ func (c *Client) initServices() {
 	c.Curator = CuratorService{client: c.clientTransport}
 	c.Decision = DecisionService{client: c.clientTransport}
 	c.Delegation = DelegationService{client: c.clientTransport}
+	c.Deployment = DeploymentService{client: c.clientTransport}
 	c.Entity = EntityService{client: c.clientTransport}
 	c.Erasure = ErasureService{client: c.clientTransport}
 	c.Experiment = ExperimentService{client: c.clientTransport}
@@ -7650,6 +7730,9 @@ type DecisionService struct{ client *clientTransport }
 
 // DelegationService provides the operations on Client.Delegation.
 type DelegationService struct{ client *clientTransport }
+
+// DeploymentService provides the operations on Client.Deployment.
+type DeploymentService struct{ client *clientTransport }
 
 // EntityService provides the operations on Client.Entity.
 type EntityService struct{ client *clientTransport }
@@ -9772,6 +9855,13 @@ func (s DelegationService) Revoke(ctx context.Context, consentID string, opts ..
 	return callOperation[DelegationRevokeOutput](s.client, ctx, "delegation.revoke", in)
 }
 
+// Status calls deployment.status.
+// Use WithInput to supply additional request fields.
+func (s DeploymentService) Status(ctx context.Context, opts ...Option[DeploymentStatusInput]) (*DeploymentStatusOutput, error) {
+	in := applyOptions(opts)
+	return callOperation[DeploymentStatusOutput](s.client, ctx, "deployment.status", in)
+}
+
 // Decide calls entity.decide.
 // Use WithInput to supply additional request fields.
 func (s EntityService) Decide(ctx context.Context, decision string, opts ...Option[EntityDecideInput]) (*EntityDecideOutput, error) {
@@ -10319,6 +10409,13 @@ func (s InsightsService) SQLAccess(ctx context.Context, opts ...Option[InsightsS
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[InsightsSQLAccessOutput](s.client, ctx, "insights.sql_access", in)
+}
+
+// Absorb calls instance.absorb.
+// Use WithInput to supply additional request fields.
+func (s InstanceService) Absorb(ctx context.Context, opts ...Option[InstanceAbsorbInput]) (*InstanceAbsorbOutput, error) {
+	in := applyOptions(opts)
+	return callOperation[InstanceAbsorbOutput](s.client, ctx, "instance.absorb", in)
 }
 
 // BundleGetPart calls instance.bundle.get_part.
@@ -11272,6 +11369,17 @@ func (s KnowledgeService) SourceLive(ctx context.Context, in KnowledgeSourceLive
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[KnowledgeSourceLiveOutput](s.client, ctx, "knowledge.source.live", in)
+}
+
+// SourceLocate calls knowledge.source.locate.
+func (s KnowledgeService) SourceLocate(ctx context.Context, in KnowledgeSourceLocateInput) (*KnowledgeSourceLocateOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSourceLocateOutput](s.client, ctx, "knowledge.source.locate", in)
 }
 
 // SourceParseLinks calls knowledge.source.parse_links.
@@ -16056,6 +16164,7 @@ var operationPolicies = map[string]operationPolicy{
 	"delegation.grant":                       {idempotent: false, readOnly: false, replays: false},
 	"delegation.list":                        {idempotent: true, readOnly: true, replays: true},
 	"delegation.revoke":                      {idempotent: true, readOnly: false, replays: false},
+	"deployment.status":                      {idempotent: true, readOnly: false, replays: true},
 	"entity.decide":                          {idempotent: true, readOnly: false, replays: false},
 	"entity.history":                         {idempotent: true, readOnly: true, replays: true},
 	"entity.suggestions":                     {idempotent: true, readOnly: false, replays: false},
@@ -16099,6 +16208,7 @@ var operationPolicies = map[string]operationPolicy{
 	"insights.catalog":                       {idempotent: true, readOnly: true, replays: true},
 	"insights.query":                         {idempotent: true, readOnly: true, replays: true},
 	"insights.sql_access":                    {idempotent: true, readOnly: true, replays: true},
+	"instance.absorb":                        {idempotent: false, readOnly: false, replays: false},
 	"instance.bundle.get_part":               {idempotent: true, readOnly: false, replays: false},
 	"instance.bundle.put_part":               {idempotent: true, readOnly: false, replays: false},
 	"instance.export":                        {idempotent: false, readOnly: false, replays: false},
@@ -16176,6 +16286,7 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.source.list":                  {idempotent: true, readOnly: true, replays: true},
 	"knowledge.source.list_org":              {idempotent: true, readOnly: false, replays: false},
 	"knowledge.source.live":                  {idempotent: true, readOnly: true, replays: true},
+	"knowledge.source.locate":                {idempotent: true, readOnly: false, replays: false},
 	"knowledge.source.parse_links":           {idempotent: true, readOnly: true, replays: true},
 	"knowledge.source.push_configure":        {idempotent: false, readOnly: false, replays: false},
 	"knowledge.source.push_confirm":          {idempotent: false, readOnly: false, replays: false},
@@ -16620,6 +16731,7 @@ var pastTimeOperations = map[string]pastTimeOperation{
 // (empty when ignored_args alone tells). A field of each entries item is written
 // entries[].<name>.
 var appliedFieldOperations = map[string][]appliedField{
+	"assistant.ask":                          {{"namespaces", "namespaces_read"}, {"audience", "audience"}},
 	"audit.list":                             {{"document", ""}, {"document_day", ""}, {"document_source", ""}, {"mirror_purges", ""}, {"term_kind", ""}, {"term_name", ""}, {"reply_offset", ""}},
 	"code.bisect_candidates":                 {{"page", ""}, {"audience", "audience"}},
 	"code.context_pack":                      {{"page", ""}, {"reply_offset", ""}, {"audience", "audience"}},
@@ -16700,7 +16812,6 @@ var appliedFieldOperations = map[string][]appliedField{
 	"working_memory.replace":                 {{"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}},
 	"working_memory.set":                     {{"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}},
 	"agents.connected":                       {{"reply_offset", ""}},
-	"assistant.ask":                          {{"audience", "audience"}},
 	"blacklist.list":                         {{"reply_offset", ""}, {"audience", "audience"}},
 	"calibration.get":                        {{"reply_offset", ""}},
 	"code.agent_sessions":                    {{"reply_offset", ""}},

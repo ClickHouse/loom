@@ -218,7 +218,7 @@ def _pr(number: int, merged_at: str) -> str:
 
 _PR_READS: list[tuple[str, _Read]] = [
     ("pr_history_search", lambda r: r.pr_history_search("o", "n", ["merge"], [1.0])),
-    ("prs_linking_issue", lambda r: r.prs_linking_issue("o", "n", [7])),
+    ("prs_among", lambda r: r.prs_among("o", "n", [5, 11, 12])),
 ]
 
 

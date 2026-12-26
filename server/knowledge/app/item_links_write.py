@@ -98,6 +98,7 @@ from server.knowledge.domain.item_links import (
     Writer,
     alias_diff,
     asserter_kind,
+    board_asserter,
     cap,
     check_lineage,
     diff,
@@ -161,9 +162,10 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("loom.knowledge.item_links_write")
 
-# The asserter prefixes a source's rules write: what removing the source retracts, and
-# what an item no source wrote loses. Explicit declarers write `board:`, `person:` and
-# `agent:` rows, which only they and the owner's deletion remove.
+# The asserter prefixes a source's rules write: what an item no source wrote loses.
+# Explicit declarers write `person:` and `agent:` rows, which only they and the owner's
+# deletion remove. A source's board listings write `board:<source>/` rows
+# (`github_boards`), which its removal retracts as well (`removal_asserters`).
 SOURCE_ASSERTERS: Final = ("field:", "stated:", "extractor:", "block:")
 # What an owner's deletion retracts: the prefix of every asserter `asserter_kind` accepts
 # but decision lineage, whose rows the decision owns and only `assert_lineage_links`
@@ -482,7 +484,9 @@ def _checked(
         if isinstance(n, relations.Refusal):
             counts[n.reason] += 1
             continue
-        attrs = relations.check_attributes(n.definition, a.attributes)
+        attrs = relations.check_attributes(
+            n.definition, a.attributes, attributes_max=settings.knowledge_relation_attributes_max
+        )
         if isinstance(attrs, relations.Refusal):
             counts[attrs.reason] += 1
             continue
@@ -564,6 +568,7 @@ async def plan(
     retract: bool = False,
     facets: bool = False,
     lineage: bool = False,
+    relabel: bool = False,
 ) -> Plan:
     """What replaces the live rows of `entries` (owners of `namespace`) that `asserters`
     and `aliases` own, and with `facets` their facet values: one keyed read of the
@@ -571,7 +576,9 @@ async def plan(
     for a write that states none and owns none. A pending record (`records`) rewrites
     every wanted row and sends every owned link tombstone again, and so does one written
     under other label columns than the owner head's (`_relabelled`) for the links and
-    facet values, which carry them. With `retract` a live
+    facet values, which carry them; with `relabel`, a write that keeps no record does so
+    for an owner whose live links of `asserters` carry other label columns than its own
+    (`_links_relabelled`). With `retract` a live
     row of a retired relation is tombstoned too. Only decision lineage passes `lineage`,
     which lets its assertions state the decision relations. It writes nothing: a preview
     runs it alone."""
@@ -615,7 +622,11 @@ async def plan(
         pending = record is not None and record.state == "pending"
         # An owner whose label columns changed writes its links and facet values again,
         # which carry them; an alias carries none.
-        rewrite = pending or (record is not None and _relabelled(record, e))
+        rewrite = pending or (
+            _relabelled(record, e)
+            if record is not None
+            else relabel and _links_relabelled(owned, e.item, asserters)
+        )
         links = diff(
             owned,
             kept,
@@ -794,6 +805,21 @@ def _relabelled(record: DerivationRecord, e: Entry) -> bool:
     )
 
 
+def _links_relabelled(
+    owned: Mapping[OwnedKey, LiveRow], item: ItemRef, asserters: AsserterClass
+) -> bool:
+    """Whether a live link of `asserters` the owner holds was written under other label
+    columns than `item` carries, its head's: how a write that keeps no record finds an
+    owner whose head took other label columns since."""
+    label = (item.label_set_id, tuple(item.reach_removed))
+    return any(
+        not r.removed
+        and owns(r.asserter, asserters)
+        and (r.label_set_id, tuple(r.reach_removed)) != label
+        for r in owned.values()
+    )
+
+
 def _settled(o: Owned, state: RecordState) -> bool:
     """Whether the owner's record needs no new version once its rows are written: it
     reads `state` at the owner's revision, text, source, label columns and the profile
@@ -933,6 +959,93 @@ async def assert_links(
         )
         await _write(p, records=None)
     return p.counts[item.owner_uri]
+
+
+ASSERT_BATCH_OWNERS: Final = 500  # not a setting: the owners one keyed read and write take
+
+
+@dataclass(frozen=True, slots=True)
+class Asserted:
+    """One owner's whole set of links of a batch's asserter class: () retracts its rows."""
+
+    item: ItemRef
+    assertions: Sequence[LinkAssertion]
+    content_sha256: str = ""  # the text hash its derivation record keeps
+
+
+def _summed(counts: Iterable[WriteCounts]) -> WriteCounts:
+    """The counts of many owners' writes as one."""
+    reasons: Counter[str] = Counter()
+    written = retracted = capped = 0
+    for c in counts:
+        reasons.update(c.reasons)
+        written, retracted, capped = written + c.written, retracted + c.retracted, capped + c.capped
+    return WriteCounts.of(reasons, written=written, retracted=retracted, capped=capped)
+
+
+async def assert_batch(
+    owned: Sequence[Asserted],
+    *,
+    writer: Writer,
+    asserters: AsserterClass,
+    record_digests: Mapping[str, str] | None = None,
+) -> WriteCounts:
+    """`assert_links` for many owners of one (org, namespace), every row written as
+    `writer`: ASSERT_BATCH_OWNERS owners at a time, each chunk one `plan` (one keyed read
+    of its owners' live rows) and one `_write`, so its rows, versions and counters are
+    `assert_links`'s. Each owner's `ItemRef` carries its head's label columns, and a live
+    row of the class written under others is written again with them (`relabel`). With
+    `record_digests` (class -> digest), a writer outside a source's derive then records
+    each owner of the chunk (`_batch_records`). The counts summed. Raises
+    OverloadedError(rollout_incomplete) before the gate, and any store error, as
+    `assert_links` does."""
+    if not owned:
+        return WriteCounts()
+    if not await links_open():
+        raise not_ready()
+    org, namespace = owned[0].item.org, owned[0].item.namespace
+    if any((o.item.org, o.item.namespace) != (org, namespace) for o in owned):
+        raise ValueError("assert_batch: every owner of one org and namespace")
+    counts: list[WriteCounts] = []
+    with query_step_tag("knowledge.links.assert"):
+        for chunk in batched(owned, ASSERT_BATCH_OWNERS):
+            entries = [
+                Entry(o.item, writer, links=tuple(o.assertions), content_sha256=o.content_sha256)
+                for o in chunk
+            ]
+            p = await plan(
+                org,
+                namespace,
+                entries,
+                asserters=asserters,
+                aliases=frozenset(),
+                records=False,
+                relabel=True,
+            )
+            await _write(p, records=None)
+            if record_digests:
+                await store.insert_derivations(_batch_records(p, record_digests))
+            counts += p.counts.values()
+    return _summed(counts)
+
+
+def _batch_records(p: Plan, digests: Mapping[str, str]) -> list[dict[str, Any]]:
+    """One derivation record per owner of `p`, written after its rows: at the item's
+    revision, text hash and source name, with `digests` as its classes and the owner's
+    counts; `retracted` for an owner that states nothing and lost rows. A failure between
+    the rows and the records leaves an owner's record behind, so its writer derives it
+    again, where the diff writes nothing and the record lands."""
+    version = time.time_ns()
+    return [
+        _record_row(
+            o.entry,
+            o.counts,
+            "retracted" if not o.entry.links and o.links.tombstones else "current",
+            version,
+            digests,
+        )
+        for o in p.owners
+    ]
 
 
 async def assert_exact(
@@ -1926,8 +2039,15 @@ def record_key(src: KnowledgeSource) -> str:
     return src.source_id if src.access == MIRRORED_ACCESS else src.name
 
 
+def removal_asserters(src: KnowledgeSource) -> tuple[str, ...]:
+    """What removing `src` retracts of its items' rows: its rules' classes and its own
+    board listings' rows, `board:<name>/`, which a source name, holding no `/`, keeps
+    apart from every other source's; never a declarer's."""
+    return (*SOURCE_ASSERTERS, board_asserter(f"{src.name}/"))
+
+
 async def retract_source(src: KnowledgeSource) -> int:
-    """Tombstone every live link of the source classes, every alias and every facet value
+    """Tombstone every live link of `removal_asserters`, every alias and every facet value
     the source's items own, a page of items at a time, between marking their records
     `pending` and `retracted` (`store.retract_source_rows`, its first page sized for
     items at the per-item cap's upper bound, since lowering the cap keeps the links an
@@ -1940,7 +2060,7 @@ async def retract_source(src: KnowledgeSource) -> int:
         written = await store.retract_source_rows(
             src.org,
             *records,
-            SOURCE_ASSERTERS,
+            removal_asserters(src),
             actor=writer_actor(),
             now_ns=time.time_ns(),
             links_per_item=links_per_item_cap(),

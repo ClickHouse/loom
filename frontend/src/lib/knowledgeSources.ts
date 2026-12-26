@@ -14,9 +14,11 @@ import type { AppState } from "./state";
 import type { CascadeCounts } from "../api/assistant";
 import { INHERIT, sentTier, type TierCheck, tierLine } from "./environmentTiers";
 import type { ContractView, SourceCardSummary } from "../api/catalog";
+import type { MailboxVerdict } from "../api/knowledgeSources";
 import type { SourceProfile } from "./sourceProfile";
 import type { SourceDerivation } from "./sourceDerivation";
 import type { KnowledgeSourceArchiveImport } from "./archiveImport";
+import type { KnowledgeSourceBoard, KnowledgeSourceProposedBoard } from "./sourceBoards";
 import type { KnowledgeSourceUnread } from "./sourceUnread";
 
 /** A file whose write a required regression suite holds, as a source's status lists it. */
@@ -194,6 +196,12 @@ export interface KnowledgeSourceSync {
    *  not yet written as copies; null or absent for every other source and from an older
    *  server. */
   pending_transcription?: number | null;
+  /** A source assigned to a worker subject: the rows of a manifest of bucket objects its
+   *  last turn handled, by media type (audio, video, any other); 0 or absent for every
+   *  other source and from an older server. */
+  objects_audio?: number;
+  objects_video?: number;
+  objects_document?: number;
   /** A source whose copies live in its namespace's mirror: which of
    *  `pending_transcription`, `no_extractor` and `transcription_failed:<code>` its last
    *  turn saw, without counts; null or absent for every other source. */
@@ -848,10 +856,15 @@ export interface KnowledgeSource {
   /** A source assigned to a worker subject, answered to a namespace admin alone: copies
    *  whose access list is past the source's bound now (left out when they could not be
    *  counted), documents its last turn could not store for want of a list, and those its
-   *  worker kept back because the server stored no lists. Absent to anyone else. */
+   *  worker kept back because the server stored no lists or took no files. Absent to
+   *  anyone else. */
   access_stale?: number | null;
   access_missing?: number | null;
   withheld_n1?: number | null;
+  /** Of a mail source, to a namespace admin alone: each mailbox it names with the guard's
+   *  verdict, decided on the worker's last report. Absent to anyone else and for any other
+   *  source. */
+  mailboxes?: MailboxVerdict[];
   /** The ids and filters the source reads, in the form that names ids per kind; {} when
    *  an item has no place in it. Never a credential. */
   config: Record<string, unknown>;
@@ -1054,6 +1067,9 @@ export interface KnowledgeSourceKindOptions {
   /** linear: a person attested that every reader of the namespace may read the private
    *  teams' issues (`PRIVATE_TEAMS_ATTESTATION`); an entry answers it `true` once stored. */
   private_teams_attested?: boolean | null;
+  /** github: title patterns whose open boards of the repositories' owners are proposed for
+   *  approval, at most BOARD_RULES_MAX; absent from an older server. */
+  board_rules?: string[] | null;
 }
 
 /** Who reads a private slack source's copies: each channel's current members, or every
@@ -1473,6 +1489,15 @@ export interface KnowledgeSourceDetail extends KnowledgeSource {
    *  preview waiting for its confirm and those that changed last. Answered to a namespace
    *  admin; [] for anyone else and for another kind; absent from an older server. */
   archive_imports?: KnowledgeSourceArchiveImport[];
+  /** A github source, to a caller shown its details: each board its repository items
+   *  select, in board order; [] otherwise, and absent from an older server. */
+  boards?: KnowledgeSourceBoard[];
+  /** With board rules: the boards they propose, as the last listing of the owners' boards
+   *  found them. */
+  proposed_boards?: KnowledgeSourceProposedBoard[];
+  /** The matching boards left out of `proposed_boards`, past the room the source's board
+   *  cap leaves. */
+  proposals_capped?: number;
   /** Its unfurl option as its writes apply it now, on a source that takes one
    *  (`takesUnfurl`); absent with none stored and from an older server. */
   unfurl?: UnfurlView | null;
@@ -3392,6 +3417,11 @@ const REASON_LABEL: Record<string, string> = {
   transcript_off_host: "transcript link off the meeting store",
   participants_unreadable: "participants not readable",
   too_many_users: "account over the user limit",
+  object_missing: "object missing from its bucket",
+  object_mismatch: "object differs from its row",
+  object_refused: "object refused by its bucket",
+  object_outside: "object outside the profile's buckets",
+  extraction_failed: "file could not be read",
 };
 
 /** A short label for each code an audio or video job of a source ends with (the server's
@@ -3435,6 +3465,35 @@ export const RECORDING_REASONS: readonly string[] = [
   "no_extractor",
   ...Object.keys(MEDIA_CODE_LABEL).map((code) => `${TRANSCRIPTION_FAILED}${code}`),
 ];
+
+/** The reasons a turn over a manifest of bucket objects records for a row its object
+ *  kept out, each worded by `unconvertedDetail`. */
+export const OBJECT_REASONS: readonly string[] = [
+  "object_missing",
+  "object_mismatch",
+  "object_refused",
+  "object_outside",
+];
+
+/** How many rows of a manifest of bucket objects their object kept out: missing from its
+ *  bucket, different from its row, refused by its bucket or outside the profile's
+ *  buckets. */
+export function failedObjects(reasons: Record<string, number> | null | undefined): number {
+  return OBJECT_REASONS.reduce((total, reason) => total + (reasons?.[reason] ?? 0), 0);
+}
+
+/** "Objects: 3 audio, 1 video, 12 documents": the rows of a manifest of bucket objects the
+ *  last turn handled, without a type it handled none of; "" with none. */
+export function objectCounts(
+  sync: Pick<KnowledgeSourceSync, "objects_audio" | "objects_video" | "objects_document">,
+): string {
+  const parts: string[] = [];
+  if (sync.objects_audio) parts.push(`${sync.objects_audio} audio`);
+  if (sync.objects_video) parts.push(`${sync.objects_video} video`);
+  if (sync.objects_document)
+    parts.push(`${sync.objects_document} ${sync.objects_document === 1 ? "document" : "documents"}`);
+  return parts.length ? `Objects: ${parts.join(", ")}` : "";
+}
 
 /** A reason in words: its label, "transcription failed (too long)" for a failed media
  *  item, else the reason as the server wrote it. */
@@ -6402,6 +6461,7 @@ export const ASSIGNED_ROWS = {
   prefix: "Address prefix",
   derived: "Derived",
   ownerWebhook: "Erasure notice",
+  mailboxes: "Mailboxes",
 } as const;
 /** What the Derived row says of a source whose card says its documents are derived. */
 export const DERIVED_LINE = "Rows are produced from Loom reads; each declares what it came from.";

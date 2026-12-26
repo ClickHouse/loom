@@ -1743,11 +1743,11 @@ searches memories, and searches knowledge documents from a Langflow flow. It is 
 Langflow `Component` with typed inputs for the namespace, the user, and the query,
 plus an action dropdown (`save`, `search memory`, `search documents`). Follow the
 [extension wheel instructions](../../../integrations/langflow/README.md#build-an-extension-wheel)
-to build from source for LFX 1.13.3 on Python 3.11 through 3.14. To load the component
-without the wheel, use the
+to build from source for LFX 1.13.3 through 1.14.x on Python 3.11 through 3.14. To load the
+component without the wheel, use the
 [custom-component instructions](../../../integrations/langflow/README.md#load-the-custom-component)
-for Langflow 1.13.3. The hosted package check tests installation and discovery,
-not a live flow.
+for Langflow 1.13.3 through 1.14.x. The hosted package check tests installation and
+discovery, not a live flow.
 
 The component constructs a `SyncAgent` and calls `memory.set`, `memory.search`, or
 `knowledge.search`; the user input is `user_id` on the memory write and search.

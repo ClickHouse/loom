@@ -114,6 +114,7 @@ from server.knowledge.api.models_facets import (
 )
 from server.knowledge.api.models_legal_holds import omit_none
 from server.knowledge.api.models_links import (
+    EntityLive,
     ExpandRequest,
     Graph,
     LinkedItem,
@@ -168,6 +169,7 @@ from server.knowledge.domain.write_outcome import (
 )
 from server.live.domain.model import LegResult
 from server.memory.api.models_crud import CodeLink
+from server.memory.api.models_entity import RecordState
 from server.memory.api.models_labels import LabelFields, LabelReply
 from server.memory.domain.read_receipts import Item, ReceiptedDocument
 from server.memory.domain.rerank_names import RerankName
@@ -185,7 +187,8 @@ from server.settings.catalog import DERIVED_FROM_CEILING, FETCH_ITEMS_CEILING, R
 
 # The other namespaces a read names, each checked as a read of its own: refused when
 # unreadable by `knowledge.search` and `knowledge.list` (`readable_namespaces`), left out
-# and counted by `search.query` (`readable_named`). At most `NAMED_NAMESPACES_MAX`.
+# and counted by `search.query` (`readable_named`) and `assistant.ask` (`readable_subset`).
+# At most `NAMED_NAMESPACES_MAX`.
 # not a setting: the wire bound of an input list, which the op schema publishes and the
 # tracker's search cut derives from
 NAMED_NAMESPACES_MAX: Final = 100
@@ -1519,8 +1522,9 @@ class KnowledgeGetInput(ReplyResume, PerItemInput, AudienceInput):
     namespace: str
     # The document to fetch; `catalog://<namespace>/<card>` reads a source's catalogue
     # card as Markdown, and `catalog://<namespace>/<type>/<card>` a provider's, such as
-    # `registration/<live source>`. Leave it unset with `items`: a call names one of the
-    # two (reason `source_uri_required`).
+    # `registration/<live source>`; `entity:<kind>/<key>` reads an entity record in
+    # `entity_record` and the items that mention it in `graph`. Leave it unset with
+    # `items`: a call names one of the two (reason `source_uri_required`).
     source_uri: str = ""
     # Several documents in one call, answered in `items` in this order, each read as
     # current and whole or by its own `lines` or `chars`, at most
@@ -1574,8 +1578,9 @@ class KnowledgeGetInput(ReplyResume, PerItemInput, AudienceInput):
     # `source_uri` alone reads the graph alone, and any other names read the document. An
     # unknown name is refused (reason `unknown_field`). Unset = every field.
     fields: list[FieldName] | None = Field(default=None, max_length=FIELDS_MAX)
-    # Also read each document served from its source now, answered in `fresh` or
-    # `fresh_unavailable` and never stored; false serves the stored copy alone.
+    # Also read each document served from its source now, and on an entity address run
+    # the live operation its kind binds, answered in `fresh` or `fresh_unavailable` and
+    # never stored; false serves the stored copy or record alone.
     fresh: bool = False
     # Hidden text
     # Also return the passages the original hid, each listed in hidden_passages. A
@@ -1619,6 +1624,11 @@ class KnowledgeGetInput(ReplyResume, PerItemInput, AudienceInput):
     # reads each person key's holders once; None for a read of one document. Never on the
     # wire.
     _person_holders: Any = PrivateAttr(default=None)
+    # The records the entity addresses among the items of the call of several documents
+    # this read is an item of serve, by address as sent, each record's namespace judged
+    # before any item is read (`entity_fetch.gated_records`); set in process on each
+    # item's read, None for a read of one document. Never on the wire.
+    _entity_records: Any = PrivateAttr(default=None)
 
     @model_validator(mode="after")
     def _unit_of_a_page(self) -> KnowledgeGetInput:
@@ -1968,6 +1978,38 @@ class KnowledgeSynthesizeOutput(AudienceEcho):
     hidden_omitted: int = 0
 
 
+class EntityOut(BaseModel):
+    """The entity record an `entity:<kind>/<key>` address reads: its identity alone, as
+    its catalogue or identity stream recorded it."""
+
+    # Its address, `entity:<kind>/<key>`.
+    address: str
+    kind: str
+    key: str
+    # The namespace that holds the record.
+    namespace: str
+    # Its display names.
+    names: Annotated[list[str], CONTENT]
+    # Its identity attributes, by name, as its kind declares them.
+    attributes: Annotated[dict[str, str], CONTENT]
+    # live, or retired: its writer stopped recording it.
+    state: RecordState
+    # When it was retired; null while live.
+    retired_at: datetime | None = None
+    # When a write first and last recorded it.
+    first_seen: datetime
+    last_seen: datetime
+    # The catalogue or identity stream that writes it: `catalog:<source>/<operation>` or
+    # `stream:<source>`.
+    origin: str
+    # The other records of its namespace and kind joined to it by a verified key or a
+    # decision, at most 8.
+    joined: list[str]
+    # Its kind's live binding as the call that reads its current state, which only a read
+    # with `fresh` runs; null when the kind binds none.
+    live: EntityLive | None = None
+
+
 class DocumentAnswer(FetchEvidence):
     """One document as `knowledge.get` answers it: the answer of a read of one, and each
     item of a read of several."""
@@ -1990,8 +2032,8 @@ class DocumentAnswer(FetchEvidence):
         if not self.machine_omitted:
             data.pop("machine_omitted", None)
         # The hold fields ride only on an answer to a namespace admin, the fresh ones only
-        # on an answer to a request that sent `fresh`, and the facet ones only on an
-        # answer about an item that has facets.
+        # on an answer to a request that sent `fresh`, the facet ones only on an answer
+        # about an item that has facets, and `entity_record` only on an entity address's.
         omitted = omit_none(
             data,
             (
@@ -2002,6 +2044,7 @@ class DocumentAnswer(FetchEvidence):
                 "facets",
                 "facet_explain",
                 "unfurled",
+                "entity_record",
             ),
         )
         return self._shaped(project(omitted, self._projection))
@@ -2219,6 +2262,10 @@ class DocumentAnswer(FetchEvidence):
     # The fields `fields` asked for and those every answer keeps (`read_projection`); None
     # serves every field. Not served.
     _projection: frozenset[str] | None = PrivateAttr(default=None)
+    # The coverage leg of an entity's fresh read: the live source it read and its state,
+    # or why none was read (`entity_fresh`); None for any other answer. Not served: this
+    # answer's `coverage` is the extraction report, which names no leg.
+    _fresh_leg: LegCoverage | None = PrivateAttr(default=None)
 
     # Legal holds, answered to a namespace admin only
     # Whether a legal hold preserves the document: it can't be deleted or moved.
@@ -2234,6 +2281,10 @@ class DocumentAnswer(FetchEvidence):
     # With `explain: "facets"`: one entry per facet value, naming its rule and where it
     # came from. Absent otherwise.
     facet_explain: list[KnowledgeFacetExplain] | None = None
+
+    # For an `entity:<kind>/<key>` address: the entity record you read there, which has no
+    # text, revision or draft. Absent for a document.
+    entity_record: EntityOut | None = None
 
     # The audience the namespace that stores the document's row declares, read from its
     # reach settings: `public`, `internal`, `members`, `personal`,

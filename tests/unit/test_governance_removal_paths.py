@@ -188,6 +188,7 @@ DELETE_SITES: dict[str, str] = {
     "server.memory.store.edge_row_links:delete_links": "store.derived",
     "server.memory.store.edge_row_links:delete_links_outside": "store.derived",
     "server.memory.store.entity_pairs:delete_suggestions": "entity.suggestion_expiry",
+    "server.memory.store.entity_records:delete_up_to": "entity.record_expiry",
     "server.memory.store.entity_repair:delete_ends": "store.derived",
     "server.memory.store.event_refs:insert": "erasure.fence",
     "server.memory.store.instructions:_drop_refs_of_erased": "erasure.fence",

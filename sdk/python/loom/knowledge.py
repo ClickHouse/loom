@@ -719,8 +719,12 @@ class KnowledgeClient:
         source sync wrote, `rate_limited`, ...); the stored copy is served either way, and
         nothing the source returns is stored. A page's `cut.next` does not read the
         source again. A mirrored copy you can no longer open at its source answers as a
-        missing document. The server refuses `fresh` with `known_as_of` or `revision`.
-        Raises `NotAppliedError` when the server that answered does not know `fresh`.
+        missing document. On an `entity:<kind>/<key>` address, `fresh=True` runs the
+        live operation the entity's kind binds, under your own access, and `fresh.rows`
+        holds the rows it read (`rows_cut` when some were left out); `no_binding` there
+        means the kind binds none, or its source or operation is gone or refuses the key.
+        The server refuses `fresh` with `known_as_of` or `revision`. Raises
+        `NotAppliedError` when the server that answered does not know `fresh`.
 
         `links` also returns the document's links in the answer's `graph`: the linked
         items as `nodes` and each link once as an `edge`, strong links unless

@@ -1012,6 +1012,18 @@ _PATHS: dict[str, PathRule] = {
             "restore brings back past it again"
         ),
     ),
+    "entity.record_expiry": PathRule(
+        "housekeeping",
+        frozenset({"loom.entity_records"}),
+        "worker",
+        reason=(
+            "deletes each entity catalogue record retired before the history window, every "
+            "version up to the retired one, which no read serves; a version written after the "
+            "retirement stays. A restored retired version keeps its past retirement time, so "
+            "reads skip it, and a live one restored from before the retirement serves until "
+            "the catalogue's next run or removal retires it again"
+        ),
+    ),
     "entity.suggestion_expiry": PathRule(
         "housekeeping",
         frozenset({"loom.entity_pairs"}),

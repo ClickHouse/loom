@@ -17,8 +17,9 @@ protection's refusal the request a person may be sent, the reader of the
 required regression suites a memory commit asks, the content tables and writer the
 governance journal's guard and governed writes read, the reader of the orgs past their
 deletion's Postgres batches the release leg levels the legal hold record with, the
-live sources' cards the knowledge catalogue lists, and the check a label's per-item
-entries are read through.
+live sources' cards the knowledge catalogue lists, the check a label's per-item
+entries are read through, and the recorder of the addresses a provisioning write
+names, which a mail source's guard reads.
 Every process entry point calls `wire()` once before it serves: server/main.py
 at import, the worker and the CLI before they run, the test suites from their
 conftest.
@@ -146,13 +147,19 @@ def wire() -> None:
 
 
 def _wire_knowledge() -> None:
-    """The catalogue's live and composite cards, and the check a label's per-item entries
-    are read through."""
+    """The catalogue's live and composite cards, the check a label's per-item entries are
+    read through, and the provisioning store's recorder of the addresses it drops, which a
+    mail source's guard reads."""
+    from server.auth import scim
     from server.core import label_scope
     from server.knowledge.app import catalog, item_check
     from server.knowledge.app.composites import CompositeCards
+    from server.knowledge.store import person_addresses
     from server.live.app.cards import LiveCards
 
     catalog.register_provider(LiveCards())
     catalog.register_provider(CompositeCards())
     label_scope.install_item_check(item_check.check)
+    scim.use_address_recorder(
+        lambda org, found: person_addresses.record(org, found, person_addresses.PROVISIONING)
+    )

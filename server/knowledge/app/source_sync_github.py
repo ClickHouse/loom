@@ -90,7 +90,9 @@ pull requests are read, the pull requests that close it; an issue with none of t
 no comment costs no query (`github.issue_facts`, `github_pulls.change_facts`). An
 issue stored before documents carried GitHub's node id is fetched again whenever a listing
 names it, and a repository with one is listed whole again once (`ids_status`), so its
-copies keep their id across a transfer. A turn of an earlier build, during a rolling
+copies keep their id across a transfer. Once the repositories are read, the boards the
+items select are listed and their members linked (`github_boards.step`), unless a rate
+limit or a refused credential ended the turn. A turn of an earlier build, during a rolling
 upgrade, writes neither pull requests nor node ids, and moves a repository's listing
 cursors and records its ignore lists without the record of them each turn of this build
 leaves (`cursors_left`): the next turn of this build lists the changes since the stamp it
@@ -112,9 +114,10 @@ from typing import Any, Final, Literal
 
 from server.clients import github_feed, github_issues, page_step, upstream_draw
 from server.clients.github_issues import Installation, InstalledRepo
+from server.core import leases
 from server.core.datetimes import parse_iso_aware, utc_now
 from server.core.errors import ChecksRequiredError, ValidationError
-from server.knowledge.app import native_write, source_unread, sync_health
+from server.knowledge.app import github_boards, native_write, source_unread, sync_health
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain.discussion import DOCUMENT_MAX_BYTES, ItemMeta
@@ -162,6 +165,8 @@ _BACKFILL_KEYS: Final = ("pulls_status", "ids_status")
 # moves them without changing that record.
 _CURSORS: Final = ("stamp", "full_since", "full_listed_at", "ignore_digest")
 CURSORS_LEFT = "cursors_left"
+# The turn statuses that end every read of the turn: its board step reads nothing then.
+_TURN_ENDED: Final = frozenset({"rate_limited", "credential_invalid"})
 
 
 def application(credential: str) -> github_feed.Application:
@@ -296,13 +301,47 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     retired = _retired(candidates, by_repo, result.addresses_touched)
     for repo in read:
         _settled(src, repo, decided, retired, stored)
-    for key in kept.keys() - named:
-        kept[key]["documents"] = _documents_left(by_repo[key], stored, retired)
-        kept[key]["pull_documents"] = _documents_left(_pulls_of(by_repo[key]), stored, retired)
+    _unnamed_left(kept, named, by_repo, stored, retired)
     result.kind_state |= {REPOSITORIES: kept, NEXT: next_key, NO_ACCESS: _unreadable(keys, kept)}
+    await _boards(src, inst, installed, kept, detail, run, result)
     # The copies then hold every repository's issues as a full listing named them.
     result.listed_whole = ended and all((kept.get(k) or {}).get("full_listed_at") for k in keys)
     return result
+
+
+async def _boards(
+    src: KnowledgeSource,
+    inst: Installation,
+    installed: _Installed,
+    states: Mapping[str, Any],
+    detail: Mapping[str, Any],
+    run: sync.Pass,
+    result: sync.TurnResult,
+) -> None:
+    """The turn's board step (`github_boards.step`), unless a rate limit or a refused
+    credential ended the turn. Inside the installation are the repositories its list
+    named and each of the source's own not withdrawn from it, whatever this turn's read of
+    it answered, so a page that failed once withholds none of its board items and removes
+    no link; a list that stopped once it named the source's own leaves the rest unknown.
+    A step that fails is noted and logged, and the turn's repository state stands: the
+    next turn lists the boards again."""
+    if result.status in _TURN_ENDED:
+        return
+    held = {
+        k for k in github.repositories_of(src) if (states.get(k) or {}).get("status") != WITHDRAWN
+    }
+    inside = frozenset(installed.by_name) | held
+    try:
+        await github_boards.step(
+            src, inst, inside, detail, run, result, complete=installed.complete
+        )
+    except (sync.SourceGone, leases.LeaseLost):
+        raise
+    except Exception as e:  # noqa: BLE001 — the repositories' cursors must survive a board failure
+        log.warning(
+            "github source %s/%s: board step failed: %s", src.namespace, src.name, type(e).__name__
+        )
+        result.note = "; ".join(filter(None, [result.note, f"boards: {type(e).__name__}"]))
 
 
 async def _installation(
@@ -819,6 +858,20 @@ def _retired(
     """The candidates the turn's retirement removed: none is written on the turn that
     names it, so each whose address the turn `touched` is one `retire_absent` retired."""
     return {f for f in candidates if by_repo[_repository_of(f)][f]["source_uri"] in touched}
+
+
+def _unnamed_left(
+    states: dict[str, Any],
+    named: Collection[str],
+    by_repo: Mapping[str, Mapping[str, dict[str, str]]],
+    stored: Collection[str],
+    retired: Collection[str],
+) -> None:
+    """The documents each repository no longer an item (`named`) still holds, its issues
+    and its pull requests: its entry goes once none is left (`_forget_unnamed`)."""
+    for key in states.keys() - named:
+        states[key]["documents"] = _documents_left(by_repo[key], stored, retired)
+        states[key]["pull_documents"] = _documents_left(_pulls_of(by_repo[key]), stored, retired)
 
 
 def _documents_left(

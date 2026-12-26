@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { Popover } from "@clickhouse/click-ui/Popover";
 import { IconButton } from "./IconButton";
-import { listPendingApprovals } from "../api";
+import { listPendingApprovals, type PendingApproval } from "../api";
 import { sharedCodeRepos } from "../lib/sharedReads";
 import { useVisiblePoll } from "../lib/hooks";
 import { useAfterPaint } from "../lib/afterPaint";
@@ -9,7 +9,6 @@ import { useStore } from "../lib/state";
 import { canCallCodeRepos } from "../lib/canCall";
 import { PopoverTrigger } from "./ui/Menu";
 import { CountBadge } from "./CountBadge";
-import type { AdminPending } from "./PendingApprovalsList";
 const PendingApprovalsList = lazy(() =>
   import("./PendingApprovalsList").then((m) => ({ default: m.PendingApprovalsList })),
 );
@@ -17,7 +16,7 @@ const PendingApprovalsList = lazy(() =>
 export function PendingApprovalsBell() {
   const identity = useStore((s) => s.identity);
   const whoami = useStore((s) => s.whoami);
-  const [items, setItems] = useState<AdminPending[]>([]);
+  const [items, setItems] = useState<PendingApproval[]>([]);
   const [open, setOpen] = useState(false);
   // The list's chunk loads on the first open; the members dialog on a row's click.
   const [opened, setOpened] = useState(false);
@@ -30,16 +29,7 @@ export function PendingApprovalsBell() {
     if (!identity) return;
     try {
       const r = await listPendingApprovals(identity.org, identity.namespace);
-      const collected: AdminPending[] = (r.rows || []).map((g) => ({
-        namespace: g.namespace,
-        kind: g.kind,
-        subject: g.subject,
-        requested_role: g.requested_role,
-        current_role: g.current_role,
-        pending_since: g.pending_since,
-        has_admin: g.has_admin,
-      }));
-      setItems(collected);
+      setItems(Array.isArray(r.rows) ? r.rows : []);
     } catch {
       /* fail-quiet */
     }
@@ -57,9 +47,7 @@ export function PendingApprovalsBell() {
   useEffect(() => {
     if (!identity?.org || !reposReadable || !hasCodeItems) return;
     sharedCodeRepos(identity.org)
-      .then((rows) =>
-        setRepoInfo(Object.fromEntries(rows.map((r) => [r.namespace, { repo: r.repo, branch: r.branch }]))),
-      )
+      .then((rows) => setRepoInfo(Object.fromEntries(rows.map((r) => [r.namespace, r]))))
       .catch(() => {});
   }, [identity?.org, reposReadable, hasCodeItems]);
   // The read is org-scoped: a namespace switch changes nothing here. Every

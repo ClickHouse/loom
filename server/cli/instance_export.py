@@ -37,6 +37,7 @@ from server.core.naming import SHADOW_SUFFIX, shadow_of
 from server.core.shielded import in_thread
 from server.erasure.domain.ledger_sql import LIVE_SESSION_ROWS
 from server.erasure.store import outside_rows
+from server.identity.domain.deployment_shapes import shape_of
 from server.identity.domain.instance_map import org_refusal, quoted
 from server.identity.domain.skill_state import fold
 from server.knowledge.domain import org_identity, turn_liveness
@@ -55,6 +56,7 @@ from server.memory.domain.set_chunk_session import SESSION_PREFIX
 from server.memory.domain.temporal_sql import TYPE_HOLDER_SQL
 from server.memory.domain.trust import subject_of
 from server.memory.store import change_requests, pg_record_schemas, stewardship
+from server.settings import settings
 
 # SCIM's revocation key prefix as a SQL literal: its NUL escaped, as ClickHouse reads it.
 _SCIM = SCIM_PREFIX.replace("\x00", "\\0")
@@ -121,6 +123,18 @@ async def _deployment_id(ch: Any) -> str:
     if not row or not row.get("deployment_id"):
         raise TransferRefused("this ClickHouse records no deployment id: start a server on it once")
     return str(row["deployment_id"])
+
+
+async def _migrations(ch: Any) -> dict[str, list[str]]:
+    """The migration files each store of this deployment applied."""
+    from server.core import pg
+
+    rows = await ch.query_all("SELECT filename FROM loom._migrations FINAL")
+    out = {"clickhouse": sorted(str(r["filename"]).rstrip("\x00") for r in rows)}
+    if pg.enabled():
+        held = await pg.fetch("SELECT filename FROM loom.pg_migrations")
+        out["postgres"] = sorted(str(r["filename"]) for r in held)
+    return out
 
 
 async def _erasures(ch: Any, orgs: Sequence[str]) -> list[dict[str, Any]]:
@@ -1196,6 +1210,14 @@ _LEFT_BEHIND = (
         "WHERE org IN {orgs:Array(String)})",
         f"state = '{org_identity.ERASED}'",
     ),
+    # The addresses that were the org's people's, which a mail source's guard refuses,
+    # hashed under the org's name: the target's guard reads none of them.
+    (
+        "address_history",
+        "(SELECT DISTINCT org, '' AS namespace, address_sha256 "
+        "FROM loom.person_address_history WHERE org IN {orgs:Array(String)})",
+        "true",
+    ),
     (
         "task_inboxes",  # an inbox is the org's, kept under its owner's namespace
         "(SELECT org, owner_namespace AS namespace, is_deleted FROM loom.task_inboxes FINAL "
@@ -1454,6 +1476,10 @@ async def _export(
                 "source": {
                     "deployment_id": source,
                     "authority": "postgres" if pg.enabled() else "clickhouse",
+                    # The type and version the rows were written at, which an import
+                    # matches (`deployment_versions`).
+                    "shape": shape_of(settings.storage, pg.authority()),
+                    "migrations": await _migrations(ch),
                 },
                 "exported_at": datetime.now(UTC).isoformat(),
                 "orgs": orgs,

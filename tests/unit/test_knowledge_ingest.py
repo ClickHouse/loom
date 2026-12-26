@@ -152,6 +152,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     from server.knowledge.store import blobs
     from server.knowledge.store import chunks as chunks_repo
     from server.knowledge.store import documents as documents_repo
+    from server.knowledge.store import vector_copy as copy_repo
 
     async def insert_ingestion(row: dict[str, Any], **_: Any) -> None:
         w.jobs.append(dict(row))
@@ -392,7 +393,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(blobs, "read", read)
     monkeypatch.setattr(blobs, "put", put)
     monkeypatch.setattr(blobs, "locate", locate)
-    monkeypatch.setattr(chunks_repo, "vectors_by_input", vectors_by_input)
+    monkeypatch.setattr(copy_repo, "vectors_by_input", vectors_by_input)
     monkeypatch.setattr(chunks_repo, "insert_chunks", insert_chunks)
 
     async def count_active_for_doc(org: str, ns: str, uri: str, **_: Any) -> int:

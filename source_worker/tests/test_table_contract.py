@@ -23,8 +23,19 @@ from loom_source_worker.readers.table_kit import KitResult
 from loom_source_worker.service_backend import Profile, ServiceBackend, parse_profile
 from loom_source_worker.sync_binding import SyncBinding
 from loom_source_worker.sync_types import ReaderError, SyncAccess
-from table_fakes import BINDING, START_MS, Row, Table, document, profile, secret
-from test_table_reader import _Held, _ids, _pages, _refused, _rows, _soon, _turn
+from object_fakes import credential, objects_block
+from table_fakes import BINDING, START_MS, Row, Table, document, object_profile, profile, secret
+from test_table_reader import (
+    _Held,
+    _ids,
+    _object_row,
+    _pages,
+    _refused,
+    _rows,
+    _soon,
+    _store,
+    _turn,
+)
 
 # The seconds since 1970 a reader's clock reads: an hour after the first row's time.
 NOW_S = START_MS // 1000 + 3600
@@ -278,11 +289,11 @@ class _Mirrored(_Held):
     def __init__(self) -> None:
         super().__init__()
         self.checked: dict[str, str] = {}
+        self.features = ["access_lists", "put_dates"]
 
     async def claim(self, readers: list[str], digests: list[str]) -> dict[str, Any]:
         answer = await super().claim(readers, digests)
         answer["source"].update(access="mirrored", permission_lag_bound_s=3600)
-        answer["server_features"] = ["access_lists", "put_dates"]
         return answer
 
     async def stored(self, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -291,9 +302,11 @@ class _Mirrored(_Held):
             item["access_checked_at"] = self.checked.get(item["document_id"], "")
         return answer
 
-    async def put(self, arguments: dict[str, Any]) -> dict[str, Any]:
+    async def put(
+        self, arguments: dict[str, Any], *, timeout_s: float | None = None
+    ) -> dict[str, Any]:
         self.checked[arguments["document_id"]] = arguments["access"]["checked_at"]
-        return await super().put(arguments)
+        return await super().put(arguments, timeout_s=timeout_s)
 
 
 async def test_a_mirrored_turn_sends_each_fresh_list_and_counts_the_rest(password: Path) -> None:
@@ -318,6 +331,45 @@ async def test_a_mirrored_turn_sends_each_fresh_list_and_counts_the_rest(passwor
     assert sent["emails"]["emails"] == ["pat@example.com"] and sent["emails"]["groups"] == []
     assert sent["groups"]["groups"] == ["writers"] and sent["groups"]["emails"] == []
     assert loom.sent("commit")[-1]["counts"]["acl_stale"] == 1
+
+
+async def test_a_mirrored_manifest_puts_each_fresh_list_and_reads_no_other_object(
+    password: Path, tmp_path: Path
+) -> None:
+    """Fails when an object row of a mirrored source is put without the list it carries,
+    or a row whose list is stale or was never read is put, or its object read from the
+    store."""
+    now = int(time.time() * 1000)
+    emails = ["pat@example.com"]
+    rows = [
+        _object_row(name, START_MS + n, f"calls/{name}.mp3", name.encode(), **acl)
+        for n, (name, acl) in enumerate(
+            [
+                ("fresh", {"acl_emails": emails, "acl_checked_at": now - 60_000}),
+                ("never", {"acl_emails": emails, "acl_checked_at": None}),
+                ("stale", {"acl_emails": emails, "acl_checked_at": now - 7_200_000}),
+            ]
+        )
+    ]
+    store = _store(*((f"calls/{row.id}.mp3", row.id.encode()) for row in rows))
+    loom = _Mirrored()
+    loom.features = ["access_lists", "put_dates", "originals"]
+    block = objects_block(credential(tmp_path / "objects.json"))
+    keys = {"access": "per_document", "permission_lag_s": 3600}
+    held = object_profile(password, block, *ACCESS_COLUMNS, **keys)
+
+    report = await _turn(loom, Table(rows), held, http=True, store=store)
+
+    counts = report.counts
+    assert (report.error, counts["uploaded"], counts["failed"]) == ("", 1, 0)
+    assert (counts["access_missing"], counts["acl_stale"]) == (1, 1)
+    probe, put = loom.sent("put")
+    assert probe["document_id"] == put["document_id"] == "fresh"
+    assert probe["access"] == put["access"] and put["access"]["emails"] == emails
+    assert loom.uploaded == [b"fresh"]
+    assert [request.url.raw_path for request in store.requests] == [
+        b"/team-recordings/calls/fresh.mp3"
+    ]
 
 
 async def test_a_copy_at_the_listed_revision_holds_the_newest_list(password: Path) -> None:

@@ -1179,6 +1179,44 @@ async def _refusal_publication(ch: RecordingCH, c: dict[str, Any]) -> None:
     await queue._drop_refused(ch, row)
 
 
+async def _moved_away(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    """The boot's read of a move away from these stores."""
+    from server.core import moved_away
+
+    await moved_away.moved_refusal(ch)
+
+
+async def _deployment_status(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    """What `deployment.status` reads, and what an org create or a sign-up reads of the
+    absorbs begun here: the ClickHouse version, the moves listing and the absorbs not landed."""
+    from server.core import absorbs_here
+    from server.identity.store import deployment_moves
+
+    await deployment_moves.clickhouse_version(ch=ch)
+    await deployment_moves.recent(10, ch=ch)
+    await absorbs_here.begun(ch)
+    await absorbs_here.unlanded(ch, [ORG])
+
+
+async def _transfer_ledger(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    """The transfer ledger's reads, an absorb's columns among them: one transfer, a page, the
+    latest, the open ones with a refused org (which adds the kinds a refused org never holds
+    back, uploads and absorbs), the absorbs that apply, what a cut-off run left behind, and an
+    erasure's end of a transfer."""
+    from server.erasure.store import steps_ledgers
+    from server.identity.store import instance_transfers
+
+    await instance_transfers.get("t", ch=ch)
+    await instance_transfers.page("t", 10, ch=ch)
+    await instance_transfers.recent(10, ch=ch)
+    await instance_transfers.open_transfers(
+        10, datetime(2026, 1, 1, tzinfo=UTC), refused=[ORG], ch=ch
+    )
+    await instance_transfers.open_absorbs(ch=ch)
+    await instance_transfers.leftovers(10, ch=ch)
+    await steps_ledgers._end_ledger_transfers(["t"], ch)
+
+
 def cases() -> list[Case]:
     return [
         Case(
@@ -1332,6 +1370,9 @@ def cases() -> list[Case]:
             rows=_CLUSTER_ROWS,
         ),
         Case("workers.period_sources", "server.memory.app.period_digest", _period_sources, {}),
+        Case("boot.moved_away", "server.core.moved_away", _moved_away, {}),
+        Case("deployment_status", "server.core.absorbs_here", _deployment_status, {}),
+        Case("transfer_ledger", "server.identity.store.instance_transfers", _transfer_ledger, {}),
         Case("workers.period_keys", "server.memory.app.period_digest", _period_keys, {}),
         Case(
             "workers.observe_extract",

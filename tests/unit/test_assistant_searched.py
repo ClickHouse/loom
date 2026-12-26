@@ -553,8 +553,8 @@ TWO_SEARCHES = [
 
 def test_the_op_row_carries_the_answer_facts(world: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     """`POST /v1/assistant.ask` through the real router: the row the transport writes
-    joins the work bag's facts to its projection of the answer, and neither part holds
-    the source the answer's `searched` names."""
+    joins the work bag's facts to its projection of the answer, among them what it read,
+    and neither part holds the source the answer's `searched` names."""
     _answering_model(monkeypatch, TWO_SEARCHES)
     op = OPERATIONS_BY_NAME["assistant.ask"]
     rows: list[Any] = []
@@ -563,6 +563,11 @@ def test_the_op_row_carries_the_answer_facts(world: Any, monkeypatch: pytest.Mon
     assert r.status_code == 200 and r.json()["searched"] == [ALL_SOURCES, "team-wiki"]
     (row,) = rows
     assert row.args["out_searched_count"] == "2"
+    assert (
+        row.args["out_namespaces_read"],
+        row.args["out_namespaces_skipped"],
+        row.args["out_audience"],
+    ) == ("1", "0", "self")
     assert row.args["out_coverage_complete"] == "true"
     assert row.args["out_coverage_legs"] == "memory=searched,knowledge=searched"
     assert "out_coverage" not in row.args and "out_searched" not in row.args
@@ -586,6 +591,11 @@ def test_the_chat_routes_row_carries_the_answer_facts(
     assert r.status_code == 200
     (columns,) = rows
     assert columns["out_searched_count"] == "2"
+    assert (
+        columns["out_namespaces_read"],
+        columns["out_namespaces_skipped"],
+        columns["out_audience"],
+    ) == ("1", "0", "self")
     assert columns["out_coverage_complete"] == "true"
     assert columns["out_coverage_legs"] == "memory=searched,knowledge=searched"
     assert "team-wiki" not in json.dumps(columns)

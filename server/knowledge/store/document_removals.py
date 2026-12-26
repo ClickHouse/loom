@@ -533,9 +533,9 @@ async def free_deferred(
     """One page of the namespace's deferred records no active hold covers, in key order
     after `after` and below the address hash `upto` ("g" sorts above every hash): what a
     hold release may run. `holds`: the namespace's hold parameters
-    (`legal_holds.held_params_of`), read once for its pages. Read at sequential
-    consistency, as the holds are."""
-    with own_write_reads():
+    (`legal_holds.held_params_of`), read once for its pages. A decision statement, read
+    at sequential consistency as the holds are."""
+    with own_write_reads(), decision_reads():
         rows = await (ch or _default_client()).query_all(
             f"SELECT {_COLUMNS} FROM {TABLE} FINAL WHERE {_NS} AND state = 'deferred'"
             " AND (address_sha256, removal_id) > ({a_hash:String}, {a_id:String})"
