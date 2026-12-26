@@ -659,7 +659,7 @@ class AssistantAskOutput(AudienceEcho):
             "Why the outbound screen withheld the answer, for an audience wider than the "
             "asker: block (it holds what the org keeps out of shared conversations) or "
             "unavailable (the screen could not run); '' when it did not. A withheld answer "
-            "has no text and no citation."
+            "has no text, citation or chart."
         ),
     )
 

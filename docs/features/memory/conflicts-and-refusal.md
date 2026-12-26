@@ -1365,15 +1365,15 @@ deletes the stored memories that match it; both are dry runs until `--apply`.
 The blacklist keeps a value out of memory; the outbound screen keeps it out of an answer
 that reaches more people than the one who asked. With `outbound_screen_enabled`, an
 `assistant.ask` answer or a chat answer bound for an audience wider than its asker (a
-group, a channel, `everyone`) is screened before its first byte leaves: the answer's
-text is held back, screened with the searches and names it lists, with every field of
-text or names its citations show (a title, a passage, a key, a link, tags, a source) and
-with the names its coverage shows, and only then sent. A citation's key, link and
-namespace are read by the terms and the email detector only, since an id in a link is
-often a long run of digits. A citation whose key, link or namespace held a redacted span
-is left out, with its marker. A host compares `namespaces_read` and `audience` with what
-it asked for and does not show them, so they are not screened. An answer for the asker
-alone streams as before.
+group, a channel, `everyone`) is screened before its first byte leaves: the answer's text
+is held back, screened with the searches and names it lists, with every field of text or
+names its citations show (a title, a passage, a key, a link, tags, a source), with the
+names its coverage shows and with its charts' titles, columns and values, and only then
+sent. A citation's key, link and namespace are read by the terms and the email detector
+only, since an id in a link is often a long run of digits. A citation whose key, link or
+namespace held a redacted span is left out, with its marker, and so is a chart that held
+one. A host compares `namespaces_read` and `audience` with what it asked for and does not
+show them, so they are not screened. An answer for the asker alone streams as before.
 
 The screen finds spans with three detectors (email addresses, phone numbers, and payment
 card numbers that pass the Luhn check) and with the org's own terms. A term matches
@@ -1392,7 +1392,7 @@ only block. A screen that cannot run (the term list cannot be read or holds more
 `outbound_screen_terms_max` terms, the screen passes `outbound_screen_timeout_ms`, the
 classifier fails or gives no clear verdict, or the answer is longer than
 `outbound_screen_max_chars`) withholds the answer: it is never sent unscreened. A
-withheld answer has no text and no citations, its outcome is `no_answer`, its coverage
+withheld answer has no text, citations or charts, its outcome is `no_answer`, its coverage
 counts `withheld.screen` and names nothing, and `loom.done` and the `assistant.ask`
 answer carry `screen_withheld` (`block` or `unavailable`). The chat app then tells the
 asker, in a private note, that the screen held the answer back. Health shows

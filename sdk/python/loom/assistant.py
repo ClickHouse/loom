@@ -295,8 +295,8 @@ class AssistantAnswer:
 
     `screen_withheld`: why the outbound screen withheld an answer written for an audience
     wider than its asker, `block` (it held what the org keeps out of shared conversations)
-    or `unavailable` (the screen could not run), with no text and no citation; '' when it
-    did not, and from an older server."""
+    or `unavailable` (the screen could not run), with no text, citation or chart; '' when
+    it did not, and from an older server."""
 
     text: str
     run_id: str

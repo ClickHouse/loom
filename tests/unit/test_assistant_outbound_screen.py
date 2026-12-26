@@ -5,7 +5,8 @@ while its ledger row keeps what it searched, one set to redact masks it in every
 sent, what a destination shows of a citation, the searches the answer lists and the names
 its coverage shows are screened with it, a citation whose address holds a term or an
 email address is left out with its marker while a long id in its link is no phone number,
-and a screen that cannot run withholds. The same answer to its asker alone streams as
+a chart whose title, columns or values hold a term is left out whole while the titles of
+the charts the answer left out are masked, and a screen that cannot run withholds. The same answer to its asker alone streams as
 before."""
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from typing import Any
 import pytest
 
 from server.assistant.app import ledger_facts, runtime
+from server.assistant.app.charts import CHART_TOOL
 from server.assistant.domain.answer_set import AnswerSet
 from server.auth import reach
 from server.knowledge.app import outbound_screen
@@ -29,7 +31,9 @@ from tests.unit._assistant_script import (
     Turn,
     run_answer,
 )
+from tests.unit.test_assistant_chart_loop import _live_call
 from tests.unit.test_assistant_citation_fields import CITED, HIT
+from tests.unit.test_assistant_live_tools import LIVE, OFFERED, STATUS
 from tests.unit.test_assistant_sink import ANSWER, GROUP, QUESTION, SEARCH, _search
 
 TERM = "Fridays"
@@ -53,6 +57,7 @@ def _answer(
     tools_answer: Any = None,
     enabled: bool = True,
     calls: Sequence[tuple[str, Mapping[str, Any]]] = (),
+    **run: Any,
 ) -> tuple[runtime.Answer, list[Any]]:
     outbound_screen.reset_for_tests()
     return run_answer(
@@ -64,8 +69,9 @@ def _answer(
         answer_reach=reach.Reach(org=ORG, audience=reach.parse_audience(audience))
         if audience
         else None,
-        live=True,
+        progress=True,
         outbound_screen_enabled=enabled,
+        **run,
     )
 
 
@@ -235,6 +241,49 @@ def test_an_answers_namespace_holding_a_term_is_masked_in_all_but_its_echo(
     cited = next(e for e in events if isinstance(e, dict) and e.get("object") == "loom.citations")
     assert cited.pop("namespaces_read") == [NAMESPACE]
     assert "acme" not in json.dumps(cited)
+
+
+# Two live calls, the first's rows holding the term; a chart of each, and a third past the
+# answer's two, left out with its title.
+TERM_ROWS = _live_call("c1", "T-1", [{"label": "falcon", "value": 1}])
+OTHER_ROWS = _live_call("c2", "T-2", [{"label": "hawk", "value": 2}])
+BAR = {"mark": "bar", "x": "label", "y": "value"}
+CHART_CALLS = [
+    (LIVE, {"calls": [{"op": STATUS, "params": {"ticket": t}} for t in ("T-1", "T-2")]}),
+    (CHART_TOOL, {**BAR, "receipt": OTHER_ROWS["receipt"]["digest"], "title": "Hawk"}),
+    (CHART_TOOL, {**BAR, "receipt": TERM_ROWS["receipt"]["digest"], "title": "Values"}),
+    (CHART_TOOL, {**BAR, "receipt": TERM_ROWS["receipt"]["digest"], "title": "Falcon backlog"}),
+]
+
+
+def _live(name: str, arguments: dict[str, Any]) -> Any:
+    if name == LIVE:
+        return {"request_id": "r", "calls": [TERM_ROWS, OTHER_ROWS], "audience": GROUP}
+    return _search(GROUP)(name, arguments)
+
+
+@pytest.mark.parametrize("action", ["redact", "block"])
+def test_a_chart_holding_a_term_is_left_out_and_a_dropped_charts_title_is_masked(
+    monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    _terms(monkeypatch, action, "falcon")
+    alone, _ = _answer(
+        monkeypatch, tools_answer=_live, calls=CHART_CALLS, enabled=False, reads=OFFERED
+    )
+    assert [c.title for c in alone.charts] == ["Hawk", "Values"]
+    assert [d.title for d in alone.charts_dropped] == ["Falcon backlog"]
+    answer, events = _answer(monkeypatch, tools_answer=_live, calls=CHART_CALLS, reads=OFFERED)
+    charts = [e["chart"] for e in events if isinstance(e, dict) and e.get("object") == "loom.chart"]
+    (checked,) = [e for e in events if isinstance(e, dict) and e.get("object") == "loom.citations"]
+    if action == "block":
+        assert answer.charts == answer.charts_dropped == [] and charts == []
+        assert checked["charts_dropped"] == []
+    else:
+        assert [c.title for c in answer.charts] == [c["title"] for c in charts] == ["Hawk"]
+        assert checked["charts_dropped"] == [
+            {"title": "[removed: term] backlog", "reason": "too_many_charts"}
+        ]
+    assert "falcon" not in json.dumps(events).lower()
 
 
 def test_a_withheld_answers_ledger_row_keeps_what_it_searched(

@@ -1095,15 +1095,18 @@ _COVERAGE_NAMES: Final[dict[str, Any]] = {
 async def _screened(ticket: Ticket, answer: Answer, held: _HeldFrames) -> list[bytes]:
     """The frames of an answer held for an audience wider than its asker, once the outbound
     screen ran over its text, the searches and names it lists, what a destination shows
-    of each citation (`_SHOWN_FIELDS`, its addresses apart: `_ADDRESS_FIELDS`) and the
-    names its coverage shows (`_COVERAGE_NAMES`). Under `pass` or `redact`, each as
-    screened, less a citation whose address the screen masked, which is left out with its
-    marker. Under `block` or `unavailable`, no text, citation, name or search, and a
-    coverage that counts the withhold alone: the answer is withheld (`withheld.screen`,
-    `screen_withheld`) and claims nothing, so its outcome is `no_answer`. Either way the
-    calls it did not send are labelled by their ops' fixed words, as its steps are
-    (`unnamed`). The echo of what it read (`read_echo`) is not screened: a host compares
-    it with what it asked for, and a masked name would fail that check."""
+    of each citation (`_SHOWN_FIELDS`, its addresses apart: `_ADDRESS_FIELDS`), the names
+    its coverage shows (`_COVERAGE_NAMES`), its charts (`_chart_shown`) and the titles of
+    those it left out. Under `pass` or `redact`, each as screened, less a citation whose
+    address the screen masked, which is left out with its marker, and a chart it masked
+    anything in, which is left out whole: a partly masked chart would plot values its
+    result does not hold. Under `block` or `unavailable`, no text, citation, chart, name
+    or search, and a coverage that counts the withhold alone: the answer is withheld
+    (`withheld.screen`, `screen_withheld`) and claims nothing, so its outcome is
+    `no_answer`. Either way the calls it did not send are labelled by their ops' fixed
+    words, as its steps are (`unnamed`). The echo of what it read (`read_echo`) is not
+    screened: a host compares it with what it asked for, and a masked name would fail
+    that check."""
     answer.not_checked = [
         AssistantNotChecked(op=n.op, label=LABEL_BY_OP.get(n.op, n.label))
         for n in answer.not_checked
@@ -1115,6 +1118,8 @@ async def _screened(ticket: Ticket, answer: Answer, held: _HeldFrames) -> list[b
         "unknown_names": answer.unknown_names,
         "citations": [c.model_dump(include=_SHOWN_FIELDS) for c in answer.citations],
         "coverage": coverage.model_dump(include=_COVERAGE_NAMES) if coverage else {},
+        "charts": [_chart_shown(c) for c in answer.charts],
+        "charts_dropped": [d.title for d in answer.charts_dropped],
     }
     addresses = [c.model_dump(include=_ADDRESS_FIELDS) for c in answer.citations]
     # The stream can run in another task than its request: its ledger row takes the notes.
@@ -1125,6 +1130,7 @@ async def _screened(ticket: Ticket, answer: Answer, held: _HeldFrames) -> list[b
     if out.verdict == "block" or out.verdict == "unavailable":
         answer.text, answer.citations = [], []
         answer.unknown_names, answer.searched = [], []
+        answer.charts, answer.charts_dropped = [], []
         answer.support, answer.screen_withheld = NONE, out.verdict
         withheld = Coverage(complete=True, summary="")
         coverage_withhold(withheld, "screen", 1)
@@ -1146,7 +1152,24 @@ async def _screened(ticket: Ticket, answer: Answer, held: _HeldFrames) -> list[b
     answer.searched, answer.unknown_names = screened["searched"], screened["unknown_names"]
     if coverage is not None:
         answer.coverage = _overlaid(coverage, screened["coverage"])
+    answer.charts = [
+        c
+        for c, was, now in zip(answer.charts, shown["charts"], screened["charts"], strict=True)
+        if now == was
+    ]
+    answer.charts_dropped = [
+        d.model_copy(update={"title": title})
+        for d, title in zip(answer.charts_dropped, screened["charts_dropped"], strict=True)
+    ]
     return held.released(text)
+
+
+def _chart_shown(chart: AssistantChart) -> dict[str, Any]:
+    """What a destination shows of `chart`, which the outbound screen reads with its answer:
+    its title, its columns and the values its spec plots (`charts.vega_lite`), not the
+    spec's fixed words."""
+    shown = chart.model_dump(include={"title", "x", "y", "color"})
+    return {**shown, "values": chart.spec["data"]["values"]}
 
 
 def _strings(value: Any) -> Iterator[str]:
