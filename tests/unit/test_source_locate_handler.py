@@ -972,24 +972,35 @@ def test_a_copy_no_worker_verified_in_time_answers_withheld(stores: Stores) -> N
 
 
 def test_a_withheld_copy_is_named_only_at_an_address_its_entry_gives(stores: Stores) -> None:
-    """A copy no reader is served, its worker's last verified turn older than the bound,
-    is not found by its stored link: a link names only what a read serves. Named by its
-    address it answers `withheld`; once its worker verified the source, its link finds it."""
+    """A live copy no reader is served, its worker's last verified turn older than the
+    bound, is not found by its stored link: a link names only what a read serves. Named by
+    its address it answers `withheld`; once its worker verified the source, its link finds
+    it. A retired copy found by its link answers `retired` whatever the bound, and reads no
+    stamp, so unread stamps leave it answered while the live copy's link answers 503."""
     stores.sources = [WIKI, TASKS]
-    copy_a = assigned_uri(TASKS_ID, "doc-a")
+    copy_a, copy_b = assigned_uri(TASKS_ID, "doc-a"), assigned_uri(TASKS_ID, "doc-b")
+    gone = "https://example.com/page/2"
     tags = ("source:tasks", f"source-id:{TASKS_ID}")
-    stores.heads = {(NS, copy_a): head(link=LINK, tags=tags)}
-    stores.by_link = [(copy_a, LINK)]
+    stores.heads = {
+        (NS, copy_a): head(link=LINK, tags=tags),
+        (NS, copy_b): head(deleted=True, link=gone, tags=tags),
+    }
+    stores.by_link = [(copy_a, LINK), (copy_b, gone)]
+    retired = [("retired", "tasks", copy_b, "")]
     now = datetime.now(UTC)
     stores.stamps = {NS: (SourceStamp(TASKS_ID, now - timedelta(days=2)),)}
-    by_link, by_address = locate(LINK, copy_a)
+    by_link, by_address, by_gone = locate(LINK, copy_a, gone)
     assert by_link["matches"] == [] and by_link["unrecognised"]["message"] == UNRECOGNISED_WORDS
     assert states(by_address) == [("withheld", "tasks", copy_a, "unverified_copy")]
+    assert states(by_gone) == retired
     stores.stamps = {NS: (SourceStamp(TASKS_ID, now),)}
-    [verified] = locate(LINK)
-    assert states(verified) == [("indexed", "tasks", copy_a, "")]
-    # Stamps that cannot be read name no copy by its link: the call answers 503.
+    verified, verified_gone = locate(LINK, gone)
+    assert (states(verified), states(verified_gone)) == (
+        [("indexed", "tasks", copy_a, "")],
+        retired,
+    )
     stores.fail = "stamps"
+    assert states(locate(gone)[0]) == retired
     with pytest.raises(BackendUnavailableError):
         locate(LINK)
 

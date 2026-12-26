@@ -400,11 +400,16 @@ async def uris_by_link(
     takes no other link's rows. `tag`, a source's `source:` tag, holds the read to that
     source's documents, so no other source's rows take the bound. Read with no FINAL,
     superseded versions included, so a retired document's link is found too: the caller
-    confirms each address by its head and judges the head's label. Each row is read under
-    the request's label condition over the namespace's own rows (`without_shadows`): a row
-    whose removal lapsed for the caller is not read, so it takes no row of a link's bound,
-    and no row of the derived shadow is read. The links are bound a part that fits one
-    value at a time (`ch_params.chunks`), a statement each."""
+    confirms each address by its head and judges the head's label and withhold. Each row is
+    read under the request's label condition over the namespace's own rows
+    (`without_shadows`): a row whose removal lapsed for the caller is not read, and no row
+    of the derived shadow is read. With no FINAL the condition judges each stored version,
+    not the head: the table is partitioned by month and no merge crosses a partition, so
+    an earlier version of a document whose newest row carries an entry it lacks stays
+    readable. That version, like a document the withhold bound leaves out, can take a row
+    of a link's bound, which the caller's `more` then counts, though the caller names
+    neither. The links are bound a part that fits one value at a time
+    (`ch_params.chunks`), a statement each."""
     out: list[tuple[str, str]] = []
     own = label_scope.without_shadows(await label_scope.scope(org, [namespace]))
     for part in ch_params.chunks(sorted(set(links))):

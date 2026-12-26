@@ -430,14 +430,21 @@ in this order:
    mirror's copies, each in address order. Such a match stands while its newest row,
    deleted or not, still stores the link.
 
-The namespace's documents answer the caller as any read of the namespace serves them. The
-stored-link read takes the request's label condition over the namespace's own rows, so a
-row whose removal lapsed for the caller takes no place in the bound, and a document whose
-newest row the condition hides answers as an address that holds nothing
-(`documents.label_hidden`), as `knowledge.get` answers it
-([reading labelled rows](labels.md#reading-labelled-rows)). A document the withhold bound
-leaves out is not found by its stored link: it answers `withheld` only at an address its
-entry gives, by a link form, a link pattern or the address itself.
+Locate reads the namespace's own rows, never its derived shadow, and serves the caller
+only what a read of those rows serves it. The stored-link read takes the request's label
+condition over them, and a document whose newest row the condition hides answers as an
+address that holds nothing (`documents.label_hidden`), as `knowledge.get` answers it
+([reading labelled rows](labels.md#reading-labelled-rows)). A live document the withhold
+bound leaves out is not found by its stored link: it answers `withheld` only at an address
+its entry gives, by a link form, a link pattern or the address itself. A retired document
+answers `retired` either way.
+
+The stored-link read has no `FINAL`, so a retired document's link is found, and its label
+condition judges each stored version rather than the head. `loom.documents` is partitioned
+by month and no merge crosses a partition, so an earlier version of a document whose
+newest row carries a removal entry it lacks stays readable. Such a version, and a document
+the withhold bound leaves out, can take a place in the bound of 17 rows and set `more`,
+though the answer names neither.
 
 Each address answers the first state that holds:
 
