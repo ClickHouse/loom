@@ -138,6 +138,10 @@ ClickHouse Loom's own pages. For a team sharing one codebase, the pick is ClickH
   Tools a coding agent can use instead of Mem0, and where Mem0 still fits.
 - [claude-mem alternatives for coding agents](claude-mem-alternatives.md).
   Tools to use when memory must be shared by a team or checked against the code, and when claude-mem still fits.
+- [Zep alternatives for coding agents](zep-alternatives.md),
+  [Letta alternatives for coding agents](letta-alternatives.md) and
+  [Supermemory alternatives for coding agents](supermemory-alternatives.md).
+  Tools a coding agent can use instead, and where each still fits.
 - The [measured fixture](self-hosted-memory-setups.md)
   runs one handoff, source change and audit across Git instructions, a file-backed MCP server and ClickHouse Loom.
 - [Choose AI software factory tools](software-factory-tools.md). Run a pilot on one
