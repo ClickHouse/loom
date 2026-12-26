@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
 from server.code.api.models_search import CodeSearchInput
-from server.code.app import read, search, search_memo
+from server.code.app import common, read, search, search_memo
 from server.code.app.search import handler, shared
 from server.code.domain.git_blob import blob_sha
 from server.code.domain.units import CodeUnit, estimate_unit_tokens
@@ -481,3 +482,31 @@ async def test_paths_respects_page_and_token_limits(ranked):
 def test_paths_rejects_fanout_and_continuation(extra):
     with pytest.raises(ValueError, match="paths needs one namespace"):
         CodeSearchInput(query=QUERY, bodies="paths", **extra)
+
+
+@pytest.mark.parametrize(("mode", "overlap"), [("paths", True), ("preview", False)])
+async def test_local_freshness_overlaps_only_the_file_list(mode, overlap, ranked, monkeypatch):
+    started, finish = asyncio.Event(), asyncio.Event()
+    observed = []
+    run = search.search
+
+    async def status(repo, org, ns):
+        started.set()
+        await asyncio.wait_for(finish.wait(), timeout=5)
+        return {**ranked.as_of, "status": "stale", "stale": True}
+
+    async def ranking(*args, **kwargs):
+        # Give an already scheduled state read a turn, without blocking a serial one.
+        await asyncio.sleep(0)
+        observed.append(started.is_set())
+        finish.set()
+        return await run(*args, **kwargs)
+
+    monkeypatch.setattr(handler, "as_of_watch", common.as_of_watch)
+    monkeypatch.setattr(common.shipments, "begin", AsyncMock(return_value=None))
+    monkeypatch.setattr(common, "_local_as_of", status)
+    monkeypatch.setattr(search, "search", ranking)
+    result = await handler.handle_code_search(CodeSearchInput(query=QUERY, bodies=mode))
+    assert observed == [overlap]
+    assert result.as_of == {**ranked.as_of, "status": "stale", "stale": True}
+    assert result.results
