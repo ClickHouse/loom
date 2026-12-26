@@ -3137,6 +3137,12 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "keyed revision replay": lambda c: history.revision_by_client_op(_HEAD, "key-1", since=0, ch=c),  # type: ignore[arg-type]
+    # The stored versions a namespace restore matches its payload rows to.
+    "restored versions": lambda c: history.find_history_targets(
+        "acme",
+        [("00000000-0000-0000-0000-000000000001", 7)],
+        ch=c,  # type: ignore[arg-type]
+    ),
     "live source head": lambda c: live_sources.head("acme", "team", "events", ch=c),  # type: ignore[arg-type]
     "live source count": lambda c: live_sources.count_namespace("acme", "team", ch=c),  # type: ignore[arg-type]
     # The hosts the outbound host check lists for an org's live calls.

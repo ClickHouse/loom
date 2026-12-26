@@ -74,7 +74,7 @@ async def test_the_plan_reads_versions_up_to_the_end_of_the_microsecond_asked(
     out = await handler.handle_namespace_rollback(
         NamespaceRollbackInput(org="o", namespace="n", as_of=as_of)
     )
-    assert thresholds == [out.version_at]
+    assert thresholds == [out.version_at] * 2  # the namespace and its derived shadow
     assert stamped <= out.version_at < stamped + 1_000
 
 
@@ -256,7 +256,9 @@ async def test_the_answer_counts_what_was_applied(monkeypatch: pytest.MonkeyPatc
     async def _earliest(*_a: object, **_k: object) -> int:
         return 1
 
-    async def _rows(*_a: object, **_k: object) -> list:
+    async def _rows(org: str, namespace: str, *_a: object, **_k: object) -> list:
+        if namespace != "n":
+            return []
         return [_r("kept", now=300, at=200), _r("erased", now=300, at=200)]
 
     async def _apply(*_a: object, applied: memory_rollback.Applied, **_k: object) -> None:
@@ -334,8 +336,8 @@ async def test_a_rollback_a_503_cuts_off_is_audited_with_what_landed(
     async def _earliest(*_a: object, **_k: object) -> int:
         return 1
 
-    async def _rows(*_a: object, **_k: object) -> list:
-        return [_r("a", now=300, at=200), _r("b", now=300, at=200)]
+    async def _rows(org: str, namespace: str, *_a: object, **_k: object) -> list:
+        return [_r("a", now=300, at=200), _r("b", now=300, at=200)] if namespace == "n" else []
 
     async def _apply(*_a: object, applied: memory_rollback.Applied, **_k: object) -> None:
         applied.reinstated += 1  # the first batch landed
@@ -401,7 +403,7 @@ async def test_the_plan_is_read_after_the_namespace_is_published(
             NamespaceRollbackInput(org="o", namespace="n", as_of=datetime.now(UTC), dry_run=dry_run)
         )
     owed = pg_memory.MEMORY_ROW if dry_run else pg_memory.SEARCHED
-    assert order == [f"admit ['n'] owed={owed}", "earliest"]
+    assert order == [f"admit ['n', 'n~derived'] owed={owed}", "earliest"]
 
 
 # ------------------------------------------------- a required regression suite
@@ -509,8 +511,8 @@ def _rollback(monkeypatch: pytest.MonkeyPatch, rows: list[dict], ch: object = No
     async def _earliest(*_a: object, **_k: object) -> int:
         return 1
 
-    async def _rows(*_a: object, **_k: object) -> list:
-        return rows
+    async def _rows(org: str, namespace: str, *_a: object, **_k: object) -> list:
+        return rows if namespace == "n" else []  # the derived shadow holds no change
 
     audited: list[dict] = []
 
@@ -765,3 +767,50 @@ async def test_a_refusal_at_a_later_batch_is_audited_with_what_landed(
     assert refused.value.hash_read == ChecksRequiredError.ROLLED_BACK_ROW_READ
     assert sorted(inserted) == keys[:_INSERT_BATCH]
     assert [(a["reinstate"], a["completed"]) for a in audited] == [(_INSERT_BATCH, False)]
+
+
+async def test_the_derived_shadow_is_rolled_back_by_its_own_history(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A labelled or kept version is stored in the namespace's derived shadow: the rollback
+    plans it from the shadow's history and applies it there, so it comes back with the
+    entries it carried, within the one bound of `max_keys` the namespace's keys share."""
+    from server.identity.api.models import NamespaceRollbackInput
+    from server.identity.app import namespace_rollback as handler
+    from server.memory.app import namespace_rollback as memory_rollback
+
+    changes = {
+        "n": [_r("plain", now=300, at=200)],
+        "n~derived": [_r("kept", now=300, at=200), _r("labelled", now=300, at=0)],
+    }
+    limits: list[tuple[str, int]] = []
+
+    async def _rows(org: str, namespace: str, *_a: object, limit: int, **_k: object) -> list:
+        limits.append((namespace, limit))
+        return changes[namespace]
+
+    applied_to: list[tuple[str, list[str]]] = []
+
+    async def _apply(
+        org: str, namespace: str, plan: object, *, applied: memory_rollback.Applied, **_k: object
+    ) -> None:
+        actions = plan.reinstate + plan.remove  # type: ignore[attr-defined]
+        applied_to.append((namespace, [a.memory_key for a in actions]))
+        applied.reinstated += len(plan.reinstate)  # type: ignore[attr-defined]
+
+    async def _no_hold(*_a: object, **_k: object) -> list:
+        return []
+
+    audited = _rollback(monkeypatch, [])
+    monkeypatch.setattr(memory_rollback, "change_rows", _rows)
+    monkeypatch.setattr(memory_rollback, "apply_rollback", _apply)
+    monkeypatch.setattr(memory_rollback, "held_by_suite", _no_hold)
+    out = await handler.handle_namespace_rollback(
+        NamespaceRollbackInput(
+            org="o", namespace="n", as_of=datetime.now(UTC), max_keys=2, dry_run=False
+        )
+    )
+    assert limits == [("n", 2), ("n~derived", 1)]
+    assert applied_to == [("n", ["plain"]), ("n~derived", ["kept"])]
+    assert (out.reinstate, out.remove, out.truncated) == (2, 0, True)
+    assert audited[0]["reinstate"] == 2

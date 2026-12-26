@@ -758,6 +758,39 @@ async def _attributed(ctx: WriteContext, label: LabelSet, found: rules.ItemEvide
     return await _settled_label(ctx, label, resolved)
 
 
+async def restore_evidence(ctx: WriteContext) -> rules.ItemEvidence:
+    """The per-item reads that settle the rows a restore writes as its caller's content,
+    which Loom could not verify: those a write of content into the target reads
+    (`_evidence`), read once for the whole restore. None for a write with auth off. 503
+    `derivation_pending` when a record or the label state cannot be read."""
+    p = ctx.principal
+    if p is None:
+        return rules.ItemEvidence()
+    try:
+        _, _, found = await _evidence(ctx, p, Declared(), items=True)
+    except (run_reads.RunReadsUnavailable, LabelStateUnavailable) as e:
+        raise DerivationPendingError(DERIVATION_PENDING_TEXT) from e
+    return found
+
+
+async def restored_label(ctx: WriteContext, label: LabelSet, found: rules.ItemEvidence) -> LabelSet:
+    """`label`, a restored row's entries and removals, settled by the restore's per-item
+    reads `found` (`restore_evidence`) as a write's label is (`_attributed`): carrying
+    their items, kept or withheld, or refused 422 `per_item_label_over_limit`."""
+    return await _attributed(ctx, label, found)
+
+
+def kept_for_writer(ctx: WriteContext, entry: str) -> bool:
+    """Whether the kept entry `entry` keeps a row for the write's own writer: the person its
+    request reads as, or its writer identity. Every entry with auth off, which has one
+    user."""
+    if ctx.auth is None:
+        return True
+    who = label_scope.person_of(entry)
+    person = run_reads.person_read_as(ctx.auth).lower()
+    return (bool(person) and who == person) or who == _writer_identity(ctx).lower()
+
+
 async def resolve_outcome(
     ctx: WriteContext,
     ev: rules.ItemEvidence,

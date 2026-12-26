@@ -4,18 +4,22 @@ import { TextField } from "@clickhouse/click-ui/TextField";
 import {
   type ChecksHeld,
   REEMBED_LIMIT,
+  type RestoreCounts,
   SWEEP_LIMIT,
+  type SnapshotLeftOut,
   expireAdapterFacts,
   reembedMemories,
   restoreNamespace,
+  restoredTag,
   rollbackNamespace,
   snapshotNamespace,
   sweepExpired,
 } from "../../api/maintenance";
-import { useIdentity } from "../../lib/state";
+import { memories } from "../../lib/bulkChangeWords";
+import { useIdentity, useStore } from "../../lib/state";
 import { docsUrl } from "../../lib/docsLinks";
 import { saveJson } from "../../lib/download";
-import { listTimeTitle } from "../../lib/format";
+import { fmtInt, listTimeTitle } from "../../lib/format";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { countRestingOn, rollbackAdds } from "../../lib/upstream";
 import { toast, toastError } from "../../components/Toast";
@@ -39,6 +43,11 @@ export function RepairsPanel({ unavailable = null }: { unavailable?: string | nu
   // What the last rollback preview said a required regression suite holds; null when none.
   const [held, setHeld] = useState<{ entries: ChecksHeld[]; total: number } | null>(null);
   const restoreInput = useRef<HTMLInputElement>(null);
+  // What the last download left out of its file, and what the last restore wrote as the
+  // person's own content: both stay on the page, as the file holds neither.
+  const [leftOut, setLeftOut] = useState<SnapshotLeftOut | null>(null);
+  const [restored, setRestored] = useState<{ counts: RestoreCounts; tag: string } | null>(null);
+  const navigate = useStore((s) => s.navigate);
 
   const run = async (work: () => Promise<unknown>) => {
     setBusy(true);
@@ -152,7 +161,10 @@ export function RepairsPanel({ unavailable = null }: { unavailable?: string | nu
 
   const download = () =>
     run(async () => {
-      saveJson(await snapshotNamespace(identity), `${identity.namespace}-snapshot.json`);
+      setLeftOut(null);
+      const snapshot = await snapshotNamespace(identity);
+      saveJson(snapshot.payload, `${identity.namespace}-snapshot.json`);
+      setLeftOut(snapshot.leftOut);
     });
 
   const restore = (file: File) =>
@@ -165,11 +177,17 @@ export function RepairsPanel({ unavailable = null }: { unavailable?: string | nu
         danger: true,
       });
       if (!ok) return;
+      setRestored(null);
       const r = await restoreNamespace(identity.org, identity.namespace, payload);
       if (!r.restored) return toast("This snapshot was already restored here", "info");
+      if (r.counts.written_as_content || r.counts.skipped_foreign_person) {
+        setRestored({ counts: r.counts, tag: restoredTag(r.snapshot_id ?? "") });
+      }
       const erased = r.counts.erased_skipped ? `, ${r.counts.erased_skipped} skipped as erased` : "";
-      // `memories` is the file's count; the erased ones in it were not written.
-      toast(`Restored ${r.counts.memories - r.counts.erased_skipped} memories${erased}`, "ok");
+      // `memories` is the file's count; the erased ones in it, and those kept for another
+      // person, were not written.
+      const written = r.counts.memories - r.counts.erased_skipped - (r.counts.skipped_foreign_person ?? 0);
+      toast(`Restored ${written} memories${erased}`, "ok");
     });
 
   return (
@@ -309,6 +327,25 @@ export function RepairsPanel({ unavailable = null }: { unavailable?: string | nu
             }}
           />
         </div>
+        {leftOut && (leftOut.admitted !== 0 || leftOut.kept > 0) && (
+          <p role="status" className="mb-0 mt-3 text-sm">
+            {leftOutText(leftOut, identity.namespace)}
+          </p>
+        )}
+        {restored && (
+          <div role="status" className="mt-3 space-y-1 text-sm">
+            <p className="m-0">{restoredText(restored.counts)}</p>
+            {(restored.counts.kept ?? 0) + (restored.counts.labelled ?? 0) > 0 && (
+              <Button
+                type="secondary"
+                htmlType="button"
+                onClick={() => navigate("memories", { query: { tag: restored.tag } })}
+              >
+                Show them in Memories
+              </Button>
+            )}
+          </div>
+        )}
       </Panel>
     </div>
   );
@@ -332,6 +369,39 @@ function restoreWarning(payload: unknown, here: { org: string; namespace: string
     return `${taken} It is a snapshot of ${name}: its memories are written here, and its members get the grants they had there.`;
   }
   return `${taken} Its memories replace their current versions here, deleted ones come back, and its grants are active again, including any revoked since.`;
+}
+
+/** What a downloaded file leaves out, naming no memory, and the routes that carry it. The
+ *  two counts overlap: a memory kept for the person is one they can read. */
+function leftOutText(left: SnapshotLeftOut, namespace: string): string {
+  const admitted = left.admitted === null ? "an unknown number of memories" : memories(left.admitted);
+  return (
+    "The file holds no memory that carries restricted items or is kept for a person: it leaves out " +
+    `${admitted} of them that you can read, and ${memories(left.kept)} kept for a person. They stay in ` +
+    `${namespace}: they are not in the file, and restoring it does not bring them back. ` +
+    "`loom call namespace.snapshot` with `include_per_item` carries the ones you can read with their " +
+    "entries, within the collection's bulk_per_item limit; the deployment's backup carries all of them."
+  );
+}
+
+/** What a restore wrote as the person's own content, naming no memory, and the routes that
+ *  carry it further. */
+function restoredText(counts: RestoreCounts): string {
+  const parts: string[] = [];
+  const written = counts.written_as_content ?? 0;
+  if (written > 0) {
+    parts.push(
+      `${memories(written)} in the file could not be verified and ${written === 1 ? "was" : "were"} written as your content: ` +
+        `${fmtInt(counts.kept ?? 0)} kept in your own scope and ${fmtInt(counts.labelled ?? 0)} labelled with ` +
+        "restricted items. For a deleted namespace, the deployment's backup holds its memories with " +
+        "their entries.",
+    );
+  }
+  const foreign = counts.skipped_foreign_person ?? 0;
+  if (foreign > 0) {
+    parts.push(`${memories(foreign)} kept for another person ${foreign === 1 ? "was" : "were"} not written.`);
+  }
+  return parts.join(" ");
 }
 
 /** One held memory: its key, the suite and revision that hold it, the state of its checks

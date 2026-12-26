@@ -72,10 +72,7 @@ async def check(org: str, items: Sequence[ItemRef]) -> ItemsChecked | None:
         by_mirror[item.mirror].append(item)
     if not by_mirror:
         return ItemsChecked(frozenset())
-    # Which namespace's reach an item is checked against decides access: a decision read.
-    with ch.decision_reads(), ch.sequential_reads():
-        named = await mirrors_repo.owners_of([(org, m) for m in by_mirror], live_only=True)
-    owners = {mirror: namespace for (_, mirror), namespace in named.items()}
+    owners = await collections_of(org, by_mirror)
     names = sorted(set(owners.values()))
     reach = await bounded_gather(REACH_CHECKS_AT_ONCE, (authz.row_reach(org, n) for n in names))
     if None in reach:
@@ -100,6 +97,18 @@ async def check(org: str, items: Sequence[ItemRef]) -> ItemsChecked | None:
     )
     clamped = frozenset(i for i in admitted if owners[i.mirror] in refused)
     return ItemsChecked(frozenset(admitted) - clamped, clamped)
+
+
+async def collections_of(org: str, mirrors: Iterable[str]) -> dict[str, str]:
+    """The namespace each live mirror of `mirrors` copies: the one an item of it is checked
+    against, and whose per-item limits bound a read of it. A mirror no live registration
+    names is left out."""
+    # Which namespace's reach an item is checked against decides access: a decision read.
+    with ch.decision_reads(), ch.sequential_reads():
+        named = await mirrors_repo.owners_of(
+            [(org, m) for m in sorted(set(mirrors))], live_only=True
+        )
+    return {mirror: namespace for (_, mirror), namespace in named.items()}
 
 
 # One item's list and the (mirror, source id) whose group evidence it reads.

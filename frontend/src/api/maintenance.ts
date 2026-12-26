@@ -273,9 +273,52 @@ export async function rollbackNamespace(id: Scope, asOf: string, dryRun: boolean
   return post("/v1/namespace.rollback", { org: id.org, namespace: id.namespace, as_of: asOf, dry_run: dryRun });
 }
 
-/** POST /v1/namespace.snapshot: the namespace's curated state as one JSON payload. */
-export async function snapshotNamespace(id: Scope): Promise<Record<string, unknown>> {
-  return post("/v1/namespace.snapshot", { org: id.org, namespace: id.namespace });
+/** What a snapshot's answer counts of the rows its file leaves out, naming none: those
+ *  carrying restricted items that the person's access admits (null when the server could
+ *  not count them, or a server a release behind counted nothing), and those kept for a
+ *  person. */
+export interface SnapshotLeftOut {
+  admitted: number | null;
+  kept: number;
+}
+
+/** POST /v1/namespace.snapshot with no per-item rows (`include_per_item: false`): a file
+ *  holds no row carrying a restricted item, the person's own included. Answers the payload
+ *  to save, without what the answer counts (`applied`, `kept_left_out`), and those counts. */
+export async function snapshotNamespace(
+  id: Scope,
+): Promise<{ payload: Record<string, unknown>; leftOut: SnapshotLeftOut }> {
+  const answer = await post<Record<string, unknown>>("/v1/namespace.snapshot", {
+    org: id.org,
+    namespace: id.namespace,
+    include_per_item: false,
+  });
+  const { applied, kept_left_out: kept, ...payload } = answer;
+  const entry = (Array.isArray(applied) ? applied : []).find(
+    (a): a is { left_out?: unknown } =>
+      typeof a === "object" && a !== null && (a as { field?: unknown }).field === "include_per_item",
+  );
+  return {
+    payload,
+    leftOut: {
+      admitted: typeof entry?.left_out === "number" ? entry.left_out : null,
+      kept: typeof kept === "number" ? kept : 0,
+    },
+  };
+}
+
+/** What a restore counts. Each row is reinstated with the entries Loom verified for it;
+ *  `written_as_content` counts those it could not verify and wrote as the restorer's
+ *  content, `kept` and `labelled` those of them it kept in the restorer's own scope or
+ *  labelled, and `skipped_foreign_person` those it did not write because they hold another
+ *  person's kept entry. A server a release behind sends none of the four. */
+export interface RestoreCounts {
+  memories: number;
+  erased_skipped: number;
+  written_as_content?: number;
+  kept?: number;
+  labelled?: number;
+  skipped_foreign_person?: number;
 }
 
 /** POST /v1/namespace.restore: a snapshot payload into `target`. A snapshot already
@@ -284,8 +327,14 @@ export async function restoreNamespace(
   org: string,
   target: string,
   payload: unknown,
-): Promise<{ restored: boolean; counts: { memories: number; erased_skipped: number } }> {
+): Promise<{ restored: boolean; snapshot_id?: string; counts: RestoreCounts }> {
   return post("/v1/namespace.restore", { org, target_namespace: target, payload });
+}
+
+/** The tag a restore gives the rows it wrote as the restorer's content and kept or labelled
+ *  (`snapshot_rows.restored_tag`): the Memories list opens filtered by it. */
+export function restoredTag(snapshotId: string): string {
+  return `restored:${snapshotId}`;
 }
 
 // ===== Projection failures (org admin) =====

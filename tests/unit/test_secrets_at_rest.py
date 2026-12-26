@@ -9,6 +9,7 @@ import ast
 import asyncio
 import base64
 import hashlib
+import hmac
 import importlib
 from collections.abc import Iterator
 from pathlib import Path
@@ -116,6 +117,42 @@ def test_the_previous_root_still_opens_and_reseal_moves_values_to_the_new_one(
     assert unseal("code_repos.token", new) == "s3cret"  # opens with the new root alone
     assert resealed("code_repos.token", "") is None
     assert resealed("code_repos.token", _legacy(b"x", "another").encrypt(b"y").decode()) is None
+
+
+def test_a_tag_verifies_under_its_root_and_the_previous_one_and_nothing_else(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a tag verifies for other data or another purpose, when one made before a
+    rotation stops verifying while the previous root is set, or when one made two rotations
+    ago still verifies."""
+    from server.core.secrets_at_rest import mac, mac_ok
+
+    monkeypatch.setattr(settings, "sealing_secret", "root-one")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
+    tag = mac("namespace-snapshot", '{"a":1}')
+    assert len(tag) == 64 and mac_ok("namespace-snapshot", '{"a":1}', tag)
+    assert not mac_ok("namespace-snapshot", '{"a":2}', tag)
+    assert not mac_ok("other-purpose", '{"a":1}', tag)
+    assert not mac_ok("namespace-snapshot", '{"a":1}', "")
+    # Never the purpose's sealing key: the tag key has a salt of its own.
+    fernet_key = hashlib.sha256(b"loom.namespace-snapshot:root-one").digest()
+    assert tag != hmac.new(fernet_key, b'{"a":1}', hashlib.sha256).hexdigest()
+    monkeypatch.setattr(settings, "sealing_secret", "root-two")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "root-one")
+    assert mac_ok("namespace-snapshot", '{"a":1}', tag)
+    monkeypatch.setattr(settings, "sealing_secret", "root-three")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "root-two")
+    assert not mac_ok("namespace-snapshot", '{"a":1}', tag)
+
+
+def test_no_root_makes_no_tag(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.core.secrets_at_rest import mac, mac_ok
+
+    monkeypatch.setattr(settings, "sealing_secret", "")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
+    with pytest.raises(NoSealingRoot):
+        mac("namespace-snapshot", "x")
+    assert not mac_ok("namespace-snapshot", "x", "0" * 64)
 
 
 def test_a_values_seal_time_is_read_from_its_head_and_a_reseal_keeps_it(
@@ -1343,6 +1380,11 @@ async def test_an_unwrapped_root_that_is_not_there_refuses_and_never_falls_back(
     unknown = _legacy(b"loom.code_repos.token:", "somewhere-else").encrypt(b"y").decode()
     with pytest.raises(SealingUnavailable):
         unseal("code_repos.token", unknown)
+    # A tag is neither made nor read as forged until the root is there.
+    with pytest.raises(SealingUnavailable):
+        secrets_at_rest.mac("namespace-snapshot", "x")
+    with pytest.raises(SealingUnavailable):
+        secrets_at_rest.mac_ok("namespace-snapshot", "x", "0" * 64)
     # A handle still seals and opens under the signing root meanwhile.
     handle = secrets_at_rest.seal_handle("cursor", "c")
     assert secrets_at_rest.open_sealed("cursor", handle) == "c"

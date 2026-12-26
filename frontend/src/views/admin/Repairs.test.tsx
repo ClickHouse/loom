@@ -4,11 +4,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../../api/maintenance";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { toast, toastError } from "../../components/Toast";
+import { saveJson } from "../../lib/download";
 import { useStore } from "../../lib/state";
 import { RepairsPanel } from "./Repairs";
 
 vi.mock("../../components/ConfirmDialog", () => ({ confirmAction: vi.fn(async () => true) }));
 vi.mock("../../components/Toast", () => ({ toast: vi.fn(), toastError: vi.fn(), ToastViewport: () => null }));
+vi.mock("../../lib/download", () => ({ saveJson: vi.fn() }));
 vi.mock("../../api/maintenance", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../api/maintenance")>();
   return {
@@ -24,7 +26,7 @@ vi.mock("../../api/maintenance", async (importOriginal) => {
     reembedMemories: vi.fn(async () => ({ processed: 4, left_out: 0, target_model: "m", next_cursor: null })),
     expireAdapterFacts: vi.fn(async () => ({ expired_triples: 5, expired_triple_memories: 2 })),
     rollbackNamespace: vi.fn(async () => ({ reinstate: 3, remove: 1, truncated: false })),
-    snapshotNamespace: vi.fn(async () => ({ snapshot_id: "s1" })),
+    snapshotNamespace: vi.fn(async () => ({ payload: { snapshot_id: "s1" }, leftOut: { admitted: 0, kept: 0 } })),
     restoreNamespace: vi.fn(async () => ({ restored: true, counts: { memories: 7, erased_skipped: 0 } })),
   };
 });
@@ -407,5 +409,74 @@ describe("RepairsPanel", () => {
     expect(confirmAction).toHaveBeenCalledWith(
       expect.objectContaining({ message: expect.stringContaining("It is a snapshot of globex:") }),
     );
+  });
+
+  it("saves the payload alone and says on the page what the file leaves out", async () => {
+    vi.mocked(api.snapshotNamespace).mockResolvedValueOnce({
+      payload: { snapshot_id: "s1" },
+      leftOut: { admitted: 0, kept: 1 },
+    });
+    render(<RepairsPanel />);
+    await userEvent.click(screen.getByRole("button", { name: "Download snapshot" }));
+    await waitFor(() => expect(saveJson).toHaveBeenCalledWith({ snapshot_id: "s1" }, "team-snapshot.json"));
+    const status = await screen.findByRole("status");
+    expect(status).toHaveTextContent(
+      "The file holds no memory that carries restricted items or is kept for a person: it leaves out 0 memories " +
+        "of them that you can read, and 1 memory kept for a person. They stay in team: they are not in the file, " +
+        "and restoring it does not bring them back.",
+    );
+    expect(status).toHaveTextContent("`loom call namespace.snapshot` with `include_per_item`");
+    expect(status).toHaveTextContent("within the collection's bulk_per_item limit; the deployment's backup");
+  });
+
+  it("says nothing more after a download that left nothing out", async () => {
+    render(<RepairsPanel />);
+    await userEvent.click(screen.getByRole("button", { name: "Download snapshot" }));
+    await waitFor(() => expect(saveJson).toHaveBeenCalled());
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+
+  it("counts the rows a restore wrote as the person's content and opens them in Memories", async () => {
+    vi.mocked(api.restoreNamespace).mockResolvedValueOnce({
+      restored: true,
+      snapshot_id: "s1",
+      counts: {
+        memories: 4,
+        erased_skipped: 0,
+        written_as_content: 3,
+        kept: 1,
+        labelled: 1,
+        skipped_foreign_person: 1,
+      },
+    });
+    const navigate = vi.fn();
+    useStore.setState({ navigate });
+    render(<RepairsPanel />);
+    const file = new File([JSON.stringify({ snapshot_id: "s1" })], "team.json", { type: "application/json" });
+    await userEvent.upload(screen.getByLabelText("Snapshot file"), file);
+    const status = await screen.findByRole("status");
+    expect(status).toHaveTextContent(
+      "3 memories in the file could not be verified and were written as your content: 1 kept in your own scope " +
+        "and 1 labelled with restricted items. For a deleted namespace, the deployment's backup holds its " +
+        "memories with their entries. 1 memory kept for another person was not written.",
+    );
+    // The file's count less the row kept for another person, which was not written.
+    expect(toast).toHaveBeenCalledWith("Restored 3 memories", "ok");
+    await userEvent.click(within(status).getByRole("button", { name: "Show them in Memories" }));
+    expect(navigate).toHaveBeenCalledWith("memories", { query: { tag: "restored:s1" } });
+  });
+
+  it("offers no link when no restored row was kept or labelled", async () => {
+    vi.mocked(api.restoreNamespace).mockResolvedValueOnce({
+      restored: true,
+      snapshot_id: "s1",
+      counts: { memories: 2, erased_skipped: 0, written_as_content: 2 },
+    });
+    render(<RepairsPanel />);
+    const file = new File([JSON.stringify({ snapshot_id: "s1" })], "team.json", { type: "application/json" });
+    await userEvent.upload(screen.getByLabelText("Snapshot file"), file);
+    const status = await screen.findByRole("status");
+    expect(status).toHaveTextContent("0 kept in your own scope and 0 labelled with restricted items");
+    expect(within(status).queryByRole("button")).not.toBeInTheDocument();
   });
 });

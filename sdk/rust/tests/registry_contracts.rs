@@ -14066,6 +14066,26 @@ fn namespace_snapshot() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.snapshot:audience"
     );
+    assert_eq!(
+        encoded["labelled_memories"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "namespace.snapshot:labelled_memories"
+    );
+    assert_eq!(
+        encoded["labelled_memory_count"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "namespace.snapshot:labelled_memory_count"
+    );
+    assert_eq!(
+        encoded["kept_left_out"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "namespace.snapshot:kept_left_out"
+    );
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "namespace.snapshot:applied"
+    );
 }
 #[test]
 fn namespace_restore() {

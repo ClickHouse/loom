@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
+from uuid import UUID
 
 from server.core import label_scope, pg
 from server.core.ch import decision_reads, own_write_reads, sequential_reads
@@ -473,30 +474,85 @@ async def _delivered_traces(
     return {str(r["source_trace"] or "") for r in rows}
 
 
-async def _delivered_target(
-    org: str, memory_id: str, version: int, ch: _CHClient
-) -> HistoryTarget | None:
-    """`find_history_target` over ClickHouse's rows."""
-    cols = (
-        "org, memory_id, namespace, agent, user_id, session_id, memory_key, version, "
-        "toStringCutToZero(content_sha256) AS content_sha256, tags, redacted_at, expires_at, "
-        "source_trace, memory_type, input_namespaces, label_set_id, reach_removed"
-    )
-    at = "org = {org:String} AND memory_id = {mid:UUID} AND version = {v:UInt64}"
-    r = await ch.query_one(
-        f"""
+async def find_history_targets(
+    org: str, pairs: Sequence[tuple[str, int]], *, ch: _CHClient | None = None
+) -> dict[tuple[str, int], HistoryTarget]:
+    """`find_history_target` of many `(memory_id, version)` pairs at once, by pair; a pair
+    no row holds, or whose id is no UUID, is absent. Under the Postgres authority the
+    journal is read first and ClickHouse for the pairs it lacks; under ClickHouse alone
+    with a sequential read. A decision read: a restore takes a matched version's label,
+    and a pair missed would be written under its caller's labels instead."""
+    ch = ch or _default_client()
+    wanted = sorted({(str(m), int(v)) for m, v in pairs if _is_uuid(str(m))})
+    if not wanted:
+        return {}
+    found: dict[tuple[str, int], HistoryTarget] = {}
+    if pg.enabled():
+        for row in await pg_memory.history_targets(org, wanted):
+            found[(str(row["memory_id"]), int(row["version"]))] = HistoryTarget.from_row(row)
+        if left := [p for p in wanted if p not in found]:
+            with decision_reads():
+                found |= await _delivered_targets(org, left, ch)
+        return found
+    with sequential_reads(), decision_reads():
+        return await _delivered_targets(org, wanted, ch)
+
+
+def _is_uuid(value: str) -> bool:
+    try:
+        UUID(value)
+    except ValueError:
+        return False
+    return True
+
+
+# The columns `find_history_target` reads of a version.
+_TARGET_COLS = (
+    "org, memory_id, namespace, agent, user_id, session_id, memory_key, version, "
+    "toStringCutToZero(content_sha256) AS content_sha256, tags, redacted_at, expires_at, "
+    "source_trace, memory_type, input_namespaces, label_set_id, reach_removed"
+)
+
+
+def _target_sql(at: str, limit: str) -> str:
+    """The read of the versions where `at` holds, from both tables, a redacted copy of a
+    version first, cut by `limit`."""
+    return f"""
         SELECT org, toString(memory_id) AS memory_id, namespace, agent, user_id, session_id,
                memory_key, version, content_sha256, tags, redacted_at, expires_at,
                source_trace, memory_type, input_namespaces, label_set_id, reach_removed
         FROM (
-            SELECT {cols} FROM loom.memory_versions WHERE {at}
+            SELECT {_TARGET_COLS} FROM loom.memory_versions WHERE {at}
             UNION ALL
-            SELECT {cols} FROM loom.memory WHERE {at}
+            SELECT {_TARGET_COLS} FROM loom.memory WHERE {at}
         )
         ORDER BY isNotNull(redacted_at) DESC
-        LIMIT 1
-        """,
-        params={"org": org, "mid": memory_id, "v": version},
+        {limit}
+        """
+
+
+async def _delivered_targets(
+    org: str, pairs: Sequence[tuple[str, int]], ch: _CHClient
+) -> dict[tuple[str, int], HistoryTarget]:
+    """`find_history_targets` over ClickHouse's rows, a redacted copy of a version first,
+    as `_delivered_target` reads one."""
+    at = "org = {org:String} AND (memory_id, version) IN {pairs:Array(Tuple(UUID, UInt64))}"
+    rows = await query_all_sliced(
+        ch,
+        _target_sql(at, "LIMIT 1 BY memory_id, version"),
+        {"org": org, "pairs": list(pairs)},
+        "pairs",
+    )
+    return {(str(r["memory_id"]), int(r["version"])): HistoryTarget.from_row(r) for r in rows}
+
+
+async def _delivered_target(
+    org: str, memory_id: str, version: int, ch: _CHClient
+) -> HistoryTarget | None:
+    """`find_history_target` over ClickHouse's rows."""
+    at = "org = {org:String} AND memory_id = {mid:UUID} AND version = {v:UInt64}"
+    r = await ch.query_one(
+        _target_sql(at, "LIMIT 1"), params={"org": org, "mid": memory_id, "v": version}
     )
     return None if r is None else HistoryTarget.from_row(r)
 

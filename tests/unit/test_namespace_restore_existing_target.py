@@ -11,6 +11,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -30,6 +31,8 @@ from server.identity.api.models import (
 from server.identity.app import namespace as h
 from server.identity.app import namespace_snapshot
 from server.identity.app.directory import IdentityDirectory
+from server.memory.app import labels
+from server.memory.domain.labels import ItemEvidence
 from server.operations.base import Role
 
 pytestmark = pytest.mark.usefixtures("no_blacklisted_values")
@@ -108,6 +111,9 @@ def wire(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(authz, "grant_role_for", _grant)
     monkeypatch.setattr(_audit, "emit", _no_audit)
     monkeypatch.setattr(_audit, "emit_strict", _no_audit)
+    # The restorer's run read nothing: a row no stored version or seal verifies is its
+    # content with the payload's namespace entries alone.
+    monkeypatch.setattr(labels, "restore_evidence", AsyncMock(return_value=ItemEvidence()))
     nc.reset()
 
     def _install(row: dict[str, Any] | None, caller: str, role: Role) -> _CH:
@@ -628,7 +634,8 @@ async def test_a_restore_records_itself_after_its_memories_commit(wire, monkeypa
         inp.model_copy(update={"payload": payload})
     )
     assert out.restored is True and out.publication_pending is True
-    counts = {"memories": 1, "types": 0, "grants": 0, "erased_skipped": 0}
+    # No stored version matches the row and it carries no seal: the caller's content.
+    counts = {"memories": 1, "types": 0, "grants": 0, "erased_skipped": 0, "written_as_content": 1}
     assert order == ["memories:1", f"audit:{counts}"]
 
 

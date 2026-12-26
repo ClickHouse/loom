@@ -27,7 +27,7 @@ from server.auth.jwt import AuthInfo
 from server.auth.namespace_labels import NamespaceLabelFacts, ShadowSet, ShadowSets, _OrgState
 from server.core import ch, ch_params, label_scope, per_item_scope, pg, set_ids
 from server.core.label_scope import RETIRED_ITEM, ItemRef, ItemsChecked, LabelScope
-from server.core.per_item_scope import Rows
+from server.core.per_item_scope import BULK_LIMIT, Items, PerItemScope, Rows
 from server.operations.base import Role
 
 ORG = "acme"
@@ -141,6 +141,22 @@ async def test_a_request_checks_and_loads_an_item_once(world: Any) -> None:
     namespace_labels.items_memo.set((world.principal, namespace_labels.ItemMemo()))
     await _read()
     assert len(world.check.asked) == 2
+
+
+async def test_a_check_under_another_per_item_scope_is_not_answered_by_the_requests(
+    world: Any,
+) -> None:
+    """A snapshot checks its caller's items under a scope no collection limit clamps, which
+    its request does not serve: neither scope's answers stand for the other's, and each
+    holds for the rest of the request."""
+    unclamped = PerItemScope(Items.ADMITTED, Rows.ADMITTED)
+    clamped = PerItemScope(Items.ADMITTED, Rows.ADMITTED, clamp=frozenset({BULK_LIMIT}))
+    with per_item_scope.bound(clamped):
+        await _read()
+    with per_item_scope.bound(unclamped):
+        await _read()
+        await _read()
+    assert world.check.asked == [[A, B, C], [A, B, C]]
 
 
 async def test_a_read_with_no_request_memo_keeps_nothing_past_itself(world: Any) -> None:

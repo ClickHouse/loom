@@ -1,6 +1,11 @@
 """The memory side of namespace.rollback: the version-history reads the plan is made from,
 and the writes that apply it (reinstated heads re-emitted through the version-row builder,
-removed keys tombstoned, one stub embedding row per touched key for the embedding worker)."""
+removed keys tombstoned, one stub embedding row per touched key for the embedding worker).
+
+A rollback plans and applies the namespace and its derived shadow alike (`names`), each
+by its own history: a reinstated version is re-emitted with every column it carried, its
+label's entries, items and a person's kept entry included, so it is read by exactly the
+readers it was, and nothing of the caller's reads is added to it."""
 
 from __future__ import annotations
 
@@ -14,7 +19,7 @@ from datetime import datetime
 from typing import Any
 
 import server.memory.store as store
-from server.core import label_scope, pg
+from server.core import label_scope, naming, pg
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError
@@ -35,28 +40,39 @@ log = logging.getLogger(__name__)
 _INSERT_BATCH = 500
 
 
+def names(namespace: str) -> tuple[str, str]:
+    """The names a rollback of `namespace` plans and applies: the namespace, then its
+    derived shadow."""
+    return namespace, naming.shadow_of(namespace)
+
+
 async def wait_published(org: str, namespace: str, *, documents: bool) -> None:
-    """Under Postgres, until ClickHouse holds every memory row the namespace committed,
-    and with `documents` every search document too (503 PROJECTION_BEHIND past the
-    wait): a write answers at its commit, the plan reads ClickHouse's history, and a
-    reinstated stub takes its resolver mark from the vector row it replaces
-    (`store.conflict_marks`)."""
+    """Under Postgres, until ClickHouse holds every memory row the namespace and its
+    derived shadow committed, and with `documents` every search document too (503
+    PROJECTION_BEHIND past the wait): a write answers at its commit, the plan reads
+    ClickHouse's history, and a reinstated stub takes its resolver mark from the vector row
+    it replaces (`store.conflict_marks`)."""
     from server.memory.app.search import pg_validation
 
     owed = pg_memory.SEARCHED if documents else pg_memory.MEMORY_ROW
-    await pg_validation.admit(org, [namespace], owed=owed)
+    await pg_validation.admit(org, list(names(namespace)), owed=owed)
 
 
 async def earliest_version(
     org: str, namespace: str, *, retention_days: int | None, now: datetime, ch: Any
 ) -> int:
-    """Oldest version stamp the history retains for the namespace; 0 when none.
-    `retention_days` and `now` are those of `change_rows`: a version past the window is
-    not read."""
+    """Oldest version stamp the history retains for the namespace or its derived shadow;
+    0 when neither holds one. `retention_days` and `now` are those of `change_rows`: a
+    version past the window is not read."""
+    found = []
     with _history_reads():
-        return await store.earliest_version_in_namespace(
-            org, namespace, retention_days=retention_days, now_s=int(now.timestamp()), ch=ch
-        )
+        for name in names(namespace):
+            found.append(
+                await store.earliest_version_in_namespace(
+                    org, name, retention_days=retention_days, now_s=int(now.timestamp()), ch=ch
+                )
+            )
+    return min((v for v in found if v), default=0)
 
 
 def _history_reads() -> contextlib.AbstractContextManager[None]:
@@ -113,7 +129,8 @@ async def held_by_suite(org: str, namespace: str, plan: svc.RollbackPlan, *, ch:
     if not plan.reinstate:
         return []
     try:
-        cover = await suite_holds.required_cover(org, namespace, ch=ch)
+        # A derived shadow's rows are its namespace's, which its suites cover.
+        cover = await suite_holds.required_cover(org, naming.target_of(namespace), ch=ch)
     except Exception as e:  # noqa: BLE001 — an unread suite must refuse the plan, not pass it
         log.warning("required-suite read failed for %s/%s: %s", org, namespace, error_summary(e))
         raise BackendUnavailableError(suite_gate.SUITES_UNREAD) from None

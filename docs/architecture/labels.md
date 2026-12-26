@@ -1430,8 +1430,7 @@ for every live build to store labelled rows, and a removal for every build to ap
 (503 `rollout_incomplete`). Once the rows are in, the live version of each restored key
 under the other name (the shadow for a row restored into the target, the target for one
 restored into the shadow) is tombstoned (`snapshot_rows.supersede_other_names`), so the
-key has one current version. A restored row keeps the payload's label: the restore adds
-no entry of what its caller read, and writes no incarnation. The payload of a build that
+key has one current version. The restore writes no incarnation. The payload of a build that
 does not run migration 420 has no label fields, and its rows restore plain. Such a build
 ignores the label fields and restores every row into the target unlabelled. So a snapshot
 holds labelled rows only once every live build runs the migration, and one taken since is
@@ -1467,11 +1466,48 @@ destination user the plan maps the person to, and keeps the bot's form only wher
 maps the bot too; a row whose label names a person the plan drops or never planned is left
 behind (`memories_of_dropped_users`), as that person's own rows are.
 
-Neither carries a row whose label carries [per-item entries](#per-item-entries): a payload
-and a bundle carry a label as its entries alone, and the restore or import would serve the
-row by them. A snapshot reads its rows under `per_item_ceiling(Rows.NONE)`, and
-`loom instance export` leaves behind every shadow row whose label set it did not read,
-before the rows, as one that carries no items (`memories_with_items` in the manifest).
+`loom instance export` carries no row whose label carries [per-item
+entries](#per-item-entries): a bundle carries a label as its entries alone, and the import
+would serve the row by them. It leaves behind every shadow row whose label set it did not
+read, before the rows, as one that carries no items (`memories_with_items` in the
+manifest).
+
+A namespace snapshot is a bulk read (`per_item_scope`). It reads the namespace under the
+caller's own item check with no collection limit, and holds apart, in `labelled_memories`,
+each per-item row (one whose label set carries items, or whose label holds a person's kept
+entry) that the request's scope serves: by default the caller's own (its writer actor
+wrote it), with `include_per_item: true` every one read, less another writer's row that
+carries an item of a collection whose `bulk_per_item` refuses the caller, and with
+`false` none (`snapshot_rows.read_namespace`). Each such row carries its items. Every
+row read and not served is counted in the answer's `applied` entry, and `kept_left_out`
+counts the shadow's live kept rows the payload does not hold. The item memo of a request
+is keyed by the per-item scope a check runs under (`namespace_labels.item_view`), so the
+snapshot's unclamped read neither takes nor leaves an answer for the request's own
+reads. The audit tail drops the `knowledge:` references of the subjects it serves
+(`audit_label.without_items`).
+
+Each payload row carries `seal`, an HMAC under a key derived from the deployment's
+sealing root (`secrets_at_rest.mac`), over the row as served, less `seal` and the version
+number, with the payload's org and source namespace (`snapshot_rows.seal_text`).
+`version_text` carries the version exactly, since a JavaScript client rounds a number
+above 2^53. A deployment with no sealing root seals nothing. A restore decides each row's
+label before its first write (`snapshot_rows.restore_plan`):
+
+1. A row whose memory id, version and text match a stored version of the org, in a
+   namespace or shadow whose target the caller administers, takes that version's entries,
+   removals, label set's items and item set id (`store.find_history_targets`). A grant
+   that cannot be read answers 503.
+2. Otherwise a row whose seal verifies under the current or previous root takes its own
+   entries and items, its item set stored before its label set.
+3. Any other row is written as the caller's content, under `labels.one_call`: its
+   namespace entries and removals, its items dropped, settled by the per-item reads of the
+   caller's run as a write's label is (`labels.restored_label`). A kept entry of the
+   caller's own stays and files the row under that person. A row holding another person's
+   kept entry is not written. A kept or labelled row is tagged `restored:<snapshot_id>`.
+
+`namespace.rollback` plans and applies the namespace and its shadow, each by its own
+history and within one `max_keys` bound, so a reinstated version carries the label it was
+stored with and nothing of the caller's reads.
 
 ## Storing a labelled write
 

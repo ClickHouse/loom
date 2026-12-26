@@ -60,13 +60,21 @@ async def _restore(monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]]) 
     held = AsyncMock()
     snapshot = namespace_snapshot.memory_snapshot
     monkeypatch.setattr(snapshot, "without_erased", AsyncMock(return_value=([], 0)))
+    monkeypatch.setattr(
+        snapshot, "restore_plan", AsyncMock(return_value=([], snapshot.RestoreCounts()))
+    )
     monkeypatch.setattr(snapshot, "restore_rows", lambda *a, **k: rows)
     monkeypatch.setattr(snapshot, "checked_rows", lambda r: r)
     monkeypatch.setattr(snapshot, "refuse_held", held)
     monkeypatch.setattr(namespace_snapshot.blacklist_guard, "enforce_rows", AsyncMock())
     monkeypatch.setattr(namespace_snapshot, "writer_actor", lambda *a: "human:x")
     input: Any = SimpleNamespace(
-        org="o", target_namespace="n", rebind_agent=None, payload=SimpleNamespace(memories=[])
+        org="o",
+        target_namespace="n",
+        rebind_agent=None,
+        payload=SimpleNamespace(
+            org="o", source_namespace="s", snapshot_id="x", memories=[], labelled_memories=[]
+        ),
     )
     await namespace_snapshot._restore_payload(input, 0)
     return held

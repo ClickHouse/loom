@@ -230,7 +230,7 @@ async def test_a_namespace_with_rows_snapshots(
         m = by_key[f"k{i + 1}"]
         assert m.value == stored  # the raw column: the stored bytes verbatim
         assert isinstance(m.value_json, str) and json.loads(m.value_json) == obj
-    (memory_sql,) = [s for s in ch.sqls if "FROM loom.memory FINAL" in s]
+    (memory_sql,) = [s for s in ch.sqls if "FROM loom.memory FINAL" in s and "value_json" in s]
     assert "toString(value_json) AS value_json" in memory_sql
     # the payload serialises: value_json is text on the wire
     wire = json.loads(out.model_dump_json())
