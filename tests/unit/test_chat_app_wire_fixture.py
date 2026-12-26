@@ -2,9 +2,10 @@
 
 The chat app's own `tests/test_wire_fixture.py` holds the app and its fake Loom to the
 file: the `identity.members_in` body the app sends and the answer the fake gives, the
-`loom` object of a question read under a group with more namespaces, and what the fake
-echoes of it. This test holds the same file to the server's models, so a field renamed
-or bounded on either side fails here rather than in a deployment.
+`knowledge.catalog` body of a catalogue view and the most namespaces it names past the
+home one, the `loom` object of a question read under a group with more namespaces, and
+what the fake echoes of it. This test holds the same file to the server's models, so a
+field renamed or bounded on either side fails here rather than in a deployment.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from server.identity.api.models_members_in import (
     IdentityMembersInInput,
     IdentityMembersInOutput,
 )
+from server.knowledge.api.models_catalog import CATALOG_NAMESPACES_MAX, KnowledgeCatalogInput
 from server.operations.arguments import IDENTITY_KEYS, TRANSPORT_KEYS, known_fields
 
 WIRE: dict[str, Any] = json.loads(
@@ -39,6 +41,17 @@ def test_the_members_in_body_is_the_op_s_input_with_nothing_ignored() -> None:
     sent = {k: v for k, v in body.items() if k not in TRANSPORT_KEYS}
     assert IdentityMembersInInput.model_validate(sent).model_dump(include=set(sent)) == sent
     assert shape["chunk"] <= MAX_MEMBERS_PER_CHECK
+
+
+def test_the_catalogue_body_is_the_op_s_input_within_its_namespace_bound() -> None:
+    shape = WIRE["catalog"]
+    body = shape["request"]
+    known = known_fields(KnowledgeCatalogInput) or frozenset()
+    assert set(body) <= known | TRANSPORT_KEYS | IDENTITY_KEYS
+    sent = {k: v for k, v in body.items() if k not in TRANSPORT_KEYS}
+    assert KnowledgeCatalogInput.model_validate(sent).model_dump(include=set(sent)) == sent
+    # The app names this many namespaces past the home one in each read.
+    assert shape["chunk"] <= CATALOG_NAMESPACES_MAX
 
 
 def test_the_fake_loom_s_members_in_answer_is_the_op_s_output() -> None:

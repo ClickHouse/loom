@@ -1,6 +1,6 @@
-"""The core suite runs on each in-memory platform, and checks each post it records: the
-post's entry exists, and an entry with a template previews to the posted body from its
-vars; a composed answer's messages each fit the platform's limits."""
+"""The core suite runs on each in-memory platform, and checks each post and Home view it
+records: the entry exists, and an entry with a template previews to the posted body from
+its vars; a composed answer's messages each fit the platform's limits."""
 
 from __future__ import annotations
 
@@ -24,6 +24,8 @@ def platform(request: pytest.FixtureRequest) -> Iterator[MemoryPlatform]:
             continue
         shown = inventory.preview(made.name, post.payload.entry, post.payload.vars)
         assert shown == dict(post.payload.body)
+    for _, view in made.homes:
+        assert inventory.preview(made.name, view.entry, view.vars) == dict(view.body)
 
 
 @pytest.fixture
@@ -45,4 +47,17 @@ def counted(monkeypatch: pytest.MonkeyPatch) -> Counter[str]:
         "DESTINATION_CHANGED",
     ):
         monkeypatch.setattr(metrics, name, Recorder(name))
+    return seen
+
+
+@pytest.fixture
+def home_views(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The `loom.chat_app.home_views` results counted during the test."""
+    seen: list[str] = []
+
+    class Recorder:
+        def add(self, amount: int, attributes: dict[str, str]) -> None:
+            seen.extend([attributes["result"]] * amount)
+
+    monkeypatch.setattr(metrics, "HOME_VIEWS", Recorder())
     return seen
