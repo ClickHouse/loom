@@ -25,6 +25,7 @@ from server.observability import degradations
 from server.settings import settings
 from server.tracker.domain import store_loom
 from server.tracker.domain.errors import TrackerUnavailable
+from server.tracker.domain.sources import DbSource
 from server.tracker.store.source import TrackerSource
 from tests.unit import _tracker_loom as tl
 from tests.unit._field_class_world import classed_world
@@ -429,18 +430,20 @@ class _VectorWorld:
         """Each call of the index, each text embedded, each cursor read, each row written."""
         return [*self.index.calls, *self.embedder.texts, *self.cursor.reads, *self.index.inserted]
 
-    async def check(self) -> dict[str, Any]:
-        """The duplicate check of `DRAFT`, with its clock readings left out: each leg's
-        `ms`, and the values of `query.timings_ms`, whose keys stay. The request's notes
-        are kept in `notes`. Every background catch-up is awaited first, so the calls kept
-        are all the calls made."""
+    async def check(self, issue_number: int = 0) -> dict[str, Any]:
+        """The duplicate check of `DRAFT`, filed as the item `issue_number` when one is
+        given, with its clock readings left out: each leg's `ms`, and the values of
+        `query.timings_ms`, whose keys stay. The request's notes are kept in `notes`. Every
+        background catch-up is awaited first, so the calls kept are all the calls made."""
         from server.tracker.api.models import TrackerDuplicateCheckInput
         from server.tracker.app import dupcheck
         from server.tracker.app import similar as tsim
 
         degradations.begin()
         out = await dupcheck.handle_tracker_duplicate_check(
-            TrackerDuplicateCheckInput(org=tl.ORG, namespace=tl.NAMESPACE, **DRAFT)
+            TrackerDuplicateCheckInput(
+                org=tl.ORG, namespace=tl.NAMESPACE, issue_number=issue_number, **DRAFT
+            )
         )
         await asyncio.gather(*tsim._BACKGROUND)
         self.notes = degradations.current()
@@ -458,20 +461,25 @@ def _vector_world(
     rows: Sequence[dict[str, Any]] = (),
     cursor: datetime | None = None,
     hidden: Sequence[Declaration] = (),
+    binding: DbSource | None = None,
+    classified: Sequence[str] = (),
+    respond: tl.Respond = _changed_since,
 ) -> _VectorWorld:
-    """The default binding, read by a caller with the view verdicts `views` (and, with
-    `hidden`, declared field classes the request reads none of), under a duplicate check
-    with its vector leg on, no fit, and the judge and the rerank off: the index holds
-    `rows`, and the embedding pass left `cursor`."""
+    """The default binding, or `binding`, read by a caller with the view verdicts `views`
+    (and, with `hidden`, declared field classes the request reads none of), under a
+    duplicate check with its vector leg on, no fit, and the judge and the rerank off: the
+    index holds `rows`, the embedding pass left `cursor`, the directory classifies the
+    tracker namespaces `classified` restricted, and `respond` answers the statements."""
     from server.tracker.app import dupcheck, embed_index
     from server.tracker.app import similar as tsim
 
-    tl.bind(monkeypatch)  # a fresh rows cache too: each world sends its own statements
+    # a fresh rows cache too: each world sends its own statements
+    tl.bind(monkeypatch, *([binding] if binding is not None else []))
     tl.reach(monkeypatch, views)
     if hidden:
         classed_world(monkeypatch, hidden)
     world = _VectorWorld(
-        tl.install(monkeypatch, tl.LoomGate(respond=_changed_since)),
+        tl.install(monkeypatch, tl.LoomGate(respond=respond, restricted=set(classified))),
         _Index(rows),
         _Embedder(),
         _Cursor(cursor),
@@ -521,6 +529,96 @@ async def test_a_duplicate_check_s_vector_leg_answers_not_computed_and_embeds_an
     assert [s.tag for s in world.gate.statements] == ["duplicate_gold"]
 
 
+@pytest.mark.parametrize(
+    ("binding", "classified", "notes"),
+    [
+        pytest.param(
+            tl.loom_row(restricted=True),
+            [tl.NAMESPACE],
+            [
+                "tracker: vector_leg_dropped (unavailable)",
+                "tracker: duplicate_map_unread (AudienceRequired)",
+            ],
+            id="no_audience",
+        ),
+        pytest.param(
+            tl.loom_row(raw_spec='{"read_namespaces": []}'),
+            [],
+            [
+                "tracker: vector_leg_dropped (unavailable)",
+                "tracker: duplicate_map_unread (TrackerUnavailable)",
+            ],
+            id="spec_does_not_parse",
+        ),
+    ],
+)
+async def test_the_vector_leg_admits_the_binding_and_answers_unavailable_for_one_admission_refuses(
+    monkeypatch: pytest.MonkeyPatch,
+    binding: DbSource,
+    classified: list[str],
+    notes: list[str],
+) -> None:
+    """The vector leg admits the binding as a read does: a binding admission refuses answers
+    `tracker_unavailable` on the leg, and nothing is embedded and no row or cursor of the
+    index is read or written."""
+    world = _vector_world(
+        monkeypatch, binding=binding, classified=classified, rows=INDEXED, cursor=PASSED_AT
+    )
+    reply = await world.check()
+    assert reply["legs"] == {
+        "fields": "served",
+        "lexical": "empty",
+        "frames": "skipped",
+        "mentions": "skipped",
+        "vector": "tracker_unavailable",
+    }
+    assert next(row for row in reply["leg_status"] if row["name"] == "vector") == {
+        "name": "vector",
+        "status": "degraded",
+        "reason": "unavailable",
+        "message": "the tracker source did not answer",
+        "retried": False,
+        "cause": "unavailable",
+        "namespace": tl.NAMESPACE,
+    }
+    assert reply["epistemic"] == "degraded"
+    assert world.reached() == []
+    assert world.gate.statements == []
+    assert world.notes == notes
+
+
+def _filed(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    """The filed issue `REF`, which carries an upstream embedding, for the statement that
+    reads an issue's own fields; for every other statement, what `_changed_since` answers."""
+    if "has_embedding" in sql and "'issue' AS kind" in sql:
+        return [
+            {
+                "kind": "issue",
+                "source_id": REF,
+                "title": "widget hangs",
+                "body": "on save",
+                "created_at": PASSED_AT,
+                "has_embedding": 1,
+            }
+        ]
+    return _changed_since(sql, params)
+
+
+async def test_the_vector_leg_answers_not_computed_for_a_filed_item_and_reads_no_vector_of_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With an item number the item's own fields are read, and the vector leg answers
+    `not_computed`: no statement asks for an upstream embedding, the item's stored vector
+    is not read, its text is not embedded, and no row or cursor of the index is read or
+    written."""
+    world = _vector_world(monkeypatch, rows=INDEXED, cursor=PASSED_AT, respond=_filed)
+    reply = await world.check(issue_number=7)
+    assert (reply["query"]["number"], reply["query"]["known"]) == (7, True)
+    assert reply["legs"]["vector"] == "not_computed"
+    assert world.reached() == []
+    assert not {"embed_upstream", "similar_vector"} & {s.tag for s in world.gate.statements}
+
+
 HIDDEN = Declaration("team", "contact", "contact", "facet:plans/r1")
 # The refusal of a read where a field class is hidden, cut at a note's bound, and the
 # duplicate map left unread for it.
@@ -558,10 +656,10 @@ async def test_the_vector_leg_answers_every_request_alike_over_an_index_the_exte
     statements: list[str],
     notes: list[str],
 ) -> None:
-    """A store switch keeps the vectors the tracker computed over the external database and
-    the cursor of the pass. Over them the whole reply is the one a binding with no vector
-    and no cursor gives a reader of its namespace, whatever the request reads, and nothing
-    is embedded, read from the index or the cursor, or written."""
+    """Over vectors of the tracker namespace and a cursor of the pass that the index holds,
+    the whole reply is the one a binding with no vector and no cursor gives a reader of its
+    namespace, whatever the request reads, and nothing is embedded, read from the index or
+    the cursor, or written."""
     plain = await _vector_world(monkeypatch).check()
     world = _vector_world(monkeypatch, **world_of)
     assert await world.check() == plain

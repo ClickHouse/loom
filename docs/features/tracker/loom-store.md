@@ -234,9 +234,10 @@ write the run makes afterwards is labelled from them.
   search of item text by the tracker's own legs would scan every item's body: no lexical,
   frame, mention or vector leg reads it, and `tracker.similar` answers from Loom's search.
   A duplicate check's lexical and frames legs and its error names find nothing on it, and
-  its vector leg answers `not_computed`: it embeds no draft and no item, and reads no
-  vector. A bisect reads no vocabulary and no cause statements from it, and a review brief
-  and a symbol history list no open issue that names a function.
+  its vector leg admits the binding as a read does and answers `not_computed`: it embeds
+  no draft and no item, and reads no vector. A bisect reads no vocabulary and no cause
+  statements from it, and a review brief and a symbol history list no open issue that
+  names a function.
 - **Credential and mapping operations.** `tracker.source.inspect` and a
   `tracker.source.set_mapping` with neither `store` nor `store_spec` refuse a binding on
   Loom's store with `NOT_EXTERNAL`. Its mapping changes once it is
