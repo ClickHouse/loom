@@ -140,13 +140,15 @@ async def handle_memory_import(input: MemoryImportInput) -> MemoryImportOutput:
                 # The hash results are recorded under, for an entry a required suite holds.
                 content_sha256=content_shas[key] if reason == "checks_required" else "",
                 message=message,
-                **(labels.reply_fields(label, stored=stored) if label is not None else {}),
+                **(labels.row_fields(label, stored=stored) if label is not None else {}),
             )
         )
     await _categorize(input, results, category_ids, stored_links, linkable=linkable)
     # Only the first entry of a key is labelled; a repeat is answered as it was.
     applied = sum(input.entries[i].labels is not None for k, i in first.items() if k in labelled)
-    return _output(input, results, labels_applied=applied)
+    out = _output(input, results, labels_applied=applied)
+    out.applied = labels.per_item_applied(labelled.values())
+    return out
 
 
 async def _key_heads(input: MemoryImportInput, keys: list[str], scope: Any) -> list[dict[str, Any]]:
@@ -270,6 +272,7 @@ def _bulk_input(
         user_id=input.user_id,
         session_id=input.session_id,
         run_id=input.run_id,
+        per_item_outcome=input.per_item_outcome,
         # The source already distilled these facts; the conflict verdict judges updates.
         detect_updates=False,
         entries=[

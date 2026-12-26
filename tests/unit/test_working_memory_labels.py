@@ -141,11 +141,15 @@ def _env(
     async def fleet_at_cached(migration: int) -> bool:
         return fleet_at >= migration
 
+    async def no_items(org: str, shadow: str, label_set: int) -> tuple[int, tuple[Any, ...]]:
+        return 0, ()  # the shadow's sets carry no item
+
     monkeypatch.setattr(wm, "get_client", lambda: ch)
     monkeypatch.setattr(label_scope, "_loader", load)
     monkeypatch.setattr(lease_writes, "fenced_many", fenced_many)
     monkeypatch.setattr(labels, "record_write", record_write)
     monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(labels, "items_of_set", no_items)
 
 
 async def _labelled_r1(ctx: Any, declared: Any, **_: Any) -> LabelSet:
