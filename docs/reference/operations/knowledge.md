@@ -138,7 +138,7 @@ Soft-delete multiple documents by source_uri, in one commit.
 
 Each source's card in the namespaces you read: what it holds, its items, how it is read and how current it is, then the repository and pushed document sets.
 
-`POST /v1/knowledge.catalog` · MCP `loom_knowledge_catalog` · role `viewer` · read · stable
+`POST /v1/knowledge.catalog` · MCP `loom_knowledge_catalog` · role `viewer` · read · contract 1 (stable)
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

@@ -1,0 +1,218 @@
+"""Wire models of the chat route, `POST /v1/assistant/chat/completions`: the body it reads,
+the whole answer it sends and the `loom.*` events a streamed answer sends, pinned as the
+route's contract (`server.operations.route_contracts`).
+
+The route parses its body itself (`routes._body`, `runtime.admitted_messages`): the
+request model states what it reads. The whole answer is built through its model, so the
+pinned response is what the route sends."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any, Final, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from server.assistant.api.models import (
+    AskOptions,
+    AssistantCitation,
+    AssistantCompletion,
+    AssistantHistoryUsed,
+    AssistantMessage,
+    AssistantNotChecked,
+)
+from server.assistant.domain.limits import MAX_CHAT_MESSAGES
+from server.assistant.domain.steps import LABEL_MAX, Phase
+from server.core.read_envelope import AudienceInput, Coverage
+
+
+def _none(value: Any) -> bool:
+    return value is None
+
+
+def _empty(value: Any) -> bool:
+    return not value
+
+
+class ChatLoomOptions(AskOptions, AudienceInput):
+    """The body's `loom` object: the answer's options, as `assistant.ask` takes them, and
+    the audience the answer is read for. Any other key is named as `loom.<key>` in the
+    answer's `ignored_args`."""
+
+
+class ChatCompletionsRequest(BaseModel):
+    """The chat route's body. Any other key of a chat-completions request (`model`,
+    tools, files) is allowed and not read; so is a `system` or `tool` message, and a
+    message's content may be a list of parts, of which the `text` parts are read."""
+
+    model_config = ConfigDict(extra="allow")
+
+    messages: list[AssistantMessage] = Field(
+        ...,
+        max_length=MAX_CHAT_MESSAGES,
+        description=(
+            "The conversation, oldest first, at most 51 messages: the earlier turns, then "
+            "the question as the last `user` message."
+        ),
+    )
+    stream: bool = Field(
+        default=False,
+        description="Send the answer as server-sent events while it runs; false by default.",
+    )
+    loom: ChatLoomOptions | None = Field(
+        default=None, description="The answer's options and audience; none by default."
+    )
+
+
+class ChatAnswerMessage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    role: Literal["assistant"]
+    content: str
+
+
+class ChatChoice(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    index: int = Field(ge=0)
+    message: ChatAnswerMessage
+    finish_reason: Literal["stop"]
+
+
+class ChatUsage(BaseModel):
+    """The tokens of the answer's model turns, summed."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    prompt_tokens: int = Field(ge=0)
+    completion_tokens: int = Field(ge=0)
+    total_tokens: int = Field(ge=0)
+
+
+class AnswerStep(BaseModel):
+    """One step of the answer: the op it called ('' for the host's own), whether it
+    succeeded, who started it (`host_context`, `model_tool` or `host`), how long it took,
+    its phase and its one-line label; `statement` only on a step that ran one."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    op: str
+    ok: bool
+    origin: str
+    duration_ms: int = Field(ge=0)
+    phase: Phase
+    label: str = Field(max_length=LABEL_MAX)
+    statement: str = ""
+
+
+class AnswerChecks(BaseModel):
+    """What the answer's checks found, which `loom.citations` and a whole answer carry:
+    its citations, how far it rests on what Loom holds, the names it may have invented,
+    what it read and searched, and what it did with the caller's history. `audience` and
+    `live` are sent only when the request set them."""
+
+    citations: list[AssistantCitation]
+    support: str
+    unknown_names: list[str]
+    namespaces_read: list[str]
+    namespaces_unread_count: int = Field(ge=0)
+    # As `AudienceEcho` declares it, in the place the answer sends it.
+    audience: str | None = Field(default=None, exclude_if=_none)
+    live: bool | None = Field(default=None, exclude_if=_none)
+    searched: list[str]
+    coverage: Coverage | None
+    wrapped_up: bool
+    not_checked: list[AssistantNotChecked]
+    history_used: AssistantHistoryUsed
+
+
+class _ChatHead(BaseModel):
+    # Only on an answer private to the caller's protected session.
+    mirrored: bool = Field(default=False, exclude_if=_empty)
+    # The answer's run id.
+    id: str
+    object: Literal["chat.completion"]
+    # The model the answer ran on.
+    model: str
+    choices: list[ChatChoice]
+
+
+# Pydantic lists the fields of the last base first: the chat completion's own head, then
+# the checks, then the usage, the completion and the request's options it did not read.
+class ChatCompletionAnswer(AnswerChecks, _ChatHead):
+    """A whole answer (`stream: false`)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    usage: ChatUsage
+    completion: AssistantCompletion
+    # The `loom` keys this build does not read, each as `loom.<key>`; only when any.
+    ignored_args: list[str] = Field(default_factory=list, exclude_if=_empty)
+
+
+class _Event(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # The answer's run id.
+    id: str
+
+
+class _TextlessEvent(_Event):
+    # Always empty: the answer's text arrives in chat-completion chunks.
+    choices: list[Any] = Field(max_length=0)
+
+
+class StepEvent(_TextlessEvent):
+    """Every step of the answer so far, sent as a step starts."""
+
+    object: Literal["loom.step"]
+    steps: list[AnswerStep]
+
+
+class TextDoneEvent(_TextlessEvent):
+    """The end of the answer's text, before its checks."""
+
+    object: Literal["loom.text_done"]
+
+
+class CitationsEvent(AnswerChecks, _TextlessEvent):
+    """What the answer's checks found, and every step it took."""
+
+    object: Literal["loom.citations"]
+    steps: list[AnswerStep]
+
+
+class DoneEvent(_Event):
+    """How the answer ran, once its checks passed; no `choices`."""
+
+    object: Literal["loom.done"]
+    completion: AssistantCompletion
+    # The `loom` keys this build does not read, each as `loom.<key>`; only when any.
+    ignored_args: list[str] = Field(default_factory=list, exclude_if=_empty)
+
+
+# The events the route's contract pins, by name. A client skips a `loom.*` event it does
+# not know, so an event added later is additive.
+CHAT_EVENTS: Final[Mapping[str, type[BaseModel]]] = {
+    "loom.step": StepEvent,
+    "loom.text_done": TextDoneEvent,
+    "loom.citations": CitationsEvent,
+    "loom.done": DoneEvent,
+}
+
+
+__all__ = [
+    "CHAT_EVENTS",
+    "AnswerChecks",
+    "AnswerStep",
+    "ChatAnswerMessage",
+    "ChatChoice",
+    "ChatCompletionAnswer",
+    "ChatCompletionsRequest",
+    "ChatLoomOptions",
+    "ChatUsage",
+    "CitationsEvent",
+    "DoneEvent",
+    "StepEvent",
+    "TextDoneEvent",
+]

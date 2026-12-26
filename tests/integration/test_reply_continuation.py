@@ -17,7 +17,16 @@ continues from the hits its cut parked and runs no search (`memory.search`,
 that may ask a model: `decision.precedents`, `memory.demonstrate` and `procedure.match`
 from the memories their cut parked, `code.bisect_candidates` from its candidates parked
 by PR number, `code.search` from its ranked pool, by cursor, and a `code.context_pack` task
-briefing from the search hits its cut parked.
+briefing from the search hits its cut parked. The reads that continue by a cursor of their
+own walk the same way: `knowledge.catalog` its cards and their items, `knowledge.get` with
+`links` the links of an item, and `live.query` the rows of a call through the live handle
+its cut stored, which the last walks through the routers in this process, beside a source
+registered on the test's ClickHouse, before the handle expires.
+
+An agent's journey over a `context` connection closes the module: a search shaped to a
+table, cut and continued from its parked hits, a document excluded between a cut and its
+page, an expired page, a long document paged under the connection's ceiling, the catalogue
+and an item's links continued by their cursors, and a hidden option served when sent.
 """
 
 from __future__ import annotations
@@ -28,13 +37,14 @@ import hashlib
 import json
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
 import pytest
+import pytest_asyncio
 
 from server.core.read_envelope import (
     RESUME_ARGS,
@@ -48,13 +58,22 @@ from server.memory.app.search_pages import PAGE_EXPIRED_REASON
 from server.operations.base import Operation
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.operations.reply_shape import OFFSET, ReplyShape
+from server.settings import settings
 from server.transport.next_render import Listing, render_next
 from server.transport.reply_budget import CLIP_MARKER, HTTP_MEASURE, resolved_shape, shape_of
+from server.transport.reply_shaping import PROJECTION_ALWAYS
+from tests.fixtures.catalog import catalog_deployment
+from tests.integration import _in_process
+from tests.integration._catalog import sets_pending
 from tests.integration._eventually import wait_until
 from tests.integration._in_process import run
+from tests.integration._links import RELATION, insert_links
+from tests.integration._live_targets import LiveTargets, host
 from tests.integration._payloads import _Seed, _synth_payload
 from tests.integration._resources import ch_target, past_rate_limit_sync, unique_org
 from tests.integration._skills import Space, folder
+from tests.integration.test_live_handles import _query, _reader, _source
+from tests.integration.test_parked_pages import _parked_row
 
 # The most pages a walk follows before the test gives up.
 MAX_PAGES = 40
@@ -96,8 +115,14 @@ class Tenant:
         assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:400]}"
         return dict(r.json())
 
-    def mcp(self, method: str, params: dict[str, Any], budget: int | None = None) -> dict[str, Any]:
-        """The result of `method` on a connection of `TOOLSET`, with `budget` as its reply
+    def mcp(
+        self,
+        method: str,
+        params: dict[str, Any],
+        budget: int | None = None,
+        toolset: str = TOOLSET,
+    ) -> dict[str, Any]:
+        """The result of `method` on a connection of `toolset`, with `budget` as its reply
         budget when given."""
         headers = {
             "Authorization": f"Bearer {self.token}",
@@ -105,7 +130,7 @@ class Tenant:
             "Accept": "application/json, text/event-stream",
         }
         body = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
-        query = {"toolset": TOOLSET} | ({"reply_chars": str(budget)} if budget else {})
+        query = {"toolset": toolset} | ({"reply_chars": str(budget)} if budget else {})
         r = past_rate_limit_sync(
             lambda: httpx.post(
                 f"{self.base}/mcp", params=query, json=body, headers=headers, timeout=60
@@ -785,6 +810,194 @@ def test_a_cut_dataset_query_keeps_each_row_id_beside_its_row(tenant: Tenant) ->
     assert _unpaired(pages, full, shape) is None
 
 
+# ------------------------------------------------------- reads continued by their own cursor
+
+# The cards of the catalogue a walk reads, each a chat source of three channels.
+CATALOG_CARDS = 40
+# The rows of the live call a walk reads, each with 500 characters of padding.
+LIVE_ROWS = 500
+# The links of the item a walk reads.
+LINKS = 60
+
+
+def _catalog_entries(answer: dict[str, Any]) -> list[tuple[str, ...]]:
+    """A catalogue page's entries in the order it serves them: each card it serves (not a
+    `continued` header), then each waiting item, each item, each line and each pushed set."""
+    cards = [*answer.get("sources", []), *answer.get("repository_sets", [])]
+    out: list[tuple[str, ...]] = [
+        ("card", c["type"], c["name"]) for c in cards if not c.get("continued")
+    ]
+    out += [
+        ("pending", c["name"], w["item_key"]) for c in cards for w in c.get("pending_notice", [])
+    ]
+    out += [("item", c["name"], i["key"]) for c in cards for i in c.get("items", [])]
+    out += [("line", line) for line in answer.get("summary", [])]
+    out += [("pushed", s["tag"]) for s in answer.get("pushed_sets", [])]
+    return out
+
+
+def _catalogued(t: Tenant, cards: int) -> dict[str, Any]:
+    """The uncut catalogue of `t`'s namespace once it holds `cards` chat sources of three
+    channels each, written to the server's stores in this process, and once its document
+    sets are counted, so every later read lists the same sets."""
+    ch_target()
+    run(
+        lambda: catalog_deployment(
+            t.org,
+            t.ns,
+            sources=cards,
+            described_items=cards,
+            undescribed_items=2 * cards,
+            pushed_sets=0,
+            repository_sets=0,
+            follow_channels=0,
+            pending=(),
+        )
+    )
+
+    def counted() -> dict[str, Any] | None:
+        out = t.post("knowledge.catalog")
+        return None if sets_pending(out) else out
+
+    return wait_until(counted, max_wait=60, description="the catalogue's sets are counted")
+
+
+def test_a_cut_catalog_serves_each_card_and_item_once(tenant: Tenant) -> None:
+    """Fails when following a `knowledge.catalog` cut serves a card, an item or a line
+    twice, never, or out of the uncut answer's order."""
+    full = _catalogued(tenant, CATALOG_CARDS)
+    entries = _catalog_entries(full)
+    assert sum(e[0] == "card" for e in entries) >= CATALOG_CARDS, entries[:5]
+    _, budget = _budget(tenant, "knowledge.catalog", {}, full)
+    pages = _walk(tenant, "knowledge.catalog", {}, budget)
+    assert len(pages) >= 3
+    assert [e for page in pages for e in _catalog_entries(page)] == entries
+
+
+def _edges(graph: dict[str, Any]) -> list[tuple[str, str]]:
+    return [(e["from"], e["to"]) for e in graph["edges"]]
+
+
+def _hub(t: Tenant, ch_client: Any, links: int) -> str:
+    """The address of an item of `t`'s namespace that states it references each of
+    `links` others, every one a document of the namespace."""
+    hub = "kb://boards/release.md"
+    leaves = [f"kb://tasks/{n:02d}.md" for n in range(links)]
+    entries = [
+        {"source_uri": u, "title": f"Item {u}", "content": "A note of the release."}
+        for u in (hub, *leaves)
+    ]
+    t.post("knowledge.bulk_add", entries=entries)
+    _stated(ch_client, t.org, t.ns, hub, leaves)
+    return hub
+
+
+def _stated(ch_client: Any, org: str, ns: str, owner: str, targets: list[str]) -> None:
+    """`owner` in `ns` states that it references each of `targets`, each link stored
+    strong, as the link writer stores it, in one insert."""
+    from server.core.datetimes import naive_utc_now_ms
+    from server.knowledge.domain.item_links import (
+        STATED_ASSERTER,
+        Authority,
+        Basis,
+        ItemRef,
+        LinkAssertion,
+        Writer,
+    )
+    from server.knowledge.store.item_links import link_row
+
+    writer = Writer(actor="human:ana", source_class="derived", user_id="ana")
+    at = naive_utc_now_ms() - timedelta(minutes=1)
+    item = ItemRef(org, ns, owner, 1)
+    rows = [
+        link_row(
+            item,
+            LinkAssertion(RELATION, owner, target, Basis.STATED, Authority.STRONG, STATED_ASSERTER),
+            writer,
+            asserted_at=at,
+            version=n + 1,
+        )
+        for n, target in enumerate(targets)
+    ]
+    insert_links(ch_client, rows)
+
+
+@pytest.mark.usefixtures("ch_target_required")
+def test_a_cut_links_read_serves_each_link_once(tenant: Tenant, ch_client: Any) -> None:
+    """Fails when following the continuation a `knowledge.get` with `links` names in its
+    cut graph serves a link twice or never, or a page outgrows its budget."""
+    body = {"source_uri": _hub(tenant, ch_client, LINKS), "links": {}}
+    full = tenant.post("knowledge.get", **body)
+    assert not full["graph"].get("cut") and len(full["graph"]["edges"]) == LINKS
+    budget = max(_least(tenant, "knowledge.get", body), _compact(full) // 4)
+    graphs: list[dict[str, Any]] = []
+    arguments: dict[str, Any] = {**body, "reply_chars": budget}
+    for _ in range(MAX_PAGES):
+        page = tenant.post("knowledge.get", **arguments)
+        assert _compact(page) <= budget, (_compact(page), budget)
+        assert not page.get("cut"), page["cut"]  # the item's text fits whole
+        graphs.append(page["graph"])
+        cut = page["graph"].get("cut")
+        if not cut:
+            break
+        assert cut.get("next"), f"a cut graph that names no continuation: {cut}"
+        assert cut["next"]["op"] == "knowledge.get" and cut["next"]["arguments"]["links"]["cursor"]
+        arguments = dict(cut["next"]["arguments"])
+    else:
+        pytest.fail(f"{MAX_PAGES} pages and still cut")
+    assert len(graphs) >= 3
+    served = [edge for graph in graphs for edge in _edges(graph)]
+    assert len(served) == len(set(served)) and sorted(served) == sorted(_edges(full["graph"]))
+
+
+@pytest_asyncio.fixture
+async def live_router(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
+    """The server in this process, with the test ClickHouse's host listed for live
+    sources, which a running server reads at startup."""
+    async with _in_process.served(monkeypatch, live_hosts=host()) as client:
+        yield client
+
+
+@pytest.mark.lite_differs("creates ClickHouse users; chDB runs every statement as its one user")
+async def test_a_cut_live_query_continues_through_its_handle(
+    live_router: Any, ch_client: Any, mint_test_token: Any
+) -> None:
+    """Fails when following the `next` a cut `live.query` call names with its live
+    handle serves a row twice or never, a page outgrows its budget, or the walk outlives
+    the handle."""
+    targets = LiveTargets(ch_client)
+    try:
+        org, _ = await _source(live_router, mint_test_token, targets)
+        reader = _reader(mint_test_token, org, "reader@example.com")
+        call = {"op": "analytics/events/wide", "params": {"n": LIVE_ROWS}}
+        whole = await _query(
+            live_router, reader, {"org": org, "reply_chars": 1_000_000, "calls": [call]}
+        )
+        [w] = whole["calls"]
+        assert w["status"] == "ok" and not w.get("cut") and w["row_count"] == LIVE_ROWS, w
+        budget = _compact(whole) // 4
+        first = await _query(
+            live_router, reader, {"org": org, "reply_chars": budget, "calls": [call]}
+        )
+        [c] = first["calls"]
+        handle, nxt = c["handle"], c["cut"]["next"]
+        assert handle and nxt["arguments"]["handle"] == handle["id"], c["cut"]
+        rows, pages = list(c["rows"]), 1
+        while nxt is not None:
+            assert nxt["op"] == "live.query" and pages < MAX_PAGES, nxt
+            body = {"org": org, "reply_chars": budget, **nxt["arguments"]}
+            [p] = (await _query(live_router, reader, body))["calls"]
+            assert p["status"] == "ok", p
+            rows += p["rows"]
+            pages += 1
+            nxt = (p.get("cut") or {}).get("next")
+        assert pages >= 3
+        assert rows == w["rows"]
+        assert datetime.now(UTC) < datetime.fromisoformat(handle["expires_at"])
+    finally:
+        targets.drop()
+
+
 def _quiet_instant() -> datetime:
     """An instant in a second no write of the test shares: a retirement is recorded to
     the second."""
@@ -1306,3 +1519,282 @@ def test_over_mcp_a_cut_memory_history_serves_every_version_once(tenant: Tenant)
     full, pages = _mcp_pages(tenant, "memory.history", {"agent": "a", "memory_key": key})
     assert len(pages) >= 3
     assert _items(pages, "rows") == full["rows"]
+
+
+# ------------------------------------------------------------------------ an agent's journey
+
+# The listing the journey's agent reads through.
+CONTEXT = "context"
+# The budget the agent's searches are cut to, and its catalogue reads.
+SEARCH_CHARS = 4000
+CATALOG_CHARS = 12_000
+# The tables a search ranks by, which a page of its parked hits never reads.
+RANKED_TABLES = frozenset({"loom.chunk_vectors", "loom.chunk_terms"})
+# A document longer than any one reply of the connection: line breaks of both kinds and
+# text outside ASCII, which the measure escapes, and none of the words the agent searches.
+HANDBOOK = "".join(
+    f"Entry {n}: the café rota notes shift {n} at the north gate.\r\n" for n in range(1, 4_000)
+)[:200_000]
+
+
+def _sent(result: dict[str, Any]) -> int:
+    """The characters a tool result sends in its text blocks."""
+    return sum(len(block.get("text", "")) for block in result["content"])
+
+
+def _tool(t: Tenant, tool: str, arguments: dict[str, Any], budget: int | None = None) -> Any:
+    """The result of `tool` on `t`'s `context` connection, answered without an error, and
+    within `budget` when given."""
+    result = t.mcp("tools/call", {"name": tool, "arguments": arguments}, budget, CONTEXT)
+    assert result.get("isError") is not True, str(result)[:500]
+    if budget is not None:
+        assert _sent(result) <= budget, (tool, _sent(result), budget)
+    return result
+
+
+def _hits(answer: dict[str, Any]) -> list[str]:
+    """The addresses of a search answer's document hits, in its order."""
+    return [hit["source_uri"] for hit in answer["knowledge"].get("results") or []]
+
+
+def _search_page(t: Tenant, arguments: dict[str, Any]) -> dict[str, Any]:
+    """The search page `arguments` name, once it is readable: a cut parks its hits by an
+    unwaited insert, and a read ahead of its flush answers an expired page."""
+
+    def readable() -> dict[str, Any] | None:
+        result = t.mcp("tools/call", {"name": "loom_search", "arguments": arguments}, None, CONTEXT)
+        return None if result.get("isError") else result
+
+    page = wait_until(readable, max_wait=PAGE_WAIT_S, description="the search page")
+    assert _sent(page) <= arguments["reply_chars"], (_sent(page), arguments["reply_chars"])
+    return dict(page["structuredContent"])
+
+
+def _cut_search(t: Tenant, search: dict[str, Any]) -> dict[str, Any]:
+    """The answer of `search` cut by `reply_chars` (SEARCH_CHARS), within it."""
+    result = _tool(t, "loom_search", {**search, "reply_chars": SEARCH_CHARS})
+    assert _sent(result) <= SEARCH_CHARS, _sent(result)
+    answer = dict(result["structuredContent"])
+    assert answer["cut"]["reason"] == "reply_budget", answer["cut"]
+    return answer
+
+
+def _withheld(page: dict[str, Any]) -> int:
+    return int((page["coverage"].get("withheld") or {}).get("changed_since_page", 0))
+
+
+def _source_ledgers(base: str, worker: str, org: str, n: int) -> list[str]:
+    """`n` documents the worker of `org`'s source `notes` stores, which a search for QUERY
+    ranks in the order written: their addresses."""
+    from tests.integration.test_source_worker_turn_ch import HOME, _claimed, _upload
+    from tests.integration.test_source_worker_turn_ch import _post as post_sync
+
+    turn = _claimed(base, worker, org)
+    at = {"org": org, "namespace": HOME, "name": "notes", "claim": turn["claim"]}
+    uris = []
+    for i in range(n):
+        text = f"# Ledger {i}\n\nHarbor ledger {i}. " + "harbor ledger " * (n - i) + FILLER * 6
+        put = post_sync(
+            base, worker, "knowledge.source.worker.put", {**at, **_upload(f"page-{i}", text)}
+        )
+        assert put.status_code == 200 and put.json()["status"] == "stored", put.text[:300]
+        uris.append(put.json()["source_uri"])
+    done = post_sync(
+        base,
+        worker,
+        "knowledge.source.worker.commit",
+        {**at, "seq": 1, "done": True, "listing": "complete"},
+    )
+    assert done.status_code == 200, done.text[:300]
+    return uris
+
+
+def test_an_agent_bounds_a_result_and_continues_every_cut_reply(
+    control_plane_url: str,
+    mint_test_token: Callable[..., str],
+    ch_client: Any,
+    worker_source_org: Any,
+) -> None:
+    """A reader of a namespace whose source `notes` holds eight ledgers, on a `context`
+    connection, in order:
+
+    1. a search shaped to a table of three fields and 300-character snippets answers those
+       fields alone;
+    2. the search cut by `reply_chars` names a parked page, which serves exactly the hits it
+       left out and runs no search;
+    3. a document excluded from the source between a second cut and its page is withheld
+       and counted, and the rest served;
+    4. a page past its lifetime is an error that says to search again, and that search
+       answers;
+    5. a 200,000-character document pages under the connection's ceiling until complete;
+    6. the catalogue, cut by the connection's budget, continues by its cursor through
+       `loom_op` and serves each card and item once;
+    7. an item's 60 links, cut by `limit`, continue by their cursor and serve each link
+       once;
+    8. `loom_op` help names `uri_prefix`, which the search tool does not list, and a search
+       that sends it is served with the prefix applied.
+    """
+    from tests.integration.test_source_worker_turn_ch import HOME, HOST, _assigned
+
+    org, worker = _assigned(
+        control_plane_url, mint_test_token, ch_client, worker_source_org, "journey"
+    )
+    owner = Tenant(
+        control_plane_url,
+        org,
+        HOME,
+        mint_test_token(org=org, namespaces=[HOME], roles=["admin", "writer"], subject=HOST),
+    )
+    agent = Tenant(
+        control_plane_url,
+        org,
+        HOME,
+        mint_test_token(org=org, namespaces=[HOME], roles=["viewer"], subject="journey-agent"),
+    )
+    uris = _source_ledgers(control_plane_url, worker, org, 8)
+    search = {"query": QUERY, "top_k": 20, "sections": ["knowledge"]}
+
+    def found() -> dict[str, Any] | None:
+        answer = _tool(agent, "loom_search", search)["structuredContent"]
+        return answer if set(uris) <= set(_hits(answer)) else None
+
+    ranked = _hits(wait_until(found, max_wait=30, description="the ledgers are searchable"))
+
+    # 1. A table of the named fields, beside what addresses each hit.
+    asked = ["title", "source_link", "created_at"]
+    shaped = _tool(
+        agent,
+        "loom_search",
+        {**search, "snippet_chars": 300, "fields": asked, "format": "table"},
+    )["structuredContent"]["knowledge"]
+    named = [*shaped["columns"], *shaped["constants"]]
+    assert "results" not in shaped and len(shaped["rows"]) == len(ranked)
+    assert "title" in named and "content" not in named, named
+    assert {c.split(".")[0] for c in named} <= set(asked) | PROJECTION_ALWAYS["knowledge"], named
+    assert all(len(v) <= 300 for row in shaped["rows"] for v in row if isinstance(v, str))
+
+    # 2. The cut names a parked page; its pages serve exactly the hits it left out.
+    cut = _cut_search(agent, search)
+    kept = _hits(cut)
+    assert 0 < len(kept) < len(ranked) and kept == ranked[: len(kept)]
+    call = cut["cut"]["next"]
+    assert call["tool"] == "loom_search" and call["arguments"]["page"].startswith("page/")
+    first_page = dict(call["arguments"])
+    served = list(kept)
+    while call:
+        assert call["tool"] == "loom_search", call
+        page = _search_page(agent, call["arguments"])
+        served += _hits(page)
+        call = (page.get("cut") or {}).get("next")
+    assert served == ranked
+    # The first page again, under a request id of its own: it reads its parked list and
+    # ranks nothing.
+    request_id = f"journey-{uuid.uuid4().hex[:12]}"
+    again = agent.post("search.query", request_id, **first_page)
+    assert _hits(again) == ranked[len(kept) : len(kept) + len(_hits(again))]
+    read = [tables for _, tables in _statements(ch_client, "search.query", request_id)]
+    assert any("loom.context_blobs" in tables for tables in read), read
+    assert not any(RANKED_TABLES & set(tables) for tables in read), read
+
+    # 3. A document excluded between the second cut and its page is withheld and counted.
+    second = _cut_search(agent, search)
+    held = _hits(second)
+    assert held == ranked[: len(held)]
+    dropped = ranked[len(held) :]
+    excluded = next(u for u in reversed(dropped) if u in uris)
+    assert owner.post("knowledge.source.exclude", name="notes", add=[excluded])["retired"] == [
+        excluded
+    ]
+    second_page = dict(second["cut"]["next"]["arguments"])
+    rest: list[str] = []
+    withheld, call = 0, second["cut"]["next"]
+    while call:
+        page = _search_page(agent, call["arguments"])
+        rest += _hits(page)
+        withheld += _withheld(page)
+        call = (page.get("cut") or {}).get("next")
+    assert rest == [u for u in dropped if u != excluded] and withheld == 1
+
+    # 4. A page past its lifetime: its row at a later version with a past expiry.
+    row = _parked_row(ch_client, org, HOME, second_page["page"])
+    ch_client.insert(
+        "loom.context_blobs",
+        [[*{**row, "version": row["version"] + 1, "expires_at": row["created_at"]}.values()]],
+        column_names=list(row),
+    )
+    expired = agent.mcp(
+        "tools/call", {"name": "loom_search", "arguments": second_page}, None, CONTEXT
+    )
+    assert expired["isError"] is True
+    assert expired["structuredContent"]["abstain_code"] == "page_expired"
+    assert "Run the search again without page" in expired["content"][0]["text"]
+    # The search it names, sent again without its page, answers.
+    assert _hits(_tool(agent, "loom_search", search)["structuredContent"])
+
+    # 5. A long document pages under the connection's ceiling until complete.
+    handbook = "kb://handbook.md"
+    owner.post("knowledge.add", source_uri=handbook, title="Handbook", content=HANDBOOK)
+    stored = agent.post("knowledge.get", source_uri=handbook)
+    assert stored["complete"] is True and len(stored["content"]) > settings.mcp_reply_max_chars
+    fetched = [_tool(agent, "loom_fetch", {"source_uri": handbook, "namespace": HOME})]
+    while (nxt := (fetched[-1]["structuredContent"].get("cut") or {}).get("next")) is not None:
+        assert nxt["tool"] == "loom_fetch" and len(fetched) < MAX_PAGES, nxt
+        fetched.append(_tool(agent, nxt["tool"], nxt["arguments"]))
+    assert len(fetched) > 1 and fetched[-1]["structuredContent"]["complete"] is True
+    assert all(_sent(page) <= settings.mcp_reply_max_chars for page in fetched)
+    assert "".join(p["structuredContent"]["content"] for p in fetched) == stored["content"]
+
+    # 6. The catalogue, cut and continued by its cursor, each card and item once.
+    entries = _catalog_entries(_catalogued(agent, CATALOG_CARDS))
+    tool, arguments = "loom_op", {"op": "knowledge.catalog", "arguments": {}}
+    answers: list[dict[str, Any]] = []
+    while True:
+        assert len(answers) < MAX_PAGES, "the catalogue's pages never end"
+        answers.append(_tool(agent, tool, arguments, CATALOG_CHARS)["structuredContent"])
+        if not (nxt := answers[-1].get("next")):
+            break
+        assert nxt["tool"] == "loom_op" and nxt["arguments"]["op"] == "knowledge.catalog", nxt
+        assert nxt["arguments"]["arguments"]["cursor"], nxt
+        tool, arguments = nxt["tool"], nxt["arguments"]
+    listed = [entry for answer in answers for entry in _catalog_entries(answer)]
+    assert len(answers) >= 3
+    assert len(listed) == len(set(listed)) and sorted(listed) == sorted(entries)
+
+    # 7. An item's links, cut by `limit` and continued by their cursor, each link once.
+    hub = _hub(owner, ch_client, LINKS)
+    whole = agent.post("knowledge.get", source_uri=hub, links={})["graph"]
+    assert len(whole["edges"]) == LINKS and not whole.get("cut")
+    graphs: list[dict[str, Any]] = []
+    arguments = {"source_uri": hub, "namespace": HOME, "links": {"limit": 25}}
+    for _ in range(MAX_PAGES):
+        graph = _tool(agent, "loom_fetch", arguments)["structuredContent"]["graph"]
+        graphs.append(graph)
+        if not (graph_cut := graph.get("cut")):
+            break
+        assert graph_cut["reason"] == "limit" and graph_cut["next"]["tool"] == "loom_fetch"
+        assert graph_cut["next"]["arguments"]["links"]["cursor"], graph_cut
+        arguments = graph_cut["next"]["arguments"]
+    else:
+        pytest.fail(f"the links: {MAX_PAGES} pages and still cut")
+    linked = [edge for graph in graphs for edge in _edges(graph)]
+    assert len(graphs) == 3
+    assert len(linked) == len(set(linked)) and sorted(linked) == sorted(_edges(whole))
+
+    # 8. A hidden option: named by help, not listed, served when sent.
+    helped = _tool(agent, "loom_op", {"op": "help", "query": "search.query"})
+    [help_row] = [r for r in helped["structuredContent"]["ops"] if r["op"] == "search.query"]
+    assert "uri_prefix" in help_row["optional"], help_row
+    tools = {t["name"]: t for t in agent.mcp("tools/list", {}, None, CONTEXT)["tools"]}
+    assert "uri_prefix" not in tools["loom_search"]["inputSchema"]["properties"]
+    prefixed = [f"kb://journey/harbor-{side}.md" for side in "ab"]
+    for uri in prefixed:
+        said = f"Harbor ledger {uri}. " + "harbor ledger " * 3 + FILLER
+        owner.post("knowledge.add", source_uri=uri, title=uri, content=said)
+
+    def narrowed() -> dict[str, Any] | None:
+        answer = _tool(agent, "loom_search", {**search, "uri_prefix": ["kb://journey/"]})
+        out = dict(answer["structuredContent"])
+        return out if sorted(_hits(out)) == prefixed else None
+
+    answer = wait_until(narrowed, max_wait=30, description="the prefixed documents are found")
+    assert "ignored_args" not in answer

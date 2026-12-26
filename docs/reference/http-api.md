@@ -133,6 +133,14 @@ event-stream client needs a plain URL rather than a JSON body.
 
 See [Task inbox](../features/tasks-and-decisions.md) for the watch stream.
 
+`POST /v1/assistant/chat/completions` is a [stable route](./operations.md#stable-contracts)
+at contract 1. Its contract pins the body keys it reads (`messages`, `stream` and the
+`loom` options), the whole answer, and the `loom.step`, `loom.text_done`, `loom.citations`
+and `loom.done` events of a streamed one. Any other key of a chat-completions body is
+accepted and not read. `mirrored`, `audience`, `live` and `ignored_args` are sent only
+when set. A client skips a `loom.*` event it does not know, so a new event is an additive
+change ([assistant surfaces](../architecture/assistant.md#surfaces)).
+
 `GET /v1/knowledge.download` and `POST /v1/knowledge.upload` answer
 `403 AUTH_INSUFFICIENT` for a `namespace` longer than 128 characters or an `org` longer
 than 2,048 UTF-8 bytes, with a message that gives the size sent and the bound.

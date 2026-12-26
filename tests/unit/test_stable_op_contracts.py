@@ -4,6 +4,7 @@ contract rules of `server.operations.stable_contracts`."""
 
 from __future__ import annotations
 
+import ast
 import dataclasses
 import json
 import os
@@ -13,6 +14,8 @@ from typing import Any, Literal
 import pytest
 from pydantic import BaseModel, Field, create_model
 
+from server.assistant.api.models_chat import CHAT_EVENTS, ChatCompletionsRequest
+from server.assistant.app import routes
 from server.auth.route_models import WhoamiAnswer
 from server.core.read_envelope import Envelope
 from server.knowledge.api.models_knowledge import KnowledgeGetOutput
@@ -34,6 +37,7 @@ SNAPSHOT = REPO_ROOT / "tests/unit/snapshots/stable_op_contracts.json"
 UPDATE = os.environ.get("LOOM_UPDATE_CONTRACT_SNAPSHOT") == "1"
 COMMAND = "LOOM_UPDATE_CONTRACT_SNAPSHOT=1 .venv/bin/python -m pytest tests/unit/test_stable_op_contracts.py"
 ROWS = "server/operations/deprecations.py"
+CHAT_ROUTE = "/v1/assistant/chat/completions"
 
 
 def test_snapshot_matches_registry() -> None:
@@ -64,31 +68,46 @@ def test_a_contract_needs_stable() -> None:
     assert all(entry["contract"] >= 1 for entry in pinned.values())
 
 
-def test_the_pinned_ops_and_their_contracts() -> None:
-    # `knowledge.get` starts at 1, its `coverage` the extraction report: the `changed` row
-    # at 2 announces the shared block, which a later rise makes it once a release carries
-    # the row.
-    assert {op.name: op.contract for op in ALL_OPERATIONS if op.contract >= 1} == {
-        "delegation.consent_link": 1,
-        "delegation.list": 1,
-        "identity.members_in": 1,
-        "insights.catalog": 1,
-        "insights.query": 1,
-        "knowledge.bulk_add": 1,
-        "knowledge.get": 1,
-        "knowledge.query": 1,
-        "memory.bulk_set": 1,
-        "memory.set": 1,
-        "search.query": 1,
-        "stewardship.get": 1,
-        "working_memory.set": 1,
-    }
+# The stable set: the ops and routes whose schemas are pinned, with their contracts. No
+# other op carries a contract. `knowledge.get` starts at 1, its `coverage` the extraction
+# report: the `changed` row at 2 announces the shared block, which a later rise makes it
+# once a release carries the row.
+STABLE_SET = {
+    "assistant.ask": 1,
+    "assistant.feedback.submit": 1,
+    "delegation.consent_link": 1,
+    "delegation.list": 1,
+    "identity.members_in": 1,
+    "insights.catalog": 1,
+    "insights.query": 1,
+    "knowledge.bulk_add": 1,
+    "knowledge.catalog": 1,
+    "knowledge.get": 1,
+    "knowledge.query": 1,
+    "live.query": 1,
+    "memory.bulk_set": 1,
+    "memory.set": 1,
+    "search.query": 1,
+    "stewardship.get": 1,
+    "working_memory.set": 1,
+}
+STABLE_ROUTES = {"/oauth/token": 1, "/v1/assistant/chat/completions": 1, "/v1/whoami": 1}
+
+
+def test_the_stable_set_is_complete() -> None:
+    assert {op.name: op.contract for op in ALL_OPERATIONS if op.contract >= 1} == STABLE_SET
     routes = json.loads(SNAPSHOT.read_text(encoding="utf-8"))["routes"]
-    assert {key: entry["contract"] for key, entry in routes.items()} == {
-        "/oauth/token": 1,
-        "/v1/whoami": 1,
-    }
+    assert {key: entry["contract"] for key, entry in routes.items()} == STABLE_ROUTES
     assert set(routes["/oauth/token"]) == {"contract", "maturity", "response", "error"}
+    # The chat route's body, its whole answer and each `loom.*` event it streams; its
+    # refusals answer the shared error envelope.
+    assert set(routes[CHAT_ROUTE]) == {
+        "contract",
+        "maturity",
+        "request",
+        "response",
+        *(f"event:{name}" for name in CHAT_EVENTS),
+    }
     assert (
         Deprecation(
             "knowledge.get",
@@ -100,6 +119,28 @@ def test_the_pinned_ops_and_their_contracts() -> None:
         )
         in DEPRECATIONS
     )
+
+
+def test_chat_route_reads_only_declared_keys() -> None:
+    """The chat route parses its body itself: each key it reads is a field of its pinned
+    request, and it reads each field."""
+
+    def body(node: ast.expr) -> bool:
+        return isinstance(node, ast.Name) and node.id == "payload"
+
+    read = set()
+    for node in ast.walk(ast.parse(Path(routes.__file__).read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            if node.func.attr != "get" or not body(node.func.value):
+                continue
+            key = node.args[0]
+        elif isinstance(node, ast.Subscript) and body(node.value):
+            key = node.slice
+        else:
+            continue
+        assert isinstance(key, ast.Constant) and isinstance(key.value, str), ast.unparse(node)
+        read.add(key.value)
+    assert read == set(ChatCompletionsRequest.model_fields)
 
 
 class _Part(BaseModel):
