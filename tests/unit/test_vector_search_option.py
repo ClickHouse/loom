@@ -1361,7 +1361,7 @@ _TEMPLATES = [
     reference.PART_BUDGET,
     reference.COLD_LOAD,
     reference.NO_REFERENCE,
-    reference.ONE_CLUSTER,
+    rules.ONE_CLUSTER,
     reference.SCOPED_GRAPH,
     reference.DEFAULT_NOT_BUILT,
     reference.INDEX_ROWS_EXPIRE,

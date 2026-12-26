@@ -119,7 +119,7 @@ async def _held_out(
 
 
 async def _requesters(org: str, erasure_ids: Collection[str]) -> dict[str, str]:
-    """The requester of each erasure the caller may read, by `saga_visible`'s rule as
+    """The requester of each erasure the caller may read, by `saga_view`'s rule as
     `erasure.status` applies it: one ledger read, then the page's scopes decided together
     (`visible_scopes`: one view read, at most one `row_in_scope` per namespace). One whose
     stored scope the parser refuses names no namespace; an org-wide admin reads it through

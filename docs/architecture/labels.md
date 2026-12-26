@@ -1150,9 +1150,10 @@ entry is skipped against a version the writer may not read.
 ### Ingest writes
 
 An op marked `ingest` stores content an upstream carries in:
-`knowledge.source.worker.put` stores a source's copies. An item that sends `labels` or
-`derived_from_run` is labelled from them, as any write is; one that sends neither
-declares an implicit `labels: []` (`Declared.implicit_empty`). The implicit declaration
+`knowledge.source.worker.put` and `knowledge.source.worker.put_batch` store a source's
+copies. An item that sends `labels` or `derived_from_run` is labelled from them, as any
+write is; one that sends neither declares an implicit `labels: []`
+(`Declared.implicit_empty`). The implicit declaration
 stands only when neither the request run nor the token run recorded a read; otherwise
 those reads label the item. When it stands, the label's declaration is `implicit`, which
 `loom.write.label_declared_empty{declaration="implicit"}` counts once the copy is stored.
@@ -1181,9 +1182,13 @@ unioned with the copy it replaces, since it holds the upstream's text. A copy is
 listed, counted and retired in the source's home alone, so a copy whose label names a
 namespace is refused: 422 `label_too_wide` with `cause: source_copy` and `limit: 0` on a
 namespace source, and on a mirror, whose copies are read through their own access lists,
-422 `derived_from_mirror` for a label that names or drops a namespace. Each stored copy
-leaves one audit row with the label's fields, the implicit declaration's included, and
-the sha256 of the copy's address, never the address.
+422 `derived_from_mirror` for a label that names or drops a namespace. Each copy a put
+stores leaves one audit row with the label's fields, the implicit declaration's
+included, and the sha256 of the copy's address, never the address. A `put_batch` call
+leaves one audit row for the call: the source, the number of copies it stored, the
+writer rule, and, by the sha256 of each address, the label fields of each of the first
+200 stored copies whose label is not computed from the writer's reads alone
+(`labels.bulk_audit_fields`).
 
 ## Derivation census
 

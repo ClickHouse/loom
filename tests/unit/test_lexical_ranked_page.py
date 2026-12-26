@@ -7,6 +7,7 @@ copy beside the rows', as ClickHouse does."""
 
 from __future__ import annotations
 
+import asyncio
 import random
 import re
 import struct
@@ -372,6 +373,34 @@ async def test_the_row_read_sends_at_most_64_keys_a_statement() -> None:
     assert ch.sent() == ["ranking", "rows", "rows", "rows"]
     assert [len(params["keys"]) for _k, _s, params in ch.calls[1:]] == [64, 64, 22]
     assert _page(hits) == _reference(rows, 150)
+
+
+async def test_the_copy_distances_are_read_one_statement_at_a_time() -> None:
+    """Fails when the copy's distances of a page past one batch are sent at once: a wide
+    window would take as many of the process's connections as it has batches, beside
+    the row read, which sends one statement at a time."""
+
+    class Counted(Chunks):
+        running = peak = 0
+
+        async def query_all(
+            self,
+            sql: str,
+            params: dict[str, Any] | None = None,
+            settings: dict[str, Any] | None = None,
+        ) -> list[dict[str, Any]]:
+            if "loom.chunk_ivf" not in sql or "keys" not in (params or {}):
+                return await super().query_all(sql, params, settings)
+            self.running += 1
+            self.peak = max(self.peak, self.running)
+            await asyncio.sleep(0)
+            self.running -= 1
+            return await super().query_all(sql, params, settings)
+
+    ch = Counted([(_key(i), 1000.0 - i, 0.5) for i in range(200)])
+    await lexical_search(_q(top_k=150), ch=ch)
+    assert [len(params["keys"]) for params in ch.measured] == [64, 64, 22]
+    assert ch.peak == 1
 
 
 async def test_no_statement_without_tokens_or_statistics() -> None:

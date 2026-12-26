@@ -1,8 +1,8 @@
 """The reads a person erasure judges and counts derived rows by, run as real SQL on
 clickhouse-local: the unredacted versions of many memories and the revisions of many
-documents below their bounds, a page at a time (or their numbers alone), the census of an erased key bound to
-the version that ended its judged head, the wait rows of held derived documents, and the
-rows whose label set carries one of the person's items.
+documents below their bounds, a page at a time (or their numbers alone), the census of
+an erased key bound to the version that ended its judged head, the wait rows of held
+derived documents, and the rows whose label set carries one of the person's items.
 
 A defect these fail on: a redacted version judged again, a document revision read at or
 past its bound, an older copy of a revision read instead of its newest, a key's bound
