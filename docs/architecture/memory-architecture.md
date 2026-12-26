@@ -3607,15 +3607,17 @@ through `guidance_heads`, which reads Postgres heads there.
   nowhere, becomes no rule, and its line is left alone too. A head read in full that the
   scope leaves out changed after it was judged: the plan starts over from the locate once,
   and when the second pass reads such a head too it answers 503 `BACKEND_UNAVAILABLE`, for
-  the call to be sent again. The equivalence ends at the locate's cap of 20,000 keys, which
-  is cut before the plan forgets: a forgotten key still took a place among them, so the key
-  just past the cap is not scanned, `scanned.repo_tagged` is lower by one, and
-  `scanned.truncated` is set. The text match that marks a stated rule is one way and admits
-  only a few filler words around the rule's words; an embedding match lists the pair as close
-  and never adds or marks, since a cosine cannot tell a paraphrase from a contradiction. A
-  block `loom instructions sync` generated is read and never edited: its lines state rules
-  and its markers count, and the learned section ends at its header or is added above it, so
-  a plan leaves the copy current and below the lesson lines. The pure line logic (parse,
+  the call to be sent again. The equivalence ends at the plan's ceilings, which count a
+  memory before the plan forgets it. A forgotten key took a place among the locate's 20,000
+  keys, so the key just past the cap is not scanned, `scanned.repo_tagged` is lower by one,
+  and `scanned.truncated` is set. The locate's row ceiling, the cap on a repository's refs
+  and the cap on the event refs of the out-of-date check count rows and refs the request may
+  not read too. The text match that marks a stated rule is one way and admits only a few
+  filler words around the rule's words; an embedding match lists the pair as close and never
+  adds or marks, since a cosine cannot tell a paraphrase from a contradiction. A block
+  `loom instructions sync` generated is read and never edited: its lines state rules and its
+  markers count, and the learned section ends at its header or is added above it, so a plan
+  leaves the copy current and below the lesson lines. The pure line logic (parse,
   restatement, edits, diff) is `server/memory/domain/instruction_lines.py`; file text is
   never logged or stored.
 - **Rolling upgrade.** The migration is additive. N-1 answers the op with the unknown-op
