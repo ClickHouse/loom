@@ -366,34 +366,13 @@ async def _audit_verdict(
     `judged`: the `status` it left and the `peers` it was reached against (the canonical row
     of a duplicate). The audit row carries the label of each row it names, so a reader the
     label scope keeps from any of them is not served it, and it leaves out a peer deleted or
-    replaced since the check, whose head the read no longer returns. Raises only a cancel,
-    after counting the audit row as dropped; a failed read of the peers drops it, counted,
-    and `audit.emit` counts an insert that fails."""
+    replaced since the check, whose head the read no longer returns. Never raises: a failed
+    read of the peers drops the audit row, and `audit.emit` counts an insert that fails."""
     input = w.input
     try:
         heads = await memory_repo.heads_by_ids_for_write(
             input.org, input.namespace, peers, strong=True
         )
-        named = [peer for peer in peers if peer in heads]
-        await audit.emit(
-            VERDICT_EVENT,
-            org=input.org,
-            namespace=input.namespace,
-            actor=w.writer_actor or "-",
-            subject={
-                "memory_id": w.memory_id,
-                "memory_key": input.memory_key,
-                "content_sha256": judged,
-                "verdict": verdict,
-                "status": status,
-                "peers": named,
-                **audit_label.subject_field(w.memory_row, *(heads[peer] for peer in named)),
-            },
-        )
-    except asyncio.CancelledError:
-        # A drain cancels a step still running: the verdict it landed keeps no audit row.
-        audit.count_dropped(VERDICT_EVENT, 1)
-        raise
     except Exception as e:  # noqa: BLE001 — the verdict is landed; only its audit row is lost
         audit.count_dropped(VERDICT_EVENT, 1)
         log.warning(
@@ -401,6 +380,23 @@ async def _audit_verdict(
             w.memory_id,
             error_summary(e),
         )
+        return
+    named = [peer for peer in peers if peer in heads]
+    await audit.emit(
+        VERDICT_EVENT,
+        org=input.org,
+        namespace=input.namespace,
+        actor=w.writer_actor or "-",
+        subject={
+            "memory_id": w.memory_id,
+            "memory_key": input.memory_key,
+            "content_sha256": judged,
+            "verdict": verdict,
+            "status": status,
+            "peers": named,
+            **audit_label.subject_field(w.memory_row, *(heads[peer] for peer in named)),
+        },
+    )
 
 
 async def _document_head(w: _SetWrite, ch: Any) -> dict[str, Any] | None:

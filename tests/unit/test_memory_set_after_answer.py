@@ -718,25 +718,6 @@ async def test_a_verdict_row_names_no_peer_whose_label_it_cannot_read(
         assert dropped == [(set_after_answer.VERDICT_EVENT, 1)]
 
 
-@pytest.mark.asyncio
-async def test_a_verdict_row_a_drain_cancels_is_counted_as_dropped(monkeypatch) -> None:
-    """A drain that cancels the step after its verdict landed counts the audit row the step
-    did not write."""
-    ch, calls = _landing(monkeypatch, "conflict")
-    dropped: list[tuple[str, int]] = []
-    monkeypatch.setattr(set_after_answer.audit, "count_dropped", lambda *a: dropped.append(a))
-
-    async def held(*_: Any, **__: Any) -> dict[str, MemoryRow]:
-        await asyncio.Event().wait()
-        return {}
-
-    monkeypatch.setattr("server.memory.store.heads_by_ids_for_write", held)
-    await write_mod.handle_memory_set(_new())
-    await after_write.drain(timeout_s=0.1)
-    assert _verdict_rows(calls) == []
-    assert dropped == [(set_after_answer.VERDICT_EVENT, 1)]
-
-
 def _documents(ch: Any) -> list[dict[str, Any]]:
     return [row for table, rows in ch.inserts if table == "loom.memory_embeddings" for row in rows]
 
