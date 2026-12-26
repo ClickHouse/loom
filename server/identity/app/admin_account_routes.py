@@ -1,7 +1,7 @@
 """The platform-admin API for accounts and bots: what `loom sso` and `loom bot` do on the
 host, for an admin signed in from anywhere (`loom call`, the SDK), with the deployment's
-credentials and an org's model-call lock. The bots listing also answers an org admin, for
-its own org."""
+credentials and an org's model-call lock. The bots listing and a subject's revocation also
+answer an org admin, for its own org."""
 
 from __future__ import annotations
 
@@ -14,11 +14,20 @@ from typing import Annotated, Any, NamedTuple
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from pydantic import Field
 
-from server.auth import agents, bot_flags, machines, oauth, revocation, subject_revocation
+from server.auth import (
+    agents,
+    aliases,
+    authz,
+    bot_flags,
+    machines,
+    oauth,
+    revocation,
+    subject_revocation,
+)
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.auth.org_view import OrgWideView
-from server.core import bot_quota
+from server.core import bot_quota, principals
 from server.core.background import bounded_gather, gather_or_cancel
 from server.core.ch import set_query_tag
 from server.core.input_bounds import ClosedModel
@@ -26,6 +35,7 @@ from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
 from server.core.principals import (
     READS_AS_MAX_LABELS,
+    SERVICE_ACCOUNT,
     org_of_end_user_revocation,
     revocation_refusal,
 )
@@ -720,8 +730,8 @@ class RevokeSubjectInput(_Input):
     issued_before: datetime | None = None
 
 
-@router.post("/v1/admin/revoke_subject")
-async def revoke_subject(input: RevokeSubjectInput, info: Admin) -> dict[str, Any]:
+@org_router.post("/v1/admin/revoke_subject")
+async def revoke_subject(input: RevokeSubjectInput, info: OrgAdmin) -> dict[str, Any]:
     """Revoke every token and sign-in session of a subject in `org`, for good, and list the
     tokens it made there revoked (see `loom revoke-token --subject`). A subject name is
     unique only within an org, so the same name's account in another org keeps working:
@@ -735,26 +745,45 @@ async def revoke_subject(input: RevokeSubjectInput, info: Admin) -> dict[str, An
     replica (to its next second, plus the clock skew replicas may have; an
     instant ahead of the server counts as now), so a later sign-in works. A
     revocation already there is never weakened: a cutoff is recorded beside the
-    subject's own revocation and only ever moves later. The spellings `org`'s
-    directory pairs with the subject, its email verified or not, are revoked with
-    it: a person's email and the login handle of each account naming it. `org` is
-    also where the audit rows land; an end user's subject, `<org>/user:<id>`, must
-    name it. `sessions` and `tokens` count the sign-in sessions and the tokens made
-    by those subjects that the revocation ends, so a repeat answers the same.
+    subject's own revocation and only ever moves later. On a platform admin's request
+    the spellings `org`'s directory pairs with the subject, its email verified or not,
+    are revoked with it: a person's email and the login handle of each account naming
+    it. `org` is also where the audit rows land; an end user's subject,
+    `<org>/user:<id>`, must name it. `sessions` and `tokens` count the sign-in sessions
+    and the tokens made by those subjects that the revocation ends, so a repeat answers
+    the same.
 
-    A subject is revoked with auth off, or for a caller every org admits
-    (`every_org_admits`); any other caller answers 403 `AUTH_INSUFFICIENT`, the same for
-    every subject and `issued_before` that are valid (422 otherwise), in a body whose org
-    is active here and admits the caller, and the orgs or a decision that cannot be read
+    A platform admin revokes a subject with auth off, or as a caller every org admits
+    (`every_org_admits`); any other platform admin answers 403 `AUTH_INSUFFICIENT`, the same
+    for every subject and `issued_before` that are valid (422 otherwise), in a body whose
+    org is active here and admits the caller, and the orgs or a decision that cannot be read
     answer 503. An end user's key names its org, so it is decided in that org alone and
     revoked alone, with no spelling of the directory.
+
+    An org admin revokes a member's tokens and sessions in its own org, on a token its
+    principal uses itself (`authz.org_reach`), for example after a leaked token, without
+    removing the person (`person.remove`). It takes this path though the token also wields
+    platform_admin. It reaches the person the subject names (`person_remove.person_of`: an
+    email names the person holding it as a verified alias, or the account it is verified
+    for) and the spellings a verified email or alias ties to them
+    (`person_remove.spellings`), never one only an unverified email ties, and the
+    revocation's author is the actor the org admin writes as in its org (`human:<subject>`
+    on a sign-in). Another org, a scoped or delegated token, an `sa:` subject and a trusted
+    caller, whose revocations hold in every org, answer 403, a name that holds no account
+    or grant in the org 404, and an email verified for two accounts 409
+    `PRECONDITION_FAILED` (`reason: "ambiguous_email"`), since either may be the person.
     """
     set_query_tag("admin.revoke_subject")  # this route is not under the transports
     org, subject = input.org, input.subject.strip()
     if not org.strip() or "*" in org or org != org.strip():
         # Asked before the org is measured: the name is written as a refusal writes one.
         raise _invalid(ValueError(f"org must name one org, got {quoted_name(org)}"))
-    await admit_org(info, org, "revoke a subject in", platform=True)
+    # A tenant decision counts the token as it would without platform_admin.
+    org_admin = info is not None and authz.org_reach(info, org)
+    platform = info is None or (info.has_role(Role.PLATFORM_ADMIN) and not org_admin)
+    await admit_org(info, org, "revoke a subject in", platform=platform)
+    if not platform:
+        _org_admin_revokes(org_admin, subject)
     problem = revocation_refusal(subject)
     if input.issued_before is not None and input.issued_before.tzinfo is None:
         problem = "issued_before needs its UTC offset (RFC 3339), e.g. 2026-01-31T12:00:00Z"
@@ -764,20 +793,27 @@ async def revoke_subject(input: RevokeSubjectInput, info: Admin) -> dict[str, An
     if problem:
         raise _invalid(ValueError(problem))
     if not end_user_org:
-        await _in_every_org(info, _REVOKING_ASKS_EVERY_ORG)
+        if platform:
+            await _in_every_org(info, _REVOKING_ASKS_EVERY_ORG)
         if problem := await subject_revocation.unknown_org_refusal(org, subject):
             raise _invalid(ValueError(problem))
     # Taken once: an instant ahead of the server is clamped to its clock.
     at = None if input.issued_before is None else subject_revocation.cutoff(input.issued_before)
+    # An org admin is recorded as it is everywhere in its org, never as an operator.
+    by = _by(info) if platform else principals.actor_in(info, org)
     if end_user_org:
         # An end user's key is revoked alone: a subject the directory pairs with it names no org.
         revoked = await subject_revocation.revoke_subject(
-            subject, by=_by(info), org=org, reason=input.reason, at=at
+            subject, by=by, org=org, reason=input.reason, at=at
         )
         done = [(subject, revoked)]
     else:
-        done = await subject_revocation.revoke_in_org(
-            org, subject, by=_by(info), reason=input.reason, at=at
+        if platform:
+            names = await aliases.spellings(org, subject)
+        else:
+            names = await _member_spellings(org, subject)
+        done = await subject_revocation.revoke_spellings(
+            org, names, by=by, reason=input.reason, at=at
         )
     return {
         "subjects": [s for s, _ in done],
@@ -793,6 +829,49 @@ async def revoke_subject(input: RevokeSubjectInput, info: Admin) -> dict[str, An
         "sessions": sum(d.sessions for _, d in done),
         "tokens": sum(d.tokens for _, d in done),
     }
+
+
+def _org_admin_revokes(org_admin: bool, subject: str) -> None:
+    """Refuse an org admin's revocation it may not make: one on a token that is no org
+    admin's of the org its principal uses itself (`authz.org_reach`), or of an `sa:`
+    subject, which is unique in the deployment and revoked in every org
+    (`revocation.subject_key`)."""
+    if not org_admin:
+        reason = (
+            "an org admin revokes a subject of its own org on its own token, never a scoped "
+            "or delegated one"
+        )
+    elif subject.startswith(SERVICE_ACCOUNT):
+        reason = (
+            "an sa: subject is revoked in every org, so only a platform admin revokes it; a "
+            "member's tokens end with the member's revocation"
+        )
+    else:
+        return
+    raise HTTPException(status_code=403, detail={"code": "AUTH_INSUFFICIENT", "message": reason})
+
+
+async def _member_spellings(org: str, subject: str) -> list[str]:
+    """The spellings an org admin's revocation of `subject` reaches: the person of `org` it
+    names (`person_remove.person_of`) and each spelling a verified email or alias ties to
+    them, never one an unverified email alone ties, which anyone may type at sign-up. A name
+    no person of the org holds answers 404, an email verified for two accounts 409, and a
+    trusted caller 403: a revocation in one org also refuses the name's tokens of no one
+    org, in every org."""
+    from server.identity.app import person_remove
+
+    person = await person_remove.person_of(org, subject)
+    if person is None:
+        raise HTTPException(
+            status_code=404,
+            detail={
+                "code": "RESOURCE_NOT_FOUND",
+                "message": f"{quoted_name(subject)} holds nothing in org {quoted_name(org)}",
+            },
+        )
+    names = await person_remove.spellings(org, person)
+    person_remove.refuse_deployment_names(names)
+    return names
 
 
 def _earliest(cutoffs: Iterable[datetime | None]) -> datetime | None:

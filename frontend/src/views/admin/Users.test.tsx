@@ -793,6 +793,33 @@ describe("Users, org admins", () => {
     expect(screen.queryByRole("button", { name: /org admin:/ })).toBeNull();
   });
 
+  // person.remove takes no service account, operator or public principal, and an org admin
+  // of another org removes nobody here; the action stays where the deployment keeps no org
+  // admin rows.
+  it("offers Remove person on a person's row to an org admin of the org", async () => {
+    adminListUsers.mockResolvedValue(
+      result([
+        { ...user(1), is_org_admin: null },
+        { ...user(2), subject: "sa:ci", is_service_account: true },
+        { ...user(3), subject: "platform:ops", is_service_account: null },
+        { ...user(4), subject: "public", is_service_account: null },
+      ]),
+    );
+    const { unmount } = render(<Users />);
+    expect(await screen.findByRole("button", { name: "Remove person: user-1@example.com" })).toBeInTheDocument();
+    for (const subject of ["sa:ci", "platform:ops", "public"]) {
+      expect(screen.queryByRole("button", { name: `Remove person: ${subject}` })).toBeNull();
+    }
+    unmount();
+    useStore.setState({
+      whoami: { authenticated: true, subject: "op@example.com", org: "other", roles: ["org_admin"] },
+    });
+    adminListUsers.mockResolvedValue(result([member(1)]));
+    render(<Users />);
+    await screen.findByText("user-1@example.com");
+    expect(screen.queryByRole("button", { name: /Remove person:/ })).toBeNull();
+  });
+
   // The note says where one is made only where the server keeps org admin rows.
   it("says who makes an org admin only where the server keeps them", async () => {
     adminListUsers.mockResolvedValue(result([{ ...user(1), is_org_admin: null }]));

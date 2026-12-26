@@ -182,6 +182,7 @@ GRANT_READS = frozenset(
         "spellings",
         "stored_spellings",
         "subject_aliases",
+        "verified_handles",
         "verified_owner",
         "verified_spellings",
         "verified_tie",

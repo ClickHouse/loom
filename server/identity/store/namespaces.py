@@ -15,7 +15,7 @@ from datetime import datetime
 from typing import Any, Literal
 
 from server.core import pg, pg_grants, pg_registry
-from server.core.ch import own_write_reads
+from server.core.ch import decision_reads, own_write_reads
 from server.core.grant_sql import VERIFIED_EMAIL_SQL
 from server.core.pg_registry import equals, equals_any, exactly, folded
 from server.core.repo_base import _CHClient, _default_client
@@ -230,6 +230,39 @@ async def account_handle(org: str, subject: str, *, ch: _CHClient | None = None)
             params={"org": org, "sub": subject},
         )
     return None if row is None else str(row["owner_email"])
+
+
+async def owned_by(
+    org: str, owners: Sequence[str], *, ch: _CHClient | None = None
+) -> list[tuple[str, str]]:
+    """(namespace, owner) of every row of `org`, in any state, owned under one of `owners`
+    exactly as stored, in namespace order: what a person's removal erases is read from it.
+    Read past a row another replica just wrote."""
+    wanted = sorted(set(owners))
+    if not wanted:
+        return []
+    if pg.enabled():
+        # Matched folded, which the owner index keys, then exactly.
+        rows = await pg_registry.select(
+            ("namespace", "owner_email"),
+            f"org = $1 AND {equals_any(folded('owner_email'), '$2::text[]')}",
+            org,
+            sorted({o.lower() for o in wanted}),
+            order=("namespace",),
+        )
+    else:
+        with own_write_reads(), decision_reads():
+            rows = await (ch or _default_client()).query_all(
+                """
+                SELECT namespace, owner_email FROM loom.namespaces FINAL
+                WHERE org = {org:String} AND owner_email IN {owners:Array(String)}
+                ORDER BY namespace
+                """,
+                params={"org": org, "owners": wanted},
+            )
+    return [
+        (str(r["namespace"]), str(r["owner_email"])) for r in rows if r["owner_email"] in wanted
+    ]
 
 
 async def holds_login_email(org: str, email: str, *, ch: _CHClient | None = None) -> bool:

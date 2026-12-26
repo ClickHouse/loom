@@ -544,6 +544,7 @@ OpName = Literal[
     "person.alias_add",
     "person.alias_confirm",
     "person.alias_remove",
+    "person.remove",
     "policy.check",
     "policy.decisions",
     "policy.delete",
@@ -1140,6 +1141,7 @@ OP_NAMES: tuple[str, ...] = (
     "person.alias_add",
     "person.alias_confirm",
     "person.alias_remove",
+    "person.remove",
     "policy.check",
     "policy.decisions",
     "policy.delete",
@@ -7135,6 +7137,19 @@ OPS: dict[str, OpSpec] = {
         1000,
         True,
         False,
+    ),
+    "person.remove": OpSpec(
+        "person.remove",
+        "PersonRemoveInput",
+        "PersonRemoveBody",
+        "PersonRemoveOutput",
+        True,
+        "org_admin",
+        "experimental",
+        5000,
+        True,
+        False,
+        replays=False,
     ),
     "policy.check": OpSpec(
         "policy.check",
@@ -40774,6 +40789,40 @@ class PersonAliasRemoveBody(TypedDict, total=False):
 
 class PersonAliasRemoveOutput(TypedDict, total=False):
     removed: Required[bool]
+
+
+class PersonRemoveInput(TypedDict, total=False):
+    "Remove a person from the org: their org admin row, tokens, sign-in sessions, the"
+
+    org: Required[str]
+    subject: Required[str]
+    erase_rows: NotRequired[bool]
+    dry_run: NotRequired[bool]
+
+
+class PersonRemoveBody(TypedDict, total=False):
+    "Remove a person from the org: their org admin row, tokens, sign-in sessions, the"
+
+    org: NotRequired[str]
+    subject: Required[str]
+    erase_rows: NotRequired[bool]
+    dry_run: NotRequired[bool]
+
+
+class PersonRemoveOutput(TypedDict, total=False):
+    org: Required[str]
+    subject: Required[str]
+    org_admin_revoked: Required[bool]
+    subjects: Required[list[str]]
+    sessions: Required[int]
+    tokens: Required[int]
+    grants_revoked: Required[int]
+    released: Required[list[str]]
+    erased_namespaces: Required[list[str]]
+    shared_owned: Required[list[str]]
+    erasure_ids: Required[list[str]]
+    memories_written_left: NotRequired[Optional[list["MemoriesWrittenLeft"]]]
+    memories_written_left_truncated: NotRequired[bool]
 
 
 class PolicyCheckInput(TypedDict, total=False):

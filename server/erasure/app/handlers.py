@@ -302,7 +302,7 @@ async def handle_erasure_request(input: ErasureRequestInput) -> ErasureRequestOu
         )
     out.ignored_args = ignored
     if input.scope_type == "user_id":
-        out.memories_written_left, out.memories_written_left_truncated = await _written_left(
+        out.memories_written_left, out.memories_written_left_truncated = await written_left(
             "erasure.request", input.org, input.scope_value
         )
     if row.get("mirror_marked"):
@@ -937,7 +937,7 @@ async def _erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
         out.sources_without_reader, out.sources_without_reader_truncated = await _sources_left(
             str(row["org"])
         )
-        out.memories_written_left, out.memories_written_left_truncated = await _written_left(
+        out.memories_written_left, out.memories_written_left_truncated = await written_left(
             "erasure.status", str(row["org"]), scope_value
         )
     # `codes_only` keeps the sources: they are the organization's present collections,
@@ -1011,16 +1011,17 @@ async def _sources_left(org: str) -> tuple[list[SourceWithoutReader] | None, boo
     return listed, truncated
 
 
-async def _written_left(
-    op: str, org: str, user_id: str
+async def written_left(
+    op: str, org: str, user_id: str, *, spellings: list[str] | None = None
 ) -> tuple[list[MemoriesWrittenLeft] | None, bool]:
     """The memories the user wrote under their own account, deleted ones included, which a
     user erasure's scope (the rows filed under the user id) does not reach, in the
     namespaces an org-wide read shows the caller, and whether more namespaces hold one than
-    are listed. Their writers are the user's spellings and every token the person made,
-    directly or below a token of theirs, revoked or expired ones included
-    (`writes_left.memories_written_left`). `(None, False)` when a read failed: never a
-    partial list or "none"."""
+    are listed. Their writers are the user's spellings, `spellings` (lower-cased) when given,
+    else each the directory ties to them as a user erasure reads them (`folded_spellings`),
+    and every token the person made, directly or below a token of theirs, revoked or expired
+    ones included (`writes_left.memories_written_left`). `(None, False)` when a read failed:
+    never a partial list or "none"."""
     try:
         shown = erasure_exports.Shown()
         if auth_context.current_auth() is not None:
@@ -1034,8 +1035,10 @@ async def _written_left(
             )
         if pg.enabled():
             await mode_steps.ready(pg_service_accounts.STEP)  # the statement reads its tokens
+        if spellings is None:
+            spellings = await folded_spellings(org, user_id)
         counts, truncated = await writes_left.memories_written_left(
-            org, user_id, await folded_spellings(org, user_id), shown=shown
+            org, user_id, spellings, shown=shown
         )
     except Exception as e:  # noqa: BLE001 — the answer goes out without the counts
         log.warning(

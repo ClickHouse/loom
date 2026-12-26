@@ -47,6 +47,7 @@ from server.auth import (
 from server.cli import instance_export
 from server.core import cell, mode_steps, pg
 from server.core.ch import current_query_tag, query_tag
+from server.identity.app import person_remove
 from server.settings import settings
 from tests.integration._pg_database import own_database
 from tests.integration._resources import ch_client_from_env, register_rows, unique_org
@@ -97,6 +98,8 @@ async def admin(monkeypatch: pytest.MonkeyPatch, ch: Any) -> AsyncIterator[Any]:
     monkeypatch.setattr(revocation, "wait_out", no_wait)
     # The connected-account stop is the knowledge plane's, not this table's.
     monkeypatch.setattr(account_lifecycle, "_stopper", stopped)
+    # A delete's grant step, bound as server.main binds it.
+    monkeypatch.setattr(account_lifecycle, "_grant_revoker", person_remove.revoke_grants)
     monkeypatch.setattr(settings, "scim_token", "s" * 40)
     authz._ENDED.clear()
     async with own_database(locale="C") as dsn:

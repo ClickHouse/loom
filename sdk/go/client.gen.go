@@ -4970,6 +4970,12 @@ type PersonAliasRemoveOutput = wire.PersonAliasRemoveOutput
 // PersonDecisionRef is a model used by Loom operations.
 type PersonDecisionRef = wire.PersonDecisionRef
 
+// PersonRemoveInput is the request to person.remove.
+type PersonRemoveInput = wire.PersonRemoveInput
+
+// PersonRemoveOutput is the response from person.remove.
+type PersonRemoveOutput = wire.PersonRemoveOutput
+
 // PlaceOut is a model used by Loom operations.
 type PlaceOut = wire.PlaceOut
 
@@ -13567,6 +13573,17 @@ func (s PersonService) AliasRemove(ctx context.Context, in PersonAliasRemoveInpu
 	return callOperation[PersonAliasRemoveOutput](s.client, ctx, "person.alias_remove", in)
 }
 
+// Remove calls person.remove.
+// Use WithInput to supply additional request fields.
+func (s PersonService) Remove(ctx context.Context, subject string, opts ...Option[PersonRemoveInput]) (*PersonRemoveOutput, error) {
+	in := applyOptions(opts)
+	in.Subject = subject
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[PersonRemoveOutput](s.client, ctx, "person.remove", in)
+}
+
 // Check calls policy.check.
 // Use WithInput to supply additional request fields.
 func (s PolicyService) Check(ctx context.Context, operation string, opts ...Option[PolicyCheckInput]) (*PolicyCheckOutput, error) {
@@ -15585,6 +15602,7 @@ var operationPolicies = map[string]operationPolicy{
 	"person.alias_add":                       {idempotent: true, readOnly: false, replays: true},
 	"person.alias_confirm":                   {idempotent: true, readOnly: false, replays: false},
 	"person.alias_remove":                    {idempotent: true, readOnly: false, replays: true},
+	"person.remove":                          {idempotent: true, readOnly: false, replays: false},
 	"policy.check":                           {idempotent: true, readOnly: true, replays: true},
 	"policy.decisions":                       {idempotent: true, readOnly: true, replays: true},
 	"policy.delete":                          {idempotent: true, readOnly: false, replays: true},

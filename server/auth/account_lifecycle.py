@@ -1,6 +1,8 @@
-"""Required downstream cleanup after canonical sign-in authority is revoked.
+"""Required downstream cleanup after canonical sign-in authority is revoked: the person's
+connected accounts stop, and on a SCIM delete their grants are revoked.
 
-HTTP and CLI composition bind the knowledge implementation. Auth never imports a
+HTTP and CLI composition bind the knowledge implementation of the first, and HTTP the
+identity implementation of the second (`person_remove.revoke_grants`). Auth never imports a
 business domain, and an uncomposed process refuses instead of skipping retirement.
 """
 
@@ -9,6 +11,10 @@ from __future__ import annotations
 from typing import Protocol
 
 from server.core.errors import BackendUnavailableError
+
+
+class GrantRevoker(Protocol):
+    async def __call__(self, org: str, subject: str, *, by: str) -> int: ...
 
 
 class ConnectionStopper(Protocol):
@@ -24,12 +30,27 @@ class ConnectionStopper(Protocol):
 
 
 _stopper: ConnectionStopper | None = None
+_grant_revoker: GrantRevoker | None = None
 
 
 def bind(stopper: ConnectionStopper) -> None:
     """Compose the real lifecycle before accepting HTTP or executing a CLI command."""
     global _stopper
     _stopper = stopper
+
+
+def bind_grants(revoker: GrantRevoker) -> None:
+    """Compose the grant revocation before accepting HTTP."""
+    global _grant_revoker
+    _grant_revoker = revoker
+
+
+async def revoke_grants(org: str, subject: str, *, by: str) -> int:
+    """Revoke every grant `subject` holds in `org`, under each spelling a verified email or
+    alias ties to it, in any case, and return how many."""
+    if _grant_revoker is None:
+        raise BackendUnavailableError("grant revocation is not initialized", operation="grants")
+    return await _grant_revoker(org, subject, by=by)
 
 
 async def stop_connections(

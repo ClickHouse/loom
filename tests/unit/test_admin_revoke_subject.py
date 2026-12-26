@@ -28,7 +28,7 @@ from server.auth.jwt import TokenError, mint_token, verify_token
 from server.core import org_registry
 from server.core.ch import current_query_tag
 from server.core.errors import GrantBusyError
-from server.identity.app import admin_account_routes
+from server.identity.app import admin_account_routes, grants
 from server.insights.app import admin_routes
 from server.settings import settings
 from tests.unit.revocation_fakes import revocation_read
@@ -84,6 +84,8 @@ class _Store:
         self.tokens: list[dict[str, Any]] = []
         self.sessions: list[dict[str, Any]] = []
         self.accounts: list[dict[str, Any]] = []  # org, owner_email, contact_email
+        self.unverified: set[str] = set()  # the contact addresses nobody verified
+        self.aliases: list[tuple[str, str]] = []  # verified (person, address) pairs in acme
         self.audits: list[dict[str, Any]] = []
         self.busy_names: set[str] = set()  # a token name whose revoked row cannot be written
         self.directory_down = False
@@ -182,10 +184,22 @@ class _Store:
             if not p:  # the directory's orgs, which bind nothing: those of the accounts
                 return [{"org": org} for org in sorted({a["org"] for a in self.accounts})]
             sub = p["sub"].lower()  # the spellings tied to a subject
-            return [
+            verified_only = "password_hash = ''" in sql
+            found = [
                 a
                 for a in self.accounts
-                if a["org"] == p["org"] and sub in (a["owner_email"], a["contact_email"])
+                if a["org"] == p["org"]
+                and sub in (a["owner_email"], a["contact_email"])
+                and not (verified_only and a["contact_email"] in self.unverified)
+            ]
+            if "loom.person_aliases" not in sql:
+                return found
+            # The aliases at the subject's address, of it, or of the accounts it ties.
+            persons = {sub, *(a["owner_email"] for a in found)}
+            return found + [
+                {"owner_email": person, "contact_email": address, "alias": 1}
+                for person, address in self.aliases
+                if p["org"] == "acme" and (address == sub or person in persons)
             ]
         raise AssertionError(f"unexpected read: {sql}")
 
@@ -226,6 +240,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
 def _client() -> TestClient:
     app = FastAPI()
     app.include_router(admin_account_routes.router)
+    app.include_router(admin_account_routes.org_router)
     return TestClient(app)
 
 
@@ -444,16 +459,19 @@ def test_a_repeat_answers_the_same_and_marks_nothing_more(store: _Store) -> None
     assert [a["subject"]["kept"] for a in store.audits] == [False, True]
 
 
-def test_only_a_platform_admin_revokes_or_lists(store: _Store, monkeypatch) -> None:
+def test_only_a_platform_admin_or_an_org_admin_revokes_and_only_the_first_lists(
+    store: _Store, monkeypatch
+) -> None:
     monkeypatch.setattr(type(admin_routes.settings), "auth_actually_required", lambda self: True)
     writer = mint_token("lee", "acme", ["lee"], ["writer"])
     org_admin = mint_token("boss", "acme", ["*"], ["org_admin"])
     platform = mint_token("ops", "acme", ["*"], ["platform_admin"])
     c, body = _client(), {"org": "acme", "subject": "kim"}
     assert c.post("/v1/admin/revoke_subject", json=body).status_code == 401
+    auth = {"Authorization": f"Bearer {writer}"}
+    assert c.post("/v1/admin/revoke_subject", json=body, headers=auth).status_code == 403
     for token in (writer, org_admin):
         auth = {"Authorization": f"Bearer {token}"}
-        assert c.post("/v1/admin/revoke_subject", json=body, headers=auth).status_code == 403
         assert c.get("/v1/admin/revocations", headers=auth).status_code == 403
     assert store.revocations == [] and store.audits == []
     auth = {"Authorization": f"Bearer {platform}"}
@@ -462,6 +480,189 @@ def test_only_a_platform_admin_revokes_or_lists(store: _Store, monkeypatch) -> N
     assert store.audits[0]["actor"] == "admin:ops"
     listed = c.get("/v1/admin/revocations", params={"subject": "kim"}, headers=auth)
     assert [row["jti"] for row in listed.json()["revocations"]] == ["kim"]
+
+
+def test_an_org_admin_revokes_a_member_of_its_own_org_on_its_own_token(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An org admin ends a member's tokens and sessions in its own org without removing
+    them, though other orgs exist and refuse it: the revocation holds in its org alone.
+    Fails when an org admin of another org, a delegated org admin token, one revoking an
+    `sa:` subject, revoked in every org, or one revoking a name nobody in its org holds
+    writes anything, or when the org admin's own revocation is refused or lands outside its
+    org."""
+    monkeypatch.setattr(type(admin_routes.settings), "auth_actually_required", lambda self: True)
+    _directory(monkeypatch, "acme", "globex")
+
+    async def listed_subject(org: str, person: str) -> str | None:
+        return person if (org, person) == ("acme", "kim") else None
+
+    monkeypatch.setattr(grants, "listed_subject", listed_subject)
+    acme = mint_token("boss", "acme", ["*"], ["org_admin"], is_service_account=False)
+    globex = mint_token("gina", "globex", ["*"], ["org_admin"])
+    delegated = mint_token("boss", "acme", ["*"], ["org_admin"], creator="boss")
+    c, body = _client(), {"org": "acme", "subject": "kim"}
+    refused = [
+        (globex, body),
+        (delegated, body),
+        (acme, {"org": "acme", "subject": "sa:acme-ci"}),
+    ]
+    for token, sent in refused:
+        r = c.post("/v1/admin/revoke_subject", json=sent, headers=_bearer(token))
+        assert r.status_code == 403, r.text
+        assert r.json()["detail"]["code"] == "AUTH_INSUFFICIENT"
+    # A revocation also refuses the name's tokens of no one org: an org admin ends them
+    # only for a person of its org.
+    r = c.post(
+        "/v1/admin/revoke_subject", json={"org": "acme", "subject": "ops"}, headers=_bearer(acme)
+    )
+    assert r.status_code == 404, r.text
+    assert r.json()["detail"]["code"] == "RESOURCE_NOT_FOUND"
+    assert store.revocations == [] and store.audits == []
+    r = c.post("/v1/admin/revoke_subject", json=body, headers=_bearer(acme))
+    assert r.status_code == 200, r.text
+    assert list(store.revoked()) == [_in_acme("kim")]
+    # Recorded as the org admin is everywhere in its org, never as an operator.
+    assert store.revoked()[_in_acme("kim")]["revoked_by"] == "human:boss"
+    assert [(a["org"], a["actor"]) for a in store.audits] == [("acme", "human:boss")]
+
+
+def test_an_org_admin_who_also_wields_platform_admin_revokes_as_its_orgs_org_admin(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A token of acme that holds org_admin and wields platform_admin revokes a member of
+    acme as acme's org admin, though globex refuses it. Fails when it takes the platform
+    path: refused because globex refuses it, or recorded as `admin:boss`."""
+    _two_orgs(store, monkeypatch, "globex")
+
+    async def listed_subject(org: str, person: str) -> str | None:
+        return person if (org, person) == ("acme", "lee") else None
+
+    monkeypatch.setattr(grants, "listed_subject", listed_subject)
+    both = mint_token(
+        "boss", "acme", ["*"], ["org_admin", "platform_admin"], is_service_account=False
+    )
+    body = {"org": "acme", "subject": "lee"}
+    r = _client_answering_errors().post(
+        "/v1/admin/revoke_subject", json=body, headers=_bearer(both)
+    )
+    assert r.status_code == 200, r.text
+    assert (r.json()["sessions"], r.json()["tokens"]) == (1, 1)  # acme's
+    assert store.revoked()[_in_acme("lee")]["revoked_by"] == "human:boss"
+    assert [(a["org"], a["actor"]) for a in store.audits] == [("acme", "human:boss")]
+
+
+def test_an_org_admin_reaches_no_address_only_an_unverified_email_ties(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """bob typed alice's address at sign-up and nobody verified it. Fails when an org
+    admin's revocation of bob also revokes that address, which would refuse alice's tokens
+    of no one org in every org, or when a platform admin's does not, since a revocation
+    reaching too far is the safe side for an operator."""
+    monkeypatch.setattr(type(admin_routes.settings), "auth_actually_required", lambda self: True)
+    _directory(monkeypatch, "acme", "globex")
+    _refusing(monkeypatch)
+    store.accounts.append(
+        {"org": "acme", "owner_email": "bob", "contact_email": "alice@acme.example"}
+    )
+    store.unverified.add("alice@acme.example")
+
+    async def listed_subject(org: str, person: str) -> str | None:
+        return person if (org, person) == ("acme", "bob") else None
+
+    monkeypatch.setattr(grants, "listed_subject", listed_subject)
+    boss = mint_token("boss", "acme", ["*"], ["org_admin"])
+    c, body = _client_answering_errors(), {"org": "acme", "subject": "bob"}
+    r = c.post("/v1/admin/revoke_subject", json=body, headers=_bearer(boss))
+    assert r.status_code == 200, r.text
+    assert r.json()["subjects"] == ["bob"]
+    assert list(store.revoked()) == [_in_acme("bob")]
+    r = c.post("/v1/admin/revoke_subject", json=body, headers=_as_admin())
+    assert r.status_code == 200, r.text
+    assert r.json()["subjects"] == ["bob", "alice@acme.example"]
+
+
+def test_an_org_admin_never_revokes_a_trusted_caller(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A trusted caller's token acts in every org, and a revocation in one org refuses the
+    name's tokens of no one org. Fails when an org admin who granted the trusted caller's
+    name a role in its own org revokes it, in any case, or writes anything."""
+    monkeypatch.setattr(type(admin_routes.settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(settings, "trusted_callers", "Gateway")
+    _directory(monkeypatch, "acme", "globex")
+
+    async def listed_subject(org: str, person: str) -> str | None:
+        return person if (org, person.lower()) == ("acme", "gateway") else None
+
+    monkeypatch.setattr(grants, "listed_subject", listed_subject)
+    boss = mint_token("boss", "acme", ["*"], ["org_admin"])
+    for name in ("gateway", "GATEWAY"):
+        r = _client_answering_errors().post(
+            "/v1/admin/revoke_subject",
+            json={"org": "acme", "subject": name},
+            headers=_bearer(boss),
+        )
+        assert r.status_code == 403, r.text
+        assert r.json()["detail"]["code"] == "AUTH_INSUFFICIENT"
+    assert store.revocations == [] and store.audits == []
+
+
+def test_an_org_admin_naming_an_email_verified_for_two_accounts_is_refused(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """kim's password account and a single sign-on account both verified kim@acme.example,
+    so either may be the person. Fails when the address picks one account and revokes it,
+    or anything is written."""
+    monkeypatch.setattr(type(admin_routes.settings), "auth_actually_required", lambda self: True)
+    _directory(monkeypatch, "acme", "globex")
+    for handle in ("kim", "u-kim-3f2a9c1d"):
+        store.accounts.append(
+            {"org": "acme", "owner_email": handle, "contact_email": "kim@acme.example"}
+        )
+    boss = mint_token("boss", "acme", ["*"], ["org_admin"])
+    r = _client_answering_errors().post(
+        "/v1/admin/revoke_subject",
+        json={"org": "acme", "subject": "kim@acme.example"},
+        headers=_bearer(boss),
+    )
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"]["reason"] == "ambiguous_email"
+    assert store.revocations == [] and store.audits == []
+
+
+def test_an_org_admin_naming_a_verified_alias_revokes_the_person_who_holds_it(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """kim proved kim@old.example as an alias. The address names kim, so her handle and her
+    verified email are revoked with it. Fails when the address is revoked as a person of its
+    own, which leaves kim's tokens under her handle working."""
+    from server.auth import alias_rows
+
+    async def admitted(org: str, pairs: Any, ch: Any) -> dict[tuple[str, str], str]:
+        return {pair: pair[0] for pair in pairs}
+
+    monkeypatch.setattr(type(admin_routes.settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(alias_rows, "admitted", admitted)
+    _directory(monkeypatch, "acme", "globex")
+    store.accounts.append(
+        {"org": "acme", "owner_email": "kim", "contact_email": "kim@acme.example"}
+    )
+    store.aliases.append(("kim", "kim@old.example"))
+    boss = mint_token("boss", "acme", ["*"], ["org_admin"])
+    r = _client_answering_errors().post(
+        "/v1/admin/revoke_subject",
+        json={"org": "acme", "subject": "kim@old.example"},
+        headers=_bearer(boss),
+    )
+    assert r.status_code == 200, r.text
+    spelled = ["kim", "kim@acme.example", "kim@old.example"]
+    assert r.json()["subjects"] == spelled
+    assert sorted(store.revoked()) == sorted(_in_acme(s) for s in spelled)
+
+
+def _bearer(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
 
 
 def _two_orgs(store: _Store, monkeypatch: pytest.MonkeyPatch, *refusing: str) -> list[str | None]:

@@ -1077,8 +1077,9 @@ What Loom does with each request:
   a token held on a restricted namespace in its own name stays in the
   namespace's grant list, though it reaches nothing: revoke it there to tidy
   the list. While it lasts, SSO sign-in with the email is refused ("this
-  account is deactivated"), even if it reaches no account yet. The accounts,
-  their grants and their data stay; this is not erasure. Bots and CI trusts
+  account is deactivated"), even if it reaches no account yet. The accounts
+  and their data stay, and their grants stay until a `DELETE`; this is not
+  erasure. Bots and CI trusts
   the person registered (`loom bot`) are the org's and keep working: disable
   them with `loom bot disable` if they should stop. A password account that
   names the email but was never linked to it (not adopted, linked or proven at
@@ -1117,7 +1118,13 @@ What Loom does with each request:
   still refuses the new session until its next revocation refresh, then takes
   it.
 - **Deleting** deactivates and the user answers 404 from then on
-  (`auth.scim_deleted` is audited). It stops and revokes their connected
+  (`auth.scim_deleted` is audited). It revokes every grant of each subject the
+  deactivation revokes, under each spelling a verified email or alias ties to
+  it, in any letter case, in each org where the email reaches that subject. It
+  erases none of the person's namespaces or memories, releases no account and
+  leaves their org admin row: an org admin removes the person for that
+  ([removing a person](../features/memory/retention-and-erasure.md#removing-a-person)).
+  It stops and revokes their connected
   accounts and service accounts, then erases their connected accounts, their
   source worker accounts and the worker sources they registered, in every
   namespace. Every delete reads the owners of all worker sources in the
@@ -1127,8 +1134,9 @@ What Loom does with each request:
   `LOOM_KNOWLEDGE_CONNECTED_REGISTRY_SCAN_LIMIT` such owners it answers 503 on
   every retry, as it does when one user's worker sources span more namespaces
   than that limit, until the limit is raised above their count. The provider
-  creating them again reactivates them, answering after the same wait; a retry
-  of that create waits out the rest, then answers 409.
+  creating them again reactivates them, with their accounts and no grants,
+  answering after the same wait; a retry of that create waits out the rest,
+  then answers 409.
 
 SCIM keeps its revocations apart from an operator's. Each subject a
 deactivation revokes gets a SCIM revocation of its own, beside the one
@@ -1216,6 +1224,18 @@ under the Postgres authority), so a sign-in, a device approval or an MCP connect
 no token either. The service accounts and MCP tokens it ends show as revoked in the Tokens
 list, by `admin:<you>`, and their names are free again, as after a SCIM deactivation. The
 accounts, their grants and their data stay; this is not erasure.
+
+An org admin of the org sends the same request on its own token, never a delegated or scoped
+one, to end a member's tokens and sessions there, for example after a leaked token, without
+removing the person. It revokes the person the subject names under each spelling a verified
+email or alias ties to them, never an address only a self-signup typed, and is recorded as
+the org admin's (`human:<you>` on a sign-in). It answers 403 for another org, for an `sa:`
+subject and for a trusted caller, whose revocations hold in every org and so are a platform
+admin's alone, 404 for a name nobody in the org holds, and 409 for an email verified for two
+accounts, where the login handle names the one; a member's service accounts end with the
+member's revocation. To take a person out of the org, their grants, own namespaces and
+account included, the org admin sends `person.remove`
+([removing a person](../features/memory/retention-and-erasure.md#removing-a-person)).
 
 `issued_before` (RFC 3339, with its offset) limits the revocation to what was
 issued before that instant, for good: a platform deprovisioning someone sends the
@@ -1592,7 +1612,8 @@ it, then issue again. The org's other tokens stay live
 ([a write sent alone](../architecture/storage-authority.md#a-write-sent-alone)).
 
 The token reads and writes only the org's own SCIM users. A deactivation or delete through
-it revokes the person's subjects and stops their connected accounts in that org alone; the
+it revokes the person's subjects and stops their connected accounts in that org alone, and
+a delete revokes their grants there; the
 deployment's `LOOM_SCIM_TOKEN` keeps reaching every org. A person is refused in the org
 while either the deployment's provider or the org's has them inactive. On a cell that
 requires SCIM provisioning for every person, the org's active users admit its people while

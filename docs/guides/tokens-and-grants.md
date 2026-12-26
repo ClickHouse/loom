@@ -1478,8 +1478,9 @@ says the subject is already revoked: the first revocation's reason and author st
 platform admin every org admits does the same with `POST /v1/admin/revoke_subject`
 ([Deprovisioning without SCIM](../operations/sso.md#deprovisioning-without-scim)); one that
 an org refuses ([whom an org admits](../operations/sso.md#platform-admins)) is answered 403
-`AUTH_INSUFFICIENT` for a subject that is not an end user's.
-A platform admin reads
+`AUTH_INSUFFICIENT` for a subject that is not an end user's. An org admin of the org sends
+it too, on its own token, for a person of its org other than an `sa:` subject or a trusted
+caller, under the spellings a verified email or alias ties to them. A platform admin reads
 the revocations with `GET /v1/admin/revocations`, narrowed to one subject with
 `?subject=<subject>`. The route leaves out a row that names an org that refuses the caller
 (an org admin removal there, or a revocation of one of its end users) and a row of a bot

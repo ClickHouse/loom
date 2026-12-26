@@ -602,6 +602,11 @@ _INSTEAD: dict[str, str] = {
     ),
     "person.alias_add": _ALIAS_CHANGE,
     "person.alias_remove": _ALIAS_CHANGE,
+    "person.remove": person_decision(
+        "in the dashboard, where an org admin opens Users and presses Remove person on the "
+        "person's row",
+        "the CLI's `loom call` with this operation",
+    ),
     "extraction_policy.set": _EXTRACTION_RULES,
     "extraction_policy.clear": _EXTRACTION_RULES,
     "org.set_model_calls": person_decision(

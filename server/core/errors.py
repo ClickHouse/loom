@@ -1054,6 +1054,11 @@ class PreconditionFailedError(LoomServerError):
     "profile_unreadable"` and the `row` of the source's stored link profile that this
     server cannot read (a later release wrote it): nothing was written; preview and change
     the profile from a server of that release.
+    `person.remove` answers it with `reason: "ambiguous_email"` for an email verified for
+    two accounts: send the login handle of the one to remove; and with `reason:
+    "unverified_email"` to `erase_rows` while an email nobody verified ties the person to
+    an address, whose rows the `user_id` erasure would reach: remove them without it.
+    Nothing changed.
     Any other op that answers it names the precondition in its own description, and the
     message says which one failed."""
 
@@ -2075,7 +2080,10 @@ class BackendUnavailableError(LoomServerError):
     A removal (a delete, a clear, a redaction, a source or namespace removal, an erasure)
     answers it with `reason: "governance_outbox_unavailable"` when its governance record
     could not be written first (`GovernanceOutboxUnavailable`): nothing was removed, and the
-    refusal is `retryable`.
+    refusal is `retryable`. `person.remove` answers it with `reason: "erasure_unfinished"`
+    and a 30 s wait when an erasure it started failed, or handed what was left to recovery
+    near its deadline: the message names the erasure, whose receipt erasure.status reads,
+    and no namespace was released. Send the removal again; each step repeats harmlessly.
 
     A call whose rate limiter failed answers it with `reason: "rate_limiter_unavailable"`
     and a 5 s wait while `ratelimit_on_error` refuses such calls (its default): nothing ran.

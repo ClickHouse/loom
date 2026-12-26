@@ -716,6 +716,7 @@ def admin(env: _Env) -> TestClient:
         admin_routes.admin_router,
         admin_routes.org_admin_router,
         admin_account_routes.router,
+        admin_account_routes.org_router,
     ):
         env.wired.app.include_router(router)
     return env.wired.http

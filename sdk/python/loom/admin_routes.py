@@ -244,7 +244,7 @@ class AdminRoutes:
         )
 
     async def revoke_subject(self, body: dict[str, Any] | None = None) -> Any:
-        """`POST /v1/admin/revoke_subject` (platform_admin). Revoke every token and sign-in session of a subject in `org`, for good, and list the tokens it made there revoked (see `loom revoke-token --subject`)."""
+        """`POST /v1/admin/revoke_subject` (org_admin or platform_admin). Revoke every token and sign-in session of a subject in `org`, for good, and list the tokens it made there revoked (see `loom revoke-token --subject`)."""
         return await self._agent.transport.request_json(
             "POST", "/v1/admin/revoke_subject", json=body or {}
         )

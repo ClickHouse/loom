@@ -419,9 +419,10 @@ def is_primary(value: Any) -> bool:
 
 
 async def delete(uid: str, *, org: str = "") -> bool:
-    """A SCIM DELETE of `org`'s user `uid` ('' the cell's): the user is deactivated and
-    answers 404 from now on. A retry of one whose token step failed finishes it, and still
-    answers 404."""
+    """A SCIM DELETE of `org`'s user `uid` ('' the cell's): the user is deactivated, every
+    grant of the accounts the email reaches is revoked (`_revoke_grants`), and the user
+    answers 404 from now on. Nothing is erased or released, and no org admin row is touched.
+    A retry of one whose token or grant step failed finishes it, and still answers 404."""
     cleanup_row: dict[str, Any] | None = None
     try:
         async with _held(_user_lease(uid)):
@@ -438,7 +439,21 @@ async def delete(uid: str, *, org: str = "") -> bool:
             await _repair_failed_connections(cleanup_row, erase_owner=True)
         raise
     await _revoke_tokens(row, previous_subjects=previous_subjects)
+    await _revoke_grants(row)
     return not deleted
+
+
+async def _revoke_grants(row: dict[str, Any]) -> None:
+    """Revoke every grant of each subject the user's email reaches, in each org it reaches
+    it in (an org's own user: in that org alone), under each spelling a verified email or
+    alias ties to it, in any case. A deactivation keeps them, so a reactivation finds the
+    person as they were; a delete ends the access for good, and a re-created user is granted
+    again."""
+    from server.auth.account_lifecycle import revoke_grants
+
+    for subject, orgs in sorted((await _subjects(row["email"], _org(row))).items()):
+        for each in sorted(orgs):
+            await revoke_grants(each, subject, by=_BY)
 
 
 async def _refuse_taken(user_name: str, uid: str, org: str) -> None:
