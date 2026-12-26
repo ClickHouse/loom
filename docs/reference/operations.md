@@ -1101,7 +1101,7 @@ Fields for every `webhook` op: [operations/webhook.md](operations/webhook.md).
 | [`webhook.deliveries`](operations/webhook.md#webhookdeliveries) | The namespace's webhook events of the last 3 days and their delivery state. | admin | idempotent | no |  |
 | [`webhook.list`](operations/webhook.md#webhooklist) | The namespace's webhooks. | admin | idempotent | no |  |
 | [`webhook.register`](operations/webhook.md#webhookregister) | Register a URL that is told of the namespace's memory changes and source state changes. | admin | idempotent | no | yes |
-| [`webhook.remove`](operations/webhook.md#webhookremove) | Remove one webhook; none of its events is sent after the call, save a POST already in flight. | admin | idempotent | no | yes |
+| [`webhook.remove`](operations/webhook.md#webhookremove) | Remove one webhook: none of its events is sent after the call. | admin | idempotent | no | yes |
 
 ### working_memory
 

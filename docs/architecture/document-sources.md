@@ -3915,9 +3915,10 @@ A namespace webhook that names `source.state_changed` is told when a source show
 every reader of its namespace enters a failing sync state or leaves one
 ([change webhooks](../features/memory/writing.md#change-webhooks)). A mirrored source
 sends none: a namespace's webhook must not learn of a source its readers do not all see.
-Nor does a connected or crawl source, whatever its access: `knowledge.source.list` shows
-its status to its owner or a current operator alone, never to every administrator of
-the namespace (`source_notices.record`).
+Of the rest, only a shared or worker source sends, the modes whose status
+`knowledge.source.list` shows every administrator of the namespace: a connected source's
+status is its owner's and a crawl source's a current operator's, and a mode a later build
+writes sends nothing from this one (`source_notices.record`).
 
 - **States.** A source's notice state is its shown status (`sync_of_state`, so a
   governance block reads `blocked`) when that status is in `sync_health.FAILING`, and `ok`

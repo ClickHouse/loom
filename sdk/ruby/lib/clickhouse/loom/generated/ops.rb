@@ -4885,7 +4885,7 @@ module ClickHouse
         end
 
         # `webhook.remove` (admin, Idempotency-Key, experimental).
-        # Remove one webhook; none of its events is sent after the call, save a POST
+        # Remove one webhook: none of its events is sent after the call.
         # Required: org, namespace, webhook_id.
         def remove(body = nil, request_options: nil, **fields)
           call_op("webhook.remove", body, fields, request_options)

@@ -1838,8 +1838,9 @@ A worker source's move into a status that waits for a person (`needs_reconnect`,
 person acts.
 Each move is announced at most once: when its outbox row cannot be written, that event is
 lost, and the source's next move sends the next one. A mirrored source, which not every
-reader of the namespace sees, sends none, and neither does a connected or crawl source,
-whose status only its owner or a current operator is shown.
+reader of the namespace sees, sends none, and of the others only a shared or worker source
+sends: a connected or crawl source's status is shown only to its owner or a current
+operator.
 
 ```json
 {

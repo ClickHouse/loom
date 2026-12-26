@@ -69,8 +69,8 @@ class WebhookListOutput(BaseModel):
 
 
 class WebhookRemoveInput(BaseModel):
-    """Remove one webhook; none of its events is sent after the call, save a POST
-    already in flight."""
+    """Remove one webhook: none of its events is sent after the call.
+    A POST already in flight still lands."""
 
     org: str
     namespace: str

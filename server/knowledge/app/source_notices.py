@@ -30,9 +30,10 @@ from server.memory.app import webhooks
 from server.memory.domain.webhook_events import source_change
 from server.settings import settings
 
-# A connected source's status is its owner's and a crawl source's a current operator's:
-# `knowledge.source.list` shows a namespace administrator neither, whatever the access.
-_PRIVATE_STATUS_MODES = frozenset({"connected", "crawl"})
+# The modes whose status `knowledge.source.list` shows every administrator of the
+# namespace: a connected source's is its owner's, a crawl source's a current operator's,
+# and a mode a later build writes is that build's to show.
+_NAMESPACE_STATUS_MODES = frozenset({"shared", "worker"})
 
 
 def record(
@@ -40,11 +41,11 @@ def record(
 ) -> Notice | None:
     """The notice the write of `after` sends, recorded in `after` itself; None when no
     notice is due, and for a source whose status not every administrator of its namespace
-    reads: one not shared with its namespace, whose existence its webhooks must not
-    learn, or a connected or crawl source. At most one notice of a transition per
-    `source_probe_interval_seconds`, unless `after` starts no turn until a person acts
-    (`waits_for_person`)."""
-    if src.access != NAMESPACE_ACCESS or src.credential_mode in _PRIVATE_STATUS_MODES:
+    reads. Only a shared or worker source shared with its namespace sends: the webhooks
+    must not learn of a source its readers do not all see. At most one notice of a
+    transition per `source_probe_interval_seconds`, unless `after` starts no turn until a
+    person acts (`waits_for_person`)."""
+    if src.access != NAMESPACE_ACCESS or src.credential_mode not in _NAMESPACE_STATUS_MODES:
         return None
     return noted(
         after,

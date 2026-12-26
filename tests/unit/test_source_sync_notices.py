@@ -1,8 +1,8 @@
 """The writes that end a turn or edit a source's status send its state notice once that
 write returned and the sources lease is released, whatever ends the call after it, a
 cancellation included: a turn's end, a worker's commit and an edit of the sync detail
-(`edit_sync_detail`). A write that raises sends nothing. A source not shared with its
-namespace, and a connected or crawl source, sends none."""
+(`edit_sync_detail`). A write that raises sends nothing. Only a shared or worker source
+shared with its namespace sends."""
 
 from __future__ import annotations
 
@@ -188,6 +188,8 @@ def test_a_mirrored_or_connected_sources_turn_sends_none(
         # Rows no path writes: a namespace administrator still reads neither status.
         (NAMESPACE_ACCESS, "connected"),
         (NAMESPACE_ACCESS, "crawl"),
+        # A mode a later build writes: this build does not know who reads its status.
+        (NAMESPACE_ACCESS, "delegated"),
     ],
 )
 def test_a_source_whose_status_not_every_admin_reads_records_no_notice(
@@ -260,12 +262,10 @@ def test_a_rate_limited_commit_sends_nothing(world: _World, announced: _Announce
 
 
 @pytest.mark.parametrize("status", sorted(FAILING))
-def test_an_edit_that_clears_a_failing_status_sends_one_notice(
+def test_an_edit_that_sets_then_clears_a_failing_status_sends_two_notices(
     fake: _Store, monkeypatch: pytest.MonkeyPatch, announced: _Announced, status: str
 ) -> None:
-    """An edit of the sync detail outside a turn that sets or clears a status sends the
-    notice: `save_sync_detail` is its caller here, and the status writers outside a turn
-    take the same path."""
+    """An edit through `edit_sync_detail` that changes the status sends its notice."""
     src = _added(fake, monkeypatch, announced)
 
     def set_to(value: str) -> Any:
