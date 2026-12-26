@@ -317,6 +317,82 @@ async def test_default_over_another_method_queues_the_default(world: World) -> N
     assert world.written[0][4]["method"] == "hnsw"
 
 
+# --- A namespace the upgrade kept on its scan ---
+
+KEPT_TEXT = (
+    "Kept on compressed scan by the upgrade although past the minimum size; choose the "
+    "class default (HNSW) to adopt it."
+)
+
+
+def _kept(world: World) -> None:
+    """The upgrade wrote the namespace's `method` row: the scan it served."""
+    world.row["method"] = vi.CODES_FIRST
+    world.upgraded.add((NS, vi.METHOD))
+
+
+async def test_a_kept_namespace_past_the_minimum_warns_until_the_default_is_set(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The status names the upgrade as the source and, from the graph minimum's chunks
+    on, says how to adopt the class default; `default` queues its build, and the scope
+    then follows it with no warning."""
+    _kept(world)
+    monkeypatch.setattr(settings, "knowledge_vector_index_min_chunks", world.chunks)
+    scope = _scope(await _status())
+    assert (scope.configured, scope.serving, scope.source) == (
+        "codes_first",
+        "codes_first",
+        "upgrade",
+    )
+    assert [(w.code, w.text) for w in scope.warnings] == [("kept_by_upgrade", KEPT_TEXT)]
+
+    answer = await _set(vi.DEFAULT)
+
+    assert world.wrote() == [(NS, vi.BUILD, vi.QUEUED), (NS, vi.METHOD, "default")]
+    scope = _scope(answer)
+    assert (scope.configured, scope.source, scope.warnings) == ("hnsw", "default", [])
+
+
+async def test_a_kept_namespace_warns_only_past_the_minimum_under_an_indexed_default(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _kept(world)
+    monkeypatch.setattr(settings, "knowledge_vector_index_min_chunks", world.chunks + 1)
+    scope = _scope(await _status())
+    assert (scope.source, scope.warnings) == ("upgrade", [])
+    monkeypatch.setattr(settings, "knowledge_vector_index_min_chunks", 0)
+    monkeypatch.setattr(settings, "vector_method_default_documents", "exact")
+    assert _scope(await _status()).warnings == []
+    monkeypatch.setattr(settings, "vector_method_default_documents", "ivf")
+    assert [w.code for w in _scope(await _status()).warnings] == ["kept_by_upgrade"]
+
+
+async def test_an_admins_scan_carries_no_upgrade_warning(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.row["method"] = vi.CODES_FIRST
+    monkeypatch.setattr(settings, "knowledge_vector_index_min_chunks", 0)
+    scope = _scope(await _status())
+    assert (scope.source, scope.warnings) == ("override", [])
+
+
+async def test_setting_the_kept_method_makes_it_the_admins(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The row is written again with no detail and no build: the source is `override`,
+    and the warning leaves."""
+    _kept(world)
+    monkeypatch.setattr(settings, "knowledge_vector_index_min_chunks", 0)
+    answer = await _set(vi.CODES_FIRST)
+    assert world.wrote() == [(NS, vi.METHOD, vi.CODES_FIRST)]
+    assert world.written[0][4] == {} and answer.changed is True
+    scope = _scope(answer)
+    assert (scope.configured, scope.source, scope.warnings) == ("codes_first", "override", [])
+    # Set again, it is the admin's already: nothing is written.
+    assert (await _set(vi.CODES_FIRST)).changed is False and len(world.written) == 1
+
+
 async def test_an_agent_scope_writes_its_own_slots(world: World) -> None:
     await _set("exact", vector_class="conversations", scope="agent:bot-1")
     assert world.wrote() == [

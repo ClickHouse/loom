@@ -53,6 +53,8 @@ class World:
         # and `build` rows, and every slot of the memory state, by (namespace, slot).
         self.slots: dict[tuple[str, str], str] = {}
         self.memory_slots: dict[tuple[str, str], str] = {}
+        # The (namespace, slot) of each documents `method` row the upgrade wrote.
+        self.upgraded: set[tuple[str, str]] = set()
         # (state table, namespace, slot, value, detail, actor), in the order written.
         self.written: list[tuple[str, str, str, str, dict[str, Any], str]] = []
         self.chunks = 300_000
@@ -143,6 +145,8 @@ class World:
         self, spec: vi.IndexSpec, ns: str, slot: str, value: str, detail: str, actor: str
     ) -> None:
         self.written.append((spec.state_table, ns, slot, value, json.loads(detail or "{}"), actor))
+        if spec != MEMORY_INDEX:
+            self.upgraded.discard((ns, slot))
         if spec == MEMORY_INDEX:
             self.memory_slots[(ns, slot)] = value
         elif ns == NS and slot == vi.METHOD:
@@ -167,7 +171,8 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
         return vi.index_state(w.row if namespace == NS else {"org": org, "namespace": namespace})
 
     async def slot_values(spec: vi.IndexSpec, org: str, **_: Any) -> index_state.SlotValues:
-        return index_state.SlotValues(w.values(spec), w.serving_graphs(spec))
+        upgraded = w.upgraded if spec != MEMORY_INDEX else set()
+        return index_state.SlotValues(w.values(spec), w.serving_graphs(spec), upgraded)
 
     async def namespace_slots(spec: vi.IndexSpec, org: str, namespace: str) -> dict[str, str]:
         return {slot: v for (ns, slot), v in w.values(spec).items() if ns == namespace}

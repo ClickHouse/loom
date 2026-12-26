@@ -17685,6 +17685,61 @@ export interface KnowledgeSuitesAddDraftOutput {
   case_id: string;
 }
 
+export interface SampleRuleIn {
+  origins?: Array<"meeting" | "chat" | "email" | "issue" | "document">;
+  precision_per_origin?: number;
+  documents_per_origin?: number;
+  linked?: boolean;
+  since?: string | null;
+  until?: string | null;
+  sources?: string[];
+  seed?: number | null;
+}
+
+export interface KnowledgeSuitesDecisionSampleInput {
+  org: string;
+  namespace: string;
+  action: "draw" | "get" | "close";
+  task_id?: string;
+  rule?: SampleRuleIn | null;
+  include_items?: boolean;
+  limit?: number;
+  cursor?: string;
+}
+
+export interface OriginProgress {
+  precision_drawn?: number;
+  documents_drawn?: number;
+  linked_drawn?: number;
+  left?: number;
+  short?: number;
+}
+
+export interface SampledItemOut {
+  item_id: string;
+  item_kind: "precision" | "labelling";
+  origin: "meeting" | "chat" | "email" | "issue" | "document";
+  namespace: string;
+  access: "namespace" | "per_item";
+  source_uri: string;
+  revision: number;
+  set_id: string;
+  memory_id?: string;
+  memory_key?: string;
+}
+
+export interface KnowledgeSuitesDecisionSampleOutput {
+  task_id?: string;
+  state: "open" | "closed" | "none";
+  rule?: SampleRuleIn | null;
+  rule_text?: string;
+  drawn_at?: string | null;
+  origins?: Record<string, OriginProgress>;
+  items?: SampledItemOut[];
+  hidden_items?: number;
+  next_cursor?: string;
+}
+
 export interface KnowledgeSuitesDismissDraftsInput {
   org: string;
   namespace: string;
@@ -18141,7 +18196,7 @@ export interface VectorIvfStatus {
 }
 
 export interface ScopeWarning {
-  code: "below_min_size" | "budget_share" | "org_share" | "part_budget" | "scoped_graph" | "cold_load" | "no_reference" | "one_cluster" | "default_not_built" | "index_rows_expire";
+  code: "below_min_size" | "budget_share" | "org_share" | "part_budget" | "scoped_graph" | "cold_load" | "no_reference" | "one_cluster" | "default_not_built" | "index_rows_expire" | "kept_by_upgrade";
   text: string;
 }
 
@@ -18171,7 +18226,7 @@ export interface DryRun {
 }
 
 export interface DryRunWarning {
-  code: "below_min_size" | "budget_share" | "org_share" | "part_budget" | "scoped_graph" | "cold_load" | "no_reference" | "one_cluster" | "default_not_built" | "index_rows_expire";
+  code: "below_min_size" | "budget_share" | "org_share" | "part_budget" | "scoped_graph" | "cold_load" | "no_reference" | "one_cluster" | "default_not_built" | "index_rows_expire" | "kept_by_upgrade";
   setting?: string | null;
   text: string;
 }
@@ -26755,6 +26810,7 @@ export interface ProcedureEvolveOutput {
   strikes?: number;
   quarantined?: boolean;
   retention?: Record<string, number>;
+  source_class?: string;
 }
 
 export interface ProcedureForkInput {
@@ -26780,6 +26836,7 @@ export interface ProcedureForkOutput {
   name: string;
   steps?: string[];
   forked_from?: Record<string, unknown>;
+  source_class?: string;
 }
 
 export interface ProcedureListInput {
@@ -26806,6 +26863,7 @@ export interface ProcedureSummary {
   tags: string[];
   memory_key: string;
   created_at: string; // date-time
+  source_class?: string;
 }
 
 export interface ProcedureListOutput {
@@ -26851,6 +26909,7 @@ export interface ProcedureLocateOutput {
   rendered?: string;
   run_stats?: Record<string, number>;
   for_agent?: Record<string, number>;
+  source_class?: string;
 }
 
 export interface ProcedureMatchInput {
@@ -26902,6 +26961,7 @@ export interface ProcedureMatch {
   for_agent?: Record<string, number>;
   run_stats_by_agent?: Record<string, Record<string, number>>;
   actor?: string;
+  source_class?: string;
 }
 
 export interface ProcedureMatchOutput {
@@ -26958,6 +27018,7 @@ export interface ProcedureReviseOutput {
   digest: string;
   steps?: string[];
   outcome?: "opened" | "superseded" | "withdrawn";
+  source_class?: string;
 }
 
 export interface ProfileActivityInput {
@@ -30945,6 +31006,7 @@ export type OpName =
   | "knowledge.source.worker_resources"
   | "knowledge.source.worker_unlink"
   | "knowledge.suites.add_draft"
+  | "knowledge.suites.decision_sample"
   | "knowledge.suites.dismiss_drafts"
   | "knowledge.suites.get"
   | "knowledge.suites.list"
@@ -31566,6 +31628,7 @@ export interface OpMap {
   "knowledge.source.worker_resources": { input: KnowledgeSourceWorkerResourcesInput; output: KnowledgeSourceWorkerResourcesOutput };
   "knowledge.source.worker_unlink": { input: KnowledgeSourceWorkerUnlinkInput; output: KnowledgeSourceWorkerUnlinkOutput };
   "knowledge.suites.add_draft": { input: KnowledgeSuitesAddDraftInput; output: KnowledgeSuitesAddDraftOutput };
+  "knowledge.suites.decision_sample": { input: KnowledgeSuitesDecisionSampleInput; output: KnowledgeSuitesDecisionSampleOutput };
   "knowledge.suites.dismiss_drafts": { input: KnowledgeSuitesDismissDraftsInput; output: KnowledgeSuitesDismissDraftsOutput };
   "knowledge.suites.get": { input: KnowledgeSuitesGetInput; output: KnowledgeSuitesGetOutput };
   "knowledge.suites.list": { input: KnowledgeSuitesListInput; output: KnowledgeSuitesListOutput };
@@ -32187,6 +32250,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.worker_resources", group: "knowledge", method: "sourceWorkerResources", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 8000, audit: false, readOnly: false, replays: false, appliedFields: {"audience": "audience"} },
   { name: "knowledge.source.worker_unlink", group: "knowledge", method: "sourceWorkerUnlink", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "knowledge.suites.add_draft", group: "knowledge", method: "suitesAddDraft", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
+  { name: "knowledge.suites.decision_sample", group: "knowledge", method: "suitesDecisionSample", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.suites.dismiss_drafts", group: "knowledge", method: "suitesDismissDrafts", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "knowledge.suites.get", group: "knowledge", method: "suitesGet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "knowledge.suites.list", group: "knowledge", method: "suitesList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },

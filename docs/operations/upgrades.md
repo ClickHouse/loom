@@ -384,6 +384,23 @@ built, no search reads one, and `knowledge.vector_search_set` refuses a memory `
 with `rollout_incomplete`. A build copies up to twice the rows and vector bytes of a
 build of value vectors alone, and a dry run prices the graph by those rows.
 
+## Document namespaces kept on their scan
+
+A document namespace with no vector `method` row follows the documents default, `hnsw`.
+One that held chunks before the deployment applied `444_vector_staging_tables.sql` was
+searched by a scan, so once every live server runs that migration the index worker gives
+each such namespace a `codes_first` row of its own, once per organization: it keeps its
+scan and begins no build. A namespace whose method was set keeps it. The audit log
+records `vector_index.upgrade_kept` for each organization that kept a namespace, with
+how many it kept (`kept`) and how many of those hold at least
+`LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` live chunks (`past_min`).
+
+The status of such a namespace reads source `upgrade` and, past that size, warns
+`kept_by_upgrade`. To have it follow the class default, set `default` for it
+(`loom knowledge vector-search set default --namespace <ns> --apply`); setting any method
+makes the choice the admin's
+([document vector search](../features/document-vector-search.md#namespaces-the-upgrade-kept-on-their-scan)).
+
 ## Session search's word indexes and statistics
 
 Two migrations add what `conversation.search` ranks words with
@@ -1360,6 +1377,7 @@ and the index and cluster builds read it.
   [the full stop](#the-full-stop-from-14) says, or raise
   `probes.startup.failureThreshold`: a pod the probe stops keeps what it copied, but the
   rollout waits through its restarts.
+
 - **During the rollout.** A chunk write still stores the vector in `loom.chunks` too
   until every live server process of every deployment runs this release: an older one
   reads it there.

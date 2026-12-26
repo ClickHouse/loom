@@ -17278,6 +17278,11 @@ fn procedure_evolve() {
         serde_json::from_str::<serde_json::Value>("{}").unwrap(),
         "procedure.evolve:retention"
     );
+    assert_eq!(
+        encoded["source_class"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "procedure.evolve:source_class"
+    );
 }
 #[test]
 fn procedure_locate() {
@@ -17361,6 +17366,11 @@ fn procedure_locate() {
         serde_json::from_str::<serde_json::Value>("{}").unwrap(),
         "procedure.locate:for_agent"
     );
+    assert_eq!(
+        encoded["source_class"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "procedure.locate:source_class"
+    );
 }
 #[test]
 fn procedure_revise() {
@@ -17388,6 +17398,11 @@ fn procedure_revise() {
         serde_json::from_str::<serde_json::Value>("\"opened\"").unwrap(),
         "procedure.revise:outcome"
     );
+    assert_eq!(
+        encoded["source_class"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "procedure.revise:source_class"
+    );
 }
 #[test]
 fn procedure_fork() {
@@ -17413,6 +17428,11 @@ fn procedure_fork() {
         encoded["forked_from"],
         serde_json::from_str::<serde_json::Value>("{}").unwrap(),
         "procedure.fork:forked_from"
+    );
+    assert_eq!(
+        encoded["source_class"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "procedure.fork:source_class"
     );
 }
 #[test]
@@ -26156,6 +26176,58 @@ fn knowledge_suites_results() {
         encoded["kinds"],
         serde_json::from_str::<serde_json::Value>("{}").unwrap(),
         "knowledge.suites.results:kinds"
+    );
+}
+#[test]
+fn knowledge_suites_decision_sample() {
+    let value: clickhouse_loom::DecisionSampleInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"action\":\"draw\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::DecisionSampleOutput =
+        serde_json::from_str("{\"state\":\"open\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["task_id"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.suites.decision_sample:task_id"
+    );
+    assert_eq!(
+        encoded["rule"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.suites.decision_sample:rule"
+    );
+    assert_eq!(
+        encoded["rule_text"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.suites.decision_sample:rule_text"
+    );
+    assert_eq!(
+        encoded["drawn_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.suites.decision_sample:drawn_at"
+    );
+    assert_eq!(
+        encoded["origins"],
+        serde_json::from_str::<serde_json::Value>("{}").unwrap(),
+        "knowledge.suites.decision_sample:origins"
+    );
+    assert_eq!(
+        encoded["items"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.suites.decision_sample:items"
+    );
+    assert_eq!(
+        encoded["hidden_items"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.suites.decision_sample:hidden_items"
+    );
+    assert_eq!(
+        encoded["next_cursor"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.suites.decision_sample:next_cursor"
     );
 }
 #[test]
