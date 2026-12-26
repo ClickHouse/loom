@@ -17680,7 +17680,7 @@ class ConversationAppendOutput(TypedDict, total=False):
     stored: NotRequired[bool]
     reason: NotRequired[Literal["", "duplicate", "logging_disabled", "deleted"]]
     indexed: NotRequired[bool]
-    not_indexed: NotRequired[Literal["", "embed_failed", "high_sensitivity", "role"]]
+    not_indexed: NotRequired[Literal["", "pending", "embed_failed", "high_sensitivity", "role"]]
 
 
 class ConversationCompactInput(TypedDict, total=False):

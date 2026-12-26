@@ -116,6 +116,7 @@ READS: dict[str, frozenset[str]] = {
             "shared_document_count",
             "shared_document_exists",
             "tags_of",
+            "uris_at_address_sha256",
             "written_outside",
             "written_since",
         }
@@ -459,6 +460,10 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.source_profile._texts": ("inner", "knowledge.app.source_profile.preview"),
     # the lineage of a mined decision records its document's head as stored
     "knowledge.app.document_state.head_facts": "writer",
+    # whether the namespace stores a live document at each hash a keep-out entry holds, for
+    # its count of documents kept out whole: a flag per hash its caller names, naming no
+    # document, and a withheld copy is stored all the same
+    "knowledge.app.document_state.stored_at": "count",
     # a github source's board step, in a sync worker's turn: each member link and tombstone
     # copies its owner head's revision and label columns, and a withheld copy is still
     # stored; a links read serves none of its links (`item_links_read.visible`). Its live

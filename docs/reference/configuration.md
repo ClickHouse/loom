@@ -1135,6 +1135,9 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_CONVERSATION_SEARCH_MIN_SIMILARITY` | `float` | `0.3` | live | conversation.search cosine floor; without it the top_k nearest threads return however far. Stricter than memory recall: chat excerpts are noisy. |
 | `LOOM_CONVERSATION_SEARCH_EXCERPT_CHARS` | `int` | `200` | live | Characters of a turn a conversation search hit or a saved-message listing shows, centred on the first match in a search hit; it changes no stored row. A saved-message listing reads this many characters and a fixed margin past them, and checks them all for a high shape before it cuts the excerpt. |
 | `LOOM_CONVERSATION_SEARCH_MAX_CANDIDATES` | `int` | `50000` | live | The most turns one words ranking of conversation.search scores. When the word statistics count more matches, the newest months are scored and the answer sets `lexical_truncated`. |
+| `LOOM_CONVERSATION_EMBED_REPAIR_ENABLED` | `bool` | `True` |  | Embed the recent user and assistant turns that hold no vector row: an append whose vector, built after its answer, never landed. false leaves them without one. |
+| `LOOM_CONVERSATION_EMBED_REPAIR_INTERVAL_SECONDS` | `int` | `60` |  | Seconds between the conversation embedding repair walk's passes. |
+| `LOOM_CONVERSATION_EMBED_REPAIR_WINDOW_SECONDS` | `int` | `86400` |  | How far back the repair walk reaches, in seconds: a turn stored longer ago when the walk reaches it is left without a vector. |
 | `LOOM_CONVERSATION_TITLER_ENABLED` | `bool` | `True` |  | LLM-title untitled threads in namespaces with conversation_logging_enabled (the Record conversations switch on the dashboard's Conversations page is the off-switch). Skipped with the fake LLM. |
 | `LOOM_CONVERSATION_TITLER_INTERVAL_SECONDS` | `int` | `1800` |  | Seconds between titler passes. |
 | `LOOM_CONVERSATION_TITLER_WINDOW_HOURS` | `int` | `168` |  | Only threads with a turn in the last this-many hours are titled. |

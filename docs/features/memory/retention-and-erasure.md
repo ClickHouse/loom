@@ -2074,14 +2074,15 @@ whole (synced documents its erasure deleted as added rows) counts those Loom doe
 store, as "2 documents kept out whole" (`documents_held_out`); a document stored again
 once its source's version held none of the person's identifiers is not counted, and a
 copy in the namespace's mirror is counted while the entry holds it, whether or not the
-mirror stores it again. A count that cannot be read within `erasure_held_out_read_s` (5 s
-by default) is left out (`documents_held_out` null, `degraded` naming `held_out_unread`):
-the entries are listed, and the dashboard and the CLI say the documents kept out whole
-were not counted. An entry written in a namespace its erasure's preview did not search
-(`limited_to_added_rows`) keeps the person out only of the documents added from that
-namespace, and says so on its own line (`limited_line`). A page holds up to 200 entries,
-and `next_cursor` reads the next: the CLI's last line is the command for the next page,
-with its `--cursor`, and the dashboard has **Load more**.
+mirror stores it again. A document stored again that a label hides from you is counted,
+as **Check a link** finds nothing at its address. A count that cannot be read within
+`erasure_held_out_read_s` (5 s by default) is left out (`documents_held_out` null,
+`degraded` naming `held_out_unread`): the entries are listed, and the dashboard and the
+CLI say the documents kept out whole were not counted. An entry written in a namespace
+its erasure's preview did not search (`limited_to_added_rows`) keeps the person out only
+of the documents added from that namespace, and says so on its own line (`limited_line`).
+A page holds up to 200 entries, and `next_cursor` reads the next: the CLI's last line is
+the command for the next page, with its `--cursor`, and the dashboard has **Load more**.
 
 Removing an entry (`erasure.suppressions_remove`, with `confirm` equal to the entry id)
 lets later syncs write that person's turns again: a meeting or thread that Zoom, Google

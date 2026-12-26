@@ -70,6 +70,11 @@ verdict:
   which live in the SDK package (`loom.parity.thresholds`), for a bench that
   gates on them itself; `baseline_replay` gates through `loom.parity.report`,
   which reads the same module.
+* `identifier_case`, `identifier_verdict` — the one identifier rule, in the SDK
+  package (`loom.parity.identifiers`): a query reduced to the expected hits it
+  missed and the decoys it served (a text holding the identifier only inside a
+  longer one), and the verdict over such cases. Served on first access, like
+  `parity_thresholds`.
 * `judged_set_size` — the questions a gate at a margin needs under a judge of
   Youden's J, `ceil(12250 / (margin_pp² · J²))`: 250 at a 7-point margin and
   490 at 5 with a perfect judge. No gate runs under a judge below
@@ -82,6 +87,7 @@ bench run as a script (`python bench/x.py`) or as a module.
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
 import math
 import sys
@@ -115,6 +121,14 @@ except ModuleNotFoundError:  # `python bench/<runner>.py` puts bench/ on sys.pat
 # which a gate over fixed labels never needs.
 if TYPE_CHECKING:
     from server.observability.judge_trust import TrustSnapshot, TrustThresholds
+
+if TYPE_CHECKING:  # binds the names `__getattr__` serves, so `__all__` can list them
+    from loom.parity.identifiers import (
+        IdentifierCase,
+        IdentifierVerdict,
+        identifier_case,
+        identifier_verdict,
+    )
 
 JUDGED = ("CORRECT", "WRONG")
 
@@ -430,7 +444,7 @@ def require_people_gold(
 
 
 def _is_fingerprint(value: object) -> bool:
-    from server.observability.judge_trust import FINGERPRINT_RE
+    from server.core.judge_fingerprint import FINGERPRINT_RE
 
     return isinstance(value, str) and FINGERPRINT_RE.fullmatch(value) is not None
 
@@ -924,18 +938,36 @@ def verdict_for(
     )
 
 
+# The names of `loom.parity.identifiers` this module serves on first access.
+_IDENTIFIER_NAMES: Final = frozenset(
+    {"IdentifierCase", "IdentifierVerdict", "identifier_case", "identifier_verdict"}
+)
+
+
+def _parity_module(name: str) -> ModuleType:
+    """`loom.parity.<name>` from the SDK package, imported on first use: the bench CLIs run
+    without the SDK installed, so an import at load would break every one of them."""
+    try:
+        return importlib.import_module(f"loom.parity.{name}")
+    except ModuleNotFoundError:  # `python bench/<runner>.py` without the SDK installed
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sdk" / "python"))
+        return importlib.import_module(f"loom.parity.{name}")
+
+
 def parity_thresholds() -> ModuleType:
     """The parity replay's coverage and retrieval thresholds, which live in the SDK package
     (`loom.parity.thresholds`), for a bench that gates on them itself: the replay harness
     gates through `loom.parity.report`, which reads the same module, so every gate on a
     replay uses one copy. Imported on first use, so a bench that never asks imports no
     SDK."""
-    try:
-        from loom.parity import thresholds
-    except ModuleNotFoundError:  # `python bench/<runner>.py` without the SDK installed
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sdk" / "python"))
-        from loom.parity import thresholds
-    return thresholds
+    return _parity_module("thresholds")
+
+
+def __getattr__(name: str) -> Any:
+    """The identifier rule's names, read from `loom.parity.identifiers` on first access."""
+    if name in _IDENTIFIER_NAMES:
+        return getattr(_parity_module("identifiers"), name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def paired_gate(
@@ -1510,6 +1542,8 @@ __all__ = [
     "GateResult",
     "GoldProvenance",
     "GoldProvenanceError",
+    "IdentifierCase",
+    "IdentifierVerdict",
     "JUDGE_J_FLOOR",
     "JudgeCalibration",
     "JudgeContext",
@@ -1531,6 +1565,8 @@ __all__ = [
     "gate_from_args",
     "group_by",
     "identical_share",
+    "identifier_case",
+    "identifier_verdict",
     "is_unstable",
     "judge_context",
     "judged_set_size",
