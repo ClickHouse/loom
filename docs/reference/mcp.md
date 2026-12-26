@@ -705,14 +705,15 @@ the sections left out
 
 `entity_type` keeps only the memory rows naming an entity of that accepted type or a
 subtype. The text names what was not searched,
-`Not searched (entity_type filters memories only): knowledge, profile, conversations, tracker`,
+`Not searched (entity_type filters memories only): knowledge, profile, conversations, tracker`
+(with `reviewed_only` beside it, the line names `reviewed_only`),
 and adds a line for each namespace the type was checked on ranked results in
 (`entity_type account checked on ranked results alone in ops, so fewer results may show.`)
 or not searched in (`entity_type account is not an accepted entity type in ops; ops not searched.`), and
 one when hits could not be type-checked
 ([memories of one entity type](../features/unified-search.md#memories-of-one-entity-type)).
-`coding`, `atomic`, `context` alone and a union with `coding` or `atomic` do not list it;
-a call that sends it is served.
+A toolset with a `coding` or `atomic` part, and `context` alone, do not list it; a call
+that sends it is served.
 
 The text prints the other definitions of a disputed definition under it, each as an
 item with its own writer and a lead that prefers none, and the first such item names
