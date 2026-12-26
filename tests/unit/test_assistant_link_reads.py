@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from server.assistant.app import evidence, runtime, tools
+from server.assistant.domain.answer_set import AnswerSet
 from server.core.errors import AssistantUpstreamError
 from server.core.read_envelope import ReplyBudget, bind_budget
 from server.knowledge.api.models_knowledge import KnowledgeGetInput
@@ -174,7 +175,9 @@ def test_an_answer_that_walks_links_names_nothing_the_asker_cannot_read(
         "Which change fixes the issue, and where was it backported?",
         turns=[Turn(calls=[("loom_fetch", call)]), text],
         tools_answer=answer,
-        ticket=runtime.Ticket(ORG, NS, "answer-token", 1, "viewer", reader_digest="reader"),
+        ticket=runtime.Ticket(
+            ORG, NS, "answer-token", 1, "viewer", AnswerSet(NS, (NS,)), reader_digest="reader"
+        ),
     )
 
     assert done.state is not None

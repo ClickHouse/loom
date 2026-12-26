@@ -1352,6 +1352,31 @@ for (const width of [1400, 375]) {
       expect(await violations(page)).toEqual([]);
     });
 
+    test("a source's Unfurl links dialog", async ({ page }) => {
+      await installApi(page, { knowledgeRows: 4, knowledgeSources: sources, catalog: [catalogPages().admin] });
+      const limits = { per_item: 3, timeout_s: 10, max_chars: 10000 };
+      const stored = { hosts: ["docs.example.com"], per_item: 2, timeout_s: null, max_chars: null, key_patterns: [] };
+      const unfurl = { ...stored, per_item: 2, timeout_s: 10, max_chars: 10000, key_pattern_count: 0 };
+      await page.route("**/v1/knowledge.source.inspect", (route) =>
+        route.fulfill({
+          json: {
+            ...sources[0],
+            documents: [],
+            unfurl: { ...unfurl, limits, readable: true, active: true, stored },
+          },
+        }),
+      );
+      await page.goto("/library?sources=open");
+      await page.getByRole("button", { name: "design-docs", exact: true }).click();
+      await page
+        .getByRole("dialog", { name: "design-docs" })
+        .getByRole("button", { name: "Edit unfurl links" })
+        .click();
+      const dialog = page.getByRole("dialog", { name: "Unfurl links · design-docs" });
+      await expect(dialog.getByLabel("Unfurl hosts, one per line")).toHaveValue("docs.example.com");
+      expect(await violations(page)).toEqual([]);
+    });
+
     test("a source's Access section with an Explain access answer", async ({ page }) => {
       await installApi(page, {
         knowledgeRows: 4,
@@ -1369,6 +1394,95 @@ for (const width of [1400, 375]) {
       await explain.getByRole("button", { name: "Explain", exact: true }).click();
       await expect(page.getByRole("list", { name: "Reasons" }).getByRole("listitem")).toHaveCount(2);
       expect(await violations(page)).toEqual([]);
+    });
+
+    // An indexed match, a document a person erasure keeps out, and an entry that names nothing.
+    const locate = {
+      entries: [
+        {
+          entry: "https://docs.google.com/document/d/abc123/edit",
+          matches: [
+            {
+              source: "design-docs",
+              kind: "gdrive",
+              state: "indexed",
+              address: "https://docs.google.com/document/d/abc123/edit",
+              reason: "",
+              rule_id: "",
+              holders: [],
+              listing_state: "",
+              seen_at: "",
+            },
+          ],
+          more: false,
+          unrecognised: null,
+        },
+        {
+          entry: "gdrive:file:1",
+          matches: [
+            {
+              source: "design-docs",
+              kind: "gdrive",
+              state: "excluded",
+              address: "gdrive:file:1",
+              reason: "person",
+              rule_id: "",
+              holders: [{ entry_id: "sx_1", created_at: "2026-03-04T00:00:00+00:00", whole: true }],
+              listing_state: "",
+              seen_at: "",
+            },
+          ],
+          more: false,
+          unrecognised: null,
+        },
+        {
+          entry: "https://acme.example.com/page",
+          matches: [],
+          more: false,
+          unrecognised: {
+            state: "unrecognised",
+            message: "link not recognised: no link form or link pattern here reads it",
+            kinds_not_reading: [],
+            sources_without_pattern: ["pages"],
+          },
+        },
+      ],
+    };
+    const openDetail = async (page: Page) => {
+      await installApi(page, { knowledgeRows: 4, knowledgeSources: sources, locate });
+      await page.route("**/v1/knowledge.source.inspect", (route) =>
+        route.fulfill({ json: { ...sources[0], documents: [] } }),
+      );
+      await page.goto("/library?sources=open");
+      await page.getByRole("button", { name: "design-docs", exact: true }).click();
+      return page.getByRole("dialog", { name: "design-docs" });
+    };
+
+    test("a source's Check a link dialog with an answer", async ({ page }) => {
+      const detail = await openDetail(page);
+      await detail.getByRole("button", { name: "Check a link" }).click();
+      const check = page.getByRole("dialog", { name: "Check a link" });
+      await check.getByLabel("Links or addresses, one a line").fill(locate.entries.map((e) => e.entry).join("\n"));
+      await check.getByRole("button", { name: "Check", exact: true }).click();
+      await expect(check.getByRole("list", { name: "Answers" }).getByRole("listitem")).not.toHaveCount(0);
+      await expect(check.getByText("link not recognised: no link form or link pattern here reads it")).toBeVisible();
+      expect(await violations(page)).toEqual([]);
+    });
+
+    test("Check a link opens and closes from the keyboard", async ({ page }) => {
+      const detail = await openDetail(page);
+      const button = detail.getByRole("button", { name: "Check a link" });
+      await expect(button).toBeVisible();
+      const focused = () => button.evaluate((el) => el === document.activeElement);
+      for (let i = 0; i < 80 && !(await focused()); i++) await page.keyboard.press("Tab");
+      await expect(button).toBeFocused();
+      await page.keyboard.press("Enter");
+      const check = page.getByRole("dialog", { name: "Check a link" });
+      await expect(check).toBeVisible();
+      await expect.poll(() => check.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+      await page.keyboard.press("Escape");
+      await expect(check).toBeHidden();
+      await expect(button).toBeFocused();
     });
 
     test("a namespace's settings on each tab", async ({ page }) => {

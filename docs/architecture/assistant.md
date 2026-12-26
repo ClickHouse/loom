@@ -12,7 +12,11 @@ its MCP tool and both SDKs use the same runtime. The chat route accepts OpenAI-s
 user and assistant messages, with streaming or whole responses. The op accepts a question
 and history. Callers provide history; Loom stores no conversation for these interfaces.
 A system message, file, tool result or model supplied by a client cannot override the
-server's runtime. The namespace header and existing op identity tuple keep their meaning.
+server's runtime. The namespace header and existing op identity tuple keep their meaning:
+they name the answer's home namespace. A request may name more namespaces to read, and
+an audience the answer is written for; the answer then reads its
+[answer set](answer-sets.md), each namespace only where the asker and the audience may
+read it.
 The chat route takes the caller's `X-Request-Id` as the answer's request id, as an op
 does: 1 to 64 letters, digits, `.`, `_` or `-`, else a fresh UUID. The answer's ledger
 row, its log lines and the route's ClickHouse statements carry it, and every response
@@ -123,15 +127,15 @@ flowchart LR
 Admission checks the caller's viewer role, narrowed reads, expiry, org model-call
 switch, namespace budget share and concurrency. Org-wide callers and answer tokens
 or their descendants cannot start an answer. A viewer token is delegated from the
-asker's own subject, for this namespace and answer lifetime, ending with the caller's
+asker's own subject, for the answer's set and lifetime, ending with the caller's
 session or revocation. No global service account authorizes a tool call. Either
 answer token, delegated or minted with auth off, carries the answer's traffic class, so
 its tool calls run in the class the answer was classed in.
 
 With auth off, a request without a token asks as the server's single user, in the
 org it names (the chat route's is the sign-up org). The user has no token to delegate
-from, so the answer's token is minted for it with the same role, namespace and
-lifetime, and a tool call still cannot write. Admission gates that token, not the
+from, so the answer's token is minted for it with the same role, set and lifetime,
+and a tool call still cannot write. Admission gates that token, not the
 user: the user reaches every namespace without a token, but the answer's tool calls
 present one, which a restricted namespace or a collection admits only where the user
 holds a grant. An ask is admitted where its answer can read, and refused before any
@@ -140,8 +144,9 @@ open mode MCP serves a request whose bearer fails verification as one with no to
 but it refuses an answer token or one delegated from one: served with no token, a tool
 call would read any namespace it names.
 
-The namespace's active mirrored-source registrations mark the answer before budget,
-context or model work. Marked responses send the marker first and use private
+The active mirrored-source registrations of every namespace of the answer's set mark the
+answer before budget, context or model work; an answer under a narrowed audience reads
+no mirror and is never marked. Marked responses send the marker first and use private
 accounting. The delegated token retains session protection and the answer's fixed
 mirror-admission bit. Current source ACLs still decide each returned item. A source
 becoming active later cannot widen an unmarked answer. Unknown admission refuses.
@@ -637,12 +642,14 @@ text, statement or path reaches a client.
 | `ASSISTANT_UPSTREAM_FAILED`                                                                                | `step_budget`, `tool_budget`, `cost_ceiling`, `token_budget`, `context_bound`, `output_bound`, `output_token_cap`, `result_bound` | `too_broad`     | This question needs more reading than one answer allows; narrow it to a source, channel or date range. | no              |
 | `ASSISTANT_UPSTREAM_FAILED`                                                                                | `deadline`                                                                                                                        | `timeout`       | This answer took too long; narrow the question or try again.                                           | yes             |
 | `ASSISTANT_UPSTREAM_FAILED`                                                                                | `provider_refused`                                                                                                                | `misconfigured` | The assistant is misconfigured; the team has been told.                                                | no              |
-| `ASSISTANT_UPSTREAM_FAILED`                                                                                | `tool_failed`, `model_failed`, `tool_outside_plan` or any other                                                                   | `error`         | A search or the model failed; try again in a minute.                                                   | yes             |
+| `ASSISTANT_UPSTREAM_FAILED`                                                                                | `tool_failed`, `model_failed`, `tool_outside_plan`, `namespace_not_in_set` or any other                                           | `error`         | A search or the model failed; try again in a minute.                                                   | yes             |
 | `ASSISTANT_UNAVAILABLE`, `BACKEND_UNAVAILABLE`, `SCHEMA_PENDING`                                           | any, such as `not_configured` or `spend_unread`                                                                                   | `error`         | The assistant is unavailable right now; try again in a minute.                                         | the error's own |
 | `AUTH_INSUFFICIENT`                                                                                        | `subject_refused`                                                                                                                 | `refused`       | You don't have access to these sources.                                                                | no              |
 | `MODEL_CALLS_DISABLED`                                                                                     | any                                                                                                                               | `disabled`      | Answers are switched off right now.                                                                    | no              |
 | `AUTH_INSUFFICIENT`, over MCP `NAMESPACE_NOT_ACCESSIBLE`                                                   | `token_expires_soon`, `narrowed`, `org_wide`, `no_read` or any other                                                              | `misconfigured` | The assistant is misconfigured; the team has been told.                                                | no              |
 | `VALIDATION_FAILED`                                                                                        | `question_too_long`                                                                                                               | `too_long`      | Your message is over 20,000 characters; send the relevant part.                                        | no              |
+| `VALIDATION_FAILED`                                                                                        | `namespaces_over_limit`                                                                                                           | `misconfigured` | The request names too many namespaces.                                                                 | no              |
+| `VALIDATION_FAILED`                                                                                        | `default_namespaces_over_limit`                                                                                                   | `misconfigured` | This namespace's default answer set is longer than the limit of L; an admin must shorten it.           | no              |
 | `VALIDATION_FAILED`                                                                                        | `turn_key_invalid`                                                                                                                | `misconfigured` | The request's turn key is invalid.                                                                     | no              |
 | `VALIDATION_FAILED`                                                                                        | `option_invalid`                                                                                                                  | `misconfigured` | The request carries an option Loom does not accept. Fix the named option and ask again.                | no              |
 | `VALIDATION_FAILED`                                                                                        | `history_invalid`                                                                                                                 | `misconfigured` | The request's history is not valid. Fix what the error names and ask again.                            | no              |
@@ -650,10 +657,17 @@ text, statement or path reaches a client.
 | any other                                                                                                  | any                                                                                                                               | `error`         | The assistant is unavailable right now; try again in a minute.                                         | the error's own |
 
 N is the error's `retry_after_s`, at least 1; an `ASSISTANT_UPSTREAM_FAILED` names a wait
-only where it is retryable. An access refusal whose check ran and that names no reason
-reads as `no_read`, a question over its length refused by the op's input model as
-`question_too_long`, a refused earlier message as `history_invalid`, a refused field of
-`AskOptions` as `option_invalid`, and a turn key out of shape as `turn_key_invalid`.
+only where it is retryable. L is the error's `detail.limit`, the deployment's
+`assistant_max_namespaces`: a default answer set stored under a higher limit is the
+namespace admin's to shorten, not the asker's
+([answer sets](answer-sets.md#the-default-set)). An access refusal whose check ran and
+that names no reason reads as `no_read`, a question over its length refused by the op's
+input model as `question_too_long`, a refused earlier message as `history_invalid`, a
+refused field of `AskOptions` as `option_invalid`, and a turn key out of shape as
+`turn_key_invalid`.
+A namespace list over the op's input bound of 100 and a set over
+`assistant_max_namespaces`, the home namespace included, both read as
+`namespaces_over_limit`.
 An access check that could not run is the server's fault, not a missing grant: it names
 no reason, keeps `retryable: true` and reads as unavailable. A
 spend that could not be read (`spend_unread`) is refused before anything runs, so it is
@@ -918,15 +932,16 @@ its size, the limit and how long it ran.
 
 ### Corpus mode
 
-Before it plans, an answer reads its namespace's catalogue: `knowledge.catalog`, posted
+Before it plans, an answer reads the catalogue of its [set](answer-sets.md), its
+home namespace first: `knowledge.catalog`, posted
 to `/v1/knowledge.catalog` under the answer's token with the `items` part alone
 (`server/assistant/app/catalogue.py`), the least that lists a repository's document
 sets beside the sources and each source's items, which a corpus answer's catalogue
 names ([corpus context](#corpus-context)). The read is the host's own: the model is not offered it, and it leaves no receipt and no step. A
 request names at most 21 namespaces, the first as `namespace` and the rest as
 `namespaces`. The answer runs in corpus mode when the catalogue holds a `source` card or
-a `repository_set` card: a document source registered on the namespace, or a
-repository whose document set targets it (`server/assistant/domain/corpus.py`). A
+a `repository_set` card: a document source registered on a namespace of the set, or a
+repository whose document set targets one (`server/assistant/domain/corpus.py`). A
 `registration` card alone is no document corpus; it stays among the cards read. When the
 read fails, is refused, answers over 2 MB or answers no object, the failure is logged,
 the answer's ledger row says `out_catalogue_read` `failed`, and the answer plans and is
@@ -1677,13 +1692,77 @@ native provider and model with a completion price. Provider credentials and gate
 transport use the existing Loom mechanisms. No additional service, ingress peer,
 container image or database is rendered. See [operator steps](../operations/assistant.md).
 
+## Answer feedback
+
+An answer that streamed whole leaves one record in `loom.answer_feedback`, so a person can
+label its run (`assistant.feedback.submit`). The record keeps the SHA-256 of the answer's
+text, the namespaces it read (home first), the memories and documents it cited that one
+of its reads verified (at most 64, each with its version or revision and, for a document
+`knowledge.get` served, the copy's id), its audience, and its asker. It keeps no text of
+the question or the answer. The record is written after `loom.citations` and before
+`loom.done`, whose completion, like the completion of the whole chat response and of
+`assistant.ask`, carries `feedback_recorded`, true once the server confirmed the record
+stored, and `feedback_note_chars`, the characters a note may hold then. A client that
+labels the run once `loom.done` arrives finds the record. `false` means the server did not
+confirm the record, so a label on that run may answer as missing; a server that predates
+answer feedback sends neither field. A mirrored answer and an answer whose asker the
+directory could not fold to one person are never recorded. Nor is an answer an erasure
+may have passed: an erasure of a user, or of a namespace the answer read, that had not
+finished when the request arrived, or finished since (`unfinished_since` on the erasure
+ledger), may already have run its step for the table, and a row written then would keep
+what it erased. An erasure ledger that cannot be read leaves the answer unrecorded too.
+An answer whose write failed or was not confirmed within two seconds
+reads `false`, though a write that reached the store before the wait ended may still be
+stored. Every unrecorded answer but a mirrored one counts in
+`loom.answer.record_failures`; an answer that failed or was refused is neither recorded nor
+counted.
+
+A label is one of `correct`, `partly_correct`, `wrong`, `unsure` and `retracted`, with an
+optional note. Who labels comes from the credential alone, never the body: the person it
+stands for, folded onto one spelling as a knowledge report's reporter is, else the token's
+own principal, stored as `automation`. The stored actor is the credential's principal as
+every write names it: a delegation token's is a process acting for its person, never the
+person. A directory that ties the token to two accounts refuses the label (403); one that
+cannot be read refuses it with a retry (503). A caller may label a run it asked (by the
+same token's principal, or as the same person with any token), a run whose audience holds
+it, or a run whose home and every namespace it read it reads now as a viewer. Any other
+run, a run of another org, a run past retention and a run no record names answer alike,
+as missing (404).
+
+The asker and audience paths depart from the rule that an operation addressed by an
+org-wide id admits only a caller who holds its role on the row's namespace: a person who
+asked an answer, or for whom it was read, labels it with no role on its home namespace
+now. Both facts come from the stored answer row, never from the request, so a run id
+cannot be probed this way: any other caller gets the 404 of a missing run. The label is
+filed under the home namespace, holds only the labeler's verdict and own words, and the
+reply returns nothing of the row. So a person can still label an answer they asked
+after their role changes, and an answer read for an audience they belong to, which was
+served to them.
+
+Each labeler keeps one label per run:
+a newer label replaces the earlier one, and `retracted` takes no note. The label copies
+the answer's hash and the namespaces it read, and keeps the fingerprint of the online
+judge's definition in force when it was stored, so a label is read against the answer
+and the judge it saw.
+
+A note is trimmed and bounded by `answer_feedback_note_chars` (default 2,000, at most
+8,000; 0 refuses every note), refused with 422 `note_too_long` and the `limit`. Rows
+expire `answer_feedback_retention_days` after the answer (default 365); every read also
+keeps a row within the live setting, so a lowered one applies at once. A user erasure
+deletes the rows that name the user: their labels and the answers they asked, and an
+answer whose audience is that user. A namespace erasure deletes every answer asked in the
+namespace or reading it, with its labels, so no row keeps an erased namespace's name or
+item keys. MCP does not serve the operation: an agent's label would read as a person's.
+
 ## Stored data and erasure
 
 Live answer state consists of request-owned tasks, bounded messages and receipts. It
 is discarded when the request ends. A disconnected request is not resumable. No live
 cancellable state is put in an analytical table. Existing request and cost ledgers,
-audit and exposure records keep their current storage and erasure rules. This change
-adds no content table, identity database or schema migration.
+audit and exposure records keep their current storage and erasure rules. The one table
+the assistant writes is `loom.answer_feedback`, an answer's record and its labels, which
+holds no text of a question or an answer ([Answer feedback](#answer-feedback)); there is
+no identity database.
 
 A provider that caches the answer loop's prompt prefix ([Prompt caching](#prompt-caching))
 holds the instructions, the tool descriptors and, for the turns of one answer, its
@@ -1765,7 +1844,7 @@ reaches the ceiling. A zero cost ceiling refuses calls.
 
 ### Prompt caching
 
-Every answer sends one of two prefixes, as its namespace's catalogue decides: outside
+Every answer sends one of two prefixes, as the catalogue of its set decides: outside
 corpus mode the default tool roster in registry order, then a system block of the
 instructions alone, followed by a line saying the catalogue could not be read when it
 could not; in [corpus mode](#corpus-mode) the corpus roster, then a system block of the
@@ -1937,9 +2016,16 @@ read-only database boundary; a model never receives database credentials.
 
 ## Rolling upgrades
 
-No schema is changed. Historical additive migrations and retained metadata stay
-readable by an older build. Runtime replacement is a capability cutover, not proof
-that old and new assistant implementations can share every deployment setting.
+Migration 442 adds `loom.answer_feedback`; a build N-1 never reads it. Nothing writes the
+table until every live replica runs that migration, since an older replica's erasure has
+no step for it: until then an answer streams with no record (its completion's
+`feedback_recorded` false, counted in `loom.answer.record_failures`) and
+`assistant.feedback.submit` answers 503
+`rollout_incomplete` with a 30-second retry. A build N-1 answers the operation as unknown,
+and a label on a run it answered is missing, as that run has no record
+([rule 882](rolling-upgrades.md#the-rules)). Historical additive migrations and retained
+metadata stay readable by an older build. Runtime replacement is a capability cutover,
+not proof that old and new assistant implementations can share every deployment setting.
 Keep the assistant disabled during a mixed serving fleet until its native path is
 verified. Keep mirrored-source creation unavailable until all serving builds and
 consumers enforce its publication boundaries. Do not restart a retired runtime to
@@ -2017,11 +2103,14 @@ statements run on the serving compute until it is replaced, since it does not re
 ## Source entry points
 
 - `server/assistant/app/runtime.py`: admission, mirror marking and publication.
+- `server/assistant/app/answer_set.py`: the namespaces an answer reads.
 - `server/assistant/app/agent.py`: bounded host and model orchestration.
 - `server/assistant/app/tools.py`: registry schemas and authenticated MCP dispatch.
 - `server/assistant/app/evidence.py`: citation receipts.
 - `server/assistant/domain/searched.py`, `app/ledger_facts.py`: what an answer
   searched, its coverage and its ledger facts.
+- `server/assistant/app/answer_record.py`, `feedback.py`: an answer's record and its
+  labels.
 - `server/assistant/app/search_results.py`: document reads as provider search results.
 - `server/assistant/domain/timings.py`: a tool result without the time its read took.
 - `server/assistant/app/prompt_cache.py`: the cached prefix's digest and the gate that
@@ -2041,6 +2130,7 @@ resume queue is created. No operator data is deleted as part of runtime replacem
 
 ## Related
 
+- [Answer sets](answer-sets.md)
 - [Storage authority](storage-authority.md)
 - [Rolling upgrades](rolling-upgrades.md)
 - [LLM architecture](llm-architecture.md)

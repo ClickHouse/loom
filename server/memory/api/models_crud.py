@@ -35,6 +35,7 @@ from server.memory.api.models_common import (
     IdentityName,
     MemorySetPeer,
     MemoryType,
+    OlderNote,
     PastTimeItem,
     PrivateNoteOptional,
     ReviewedVersion,
@@ -278,8 +279,8 @@ class MemoryGetOutput(
         # The verdict and its item fields only on an answer for another time; the
         # coverage on the answer itself, not on an entry of a bulk read.
         if self.verdict is None:
-            without_past_time_fields(data, "coverage")
-        elif self.coverage is None:
+            without_past_time_fields(data)
+        if self.coverage is None:
             data.pop("coverage", None)
         without_unset_trust(data, self)
         if self.use_guidance is None:
@@ -309,8 +310,9 @@ class MemoryGetOutput(
     # The caller's own namespace, on a private note of theirs that answers for a key the
     # namespace asked holds no row of; left out of any other answer.
     namespace: str = Field(default="", exclude_if=operator.not_)
-    # What an answer for another time covers and what it may leave out; only on an
-    # answer to a request that sent a time field.
+    # What the answer covers and what it may leave out: the past-time block on an answer
+    # to a request that sent a time field, else the memory read and what the request's
+    # audience withheld. Absent from an entry of a bulk read.
     coverage: Coverage | None = None
     # True when `if_version` matched the live row: id, version, type, class, `updated_at`
     # and `pinned` below, no body.
@@ -742,8 +744,8 @@ class MemorySetInput(LabelFields, _Identity, PerItemInput, AudienceInput):
     # call over MCP waits by default (`mcp_defaults`). Not in the MCP listing.
     wait_for_verdict: bool = Field(
         default=False,
-        description="Wait for the conflict verdict and peers; default false: an unpinned new "
-        "key may answer `pending`. A call over MCP waits unless it sends false.",
+        description="Wait for the conflict verdict, `peers` and `older`; default false: an "
+        "unpinned new key may answer `pending`. A call over MCP waits unless it sends false.",
         json_schema_extra=MCP_HIDDEN,
     )
     # A proposal (`status='proposed'`) is served to a read that passes `include_proposed`,
@@ -804,6 +806,9 @@ class MemorySetInput(LabelFields, _Identity, PerItemInput, AudienceInput):
     # Not on the wire: the op its audit row names; a bulk write's entry written alone for
     # its label is audited as the bulk op.
     _audited_as: str = PrivateAttr(default="memory.set")
+    # Not on the wire: where the verdict's check leaves the identities and similarities of its
+    # nearest candidates, for `older_notes`; None notes nothing.
+    _near: list[Any] | None = PrivateAttr(default=None)
 
     @field_validator("expire_reason")
     @classmethod
@@ -889,11 +894,16 @@ class MemorySetOutput(LabelReply, AudienceEcho):
     # the key is the handle for memory.update, the excerpt what the store
     # holds. Empty on `clear`.
     peers: list[MemorySetPeer] = Field(default_factory=list)
+    # Earlier notes near this one that it may have made untrue, nearest first, at most
+    # `memory_set_older_max`; most still hold, and `next` says what to do. Only for a caller
+    # that waits for the verdict; left out when empty.
+    older: list[OlderNote] = Field(default_factory=list, exclude_if=operator.not_)
     # A short machine hint naming the op to reach for: memory.update(key) on a
     # conflict, memory.restore of each other key the write replaced, the key to read on
     # a merge into another key, memory.set with pinned=true on a merge the store has seen
-    # before, who decides a row stored as a proposal, who can protect an agent's pin where
-    # only people change protected memories, "" otherwise.
+    # before, what to do with the notes in `older`, who decides a row stored as a proposal,
+    # who can protect an agent's pin where only people change protected memories, ""
+    # otherwise.
     next: str = ""
     # True when this call wrote nothing: a `merge` (the store already held the
     # fact; its row was reinforced instead) or a dry run.
@@ -1571,10 +1581,11 @@ class _MemoryListEntry(
 class MemoryListOutput(AudienceEcho, HoldsPrivateNotes):
     @model_serializer(mode="wrap")
     def _omit_past_time_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        # `coverage` and `next_cursor` only on a list at another time.
+        # `next_cursor` only on a list at another time.
         data: dict[str, Any] = handler(self)
         if self.coverage is None:
             data.pop("coverage", None)
+        if self.coverage is None or self.coverage.clock is None:
             data.pop("next_cursor", None)
         return data
 
@@ -1612,9 +1623,10 @@ class MemoryListOutput(AudienceEcho, HoldsPrivateNotes):
     hidden: int = 0
     # A sentence naming those hidden rows and the flag that lists them; '' otherwise.
     hidden_hint: str = ""
-    # What a list at another time covers and what it may leave out; only on an answer
-    # to a request that sent a time field. Such an answer is in key order and carries
-    # no counts: `total`, `today` and `hidden` are 0.
+    # What the list covers and what it may leave out: the memory read and what the
+    # request's audience withheld, or the past-time block on an answer to a request that
+    # sent a time field. Such an answer is in key order and carries no counts: `total`,
+    # `today` and `hidden` are 0.
     coverage: Coverage | None = None
     # On a list at another time, the position after this page: send it as `cursor` with
     # the same time fields and filters. Set exactly when `truncated` is true.
@@ -1699,7 +1711,9 @@ class MemoryGetByIdOutput(
     def _omit_past_time_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data: dict[str, Any] = handler(self)
         if self.verdict is None:
-            without_past_time_fields(data, "coverage", "status")
+            without_past_time_fields(data, "status")
+        if self.coverage is None:
+            data.pop("coverage", None)
         if not self.instruction_refs:
             data.pop("instruction_refs", None)
         if not self.upstream_changes:
@@ -1716,7 +1730,8 @@ class MemoryGetByIdOutput(
     # restored namespace keeps the ids; use memory.get by key). With a time field: true
     # when a version of the id's key answers (`verdict` is `value` or `redacted`).
     found: bool
-    # What an answer for another time covers; only with a time field.
+    # What the answer covers: the past-time block with a time field, else the memory read
+    # and what the request's audience withheld.
     coverage: Coverage | None = None
     # The lifecycle status of the version served; only with a time field.
     status: str | None = None

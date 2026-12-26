@@ -99,7 +99,9 @@ def engine_of(src: KnowledgeSource) -> Engine:
 @dataclass(frozen=True, slots=True)
 class PassRecord:
     """One pass of one source in one copy namespace (`namespace`, its home or its mirror).
-    `actor` is the sync actor that ran it; the counts are documents."""
+    `actor` is the sync actor that ran it; the counts are documents. `hint_first` and
+    `poll_first` are the documents it wrote when a change notification or the schedule
+    started it."""
 
     org: str
     namespace: str
@@ -122,6 +124,8 @@ class PassRecord:
     failed: int = 0
     withheld: int = 0
     total_estimate: int | None = None
+    hint_first: int = 0
+    poll_first: int = 0
 
 
 def status_of_native(turn_status: str, complete: bool) -> Status:
@@ -583,5 +587,7 @@ def copy_records(record: PassRecord, *, mirrored: bool, mirror: str) -> list[Pas
         failed=0,
         withheld=0,
         total_estimate=None,
+        hint_first=0,
+        poll_first=0,
     )
     return [home, replace(record, namespace=mirror)] if mirror else [home]

@@ -90,12 +90,8 @@ from server.knowledge.api.models_vector_search import (
     VectorSearchStatusInput,
     VectorSearchStatusOutput,
 )
-from server.knowledge.app import (
-    vector_copy_backfill,
-    vector_copy_fill,
-    vector_index_read,
-    vector_ivf_build,
-)
+from server.knowledge.app import vector_index_read, vector_ivf_build
+from server.knowledge.domain import vector_copy
 from server.knowledge.domain import vector_index as document_index
 from server.knowledge.domain import vector_method_reference as reference
 from server.knowledge.domain import vector_search_option as rules
@@ -389,30 +385,23 @@ async def _clusters(org: str, namespace: str, docs: _Documents) -> dict[str, Any
 
 
 async def _copy(org: str, namespace: str, *, model: str, rows: int) -> VectorCopyStatus | None:
-    """The namespace's coded copy, by its `copy/documents` row read now: its state for
-    the serving `model` and how far its back-fill has come (`vector_copy_fill.progress`).
-    None for a namespace with no live chunk (`rows`) and no row."""
+    """The namespace's coded copy: `ready`, since it holds every chunk vector of the
+    namespace (`vector_copy_state`), with the namespace's live chunk rows of the serving
+    `model` (`rows`), and when its `copy/documents` row says it began and became ready.
+    None for a derived shadow, which has no copy, and for a namespace with no live chunk."""
+    if not rows or not vector_copy.holds(namespace):
+        return None
     held = await index_state.read_slots(
         DOCUMENT_INDEX, [methods.COPY_SLOT], org=org, namespace=namespace
     )
-    value, detail = (str(held[0]["value"]), held[0]["detail"]) if held else ("", {})
-    if not rows and not value:
-        return None
-    state = vector_copy_backfill.state_of(
-        value, detail, model=model, gate=await vector_copy_backfill.gate_open()
-    )
-    if state not in (vi.READY, vi.BACKFILLING):
-        return VectorCopyStatus(state=state, total=rows)
-    total = int(detail.get("total") or 0)
+    detail = held[0]["detail"] if held and held[0]["detail"].get("model") == model else {}
     return VectorCopyStatus(
-        state=state,
-        # The row's count is an upper bound (`vector_copy_fill`): no more than the total.
-        copied=min(int(detail.get("copied") or 0), total),
-        total=total,
-        progress=vector_copy_fill.progress(value, detail),
+        state="ready",
+        copied=rows,
+        total=rows,
+        progress=100,
         started_at=_stamp_time(detail.get(vi.STARTED_AT)),
-        ready_at=_stamp_time(detail.get(vi.READY_AT)) if state == vi.READY else None,
-        reason=str(detail.get("reason") or "") if state == vi.BACKFILLING else "",
+        ready_at=_stamp_time(detail.get(vi.READY_AT)),
     )
 
 
@@ -480,11 +469,12 @@ async def _scope(
 
 def _exact_tables(cls: VectorClass, default: Method) -> list[str]:
     """The class's tables a `codes_first` default reads exactly: their vector column
-    carries no Quantized codec."""
+    carries no Quantized codec. A class whose vectors are copied is read in its copy
+    (`classes.scanned_columns`)."""
     if default != "codes_first":
         return []
     return sorted(
-        {t for t, col in classes.columns_of(cls) if methods.scan_method(t, col) == "exact"}
+        {t for t, col in classes.scanned_columns(cls) if methods.scan_method(t, col) == "exact"}
     )
 
 

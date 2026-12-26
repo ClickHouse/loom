@@ -149,6 +149,7 @@ leaves an audit row `namespace.clean_up_auto` with the old value and the new one
 | `conversation_logging_enabled`, `capture_generation_io`            | Consent for storing transcripts, and for sending prompt and completion text to Langfuse. Both opt-in.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `consolidation_enabled`, `daily_cost_cap_usd`, `coverage_sweep`    | Background consolidation, the namespace's upstream spend cap, and the extraction coverage sweep.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `archived_on`, `preferred_namespaces`, `archived_down_rank_factor` | The date the namespace is archived from, the namespaces that replace it (up to 8) and the factor a search's `lifecycle: down_rank` multiplies its hits' scores by (null: `LOOM_SEARCH_ARCHIVED_DOWN_RANK_FACTOR`); a collection takes them through `collection.settings_set`. Omitted keeps the stored value; `null` clears `archived_on` and `archived_down_rank_factor` and keeps `preferred_namespaces`, which `[]` clears. A reader is shown only the replacements it can read. Setting one answers 503 `OVERLOADED` (`retry_after_s` 30) until every live replica runs the migration that adds them. See [archived sources](knowledge.md#archived-sources).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `assistant_default_namespaces`                                     | The namespaces an assistant answer on the namespace reads besides it when its request names none, up to `assistant_max_namespaces` counted with the namespace; a collection takes it through `collection.settings_set`. Omitted or `null` keeps the stored list and `[]` clears it. A reader who is not an admin of the namespace is shown only the members it can read, and under a narrowed audience every reader, an admin included, only those both it and the audience can read; an answer reads only the members its asker can read. Setting one answers 503 `OVERLOADED` (`retry_after_s` 30) until every live replica runs the migration that adds it. See [answer sets](../architecture/answer-sets.md#the-default-set).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `link_suggestions`                                                 | `false` turns [link and kind suggestions](memory/link-suggestions.md) off for the namespace's coding captures; omitted keeps the stored value. The dashboard has no control for it: set it with `loom namespace set <ns> link_suggestions=false --apply` or the SDK's `namespaces.register(link_suggestions=False)`. Turning it off answers 503 `OVERLOADED` (`retry_after_s` 30) until every live replica runs a build that keeps it ([rolling upgrades](../architecture/rolling-upgrades.md)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `curator_mode`                                                     | Whether the curator's scheduled pass reads the namespace: `off` (the default), `findings`, which reports what `curator.status` reports and calls no model, or `assist`, which also asks a model whether each pending proposal fits the namespace's guide and drafts an answer to a question people keep asking, or to an open missing-knowledge report, from a shared document that answers it, as a candidate an administrator reviews, and prepares a correction plan for a reported fact that a shared document contradicts, which changes nothing until a person accepts it. In this mode the curator sends content of this namespace to the deployment's model provider: the namespace's guide, the text of each pending proposal of its shared scope that is not marked `high`, cut to 2,000 characters, the questions people keep asking that no search answered, the text of open missing-knowledge reports, cut to 600 characters, the passages of its shared documents that answer them, and each reported fact of its shared scope that is not marked `high`, with the words of the report about it and the passages of its shared documents on the subject. Only a shared memory namespace takes `findings` or `assist`: a person's own namespace and a namespace of another kind take `off`. A pass also needs the deployment's own switch: `curator.status` lists [what the curator needs](../architecture/curator.md#what-the-curator-needs) in the namespace, whether each is met and who can change it. In `findings` and in `assist` a pass also stores the namespace's [finding counts](../architecture/curator.md#the-finding-counts), one row a day: they are stored only while the curator worker is on and the namespace's mode is not `off`. See [the namespace's mode](../architecture/curator.md#the-namespaces-mode). |
 | `facet_person_grouping`                                            | `allow` (the default) or `deny`, under which a read refuses to count or group the namespace's items by a person facet; a filter by one person still works. See [person grouping](#person-grouping).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
@@ -350,18 +351,19 @@ A field that takes a dry run is sent first without `--apply` (a namespace) or wi
 `dry_run=true` (a collection), then again with the `preview_sha256=<hash>` the dry run
 answers, as [the attribution opt-out](#attribution-opt-out) shows.
 
-| Field                                                   | Tab        | Role      | Dry run | `<field>=<value>`                         |
-| ------------------------------------------------------- | ---------- | --------- | ------- | ----------------------------------------- |
-| `archived_on`                                           | General    | admin     | no      | `archived_on=2026-01-31`                  |
-| `preferred_namespaces`                                  | General    | admin     | no      | `preferred_namespaces=eng`                |
-| `archived_down_rank_factor`                             | (none)     | admin     | no      | `archived_down_rank_factor=0.5`           |
-| `facet_person_grouping`                                 | General    | admin     | no      | `facet_person_grouping=deny`              |
-| `attribution_opt_out_add`, `attribution_opt_out_remove` | Governance | admin     | yes     | `attribution_opt_out_add=ana@example.com` |
-| `default_label`                                         | Governance | org admin | yes     | `default_label=hr`                        |
-| `working_for`                                           | Governance | org admin | yes     | `working_for=support-bot`                 |
-| `declassify_role`                                       | Governance | admin     | no      | `declassify_role=group:eng`               |
-| `label_person_writes`                                   | Governance | admin     | no      | `label_person_writes=true`                |
-| `declassify_review`                                     | Governance | admin     | no      | `declassify_review=true`                  |
+| Field                                                   | Tab        | Role      | Dry run | `<field>=<value>`                          |
+| ------------------------------------------------------- | ---------- | --------- | ------- | ------------------------------------------ |
+| `archived_on`                                           | General    | admin     | no      | `archived_on=2026-01-31`                   |
+| `preferred_namespaces`                                  | General    | admin     | no      | `preferred_namespaces=eng`                 |
+| `archived_down_rank_factor`                             | (none)     | admin     | no      | `archived_down_rank_factor=0.5`            |
+| `assistant_default_namespaces`                          | (none)     | admin     | no      | `assistant_default_namespaces=docs-public` |
+| `facet_person_grouping`                                 | General    | admin     | no      | `facet_person_grouping=deny`               |
+| `attribution_opt_out_add`, `attribution_opt_out_remove` | Governance | admin     | yes     | `attribution_opt_out_add=ana@example.com`  |
+| `default_label`                                         | Governance | org admin | yes     | `default_label=hr`                         |
+| `working_for`                                           | Governance | org admin | yes     | `working_for=support-bot`                  |
+| `declassify_role`                                       | Governance | admin     | no      | `declassify_role=group:eng`                |
+| `label_person_writes`                                   | Governance | admin     | no      | `label_person_writes=true`                 |
+| `declassify_review`                                     | Governance | admin     | no      | `declassify_review=true`                   |
 
 The five label fields are explained in [labels](../architecture/labels.md#default-label):
 `working_for` needs a default label, `declassify_role` takes `group:<id>` on a collection
@@ -424,8 +426,11 @@ server for these rows, and the confirm names each place you read that holds them
 4 rows in Team notes were written from Handbook; after this only people who can still read
 Handbook see them." A document counts as one row with its chunks. A place where some of
 these rows were not counted yet reads "At least 4 rows", or "Some rows" before any count.
-A place you cannot read is not named. When the count fails, the confirm says the rows
-could not be counted, and the revoke can still go ahead.
+A place you cannot read is not named. When the
+count fails, the confirm says the rows could not be counted, and the revoke can still go
+ahead. A server a release behind has no such count, and the confirm says it cannot count
+them yet. **Remove** on a public grant asks the same, titled "Stop making Handbook
+readable outside the org?", and its **Stop sharing** revokes the grant.
 
 A SQL grant is not a membership: it gives a ClickHouse user the
 [SQL views](../reference/sql-surface.md) over the namespace and no role on it, so
@@ -519,13 +524,33 @@ covers the removal entries of places the caller reads, and a reader could test a
 place against it. A rotation of the root secret refuses the confirm of a dry run made
 before it with `preview_required`.
 
+On the dashboard, a collection's **Share** in [Documents](dashboard.md#documents) offers
+**Grant readable outside the org…** to an admin of the collection who is also an org admin,
+and to a platform admin; anyone else sees it disabled, with the reason. While the dialog
+has read only part of a long grants list, it is disabled for everyone, saying so, since a
+grant to the public among the unread ones would be granted again. It runs the dry run and
+shows its counts: the items with no removal entry and the rows that become readable outside
+the org, the other items you read, whose removal entries can withhold them, the sources
+that write into it, and the places whose rows stay withheld, each place's rows split by
+whether they were written from places shared with everyone in the org or from code
+everyone in the org reads. **Confirm** sends the dry run's hash. A confirm refused with
+`preview_changed` reads "Access changed since the dry run. Run it again.", one refused with
+`preview_required` "The dry run expired. Run it again.", and **Dry run** takes it again.
+The dialog reads the members again after each dry run and confirm, answered or refused: a
+dry run answers its counts even when another admin granted the collection to the public
+before it, and that grant then shows in the list in place of the control. A server a
+release behind refuses the dry run and grants nothing, and the dialog says the grant was not
+applied. The members list shows the grant as **Public: readable outside the org**, with no
+role or field classes to change.
+
 An agent does not grant `public`: over MCP a `grants.create` naming it is refused with
-`OP_NOT_ON_MCP`. A person runs the pair from a terminal. An agent's shell may hold the
-person's `loom login` session, so `loom call` asks before it sends either call, and from
-a shell with no terminal it sends nothing and exits 2:
+`OP_NOT_ON_MCP`, and the refusal names the dashboard's control and the command line. A
+person runs the pair from a terminal. An agent's shell may hold the person's `loom login`
+session, so `loom call` asks before it sends either call, and from a shell with no terminal
+it sends nothing and exits 2:
 
 ```bash
-loom call grants.create org=acme namespace=col-handbook subject=public role=viewer dry_run:=true
+loom call grants.create org=acme namespace=col-handbook subject=public role=viewer dry_run=true
 loom call grants.create org=acme namespace=col-handbook subject=public role=viewer preview_sha256=<hash>
 ```
 
@@ -2941,6 +2966,28 @@ most `LOOM_MENTOR_TTL_SECONDS`, so a grant given or ended, or a repository added
 removed, shows within that time of `code.repos` showing it; when the mentor cannot tell what the
 token reads, or a read its answer rests on failed, `available` is `null` and no code hint is
 told, and when it could not count the `code.*` calls, `code_index_unused` is not told.
+The namespace's rows are counted as the caller's labels let it read them
+([labels](../architecture/labels.md#reading-labelled-rows)): its live and conflicted rows,
+the rows that carry entities, its documents and records (the `available` of `conflicts`,
+`graph`, `documents` and `records`), the rows this agent wrote that are documents or
+checkpoints, its writes marked duplicates after their answer, the credited keys no live row
+answers, and the length of the most read key's value. A reader from whom a teammate's
+private notes are hidden is told the counts of a namespace without them. These counts and
+the repository count are the token's for one audience: its audience claim on every call
+when it holds one, else the audience its request reads for (the `audience` it sends or the
+person a bot reads for), so one token is told each audience's counts apart. When a claim
+does not resolve, neither is counted, and both are named in `skipped`. A server process
+reads the agent once for each label scope its callers read the namespace under, and callers
+share that read only when their scopes match whole (`LabelScope.cache_key`: the rows left
+out, the label holders let in, the org and the audience's admission); every scope that
+leaves out no row is one. When the caller's scope cannot be worked out, or rests on label
+state or a grant that could not be read, no labelled row is counted: those counts are left
+out and `skipped` names each one (`namespace_rows: LabelScopeUnresolved`), the four planes'
+`available` is `null`, no hint that rests on them is told, and the profile is read again
+within five minutes. In an org past `LOOM_LABEL_REMOVALS_MAX`, where every row that carries
+a removal is hidden from every reader, the rows are counted without those rows, and that
+profile is read again within five minutes too. A label or grant change shows in a token's
+profile within `LOOM_MENTOR_TTL_SECONDS`.
 `tracker` is available only in an org that has a tracker source, and a hint names only that
 org's own sources. A tracker source added to or removed from the
 configuration shows in a profile within `LOOM_MENTOR_TTL_SECONDS`.
@@ -2991,7 +3038,11 @@ SDK's `memory.update` by default) or that reads across agents and is recorded un
 (`memory.search` and `memory.ask` from the SDKs, a `memory.outcome` that names no agent)
 is not counted. The
 ladder uses none of the profile's counts, so it answers when the mentor is off too; a
-brief about no agent in particular has no ladder.
+brief about no agent in particular has no ladder. `indexed_write`, `client_acknowledged`,
+the key evidence above and `conflict_backlog` count the rows the caller's labels let it read
+for the audience its profile is counted for, resolved once per brief; when a claim does not
+resolve, the two rungs have no count and are named in `skipped`, no key is named and
+`conflict_backlog` is empty, each noted in `degraded`.
 
 | Rung                  | Source   | Counts                                                                                                                                                                                                                                                                                         |
 | --------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

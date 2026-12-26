@@ -391,9 +391,11 @@ class ErasureClient:
         preview_sha256: str = "",
     ) -> dict[str, Any]:
         """Submit an erasure request. Returns the request payload with steps. `reference`
-        is the request's ticket id, which status and list show; never the person's name
-        or email. `preview_sha256`, for scope_type speaker only, is the hash the speaker
-        preview answered (`request_speaker_from_preview` sends it from a saved preview)."""
+        is the request's ticket id, which status and list show and which the admins of a
+        legal hold's namespace read while the hold keeps a document the erasure reaches;
+        never the person's name or email. `preview_sha256`, for scope_type speaker only, is
+        the hash the speaker preview answered (`request_speaker_from_preview` sends it from
+        a saved preview)."""
         payload = {
             "org": self._agent.org,
             "scope_type": scope_type,

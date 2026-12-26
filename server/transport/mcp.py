@@ -836,7 +836,8 @@ _RECALL_TOOLSETS = frozenset({"core", "atomic", "readonly", "all"})
 # What the recall may add to the handshake, its gates included.
 _RECALL_WAIT_S = 1.5  # not a setting: the pack's deadline_ms above is sized under it
 # What the activation pack may add to a `loom_activate` reply, its gates included.
-_ACTIVATION_WAIT_S = 4.0  # not a setting: its pack's deadline_ms (3000) is sized under it
+# not a setting: the deadline_ms of the pack in _with_activation_context is sized under it
+_ACTIVATION_WAIT_S = 4.0
 # (org, subject, token, agent, default namespace) of the recalls this process answered
 # lately: a client that opens a session for every tool call pays one pack, not one per
 # call, while the agent of another client or a token of another read scope is another
@@ -1162,11 +1163,11 @@ def attach(app: FastAPI) -> None:
 
         # Verify the bearer once per request (single or batch). In open mode tolerate a
         # stale/malformed bearer — clients template Authorization from env vars that may
-        # not resolve in demo setups — unless it is an answer token's
-        # (`_served_without_token`). Every other mode answers an invalid or missing
-        # bearer with HTTP 401 + WWW-Authenticate: the reference SDK reports 401 as
-        # "needs authentication", while a 200 carrying an id:null error frame fails its
-        # schema parse and surfaces as an opaque zod error.
+        # not resolve in demo setups — unless `_served_without_token` refuses it. Every
+        # other mode answers an invalid or missing bearer with HTTP 401 +
+        # WWW-Authenticate: the reference SDK reports 401 as "needs authentication", while
+        # a 200 carrying an id:null error frame fails its schema parse and surfaces as an
+        # opaque zod error.
         mode = _effective_auth_mode()
         try:
             auth = await _verify_bearer(request)
@@ -1252,7 +1253,7 @@ def attach(app: FastAPI) -> None:
         except PermissionError as e:
             return _not_on_mcp(response, None, e)
         except TokenError as e:
-            if mode != "open" or e.reason == "provisioning":
+            if mode != "open" or not _served_without_token(request, e):
                 return _token_refused(request, response, None, e)
             auth = None
         if mode != "open" and auth is None:

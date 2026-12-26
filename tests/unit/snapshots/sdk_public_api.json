@@ -189,10 +189,17 @@
           "turn_key",
           "history_budget_chars",
           "effort",
+          "namespaces",
+          "audience",
           "read_timeout_s",
           "request_id",
           "on_behalf_of",
           "extra_headers"
+        ],
+        "feedback": [
+          "run_id",
+          "label",
+          "note"
         ],
         "stream": [
           "question",
@@ -202,6 +209,8 @@
           "turn_key",
           "history_budget_chars",
           "effort",
+          "namespaces",
+          "audience",
           "read_timeout_s",
           "request_id",
           "on_behalf_of",
@@ -350,6 +359,10 @@
           "class": "AssistantOps",
           "methods": {
             "ask": [
+              "body",
+              "options"
+            ],
+            "feedback_submit": [
               "body",
               "options"
             ]
@@ -987,6 +1000,15 @@
             ]
           }
         },
+        "deployment": {
+          "class": "DeploymentOps",
+          "methods": {
+            "status": [
+              "body",
+              "options"
+            ]
+          }
+        },
         "entity": {
           "class": "EntityOps",
           "methods": {
@@ -1217,6 +1239,10 @@
         "instance": {
           "class": "InstanceOps",
           "methods": {
+            "absorb": [
+              "body",
+              "options"
+            ],
             "bundle_get_part": [
               "body",
               "options"
@@ -1527,6 +1553,10 @@
               "options"
             ],
             "source_live": [
+              "body",
+              "options"
+            ],
+            "source_locate": [
               "body",
               "options"
             ],
@@ -4947,7 +4977,8 @@
           "link_suggestions",
           "coverage_sweep",
           "document_review",
-          "facet_person_grouping"
+          "facet_person_grouping",
+          "assistant_default_namespaces"
         ],
         "register_category": [
           "name",

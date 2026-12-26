@@ -292,6 +292,9 @@ class BotInput(_Input):
     companion_writer: str = Field("", max_length=128)
     # The bot declares what each of its writes derives from.
     declares_derivation: bool = False
+    # Its host keeps the people and audiences it reads for apart: a write is attributed to
+    # the per-item reads made for its own delegating person and audience alone.
+    isolates_contexts: bool = False
     replace: bool = False
     # Over a saved bot (replace, or a disabled one of the name): drop the flags and
     # attributes it carries that this body leaves out, which a save over it otherwise
@@ -337,7 +340,11 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
     A bot with `companion_writer` or `declares_derivation` is registered once every
     replica records a run's reads, and answers 503 `OVERLOADED`, reason
     `rollout_incomplete`, before; a `companion_writer` that names no other active bot of
-    the org answers 422.
+    the org answers 422. A bot with `isolates_contexts` is registered by a platform admin
+    signed in as a person (403 `AUTH_INSUFFICIENT` for a service account's token) once
+    every replica records per-item reads, and answers 503 `rollout_incomplete` before:
+    its writes are then attributed to the per-item reads made for their own delegating
+    person and audience alone, which lets more readers read them.
 
     With `dry_run` nothing is saved and no other field is checked: the answer is what the
     `reads_as` labels would read as (`_reads_as_dry_run`)."""
@@ -350,6 +357,9 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
         # successor: a leaked token would become a permanent one.
         _only_a_person(info, "a platform-admin bot is registered", "loom bot create")
         await _in_every_org(info, _BOT_ACTS_IN_EVERY_ORG)
+    if input.isolates_contexts:
+        # It narrows which reads label the bot's writes, so more readers read them.
+        _only_a_person(info, "a bot that keeps contexts apart is registered", "loom bot create")
     if input.generate_key and input.public_key_pem:
         raise _invalid(ValueError("give a public key or ask for one to be generated, not both"))
     private, public = machines.generate_key() if input.generate_key else (b"", b"")
@@ -379,6 +389,7 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
             audience_groups=input.audience_groups,
             companion_writer=input.companion_writer,
             declares_derivation=input.declares_derivation,
+            isolates_contexts=input.isolates_contexts,
         )
     except ValueError as e:
         raise _invalid(e) from None

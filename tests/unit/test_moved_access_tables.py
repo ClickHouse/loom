@@ -123,7 +123,9 @@ SITES = {
     "server/auth/agents.py::_made": "ch_only: the head's writer or reader under Postgres",
     "server/auth/agents.py::_registry_row": "ch_only: the head's writer or reader under Postgres",
     "server/auth/alias_rows.py::_accounts_in_clickhouse": "ch_only: pg_alias_rows.accounts joins the heads under Postgres",
+    "server/auth/alias_rows.py::released_by_accounts": "ch_only: the head under Postgres",
     "server/auth/pg_alias_rows.py::accounts": "pg: the heads joined",
+    "server/auth/pg_alias_rows.py::released": "pg: the head",
     "server/auth/aliases.py::_account_held": "pg: the heads joined",
     "server/auth/aliases.py::_rows_in_clickhouse": "ch_only: _rows_in_postgres joins the heads under Postgres",
     "server/auth/aliases.py::_rows_in_postgres": "pg: the heads joined",
@@ -180,6 +182,10 @@ SITES = {
     "server/cli/cell_scan.py::pg_classified": "pg: the Postgres tables a cell scan classifies",
     "server/cli/cell_scim.py::_page_sql": "ch_only: the head's keyset page under Postgres (_pg_page)",
     "server/cli/cell_scim.py::check": "mention: the census kinds it reads through _page",
+    "server/cli/consolidate_pg.py::source_orgs": "pg: an absorb's read of the source's head, its orgs",
+    "server/cli/consolidate_pg.py::own_retention": (
+        "pg: an absorb's read of the source's head, its namespaces with retention of their own"
+    ),
     "server/cli/hygiene.py::_gc_candidates": "orgs: the command fails; beside memory",
     "server/cli/hygiene.py::_gc_memoryless_explicit": "ch_only: the head's writer or reader under Postgres",
     "server/cli/instance_export.py::_export": "ch_only: the head's writer or reader under Postgres",
@@ -261,6 +267,7 @@ SITES = {
     "server/identity/store/namespace_census.py::unregistered_live": "patch: the command fails; beside memory",
     "server/identity/store/namespaces.py::account_handle": "ch_only: the head's writer or reader under Postgres",
     "server/identity/store/namespaces.py::active_kind": "ch_only: the head's writer or reader under Postgres",
+    "server/identity/store/namespaces.py::answer_defaults": "ch_only: the head's writer or reader under Postgres",
     "server/identity/store/namespaces.py::classifications": "ch_only: the head's writer or reader under Postgres",
     "server/identity/store/namespaces.py::directory_columns": "ch_only: the head's writer or reader under Postgres",
     "server/identity/store/namespaces.py::fetch_row": "ch_only: the head's writer or reader under Postgres",
@@ -291,6 +298,7 @@ SITES = {
     "server/knowledge/store/conversations.py::namespace_logging_enabled": "ch_only: the head's writer or reader under Postgres",
     "server/knowledge/store/conversations.py::session_reach_rows": "ch_only: the head's writer or reader under Postgres",
     "server/knowledge/store/conversations.py::titler_candidates": "skip: waits for a later pass; beside conversations and conversation_threads",
+    "server/knowledge/store/entity_catalog_state.py::held_catalogues": "orgs: ops.incidents names sources_unread; beside code_index_state",
     "server/knowledge/store/item_derive.py::directory_orgs": "ch_only: pg_registry.orgs reads the head under Postgres",
     "server/knowledge/store/legal_holds.py::namespace_retention_days": "ch_only: the head's writer or reader under Postgres",
     "server/knowledge/store/pg_sources.py::_served": "pg: failing_sources' and notice_waiting_sources' join of the head",
@@ -589,9 +597,9 @@ SKIP_SITES = {
 # with a mode branch of its own or of the function `BRANCH_FROM` names for it.
 BRANCHED_BY: dict[str, tuple[str, ...]] = {
     "server/auth/alias_rows.py::_accounts_in_clickhouse": (
+        "server/auth/alias_rows.py::_account_holders",
         "server/auth/alias_rows.py::_handles",
         "server/auth/alias_rows.py::_read_for_check",
-        "server/auth/alias_rows.py::addresses_of",
         "server/auth/alias_rows.py::admitted",
         "server/auth/alias_rows.py::persons_of",
     ),

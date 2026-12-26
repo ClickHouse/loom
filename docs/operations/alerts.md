@@ -1078,7 +1078,7 @@ Then the settings that bound each leg:
   `knowledge.vector_search_set` stored, else `LOOM_VECTOR_METHOD_DEFAULT_DOCUMENTS`
   ([document vector search method](../features/document-vector-search.md)). A brute-force
   read scores every vector the namespace holds, in `loom.chunks` or in its complete coded
-  copy; a codes-first read's shortlist is `LOOM_VECTOR_SEARCH_QUANTIZED_FETCH_MULTIPLIER`
+  copy; a codes-first read's shortlist is `LOOM_VECTOR_CODES_FIRST_MULTIPLIER_DOCUMENTS`
   times the page. `hnsw`, which a namespace may set once it holds
   `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` live chunks, reads a graph. An `ivf` copy is
   clustered past `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS` live chunks, and a search then
@@ -1089,7 +1089,8 @@ Then the settings that bound each leg:
 - `knowledge_literal`: a `contains` or every-word filter, or the literal leg, reads the
   chunks that hold the literal; a literal that most chunks hold reads most of them.
 - `memory_vector`: the fact leg scans a scope's vectors, codes first with a shortlist of
-  `LOOM_MEMORY_SEARCH_FACT_CODES_FETCH_MULTIPLIER` times the page, and
+  `LOOM_VECTOR_CODES_FIRST_MULTIPLIER_MEMORY` times the page, or at full precision when
+  `LOOM_VECTOR_METHOD_DEFAULT_MEMORY` is `exact` or its table holds patch parts, and
   `LOOM_MEMORY_SEARCH_SCAN_MAX_THREADS` pins its threads.
 - `memory_lexical`: the lexical pool reads the scope's rows that hold a query word.
 
@@ -1247,8 +1248,10 @@ of the newest round, with the answer's status and refusal code or why it did not
 
 ## LoomRetentionRestampBehind
 
-A table's oldest retention change is not on the rows written before it after two days.
-The runbook is in [monitoring](monitoring.md#retention-restamp-behind).
+A table's oldest retention change is not on the rows written before it after the later of
+two days and two of the table's restamp intervals: by default a day each, or a week each
+where a restamp rewrites the table's parts, as it does on ClickHouse 26.12 and later. The
+runbook is in [monitoring](monitoring.md#retention-restamp-behind).
 
 ## LoomRetentionHoldUnapplied
 
@@ -2351,7 +2354,7 @@ Then, for the source it names:
 
 - Check its worker's last turn: `loom knowledge source inspect` shows its sync block, and
   `withheld_n1` counts the documents the worker kept back because the server stored no
-  lists, which a server upgrade ends.
+  lists or took no files, which a server upgrade ends.
 - Upgrade the worker: a worker that reads each list again on every turn sends a list
   younger than the bound.
 - For a `table` source whose profile sets `access: per_document`, the worker sends only
@@ -2449,6 +2452,8 @@ a call served could not be stored, so nothing the call found was sent
 - `fleet_unread`: the record had begun in the deployment, or the process could not read
   whether it had, and the process could not read which releases its replicas run.
 - `store`: a person's read whose incomplete marker failed too: the store took no write.
+- `items`: a read of mirrored documents whose item reads could be neither recorded nor
+  marked lost; refused for a person too, since a later write could carry what it read.
 
 First step: run `loom doctor`. Its `run_reads_durability` line names how the record is
 stored, and `clickhouse_reachable` whether ClickHouse answers.

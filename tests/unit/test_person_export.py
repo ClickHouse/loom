@@ -8,7 +8,7 @@ import json
 from dataclasses import replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -927,11 +927,13 @@ PLAIN = ("sales", "bot", "-", "-", "plain")
 IN_MIRROR = (MIRROR, "bot", "-", "-", "copied")
 SHADOW_OPEN = ("sales~derived", "bot", "-", "-", "open")  # a label the scope admits
 SHADOW_ITEMS = ("sales~derived", "bot", "-", "-", "withheld")  # one whose items it does not
+SHADOW_COPY = ("sales~derived", "bot", "-", "-", "from-copy")  # an admitted label
+SHADOW_PER_ITEM = ("sales~derived", "bot", "-", "-", "items-admitted")  # items it admits
 MIRROR_DECISION = (MIRROR, "loom-decisions", "-", "-", "decision-9")
 
 
 async def _export_rows(
-    record: Record, monkeypatch: pytest.MonkeyPatch, *, hidden: bool
+    record: Record, monkeypatch: pytest.MonkeyPatch, *, hidden: bool, limit: int = 2
 ) -> tuple[pe.Page, pe.Page]:
     """The `derived_rows` and `decisions` pages a requester whose every namespace check
     passes (as a platform admin's does) is served, with the per-item rows recorded or not."""
@@ -955,7 +957,7 @@ async def _export_rows(
             speaker_items.key_text(MIRROR_DECISION),
             decision,
         )
-    labels = {SHADOW_OPEN: 3, SHADOW_ITEMS: 9}
+    labels = {SHADOW_OPEN: 3, SHADOW_ITEMS: 9, SHADOW_COPY: 3, SHADOW_PER_ITEM: 7}
 
     async def heads_at(org, keys, **_k):
         return {
@@ -988,8 +990,10 @@ async def _export_rows(
         }
 
     async def scope(org, targets):
-        # The label scope's per-item check admits label set 3 and leaves out 9.
-        return SimpleNamespace(shadows={"sales~derived": (3,)})
+        # The label scope's per-item check admits label set 3 and leaves out 9. Set 7
+        # carries items every list admits: let in only where a read lets in per-item rows.
+        ids = (3, 7) if label_scope.lets_in_per_item() else (3,)
+        return SimpleNamespace(shadows={"sales~derived": ids})
 
     async def admin(org, ns, role):
         return True
@@ -1000,7 +1004,10 @@ async def _export_rows(
     monkeypatch.setattr(label_scope, "scope", scope)
     monkeypatch.setattr(pe.authz, "row_in_scope", admin)
     p = await pe.person(ORG, _scope(), _auth(Role.PLATFORM_ADMIN))
-    return await pe.page(p, "derived_rows", None, 2), await pe.page(p, "decisions", None, 2)
+    return (
+        await pe.page(p, "derived_rows", None, limit),
+        await pe.page(p, "decisions", None, limit),
+    )
 
 
 async def test_the_export_leaves_out_every_per_item_row_with_no_figure(
@@ -1017,6 +1024,159 @@ async def test_the_export_leaves_out_every_per_item_row_with_no_figure(
     assert derived[1] is None and decisions == ([], None)
     record.rows.clear()
     assert await _export_rows(record, monkeypatch, hidden=False) == (derived, decisions)
+
+
+@pytest.mark.parametrize("check", ["refused", "admitted", "none_ceiling"])
+async def test_a_row_built_from_a_mirrored_copy_is_exported_only_where_the_copy_admits(
+    record: Record, monkeypatch: pytest.MonkeyPatch, check: str
+) -> None:
+    """A document and a shadow row with a readable label, recorded with one of the
+    person's copies behind a mirror line among their sources: absent, in no figure, unless
+    the request's per-item check admits the copy, and served then. One check runs over the
+    page's distinct copies, and none under a `none` ceiling, which leaves both out."""
+    from contextlib import nullcontext
+
+    from server.auth import namespace_labels
+    from server.core import label_scope
+    from server.core.label_scope import ItemRef
+
+    copy = ItemRef(MIRROR, "drive://acme/standup-copy")
+    checked: list[list[ItemRef]] = []
+    admitted = check == "admitted"
+
+    async def items_admitted(org: str, items: Any) -> frozenset[ItemRef]:
+        checked.append(list(items))
+        return frozenset(items) if check != "refused" else frozenset()
+
+    monkeypatch.setattr(namespace_labels, "items_admitted", items_admitted)
+    sources = [["sales", "zoom://acme/planning"], [copy.mirror, copy.source_uri]]
+    for key, kind, stored in (
+        (derived_rows.document_key("sales", "wiki://acme/notes"), "document", "sales"),
+        (derived_rows.memory_key_text("shadow", SHADOW_COPY), "shadow", "sales~derived"),
+    ):
+        value = {"kind": kind, "basis": "quotes", "namespace": stored, "sources": sources}
+        record.put(speaker_items.PREVIEW_DERIVED, "sales", key, value)
+    ceiling = label_scope.per_item_ceiling("none") if check == "none_ceiling" else nullcontext()
+    with ceiling:
+        (rows, after), _decisions = await _export_rows(record, monkeypatch, hidden=False, limit=10)
+    copied = {"wiki://acme/notes", "from-copy"}
+    assert {r["key"] for r in rows} == {"plain", "open"} | (copied if admitted else set())
+    assert after is None and checked == ([] if check == "none_ceiling" else [[copy]])
+
+
+def _asked(sent: bool | str) -> Any:
+    """The per-item scope of an export request that sends `include_per_item` as `sent`."""
+    from server.core import per_item_scope as pis
+
+    facts = pis.RequestFacts(op="erasure.export", transport="http", own_actor="human:ops")
+    return pis.bound(pis.resolve(pis.CensusClass.READ, cast(Any, sent), facts))
+
+
+@pytest.mark.parametrize("sent", [True, False, "own"])
+async def test_an_export_that_asks_for_no_per_item_row_serves_none(
+    record: Record, monkeypatch: pytest.MonkeyPatch, sent: bool | str
+) -> None:
+    """A row built from one of the person's copies and a shadow row whose label carries
+    items, each admitted by every list: served when the request sends `include_per_item`
+    true, and absent, with no check run, when it sends false or "own" (the export reads
+    no row's writer, so the requester's own writes go too): the sections read as for a
+    person with no per-item row."""
+    from server.auth import namespace_labels
+
+    checked: list[Any] = []
+
+    async def items_admitted(org: str, items: Any) -> frozenset[Any]:
+        checked.append(list(items))
+        return frozenset(items)
+
+    monkeypatch.setattr(namespace_labels, "items_admitted", items_admitted)
+    sources = [["sales", "zoom://acme/planning"], [MIRROR, "drive://acme/standup-copy"]]
+    for key, kind, stored, of in (
+        (derived_rows.document_key("sales", "wiki://acme/notes"), "document", "sales", sources),
+        (derived_rows.memory_key_text("shadow", SHADOW_PER_ITEM), "shadow", "sales~derived", []),
+    ):
+        value = {"kind": kind, "basis": "quotes", "namespace": stored, "sources": of}
+        record.put(speaker_items.PREVIEW_DERIVED, "sales", key, value)
+    with _asked(sent):
+        (rows, after), _decisions = await _export_rows(record, monkeypatch, hidden=False, limit=10)
+    per_item = {"wiki://acme/notes", "items-admitted"} if sent is True else set()
+    assert {r["key"] for r in rows} == {"plain", "open"} | per_item and after is None
+    assert bool(checked) is (sent is True)
+
+
+@pytest.mark.parametrize("sent", [True, False])
+async def test_an_export_that_asks_for_no_per_item_row_leaves_out_such_an_added_row(
+    record: Record, monkeypatch: pytest.MonkeyPatch, sent: bool
+) -> None:
+    """An added document and an added memory the preview recorded as per-item derived
+    rows (built from one of the person's copies): served as added rows when the request
+    sends `include_per_item` true, left out when it sends false; another added row is
+    served either way."""
+    memory = ("sales", "bot", "-", "-", "notes")
+    for kind, key in (
+        ("document", derived_rows.document_key("sales", "drive://sales/notes")),
+        ("memory", derived_rows.memory_key_text("memory", memory)),
+    ):
+        value = {"kind": kind, "state": "per_item", "per_item": True, "line": MIRROR}
+        record.put(speaker_items.PREVIEW_DERIVED, "sales", key, value)
+    recorded = [
+        ("sales", "drive://sales/notes", {"kind": "document", "label": ""}),
+        ("sales", "drive://sales/plan", {"kind": "document", "label": ""}),
+        (
+            "sales",
+            "m-1",
+            {"kind": "memory", "label": "", "mkey": list(memory[1:]), "memory_id": "m-1"},
+        ),
+    ]
+
+    async def _recorded(org, preview_id, after, limit):
+        return [r for r in recorded if after is None or r[:2] > after][:limit]
+
+    async def _exported(org, rows, forms):
+        return [{"namespace": ns, "key": key, "added": True} for ns, key, _v in rows]
+
+    async def preview_keys(org, preview_id, kind, keys, *, flag="", **_k):
+        held = record.rows.get((kind, "sales"), {})
+        return {k for k in keys if k in held and (not flag or json.loads(held[k]).get(flag))}
+
+    monkeypatch.setattr(pe.speaker_added, "recorded_page", _recorded)
+    monkeypatch.setattr(pe.speaker_added, "exported", _exported)
+    monkeypatch.setattr(speaker_items, "preview_keys", preview_keys)
+    p = await pe.person(ORG, _scope(), None)
+    with _asked(sent):
+        rows, after = await pe.page(p, "added_rows", None, 10)
+    every = ["drive://sales/notes", "drive://sales/plan", "m-1"]
+    assert [r["key"] for r in rows] == (every if sent else ["drive://sales/plan"])
+    assert after is None
+
+
+async def test_a_row_linked_past_the_search_bound_is_never_exported(
+    record: Record, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A document recorded with a mirror with no address among its sources (linked to a
+    document of a mirror whose copies the preview read only up to its bound): no list
+    admits that item, so the row is absent, in no figure, with no check run for it, even
+    where the check admits every item."""
+    from server.auth import namespace_labels
+
+    checked: list[Any] = []
+
+    async def items_admitted(org: str, items: Any) -> frozenset[Any]:
+        checked.append(list(items))
+        return frozenset(items)
+
+    monkeypatch.setattr(namespace_labels, "items_admitted", items_admitted)
+    value = {
+        "kind": "document",
+        "basis": "quotes",
+        "namespace": "sales",
+        "sources": [[MIRROR, ""], ["sales", "zoom://acme/planning"]],
+    }
+    key = derived_rows.document_key("sales", "wiki://acme/notes")
+    record.put(speaker_items.PREVIEW_DERIVED, "sales", key, value)
+    (rows, after), _decisions = await _export_rows(record, monkeypatch, hidden=False, limit=10)
+    assert {r["key"] for r in rows} == {"plain", "open"}
+    assert after is None and checked == []
 
 
 async def test_added_rows_in_a_mirror_or_a_shadow_are_never_exported(

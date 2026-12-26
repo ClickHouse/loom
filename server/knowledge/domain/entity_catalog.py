@@ -58,6 +58,8 @@ ENTITY_CATALOG_MIGRATION: Final = 428
 PARTITIONS_MAX: Final = 1_000
 # The state row's key: `entity_catalog:<source_name>:<operation>`.
 STATE_PREFIX: Final = "entity_catalog:"
+# The origin a catalogue's records are owned by: `catalog:<source_name>/<operation>`.
+ORIGIN_PREFIX: Final = "catalog:"
 # A run's outcome the next refresh retries; a second one in a row makes the catalogue stale.
 STALE_AFTER: Final = 2
 # not a setting: later runs agree with a held partition's proposal within 1% of it, or
@@ -84,6 +86,15 @@ class CatalogueRef:
     @property
     def origin(self) -> str:
         return origin_of(self.key)
+
+
+def catalogue_of(origin: str) -> tuple[str, str] | None:
+    """The live source and operation of the catalogue that owns records as `origin`; None
+    for another writer's origin, an identity stream's."""
+    if not origin.startswith(ORIGIN_PREFIX):
+        return None
+    source, slash, operation = origin.removeprefix(ORIGIN_PREFIX).partition("/")
+    return (source, operation) if slash else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -788,7 +799,7 @@ def origin_of(key: str) -> str:
     """The origin the records of the catalogue `key` are owned by
     (`entity_kinds.ORIGIN_RE`)."""
     source_name, operation = split_key(key)
-    return f"catalog:{source_name}/{operation}"
+    return f"{ORIGIN_PREFIX}{source_name}/{operation}"
 
 
 # Lease names are hashed, so no tenant value appears in a lease row or its logs.

@@ -16,8 +16,8 @@ exact scan that names a key twice, a partition left after the method is turned o
 and a statement ClickHouse refuses.
 
 The method row is written through the state module, to the store that holds the
-state (Postgres's under the Postgres authority), and the chunks into `loom.chunks`: no
-op sets the method. Each test drives its own namespace's turns, so no other namespace
+state (Postgres's under the Postgres authority), and the chunks into `loom.chunks` with
+their copy rows: no op sets the method. Each test drives its own namespace's turns, so no other namespace
 of the ClickHouse is read or dropped.
 """
 
@@ -41,7 +41,8 @@ from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import chunks as chunks_repo
 from server.knowledge.store import restore as restore_repo
 from server.knowledge.store import vector_index as repo
-from tests.integration import _in_process, _vector_index
+from server.settings import settings
+from tests.integration import _copy_vectors, _in_process, _vector_index
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.oldest_clickhouse
@@ -119,6 +120,13 @@ _INSERT_COPIES = (
 )
 
 
+async def _write_chunks(sql: str, params: dict[str, Any]) -> None:
+    """The chunk rows a statement writes, then their copy rows, which every read of a
+    chunk's vector and the index fill take it from."""
+    await get_client().execute(sql, params)
+    await _copy_vectors.copy_written(params["org"], params["ns"])
+
+
 @pytest.fixture(autouse=True)
 async def _stores_connected():
     async with _in_process.stores():
@@ -146,7 +154,7 @@ class _Namespace:
     async def add_documents(self, label: str, docs: int) -> None:
         width = await index_state.declared_width(DOCUMENT_INDEX)
         assert width, "the index table declares no vector index"
-        await get_client().execute(
+        await _write_chunks(
             _INSERT_CHUNKS, {**self.params, "label": label, "dim": width, "docs": docs}
         )
 
@@ -206,7 +214,7 @@ class _Namespace:
             "dim": await index_state.declared_width(DOCUMENT_INDEX),
         }
         params.update(first=first, versions=versions, shift=shift)
-        await get_client().execute(_INSERT_HOT_CHUNKS, params)
+        await _write_chunks(_INSERT_HOT_CHUNKS, params)
         await get_client().execute(
             _INSERT_HOT_INDEX_ROWS, params, settings=repo.INDEX_INSERT_SETTINGS
         )
@@ -245,7 +253,7 @@ async def test_a_namespace_of_a_few_thousand_chunks_reaches_ready() -> None:
     await chunks_repo.retire_versions(
         ns.org, ns.ns, _uris("a", range(3)), embedding_models=[MODEL], when=datetime.now(UTC)
     )
-    await get_client().execute(
+    await _write_chunks(
         _INSERT_CHUNKS.replace("{model:String}", "'another-model'"),
         {
             **ns.params,
@@ -351,7 +359,7 @@ async def test_a_stale_index_that_retired_copies_crowd_catches_up_and_is_ready()
     # The candidates of a retired copy are retired copies, all of them, and none of
     # its nearest keys is left.
     asked: dict[str, Any] = {"model": MODEL, "of": retired[0], "count": vi.CANDIDATE_COUNT}
-    asked.update(candidate_list=vi.SEARCH_CANDIDATE_LIST, seconds=vi.VERIFY_READ_SECONDS)
+    asked.update(candidate_list=settings.vector_hnsw_ef_search, seconds=vi.VERIFY_READ_SECONDS)
     crowd = await repo.candidates_of_stored(ns.org, ns.ns, **asked)
     assert len(crowd) == vi.CANDIDATE_COUNT and all(c["retired"] for c in crowd)
     assert await repo.nearest_keys(ns.org, ns.ns, **asked, keys=20) == {}
@@ -429,7 +437,7 @@ async def test_copies_of_one_text_under_many_addresses_do_not_fail_the_recall_ch
     ns = _Namespace("idx-copies")
     await ns.add_documents("a", 20)
     width = await index_state.declared_width(DOCUMENT_INDEX)
-    await get_client().execute(_INSERT_COPIES, {**ns.params, "dim": width, "n": 60})
+    await _write_chunks(_INSERT_COPIES, {**ns.params, "dim": width, "n": 60})
     await ns.set_method(vi.HNSW)
 
     state = await ns.until_ready()
@@ -445,7 +453,7 @@ async def test_copies_of_one_text_under_many_addresses_do_not_fail_the_recall_ch
         ns.ns,
         **asked,
         count=vi.CANDIDATE_COUNT,
-        candidate_list=vi.SEARCH_CANDIDATE_LIST,
+        candidate_list=settings.vector_hnsw_ef_search,
         seconds=vi.VERIFY_READ_SECONDS,
         keys=20,
     )
@@ -464,7 +472,7 @@ async def test_more_copies_of_one_vector_than_a_read_has_candidates_do_not_fail_
     ns = _Namespace("idx-many-copies")
     await ns.add_documents("a", 20)
     width = await index_state.declared_width(DOCUMENT_INDEX)
-    await get_client().execute(_INSERT_COPIES, {**ns.params, "dim": width, "n": copies})
+    await _write_chunks(_INSERT_COPIES, {**ns.params, "dim": width, "n": copies})
     await ns.set_method(vi.HNSW)
 
     state = await ns.until_ready()
@@ -480,7 +488,7 @@ async def test_more_copies_of_one_vector_than_a_read_has_candidates_do_not_fail_
         ns.ns,
         **asked,
         count=vi.CANDIDATE_COUNT,
-        candidate_list=vi.SEARCH_CANDIDATE_LIST,
+        candidate_list=settings.vector_hnsw_ef_search,
         seconds=vi.VERIFY_READ_SECONDS,
         keys=20,
     )
@@ -566,7 +574,7 @@ async def test_a_recall_check_cut_between_two_vectors_scores_the_sample_it_began
     assert state.build == vi.READY and state.detail["checked_recall"] == 1.0
     assert searched == drawn
 
-    await get_client().execute(_INSERT_SECOND_ROWS, {**ns.params, "uri": "doc://a/00000"})
+    await _write_chunks(_INSERT_SECOND_ROWS, {**ns.params, "uri": "doc://a/00000"})
     own = sampled[0]
     asked = {**ns.params, "dim": width, "of_uri": own[0], "of_idx": own[1], "of_v": own[2]}
     rows = await get_client().query_all(repo.EXACT_NEIGHBOURS, {**asked, "k": 1000})

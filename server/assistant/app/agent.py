@@ -713,16 +713,17 @@ async def _mode(
     reader_digest: str,
     mirrored: bool,
 ) -> tuple[context.Plan, frozenset[str], str]:
-    """The answer's host plan, the ops it is offered and its system block, as its
-    namespace's catalogue decides: in corpus mode the plan of the newest question alone
+    """The answer's host plan, the ops it is offered and its system block, as the
+    catalogue of its set decides: in corpus mode the plan of the newest question alone
     (`corpus.plan`), then the corpus roster and system block (`_corpus_system`);
     otherwise `context`'s plan from the asker's questions, its roster, and the
     instructions alone, followed by a line saying the catalogue could not be read when it
-    could not. The catalogue is read as `reader_digest` names the reader, under a token
-    that reads mirrored documents when `mirrored` (`catalogue.read`). Records the
-    catalogue, the mode and the plan's ops on `state`."""
+    could not. The catalogue is read over every namespace of the set, home first, as
+    `reader_digest` names the reader, under a token that reads mirrored documents when
+    `mirrored` (`catalogue.read`). Records the catalogue, the mode and the plan's ops on
+    `state`."""
     state.catalogue = await catalogue.read(
-        tools, [tools.namespace], reader_digest=reader_digest, mirrored=mirrored
+        tools, tools.members, reader_digest=reader_digest, mirrored=mirrored
     )
     state.corpus = catalogue.corpus_of(state.catalogue)
     # The asker's questions, the question last: a person's or a bot's message (an alert,
@@ -736,6 +737,9 @@ async def _mode(
         plan, roster = context.initial(questions), context.ROSTER
         unread = state.catalogue.failed
         system = f"{instructed}\n\n{corpus_context.CATALOGUE_UNREAD}" if unread else instructed
+    # An op the answer's token is not offered, one its audience's gate refuses, is not
+    # planned either.
+    plan = [(op, args) for op, args in plan if tools.name_of(op) in tools.operations]
     state.planned = [op for op, _ in plan]
     return plan, roster, system
 
@@ -801,16 +805,21 @@ async def run(
     reads_mirrors: bool = False,
     reader_digest: str,
     options: AskOptions = NO_OPTIONS,
+    members: tuple[str, ...] = (),
+    narrowed: bool = False,
 ) -> AsyncGenerator[dict[str, Any]]:
-    """The answer's host context, then its model turns and the tools they ask for.
+    """The answer's host context, then its model turns and the tools they ask for, over
+    `members`, the answer's set with `namespace` first (that namespace alone when empty).
     `history` is the caller's messages, the question last: the ones before it, each with
     the `name` and `speaker` `AssistantMessage` gives it, are fitted into the history
     budget (`fitting.fit`), the smaller of `history_budget_chars` and
     `assistant_history_share` of the context bound, and sent fenced at the start of the
     question's message, after the cached prefix; what was kept is recorded on `state`.
-    The tools of an answer whose token `reads_mirrors` serve the namespace's mirrored
+    The tools of an answer whose token `reads_mirrors` serve the set's mirrored
     documents under it, from whichever mirror holds them when they read, so its turns
-    carry text no namespace names (`endpoint_posture.UNNAMED`). `reader_digest` names who
+    carry text no namespace names (`endpoint_posture.UNNAMED`). An answer whose token is
+    bound to a `narrowed` audience neither plans nor offers a read that audience's gate
+    refuses (`Tools`). `reader_digest` names who
     the answer reads as, which keys the catalogue this process keeps (`catalogue.read`).
     `options` are the request's: a length hint ends the question, after the cached
     prefix, and the current time ends it after that; its effort, else the deployment's,
@@ -851,8 +860,13 @@ async def run(
     clearing = (
         settings.assistant_provider_compaction and definition.provider in models.CLEARING_PROVIDERS
     )
-    tools = Tools(org, namespace, token, state.run_id, repeat_results=clearing)
+    tools = Tools(
+        org, namespace, token, state.run_id, members, narrowed=narrowed, repeat_results=clearing
+    )
     state.receipts, state.calls = tools.receipts, tools.calls
+    # Its tool results may hold any namespace of its set's text: each turn is judged by
+    # them too.
+    state.carried.update((org, ns) for ns in tools.members[1:])
     if reads_mirrors:
         state.carried.add((org, endpoint_posture.UNNAMED))
     sends_search_results = definition.provider in models.SEARCH_RESULT_PROVIDERS

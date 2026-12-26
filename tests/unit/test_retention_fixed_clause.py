@@ -479,7 +479,7 @@ async def test_a_lengthening_a_full_hold_list_cannot_take_answers_retry_after(
     monkeypatch.setattr(retention_admission, "held_tables", held_tables)
     monkeypatch.setattr(retention_state, "holds", holds)
     monkeypatch.setattr(retention_state, "table_states", states)
-    monkeypatch.setattr(retention_state, "lightweight_tables", lightweight)
+    monkeypatch.setattr(retention_state, "restamp_patches", lightweight)
     monkeypatch.setattr(settings, "retention_hold_pairs_per_org", 3)
     with pytest.raises(OverloadedError) as refused:
         await retention_admission.admit(None, "org-new", None)

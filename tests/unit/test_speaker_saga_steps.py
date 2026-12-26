@@ -113,6 +113,19 @@ async def test_the_entities_step_keys_the_stored_emails_in_the_confirmations_rea
     assert await speaker_saga.speaker_residue(run) == {}
 
 
+async def test_the_entities_step_reaches_the_mirrors_a_namespace_admin_s_request_includes(
+    world: World,
+) -> None:
+    """Fails when a namespace admin's erasure leaves the person's mention links, and its
+    census leaves them uncounted, in a mirror whose copies its decisions and rewrite steps
+    reach."""
+    world.entity_rows = {"loom.item_links": 1}
+    run = _run(world, mirrors={MIRROR: "include", OTHER_MIRROR: "leave"})
+    assert await speaker_saga.step_entities(run) == 1
+    assert await speaker_saga.speaker_residue(run) == {}
+    assert [bound for _keys, bound in world.entity_scopes] == [[NS, MIRROR], [NS, MIRROR]]
+
+
 async def test_the_entities_step_of_a_scope_with_no_email_reads_nothing(world: World) -> None:
     world.entity_rows = {"loom.entity_records": 1}
     run = _run(world, emails=[], slack_ids=[SLACK_ID])
@@ -1145,6 +1158,37 @@ async def test_the_record_copy_reads_and_inserts_in_bounded_batches_its_marker_l
     assert copied == {(kind, ns, key): v for (_id, kind, ns, key), v in record.items()}
     reads = [n for kind, _ns, n in world.item_reads if kind == speaker_items.PREVIEW_RUNS]
     assert reads == [2, 2, 2]
+
+
+# Fails when a row built from a copy behind an included line is judged without the words
+# the preview read there, a left line's copies are copied, or a mirror's `preview_doc`
+# rows are, which would give the mirror a selection that leaves its other copies.
+async def test_suppress_copies_the_run_rows_of_the_copies_behind_an_included_line_alone(
+    world: World,
+) -> None:
+    included, left = "acl-0123456789abcdef01234567", "acl-76543210fedcba9876543210"
+    world.add(_planning())
+    world.preview(_planning())
+    copy = "drive://acme/planning-copy"
+    for mirror in (included, left):
+        for kind, value in (
+            (speaker_items.PREVIEW_DOC, {"state": speaker_items.MIRROR_STATE}),
+            (speaker_items.PREVIEW_RUNS, {"runs": ["0" * 64]}),
+        ):
+            key = (sw.PREVIEW_ID, kind, mirror, copy)
+            world.item_store[key] = speaker_items.dumps(value)
+    run = _from_preview(world, mirrors={included: "include", left: "leave"})
+    await speaker_saga.step_suppress(run)
+    copied = {(kind, ns) for (eid, kind, ns, _k) in world.item_store if eid == sw.ERASURE_ID}
+    assert {(kind, ns) for kind, ns in copied if ns != NS} == {
+        (speaker_items.PREVIEW_RUNS, included)
+    }
+    assert world.recorded(speaker_items.PREVIEW_RUNS, included) == {copy: {"runs": ["0" * 64]}}
+    # Before the namespace's marker: a saga that holds the marker holds them too.
+    order = [k[1:3] for k in world.item_store if k[0] == sw.ERASURE_ID]
+    marker = order.index((speaker_items.PREVIEW_NAMESPACE, NS))
+    assert order.index((speaker_items.PREVIEW_RUNS, included)) < marker
+    assert await run.selection(included) == {}
 
 
 # Fails when an org-wide erasure makes one insert a namespace to copy its record.

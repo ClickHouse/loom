@@ -35,11 +35,11 @@ Loom Lite keeps all of it in one data directory: [Loom Lite](#loom-lite).
 `loom backup run` takes ClickHouse's native `BACKUP` of Loom's tables in three table
 groups, each on its own schedule, and records every attempt in `loom.backup_points`:
 
-| Group        | Tables                                                                                                                                                       | Backed up        | Recovery point |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------- | -------------- |
-| `governance` | grants, holds, revocations, sign-in and service accounts, the audit log and its keys, rules, the erasure ledger, the governance outbox, `loom.backup_points` | every 30 minutes | 1 hour         |
-| `memory`     | live memory, its versions, refusals and corrections, shared copies, records and read receipts                                                                | every 30 minutes | 1 hour         |
-| `content`    | every other MergeTree table of the schema, so a new table is backed up the day it lands                                                                      | daily            | 24 hours       |
+| Group        | Tables                                                                                                                                                                            | Backed up        | Recovery point |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- | -------------- |
+| `governance` | grants, holds, revocations, sign-in and service accounts, the address history, the audit log and its keys, rules, the erasure ledger, the governance outbox, `loom.backup_points` | every 30 minutes | 1 hour         |
+| `memory`     | live memory, its versions, refusals and corrections, shared copies, records and read receipts                                                                                     | every 30 minutes | 1 hour         |
+| `content`    | every other MergeTree table of the schema, so a new table is backed up the day it lands                                                                                           | daily            | 24 hours       |
 
 `server/core/backup_groups.py` lists the first two groups. The KeeperMap tables (leases,
 heartbeats, latches) and the migration runner's `_` tables hold coordination state that a
@@ -69,7 +69,8 @@ of every replica, through the cluster the
 
 ### Patch parts
 
-The retention restamp writes a retention change onto older rows as a lightweight `UPDATE`
+On a ClickHouse older than 26.12 the retention restamp writes a retention change onto older
+rows as a lightweight `UPDATE`
 ([retention stamps](../architecture/clickhouse.md#retention-stamps)), which leaves a patch
 part beside the parts it changes. `BACKUP`, and the tools built on `ALTER TABLE … FREEZE`
 such as `clickhouse-backup`, copy no patch part
@@ -89,7 +90,8 @@ statement. Nor does it write one into a partition with a part that an unfinished
 other than a fold, such as an erasure's, has still to do: a fold runs on a part only after
 every older mutation of that part, so the patch would stay unfolded until the mutation
 ends. The pass leaves that statement for a later one and sends the next.
-A ClickHouse-only deployment runs no restamp and writes none. The
+A ClickHouse-only deployment runs no restamp and writes none. A restamp on ClickHouse 26.12
+and later writes none either: it rewrites the parts it changes. The
 [portable dump](#the-portable-dump) reads every table through `SELECT`, which applies the
 patch parts, and needs no fold.
 
@@ -987,10 +989,11 @@ says; then:
    ClickHouse nothing at a version ClickHouse lacks reads as missing, or at the older
    version ClickHouse holds, and refuses a write or a delete of its source (409, or
    `conflict` for a write or a delete with `expected_revision`), a privacy removal that
-   names it (409, with no removal record written), and a hold release, or the store leg or
-   the stale-copy step of a governance pass, that would close a removal record, or drop a
-   stale-copy entry, at its address (the namespace's release or the source's pass fails with
-   the same 409 and runs again after the reconcile); the reconcile publishes it again.
+   names it (409, with no removal record written), and a hold release, or the store leg, the
+   stale-copy step or the owed thread purges of a governance pass, that would close a
+   removal record, drop a stale-copy entry, or settle an owed purge with nothing purged, at
+   its address (the namespace's release or the source's pass fails with the same 409 and
+   runs again after the reconcile); the reconcile publishes it again.
    After a Postgres restore, the reconcile deletes the head of each document whose privacy
    removal record reads `purged`, with the deliveries and published copies of its address
    and its source's content key, and takes a live one from the org's document count; the
@@ -1004,6 +1007,10 @@ says; then:
    Postgres restore, with `--apply`, deletes it where it deletes the head.
    The reconcile of a ClickHouse restore neither holds nor sends a delivery parked with
    that text.
+   After a Postgres restore, until the reconcile ended, such a head that still owes
+   ClickHouse its row is not served by a read of its namespace's own document while
+   ClickHouse holds no row of its address: the document reads as missing, and a write or
+   a delete of its source is refused (409, or `conflict` with `expected_revision`).
    A record holds the version of the head its removal read: a document written at the
    address above that version is not the purged document's, so its head is kept, its
    delivery is sent, and the reconcile of a ClickHouse restore publishes it, or, past the
@@ -1242,8 +1249,9 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   again (`loom erasure-re-verify --id <id> --resume`) runs every Postgres step the
   restored ledger row does not record. A session erasure runs again after a ClickHouse
   restore, which holds the session's turns, and after a Postgres restore runs its
-  extraction jobs step and its thread and message head steps (`pg_cell_jobs.delete`,
-  `pg_threads.delete`, `pg_conversation_states.delete`) alone; `loom erasure-re-verify`
+  extraction jobs step, its thread and message head steps and its two run reads steps
+  (`pg_cell_jobs.delete`, `pg_threads.delete`, `pg_conversation_states.delete`,
+  `pg_run_reads.delete`, `pg_run_read_items.delete`) alone; `loom erasure-re-verify`
   counts a failed one by its session, and `--resume` runs it again;
 - after a ClickHouse restore: first holds, as deliveries that are not yet due, every
   knowledge head committed after the point (less a writer's lease and an insert's bound, the
@@ -2156,6 +2164,13 @@ when that colour has no workers container does the rolled-forward one keep runni
 
 ## Moving a deployment
 
+To move a deployment onto other stores (a self-managed ClickHouse onto ClickHouse Cloud,
+ClickHouse onto ClickHouse and Postgres, or both stores onto managed services), run
+`loom deployment move`; Loom Lite moves onto a server with `clickhouse-loom-lite --move`
+(`loom lite --move` with the `loom` CLI). Each copies and verifies every row
+([moving a deployment to other stores](deployment-moves.md)). The rest of this section is
+what a deployment needs beside its stores.
+
 A new Loom process pointed at the same ClickHouse (and Postgres, under
 `LOOM_STORAGE_AUTHORITY=postgres`), or at a moved or restored one, gets back every
 feature. To land some orgs in another deployment that keeps serving its own, see
@@ -2250,8 +2265,10 @@ fetches it again.
 
 A directory copy is Lite's whole-state backup; the ClickHouse methods
 [above](#choosing-a-backup) need a server. `namespace.snapshot` copies one namespace
-through the API, and `loom instance export` and `import`, run with Lite stopped, move
-its orgs into a server or another Lite ([moving orgs](consolidation.md)).
+through the API, `clickhouse-loom-lite --move` (`loom lite --move` with the `loom` CLI),
+run with Lite stopped, moves the whole of it onto a ClickHouse server
+([moving a deployment](deployment-moves.md)), and `clickhouse-loom-lite --export` writes
+its orgs into a bundle that another Loom Lite merges in ([moving orgs](consolidation.md)).
 
 ### Restoring Lite
 

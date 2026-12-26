@@ -214,6 +214,8 @@ lists what it retired.
 
 Every write answers with `conflict_verdict`, the `peers` it was judged against (closest
 first, at most five) and a `next` hint such as `memory.update(memory_key=<peer>, ...)`.
+The memories a `clear` answer may list as `older` are not peers: no verdict was reached against
+them ([earlier memories near a new one](./writing.md#earlier-memories-near-a-new-one)).
 
 | Verdict     | Meaning                                                                                                                                                                                                                                        | Row written                                                        |
 | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
@@ -270,7 +272,7 @@ Who waits:
   write (one a namespace's review rule makes a proposal included), a precondition, a dry
   run, `memory.bulk_set` and every write under the Postgres authority always answer the
   verdict. A coalesced SDK set travels as `memory.bulk_set`. Loom's own writes that act on
-  the verdict, such as `memory.move`, `loom okf import` and the promotion of a reviewed
+  the verdict, such as `memory.move`, `loom import` and the promotion of a reviewed
   learning, ask for it.
 - A write that arrives while its process already holds `LOOM_MEMORY_SET_VERDICT_STEPS_MAX`
   (64) writes that answer this way waits too, which slows a writer faster than the checks.
@@ -869,10 +871,10 @@ architecture](../../architecture/memory-architecture.md#the-conflict-resolver).
 ### The Review queue
 
 The dashboard's Review queue (`<server>/admin/review_queue`, `g r`) lists conflicted pairs and
-applies `conflicts.resolve`. Its tabs include **Learnings**
-([learnings](./procedures-and-learnings.md#learnings-review-queue)), **Auto-resolved** (below)
-and **Exceptions** (the allowlist); [the dashboard](../dashboard.md#the-review-queue) says when
-each is shown.
+applies `conflicts.resolve`. Open **Conflicts** to compare the memories or view
+**Exceptions**, where you can check which pairs may coexist. **Auto-resolved** (below)
+lists automatic retirements. The [dashboard guide](../dashboard.md#the-review-queue)
+also covers [Learnings](./procedures-and-learnings.md#learnings-review-queue).
 
 From a terminal, `loom worklist --namespace <ns> --kind conflict` lists the conflicted rows and
 `loom call conflicts.resolve` settles a pair. Two definitions of one name that disagree have
@@ -889,8 +891,15 @@ one conflict with each, and a conflicted row that no conflicted row in the reade
 back is one conflict on its own. Its summary card and `mentor.brief` report **conflicted rows**,
 grouped by whether a resolver judgement is owed, the resolver judged but left the conflict open,
 or only cosine similarity flagged the row, and the card is left out while every count is zero.
-The summary separates authenticated plugin captures, caller-written rows, and rows with unknown
-provenance. The plugin's SessionStart notice uses the scoped `conflicts.list` row count and links
+A memory compared with one peer can still lack a comparison with another.
+**Show resolver suggestions** checks the loaded pairs. If no update is ready to accept,
+the queue explains which pairs lack a comparison and which need a decision.
+A bulk update can keep only the newer claim. Loom checks when each current value
+first appeared and when the fact took effect. A tag edit cannot make an older claim
+newer. If the order is unclear, both facts name the same day, or a reviewer undid
+the retirement of either unchanged claim, decide the pair individually.
+The summary separates authenticated plugin captures, agent writes, caller writes and rows
+with unknown provenance. The plugin's SessionStart notice uses the scoped `conflicts.list` row count and links
 to that namespace's queue.
 
 A row flagged for restating a replaced value says so: "This memory restates the replaced

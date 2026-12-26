@@ -16,6 +16,7 @@ import server.code.app.symbol as cs
 import server.code.app.symbol_history as h
 import server.tracker.app.binding as binding
 from server.code.api.models_history import CodeSymbolHistoryInput
+from server.code.app import closing
 from server.code.app.index import review_brief_build
 from server.code.app.index.review_brief import BriefInputs
 from server.code.domain.index import symbol_history as sh
@@ -359,7 +360,12 @@ class _Repo:
 
     async def pr_history_for(self, org, ns, *, paths=None, symbol_names=None, limit=5, before=None):
         assert paths == [PATH]
-        return [p for p in PRS if before is None or p["merged_at"] < before]
+        # the ledger's rows, without the issues: those come from the closing links
+        return [
+            {k: v for k, v in p.items() if k != "linked_issues"}
+            for p in PRS
+            if before is None or p["merged_at"] < before
+        ]
 
     async def review_comments_for(
         self, org, ns, paths, *, exclude_pr=0, limit=30, humans_only=True, before=None
@@ -414,6 +420,12 @@ class _Source:
 @pytest.fixture
 def wired(monkeypatch):
     monkeypatch.setattr(h, "CodeRepo", lambda: _Repo())
+
+    async def _closed(org, ns, prs, **_):
+        links = {int(p["pr_number"]): p["linked_issues"] for p in PRS}
+        return {n: links.get(n, []) for n in prs}
+
+    monkeypatch.setattr(closing, "closed_issues", _closed)
     monkeypatch.setattr(h, "require_code_intel", lambda: None)
     monkeypatch.setattr(h, "schedule_code_trace", lambda **kw: None)
     state: dict[str, Any] = {"seeds": [SEED], "src": _Source(), "qa": QA}

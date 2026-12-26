@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  takesUnfurl,
+  unfurlCountsLine,
+  unfurlLine,
   BLANK_SYNC,
   BLOCKED_ACTION,
   BLOCKED_LINE,
@@ -83,6 +86,9 @@ import {
   sourceNameProblem,
   sourceOfTags,
   notImported,
+  objectCounts,
+  OBJECT_REASONS,
+  failedObjects,
   sourceActions,
   syncBadge,
   syncCounts,
@@ -741,6 +747,27 @@ describe("syncCounts", () => {
     expect(unconvertedDetail({ profile_refused: 2, too_large: 1 })).toBe(
       "refused by the field profile: 2; over the size limit: 1",
     );
+  });
+
+  // Fails when a reason a turn over bucket objects records is shown as its code, or when
+  // the failed objects or the object counts are not the ones the turn reported.
+  it("words a manifest's object reasons and counts its objects", () => {
+    for (const reason of [...OBJECT_REASONS, "extraction_failed"])
+      expect(unconvertedDetail({ [reason]: 1 })).not.toContain(reason);
+    expect(unconvertedDetail({ object_outside: 1, object_refused: 2 })).toBe(
+      "object refused by its bucket: 2; object outside the profile's buckets: 1",
+    );
+    expect(
+      failedObjects({ object_missing: 1, object_mismatch: 2, object_refused: 1, object_outside: 1, too_large: 4 }),
+    ).toBe(5);
+    expect(failedObjects({ too_large: 1 })).toBe(0);
+    expect(failedObjects(undefined)).toBe(0);
+    expect(objectCounts({ objects_audio: 3, objects_video: 1, objects_document: 12 })).toBe(
+      "Objects: 3 audio, 1 video, 12 documents",
+    );
+    expect(objectCounts({ objects_audio: 0, objects_video: 0, objects_document: 1 })).toBe("Objects: 1 document");
+    expect(objectCounts({ objects_audio: 0, objects_video: 0, objects_document: 0 })).toBe("");
+    expect(objectCounts({})).toBe("");
   });
 });
 
@@ -2769,5 +2796,45 @@ describe("groupEvidenceLine", () => {
     expect(noIdentitySource(org, false)).toBe(false);
     expect(noIdentitySource({ ...org, identity_source: ["it", "directory"] }, true)).toBe(false);
     expect(noIdentitySource({ ...org, mode: "source" }, true)).toBe(false);
+  });
+});
+
+describe("unfurl", () => {
+  const shared = { kind: "gdrive", credential_mode: "shared", access: "namespace" };
+  // Fails when the dashboard offers the option where the server refuses it, or hides it
+  // where the server takes it.
+  it("is taken by a namespace source and an assigned one alone", () => {
+    expect(takesUnfurl(shared)).toBe(true);
+    for (const access of ["namespace", "mirrored"]) {
+      expect(
+        takesUnfurl({ kind: "mcp", credential_mode: "worker", access, worker_subject: "svc:r", managed_by: "user:a" }),
+      ).toBe(true);
+    }
+    expect(takesUnfurl({ kind: "mcp", credential_mode: "worker", access: "namespace" })).toBe(false);
+    expect(takesUnfurl({ ...shared, credential_mode: "connected" })).toBe(false);
+    expect(takesUnfurl({ ...shared, access: "mirrored" })).toBe(false);
+  });
+
+  // Fails when a count of 0, an outcome nobody names, or a turn with none reads as a count.
+  it("words the last sync's counts in outcome order", () => {
+    expect(unfurlCountsLine({ failed: 1, fetched: 2, over_limit: 0, other: 5 })).toBe("Last sync: 2 fetched, 1 failed");
+    expect(unfurlCountsLine(undefined)).toBe("");
+    expect(unfurlCountsLine({ fetched: 0 })).toBe("");
+  });
+
+  it("says Off with no option and one link in the singular", () => {
+    expect(unfurlLine(null)).toBe("Off");
+    const limits = { per_item: 3, timeout_s: 10, max_chars: 10000 };
+    const view = {
+      hosts: ["a.example.com"],
+      per_item: 1,
+      timeout_s: 5,
+      max_chars: 2000,
+      key_pattern_count: 0,
+      limits,
+      readable: true,
+      active: true,
+    };
+    expect(unfurlLine(view)).toBe("a.example.com · 1 link per item, 5 s, 2,000 characters per page");
   });
 });

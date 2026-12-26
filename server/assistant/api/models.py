@@ -1,12 +1,20 @@
-"""Wire models of `assistant.ask`: one question to the Loom assistant, answered whole."""
+"""Wire models of `assistant.ask`, one question to the Loom assistant answered whole, and
+of `assistant.feedback.submit`, a label on an answer's run."""
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Annotated, Any, Final, Literal, Self
 
 from pydantic import BaseModel, Field, model_validator
 
 from server.assistant.domain.citation_fields import CITATION_TAGS_MAX, SNIPPET_CHARS, DateKind
+from server.assistant.domain.feedback import (
+    MAX_NOTE_CHARS,
+    RUN_ID_PATTERN,
+    AnswerLabel,
+    LabelerKind,
+)
 from server.assistant.domain.fitting import Speaker, default_speaker
 from server.assistant.domain.limits import (
     MAX_HISTORY,
@@ -19,6 +27,7 @@ from server.assistant.domain.steps import LABEL_MAX
 from server.core.content_tag import CONTENT
 from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.knowledge.api.models_docset import DateBasis
+from server.knowledge.api.models_knowledge import NamedNamespaces
 from server.operations.arguments import PerItemInput
 
 # What one request carries: the chat route holds its messages to the same bounds.
@@ -82,7 +91,9 @@ class AskOptions(BaseModel):
     """What one answer may be asked for beyond its question.
 
     `assistant.ask` takes each option as a top-level field, the chat route in its `loom`
-    body object. Every default leaves the answer as it would be without the option."""
+    body object. Every default leaves the answer as it would be without the option. The
+    audience is no option: the op takes it as its `audience` field and the chat route as
+    `loom.audience`, each read once by the request's reach."""
 
     answer_chars: int | None = Field(
         default=None,
@@ -122,6 +133,15 @@ class AskOptions(BaseModel):
         description=(
             "How hard the model reasons: low, medium or high, sent where the provider takes "
             "one; '' (the default) takes the deployment's assistant_reasoning_effort."
+        ),
+    )
+    # At most 100 on the wire, the ceiling of `assistant_max_namespaces`, whose value the
+    # answer checks when it opens (`namespaces_over_limit`).
+    namespaces: NamedNamespaces | None = Field(
+        default=None,
+        description=(
+            "Namespaces to read besides the home namespace (`@me`: your personal "
+            "collection); omitted reads its default answer set, [] the home namespace only."
         ),
     )
 
@@ -319,7 +339,8 @@ class AssistantUsage(BaseModel):
 
 
 class AssistantCompletion(BaseModel):
-    """How an answer ran: its cost, time, usage, steps, tool calls, ids and outcome.
+    """How an answer ran: its cost, time, usage, steps, tool calls, ids and outcome, and
+    whether its run takes a label.
 
     Sent once the answer ended and its checks passed."""
 
@@ -367,6 +388,21 @@ class AssistantCompletion(BaseModel):
             "What a client does with the answer: ok, ok_partial, ok_unsupported, no_answer or "
             "needs_choice, in the vocabulary of an error's detail.outcome."
         )
+    )
+    feedback_recorded: bool = Field(
+        default=False,
+        description=(
+            "Whether the answer's record was stored, so assistant.feedback.submit can label "
+            "its run."
+        ),
+    )
+    feedback_note_chars: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "Characters a feedback note may hold now (answer_feedback_note_chars); 0 when the "
+            "run takes no label or the server takes no note."
+        ),
     )
 
     @model_validator(mode="after")
@@ -455,3 +491,44 @@ class AssistantAskOutput(AudienceEcho):
         default=None,
         description="How the answer ran: its cost, time, usage, ids and outcome.",
     )
+    # The namespaces this answer read, the home namespace first: exactly what its token
+    # holds. Null from a build that reads the home namespace alone.
+    namespaces_read: list[str] | None = None
+    # The namespaces of the answer's set (those named, or the home namespace's default set)
+    # left out: unknown, unreadable, outside the audience or not delegable, counted
+    # together and never named.
+    namespaces_unread_count: int | None = Field(default=None, ge=0)
+
+
+class AssistantFeedbackSubmitInput(BaseModel):
+    org: str
+    run_id: str = Field(
+        ...,
+        pattern=RUN_ID_PATTERN,
+        description="The answer's run id: `run_id` on assistant.ask, `id` on the chat stream.",
+    )
+    label: AnswerLabel = Field(
+        ...,
+        description=(
+            "correct, partly_correct, wrong, unsure, or retracted to withdraw your label."
+        ),
+    )
+    note: str = Field(
+        "",
+        max_length=MAX_NOTE_CHARS,
+        description=(
+            "Your note on what the answer should have said, at most "
+            "answer_feedback_note_chars characters (2,000 by default); empty by default."
+        ),
+    )
+
+
+class AssistantFeedbackSubmitOutput(BaseModel):
+    # The answer's run id, as sent.
+    run_id: str
+    # The label stored.
+    label: AnswerLabel
+    # person or automation, from the credential.
+    labeler_kind: LabelerKind
+    # When the server stored the label.
+    recorded_at: datetime

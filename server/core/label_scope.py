@@ -80,6 +80,10 @@ DERIVED_LABEL_MIGRATION: Final = 420
 # Every build at or above it runs each item's check before it serves a row whose label set
 # carries items; no such row is written before every live build runs it.
 PER_ITEM_LABEL_MIGRATION: Final = 427
+# The migration that records per-item reads (schemas/migrations/435_run_read_items.sql): a
+# read records the mirrored items it serves once every live build runs it, and a bot is
+# declared to keep contexts apart only then.
+PER_ITEM_MIGRATION: Final = 435
 
 # The head tables: those a write that stores content writes.
 LABELLED_TABLES: Final = frozenset(
@@ -877,7 +881,8 @@ class LabelScope:
 
     def leaves_out(self, target: str) -> bool:
         """Whether the condition leaves out rows of `target` itself, beyond its name: a
-        vector index read, which filters only the rows its graph returned, scans it."""
+        read through a namespace's clusters, whose probed clusters are the query's nearest
+        whatever the reader may see in them, scans it."""
         return self.summary_unread or bool(self.unheld.get(target))
 
     @property
@@ -1811,6 +1816,11 @@ _RUN_READS = (
     "the namespaces each run read and the people it read as or for: names and subjects, "
     "no content, read only to label the run's writes"
 )
+_ANSWER_FEEDBACK = (
+    "an assistant answer's record and its labels: the answer's hash, the names and item "
+    "keys of the namespaces it read, and each labeler's own note; never served as content, "
+    "and a namespace erasure deletes every row that names the namespace"
+)
 
 UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
     {
@@ -1998,6 +2008,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.knowledge_source_passes",
                 "loom.knowledge_source_push",
                 "loom.knowledge_source_stats",
+                "loom.knowledge_source_unread",
                 "loom.knowledge_uploads",
                 "loom.knowledge_source_archive_imports",
                 "loom.knowledge_catalog_index",
@@ -2062,5 +2073,6 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
         "loom.label_item_sets": _LABEL_STATE,
         "loom.label_removals": _LABEL_STATE,
         "loom.run_reads": _RUN_READS,
+        "loom.answer_feedback": _ANSWER_FEEDBACK,
     }
 )

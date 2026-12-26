@@ -395,15 +395,15 @@ surfaces (the `loom` prompt, `resources/read` and the `loom_activate` tool) refu
 with `audience_unsupported`: the primer is the caller's own. A bot registered with
 `require_audience` gets each of these surfaces without its profile.
 
-| Refusal                              | When                                                                                                                                                                                                                                    |
-| ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 400 `audience_conflict`              | The field and the header name different audiences                                                                                                                                                                                       |
-| 403 `audience_bound`                 | The request names another audience than the token's `aud_principal`                                                                                                                                                                     |
-| 422 `audience_unresolved`            | No audience, no group of the org with a member, no person of the org, or unreadable members                                                                                                                                             |
-| 403 `audience_user_rows`             | The request names an audience and a user's rows, or its token is pinned to one user and the audience is not `user:<the person it reads as>`                                                                                             |
-| 403 `audience_unsupported`           | The op, a route outside the op endpoint or an MCP request cannot keep its answer to the audience                                                                                                                                        |
-| 403 `assistant_audience_unsupported` | `assistant.ask` and the chat route, for an audience that narrows, an audience-bound token, and on the chat route any `X-Loom-Audience` header; an audience naming the caller is served, but to a bot registered with `require_audience` |
-| 503 `audience_directory_unread`      | The namespace directory or the repositories' audience grants, which decide the repositories the audience reads, could not be read                                                                                                       |
+| Refusal                         | When                                                                                                                                                       |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 400 `audience_conflict`         | The field and the header name different audiences                                                                                                          |
+| 403 `audience_bound`            | The request names another audience than the token's `aud_principal`                                                                                        |
+| 422 `audience_unresolved`       | No audience, no group of the org with a member, no person of the org, or unreadable members                                                                |
+| 403 `audience_user_rows`        | The request names an audience and a user's rows, or its token is pinned to one user and the audience is not `user:<the person it reads as>`                |
+| 403 `audience_unsupported`      | The op, a route outside the op endpoint or an MCP request cannot keep its answer to the audience                                                           |
+| 503 `rollout_incomplete`        | `assistant.ask` and the chat route under an audience, while a live replica does not read an audience-bound token ([answer sets](answer-sets.md#audiences)) |
+| 503 `audience_directory_unread` | The namespace directory or the repositories' audience grants, which decide the repositories the audience reads, could not be read                          |
 
 ### Audiences and code
 
@@ -470,7 +470,11 @@ Every replica narrows a read by its audience once every live process runs the bu
 that does; `ops.capabilities` reports `audience: enforced` from then, and `pending`
 before. A build before it serves the field unread and names it in `ignored_args`, so an
 answer without the echo was not narrowed. `loom.read.audience` counts by outcome each
-narrowed request its op answered or its audience cut, alike over HTTP and MCP.
+narrowed request its op answered or its audience cut, alike over HTTP and MCP. The server's
+own reads under a token's audience (the mentor's profile and brief) bind and resolve it with
+`metered=False` and tick nothing. The mentor's code listing notes what it cuts on a binding
+of its own, under the reach of the request in hand too; a label scope it resolves there is
+that request's own, shared with the request's reads of the namespace.
 
 ### Rows derived from other namespaces
 
@@ -497,8 +501,8 @@ classed in the whole namespace, and a field carries one class there: a rule that
 another is refused 422 `field_class_conflict`, naming the rule that holds the first. A
 removed source's rules keep their classes, as its documents can stay: the refusal names
 such a rule's source as removed, and the first profile a source added again under its name
-applies replaces them. An entity kind's spec declares no class: no read serves an entity
-record's names or attributes, so a class there would mask nothing.
+applies replaces them. An entity kind's spec declares no class: an entity record is masked
+by the names its namespace hides, below.
 
 | Reader                                               | Reads unmasked                                                 |
 | ---------------------------------------------------- | -------------------------------------------------------------- |
@@ -550,7 +554,18 @@ hidden value:
   a fetch, a list's `drafts` and a draft decision's answer; a fetch that answers a
   mirrored copy serves no draft;
 - in a live leg's rows, every cell under a column or JSON key of the field's name, a list
-  as `["masked"]` there too, and each other string by the row's own hidden values.
+  as `["masked"]` there too, and each other string by the row's own hidden values;
+- in the entity record `knowledge.get` of an `entity:` address serves, as in a live row,
+  under the names the record's namespace hides: an identity attribute whose name, or the
+  column of the catalogue's live operation it is read from, is the field's reads
+  `masked`, the names read `["masked"]` when one of the catalogue's name columns is, the
+  joined records read `["masked"]` when its key column is, since each joined address holds
+  that record's key, and every other name and attribute masks the spellings of those
+  values. A record of a catalogue its live source's approved spec no longer declares reads
+  `masked` in every name, attribute and joined record wherever its namespace hides a name,
+  since which column filled each is not known; one whose catalogue cannot be read is not
+  served (503 `field_classes_unavailable`). Its own address, key and live call name the
+  address the caller sent.
 
 Offsets and hashes follow the masked text. A span, a turn and a hidden passage point into
 it; a hit whose item may be masked answers no `text_range`, as where its chunk sits in the
@@ -614,6 +629,14 @@ table by a computed name (a table function or a dictionary), so a statement read
 only by spelling its name, and only an escape in a quoted identifier spells it otherwise.
 The text is not lexed, so a quote or comment form that ClickHouse reads otherwise than a
 scan (a Unicode quote, a `$` inside a name) hides nothing.
+`knowledge.dedup_list`, and the list and a release or purge without its confirm of
+`knowledge.source.held`, refuse the same way where a class of the namespace is hidden from
+the request, as from an admin's read run through a bot or narrowed to an audience that
+does not read it: their answers name documents' titles, and the held list the text around
+a value, and none is masked. A release or purge sent with its confirm is not refused this
+way. A 403 `field_class_not_granted` names the class and the grants that may lack it (the
+caller's, that of a bot the read runs through and that of the audience it is narrowed
+to), never which of them does.
 A read of a
 [tracker binding on Loom's store](../features/tracker/loom-store.md#who-reads-what)
 serves no item where a class is hidden from the request in a read namespace it reads, as

@@ -127,6 +127,9 @@ var parityCalls = map[string]parityCall{
 	"knowledge.source.list_org": typedCall(func(ctx context.Context, c *Client, in KnowledgeSourceListOrgInput) (*KnowledgeSourceListOrgOutput, error) {
 		return c.Knowledge.SourceListOrg(ctx, WithInput(in))
 	}),
+	"knowledge.source.locate": typedCall(func(ctx context.Context, c *Client, in KnowledgeSourceLocateInput) (*KnowledgeSourceLocateOutput, error) {
+		return c.Knowledge.SourceLocate(ctx, in)
+	}),
 	"knowledge.vector_search_status": typedCall(func(ctx context.Context, c *Client, in KnowledgeVectorSearchStatusInput) (*KnowledgeVectorSearchStatusOutput, error) {
 		return c.Knowledge.VectorSearchStatus(ctx, WithInput(in))
 	}),

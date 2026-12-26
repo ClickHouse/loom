@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs
@@ -16,8 +16,10 @@ from loom_chat_app.adapters.base import (
     ConversationInfo,
     ConversationRef,
     MessageRef,
+    PlatformRateLimited,
     Posted,
     Target,
+    ThreadRef,
 )
 from loom_chat_app.adapters.slack import SlackAdapter, blocks, calls, events
 from loom_chat_app.adapters.slack.calls import PlatformError, WebApi
@@ -272,10 +274,103 @@ async def test_find_post_keeps_only_the_app_s_own_answer_post_for_the_turn() -> 
     assert all(p["include_all_metadata"] == "true" and p["ts"] == "171.1" for p in pages)
 
 
-async def test_find_post_at_the_top_of_a_conversation_asks_nothing() -> None:
+async def test_find_post_at_the_top_of_a_conversation_reads_its_newest_messages() -> None:
+    newest_first = [
+        _post("171.6", OWN_BOT, "turn-1", "note"),
+        _post("171.5", OWN_BOT, "turn-1", "answer"),
+        _post("171.4", "B-other", "turn-1", "answer"),
+        _post("171.3", OWN_BOT, "turn-2", "answer"),
+    ]
+    api = Api(
+        **{
+            "auth.test": [ok(bot_id=OWN_BOT)],
+            "conversations.history": [ok(messages=newest_first)],
+        }
+    )
+    [found] = await adapter(api).find_post(Target("D1", ""), "turn-1")
+    assert found.posted == Posted("D1", "171.5")
+    [sent] = api.sent("conversations.history")
+    assert sent == {"channel": "D1", "include_all_metadata": "true", "limit": "100"}
+
+
+async def test_find_post_in_a_direct_conversation_not_yet_named_asks_nothing() -> None:
     api = Api()
-    assert await adapter(api).find_post(Target("D1", ""), "turn-1") == []
+    assert await adapter(api).find_post(Target.dm("U1"), "turn-1") == []
     assert api.requests == []
+
+
+async def test_a_post_to_a_person_lands_in_their_direct_conversation() -> None:
+    api = Api(**{"chat.postMessage": [ok(channel="D9", ts="171.2")]})
+    posted = await adapter(api).post(
+        Target.dm("U1"), answer("Deploys freeze on Fridays."), metadata=METADATA
+    )
+    assert posted == Posted("D9", "171.2")
+    [body] = api.sent("chat.postMessage")
+    assert body["channel"] == "U1" and "thread_ts" not in body
+
+
+async def test_members_reads_every_page_of_a_conversation() -> None:
+    api = Api(
+        **{
+            "conversations.members": [
+                ok(members=["U1", "U2"], response_metadata={"next_cursor": "page-2"}),
+                ok(members=["U3"], response_metadata={"next_cursor": ""}),
+            ]
+        }
+    )
+    assert await adapter(api).members(ConversationRef("T1", "C1")) == ["U1", "U2", "U3"]
+    pages = api.sent("conversations.members")
+    assert [(p["channel"], p.get("cursor")) for p in pages] == [("C1", None), ("C1", "page-2")]
+
+
+async def test_members_of_a_conversation_past_the_page_bound_fail_the_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("loom_chat_app.adapters.slack.adapter.MEMBERS_PAGES", 2)
+    more = ok(members=["U1"], response_metadata={"next_cursor": "next"})
+    api = Api(**{"conversations.members": lambda r: more})
+    with pytest.raises(PlatformError, match="too_many_members"):
+        await adapter(api).members(ConversationRef("T1", "C1"))
+    assert len(api.sent("conversations.members")) == 2
+
+
+async def test_everyone_reads_the_directory_as_persons() -> None:
+    confirmed = {"email": "ana@example.com"}
+    api = Api(
+        **{
+            "users.list": [
+                ok(
+                    members=[
+                        {"id": "U1", "is_email_confirmed": True, "profile": confirmed},
+                        {"id": "U2", "is_restricted": True},
+                    ],
+                    response_metadata={"next_cursor": "page-2"},
+                ),
+                ok(members=[{"id": "B1", "is_bot": True}, {"name": "no id"}]),
+            ]
+        }
+    )
+    people = await adapter(api).everyone()
+    assert [(p.user_id, p.email_verified, p.is_guest, p.is_bot) for p in people] == [
+        ("U1", True, False, False),
+        ("U2", False, True, False),
+        ("B1", False, False, True),
+    ]
+    sent = api.sent("users.list")
+    assert [(p.get("cursor"), p["limit"]) for p in sent] == [(None, "1000"), ("page-2", "1000")]
+
+
+async def test_a_directory_past_the_page_bound_fails_its_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("loom_chat_app.adapters.slack.adapter.DIRECTORY_PAGES", 2)
+    more = ok(members=[{"id": "U1"}], response_metadata={"next_cursor": "next"})
+    api = Api(**{"users.list": lambda r: more})
+    with pytest.raises(PlatformError, match="too_many_people") as refused:
+        await adapter(api).everyone()
+    # No later read can succeed: the directory waits a period before the next.
+    assert not refused.value.retryable
+    assert len(api.sent("users.list")) == 2
 
 
 def test_a_long_answer_is_cut_at_a_line_break_and_counted() -> None:
@@ -442,7 +537,7 @@ async def test_a_direct_conversation_is_shared_when_its_other_party_is_from_else
 
 async def test_a_private_post_goes_to_the_asker_alone_in_the_thread() -> None:
     api = Api(**{"chat.postEphemeral": [ok(message_ts="171.3")]})
-    payload = inventory.render(adapter(Api()), "not_set_up", {})
+    payload = inventory.render(adapter(Api()), "delivered_pointer", {})
     await adapter(api).post_private(Target("C1", "171.1"), "U1", payload)
     [body] = api.sent("chat.postEphemeral")
     assert (body["channel"], body["user"], body["thread_ts"]) == ("C1", "U1", "171.1")
@@ -596,3 +691,183 @@ async def test_the_granted_scopes_are_the_bot_token_s_listed_by_auth_test() -> N
         await platform.granted_scopes()
     assert unread.value.code == "invalid_response"
     assert api.requests[0].headers["Authorization"] == "Bearer bot-token"
+
+
+def progress(label: str, stop: str = "turn-1") -> ir.Rendered:
+    return inventory.render(adapter(Api()), "progress", {"label": label, "stop": stop})
+
+
+STOP_BUTTON = {
+    "type": "button",
+    "action_id": "loom_stop",
+    "value": "turn-1",
+    "text": {"type": "plain_text", "text": "Stop", "emoji": False},
+    "style": "danger",
+}
+
+
+async def test_an_update_shows_a_payload_in_place_and_a_delete_removes_the_post() -> None:
+    api = Api(**{"chat.update": [ok()], "chat.delete": [ok()]})
+    platform = adapter(api)
+    await platform.update(Posted("C1", "171.2"), progress("Searching…"))
+    await platform.delete(Posted("C1", "171.2"))
+    [body] = api.sent("chat.update")
+    assert (body["channel"], body["ts"], body["text"]) == ("C1", "171.2", "Searching…")
+    assert "metadata" not in body  # the post keeps its own
+    assert body["blocks"] == [
+        {"type": "section", "text": {"type": "plain_text", "text": "Searching…", "emoji": False}},
+        {"type": "actions", "elements": [STOP_BUTTON]},
+    ]
+    assert api.sent("chat.delete") == [{"channel": "C1", "ts": "171.2"}]
+
+
+def test_a_progress_message_with_no_stop_value_has_no_button() -> None:
+    payload = progress("Searching…", stop="")
+    assert [b["type"] for b in payload.body["blocks"]] == ["section"]
+    assert payload.text == "Searching…"
+
+
+# Each signal's call, by the platform method it makes.
+SIGNALS: dict[str, Callable[[SlackAdapter], Awaitable[object]]] = {
+    "chat.postMessage": lambda a: a.post(
+        Target("C1", "171.1"), progress("Reading…"), metadata={**METADATA, "part": "progress"}
+    ),
+    "chat.update": lambda a: a.update(Posted("C1", "171.2"), progress("Reading…")),
+    "chat.delete": lambda a: a.delete(Posted("C1", "171.2")),
+    "reactions.add": lambda a: a.mark(MessageRef("C1", "171.1"), "eyes"),
+    "reactions.remove": lambda a: a.unmark(MessageRef("C1", "171.1"), "eyes"),
+    "agents.sessions.setStatus": lambda a: a.set_status(ThreadRef("C1", "171.1"), "idle"),
+}
+
+
+@pytest.mark.parametrize("method", SIGNALS)
+async def test_a_rate_limited_signal_is_never_waited_out(
+    monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    async def sleep(seconds: float) -> None:
+        raise AssertionError("a signal's call waits for nothing")
+
+    monkeypatch.setattr(calls.asyncio, "sleep", sleep)
+    limited = httpx.Response(429, headers={"Retry-After": "7"})
+    api = Api(**{method: [limited]})
+    with pytest.raises(PlatformRateLimited) as caught:
+        await SIGNALS[method](adapter(api))
+    assert (caught.value.retry_after_s, caught.value.retryable) == (7.0, True)
+    assert caught.value.code == "ratelimited" and len(api.requests) == 1
+
+
+async def test_the_session_status_names_its_title_and_asker_only_when_set() -> None:
+    api = Api(**{"agents.sessions.setStatus": [ok(), ok()]})
+    platform = adapter(api)
+    thread = ThreadRef("C1", "171.1")
+    await platform.set_status(thread, "processing", title="x" * 250, initiator="U1")
+    await platform.set_status(thread, "idle")
+    assert api.sent("agents.sessions.setStatus") == [
+        {
+            "channel_id": "C1",
+            "thread_ts": "171.1",
+            "status": "processing",
+            "title": "x" * 200,
+            "initiator_user_id": "U1",
+        },
+        {"channel_id": "C1", "thread_ts": "171.1", "status": "active"},
+    ]
+    shown = {kind: platform.status_in(kind) for kind in ("direct", "group_direct", "public")}
+    assert shown == {"direct": True, "group_direct": False, "public": True}
+
+
+async def test_unmark_removes_the_app_s_reaction() -> None:
+    api = Api(**{"reactions.remove": [ok()]})
+    await adapter(api).unmark(MessageRef("C1", "171.1"), "eyes")
+    assert api.sent("reactions.remove") == [{"channel": "C1", "timestamp": "171.1", "name": "eyes"}]
+
+
+@pytest.mark.parametrize(
+    ("code", "settled", "gone"),
+    [
+        ("message_not_found", True, False),
+        ("no_reaction", True, False),
+        ("thread_not_found", True, False),
+        ("channel_not_found", False, True),
+        ("not_in_channel", False, True),
+        ("is_archived", False, True),
+        ("internal_error", False, False),
+    ],
+)
+async def test_a_clearing_call_s_error_says_whether_anything_is_left_to_clear(
+    code: str, settled: bool, gone: bool
+) -> None:
+    api = Api(**{"chat.delete": [httpx.Response(200, json={"ok": False, "error": code})]})
+    with pytest.raises(PlatformError) as caught:
+        await adapter(api).delete(Posted("C1", "171.2"))
+    assert caught.value.code == code
+    assert (code in SlackAdapter.SETTLED, code in SlackAdapter.GONE) == (settled, gone)
+
+
+def test_a_session_stop_maps_to_a_stop_of_its_thread() -> None:
+    stopped = {
+        "type": "agent_session_stopped",
+        "channel": "C1",
+        "thread_ts": "171.1",
+        "user": "U1",
+    }
+    event = events.to_event({"team_id": "T1", "event": stopped}, "env-1")
+    assert event is not None
+    assert (event.kind, event.workspace, event.conversation, event.thread_key) == (
+        "stop",
+        "T1",
+        "C1",
+        "171.1",
+    )
+    assert (event.requester, event.key, event.delivery_tag) == ("U1", "", "env-1")
+
+
+CLICK: dict[str, Any] = {
+    "type": "block_actions",
+    "team": {"id": "T1"},
+    "user": {"id": "U2", "team_id": "T1"},
+    "container": {"channel_id": "C1", "message_ts": "171.2", "thread_ts": "171.1"},
+    "actions": [{"action_id": "loom_stop", "value": "turn-1", "type": "button"}],
+}
+
+
+def test_a_click_on_the_app_s_button_maps_to_its_neutral_action() -> None:
+    event = events.to_action(CLICK, "env-1")
+    assert event is not None
+    assert (event.kind, event.action, event.value, event.requester) == (
+        "action",
+        "stop",
+        "turn-1",
+        "U2",
+    )
+    assert (event.workspace, event.conversation, event.key, event.thread_key) == (
+        "T1",
+        "C1",
+        "171.2",
+        "171.1",
+    )
+    other = {**CLICK, "actions": [{"action_id": "approve", "value": "x"}]}
+    assert events.to_action(other, "env-2") is None
+    assert events.to_action({**CLICK, "type": "view_submission"}, "env-3") is None
+    assert events.to_action({**CLICK, "actions": []}, "env-4") is None
+
+
+async def test_the_connection_yields_the_app_s_button_clicks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    socket = Socket(
+        [
+            {"type": "hello"},
+            {"type": "interactive", "envelope_id": "env-1", "payload": CLICK},
+            {"type": "interactive", "envelope_id": "env-2", "payload": {"type": "shortcut"}},
+        ]
+    )
+    monkeypatch.setattr(events.websockets, "connect", lambda url, **kw: socket)
+    api = Api(**{"apps.connections.open": [ok(url="wss://socket.example.com/1")]})
+    web = WebApi(
+        "bot-token", "app-token", client=httpx.AsyncClient(transport=httpx.MockTransport(api))
+    )
+    connection = events.SocketEvents(web)
+    seen = [event async for event in connection._connection()]
+    assert [(e.kind, e.action, e.delivery_tag) for e in seen] == [("action", "stop", "env-1")]
+    assert socket.sent == [{"envelope_id": "env-2"}]

@@ -1265,15 +1265,15 @@ class MemoryClient:
         over a key that holds a fact raises a `LoomError` with code `KEY_HOLDS_FACT` (409),
         coalesced or not.
 
-        The response also carries the write-time conflict verdict
-        (`conflict_verdict`: clear | merge | duplicate | conflict | refines,
-        or `pending` for a new key whose check runs after the answer and lands
-        on the row's `status`; `wait_for_verdict=True` waits for it),
-        the `peers` it was reached against (`memory_id`, `memory_key`,
-        `excerpt`, `valid_at`, `similarity`), a `next` hint naming the op to
-        reach for (`memory.update(key)` on a conflict, `memory.set` with
-        `pinned=true`, which is `pin()` here, on a repeated merge) and `noop`
-        (true when nothing was written).
+        The response also carries the write-time conflict verdict (`conflict_verdict`: clear |
+        merge | duplicate | conflict | refines, or `pending` for a new key whose check runs
+        after the answer and lands on the row's `status`; `wait_for_verdict=True` waits for
+        it), the `peers` it was reached against (`memory_id`, `memory_key`, `excerpt`,
+        `valid_at`, `similarity`), a `next` hint naming the op to reach for
+        (`memory.update(key)` on a conflict, `memory.set` with `pinned=true`, which is
+        `pin()` here, on a repeated merge) and `noop` (true when nothing was written). A
+        `clear` answer to `wait_for_verdict=True` may also list `older`, earlier memories
+        near this one that it may have made untrue, and `next` then says how to end one.
 
         `ontology_notes`, present when there is one, lists each verb in
         `relations` the namespace's vocabulary does not hold as written: an

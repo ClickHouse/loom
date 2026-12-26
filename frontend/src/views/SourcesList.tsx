@@ -56,6 +56,7 @@ import {
   copyCountsLine,
   detailsHidden,
   excludedWords,
+  failedObjects,
   heldLinkText,
   isAssignedSource,
   isWorkerSource,
@@ -67,6 +68,7 @@ import {
   slackErrorShown,
   slackFollowLine,
   slackRowLine,
+  objectCounts,
   outsideBound,
   NO_CONTROLS_REASON,
   PRIVACY_AND_RETENTION,
@@ -115,6 +117,7 @@ import { NameBadge } from "../components/AgentBadge";
 import { ColumnValue } from "../components/ColumnValue";
 import { LegalHoldBadge, orderedHolds } from "../components/LegalHoldBadge";
 import type { LegalHold } from "../api/legalHolds";
+import { schemesFor } from "../api/sourcePush";
 import {
   holdLink,
   openHoldItems,
@@ -361,6 +364,10 @@ function SourceRow({
   // A source whose copies live in a mirror: whether media waits for the transcriber and
   // why some went untranscribed, without the mirror's figures.
   const transcriptionLines = transcriptionCodeLines(s.kind, s.sync.transcription_codes);
+  // An assigned source read from a manifest of bucket objects: its rows by media type, and
+  // how many their objects kept out. The counts line's tip says why.
+  const failed = assigned ? failedObjects(s.sync.unconverted_reasons) : 0;
+  const objectLines = assigned ? [objectCounts(s.sync), failed ? `Failed objects: ${failed}` : ""].filter(Boolean) : [];
   // How many documents its exclusion list keeps out, for every reader; its details list
   // them to the place's administrator and to whoever may change the list.
   const excluded = excludedWords(s.excluded);
@@ -520,7 +527,7 @@ function SourceRow({
             )}
           </div>
         )}
-        {[...windowLines, ...transcriptionLines].map((line) => (
+        {[...windowLines, ...transcriptionLines, ...objectLines].map((line) => (
           <div key={line} className="text-xs text-text-muted tabular-nums break-words">
             {line}
           </div>
@@ -1017,8 +1024,9 @@ function ScopedSourcesList({
         icon: "connect",
         onSelect: () => setConnection({ kind: s.kind }),
       });
-    // Push notifications serve only a shared-credential source read by the whole namespace.
-    if (!closed && served && ["gdrive", "notion", "linear"].includes(s.kind)) {
+    // Push notifications serve only a shared-credential source read by the whole namespace,
+    // of a kind one of the signing schemes serves.
+    if (!closed && served && schemesFor(s.kind).length > 0) {
       items.splice(items.indexOf(sync) + 1, 0, { label: "Push notifications", icon: "refresh", onSelect: act("push") });
     }
     // A Slack channel that became private or shared, or that the app left, is read again

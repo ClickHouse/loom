@@ -122,8 +122,7 @@ describe("SourceDetailsDialog", () => {
         "Participants: unavailable. Add the scope meeting:read:list_past_participants:admin to the Zoom app and rotate the credential.",
       ),
     ).toBeInTheDocument();
-    expect(screen.getByText("Recording links")).toBeInTheDocument();
-    expect(screen.getByText("Off")).toBeInTheDocument();
+    expect(screen.getByText("Recording links").nextElementSibling).toHaveTextContent(/^Off$/);
   });
 
   it("says how many of a source's transcripts place each turn in time, and nothing for none", async () => {
@@ -761,7 +760,7 @@ describe("SourceDetailsDialog", () => {
     const row = (await screen.findByText("acme/api")).closest("li") as HTMLElement;
     expect(row).toHaveTextContent("acme/api: Read; 12 copies, 5 of them pull requests");
     expect(
-      within(row).getByText("Reading the earlier pull requests over the next passes (listed from 2026-03-01 on)."),
+      within(row).getByText("Reading the earlier pull requests over the next passes (listed up to 2026-03-01 so far)."),
     ).toBeInTheDocument();
   });
 

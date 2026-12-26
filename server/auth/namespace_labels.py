@@ -58,7 +58,7 @@ from itertools import batched
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 
-from server.auth import reach
+from server.auth import fail_closed, reach
 from server.auth.directory import code_entries_once
 from server.core import ch, ch_params, grant_cache, label_scope, naming, pg, request_work, set_ids
 from server.core.background import gather_or_cancel
@@ -200,13 +200,44 @@ async def hidden_names(
     return [name for name, holding in holdings.items() if holding != "yes"]
 
 
-async def admits(auth: AuthorizationClaims | None, org: str, namespace: str) -> bool | None:
+# Which checks a True verdict of `admits` keeps for the call's stored answer.
+LabelKeep = Literal["labels", "namespace", "labels_or_namespace"]
+
+
+async def admits(
+    auth: AuthorizationClaims | None, org: str, namespace: str, *, keep: LabelKeep
+) -> bool | None:
     """Whether the label step admits `namespace` to `auth`'s request, judged as
     `hidden_names` judges each name: True for a namespace with no default label and with
     auth off, None where the caller's reach of a namespace the label names could not be
-    verified and none is refused for sure, else False. Raises `LabelStateUnavailable`
-    when unread."""
-    holding = (await _holdings(auth, org, [namespace])).get(namespace, "yes")
+    verified and none is refused for sure, else False. A True verdict for the request's
+    principal on a namespace with a default label keeps checks at viewer
+    (`authz.note_admitted`), so the stored answer of a call it let through is served to a
+    repeat of its key only while those checks admit the caller
+    (`gates.idempotency_check`). With `keep="labels"` they are on each namespace the label
+    names; a check there also takes that namespace's own default label, which this step
+    leaves out. With `keep="namespace"` it is the one check on `namespace` itself, for a
+    caller whose check there takes this label step again; with
+    `keep="labels_or_namespace"`, that one where the label names a namespace with a
+    default label of its own, else those of `keep="labels"`. Raises
+    `LabelStateUnavailable` when unread."""
+    from server.auth import authz
+    from server.auth.jwt import AuthInfo
+    from server.operations.base import Role
+
+    if auth is None:
+        return True
+    state = await _state(org)
+    labels = state.settings.get(namespace, _DEFAULT).default_label
+    if not labels:
+        return True
+    holding = await _judged(auth, org, namespace, labels)
+    if holding == "yes" and isinstance(auth, AuthInfo):
+        own = keep == "namespace" or (
+            keep == "labels_or_namespace" and not state.labelled.isdisjoint(labels)
+        )
+        for kept in (namespace,) if own else labels:
+            authz.note_admitted(auth, org, kept, Role.VIEWER)
     return None if holding == "unverified" else holding == "yes"
 
 
@@ -214,19 +245,27 @@ async def _holdings(
     auth: AuthorizationClaims | None, org: str, among: Iterable[str] | None
 ) -> dict[str, Holding]:
     """Each namespace of the org with a default label (of `among` when given), in name
-    order, with whether `auth`'s request holds it. One that the gate would refuse at the
-    label step alone, as `LabelWithheld`, is noted as withheld for the label, as the gate
-    notes it. Empty with auth off."""
+    order, with whether `auth`'s request holds it (`_judged`). Empty with auth off."""
     if auth is None:
         return {}
     state = await _state(org)
     labelled = state.labelled if among is None else state.labelled.intersection(among)
-    holdings: dict[str, Holding] = {}
-    for name in sorted(labelled):
-        holding = holdings[name] = await _holding(auth, org, state.settings[name].default_label)
-        if holding == "audience" and await _passes_before_labels(auth, org, name):
-            reach.note_withheld(name, LabelWithheld.reason)
-    return holdings
+    return {
+        name: await _judged(auth, org, name, state.settings[name].default_label)
+        for name in sorted(labelled)
+    }
+
+
+async def _judged(
+    auth: AuthorizationClaims, org: str, namespace: str, labels: Iterable[str]
+) -> Holding:
+    """Whether `auth`'s request holds `labels`, the default label of `namespace`; where the
+    gate would refuse `namespace` at the label step alone, as `LabelWithheld`, it is noted
+    as withheld for the label, as the gate notes it."""
+    holding = await _holding(auth, org, labels)
+    if holding == "audience" and await _passes_before_labels(auth, org, namespace):
+        reach.note_withheld(namespace, LabelWithheld.reason)
+    return holding
 
 
 async def _passes_before_labels(auth: AuthorizationClaims, org: str, namespace: str) -> bool:
@@ -254,14 +293,23 @@ Holding = Literal["yes", "audience", "no", "unverified"]
 # The holdings that refuse, in the order one decides a label's: a namespace refused for
 # sure, then one unverified, then an audience cut.
 _REFUSALS: Final[tuple[Holding, ...]] = ("no", "unverified", "audience")
-# Whether the current request's caller reads each (org, namespace) a default label names,
-# by its own check, kept with the principal it was read for: binding a principal binds a
-# new, empty one (`context.set_current_auth`), which every task the request spawns shares,
-# and a principal bound another way starts its own. The audience is asked at each check,
-# since the gate binds it after a first check may run.
-reads_memo: ContextVar[tuple[AuthorizationClaims, dict[tuple[str, str], bool]] | None] = ContextVar(
-    "loom_label_reads", default=None
-)
+
+
+class _Read(NamedTuple):
+    """A shared check's answer (None: unverified), and whether a read it needed failed."""
+
+    reads: bool | None
+    unreadable: bool
+
+
+# The current request's caller's own check of each (org, namespace) a default label names,
+# in flight or done (`_caller_reads`), kept with the principal it was read for: binding a
+# principal binds a new, empty one (`context.set_current_auth`), which every task the
+# request spawns shares, and a principal bound another way starts its own. The audience is
+# asked at each check, since the gate binds it after a first check may run.
+reads_memo: ContextVar[
+    tuple[AuthorizationClaims, dict[tuple[str, str], asyncio.Future[_Read]]] | None
+] = ContextVar("loom_label_reads", default=None)
 
 
 async def default_label(org: str, namespace: str) -> frozenset[str]:
@@ -349,24 +397,48 @@ async def _held(auth: AuthorizationClaims, org: str, namespace: str) -> Holding:
 async def _caller_reads(auth: AuthorizationClaims, org: str, namespace: str) -> bool | None:
     """Whether the caller reads `namespace` by its own check (None: unverified), which
     takes no label step (`authz.claims_reach`): a label namespace's own default label is
-    not applied, so a cycle refuses no one. An unverified answer is not kept: it is asked
+    not applied, so a cycle refuses no one. The request's principal checks each namespace
+    once: checks that overlap await the one in flight, and each notes a read it needed
+    that failed, as its own check would. An unverified answer is not kept: it is asked
     again, so each check it refuses is marked."""
     from server.auth import authz
     from server.auth.context import current_auth
 
-    memo = None
-    if auth is current_auth():
-        kept = reads_memo.get()
-        if kept is None or kept[0] is not auth:
-            kept = (auth, {})
-            reads_memo.set(kept)
-        memo = kept[1]
-        if (found := memo.get((org, namespace))) is not None:
-            return found
-    reads = await authz.claims_reach(auth, org, namespace)
-    if memo is not None and reads is not None:
-        memo[(org, namespace)] = reads
-    return reads
+    if auth is not current_auth():
+        return await authz.claims_reach(auth, org, namespace)
+    kept = reads_memo.get()
+    if kept is None or kept[0] is not auth:
+        kept = (auth, {})
+        reads_memo.set(kept)
+    memo, key = kept[1], (org, namespace)
+    if (read := memo.get(key)) is None:
+        read = memo[key] = asyncio.ensure_future(_shared_read(auth, org, namespace))
+        read.add_done_callback(lambda done: _keep_verified(memo, key, done))
+    # Shielded: a sibling check may still await the read when this one is cancelled.
+    shared = await asyncio.shield(read)
+    if shared.unreadable:
+        fail_closed.note_unreadable()
+    return shared.reads
+
+
+async def _shared_read(auth: AuthorizationClaims, org: str, namespace: str) -> _Read:
+    """`authz.claims_reach` in a task of its own, whose copy of the context starts with no
+    failed read noted, so it reports only its own."""
+    from server.auth import authz
+
+    fail_closed.reset()
+    return _Read(await authz.claims_reach(auth, org, namespace), fail_closed.unreadable())
+
+
+def _keep_verified(
+    memo: dict[tuple[str, str], asyncio.Future[_Read]],
+    key: tuple[str, str],
+    done: asyncio.Future[_Read],
+) -> None:
+    """Forget a read that raised or answered unverified, so the next check asks again. Its
+    failure is retrieved here, so the loop never logs it unretrieved."""
+    if done.cancelled() or done.exception() is not None or done.result().reads is None:
+        memo.pop(key, None)
 
 
 async def has_default_label(org: str, namespace: str) -> bool:
@@ -663,6 +735,13 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
 _unread_at: dict[str, float] = {}
 
 
+def removals_unread(org: str) -> bool:
+    """Whether this process's last read of the org's removals failed, so a scope reads
+    them as unread (`summary_unread`) for that and not because the org holds more than
+    `label_removals_max`."""
+    return org in _unread_at
+
+
 async def _removals(org: str) -> tuple[Removal, ...] | None:
     """The org's removal entries, kept as `grant_cache.org_value` keeps a value; None,
     which hides every row that carries one, past `label_removals_max` or when the read
@@ -677,8 +756,9 @@ async def _removals(org: str) -> tuple[Removal, ...] | None:
     except Exception as e:  # noqa: BLE001 — an unread summary hides every row that carries a removal
         if failed is None:
             log.warning(
-                "label removals of org %s unread: every row carrying one is hidden, and"
-                " document search scans every vector index namespace: %s",
+                "label removals of org %s unread: every row carrying one is hidden; document"
+                " search reads each graph under that condition and scans a namespace whose"
+                " page it leaves short, and every clustered one: %s",
                 log_value(org),
                 error_summary(e),
             )
@@ -1611,8 +1691,9 @@ async def _load_removals(org: str) -> tuple[Removal, ...] | None:
             rows = await ch.get_client().query_all(_REMOVALS_SQL, {"org": org, "cap": cap})
     if len(rows) >= cap:
         log.info(
-            "label removals: org %s holds more than %d; every row carrying one is hidden,"
-            " and document search scans every vector index namespace",
+            "label removals: org %s holds more than %d; every row carrying one is hidden;"
+            " document search reads each graph under that condition and scans a namespace"
+            " whose page it leaves short, and every clustered one",
             log_value(org),
             settings.label_removals_max,
         )

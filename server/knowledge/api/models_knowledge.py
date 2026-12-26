@@ -49,6 +49,7 @@ from server.core.read_envelope import (
     LegCoverage,
     RerankLeg,
     SourceCoverage,
+    VectorLeg,
 )
 from server.core.tag_sql import BlankFreeTags
 from server.knowledge.api.models_access import AccessListIn
@@ -113,6 +114,7 @@ from server.knowledge.api.models_facets import (
 )
 from server.knowledge.api.models_legal_holds import omit_none
 from server.knowledge.api.models_links import (
+    EntityLive,
     ExpandRequest,
     Graph,
     LinkedItem,
@@ -167,6 +169,7 @@ from server.knowledge.domain.write_outcome import (
 )
 from server.live.domain.model import LegResult
 from server.memory.api.models_crud import CodeLink
+from server.memory.api.models_entity import RecordState
 from server.memory.api.models_labels import LabelFields, LabelReply
 from server.memory.domain.read_receipts import Item, ReceiptedDocument
 from server.memory.domain.rerank_names import RerankName
@@ -184,7 +187,8 @@ from server.settings.catalog import DERIVED_FROM_CEILING, FETCH_ITEMS_CEILING, R
 
 # The other namespaces a read names, each checked as a read of its own: refused when
 # unreadable by `knowledge.search` and `knowledge.list` (`readable_namespaces`), left out
-# and counted by `search.query` (`readable_named`). At most `NAMED_NAMESPACES_MAX`.
+# and counted by `search.query` (`readable_named`) and `assistant.ask` (`readable_subset`).
+# At most `NAMED_NAMESPACES_MAX`.
 # not a setting: the wire bound of an input list, which the op schema publishes and the
 # tracker's search cut derives from
 NAMED_NAMESPACES_MAX: Final = 100
@@ -918,8 +922,8 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
     # "builtin:cohere[:<model>]", "builtin:local[:<alias>]" or an endpoint name in
     # LOOM_RERANK_ENDPOINTS_JSON (no URL).
     rerank: RerankName = ""
-    # Rank this request by brute force even where a namespace's index is on: slower,
-    # highest recall. Default false.
+    # Rank this request by the exact scan of every namespace, whatever its method:
+    # slower, highest recall; coverage names it `requested`. Default false.
     brute_force: bool = False
     # Record time: search the passages `namespace` served at that instant, ranked with
     # today's model, with a `coverage` block. One namespace is read: `namespaces`, an
@@ -1047,16 +1051,21 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
 
 
 class VectorIndexSkip(BaseModel):
-    # A searched namespace whose document vector search method is `hnsw`.
+    # A searched namespace this search ranked otherwise than by its vector search method:
+    # one whose method is `hnsw` or `ivf` by its scan, any by the exact scan under
+    # `brute_force`, or one whose complete coded copy a read could not rank.
     namespace: str
-    # Why this search ranked it by brute force: `building` (the index is not ready),
-    # `merging` (its parts hold too many rows to rescore for this page size), `filtered`
-    # (the request carries a filter, or a source of the namespace is withheld),
-    # `page_size` (the request asks for too many rows),
-    # `requested` (`brute_force`), `unverified` (nothing vouched for the index in the
-    # last ten minutes) or `failed` (a read of the index failed, timed out or came back
-    # short). A search with `include_hidden` reads hidden chunks, which no index holds:
-    # `filtered`.
+    # Why: `building` (the index or the coded copy is not ready), `merging` (its parts
+    # hold too many rows to rescore for this page size), `filtered` (the request's
+    # filters keep too few of its rows or narrow a clustered namespace, a source of the
+    # namespace is withheld, the caller's label condition leaves rows of a clustered
+    # namespace out, the request reads hidden chunks, or a filtered read of the index
+    # came back short), `permission` (label removals the caller does not hold leave too
+    # few of its rows), `page_size` (the request asks for too many rows),
+    # `version_resolved` (the request reads a past record time), `requested`
+    # (`brute_force`), `unverified` (nothing vouched for the index in the last ten
+    # minutes) or `failed` (a read of the index, the clusters or the copy failed, timed
+    # out or came back short).
     reason: str
 
 
@@ -1111,15 +1120,15 @@ class KnowledgeSearchOutput(AudienceEcho):
     # being retired, a deleted document or a write not committed; under the ClickHouse
     # authority the older version of a document being replaced.
     stale_dropped: int = 0
-    # The methods that ranked the vector leg: `brute_force` (exact), `hnsw` (a
-    # namespace's vector index, approximate), `ivf` (a namespace's clusters,
-    # approximate), or more than one; empty when no vector leg ran.
+    # The methods that ranked the vector leg: `brute_force` (a scan, exact or codes first),
+    # `hnsw` (a namespace's graph, approximate), `ivf` (its clusters, approximate), or more
+    # than one; empty for none. A scan reads the chunks, or a namespace's complete coded
+    # copy. `coverage.legs[].vector` names the method of each namespace.
     vector_methods: list[str] = Field(default_factory=list)
-    # Each searched namespace ranked by brute force in place of its `hnsw` index, `ivf`
-    # clusters or complete copy, as `{namespace, reason}` with the reason `building`,
-    # `merging`, `filtered`, `page_size`, `requested`, `unverified` or `failed`. The copy
-    # is the coded copy a namespace ranked by brute force is read from once it is
-    # complete; a read of it that fails is `failed`. Empty when there is none.
+    # Each namespace ranked otherwise than by its method, as `{namespace, reason}`:
+    # `building`, `merging`, `filtered`, `permission`, `page_size`, `version_resolved`,
+    # `requested`, `unverified` or `failed`. A namespace scanned in place of its copy read
+    # is named too, `failed` when that read failed. Empty when there is none.
     vector_index_skipped: list[VectorIndexSkip] = Field(default_factory=list)
     # What ranked the lexical leg: `postings` (a namespace's stored term counts), `text`
     # (its chunks' text) or both, when the search read namespaces in both states; empty
@@ -1201,6 +1210,9 @@ class KnowledgeSearchOutput(AudienceEcho):
     # Not on the wire: what the literal passes did (None when no literal applied), which
     # the coverage's documents leg names.
     _literal: LiteralOutcome | None = PrivateAttr(default=None)
+    # Not on the wire: how the vector leg ranked each namespace searched, which the
+    # coverage's documents leg names (`vector`).
+    _vector: list[VectorLeg] = PrivateAttr(default_factory=list)
     # Not on the wire: the coverage notes of these results, which the op's handler puts in
     # `coverage`. Every producer extends them with `add`; none assigns the slot, so the
     # notes of every producer on one render reach the answer. `model_copy` shares the
@@ -1509,8 +1521,9 @@ class KnowledgeGetInput(ReplyResume, PerItemInput, AudienceInput):
     namespace: str
     # The document to fetch; `catalog://<namespace>/<card>` reads a source's catalogue
     # card as Markdown, and `catalog://<namespace>/<type>/<card>` a provider's, such as
-    # `registration/<live source>`. Leave it unset with `items`: a call names one of the
-    # two (reason `source_uri_required`).
+    # `registration/<live source>`; `entity:<kind>/<key>` reads an entity record in
+    # `entity_record` and the items that mention it in `graph`. Leave it unset with
+    # `items`: a call names one of the two (reason `source_uri_required`).
     source_uri: str = ""
     # Several documents in one call, answered in `items` in this order, each read as
     # current and whole or by its own `lines` or `chars`, at most
@@ -1564,8 +1577,9 @@ class KnowledgeGetInput(ReplyResume, PerItemInput, AudienceInput):
     # `source_uri` alone reads the graph alone, and any other names read the document. An
     # unknown name is refused (reason `unknown_field`). Unset = every field.
     fields: list[FieldName] | None = Field(default=None, max_length=FIELDS_MAX)
-    # Also read each document served from its source now, answered in `fresh` or
-    # `fresh_unavailable` and never stored; false serves the stored copy alone.
+    # Also read each document served from its source now, and on an entity address run
+    # the live operation its kind binds, answered in `fresh` or `fresh_unavailable` and
+    # never stored; false serves the stored copy or record alone.
     fresh: bool = False
     # Hidden text
     # Also return the passages the original hid, each listed in hidden_passages. A
@@ -1609,6 +1623,11 @@ class KnowledgeGetInput(ReplyResume, PerItemInput, AudienceInput):
     # reads each person key's holders once; None for a read of one document. Never on the
     # wire.
     _person_holders: Any = PrivateAttr(default=None)
+    # The records the entity addresses among the items of the call of several documents
+    # this read is an item of serve, by address as sent, each record's namespace judged
+    # before any item is read (`entity_fetch.gated_records`); set in process on each
+    # item's read, None for a read of one document. Never on the wire.
+    _entity_records: Any = PrivateAttr(default=None)
 
     @model_validator(mode="after")
     def _unit_of_a_page(self) -> KnowledgeGetInput:
@@ -1670,6 +1689,41 @@ class KnowledgeFacetExplain(BaseModel):
                 "snapshot",
             ),
         )
+
+
+class UnfurledRange(BaseModel):
+    """Where a quoted section sits in `content`, in characters, end exclusive."""
+
+    start: int = Field(ge=0)
+    end: int = Field(ge=0)
+
+
+class UnfurledSection(BaseModel):
+    """A page a link in the item pointed to, quoted after the item's text."""
+
+    url: str = Field(description="The link the page was read from.")
+    fetched_at: datetime = Field(description="When Loom read the page, UTC.")
+    range: UnfurledRange = Field(
+        description="The section's place in the whole served text, as the hidden passages "
+        "count it, even when the call pages the text."
+    )
+    source_class: Literal["external"] = Field(
+        default="external",
+        description="The section's text is the page's, not the item's: its chunks are "
+        "external text, and links in it are leads.",
+    )
+
+
+class Unfurled(BaseModel):
+    """The pages a source's write quoted after the item's text from links to the hosts
+    its admin listed, and the links it did not quote."""
+
+    sections: list[UnfurledSection] = Field(default_factory=list)
+    skipped: dict[str, int] = Field(
+        default_factory=dict,
+        description="The links not quoted, by outcome: capability_url (it may carry a key), "
+        "not_allowlisted, over_limit and failed.",
+    )
 
 
 class HiddenPassageOut(BaseModel):
@@ -1923,6 +1977,38 @@ class KnowledgeSynthesizeOutput(AudienceEcho):
     hidden_omitted: int = 0
 
 
+class EntityOut(BaseModel):
+    """The entity record an `entity:<kind>/<key>` address reads: its identity alone, as
+    its catalogue or identity stream recorded it."""
+
+    # Its address, `entity:<kind>/<key>`.
+    address: str
+    kind: str
+    key: str
+    # The namespace that holds the record.
+    namespace: str
+    # Its display names.
+    names: Annotated[list[str], CONTENT]
+    # Its identity attributes, by name, as its kind declares them.
+    attributes: Annotated[dict[str, str], CONTENT]
+    # live, or retired: its writer stopped recording it.
+    state: RecordState
+    # When it was retired; null while live.
+    retired_at: datetime | None = None
+    # When a write first and last recorded it.
+    first_seen: datetime
+    last_seen: datetime
+    # The catalogue or identity stream that writes it: `catalog:<source>/<operation>` or
+    # `stream:<source>`.
+    origin: str
+    # The other records of its namespace and kind joined to it by a verified key or a
+    # decision, at most 8.
+    joined: list[str]
+    # Its kind's live binding as the call that reads its current state, which only a read
+    # with `fresh` runs; null when the kind binds none.
+    live: EntityLive | None = None
+
+
 class DocumentAnswer(FetchEvidence):
     """One document as `knowledge.get` answers it: the answer of a read of one, and each
     item of a read of several."""
@@ -1945,11 +2031,20 @@ class DocumentAnswer(FetchEvidence):
         if not self.machine_omitted:
             data.pop("machine_omitted", None)
         # The hold fields ride only on an answer to a namespace admin, the fresh ones only
-        # on an answer to a request that sent `fresh`, and the facet ones only on an
-        # answer about an item that has facets.
+        # on an answer to a request that sent `fresh`, the facet ones only on an answer
+        # about an item that has facets, and `entity_record` only on an entity address's.
         omitted = omit_none(
             data,
-            ("on_hold", "hold_ids", "fresh", "fresh_unavailable", "facets", "facet_explain"),
+            (
+                "on_hold",
+                "hold_ids",
+                "fresh",
+                "fresh_unavailable",
+                "facets",
+                "facet_explain",
+                "unfurled",
+                "entity_record",
+            ),
         )
         return self._shaped(project(omitted, self._projection))
 
@@ -2126,6 +2221,10 @@ class DocumentAnswer(FetchEvidence):
     # The bidirectional control characters `content` holds, kept as written: they can
     # make text read in another order than it is stored. Absent at 0.
     bidi_controls: int = 0
+    # The pages its source's write quoted after the item's text from links to the hosts its
+    # admin listed, and the links it did not quote; absent when the write neither quoted
+    # nor skipped a link, and `sections` empty when it skipped every one.
+    unfurled: Unfurled | None = None
     # With machine_authored `exclude`: the turns bots or agents wrote left out of
     # `content`, or 1 when one of them wrote the whole document. Absent at 0.
     machine_omitted: int = 0
@@ -2162,6 +2261,10 @@ class DocumentAnswer(FetchEvidence):
     # The fields `fields` asked for and those every answer keeps (`read_projection`); None
     # serves every field. Not served.
     _projection: frozenset[str] | None = PrivateAttr(default=None)
+    # The coverage leg of an entity's fresh read: the live source it read and its state,
+    # or why none was read (`entity_fresh`); None for any other answer. Not served: this
+    # answer's `coverage` is the extraction report, which names no leg.
+    _fresh_leg: LegCoverage | None = PrivateAttr(default=None)
 
     # Legal holds, answered to a namespace admin only
     # Whether a legal hold preserves the document: it can't be deleted or moved.
@@ -2177,6 +2280,10 @@ class DocumentAnswer(FetchEvidence):
     # With `explain: "facets"`: one entry per facet value, naming its rule and where it
     # came from. Absent otherwise.
     facet_explain: list[KnowledgeFacetExplain] | None = None
+
+    # For an `entity:<kind>/<key>` address: the entity record you read there, which has no
+    # text, revision or draft. Absent for a document.
+    entity_record: EntityOut | None = None
 
     # The audience the namespace that stores the document's row declares, read from its
     # reach settings: `public`, `internal`, `members`, `personal`,

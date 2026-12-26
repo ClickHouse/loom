@@ -292,6 +292,7 @@ def document(d: int, namespace: str) -> dict[str, Any]:
         "author_kind": "",
         "evidence_class": "",
         **{k: list(v) if isinstance(v, tuple) else v for k, v in label_scope.HEAD_COLUMNS.items()},
+        "unfurl_json": "",
     }
 
 
@@ -466,6 +467,7 @@ def pg_heads_sql() -> str:
         "published_by",
         "author_kind",
         "evidence_class",
+        "unfurl_json",
     )
     fields.update(dict.fromkeys(empty_text, "''"))
     fields.update(dict.fromkeys(("auto_anchors_off", "hidden_checked", "check_off"), "0"))

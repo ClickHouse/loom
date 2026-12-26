@@ -19,17 +19,34 @@ def test_the_speaker_erasure_gate_names_its_migration() -> None:
     assert int(migration.name.split("_", 1)[0]) == SPEAKER_ERASURE_MIGRATION
 
 
-def test_the_per_item_gate_names_the_migration_that_adds_the_outside_rows_columns() -> None:
-    [migration] = MIGRATIONS.glob("*_person_erasure_per_item_rows.sql")
-    assert int(migration.name.split("_", 1)[0]) == PERSON_PER_ITEM_MIGRATION
-    statements = [
-        ln.strip() for ln in migration.read_text().splitlines() if not ln.startswith("--")
-    ]
-    assert " ".join(s for s in statements if s) == (
+def _statements(migration: Path) -> str:
+    lines = [ln.strip() for ln in migration.read_text().splitlines() if not ln.startswith("--")]
+    return " ".join(s for s in lines if s)
+
+
+def test_the_per_item_gate_names_the_migration_past_the_outside_rows_columns() -> None:
+    """The gate is a file of no statement above the one that adds the outside rows'
+    columns and the one that indexes the label sets the preview's search from the person's
+    copies reads: the first build that records the copies and erases them as sources."""
+    [columns] = MIGRATIONS.glob("*_person_erasure_per_item_rows.sql")
+    assert _statements(columns) == (
         "ALTER TABLE loom.speaker_outside_rows"
         " ADD COLUMN IF NOT EXISTS `per_item` UInt8 DEFAULT 0,"
         " ADD COLUMN IF NOT EXISTS `mirror_line` LowCardinality(String) DEFAULT '';"
     )
+    [indexed] = MIGRATIONS.glob("*_person_erasure_mirrored_rows.sql")
+    index = (
+        "ADD INDEX IF NOT EXISTS label_set_bloom label_set_id"
+        " TYPE bloom_filter(0.01) GRANULARITY 4;"
+    )
+    assert _statements(indexed) == (
+        f"ALTER TABLE loom.memory {index} ALTER TABLE loom.memory_versions {index}"
+    )
+    [gate] = MIGRATIONS.glob("*_person_erasure_copies_gate.sql")
+    assert int(gate.name.split("_", 1)[0]) == PERSON_PER_ITEM_MIGRATION
+    assert _statements(gate) == ""
+    below = (int(m.name.split("_", 1)[0]) for m in (columns, indexed))
+    assert all(PERSON_PER_ITEM_MIGRATION > n for n in below)
 
 
 def test_nineteen_tables_belong_to_a_speaker_step() -> None:

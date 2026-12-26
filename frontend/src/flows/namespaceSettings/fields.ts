@@ -188,18 +188,21 @@ export const PREVIEW_WORDS: Readonly<Record<string, string>> = {
 
 export const countWords = (key: string): string => PREVIEW_WORDS[key] ?? key.replaceAll("_", " ");
 
+/** Whether `e` is the 409 `PRECONDITION_FAILED` that refuses a confirm for `reason`. */
+const confirmRefused = (e: unknown, reason: string): boolean =>
+  e instanceof ApiError && e.status === 409 && e.code === "PRECONDITION_FAILED" && e.detail["reason"] === reason;
+
 /** A confirm refused because the subject changed since its dry run: the counts are stale. */
-export function previewChanged(e: unknown): boolean {
-  return (
-    e instanceof ApiError &&
-    e.status === 409 &&
-    e.code === "PRECONDITION_FAILED" &&
-    e.detail["reason"] === "preview_changed"
-  );
-}
+export const previewChanged = (e: unknown): boolean => confirmRefused(e, "preview_changed");
+
+/** A confirm refused because the server holds no dry run of the caller's with its hash: one
+ *  past its expiry, or recorded before the key it is kept under changed. */
+export const previewExpired = (e: unknown): boolean => confirmRefused(e, "preview_required");
 
 export const previewChangedLine = (subject: SettingsSubject): string =>
   `The ${subject.kind} changed since the dry run. Run it again.`;
+
+export const PREVIEW_EXPIRED_LINE = "The dry run expired. Run it again.";
 
 /** A save the server stored whose subject could not be read again: the rows still show
  *  the settings read before it. */

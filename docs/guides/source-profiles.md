@@ -486,6 +486,14 @@ project's items strong. A relation the registry marks as a lead stays a lead wha
 the entry says. The preview names what made each link strong: the first entry that
 matched, or `relation:<name>`.
 
+A page a source quotes after an item's text
+([unfurling links](../features/knowledge.md#unfurling-links-to-allowlisted-hosts)) is not
+the item's own text. The rules that read text read the item's text with the quoted pages
+blanked, and read the pages apart; field and block rules never read them. A link found
+only in a quoted page is a lead whatever the trust entries say, counted under the item as
+`untrusted_links`, and a page names no alias for its item. The preview reads the pages as
+the derive does.
+
 ## Unresolvable schemes
 
 Loom checks whether the target of each link a source's items assert resolves to a stored
@@ -551,8 +559,12 @@ So a `commit_references` link from an issue to `github://acme/api/commit/<hash>`
 the pull request that holds that commit. A commit that several pull requests hold, as
 when a branch is opened again as a new pull request, resolves to the one that aliased it
 last; a derive that keeps an alias keeps the time it was first asserted. The commits
-past that bound are counted `commits_omitted` on the pull request's derivation. A read
-of the pull request's own links takes at most 64 of the addresses it is aliased by, its
+past that bound are counted `commits_omitted` on the pull request's derivation. A change
+of the bound derives no stored pull request again: each takes it at its next write. A
+commit the pull request is aliased by, such as its merge commit, gets no link from the
+pull request's own text, which would point at the pull request itself: it is counted
+`self_link`. A read of the pull request's own links takes at most 64 of the addresses it
+is aliased by, its
 own among them, in key order. With the bound raised past 63, a link from an issue that
 names one of its commits, the merge and head commits included, shows on the issue but
 may not on the pull request.

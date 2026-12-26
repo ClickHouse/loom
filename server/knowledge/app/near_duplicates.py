@@ -28,6 +28,7 @@ from server.core.background import bounded_gather, gather_or_cancel
 from server.core.ch_params import FIELD_BYTES
 from server.embedding import get_embedder
 from server.knowledge.domain import near_duplicates as nd
+from server.knowledge.domain import vector_copy
 from server.knowledge.domain.near_duplicates import Group, Node
 from server.knowledge.domain.section_split import SEPARATOR
 from server.knowledge.domain.sections import DocSection, SectionLookup, from_record
@@ -147,6 +148,9 @@ async def _verified(
     if not any(not source_uri or c["source_uri"] == source_uri for c in compared):
         return [], False
     dim = max(c["dim"] for c in compared)
+    # A readable shadow has no copy: the statements read its chunks' own vectors beside
+    # (`store.section_vectors_page`, `store.section_vectors`).
+    copy = vector_copy.holds(namespace)
     versions = [(c["source_uri"], c["doc_version"]) for c in compared]
     ordinal = {uri: i for i, (uri, _) in enumerate(versions)}
     pages = nd.vector_pages(
@@ -165,7 +169,7 @@ async def _verified(
             limit=sum(c["sections"] for c in compared),
         )
     )
-    projected = asyncio.ensure_future(_projected(org, namespace, model, dim, pages))
+    projected = asyncio.ensure_future(_projected(org, namespace, model, dim, pages, copy=copy))
     await gather_or_cancel(spanned, projected)
     spans, sums = spanned.result(), projected.result()
     rows = [
@@ -197,6 +201,7 @@ async def _verified(
         dim=dim,
         sections=[_section(rows[i].span) for i in need],
         versions=dict(versions[rows[i].doc] for i in need),
+        copy=copy,
     )
     o, v = nd.decode_section_vectors(data, dim)
     full = np.zeros((len(need), dim), np.float32)
@@ -214,16 +219,19 @@ async def _verified(
 
 
 async def _projected(
-    org: str, namespace: str, model: str, dim: int, pages: list[nd.VectorPage]
+    org: str, namespace: str, model: str, dim: int, pages: list[nd.VectorPage], *, copy: bool
 ) -> dict[tuple[int, int], nd.Floats]:
-    """Each section's projected sum by (document ordinal, section_idx). PAGES_IN_FLIGHT
-    pages are read or projected at once, so one page's projection overlaps the next
-    page's read; a page's bytes go once it is projected."""
+    """Each section's projected sum by (document ordinal, section_idx), its vectors read
+    from the copy with `copy`. PAGES_IN_FLIGHT pages are read or projected at once, so one
+    page's projection overlaps the next page's read; a page's bytes go once it is
+    projected."""
     sums: dict[tuple[int, int], nd.Floats] = {}
     adding = threading.Lock()  # a section split across pages is summed by one page at a time
 
     async def project(page: nd.VectorPage) -> None:
-        raw = await store.section_vectors_page(org, namespace, model=model, dim=dim, page=page)
+        raw = await store.section_vectors_page(
+            org, namespace, model=model, dim=dim, page=page, copy=copy
+        )
         await asyncio.to_thread(_add_page, sums, adding, page, raw, dim)
 
     await bounded_gather(nd.PAGES_IN_FLIGHT, (project(p) for p in pages))
