@@ -283,6 +283,9 @@ class _Src:
     async def reads_loom(self) -> bool:
         return self.on_loom
 
+    async def admitted_on_loom(self) -> bool:
+        return await self.reads_loom()
+
     async def repos(self):
         return [REPO]
 
