@@ -238,7 +238,8 @@ async def test_a_substitute_uses_the_canonicals_current_entities(
     asked = MemorySearchInput(
         org="o", namespace=HOME, agent="a", query="accounts/review", entity_type="account"
     )
-    scope = await type_check.settle(asked, [HOME])
+    resolved = await type_filter.resolve_each(asked.org, [HOME], str(asked.entity_type))
+    scope = await type_check.settle(asked, resolved)
     ctx = SimpleNamespace(input=asked, type_scope=scope, actual_work={})
     # The index trails an edit that added or removed the last account.
     world.ch.entities["canonical"] = [] if has_account else ["acme"]

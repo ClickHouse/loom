@@ -134,6 +134,7 @@ async def test_an_exact_key_uses_the_entities_of_the_unpublished_version(has_acc
     from types import SimpleNamespace
 
     from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app import type_filter
     from server.memory.app.retrieval import gap_leg
     from server.memory.app.search import type_check
     from server.memory.app.search.key_match import _run_key_match_pool
@@ -170,7 +171,8 @@ async def test_an_exact_key_uses_the_entities_of_the_unpublished_version(has_acc
         search_mode="semantic",
         top_k=1,
     )
-    scope = await type_check.settle(inp, [ns])
+    resolved = await type_filter.resolve_each(inp.org, [ns], str(inp.entity_type))
+    scope = await type_check.settle(inp, resolved)
     if not has_account:
         # A large type checks the rows after ranking, without narrowing the leg.
         scope.names[ns] = None
