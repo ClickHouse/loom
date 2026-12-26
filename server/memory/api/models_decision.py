@@ -220,11 +220,11 @@ class DecisionRecordOutput(AudienceEcho):
     # The people fields as stored, each with the basis the server set and each person's
     # address for you; a field not stored is left out, and `unlinked` names the persons
     # stored as a name alone. An email a Loom account holds verified, or a person address
-    # you can read, links the person, stored under the name of their person record; any
-    # other text is a name. A decision maker left out or naming the caller is `self`; a
-    # field a person sends from their own session is `reviewed`, one the `evidence` turns
-    # you can read state is `stated`, any other `asserted`. A basis sent in the request is
-    # never stored and is named in `ignored_args`.
+    # you can read, links the person, stored as sent; any other text is a name alone. A
+    # decision maker left out or naming the caller is `self`; a field a person sends from
+    # their own session is `reviewed`, one the `evidence` turns you can read state is
+    # `stated`, any other `asserted`. A basis sent in the request is never stored and is
+    # named in `ignored_args`.
     people: DecisionPeopleOut = Field(default_factory=DecisionPeopleOut)
     # Request fields not applied: `answered_via` when it was not stored as sent, and
     # `decision_maker_basis`, `owner_basis` or `due_basis`, which the server sets.

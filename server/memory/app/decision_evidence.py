@@ -23,8 +23,9 @@ document that is gone, withheld or holds no turn map support nothing and are nev
 back. A read that fails (a namespace's read check or a mirror's admission that could not
 run included), or a call that fails, is refused by the org's model-call switch, runs past
 `EVIDENCE_CHECK_TIMEOUT_S` or answers no readable reply, supports nothing either, and notes
-`decision_evidence: unread` in the answer's `degraded`; so does a deployment that makes no
-model call (`LOOM_LLM_PROVIDER=none`), which reads no reference.
+`decision_evidence: unread` in the answer's `degraded`. So does a check while model calls
+are off, for the deployment (`LOOM_LLM_PROVIDER=none`) or the org, or while the org's switch
+cannot be read: it reads no reference.
 """
 
 from __future__ import annotations
@@ -54,7 +55,7 @@ from server.knowledge.app import (
 )
 from server.knowledge.app.readable import readable_subset
 from server.knowledge.domain.discussion import TurnMap
-from server.llm.customer import ModelCallsDisabled
+from server.llm import customer
 from server.memory.api.models_decision import EvidenceRef
 from server.memory.app import read_receipts
 from server.memory.domain import decision_extract as dx
@@ -112,12 +113,13 @@ async def check(
 ) -> EvidenceVerdicts:
     """The fields of `fields` (name -> the value sent) that the turns `refs` name state.
     Never raises: a failed read or call supports nothing and is noted in `degraded`. With
-    model calls off for the deployment (LOOM_LLM_PROVIDER=none), nothing is read."""
+    model calls off for the deployment (LOOM_LLM_PROVIDER=none) or switched off for the
+    org, nothing is read; a switch that cannot be read fails the check."""
     if not refs or not fields:
         return EvidenceVerdicts()
-    if settings.llm_disabled():
-        return _unread("model calls are off for the deployment", calls_off=True)
     try:
+        if settings.llm_disabled() or await customer.switched_off(org):
+            return _unread("model calls are off", calls_off=True)
         found = await _windows(org, namespace, refs)
     except Exception as e:  # noqa: BLE001 — an unread reference leaves the fields asserted
         return _unread(e)
@@ -129,7 +131,7 @@ async def check(
     try:
         with private_work() if request_work.mirror_marked() else nullcontext():
             quotes = await _quotes(asked, [w.text for w in windows])
-    except ModelCallsDisabled:
+    except customer.ModelCallsDisabled:
         return _unread("the org's model calls are switched off", calls_off=True)
     except Exception as e:  # noqa: BLE001 — a failed check leaves the fields asserted
         return _unread(e)
@@ -161,7 +163,9 @@ def _note_reads(namespace: str, heads: Sequence[_Head]) -> None:
 
 def _unread(reason: BaseException | str, *, calls_off: bool = False) -> EvidenceVerdicts:
     why = reason if isinstance(reason, str) else type(reason).__name__
-    log.warning("decision.record: evidence not checked: %s", why)
+    # Model calls switched off are configured so, not a fault to warn of at every call.
+    level = logging.DEBUG if calls_off else logging.WARNING
+    log.log(level, "decision.record: evidence not checked: %s", why)
     # The note names no reason: the answer says only that the evidence went unread.
     degradations.partial("decision_evidence", "unread")
     return EvidenceVerdicts(unread=True, calls_off=calls_off)

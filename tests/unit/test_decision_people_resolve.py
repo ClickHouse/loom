@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from server.memory.app import decision_people_resolve as resolve
-from server.memory.app import entity_read, person_identity
+from server.memory.app import person_identity
 from server.memory.domain.decision_people import People, PeopleAddresses, PersonRef, unlinked
 from server.memory.domain.person_identity import PERSON_KEYS_MAX, PersonIdentity
 from server.observability import degradations
@@ -23,10 +23,9 @@ ORG = "acme"
 @pytest.fixture
 def directory(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """The person identity reads: `verified` maps an email an account holds verified to its
-    keys, `records` a person address the caller reads to its keys, `names` a person
-    address to its record's display names; `asked` keeps every lookup made, `fail` makes
-    each raise."""
-    state = SimpleNamespace(verified={}, records={}, names={}, asked=[], fail=None, pages=[])
+    keys, `records` a person address the caller reads to its keys; `asked` keeps every
+    lookup made, `fail` makes each raise."""
+    state = SimpleNamespace(verified={}, records={}, asked=[], fail=None, pages=[])
 
     async def identify_principal(org: str, subject: str, **_: Any) -> PersonIdentity:
         state.asked.append(("email", subject))
@@ -47,18 +46,9 @@ def directory(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
             raise state.fail
         return [f"entity:person/{i.keys[0]}" if i.keys[0] != "shared" else None for i in identities]
 
-    async def served_records(org: str, found: Sequence[str]) -> dict[str, Any]:
-        state.asked += [("record", a) for a in found]
-        return {
-            a: SimpleNamespace(record=SimpleNamespace(names=state.names[a]))
-            for a in found
-            if a in state.names
-        }
-
     monkeypatch.setattr(person_identity, "identify_principal", identify_principal)
     monkeypatch.setattr(person_identity, "keys_of_address", keys_of_address)
     monkeypatch.setattr(person_identity, "addresses", addresses)
-    monkeypatch.setattr(entity_read, "served_records", served_records)
     return state
 
 
@@ -70,39 +60,18 @@ def _identify(*values: str) -> tuple[dict[str, PersonRef], list[str]]:
     return asyncio.run(run())
 
 
-def test_an_email_an_account_holds_verified_is_keyed_under_the_person_s_name(directory) -> None:
-    """Fails when a verified email is stored as the name, where the person's record the
-    caller reads names them."""
+def test_an_email_an_account_holds_verified_is_keyed(directory) -> None:
     directory.verified = {"ana@example.com": ("k1", "k2")}
-    directory.names = {"entity:person/k1": ("Ana Ruiz", "A. Ruiz")}
     refs, notes = _identify("ana@example.com")
-    assert refs == {"ana@example.com": PersonRef("Ana Ruiz", ("k1", "k2"))}
-    assert directory.pages == [[("k1", "k2")]]
-    assert directory.asked == [("email", "ana@example.com"), ("record", "entity:person/k1")]
-    assert notes == []
+    assert refs == {"ana@example.com": PersonRef("ana@example.com", ("k1", "k2"))}
+    assert directory.asked == [("email", "ana@example.com")] and notes == []
 
 
-def test_a_person_address_the_caller_reads_is_keyed_under_the_person_s_name(directory) -> None:
+def test_a_person_address_the_caller_reads_is_keyed(directory) -> None:
     directory.records = {"entity:person/ana": ("k1",)}
-    directory.names = {"entity:person/ana": ("Ana Ruiz",)}
     refs, _ = _identify("entity:person/ana")
-    assert refs == {"entity:person/ana": PersonRef("Ana Ruiz", ("k1",))}
-    assert sorted(directory.asked) == [
-        ("address", "entity:person/ana"),
-        ("record", "entity:person/ana"),
-    ]
-
-
-def test_a_keyed_person_no_readable_record_names_keeps_the_value_sent(directory) -> None:
-    directory.verified = {"ana@example.com": ("k1",)}
-    directory.records = {"entity:person/bob": ("k2",)}
-    directory.names = {"entity:person/bob": ()}
-    refs, notes = _identify("ana@example.com", "entity:person/bob")
-    assert refs == {
-        "ana@example.com": PersonRef("ana@example.com", ("k1",)),
-        "entity:person/bob": PersonRef("entity:person/bob", ("k2",)),
-    }
-    assert notes == []
+    assert refs["entity:person/ana"].keys == ("k1",)
+    assert directory.asked == [("address", "entity:person/ana")]
 
 
 def test_what_names_no_person_verifiably_stays_a_name_and_is_unlinked(directory) -> None:
@@ -117,9 +86,7 @@ def test_what_names_no_person_verifiably_stays_a_name_and_is_unlinked(directory)
     assert sorted(directory.asked) == [
         ("address", "entity:person/hidden"),
         ("email", "bob@example.com"),
-        ("record", "entity:person/hidden"),
     ]
-    assert directory.pages == []
     people = People(decision_maker=refs["Ana Ruiz"], owner=refs["bob@example.com"])
     assert unlinked(people) == ["decision_maker", "owner"] and notes == []
     keyed = People(decision_maker=PersonRef("Ana", ("k1",)), owner=PersonRef("team", group="g"))

@@ -801,13 +801,11 @@ async def _people(
     `next` sentence for evidence that went unread ('' for none); None while a live server
     would drop them, when the call sends none (503 `rollout_incomplete` for one that sends
     `owner`, `due` or `evidence`). `payload` is the record before its people fields, its
-    `decision_maker` the one stored, which is `self` when `maker_is_writer`. A decision
-    maker or owner the call sent is stored with the person keys of the person it names
-    verifiably, under that person's display name (`decision_people_resolve.identify_sent`),
-    else as a name; a `decision_maker` of '' stores none. The evidence is checked for the
-    names stored, a linked person's rather than the email or address sent, and before a
-    model is sent it, the record's fields as stored pass the blacklist the row write
-    applies, so a refused call pays for no model call."""
+    `decision_maker` the one stored, which is `self` when `maker_is_writer`. Before a model
+    is sent the evidence, the record's fields with the owner pass the blacklist the row
+    write applies, so a refused call pays for no model call. A decision maker or owner the
+    call sent is stored as sent, with the person keys of the person it names verifiably
+    (`decision_people_resolve.identify_sent`); a `decision_maker` of '' stores none."""
     maker: str = payload["decision_maker"]
     owner = input.owner.strip()
     if not await decision_gates.people_ready():
@@ -815,26 +813,23 @@ async def _people(
             raise machines.rollout_refusal()
         return None, ""
     person = is_primary_session(current_auth())
-    refs = await decision_people_resolve.identify_sent(
-        input.org, [input.decision_maker.strip(), owner]
-    )
-    maker_ref = (refs.get(maker) or PersonRef(maker[:NAME_CHARS])) if maker else None
-    owner_ref = refs[owner] if owner else None
-    names = {
-        "decision_maker": maker_ref.name if maker_ref else "",
-        "owner": owner_ref.name if owner_ref else "",
+    # A decision maker not the writer is the one sent; the writer is `self` however sent.
+    sent: dict[str, str | date] = {
+        "decision_maker": "" if maker_is_writer else maker,
+        "owner": owner,
     }
-    # The fields the call sends, as stored; the writer as decision maker is `self` however
-    # sent.
-    sent: dict[str, str | date] = {**names, "due": input.due or ""}
-    if maker_is_writer:
-        sent["decision_maker"] = ""
+    if input.due is not None:
+        sent["due"] = input.due
     asked = {name: value for name, value in sent.items() if value}
     verdicts = decision_evidence.EvidenceVerdicts()
     if input.evidence and asked and not person:
-        fields = svc.blacklist_fields({**payload, **names})
+        fields = svc.blacklist_fields({**payload, "owner": owner})
         await check_blacklist(input.org, input.namespace, "\n".join(fields))
         verdicts = await decision_evidence.check(input.org, input.namespace, input.evidence, asked)
+    # Only a maker the call sent is looked up, not the calling agent or a maker the server
+    # proved (an in-session answer's).
+    sent_maker = maker if maker == input.decision_maker.strip() else ""
+    refs = await decision_people_resolve.identify_sent(input.org, [sent_maker, owner])
 
     def basis(field: str) -> Basis | None:
         return record_basis(
@@ -846,9 +841,9 @@ async def _people(
         )
 
     people = People(
-        decision_maker=maker_ref,
+        decision_maker=(refs.get(maker) or PersonRef(maker[:NAME_CHARS])) if maker else None,
         decision_maker_basis=basis("decision_maker") if maker else None,
-        owner=owner_ref,
+        owner=refs[owner] if owner else None,
         owner_basis=basis("owner"),
         due=input.due,
         due_basis=basis("due"),
