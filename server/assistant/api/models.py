@@ -22,6 +22,7 @@ from server.assistant.domain.fitting import Speaker, default_speaker
 from server.assistant.domain.limits import (
     MAX_HISTORY,
     MAX_MESSAGE_CHARS,
+    MAX_NAME_CHARS,
     TURN_KEY_MAX,
     TURN_KEY_PATTERN,
 )
@@ -35,6 +36,17 @@ from server.operations.arguments import PerItemInput
 
 # What one request carries: the chat route holds its messages to the same bounds.
 
+# A message's speaker label, which a chat route message carries as well.
+MessageSpeaker = Annotated[
+    Speaker | None,
+    Field(
+        description=(
+            "Who said it, an untrusted label: asker (the default for user), person, bot, "
+            "or assistant (the default and only value for assistant)."
+        )
+    ),
+]
+
 
 class AssistantMessage(BaseModel):
     role: Literal["user", "assistant"] = Field(
@@ -47,19 +59,14 @@ class AssistantMessage(BaseModel):
     )
     name: str = Field(
         default="",
-        max_length=64,
+        max_length=MAX_NAME_CHARS,
         description=(
-            "A display name for who said it, at most 64 characters: an untrusted label the "
-            "model sees inside the history fence, never identity or authority; '' for none."
+            f"A display name for who said it, at most {MAX_NAME_CHARS} characters: an untrusted "
+            "label the model sees inside the history fence, never identity or authority; '' "
+            "for none."
         ),
     )
-    speaker: Speaker | None = Field(
-        default=None,
-        description=(
-            "Who said it, an untrusted label: asker (the default for user), person, bot, "
-            "or assistant (the default and only value for assistant)."
-        ),
-    )
+    speaker: MessageSpeaker = None
 
     @model_validator(mode="after")
     def _speaker_fits_role(self) -> Self:
@@ -447,10 +454,7 @@ class AssistantCompletion(BaseModel):
     )
     feedback_recorded: bool = Field(
         default=False,
-        description=(
-            "Whether the answer's record was stored, so assistant.feedback.submit can label "
-            "its run."
-        ),
+        description="Whether the answer's record was stored, so its run takes a label.",
     )
     feedback_note_chars: int = Field(
         default=0,

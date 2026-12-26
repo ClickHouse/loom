@@ -282,7 +282,7 @@
       "title": "AssistantAskInput",
       "type": "object"
     },
-    "maturity": "experimental",
+    "maturity": "stable",
     "name": "assistant.ask",
     "output": {
       "$defs": {
@@ -653,7 +653,7 @@
             },
             "feedback_recorded": {
               "default": false,
-              "description": "Whether the answer's record was stored, so assistant.feedback.submit can label its run.",
+              "description": "Whether the answer's record was stored, so its run takes a label.",
               "title": "Feedback Recorded",
               "type": "boolean"
             },
