@@ -8,9 +8,9 @@
 `paths QUESTION` asks `code.search` for the first five distinct files among its
 first eight hits. It prints one repository-relative path per line in rank order.
 Run it in a checkout with an indexed origin or name a repository with `--namespace`.
-It never falls back to another repository. No hits or an abstention means no
-paths and exit 4. Check standard error for incomplete results, uncertain matches
-or a stale index. Use `--json` for the search answer and its trace.
+It refuses the default namespace (`-`). No hits or an abstention means no paths
+and exit 4. Check standard error for incomplete results, uncertain matches or
+a failing or stale index. Use `--json` for the search answer and its trace.
 
 `def NAME` asks `code.symbol` for the definitions of NAME, at most 10 and without their
 source, and prints each as `path:line  name(parameters)`. `callers NAME` asks
@@ -26,10 +26,10 @@ qualified name, or the `path:line` of a line inside the definition. `outline PAT
 In a checkout the repository is the one its origin names, and PATH is read from the
 current directory, as is the path of a `path:line` that is a file there. `--namespace`
 names the repository by its code namespace instead, and a path is then the file's path in
-it. Outside a checkout, and in one without an origin, the server reads its default
-repository, and refuses the request when it has none. In a checkout whose repository the
-server does not index, or could not look up, the default answers too, a path is then the
-file's path in it, and standard error says so.
+it. Only `def`, `callers` and `outline` can use the server's default repository.
+They use it outside a checkout or in one without an origin. If the server cannot
+find the checkout's repository in its index, these three commands use the default
+too and say so on standard error. Without a default the server refuses those calls.
 
 Every line is of the commit the server indexed, the line of a `path:line` too. In a
 checkout that holds that commit, standard error names the printed files, and the file of
@@ -296,6 +296,8 @@ def _paths(answer: Mapping[str, Any], _target: str) -> tuple[list[str], list[str
     if (answer.get("coverage") or {}).get("complete") is False:
         notes.append("incomplete search coverage")
     state = answer.get("as_of") or {}
+    if state.get("failing_tiers"):
+        notes.append("an index tier is failing (see --json)")
     if state.get("stale") or state.get("status") != "fresh" or not state.get("commit"):
         status = "stale" if state.get("stale") else state.get("status") or "unknown"
         notes.append(
@@ -465,7 +467,7 @@ async def _run(args: argparse.Namespace, base_url: str | None) -> int:
             print(f"loom lookup: not signed in; {hint}, or pass --org", file=sys.stderr)
             return 2
         source = await _source(agent, args.namespace)
-        if args.lookup == "paths" and not source.namespace.strip():
+        if args.lookup == "paths" and source.namespace.strip() in ("", "-"):
             print("loom lookup paths: name an indexed repository with --namespace", file=sys.stderr)
             return 2
         if source.checkout is not None and args.lookup != "paths":

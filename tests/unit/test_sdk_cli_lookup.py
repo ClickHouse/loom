@@ -774,3 +774,18 @@ def test_paths_rejects_a_checkout_link_to_another_tree(wired, capsys, checkout):
     server.repos = {"repos": [_row(_head(checkout))]}
     code, out, err = _here(capsys, "paths", "parser")
     assert code == 1 and not out and err
+
+
+@pytest.mark.parametrize("namespace", ["-", " - ", " "])
+def test_paths_refuses_the_default_namespace_before_search(wired, capsys, namespace):
+    server = wired(_search("other.py"))
+    code, out, err = _here(capsys, "paths", "parser", "--org", "acme", "--namespace", namespace)
+    assert code == 2 and not out and "--namespace" in err
+    assert not server.sent
+
+
+def test_paths_warns_of_a_failing_tier_even_when_the_head_is_fresh(wired, capsys):
+    state = {"status": "fresh", "commit": "a" * 40, "failing_tiers": [{"tier": "fetch"}]}
+    wired(_search("src/a.py", as_of=state))
+    code, out, err = _run(capsys, "paths", "parser")
+    assert code == 0 and out == "src/a.py\n" and "tier" in err and "--json" in err
