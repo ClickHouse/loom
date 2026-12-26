@@ -16328,7 +16328,7 @@ var operationPolicies = map[string]operationPolicy{
 	"assistant.ask":                          {idempotent: false, readOnly: false, replays: false},
 	"assistant.feedback.close":               {idempotent: true, readOnly: false, replays: true},
 	"assistant.feedback.list":                {idempotent: true, readOnly: false, replays: false},
-	"assistant.feedback.submit":              {idempotent: true, readOnly: false, replays: true},
+	"assistant.feedback.submit":              {idempotent: true, readOnly: false, replays: false},
 	"audit.list":                             {idempotent: true, readOnly: true, replays: true},
 	"audit.reads":                            {idempotent: true, readOnly: true, replays: true},
 	"blacklist.add":                          {idempotent: true, readOnly: false, replays: true},
