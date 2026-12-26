@@ -533,6 +533,51 @@ def test_a_refused_subject_on_a_branch_name_is_the_op_gates_refusal_over_http(
     assert probe["authz"] == [] and probe["ran"] == []
 
 
+@pytest.mark.parametrize("status", [503, 404])
+def test_a_read_check_that_raises_on_a_branch_name_is_ledgered_and_answered_over_mcp(
+    probe: dict[str, Any], monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    """The gate's read check raises a Loom error while the branch's namespaces are read,
+    which `gates.may_read` passes on. Fails when it leaves the tool call as a raise, which
+    answers the HTTP request with no JSON-RPC frame: a 5xx is the error a gate's 503 gets
+    and a 4xx a tool error, each with one row, and neither the gate nor the handler
+    runs."""
+    from server.auth import authz
+    from server.core.errors import BackendUnavailableError, LoomServerError, NotFoundError
+    from server.transport.mcp_config import TOOL_EXEC_FAILED
+
+    raised: LoomServerError = (
+        BackendUnavailableError("the grants could not be read", retryable=True)
+        if status == 503
+        else NotFoundError("no such row")
+    )
+
+    async def unread(*_a: Any, **_k: Any) -> None:
+        raise raised
+
+    monkeypatch.setattr(gates, "may_read", GATE_MAY_READ)
+    monkeypatch.setattr(authz, "check_authorized", unread)
+    rows = _ledger_rows(probe, monkeypatch)
+    params = {"name": TOOL, "arguments": {"org": ORG, "namespace": "kj@26.7"}}
+    out = asyncio.run(mcp_call._call_tool(1, params, auth=probe["tokens"]["alice"]))
+    by = "server" if status == 503 else "client"
+    assert [(e.transport, e.operation, e.error_code, e.status_class) for e in rows] == [
+        ("mcp", "code.test_branch_probe", raised.code, by)
+    ]
+    assert probe["authz"] == [] and probe["ran"] == []
+    if status == 404:
+        result = out["result"]
+        assert result["isError"] and result["structuredContent"]["code"] == raised.code
+        return
+    assert "result" not in out, out
+    error = out["error"]
+    assert error["code"] == TOOL_EXEC_FAILED
+    assert error["message"].startswith("code.test_branch_probe did not run. BACKEND_UNAVAILABLE")
+    data = error["data"]
+    assert (data["code"], data["status"]) == ("BACKEND_UNAVAILABLE", 503)
+    assert data["op"] == "code.test_branch_probe"
+
+
 def test_a_name_that_is_no_branch_form_reaches_the_gate_as_given(probe: dict[str, Any]) -> None:
     for name in ("code-kj", "nosuch@master"):
         _http(probe, "alice", name)

@@ -377,7 +377,8 @@ and [tool design guidance](https://www.anthropic.com/research/writing-tools-for-
 `mcp_outcome.py`) runs these phases in order:
 
 1. **Resolve the tool** (`_resolve_tool`). An unknown or hidden tool is an `isError`
-   result; a hidden one says what to use instead.
+   result; a hidden one says what to use instead. `loom_activate` is answered here with
+   the primer; a read its primer makes that fails is a JSON-RPC error.
 2. **Session protection** (`_session_content_refusal`). A call that carries session
    content, by its op or by a field it fills, passes
    [the session rule](document-sources.md#the-session-rule) before the caller is bound:
@@ -422,10 +423,13 @@ and [tool design guidance](https://www.anthropic.com/research/writing-tools-for-
 8. **Idempotency key.** A tool whose op is not read-only and not declared `replays=False`
    takes `_idempotency_key` (or `idempotency_key`) in its arguments, popped before
    validation; the replay gate ignores the key on any other op.
-9. **Arguments** (`_validated_input`). The misspelled-argument refusal, then validation. A
-   failure is an `isError` result with the field errors, the likely intended field for
-   each unknown key, the op's arguments and an example call (`arg_feedback.py`), in which
-   a credential argument's string, array or object reads `…`
+9. **Arguments** (`_named_input`, `_validated_input`). A code op's `<repository>@<branch>`
+   namespace is resolved first: `UNKNOWN_BRANCH`, and `AUTH_INSUFFICIENT` when the read
+   check could not run, are `isError` results; a read the check needs that does not answer
+   is a JSON-RPC error. Then the misspelled-argument refusal, then validation. A failure
+   is an `isError` result with the field errors, the likely intended field for each
+   unknown key, the op's arguments and an example call (`arg_feedback.py`), in which a
+   credential argument's string, array or object reads `…`
    ([wrong arguments](../reference/mcp.md#errors)).
 10. **Audience** (`_call_reach`). The shared gate resolves the call's `audience` argument,
     else the token's claim

@@ -17,10 +17,8 @@ from server.auth.fanout import knowledge_search_reads_collections
 from server.code.app.source import resolve_code_source, unbound_connection
 from server.code.domain.scope import set_code_scope
 from server.core.errors import (
-    ORG_REFUSED,
     LoomServerError,
     UnknownBranchError,
-    WrongCellError,
     classified,
     unverified_class,
 )
@@ -687,18 +685,13 @@ async def _screen_tool_call(
             tool_name, auth, error_code=ROLE_REFUSAL_CODE, org=target_org, consumer=consumer
         )
         return _ok(req.get("id"), await forbidden_result(op, e, auth, target_org, req_ns))
-    except (WrongCellError, *ORG_REFUSED) as e:
-        # Another cell's org, or one the org registry refuses, as a tool result: escaping,
-        # it would answer a bare HTTP error with no JSON-RPC frame and lose the batch's
-        # other answers.
-        from server.transport.mcp_refusals import refusal_result
-
-        _ledger_refusal(tool_name, auth, error_code=e.code, org=target_org, consumer=consumer)
-        return _ok(req.get("id"), refusal_result(e))
     except LoomServerError as e:
         # A read the check could not make past its cache (a 503): counted against the
         # server, then answered as the error a gate's 503 gets, so a batch keeps its other
-        # answers. A tool that is no op is named by the method, never by the caller's text.
+        # answers. A 4xx (another cell's org, one the org registry refuses) is the caller's
+        # to fix, and a tool error. Escaping, either would answer a bare HTTP error with no
+        # JSON-RPC frame. A tool that is no op is named by the method, never by the
+        # caller's text.
         from server.transport.mcp_call import gate_answer
 
         _ledger_refusal(tool_name, auth, error_code=e.code, org=target_org, consumer=consumer)

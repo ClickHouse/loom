@@ -43,13 +43,12 @@ from server.core.errors import (
     RateLimitedError,
     ReplyBudgetTooSmallError,
     SessionProtectionRequiredError,
-    UnknownBranchError,
     WrongCellError,
     unverified_class,
 )
 from server.core.errors import ValidationError as LoomValidationError
 from server.core.listed_names import quoted_name, shown_name
-from server.core.logging_config import log_value
+from server.core.logging_config import log_value, request_id_var
 from server.core.naming import named, present
 from server.core.nesting import MAX_NESTING, nests_past
 from server.core.read_envelope import Applied
@@ -773,10 +772,10 @@ def gate_unavailable(req_id: Any, op_name: str, error: LoomServerError) -> dict[
 
 
 def gate_answer(req_id: Any, op_name: str, error: LoomServerError) -> dict[str, Any]:
-    """The answer to an error a gate raised before the handler ran, once its row is
-    written: a 4xx is the caller's tool error, a 5xx the error `gate_unavailable` builds.
-    Returned, never raised: a raise answers the HTTP request with no JSON-RPC frame, and a
-    batch loses its other answers."""
+    """The answer to an error a gate raised before the handler ran, once the row its
+    refusal leaves is written: a 4xx is the caller's tool error, a 5xx the error
+    `gate_unavailable` builds. Returned, never raised: a raise answers the HTTP request
+    with no JSON-RPC frame, and a batch loses its other answers."""
     if error.status_code < 500:
         return _ok(req_id, refusal_result(error))
     return gate_unavailable(req_id, op_name, error)
@@ -799,13 +798,13 @@ async def _address_private(
 async def _session_content_refusal(
     req_id: Any, op: Operation, auth: Any, arguments: dict[str, Any]
 ) -> dict[str, Any] | None:
-    """Refuse session content before identity, validation, replay or implicit writes."""
+    """Refuse session content before identity, validation, replay or implicit writes:
+    SESSION_PROTECTION_REQUIRED as a tool result, a protection state that cannot be
+    confirmed as the error a gate's 503 gets. Neither leaves a ledger row."""
     try:
         await gates.session_content(op, auth, arguments)
-    except SessionProtectionRequiredError as error:
-        return _ok(req_id, refusal_result(error))
-    except BackendUnavailableError as error:
-        return gate_unavailable(req_id, op.name, error)
+    except (SessionProtectionRequiredError, BackendUnavailableError) as error:
+        return gate_answer(req_id, op.name, error)
     return None
 
 
@@ -1097,8 +1096,8 @@ async def _resolve_tool(
     allow_hidden: bool = False,
 ) -> Operation | dict[str, Any]:
     """The tool resolution of `_call_tool`: the tool name → its registry op, or the
-    whole JSON-RPC response when the call ends here (`loom_activate` ran,
-    or the tool is unknown / hidden)."""
+    whole JSON-RPC response when the call ends here (`loom_activate` ran, or a read its
+    primer makes failed, or the tool is unknown / hidden)."""
     # loom_activate is answered before the registry lookup (it is no op); it
     # still emits observability so its calls aren't invisible. It serves the primer the
     # `loom` prompt does, so it refuses an audience-bound token as the prompt does. Its
@@ -1111,7 +1110,20 @@ async def _resolve_tool(
         # (`_bind_caller_identity`): they name the token's, as the `loom` prompt's do.
         bind_current_consumer(None, auth)
         op_name = ACTIVATE_WITHOUT_PROFILE_OP if profile_withheld(auth) else "loom_activate"
-        primer = await _render_primer_and_emit(auth, client_name, op_name, toolset, schema_profile)
+        try:
+            primer = await _render_primer_and_emit(
+                auth, client_name, op_name, toolset, schema_profile
+            )
+        except LoomServerError as e:
+            # A read the primer makes failed (the caller's defaults past the grant cache's
+            # stale window, a 503): ledgered in the token's org under the name the primer's
+            # own row has and the request id its statements carry, then answered as the
+            # error a gate's 503 gets, which names the tool, so a batch keeps its other
+            # answers. A 4xx is the caller's to fix, and a tool error.
+            emit_token_refusal(
+                op_name, auth, error_code=e.code, request_id=request_id_var.get() or ""
+            )
+            return gate_answer(req_id, name, e)
         return _ok(
             req_id,
             {
@@ -1174,15 +1186,13 @@ async def _another_cells_org(
         emit_token_refusal(op.name, auth, error_code=gates.ROLE_REFUSAL_CODE, org=org)
         ns = present(arguments.get("namespace"))
         return _ok(req_id, await forbidden_result(op, e, auth, org, ns))
-    except (WrongCellError, *ORG_REFUSED, LoomValidationError) as e:
-        # The caller's to fix. The identity is not bound yet: the row names the org, which
-        # the ledger blanks with the rest of the tuple (`events.for_this_cell`).
-        emit_token_refusal(op.name, auth, error_code=e.code, org=org)
-        return _ok(req_id, refusal_result(e))
     except LoomServerError as e:
         # The cell could not tell (a 503): counted against the server, and answered as the
-        # error a gate's 503 gets, so a batch keeps its other answers. A 4xx no arm above
-        # names is the caller's to fix, and a tool error.
+        # error a gate's 503 gets, so a batch keeps its other answers. A 4xx (another
+        # cell's org, one the registry refuses, a new org's name past its limit) is the
+        # caller's to fix, and a tool error. The identity is not bound yet: the row names
+        # the org, which the ledger blanks with the rest of the tuple
+        # (`events.for_this_cell`).
         failed = e.status_code >= 500
         emit_token_refusal(op.name, auth, error_code=e.code, org=org, server_fault=failed)
         return gate_answer(req_id, op.name, e)
@@ -1485,12 +1495,10 @@ async def _named_input(
     `arguments`, as the screen writes it, so the ledger and admission rows name the
     namespace the call runs on. Returns the input model, or the refusal response:
     UNKNOWN_BRANCH for a branch the caller cannot read, the gate's refusal
-    (`_authorize_call`) when a read check could not run, else `_validated_input`'s."""
+    (`_authorize_call`) when a read check could not run, the error a gate's 503 gets
+    when the check raised one (`gate_answer`), else `_validated_input`'s."""
     try:
         named = await gates.with_branch_name(op, arguments, auth)
-    except UnknownBranchError as e:
-        _emit_refused(op.name, arguments, error_code=e.code, request_id=request_id, error=e)
-        return _ok(req_id, refusal_result(e))
     except PermissionError as e:
         _emit_refused(
             op.name, arguments, error_code=gates.ROLE_REFUSAL_CODE, request_id=request_id, error=e
@@ -1498,6 +1506,13 @@ async def _named_input(
         org = gates.resolve_org(op, arguments.get("org"), auth)
         ns = str(arguments.get("namespace") or "")
         return _ok(req_id, await forbidden_result(op, e, auth, org, ns))
+    except LoomServerError as e:
+        # UNKNOWN_BRANCH, or any other 4xx the read check raises, is the caller's to fix
+        # and a tool error. A read the check could not make past its cache (a 503) is
+        # counted against the server, then answered as the error a gate's 503 gets, so a
+        # batch keeps its other answers.
+        _emit_refused(op.name, arguments, error_code=e.code, request_id=request_id, error=e)
+        return gate_answer(req_id, op.name, e)
     if named is not arguments:
         arguments["namespace"] = named["namespace"]
     return _validated_input(
@@ -1744,8 +1759,9 @@ async def _authorize_call(
         _emit_refused(op.name, arguments, error_code=e.code, request_id=request_id)
         return _ok(req_id, refusal_result(e))
     except LoomServerError as e:
-        # A read the gate could not make past its cache (a 503): counted
-        # against the server, then answered as the error a gate's 503 gets.
+        # A read the gate could not make past its cache (a 503): counted against the
+        # server, then answered as the error a gate's 503 gets, so a batch keeps its other
+        # answers. A 4xx no arm above names is the caller's to fix, and a tool error.
         _emit_refused(op.name, arguments, error_code=e.code, request_id=request_id, error=e)
         return gate_answer(req_id, op.name, e)
     if (wildcard := gates.wildcard_refusal(op, target)) is not None:
@@ -1962,7 +1978,5 @@ async def _bot_cost_refusal(call: _AdmittedCall) -> dict[str, Any] | None:
         await gates.bot_cost(call.auth, call.target)
     except (RateLimitedError, BackendUnavailableError) as e:
         _emit_refused(call.op.name, call.arguments, error_code=e.code, request_id=call.request_id)
-        if isinstance(e, RateLimitedError):
-            return _ok(call.req_id, refusal_result(e))
-        return gate_unavailable(call.req_id, call.op.name, e)
+        return gate_answer(call.req_id, call.op.name, e)
     return None
