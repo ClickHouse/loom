@@ -951,9 +951,10 @@ under 2.6 s of the search's deadline: the pointers then come without it. Such a 
 has the bound `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` (6 s) for its pointers on every server,
 which a repository lookup that is not cached can pass by up to 1.5 s on a slow server,
 and the pick is a model call of two to three seconds where the server names a model. The
-plugin has no switch for the pick: the server's pick model is the one switch. The pick
-was measured on public repositories a model may know, so its gain on private code is
-unconfirmed ([hooks](hooks/HOOKS.md)).
+plugin has no switch for the pick alone: `LOOM_PROMPT_PLAN=compact` asks for none, and
+otherwise the server's pick model is the one switch. The pick was measured on public
+repositories a model may know, so its gain on private code is unconfirmed
+([hooks](hooks/HOOKS.md)).
 
 #### Why a memory no longer appears at session start
 

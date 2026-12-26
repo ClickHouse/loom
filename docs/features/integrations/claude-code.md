@@ -2303,11 +2303,16 @@ Read one in full with loom_memory_get (namespace and key are in the brackets).
   source line. For a Codex patch, only added or modified files in the tool's
   success message qualify.
   A private file under the temporary directory keeps the paths, file metadata,
-  timestamps, read ranges and hashes of the call and scope. It holds no source or
+  timestamps and a hash of the scope. Under Claude Code it also keeps the ranges
+  read and a hash of each call; under Codex it keeps those only with
+  `LOOM_PROMPT_OVERLAP=on` or `LOOM_PROMPT_REUSE=on`. It holds no source or
   command output. Entries expire after ten minutes and stop matching after an
   edit or change of checkout, revision, server, namespace or token. Off-record
   calls leave earlier hints alone. A session start, compaction or session end
-  clears the list.
+  clears the list. With `LOOM_PROMPT_REUSE=on`, a `Read`, or in Codex a `cat` or
+  `sed`, clears the earlier entries too when it failed, left no range to keep or
+  read no source file the indexed commit holds: a cut `Read` result or one of
+  more than 2,000 lines leaves no range.
   For a bare edit request such as `Fix src/cart.py:80`, the hook can skip its
   automatic location lookup when the previous turn's last tool result, an
   inline `Read`, contains that line. It checks the numbered range against the
@@ -2674,10 +2679,12 @@ with no sentence leaves the block as it is: a `medium` answer, a model that coul
 a call the server skipped, cut or lost, and a server that sends none. The hook prints a
 sentence of at most 600 characters, the most the server serves, and drops a longer one.
 
-- **The server names the model, and is the one switch.** Set
-  `LOOM_CODE_SEARCH_PICK_MODEL` to the provider's smallest model. A server without it
-  makes no pick and says no word, and a bug report gets the pointers any other prompt
-  would, in the search's own time. The plugin has no option for the pick.
+- **The server names the model, and outside `LOOM_PROMPT_PLAN=compact` is the one
+  switch.** Set `LOOM_CODE_SEARCH_PICK_MODEL` to the provider's smallest model. A
+  server without it makes no pick and says no word, and a bug report gets the
+  pointers any other prompt would, in the search's own time. The plugin has no option
+  for the pick alone: under `LOOM_PROMPT_PLAN=compact` no search asks for it
+  ([compact code pointers](#what-a-prompt-gets)).
 - **A bug report's bound is 6 s.** It is `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` on every
   server, where other prompts have 2.5 s. A bug report here is a prompt the hook
   searches for: a named question asks for no pick and keeps
