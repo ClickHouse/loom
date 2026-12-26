@@ -440,9 +440,9 @@ names them. A writer whose delete is refused learns that a namespace admin prese
 document, and nothing about the matter. A caller whose request is narrowed to an audience
 learns the same and no more, an admin included. A hold's answers name a document by its
 address and, where the request reads every [field class](sharing.md#field-classes) of the
-hold's namespace, by its title; elsewhere each document target's `title` and each `title`
-of the document list reads `masked`, and every count, state and address is answered as to
-any admin.
+hold's namespace, by its title; elsewhere a titled document's `title` reads `masked`, in
+the targets and in the document list, and every count, state and address is answered as
+to any admin.
 
 `knowledge.legal_hold.list` with `namespaces: ["*"]` lists the holds of every namespace of
 the org that the caller may read. It needs an org admin signed in itself or a platform

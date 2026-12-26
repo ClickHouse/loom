@@ -1132,8 +1132,9 @@ async def test_a_stored_hold_answers_with_its_titles_masked_when_the_classes_can
     world: HoldsWorld, placing: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a read or a dry run of a hold answers while the field classes of its
-    namespace cannot be read; or when a place that stored its hold is refused for them,
-    names a document's title, or leaves `degraded` without `field_classes_unread`."""
+    namespace cannot be read; or when a place, an update or a release that stored its
+    change is refused for them, names a document's title, or leaves `degraded` without
+    `field_classes_unread`."""
     world.doc(ONE, title="Call with ci@git.example")
     world.seed(7, ("document", ONE))
 
@@ -1165,6 +1166,26 @@ async def test_a_stored_hold_answers_with_its_titles_masked_when_the_classes_can
     assert "ci@git.example" not in out.model_dump_json()
     assert [(w["hold_no"], w["state"]) for w in world.writes] == [(8, "active")]
     assert any("field_classes_unread" in note for note in degradations.current())
+
+    # An update and a release that stored their change answer as the place does; each
+    # starts from an empty note list, so the note it reads is its own.
+    degradations.begin()
+    changed = await legal_holds.handle_knowledge_legal_hold_update(
+        KnowledgeLegalHoldUpdateInput(**_H7, reason="Matter 2026-15")
+    )
+    assert changed.changed and [t.title for t in changed.hold.targets] == [MASKED]
+    assert any("field_classes_unread" in note for note in degradations.current())
+    degradations.begin()
+    released = await legal_holds.handle_knowledge_legal_hold_release(
+        KnowledgeLegalHoldReleaseInput(**_H7)
+    )
+    assert released.released and [t.title for t in released.hold.targets] == [MASKED]
+    assert any("field_classes_unread" in note for note in degradations.current())
+    assert [(w["hold_no"], w["state"]) for w in world.writes] == [
+        (8, "active"),
+        (7, "active"),
+        (7, "released"),
+    ]
 
 
 def test_a_marked_hold_is_released_scrubbed(corpus: HoldsWorld) -> None:

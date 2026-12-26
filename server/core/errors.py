@@ -2626,8 +2626,8 @@ class BackendUnavailableError(LoomServerError):
     served: the items' texts read `masked` whole. A write that is stored (a metadata
     update, a dataset approval, a draft decision, each corrections op but
     `knowledge.corrections.get`, a legal hold's `place`, `update` and `release`) never
-    answers it: its answer's texts read `masked` whole and `degraded` names
-    `field_classes_unread`.
+    answers it: its answer's texts, for a hold each document title, read `masked` whole
+    and `degraded` names `field_classes_unread`.
 
     A removal (a delete, a clear, a redaction, a source or namespace removal, an erasure)
     answers it with `reason: "governance_outbox_unavailable"` when its governance record

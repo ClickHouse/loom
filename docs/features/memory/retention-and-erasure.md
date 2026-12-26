@@ -2280,7 +2280,7 @@ then `place`, and `update` adding one, answer 503 `OVERLOADED`, `detail.reason`
 
 Every op needs the admin role on the hold's namespace. A hold's id is `H-<number>`, and
 numbers restart in each namespace, so a hold is addressed by its namespace and id. A
-document's `title` in a hold's answers reads `masked` where a
+titled document's `title` in a hold's answers reads `masked` where a
 [field class](../../architecture/sharing.md#field-classes) of the namespace is hidden
 from the request, and its address is always answered.
 
