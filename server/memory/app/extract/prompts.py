@@ -75,6 +75,8 @@ def _extraction_base_prompt(
         # A standing rule is one short sentence, so a compact input gets the block too.
         if agent_learnings:
             base_prompt = base_prompt + "\n\n" + _AGENT_LEARNINGS_PROMPT_BLOCK
+    # `slim_sweep_system_prompt` slices only OUTPUT SCHEMA, so `_coverage_sweep`
+    # passes this block separately.
     profile_block = extraction_profile_block(extract_profile, input_chars=input_chars)
     if profile_block:
         base_prompt = base_prompt + "\n\n" + profile_block
