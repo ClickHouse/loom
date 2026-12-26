@@ -246,8 +246,9 @@ queued under [private work](../architecture/live-broker.md#private-work) or late
 [marked request](../architecture/live-broker.md#marked-requests). The steps run in the
 process that queued them, beside its requests or its passes, and wait on what their
 statements and model calls wait on: the process's ClickHouse pool, the service's inserts, a
-provider and, under the Postgres memory authority, the process's Postgres pool, where a step
-waits as background work does.
+provider and, under the Postgres memory authority, the process's Postgres pool, whose
+connection a step waits for up to `LOOM_PG_STATEMENT_TIMEOUT_MS`, as background work does
+([connection budget](postgres.md#connection-budget)).
 
 First step: `memory.ask.deferred_consistency` waits on the consistency judge's model call,
 each attempt bounded by `llm_request_timeout_s`: look at the model provider. For any other
