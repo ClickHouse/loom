@@ -307,6 +307,18 @@ def test_intervals_and_separate_sentences_keep_both_endpoints(text: str) -> None
             "The limit changed from 20 to 40. The next review is due on March 18.",
         ),
         (
+            "The meeting changed from noon to 09:00 on March 12.",
+            "The meeting changed from noon to 09:00 on March 18.",
+        ),
+        (
+            "The deadline changed from Monday to midnight on March 12.",
+            "The deadline changed from Monday to midnight on March 18.",
+        ),
+        (
+            "The alarm changed from 8 am to 9 am on 2025-04-12.",
+            "The alarm changed from 8 am to 9 am on 2025-04-18.",
+        ),
+        (
             "The train is now in transit. It moved from Rome.",
             "The train is now in transit. It moved from London.",
         ),
@@ -401,6 +413,9 @@ def test_an_old_value_can_still_describe_the_same_fact(old: str, new: str) -> No
         "The pressure reads 1010 where the latitude is now {}45.",
         "Temperature = -15, Longitude = {}45",
         "The temperature is 15 degrees at longitude {}45.",
+        "The station ID is {}5, and the temperature is 14 degrees.",
+        "Temperature: 14, station number: {}5",
+        "The sensor identifier is {}5 and the pressure reads 1010.",
         "The reading at probe {}45 is 15 degrees.",
         "The temperature at station {}45 is -15 degrees.",
     ],
@@ -535,6 +550,17 @@ async def test_an_inverted_or_ambiguous_range_still_reaches_review(env: NS, othe
     assert result.verdict == "conflict"
 
 
+async def test_a_weak_match_against_the_prior_limit_still_owes_a_judgement(env: NS) -> None:
+    peers = [_row(_P1, "records/first", json.dumps("The retry limit is 12."), 0.19)]
+    result = await _check(
+        json.dumps("The retry limit changed from 12 to 40 on March 12."),
+        resolved_policy="manual_review",
+        candidate_rows=peers,
+    )
+    assert result.verdict == "clear"
+    assert result.review and not result.peers
+
+
 @pytest.mark.parametrize("reverse", [True, False])
 @pytest.mark.parametrize("policy", ["manual_review", "newest_wins"])
 @pytest.mark.parametrize(
@@ -555,14 +581,20 @@ async def test_an_inverted_or_ambiguous_range_still_reaches_review(env: NS, othe
         ("The alarm is at 10:00.", "The alarm moved from 09:00 to 10:00."),
         ("The lead is Dana.", "The lead is now Dana, who took over from Taylor."),
         ("The retry limit is 40.", "The retry limit changed from 12 to 40."),
+        ("The retry limit is 40.", "The retry limit changed from 12 to 40 on March 12."),
     ],
 )
+@pytest.mark.parametrize("distance", [0.065, 0.19])
 async def test_a_current_restatement_below_the_duplicate_threshold_is_no_dispute(
-    env: NS, reverse: bool, policy: str, a: str, b: str
+    env: NS, reverse: bool, policy: str, a: str, b: str, distance: float
 ) -> None:
     old, new = (b, a) if reverse else (a, b)
-    env.rows[:] = [_row(_P1, "records/first", json.dumps(old), 0.065)]
-    result = await _check(json.dumps(new), resolved_policy=policy)
+    env.rows[:] = [_row(_P1, "records/first", json.dumps(old), distance)]
+    result = await _check(
+        json.dumps(new),
+        resolved_policy=policy,
+        candidate_rows=env.rows if distance > 0.15 else None,
+    )
     assert result.verdict == "clear"
     assert not result.review and not result.peers
 
@@ -675,6 +707,18 @@ def test_a_minus_sign_changes_a_value_but_a_date_is_not_a_negative_number(raw: s
 @pytest.mark.parametrize(
     ("first", "second"),
     [
+        (
+            "The meeting changed from noon to 09:00 on March 12.",
+            "The meeting changed from noon to 09:00 on March 18.",
+        ),
+        (
+            "The deadline changed from Monday to midnight on March 12.",
+            "The deadline changed from Monday to midnight on March 18.",
+        ),
+        (
+            "The alarm changed from 8 am to 9 am on 2025-04-12.",
+            "The alarm changed from 8 am to 9 am on 2025-04-18.",
+        ),
         (
             "The trip went from 8 December to 26 December.",
             "The trip went from 9 December to 26 December.",
@@ -1009,6 +1053,18 @@ def test_an_alarm_change_must_quote_the_whole_time() -> None:
         (
             "The limit changed from 20 to 40. The next review is due on March 12.",
             "The limit changed from 20 to 40. The next review is due on March 18.",
+        ),
+        (
+            "The meeting changed from noon to 09:00 on March 12.",
+            "The meeting changed from noon to 09:00 on March 18.",
+        ),
+        (
+            "The deadline changed from Monday to midnight on March 12.",
+            "The deadline changed from Monday to midnight on March 18.",
+        ),
+        (
+            "The alarm changed from 8 am to 9 am on 2025-04-12.",
+            "The alarm changed from 8 am to 9 am on 2025-04-18.",
         ),
         (
             "The train is now in transit. It moved from Rome.",

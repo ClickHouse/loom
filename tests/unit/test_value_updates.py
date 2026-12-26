@@ -123,6 +123,12 @@ def test_a_temperature_change_has_to_name_the_same_bound(
 @pytest.mark.parametrize(
     ("text", "links"),
     [
+        ("The station ID is {}5, and the temperature is 14 degrees.", False),
+        ("Temperature: 14, station number: {}5", False),
+        ("The sensor identifier is {}5 and the pressure reads 1010.", False),
+        ("The record ID is {}5, and the temperature is 14 degrees.", False),
+        ("The station ID is {}5.", False),
+        ("The temperature is {}14 degrees at station ID 5.", True),
         ("The temperature at latitude {}45 is 15 degrees.", False),
         ("Latitude: {}45, Temperature: 15", False),
         ("Latitude is {}45, temperature is 15.", False),

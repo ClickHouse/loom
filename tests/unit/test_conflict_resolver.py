@@ -1433,6 +1433,9 @@ async def test_only_unsettled_inverted_bounds_can_override_a_clear_verdict(
     [
         "The temperature is 15 degrees at latitude {}45.",
         "Latitude is {}45, temperature is 15.",
+        "The station ID is {}5, and the temperature is 14 degrees.",
+        "Temperature: 14, station number: {}5",
+        "The sensor identifier is {}5 and the pressure reads 1010.",
         "The temperature at latitude {}45 changed from 10 to 15 degrees.",
         '{{"latitude": {}45, "temperature": 15}}',
     ],
@@ -2041,6 +2044,18 @@ async def test_a_quoted_change_still_needs_a_decision(
         (
             "The limit changed from 20 to 40. The next review is due on March 12.",
             "The limit changed from 20 to 40. The next review is due on March 18.",
+        ),
+        (
+            "The meeting changed from noon to 09:00 on March 12.",
+            "The meeting changed from noon to 09:00 on March 18.",
+        ),
+        (
+            "The deadline changed from Monday to midnight on March 12.",
+            "The deadline changed from Monday to midnight on March 18.",
+        ),
+        (
+            "The alarm changed from 8 am to 9 am on 2025-04-12.",
+            "The alarm changed from 8 am to 9 am on 2025-04-18.",
         ),
         (
             "The train is now in transit. It moved from Rome.",
