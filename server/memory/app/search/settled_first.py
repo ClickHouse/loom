@@ -24,13 +24,14 @@ from server.memory.app.embedder_calibration import effective_abstain_threshold
 from server.memory.app.search import pg_validation
 from server.memory.app.search.assemble import _diversify_session_cap
 from server.memory.app.search.evidence import _decorate_hits
-from server.memory.app.search.knobs import _noise_floor
+from server.memory.app.search.knobs import _noise_floor, can_promote, fill_places, tag_demoted
 from server.memory.app.search.telemetry import record_page
 from server.memory.app.search.tiers import _apply_min_body_chars
+from server.memory.app.search.verdict import _flag_below_threshold
 from server.memory.app.search_tag_filter import stored_row, tagged_row_hit
 from server.memory.app.serve_line import current_serve_line, on_line
 from server.memory.domain import code_change, fact_scope, record_kinds
-from server.memory.domain.context_block import cap_rows_per_session, next_rows
+from server.memory.domain.context_block import cap_rows_per_session, next_rows, repeats_of_named
 from server.memory.domain.memory_stage import may_be_undecided
 from server.memory.domain.request_repo import current_request_repos, parse_request_lineage
 from server.memory.domain.search_types import is_replaced, is_shared_row
@@ -90,45 +91,91 @@ def mark(hits: Sequence[_MemorySearchHit], caller: Caller | None) -> None:
         )
 
 
+def _next(
+    ctx: SearchContext,
+    window: list[_MemorySearchHit],
+    ranked: list[_MemorySearchHit],
+    places: int,
+) -> list[_MemorySearchHit]:
+    held = {id(h) for h in window}
+    capped = cap_rows_per_session(
+        [*window, *ranked], _diversify_session_cap(ctx.input, ctx.query_shape)
+    )
+    tail = [h for h in capped if id(h) not in held]
+    return next_rows(tail, window, places, ctx.input.namespace)
+
+
 async def rising(
-    ctx: SearchContext, run: _SearchRun, window: list[_MemorySearchHit], caller: Caller | None
+    ctx: SearchContext,
+    run: _SearchRun,
+    window: list[_MemorySearchHit],
+    caller: Caller | None,
+    *,
+    vacancies: int = 0,
 ) -> list[_MemorySearchHit]:
     """The rows a marked row of `window` may move below that stand just past it: the next
-    memory rows of the ranked tail that no mark moves, as many as the move counts, [] when
-    the tags the legs read lower no row of the window. Each clears the similarity floor and
-    the abstain threshold, repeats no row of the window and is one the authority serves. A
-    replaced row does not rise: it does not hold."""
-    places = settings.memory_search_code_changed_places
-    if caller is None or not places:
-        return []
+    memory rows of the ranked tail that no mark moves, up to the movement limit.
+    When a named row was rejected, consider the remaining candidates
+    for its empty seat independently of the movement limit."""
+    places = settings.memory_search_code_changed_places if caller is not None else 0
 
     def lowered(hit: _MemorySearchHit) -> bool:
-        return caller.lowers(hit, undecided=not is_shared_row(hit) and may_be_undecided(hit))
+        return caller is not None and caller.lowers(
+            hit, undecided=not is_shared_row(hit) and may_be_undecided(hit)
+        )
 
-    if not any(lowered(h) and not code_change.holds_place(h) for h in window):
+    movable = [h for h in window if not code_change.holds_place(h)]
+    named = [h for h in movable if h.score_components.get("named_match")]
+    # The named window has already had its head read. A confirmed match
+    # needs no further reads unless a mark can change the answer.
+    can_move = any(lowered(h) for h in movable) or bool(named and ctx.input.demote_tags)
+    weak_name = any(code_change.marked_down(h) for h in named)
+    if not vacancies and not weak_name and not (places and can_move):
         return []
     input = ctx.input
-    least = max(
-        _noise_floor(input, run.ns_calibration),
-        effective_abstain_threshold(settings.memory_search_abstain_threshold, run.ns_calibration),
+    threshold = effective_abstain_threshold(
+        settings.memory_search_abstain_threshold, run.ns_calibration
     )
+    least = _noise_floor(input, run.ns_calibration)
+    # A direct read can fill an empty place with a warned result, just as
+    # the original ranking would. Passing another row still takes a strong hit.
+    if not vacancies or input._answer_candidate is not None:
+        least = max(least, threshold)
+
+    def eligible(hit: _MemorySearchHit) -> bool:
+        named = bool(hit.score_components.get("named_match"))
+        return (named or 1.0 - hit.distance >= least) and can_promote(
+            input, hit, by_name=named, abstain=threshold
+        )
+
     ranked = [
         h
         for h in _apply_min_body_chars(ctx.page_tail, input)
-        if tagged_row_hit(h)
-        and 1.0 - h.distance >= least
-        and not lowered(h)
+        if (vacancies or tagged_row_hit(h))
+        and eligible(h)
         and not is_replaced(h)
-        and not code_change.marked_down(h)
-        and not record_kinds.state_value(h.memory_type, h._row_tags or ())
+        and (
+            vacancies
+            or (
+                not lowered(h)
+                and not code_change.marked_down(h)
+                and not record_kinds.state_value(h.memory_type, h._row_tags or ())
+            )
+        )
     ]
-    held = {id(h) for h in window}
-    capped = cap_rows_per_session(
-        [*window, *ranked], _diversify_session_cap(input, ctx.query_shape)
-    )
-    rows = next_rows([h for h in capped if id(h) not in held], window, places, input.namespace)
+    if vacancies or named:
+        # A rejected row cannot count against the movement limit.
+        # Check the rest of the ranked pool once, then count surviving rows.
+        rows = ranked
+    else:
+        rows = _next(ctx, window, ranked, places)
     stale = await pg_validation.stale_flags(input.org, input.namespace, rows)
-    rows = [h for h, gone in zip(rows, stale, strict=True) if not gone]
+    if any(stale):
+        removed = {id(h) for h, gone in zip(rows, stale, strict=True) if gone}
+        ctx.page_tail = [h for h in ctx.page_tail if id(h) not in removed]
+        rows = [h for h in rows if id(h) not in removed]
+    # The verdict marked only the original window.
+    _flag_below_threshold(rows, threshold)
     _decorate_hits(rows, input=input)
     return rows
 
@@ -141,16 +188,149 @@ def beside(window: list[_MemorySearchHit], rows: list[_MemorySearchHit]) -> list
 
 
 def put_back(
-    hits: list[_MemorySearchHit], rows: list[_MemorySearchHit]
+    ctx: SearchContext,
+    hits: list[_MemorySearchHit],
+    rows: list[_MemorySearchHit],
+    *,
+    vacancies: int = 0,
 ) -> tuple[list[_MemorySearchHit], list[_MemorySearchHit]]:
     """`hits` and the `rows` of them that `rising` took. Where `mark` lowered no other hit,
     since `rising` read only its tags, `hits` without those rows, and none: kept, they would
     push a row that moves for another reason off the page."""
+    input = ctx.input
     taken = {id(h) for h in rows}
     own = [h for h in hits if id(h) not in taken]
-    if any(h._elsewhere_ranked_down and not code_change.holds_place(h) for h in own):
+    named = sum(bool(h.score_components.get("named_match")) for h in own)
+    if vacancies or named:
+        eligible = [h for h in hits if id(h) in taken and not tag_demoted(input, h)]
+        # A less applicable row is still an answer when the alternatives
+        # are gone. Prefer current rows, then fill any remaining places.
+        eligible.sort(key=code_change.marked_down)
+        places = max(named, settings.memory_search_code_changed_places)
+        fill = (
+            fill_places(
+                input,
+                own,
+                eligible,
+                vacancies,
+                session_cap=_diversify_session_cap(input, ctx.query_shape),
+            )
+            if vacancies
+            else []
+        )
+        # Only a vacancy admits a transcript or digest. A move past a
+        # marked memory still takes another memory.
+        movable = [h for h in eligible if tagged_row_hit(h)]
+        rows = fill + _next(ctx, [*own, *fill], movable, places)
+        hits = beside(own, rows)
+        taken = {id(h) for h in rows}
+    move = bool(input._ranks_settled and settings.memory_search_code_changed_places)
+    if input.demote_tags:
+        # The head read can add a tag after ranking. Leave a demoted
+        # candidate on the tail, and let clean rows pass a demoted answer.
+        deferred = {id(h) for h in rows if tag_demoted(input, h)}
+        if deferred:
+            rows = [h for h in rows if id(h) not in deferred]
+            hits = [h for h in hits if id(h) not in deferred]
+        if move and any(tag_demoted(input, h) for h in own):
+            return hits, rows
+    if move and any(
+        (
+            h._elsewhere_ranked_down
+            or (h.score_components.get("named_match") and code_change.marked_down(h))
+        )
+        and not code_change.holds_place(h)
+        for h in own
+    ):
         return hits, rows
-    return own, []
+    # A rejected head makes room. A stale name can also lose its
+    # exemption from the answer's floor, even if it moves zero places.
+    check = input._answer_candidate
+    weak = {
+        id(h)
+        for h in own
+        if check
+        and h.score_components.get("named_match")
+        and code_change.marked_down(h)
+        and (h.below_threshold or not check(h, 0.0, False))
+    }
+    slots = vacancies + len(weak)
+    if not slots:
+        return own, []
+    fill = [h for h in hits if id(h) in taken and not code_change.marked_down(h)][:slots]
+    if len(fill) < vacancies:
+        fill = rows[:vacancies]
+    if len(fill) <= vacancies:
+        return beside(own, fill), fill
+    # Keep weak evidence on the tail, with its original relevance warning.
+    strong = [h for h in own if id(h) not in weak]
+    return beside(strong, fill) + [h for h in own if id(h) in weak], fill
+
+
+def check_names(
+    ctx: SearchContext,
+    run: _SearchRun,
+    window: list[_MemorySearchHit],
+    rows: list[_MemorySearchHit],
+    hits: list[_MemorySearchHit],
+) -> tuple[list[_MemorySearchHit], int]:
+    """Only a name match that still answers can suppress repeated evidence.
+    Remove rejected heads and repeats from recall credit. Their places go
+    to other eligible results already checked beside the window."""
+    if not ctx.actual_work.get("identifier_pinned"):
+        return hits, 0
+    named = [h for h in (*window, *rows) if h.score_components.get("named_match")]
+    # Postgres can replace the last name before this check. Test each surviving
+    # substitute against the same floor as a row drawn from the tail.
+    replacements = [h for h in hits if id(h) in ctx.named_replacements]
+    if not named and not rows and not replacements:
+        return hits, 0
+
+    threshold = effective_abstain_threshold(
+        settings.memory_search_abstain_threshold, run.ns_calibration
+    )
+
+    # A dispute can change the status without changing the text. Recheck
+    # the promotion before it can take the last place from a better answer.
+    kept = {
+        id(h)
+        for h in hits
+        if not h.score_components.get("named_match")
+        or h.status == "active"
+        or can_promote(ctx.input, h, by_name=True, abstain=threshold)
+    }
+    confirmed = {
+        id(h)
+        for h in named
+        if id(h) in kept
+        and not h._code_settled
+        and not code_change.marked_down(h)
+        and can_promote(ctx.input, h, by_name=True, abstain=threshold)
+        and (ctx.input._serve_line is None or not may_be_undecided(h))
+    }
+    gone = {id(h) for h in (*named, *rows) if id(h) not in kept}
+    gone.update(
+        id(h)
+        for h in (*rows, *replacements)
+        if not tag_demoted(ctx.input, h)
+        and not can_promote(
+            ctx.input, h, by_name=bool(h.score_components.get("named_match")), abstain=threshold
+        )
+    )
+    if confirmed:
+        gone.update(
+            repeats_of_named(
+                [*window, *ctx.page_tail], confirmed, quality_filter=ctx.input.quality_filter
+            )
+        )
+    if not gone:
+        return hits, 0
+    ctx.page_tail = [h for h in ctx.page_tail if id(h) not in gone]
+    slots = sum(id(h) in gone for h in window)
+    if slots:
+        ctx.final_hits = [h for h in ctx.final_hits if id(h) not in gone]
+        record_page(ctx)
+    return [h for h in hits if id(h) not in gone], slots
 
 
 def cut_back(

@@ -127,6 +127,151 @@ async def test_only_the_memory_section_answers_with_the_typed_rows() -> None:
     ), legs
 
 
+@pytest.mark.parametrize("has_account", [True, False])
+async def test_an_exact_key_uses_the_entities_of_the_unpublished_version(has_account: bool) -> None:
+    """The matching row can be outside the vector window. Only its new entities count,
+    even when the published copy still names an account."""
+    from types import SimpleNamespace
+
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.retrieval import gap_leg
+    from server.memory.app.search import type_check
+    from server.memory.app.search.key_match import _run_key_match_pool
+    from server.memory.store.rows import build_embedding_row
+
+    key = "billing/review"
+    published = {"directory": ("about vendor monthly payments", "account")}
+    if not has_account:
+        published[key] = ("about vendor old payment terms", "account")
+    org, ns = await _namespace("gap-type", published)
+    vector = [0.1] * 3072
+    row = build_embedding_row(
+        org=org,
+        namespace=ns,
+        agent=AGENT,
+        user_id="-",
+        session_id="-",
+        memory_key=key,
+        memory_type="semantic",
+        content_excerpt="New payment terms",
+        entities=["vendor"] if has_account else [],
+        embedding_model="m",
+        embedding_dim=len(vector),
+        embedding=vector,
+        version=12,
+    )
+    inp = MemorySearchInput(
+        org=org,
+        namespace=ns,
+        agent=AGENT,
+        query=key,
+        entity_type="account",
+        key_match_mode="always",
+        search_mode="semantic",
+        top_k=1,
+    )
+    scope = await type_check.settle(inp, [ns])
+    if not has_account:
+        # A large type checks the rows after ranking, without narrowing the leg.
+        scope.names[ns] = None
+    ctx = SimpleNamespace(
+        input=inp,
+        namespaces=[ns],
+        all_hits=[],
+        actual_work={},
+        query_vec=vector,
+        embedder=SimpleNamespace(model_name="m"),
+        endpoint=None,
+        query_shape="",
+        overlays={ns: gap_leg.overlay([row], {(AGENT, "-", "-", key): 12})},
+        type_scope=scope,
+    )
+    await _run_key_match_pool(ctx)
+    assert [(h.memory_key, h.version) for h in ctx.all_hits] == [(key, 12)]
+    kept = await type_check.enforce_entity_type(ctx, ctx.all_hits)
+    assert [h.memory_key for h in kept] == ([key] if has_account else [])
+
+
+async def test_a_canonical_serves_its_own_entities_with_its_version() -> None:
+    from server.identity.app.request_scope import request_scope
+    from server.memory.api.models_crud import MemoryGetInput
+    from server.memory.app.handlers import handle_memory_get
+    from server.memory.store import canonical_rows_by_ids
+
+    org, ns = await _namespace(
+        "canonical-type", {"guide": ("For acme renewals, check the current invoice.", "account")}
+    )
+    current = await handle_memory_get(
+        MemoryGetInput(org=org, namespace=ns, agent=AGENT, memory_key="guide")
+    )
+    assert current.found and current.memory_id
+    [canonical] = await canonical_rows_by_ids(org, [ns], [current.memory_id], scope=request_scope())
+    assert (canonical.memory_key, canonical.version, canonical.entities) == (
+        "guide",
+        current.version,
+        ("acme",),
+    )
+
+
+async def test_a_name_cannot_promote_an_untyped_row_over_the_requested_accounts() -> None:
+    """The same key can be a lookup and a reference in an account's notes."""
+    key = "payments/invoices/retry"
+    name = "accounts/billing/limit"
+    org, ns = await _namespace(
+        "named-type",
+        {
+            key: ("about gateway delayed retries after a payment", None),
+            name: ("about harbour monthly credit checks and payment dates", "account"),
+            "invoices": (f"about sunrise read {key} on failures", "account"),
+            "timeouts": (f"about estuary consult {key} for timeouts", "account"),
+            "renewal": (f"about riverside check {name} before a renewal", "account"),
+        },
+    )
+    assert _keys((await _search(org, ns, query=key))["memory"])[0] == key
+    asked = {"entity_type": "account", "top_k": 1}
+    named = (await _search(org, ns, query=name, **asked))["memory"]
+    assert _keys(named) == [name]
+    first = (await _search(org, ns, query=key, **asked))["memory"]
+    allowed = {name, "invoices", "renewal", "timeouts"}
+    assert len(_keys(first)) == 1 and set(_keys(first)) <= allowed
+    page = first["cut"]["next"]["arguments"]
+    assert page["entity_type"] == "account"
+    remaining = allowed - set(_keys(first))
+    await _cut_typed_page(org, page, remaining)
+    # The client can also omit the filter and let the handle restore it.
+    await _cut_typed_page(org, {k: v for k, v in page.items() if k != "entity_type"}, remaining)
+
+
+async def _cut_typed_page(org: str, page: dict[str, Any], allowed: set[str]) -> None:
+    """A budget cut must retain the filter with or without it in the continuation."""
+    from server.core.errors import ValidationError
+    from server.memory.api.models_loom_search import SearchInput
+    from server.memory.app.loom_search import parked
+    from server.memory.app.loom_search.handler import handle_search
+
+    page_in = SearchInput.model_validate({"org": org, "agent": AGENT, **page})
+    for _ in range(25):
+        second = await handle_search(page_in)
+        if second.memory and second.memory.get("abstain_code") != "page_expired":
+            break
+        await asyncio.sleep(0.2)
+    keys = [h.memory_key for h in second._memory_hits]
+    assert keys and set(keys) <= allowed
+    checked = {"ranked_only": [], "skipped": [], "partial": False}
+    assert second.memory["type_check"] == checked
+    cut = await parked.park(
+        op="search.query", auth=None, input=page_in, result=second, kept=0, dropped=len(keys)
+    )
+    assert cut is not None
+    args = {"org": org, **cut.arguments}
+    for supplied in ({}, {"entity_type": "account"}):
+        result = await handle_search(SearchInput.model_validate({**args, **supplied}))
+        assert [h.memory_key for h in result._memory_hits] == keys
+        assert result.memory["type_check"] == checked
+    with pytest.raises(ValidationError, match="entity_type cannot change between pages"):
+        await handle_search(SearchInput.model_validate({**args, "entity_type": "service"}))
+
+
 async def test_a_type_past_the_set_bound_is_checked_on_the_ranked_hits_on_every_page() -> None:
     """The type covers more entities than a leg binds, so the legs read every row and the
     check decides. Fails when the answer does not say so, or when the first page or the
@@ -186,3 +331,4 @@ async def test_a_type_past_the_set_bound_is_checked_on_the_ranked_hits_on_every_
             break
         await asyncio.sleep(0.2)
     assert _keys(second) and set(_keys(second)) <= set(typed) - set(served)
+    assert second["type_check"] == first["type_check"]

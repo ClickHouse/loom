@@ -38,6 +38,33 @@ def test_readmit_is_unchanged_default_behaviour():
     assert kept[1].score_components["below_floor"] == 1.0
 
 
+@pytest.mark.parametrize("mode", ["ids_only", "readmit"])
+def test_a_kept_identifier_does_not_fill_a_second_slot_or_lose_its_body(mode):
+    match = _hit("billing/runbook", distance=0.83, excerpt="When AccountSweep fires")
+    match.score_components["identifier_match"] = 1.0
+    other = _hit("other", distance=0.81)
+    kept = _apply_min_similarity_floor([match, other], 0.30, top_k=2, mode=mode)
+    assert [h.memory_key for h in kept] == ["billing/runbook", "other"]
+    assert "below_floor" not in match.score_components
+    assert match.content_excerpt == "When AccountSweep fires"
+    assert other.score_components["below_floor"] == 1.0
+    assert other.content_excerpt == ("" if mode == "ids_only" else "content for other")
+
+
+@pytest.mark.parametrize("component", ["identifier_match", "compound_match"])
+def test_a_ticket_in_a_path_cannot_override_an_explicit_floor(component):
+    ticket = _hit("tracker/INC381947", distance=0.92)
+    ticket.score_components[component] = 1.0
+    strong = _hit("strong", distance=0.03)
+    rows = [ticket, strong]
+    assert _apply_min_similarity_floor(rows, 0.60, top_k=2, mode="drop") == rows
+    assert _apply_min_similarity_floor(rows, 0.60, top_k=2, mode="drop", chosen=True) == [strong]
+    kept = _apply_min_similarity_floor(rows, 0.60, top_k=2, mode="ids_only", chosen=True)
+    assert kept == [strong, ticket]
+    assert ticket.score_components["below_floor"] == 1.0
+    assert not ticket.content_excerpt
+
+
 def test_ids_only_keeps_the_key_and_withholds_the_body():
     hits = [_hit("a", distance=0.6), _hit("b", distance=0.75)]
     kept = _apply_min_similarity_floor(hits, 0.30, top_k=2, mode="ids_only")

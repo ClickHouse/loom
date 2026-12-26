@@ -33,6 +33,7 @@ ALLOW: dict[str, str] = {
     # `_build_where`) as arguments; they compose, they do not filter.
     "_fact_leg_sql": "vector_search's SQL phase: receives the `where` list _build_where built there (run included)",
     "_nearest_within_sql": "bm25_hybrid's neighbour test inside _fact_leg_sql: receives that statement's own PREWHERE and WHERE (run included)",
+    "replaced_facts_sql": "bring_replaced passes the fact leg's _build_where predicates including the requested run",
     "head_test_sql": (
         "the fact leg's head set: each identity's newest version under the leg's identity "
         "tests (its PREWHERE, the agent and model tests and `identity_bounds`); "
@@ -56,6 +57,7 @@ ALLOW: dict[str, str] = {
     "_apply_mention_boost": "re-reads keys already in the scoped pool to count mentions; serves no new row",
     "read_row_tags": "re-reads pooled / served keys for their `tags` — include_tags and the hard tag belt; serves no new row",
     "_chunk_parent_pred": "builds the chunk leg's parent semi-join predicate — narrows the leg that already carries `c.run_id`; serves no row itself",
+    "retrieval/summaries.py:session_rows": "fetch_session_summaries supplies where_sql with the requested run to both the keyed and full reads",
     "retrieval/chunks.py:parents": "the tag filter's parent read inside _chunk_parent_pred: its WHERE joins the bounds `read_bounds` built there (run included)",
     "_named_chunks": "the parent keys of the chunks a statement names, for _chunk_parent_pred — narrows the leg that already carries `c.run_id`; serves no row itself",
     "_parent_date_join": "the chunk leg's parent-date join: dates chunks the leg's predicates (run included) already chose, one row per parent key; serves no row itself",

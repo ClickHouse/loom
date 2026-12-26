@@ -99,9 +99,13 @@ from server.memory.app.loom_search.answer_first import (
     HELD_BACK,
     TURNS_BESIDE_A_LEAD,
     Lead,
+    answer_candidate,
     answer_first,
+    apply_precision_floor,
     held_back_of,
+    named_facts,
 )
+from server.memory.app.loom_search.plan import memory_address
 from server.memory.app.loom_search.repo_decisions import memory_with_repo_decisions
 from server.memory.app.loom_search.section_audience import label_sections
 from server.memory.app.loom_search.sections import (
@@ -298,12 +302,16 @@ def floor_mode() -> _FloorMode:
     return "drop"
 
 
-def drop_flagged_hits(memory: dict[str, Any]) -> dict[str, Any]:
+def drop_flagged_hits(
+    memory: dict[str, Any], *, named: frozenset[int] = frozenset()
+) -> dict[str, Any]:
     """The memory section without the rows the calibration flagged `below_threshold`,
     when at least one row is not flagged. The floor (`floor_mode`) and the abstain
     calibration are two thresholds: `drop` removes rows under the similarity floor,
     while the calibration flags rows under its own, higher bar — the reader is told to
-    ignore those, so the agent surface does not serve them. A flagged replaced fact whose
+    ignore those. An exact key or verified match keeps its flag. The cosine
+    still tells the caller how closely the text matches the query.
+    A flagged replaced fact whose
     successor stays is served last (`replaced_facts`) without the flag: it is what the
     question asks for, not a weak hit to ignore. The reader block loses the dropped rows'
     paragraphs when `search_sections` renders the block from the final rows. When
@@ -312,7 +320,9 @@ def drop_flagged_hits(memory: dict[str, Any]) -> dict[str, Any]:
     hits = memory.get("results")
     if not isinstance(hits, list) or not hits:
         return memory
-    kept = [h for h in hits if not (isinstance(h, dict) and h.get("below_threshold"))]
+    kept = [
+        h for h in hits if id(h) in named or not (isinstance(h, dict) and h.get("below_threshold"))
+    ]
     if not kept or len(kept) == len(hits):
         return memory
     replaced = replaced_facts(hits, kept)
@@ -640,9 +650,7 @@ def memory_home(plan: SearchPlan) -> str:
     past the memory limit) the set's first name. A memory search also reads its addressed
     namespace by itself (its term leg, its graph seeds), so it is addressed to one its leg
     reads."""
-    if plan.named and plan.namespace not in plan.namespaces:
-        return plan.named[0]
-    return plan.namespace
+    return memory_address(plan.namespace, plan.named, plan.namespaces)
 
 
 def _memory_input(plan: SearchPlan) -> MemorySearchInput:
@@ -680,6 +688,7 @@ def _memory_input(plan: SearchPlan) -> MemorySearchInput:
     )
     # Each decision hit of the first page says where its outcome quote was said.
     asked._serve_quotes = True
+    asked._answer_candidate = answer_candidate(asked.namespace, asked.query.strip())
     asked._private_notes = asked._names_replaced = asked._follow_replaced = True
     asked._ranks_settled = rank_reasons(plan.input.tags, include_scoped=plan.input.include_scoped)
     asked._parked = plan.parked
@@ -1337,7 +1346,9 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
             and isinstance(tracker.value, dict)
         ):
             payload["tracker"] = tracker.value
-        payload["memory"], models, settled, moved = _served_memory(plan, results.get("memory"))
+        memory_result = results.get("memory")
+        memory = _served_memory(plan, memory_result)
+        payload["memory"] = memory.section
         _serve_the_others(plan, results, payload)
 
         home = memory_home(plan)
@@ -1345,7 +1356,8 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
             payload,
             home,
             explain=plan.input.explain,
-            moved=moved,
+            named=memory.named,
+            moved=memory.moved,
             keep_conversations=None if _exact_text(plan) else TURNS_BESIDE_A_LEAD,
         )
         held: dict[str, dict[str, int]] = payload.pop(HELD_BACK, {})
@@ -1354,20 +1366,20 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
             payload["tracker"] = drop_documented_issues(payload["tracker"], payload["knowledge"])
         # The memory, document, catalogue and tracker hits carry their labels from their legs.
         await label_sections(plan.org, payload, namespace=plan.namespace)
-        read_in = _served_models(payload, models)  # memory.ask's order, not `kinds_first`'s
+        read_in = _served_models(payload, memory.models)  # memory.ask's order, not `kinds_first`'s
         # `kinds_first` does not reorder a later page
         page = plan.input.page.strip()
-        _serve_kinds_first(payload, models, [] if page else plan.input.kinds_first, lead)
+        _serve_kinds_first(payload, memory.models, [] if page else plan.input.kinds_first, lead)
         _note_code_of_served(payload["memory"])
         _note_marks_of_served(payload["knowledge"])
         _note_folds_of_served(payload["knowledge"], knowledge)
-        if settled is not None:
-            _render_reader(payload, read_in, plan, settled.query)
-        payload[SERVED_MEMORY_HITS] = _served_models(payload, models)
+        if memory.settled is not None:
+            _render_reader(payload, read_in, plan, memory.settled.query)
+        payload[SERVED_MEMORY_HITS] = _served_models(payload, memory.models)
         if payload["memory"].get("private_results"):
             payload[SERVED_PRIVATE_HITS] = results["memory"].value.private_results
-        if (memory := results.get("memory")) is not None and memory.leg.state in SERVED_STATES:
-            payload[SERVED_PASS_TYPE_CHECK] = memory.value._pass_type_check
+        if memory_result is not None and memory_result.leg.state in SERVED_STATES:
+            payload[SERVED_PASS_TYPE_CHECK] = memory_result.value._pass_type_check
         payload[SERVED_APPLIED] = [
             a for r in results.values() if r.leg.state in SERVED_STATES for a in r.applied
         ]
@@ -1422,15 +1434,53 @@ def _render_reader(
 _Models = dict[int, tuple[dict[str, Any], _MemorySearchHit]]
 
 
-def _served_memory(
-    plan: SearchPlan, result: SectionResult | None
-) -> tuple[dict[str, Any], _Models, MemorySearchInput | None, frozenset[int]]:
-    """The memory section as the payload carries it, each decision row with where its
-    quote was said (`decision_quote`), its rows' search models, the input the search ran
-    (the block renders with its sanitized query, as memory.search does; None when the
-    section served no search) and the ids of the rows the search moved for stale code."""
+class _ServedMemory(NamedTuple):
+    section: dict[str, Any]
+    models: _Models
+    settled: MemorySearchInput | None
+    moved: frozenset[int]
+    named: frozenset[int]
+
+
+async def cut_memory(
+    served: list[tuple[int, _MemorySearchHit]], asked: SearchInput, home: str
+) -> list[tuple[int, _MemorySearchHit]]:
+    """After a reply cut, apply the current scope and the same floor as on page one.
+    Explain keeps weak evidence for an active fact. A disputed name must
+    still qualify on similarity alone."""
+    if not served:
+        return []
+    hits = [hit for _, hit in served]
+    await drop_off_line_search_hits(asked.org, home, hits, asked.include_scoped)
+    if len(hits) != len(served):
+        visible = {id(hit) for hit in hits}
+        served = [(at, hit) for at, hit in served if id(hit) in visible]
+    marked = {
+        at: (hit.model_dump(), hit._code_settled)
+        for at, hit in served
+        if hit.score_components.get("named_match")
+        and not (asked.explain and hit.status == "active")
+    }
+    if not marked:
+        return served
+    section = {"results": [row for row, _ in marked.values()]}
+    matches = frozenset(id(row) for row, stale in marked.values() if not stale)
+    named = named_facts(section, matches, frozenset(), asked.query.strip(), home)
+    apply_precision_floor({"memory": section}, home, named=named)
+    kept = {id(row) for row in section["results"]}
+    return [
+        (at, hit)
+        for at, hit in served
+        if at not in marked
+        or (id(marked[at][0]) in kept and (hit.status == "active" or not hit.below_threshold))
+    ]
+
+
+def _served_memory(plan: SearchPlan, result: SectionResult | None) -> _ServedMemory:
+    """Keep each served row with its search model and the input the leg used.
+    Track stale rows and exact matches by the same row ids through trimming."""
     if result is None or result.leg.state not in SERVED_STATES:
-        return _unserved(plan, result), {}, None, frozenset()
+        return _ServedMemory(_unserved(plan, result), {}, None, frozenset(), frozenset())
     found = result.value
     dumped = found.model_dump()
     dumped.pop("coverage", None)  # at another time, the answer's coverage merges it
@@ -1445,7 +1495,18 @@ def _served_memory(
     section = memory_section(
         dumped, plan.query, memory_home(plan), plan.named or (), request=plan.input
     )
-    return drop_flagged_hits(section), models, found._settled_input, moved
+    settled = found._settled_input
+    # Use the match recorded before bodies="none" cleared the excerpts.
+    named: frozenset[int] = frozenset()
+    query = settled.query if settled is not None else found._page_query
+    if query and plan.instants is None:
+        matches = frozenset(
+            i
+            for i, (_, m) in models.items()
+            if m.score_components.get("named_match") and not m._code_settled
+        )
+        named = named_facts(section, matches, moved, query.strip(), memory_home(plan))
+    return _ServedMemory(drop_flagged_hits(section, named=named), models, settled, moved, named)
 
 
 def memory_section(
@@ -1478,6 +1539,26 @@ def memory_section(
             arguments.update(shaping_arguments(request))
             if request.entity_type:
                 arguments["entity_type"] = request.entity_type
+            # This page re-enters the memory leg. Its output and which scope
+            # the caller explicitly asked for still come from the request.
+            arguments.update(
+                request.model_dump(
+                    mode="json",
+                    include={
+                        "bodies",
+                        "body_budget_tokens",
+                        "explain",
+                        "top_k",
+                        "reviewed_only",
+                        "include_scoped",
+                        "include_superseded",
+                        "tags",
+                        "tags_every",
+                        "exclude_tags",
+                    },
+                    exclude_defaults=True,
+                )
+            )
         cut = Cut(reason="limit", next=NextCall(op="search.query", arguments=arguments))
         out["cut"] = cut.model_dump(exclude_none=True)
     return out

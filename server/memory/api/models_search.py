@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import operator
+from collections.abc import Callable
 from datetime import datetime
 from typing import Annotated, Any, Literal, Self
 
@@ -585,6 +586,9 @@ class MemorySearchFields(BaseModel):
     # search.query's memory section and passed on to its repository-decisions pass; a
     # parked page never reads it.
     _serve_quotes: bool = False
+    # Check (hit, abstain threshold, matched by name) before a promotion
+    # can take the final slot in a unified answer.
+    _answer_candidate: Callable[[Any, float, bool], bool] | None = None
     # Internal: the session the caller reads for when `session_id` is unset, so that the
     # read spans sessions (context.pack under a read scope wider than own_session). The
     # exposure ledger and the query node name it; no leg filters on it.
@@ -779,10 +783,9 @@ class _MemorySearchHit(
     # never on the wire: the code annotation reads that memory's links, and a `memory.get`
     # hint in `next` names them so it reads this row. None = not read.
     _row_identity: tuple[str, str, str] | None = None
-    # The stored memory's entities as the fact leg read them, private and never on the
-    # wire: the type check judges the row by them without reading them again
-    # (`type_check._entities`). () = not read, or the row names none.
-    _row_entities: tuple[str, ...] = ()
+    # The fact or exact key read can be newer than the published entities.
+    # None means unread. An empty tuple means this version has no entities.
+    _row_entities: tuple[str, ...] | None = None
     # The namespace the stored memory is in as the leg read it, private and never on the
     # wire: a labelled row's derived shadow, which `namespace` names by its target. Every
     # read of the row by its key (its head, its receipt, the run's record) takes it. '' =
@@ -819,6 +822,8 @@ class _MemorySearchHit(
     # it before `version`. `pg_validation` checks the search document `version` names and
     # reads this one only where the wire's is 0.
     _row_version: int = 0
+    # A continuation can have a different query from the one that ranked this row.
+    _named_basis: str = ""
     # A chunk made into its row's hit shows the chunk's type, not the row's.
     _chunk_typed: bool = False
     # Private: for a hit whose text repeats other rows, whether one of them is an `external`
@@ -828,6 +833,8 @@ class _MemorySearchHit(
     # Digest recorded by the leg that retrieved this body and digest confirmed by the head.
     _row_content_sha256: str = ""
     _guidance_content_sha256: str = ""
+    # A later read could not confirm the row that earned a match by name.
+    _body_unconfirmed: bool = False
     _guidance_head_version: int = 0
     # The hash of a governed definition's shared copy as the term leg read it, in the
     # form a definition claim's `content_sha256` takes.
@@ -862,6 +869,8 @@ class _MemorySearchHit(
     # Under `reviewed_only`: the review check passed this row on its current head. Never on
     # the wire and not parked: each page checks its rows again.
     _reviewed: bool = False
+    # A later read cannot replace this review with an older one on the same body.
+    _reviewed_version: int = 0
     # Under `since` or `until`: the date check found this row's date inside the window
     # (`date_window.enforce_date_window`). Never on the wire and not parked: a page's tail
     # holds only rows that passed.
@@ -1171,6 +1180,8 @@ class MemorySearchOutput(AudienceEcho, HoldsPrivateNotes):
     # (`finish_beside`), and none of their rows is on a later page. None without a type.
     # Private, never on the wire.
     _pass_type_check: TypeCheck | None = None
+    # Only the original query can establish a key match on a later page.
+    _page_query: str = ""
     # A page of the hits a reply budget cut from an earlier answer, whose call recorded them
     # as served (False for a search or a page of its ranked tail). Private, never on the wire.
     _reply_cut: bool = False

@@ -10,7 +10,7 @@ from typing import Any
 
 from server.embedding.bound import bounded_embed
 from server.memory.api.models_search import _MemorySearchHit
-from server.memory.app.search.context import SearchContext
+from server.memory.app.search.context import SearchContext, reached_namespaces
 from server.memory.app.search.vector_legs import _search_query_for, _wire_hit
 from server.memory.domain import set_expansion as _set_expansion
 from server.observability import degradations
@@ -37,7 +37,8 @@ async def _supplemental_leg(
     except Exception as err:  # noqa: BLE001 — a failed sub-query embed drops only that sub-query
         degradations.partial("embedder", "sub_query_dropped", err)
         return []
-    ctx.actual_work["vector_queries"] = int(ctx.actual_work["vector_queries"]) + len(ctx.namespaces)
+    namespaces = reached_namespaces(ctx)
+    ctx.actual_work["vector_queries"] = int(ctx.actual_work["vector_queries"]) + len(namespaces)
     sub_per_ns = await asyncio.gather(
         *[
             vector_search(
@@ -49,12 +50,12 @@ async def _supplemental_leg(
                     reports_vector_leg=False,
                 )
             )
-            for ns in ctx.namespaces
+            for ns in namespaces
         ]
     )
     include_tags = bool(getattr(input, "include_tags", False))
     out: list[_MemorySearchHit] = []
-    for ns_name, hits in zip(ctx.namespaces, sub_per_ns, strict=True):
+    for ns_name, hits in zip(namespaces, sub_per_ns, strict=True):
         for h in hits:
             key = (ns_name, h.memory_key, h.content_excerpt)
             if key in seen_keys:

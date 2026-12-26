@@ -5,7 +5,67 @@ from __future__ import annotations
 
 from typing import Any
 
-from server.memory.api.models_search import MemorySearchInput
+from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
+from server.memory.domain.context_block import (
+    cap_chunk_share,
+    cap_rows_per_session,
+    cap_summaries,
+    is_chunk_hit,
+    next_rows,
+)
+
+
+def fill_places(
+    input: MemorySearchInput,
+    kept: list[_MemorySearchHit],
+    ranked: list[_MemorySearchHit],
+    count: int,
+    *,
+    session_cap: int,
+) -> list[_MemorySearchHit]:
+    """Fill a rejected name's places within the limits of the original request."""
+    held = {id(h) for h in kept}
+    pool = cap_summaries([*kept, *ranked], int(getattr(input, "summary_cap", None) or 0))
+    pool = cap_rows_per_session(pool, session_cap)
+    tail = [h for h in pool if id(h) not in held]
+    share = float(getattr(input, "chunk_cap_share", None) or 0)
+    rows = next_rows(tail, kept, len(tail) if share else count, input.namespace)
+    if share:
+        rows, _ = cap_chunk_share(
+            rows[:count],
+            rows,
+            top_k=input.top_k,
+            max_share=share,
+            held_chunks=sum(is_chunk_hit(h) for h in kept),
+        )
+    return rows
+
+
+def tag_demoted(input: MemorySearchInput, hit: _MemorySearchHit) -> bool:
+    """Current tags when available, otherwise the ones used for ranking."""
+    demote = getattr(input, "demote_tags", None)
+    if not demote:
+        return False
+    tags = hit._scope_tags if hit._scope_tags is not None else hit._row_tags
+    return not set(demote).isdisjoint(tags or ())
+
+
+def can_promote(
+    input: MemorySearchInput,
+    hit: _MemorySearchHit,
+    *,
+    by_name: bool,
+    abstain: float = 0.0,
+) -> bool:
+    """A promotion or a replacement must respect the caller's demotions,
+    chosen similarity floor and the unified answer's precision check."""
+    minimum = getattr(input, "min_similarity", None) or 0.0
+    if minimum > 0 and 1.0 - hit.distance < minimum:
+        return False
+    if tag_demoted(input, hit):
+        return False
+    check = getattr(input, "_answer_candidate", None)
+    return check is None or check(hit, abstain, by_name)
 
 
 def _mention_boost_weight(input: MemorySearchInput) -> float:

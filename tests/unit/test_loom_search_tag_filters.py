@@ -54,6 +54,7 @@ def test_the_memory_and_knowledge_legs_carry_the_tag_filter() -> None:
         parked=None,
         exclude=Seen(),
         named=None,
+        namespaces=(HOME,),
     )
     assert _filter(fanout._memory_input(plan)) == ASKED
     assert _filter(loom_plan.knowledge_input(asked, "all_mine", order="relevance")) == ASKED

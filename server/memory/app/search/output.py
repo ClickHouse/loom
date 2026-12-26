@@ -41,7 +41,12 @@ from server.memory.app.search.guidance import (
     hit_in_read_scope,
     label_withheld,
 )
-from server.memory.app.search.knobs import _ground_relative_excerpts_enabled
+from server.memory.app.search.knobs import (
+    _floor_mode,
+    _ground_relative_excerpts_enabled,
+    can_promote,
+    tag_demoted,
+)
 from server.memory.app.search.payload import (
     _apply_bodies,
     _expand_source_bodies,
@@ -244,12 +249,8 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
     # Kept apart from `type_check`, as a first page keeps it (`_build_search_output`).
     out._pass_type_check = None if checked is None else checked.model_copy(deep=True)
     # The page's own filters, which the call that reads it need not send again.
-    out._page_filters = PageFilters(
-        bool(payload.get("reviewed_only")),
-        payload.get("date_window"),
-        payload.get("tag_filter"),
-        payload.get("entity_type"),
-    )
+    out._page_filters = PageFilters.from_payload(payload)
+    out._page_query = str(payload.get("query") or "")
     out._reply_cut = bool(payload.get("reply_cut"))
     # A note of a namespace the caller no longer reads is among the withheld rows.
     out._counted_notes = tuple(ns for ns in payload.get("counted_notes") or () if ns in readable)
@@ -273,6 +274,8 @@ async def serve_parked_rows(
         "query": input.query,
         "hits": list(rows),
         "reviewed_only": input.reviewed_only,
+        "tag_filter": parked_tag_filter(input),
+        "demote_tags": list(input.demote_tags),
         READ_SCOPE_KEY: read_scope,
     }
     readable = await _readable_namespaces(input.org, input.namespace, payload)
@@ -289,6 +292,18 @@ async def _shape_page_hits(
     """Shape a page's served rows as the first page shaped its own: their tags on the
     call's own switch, a governed definition's body as a unit, `bodies` and the
     explanation default. The unit counts (`_expand_unit_bodies`)."""
+    # A later page keeps its order, but a newly stale fact can lose
+    # the precision exception that a name match would otherwise give it.
+    named = [h for h in hits if h.score_components.get("named_match")]
+    if named:
+        mark_not_current(named, await settled_first.caller_of(input))
+        for hit in named:
+            if (
+                code_change.marked_down(hit)
+                or hit.upstream_changed
+                or hit.code_state in code_change.STALE
+            ):
+                hit._code_settled = True
     # A parked page was serialised without tags unless the first call asked; fill on this
     # call's own switch.
     await _fill_hit_tags(hits, input)
@@ -411,6 +426,17 @@ async def _parked_slice(
     unreadable namespace's are, and counted as neither served nor stale."""
     from server.memory.app import search_pages as _pages
 
+    # Recheck the match against the search that earned it, even on a bare continuation.
+    current_filter: dict[str, Any] = {
+        "query": str(payload.get("query") or ""),
+        "demote_tags": list(payload.get("demote_tags") or ()),
+    }
+    if stored := payload.get("tag_filter"):
+        tags, match, exclude = stored
+        current_filter.update(
+            tags=tags, tags_every=match == "exact_all", tags_soft=False, exclude_tags=exclude
+        )
+    input = input.model_copy(update=current_filter)
     rows = list(payload.get("hits") or [])
     top_k = int(input.top_k)
     # The page's own key decides, whatever this call sends: a filtered search stays filtered.
@@ -441,7 +467,7 @@ async def _parked_slice(
             term_leg.refresh_parked(
                 input.org,
                 input.namespace,
-                str(payload.get("query") or ""),
+                input.query,
                 window_hits,
                 whole=input.bodies in ("unit", "source"),
                 reviewed_only=reviewed_only,
@@ -592,7 +618,15 @@ def mark_not_current(hits: list[_MemorySearchHit], caller: settled_first.Caller 
 def move_stale(hits: list[Any], input: Any) -> list[Any]:
     """`hits` with each marked one (`code_change.rank_down`) moved down, its explanation
     rewritten with the score it is served with."""
-    out = code_change.rank_down(hits, settings.memory_search_code_changed_places)
+
+    def can_rise(h: _MemorySearchHit) -> bool:
+        return can_promote(input, h, by_name=bool(h.score_components.get("named_match")))
+
+    # A row can gain a noise tag after the fact leg ordered it. Passing
+    # that row on the way to a clean result would lift it in the process.
+    if getattr(input, "demote_tags", None):
+        hits = sorted(hits, key=lambda h: (code_change.below_the_floor(h), tag_demoted(input, h)))
+    out = code_change.rank_down(hits, settings.memory_search_code_changed_places, can_rise=can_rise)
     moved = [h for h in out if code_change.moved_places(h)]
     for h in moved:
         # only fact rows are marked, and their explanation is `_decorate_hits`' own:
@@ -615,12 +649,23 @@ def _kinds_first(
     return serve_kinds_first(hits, tags, keeps_served_place)
 
 
-async def _select_served_hits(
-    ctx: SearchContext, run: _SearchRun, final_hits: list[_MemorySearchHit]
-) -> tuple[list[_MemorySearchHit], bool, list[_MemorySearchHit]]:
-    """Select and authorize the served rows while their retrieval excerpts are intact. Also
-    whether a check left out a row of the window, and the rows that settled ones took the
-    place of (`settled_first`)."""
+async def _current_hits(
+    input: MemorySearchInput,
+    hits: list[_MemorySearchHit],
+    caller: settled_first.Caller | None,
+    *,
+    replacing_name: bool = False,
+) -> list[_MemorySearchHit]:
+    await flag_upstream(input, hits, move=True)
+    checked = await attach_search_guidance(input, hits, replacing_name=replacing_name)
+    mark_not_current(checked, caller)
+    return checked
+
+
+async def _serving_window(
+    ctx: SearchContext, final_hits: list[_MemorySearchHit]
+) -> list[_MemorySearchHit]:
+    """Apply the requested tiers and body length before checking current versions."""
     input = ctx.input
     _decorate_hits(final_hits, input=input)
     recent, stale_recent = await _prepend_recent(
@@ -630,7 +675,31 @@ async def _select_served_hits(
         recent, input, ctx.stale_versions, work=ctx.actual_work
     )
     ctx.stale_dropped += stale_recent + stale_anchor
-    window = _apply_min_body_chars(anchored, input)
+    return _apply_min_body_chars(anchored, input)
+
+
+def _defer_demoted_replacements(
+    ctx: SearchContext, hits: list[_MemorySearchHit]
+) -> tuple[list[_MemorySearchHit], list[_MemorySearchHit]]:
+    """A substitute can acquire a demotion after ranking. Give the next
+    candidate its place before applying the session and digest limits."""
+    if not ctx.named_replacements:
+        return hits, []
+    deferred = [h for h in hits if id(h) in ctx.named_replacements and tag_demoted(ctx.input, h)]
+    if not deferred:
+        return hits, []
+    held = {id(h) for h in deferred}
+    return [h for h in hits if id(h) not in held], deferred
+
+
+async def _select_served_hits(
+    ctx: SearchContext, run: _SearchRun, final_hits: list[_MemorySearchHit]
+) -> tuple[list[_MemorySearchHit], bool, list[_MemorySearchHit]]:
+    """Select and authorize the served rows while their retrieval excerpts are intact. Also
+    whether a check left out a row of the window, and the rows that settled ones took the
+    place of (`settled_first`)."""
+    input = ctx.input
+    window = await _serving_window(ctx, final_hits)
     # After the verdict, which read relevance, and the tiers and body floor, which cut
     # rows: a memory whose code or upstream changed is served lower, never left out. Every
     # pass reads its rows' upstream notes, which their guidance below reads, and marks
@@ -642,26 +711,55 @@ async def _select_served_hits(
     # and moved the same way.
     merged = input._merged_into_parent
     caller = await settled_first.caller_of(input)
+    # A key match can be rejected on the head read. Count only the
+    # surviving rows against the session cap when filling its place.
+    replacements = ctx.named_replacements
+    named = (
+        bool(replacements)
+        or ctx.actual_work.get("identifier_pinned")
+        and any(h.score_components.get("named_match") for h in window)
+    )
     rows = (
         []
-        if merged or ctx.chronological_intent
+        if merged or ctx.chronological_intent or named
         else await settled_first.rising(ctx, run, window, caller)
     )
-    hits = settled_first.beside(window, rows)
-    await flag_upstream(input, hits, move=True)
-    hits = await attach_search_guidance(input, hits)
+    hits = await _current_hits(
+        input, settled_first.beside(window, rows), caller, replacing_name=ctx.name_rejected
+    )
     kept = {id(h) for h in hits}
     dropped = any(id(h) not in kept for h in window)
-    mark_not_current(hits, caller)
     cut: list[_MemorySearchHit] = []
     if not merged:
+        hits, vacancies = settled_first.check_names(ctx, run, window, rows, hits)
+        capacity = len(window)
+        if replacements:
+            # A live substitute can still fail the floor or head check.
+            # The floor ran before this window was built.
+            free = max(0, int(input.top_k) - len(hits) - vacancies)
+            vacancies += min(len(replacements - kept), free)
+            capacity = max(capacity, len(hits) + vacancies)
+        dropped = dropped or vacancies > 0
         if ctx.chronological_intent:
             code_change.spend_marks(hits)
         else:
-            hits, rows = settled_first.put_back(hits, rows)
-            hits = move_stale(hits, input)
+            hits, deferred = _defer_demoted_replacements(ctx, hits)
+            vacancies += len(deferred)
+            if named:
+                rows = await settled_first.rising(ctx, run, hits, caller, vacancies=vacancies)
+                if rows:
+                    checked = await _current_hits(input, rows, caller, replacing_name=True)
+                    hits, more = settled_first.check_names(
+                        ctx, run, hits, rows, settled_first.beside(hits, checked)
+                    )
+                    vacancies += more
+                    dropped = dropped or more > 0
+            hits, rows = settled_first.put_back(ctx, hits, rows, vacancies=vacancies)
+            hits = move_stale([*hits, *deferred], input)
             if rows:
-                hits, cut = settled_first.cut_back(ctx, hits, len(window), rows)
+                hits, cut = settled_first.cut_back(ctx, hits, capacity, rows)
+            if input.demote_tags:
+                ctx.page_tail.sort(key=lambda h: tag_demoted(input, h))
         # last: a row whose place either branch settled keeps it (`holds_place`)
         ctx.reader_order = list(hits)
         hits = _kinds_first(hits, input, ctx.actual_work)
@@ -689,11 +787,15 @@ async def _shape_final_hits(
     namespaces = ctx.namespaces
     actual_work = ctx.actual_work
     _clock = ctx.clock
+    # An ID-only hit must stay empty through both the unit and evidence reads.
+    expandable = final_hits
+    if _floor_mode(input) == "ids_only":
+        expandable = [h for h in final_hits if not h.score_components.get("below_floor")]
     _unit_bodies = await _expand_unit_bodies(
-        final_hits, input, prefer_entities=list(ctx.effective_entity_filter)
+        expandable, input, prefer_entities=list(ctx.effective_entity_filter)
     )
     _source_bodies = await _expand_source_bodies(
-        final_hits, input, prefer_entities=list(ctx.effective_entity_filter)
+        expandable, input, prefer_entities=list(ctx.effective_entity_filter)
     )
     if _source_bodies != (0, 0):
         ctx.actual_work["source_bodies"] = _source_bodies[0]
@@ -740,7 +842,7 @@ async def _fill_entity_via(ctx: SearchContext, hits: list[_MemorySearchHit]) -> 
         ns for ns, identity in ctx.identity_by_ns.items() if any(map(identity.widened, asked))
     }
     hits = [h for h in hits if (h.namespace or ctx.input.namespace) in widened]
-    missing = [h for h in hits if not h.entities]
+    missing = [h for h in hits if h._row_entities is None and not h.entities]
     held: RowEntities = {}
     if missing:
         try:
@@ -757,7 +859,9 @@ async def _fill_entity_via(ctx: SearchContext, hits: list[_MemorySearchHit]) -> 
     for h in hits:
         ns = h.namespace or ctx.input.namespace
         writers = held.get((ns, h.memory_key), {})
-        if h.entities:
+        if h._row_entities is not None:
+            entities = list(h._row_entities)
+        elif h.entities:
             entities = h.entities
         elif h._row_identity is not None:
             entities = writers.get(h._row_identity, [])
@@ -941,27 +1045,29 @@ async def _finish_search_output(
             with _degradations.scoped():
                 tail = await attach_search_guidance(input, ctx.page_tail, snapshot_only=True)
                 tail_degraded = _degradations.current()
-            _content = _pages.encode_page(
-                query=input.query,
-                top_k=int(input.top_k),
-                candidates_total=_output.candidates_total,
-                tail=tail,
-                first_page=_output.results,
-                namespaces_searched=_output.namespaces_searched,
-                namespaces_skipped=_output.namespaces_skipped,
-                degraded=[*ctx.pool_degraded, *tail_degraded],
-                reviewed_only=input.reviewed_only,
-                date_window=date_window.parked_window(input),
-                tag_filter=parked_tag_filter(input),
-                entity_type=input.entity_type,
-                type_check=_output._pass_type_check,
-                counted_notes=_output._counted_notes,
-            )
-            _blob_key = await _pages.store_page(
-                get_client(), **_pages.page_owner(input), content=_content
-            )
-            _output.next_page = _pages.make_handle(_blob_key, 0)
-            ctx.actual_work["page_tail_rows"] = len(ctx.page_tail)
+            if tail:
+                _content = _pages.encode_page(
+                    query=input.query,
+                    top_k=int(input.top_k),
+                    candidates_total=_output.candidates_total,
+                    tail=tail,
+                    first_page=_output.results,
+                    namespaces_searched=_output.namespaces_searched,
+                    namespaces_skipped=_output.namespaces_skipped,
+                    degraded=[*ctx.pool_degraded, *tail_degraded],
+                    reviewed_only=input.reviewed_only,
+                    date_window=date_window.parked_window(input),
+                    tag_filter=parked_tag_filter(input),
+                    entity_type=input.entity_type,
+                    type_check=_output._pass_type_check,
+                    demote_tags=input.demote_tags,
+                    counted_notes=_output._counted_notes,
+                )
+                _blob_key = await _pages.store_page(
+                    get_client(), **_pages.page_owner(input), content=_content
+                )
+                _output.next_page = _pages.make_handle(_blob_key, 0)
+            _output.retrieval_work["page_tail_rows"] = len(tail)
         except Exception as e:  # noqa: BLE001 — a page handle is a courtesy, never a failure
             _degradations.partial("memory.search", "next_page_dropped", e)
             log.warning("memory.search page handle not stored (fail-open): %s", e)

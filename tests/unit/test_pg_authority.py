@@ -2869,6 +2869,56 @@ async def test_a_stale_hit_is_replaced_from_the_remainder_and_left_off_the_next_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("approved", [True, False])
+@pytest.mark.parametrize("unavailable", [0, 3])
+async def test_stale_named_hits_cannot_hide_a_later_match_or_its_fallback(
+    monkeypatch: pytest.MonkeyPatch, approved: bool, unavailable: int
+) -> None:
+    from server.memory.app.search import pg_validation
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    named = [_hit(f"old{i}") for i in range(4)] + [_hit("guide")]
+    for h in named:
+        h.score_components["named_match"] = 1.0
+    skipped = [_hit(f"unavailable{i}") for i in range(unavailable)]
+    rest = [*skipped, _hit("ordinary"), _hit("later")]
+    checked = []
+
+    async def live(org: str, ids: list[tuple[Any, ...]]) -> set[tuple[Any, ...]]:
+        checked.append({i[4] for i in ids})
+        return {i for i in ids if i[4] in {"ordinary", "later"} or (approved and i[4] == "guide")}
+
+    async def heads(org: str, ids: list[tuple[Any, ...]]) -> dict[Any, Any]:
+        return {}
+
+    monkeypatch.setattr(pg_memory, "live_versions", live)
+    monkeypatch.setattr(pg_memory, "chunk_heads", heads)
+    ctx = SimpleNamespace(
+        input=SimpleNamespace(org="o", namespace="n", as_of=None),
+        final_hits=named[:1],
+        page_tail=[*named[1:], *rest],
+        candidates_total=len(named) + len(rest),
+        candidate_notes=set(),
+        stale_dropped=0,
+        actual_work={},
+    )
+    kept = await pg_validation.validate(ctx)
+    assert [h.memory_key for h in kept] == (["guide"] if approved else ["ordinary"])
+    calls = [{h.memory_key for h in named + rest[:1]}]
+    if unavailable and not approved:
+        calls.append({h.memory_key for h in rest[1:]})
+    assert checked == calls
+    if approved:
+        assert ctx.page_tail == (rest[1:] if unavailable else rest)
+    else:
+        assert ctx.page_tail == rest[-1:]
+    dropped = 4 + int(bool(unavailable)) if approved else 5 + unavailable
+    assert ctx.stale_dropped == dropped
+    assert ctx.candidates_total == len(named) + len(rest) - dropped
+
+
+@pytest.mark.asyncio
 async def test_a_folded_chunk_is_checked_by_its_parents_key(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

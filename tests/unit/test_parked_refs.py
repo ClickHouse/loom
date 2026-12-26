@@ -568,6 +568,23 @@ async def test_a_named_sets_row_that_names_no_namespace_is_labelled_on_a_page_wh
     assert looked_up == [{"ops"}]
 
 
+async def test_a_cut_checks_scope_before_returning_the_original_indices(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    missing = _memory_hit("unread")
+    visible = _memory_hit("visible")
+    visible._row_tags = []
+
+    async def rows(*args: Any) -> tuple[list[tuple[int, _MemorySearchHit]], int]:
+        return [(2, missing), (7, visible)], 0
+
+    monkeypatch.setattr(parked, "_serve_memory", rows)
+    asked = SearchInput(org=ORG, namespace=NS, query="launch plan")
+    hits, missed, _ = await parked._serve_section("memory", asked, {}, [])
+    assert hits == [(7, visible)]
+    assert missed == 1
+
+
 async def test_a_row_of_the_requests_namespace_parks_and_pages_naming_none(
     monkeypatch: pytest.MonkeyPatch, parked_blobs: list[dict[str, Any]], heads: dict[str, int]
 ) -> None:
@@ -1477,9 +1494,16 @@ def heads(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
     now: dict[str, int] = {}
 
     async def read(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
-        # A real head carries its label columns: an unlabelled row's, here.
+        # An unlabelled row with no scope tags. A head without a tags field
+        # leaves the scope unread and a continuation cannot serve it.
         return {
-            k: {"version": now[k[-1]], "status": "active", "label_set_id": 0, "reach_removed": []}
+            k: {
+                "version": now[k[-1]],
+                "status": "active",
+                "tags": [],
+                "label_set_id": 0,
+                "reach_removed": [],
+            }
             for k in keys
             if k[-1] in now
         }

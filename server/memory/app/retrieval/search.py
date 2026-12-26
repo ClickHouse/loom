@@ -313,7 +313,9 @@ def _fact_rows_to_hits(
             rank_score=float(r["rank_score"]),
             temporal_anchor=_iso_date(str(r.get("temporal_anchor", ""))),
             temporal_confidence=float(r.get("temporal_confidence") or 0.0),
-            entities=[str(x) for x in (r.get("entities") or [])],
+            entities=[str(x) for x in entities]
+            if (entities := r.get("entities")) is not None
+            else None,
             valid_at=_iso_date(str(r.get("valid_at", ""))),
             status=str(r.get("status") or ""),
             version=int(r.get("version") or 0),

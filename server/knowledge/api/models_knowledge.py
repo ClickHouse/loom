@@ -906,7 +906,7 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
     # what people and their agents wrote as their own, not what an agent derived or
     # fetched; one that stores no class matches none, though its hits name `imported`.
     # Empty = every class.
-    source_classes: list[str] = Field(default_factory=list, max_length=8)
+    source_classes: list[str] = Field(default_factory=list, max_length=8, examples=[["asserted"]])
     # Only chunks of documents in these formats: an ingested file's `format` (`sql`,
     # `toml`, `markdown`, ...), or '' for every other document, a synced one included
     # whatever `knowledge.inspect` names it (`knowledge.get` returns null for those).
@@ -922,7 +922,7 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
     # (LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT), "none" = off, "builtin:openai[:<model>]",
     # "builtin:cohere[:<model>]", "builtin:local[:<alias>]" or an endpoint name in
     # LOOM_RERANK_ENDPOINTS_JSON (no URL).
-    rerank: RerankName = ""
+    rerank: RerankName = Field(default="", examples=["none"])
     # Rank this request by the exact scan of every namespace, whatever its method:
     # slower, highest recall; coverage names it `requested`. Default false.
     brute_force: bool = False

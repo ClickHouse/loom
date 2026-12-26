@@ -21,6 +21,7 @@ from server.memory.app.search.replaced import bring_replaced, place_replaced
 from server.memory.app.search.review_filter import enforce_reviewed_only
 from server.memory.app.search.scoring import rows_per_key
 from server.memory.app.search.telemetry import _staged, record_page
+from server.memory.app.search.tiers import _apply_min_body_chars
 from server.memory.app.search.vector_legs import _plane_fields, _stamp_row_fields
 from server.memory.app.search_tag_filter import enforce_hard_tag_filter as _enforce_hard_tag_filter
 from server.memory.app.search_tag_filter import stamp_row_tags
@@ -97,6 +98,8 @@ async def _drop_excluded_and_duplicates(ctx: SearchContext) -> None:
         if _dropped:
             ctx.actual_work["quality_dropped"] = _dropped
     await hide_pool_duplicates(ctx)
+    # Summaries, predecessors and duplicate replacements entered after ranking.
+    ctx.all_hits = _apply_min_body_chars(ctx.all_hits, ctx.input)
     stated = await drop_stated(
         ctx.input.org, ctx.input.namespace, ctx.all_hits, op="memory.search", surface="search"
     )
@@ -278,7 +281,8 @@ async def _assemble_final_hits(
     # facts.
     from server.memory.domain.context_block import session_of_hit as _session_of
 
-    for h in final_hits:
+    # A rejected name can bring any of the ranked tail onto the page.
+    for h in ctx.all_hits:
         if not getattr(h, "session_id", ""):
             _sid = _session_of(h)
             if _sid:

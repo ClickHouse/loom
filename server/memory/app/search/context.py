@@ -10,7 +10,7 @@ reassigned as stages progress (later stages see the update); the dict caches
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from server.memory.api.models_search import MemorySearchInput, TermLegStatus, _MemorySearchHit
 from server.memory.app.identity import EntityIdentity
@@ -23,6 +23,10 @@ if TYPE_CHECKING:
     from server.memory.domain.query_intent import QueryIntent
     from server.memory.domain.query_planner import MemorySearchPlan
     from server.memory.domain.search_types import Overlay, RowKey, TypeNames
+
+
+# Only an explicit list asks for every readable name up to the fan-out cap.
+NamespaceOrder = Literal["directory", "token", "named"]
 
 
 # A hit's version by (namespace, agent, user_id, session_id, memory_key).
@@ -72,12 +76,7 @@ class SearchContext:
     endpoint: str
     prompt_template: str
 
-    # True when `namespaces` order is authoritative (a scoped token carrying
-    # an `ns_roles` claim; the addressed namespace leads, then the token's
-    # order): the search fans out in this order as strict priority tiers.
-    # False for unscoped/wildcard tokens (order is not meaningful; the
-    # visibility-based fallback applies instead).
-    namespace_order_authoritative: bool = False
+    namespace_order: NamespaceOrder = "directory"
     # Under the Postgres authority, each namespace's search overlay (`overlay.admit`).
     overlays: dict[str, Overlay] = field(default_factory=dict)
 
@@ -132,6 +131,11 @@ class SearchContext:
     term_leg_status: TermLegStatus = "off"
     # Under the Postgres authority: the hits validation dropped (`pg_validation`).
     stale_dropped: int = 0
+    # A full page can lose its last name with no replacement in the tail.
+    name_rejected: bool = False
+    # Rows filling in for a named result which Postgres rejected. Their
+    # similarity, body and current tags are still checked after validation.
+    named_replacements: set[int] = field(default_factory=set)
     # The versions it dropped, so a tier does not count them again.
     stale_versions: StaleVersions = field(default_factory=dict)
 
@@ -148,6 +152,22 @@ class SearchContext:
     # The recall-credit verdict for this read (`credited` | `not_credited (<reason>)`), None
     # when auto_touch was off or nothing was served; rides the response as `reinforcement`.
     recall_credit: str | None = None
+
+
+def tiered_read(ctx: SearchContext) -> bool:
+    """Whether the vector legs can stop before reading all the namespaces."""
+    return (
+        len(ctx.namespaces) > 1
+        and ctx.input.namespace_scope == "all_mine"
+        and ctx.namespace_order != "named"
+    )
+
+
+def reached_namespaces(ctx: SearchContext) -> list[str]:
+    """Extra candidates come only from the tiers the main search reached."""
+    if not tiered_read(ctx):
+        return ctx.namespaces
+    return [ns for ns in ctx.namespaces if ns not in ctx.looked.unreached]
 
 
 def entities_for(ctx: SearchContext, ns: str) -> list[str]:

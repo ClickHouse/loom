@@ -227,6 +227,45 @@ def _bound(world: _World) -> set[tuple[str, ...] | None]:
     }
 
 
+@pytest.mark.parametrize("has_account", [True, False])
+async def test_a_substitute_uses_the_canonicals_current_entities(
+    world: _World, has_account: bool
+) -> None:
+    from server.memory.app.served_duplicates import _substitute
+    from server.memory.store.dedup import CanonicalRow
+    from tests.unit._search_pages_fakes import search_hit
+
+    asked = MemorySearchInput(
+        org="o", namespace=HOME, agent="a", query="accounts/review", entity_type="account"
+    )
+    scope = await type_check.settle(asked, [HOME])
+    ctx = SimpleNamespace(input=asked, type_scope=scope, actual_work={})
+    # The index trails an edit that added or removed the last account.
+    world.ch.entities["canonical"] = [] if has_account else ["acme"]
+    row = CanonicalRow.from_row(
+        dict(
+            namespace=HOME,
+            canonical_id="A",
+            memory_key="canonical",
+            memory_type="semantic",
+            value="Current text.",
+            version=2,
+            agent="a",
+            user_id="-",
+            session_id="-",
+            entities=["acme"] if has_account else [],
+        )
+    )
+    duplicate = search_hit("accounts/review", 0.9)
+    duplicate._row_entities = ("globex",)
+    duplicate._row_identity = ("a", "-", "-")
+    replacement = _substitute(duplicate, row, HOME)
+    kept = await type_check.enforce_entity_type(ctx, [replacement])
+    assert [h.memory_key for h in kept] == (["canonical"] if has_account else [])
+    assert replacement._row_entities == (("acme",) if has_account else ())
+    assert not world.ch.reads("memory_embeddings")
+
+
 async def test_a_search_serves_only_rows_naming_an_entity_of_the_type_or_a_subtype(
     world: _World,
 ) -> None:
@@ -385,6 +424,26 @@ async def test_the_vote_reads_only_the_entities_of_the_set_the_legs_bound(
     assert _keys(await _search(entity_type="account")) == ["acme-renewal", "globex-contract"]
     ((_, params),) = world.ch.reads("WITH voting")
     assert params["entities"] == ["acme", "checkout", "globex"]
+
+
+@pytest.mark.parametrize("has_account", [False, True])
+@pytest.mark.parametrize("query", ["AccountSweep", "what did we agree with the customer"])
+async def test_a_current_vector_fact_keeps_an_empty_entity_list(
+    world: _World, monkeypatch: pytest.MonkeyPatch, has_account: bool, query: str
+) -> None:
+    """Only the other rows need a point read, even past the type set cap."""
+    monkeypatch.setattr(type_check, "TYPE_SET_MAX", 1)
+    rows = world.env.hits_by_ns[HOME]
+    rows[0] = dataclasses.replace(
+        rows[0],
+        content_excerpt="AccountSweep checks the payment journal.",
+        entities=["acme"] if has_account else [],
+    )
+    # The published row still associates this key with the account.
+    expected = ["acme-renewal", "globex-contract"] if has_account else ["globex-contract"]
+    assert _keys(await _search(query=query, entity_type="account")) == expected
+    ((_, params),) = world.ch.reads("any(entities) AS entities")
+    assert "acme-renewal" not in params["keys"]
 
 
 async def test_the_entities_a_leg_read_with_its_row_are_not_read_again(world: _World) -> None:

@@ -139,16 +139,8 @@ def _numbered(i: int, vector: Sequence[float]) -> bytes:
     return struct.pack("<I", i) + bytes(length) + bfloat16_bytes(vector)
 
 
-def gap_leg_sql(
-    q: SearchQuery, where: list[str], t: _FactRankTerms, key_axis: bool
-) -> tuple[str, ExternalData] | None:
-    """The gap leg's statement, which reads the fact leg's parameters, and the tables it
-    reads, or None when the overlay holds no document: the fact leg's select list (`t`,
-    `key_axis`), WHERE and order over the documents. The key vectors go only when the key
-    axis reads them."""
-    if q.overlay is None or not q.overlay.documents:
-        return None
-    tables = q.overlay.tables
+def gap_source(tables: OverlayTables, key_axis: bool) -> tuple[str, ExternalData]:
+    """The search documents as a table, with their vectors outside the query text."""
     data = ExternalData(file_name="gap_rows", data=tables.rows, fmt="JSONEachRow", structure=_ROWS)
     data.add_file(file_name="gap_vectors", data=tables.vectors, fmt="RowBinary", structure=_VECTORS)
     joined = "gap_rows AS r INNER JOIN gap_vectors AS v USING (i)"
@@ -158,15 +150,41 @@ def gap_leg_sql(
         joined += " INNER JOIN gap_keys AS k USING (i)"
         vectors += ", k.memory_key_embedding AS memory_key_embedding"
     derived = ", ".join(f"{expr} AS {name}" for name, expr in DERIVED.items())
+    return f"(SELECT r.*, {vectors}, {derived} FROM {joined})", data
+
+
+def gap_leg_sql(
+    q: SearchQuery, where: list[str], t: _FactRankTerms, key_axis: bool
+) -> tuple[str, ExternalData] | None:
+    """The gap leg's statement, which reads the fact leg's parameters, and the tables it
+    reads, or None when the overlay holds no document: the fact leg's select list (`t`,
+    `key_axis`), WHERE and order over the documents. The key vectors go only when the key
+    axis reads them."""
+    if q.overlay is None or not q.overlay.documents:
+        return None
+    source, data = gap_source(q.overlay.tables, key_axis)
     sql = f"""
         SELECT
 {fact_columns(t, key_axis)}
-        FROM (SELECT r.*, {vectors}, {derived} FROM {joined}) AS e
+        FROM {source} AS e
         WHERE {" AND ".join(where)}
         {fact_order(q)}
         LIMIT {{internal_limit:UInt32}}
     """
     return sql, data
+
+
+def current_rows(
+    overlay: Overlay,
+    fact_rows: list[dict[str, Any]],
+    gap_rows: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Reconcile versions before a leg applies its own order and limit."""
+    replaced = overlay.replaced
+    rows = [r for r in fact_rows if int(r["version"]) > replaced.get(key_in_namespace(r), -1)]
+    stored = {key_in_namespace(r): int(r["version"]) for r in rows}
+    rows += [r for r in gap_rows if int(r["version"]) > stored.get(key_in_namespace(r), -1)]
+    return rows
 
 
 def overlaid(
@@ -182,10 +200,7 @@ def overlaid(
     replace or retire it, and a gap row of a key ClickHouse already holds newer (a later
     revision published first) is dropped. In the leg's order (`mode`'s), at most
     `limit`."""
-    replaced = overlay.replaced
-    rows = [r for r in fact_rows if int(r["version"]) > replaced.get(key_in_namespace(r), -1)]
-    stored = {key_in_namespace(r): int(r["version"]) for r in rows}
-    rows += [r for r in gap_rows if int(r["version"]) > stored.get(key_in_namespace(r), -1)]
+    rows = current_rows(overlay, fact_rows, gap_rows)
     if mode in VECTOR_MODES:
         rows.sort(key=lambda r: float(r["value_distance"]))
     else:

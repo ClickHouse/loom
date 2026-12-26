@@ -108,6 +108,7 @@ from server.memory.api.models_search import MemorySearchInput, TypeCheck
 from server.memory.app import search_pages
 from server.memory.app.loom_search.fanout import (
     conversation_words,
+    cut_memory,
     memory_section,
     memory_shaping,
 )
@@ -121,7 +122,8 @@ from server.memory.app.search.output import (
     serve_parked_rows,
 )
 from server.memory.domain.cut_mark import SEARCH_QUERY_LARGER_BUDGET_NEXT
-from server.memory.domain.search_types import RecentNote
+from server.memory.domain.fact_scope import rank_reasons
+from server.memory.domain.search_types import PageFilters, RecentNote
 from server.observability import degradations, metrics
 from server.observability.capture_consent import narrow_to
 from server.settings import settings
@@ -570,7 +572,29 @@ async def park(
     if checked is not None and any(ref.get("section") == "memory" for ref in refs):
         # As a cut of a `memory.search` answer parks it (`memory_search_parker`).
         blob["type_check"] = checked.model_dump(mode="json")
+    if isinstance(result, SearchOutput) and result._memory_home:
+        blob["memory_home"] = result._memory_home
+    if isinstance(result, SearchOutput) and result._memory_page is not None:
+        query, filters = result._memory_page
+        _continue_memory(blob, query, filters)
     return _next(op, input, await _store(auth, input, blob))
+
+
+def _continue_memory(blob: dict[str, Any], query: str, filters: PageFilters) -> None:
+    """A cut of a ranked tail keeps the first search's criteria. The
+    continuation may have supplied just the page handle."""
+    args = blob["args"]
+    args.update(query=query, reviewed_only=filters.reviewed_only)
+    if filters.entity_type is not None:
+        args["entity_type"] = filters.entity_type
+    if filters.tag_filter:
+        tags, match, exclude = filters.tag_filter
+        args.update(tags=tags, tags_every=match == "exact_all", exclude_tags=exclude)
+    if filters.date_window:
+        for name, date in zip(("since", "until"), filters.date_window, strict=True):
+            args[name] = date + "Z" if date else None
+    if filters.demote_tags:
+        blob["demote_tags"] = list(filters.demote_tags)
 
 
 def _dropped_refs(
@@ -851,12 +875,18 @@ class PageAnswer:
 
 
 async def read_page(
-    op: str, org: str, namespace: str, handle: str
+    op: str, org: str, namespace: str, handle: str, *, reply_namespace: str | None = None
 ) -> search_pages.ParkedPage | None:
     """The page `handle` names, of any version, for `op`'s reader, which dispatches on it."""
     with query_step_tag(PAGE_TAG):
         return await search_pages.read_page(
-            get_client(), org, namespace, handle, version=None, op=op
+            get_client(),
+            org,
+            namespace,
+            handle,
+            version=None,
+            op=op,
+            reply_namespace=reply_namespace,
         )
 
 
@@ -997,7 +1027,9 @@ async def _serve_section(
     assert not isinstance(asked, KnowledgeSearchInput)
     if section == "memory":
         assert isinstance(asked, SearchInput)
-        hits, missed = await _serve_memory(asked, blob, refs)
+        rows, missed = await _serve_memory(asked, blob, refs)
+        hits = await cut_memory(rows, asked, str(blob.get("memory_home") or asked.namespace))
+        missed += len(rows) - len(hits)
     elif section == "catalog":
         hits, missed = await _serve_catalog(_knowledge_input(asked, blob), refs)
     elif request_scope().narrowed:
@@ -1067,10 +1099,12 @@ async def _serve_memory(
         recipe=asked.recipe,
         short_summaries=True,
         reviewed_only=asked.reviewed_only,
+        demote_tags=list(blob.get("demote_tags") or ()),
         **memory_shaping(asked),
     )
     shaped._larger_budget_next = SEARCH_QUERY_LARGER_BUDGET_NEXT
     shaped._names_replaced = True
+    shaped._ranks_settled = rank_reasons(asked.tags, include_scoped=asked.include_scoped)
     served, missed = await serve_parked_rows(shaped, rows, read_scope=blob.get(READ_SCOPE_KEY))
     return [(refs[at][0], hit) for at, hit in served], missed
 

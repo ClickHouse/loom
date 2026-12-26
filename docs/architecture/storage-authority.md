@@ -1831,9 +1831,11 @@ ClickHouse retrieves and ranks; Postgres says what is current
   count the greater of the head's and its `loom.memory_usage_counters` row's. A set chunk is
   matched against its row's head. A failed head read leaves out the chunk rows, the counters
   or the set chunks it was for, noted in `degraded`, as a failed ClickHouse read does.
-- **Refill.** Dropped hits are replaced from the ranked remainder, one round of at most
-  a page, without the assembler's per-key, per-session and token caps; the response's
-  `stale_dropped` counts them, so a short page says why. A replaced row
+- **Refill.** The check reads up to one page of replacements from the ranked remainder
+  without the assembler's per-key, per-session and token caps. `stale_dropped` counts the
+  dropped hits. When a page holds a match by name, the check also makes room for the other
+  named matches. If too few current hits remain to fill that page, it checks the rest of
+  the ranked candidates in one more batch. A replaced row
   (`include_superseded`) whose text its key still holds, in a row the check left, fills no
   place on this page and stays for a later one, so the check reads one more row of the
   remainder for each replaced row in it. A parked page is checked the same way and reads on

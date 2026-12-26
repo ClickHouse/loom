@@ -10,7 +10,12 @@ from server.core import label_scope, tenant_slots
 from server.core.hashing import hash_text
 from server.core.vectors.private_first import each
 from server.memory.api.models_search import _MemorySearchHit
-from server.memory.app.search.context import SearchContext, entities_for, entity_names_for
+from server.memory.app.search.context import (
+    SearchContext,
+    entities_for,
+    entity_names_for,
+    reached_namespaces,
+)
 from server.memory.app.search.filters import leg_input
 from server.memory.app.search.scoring import _anchor_rank_score
 from server.memory.app.search.sql import _anchor_pool_where, anchor_pool_sql
@@ -143,7 +148,7 @@ async def _run_anchor_pool(ctx: SearchContext) -> None:
                 log.warning("anchor pool fetch failed for ns=%s (non-fatal): %s", ns, e)
                 return ns, []
 
-        anchor_results = await each(_anchor_rows_for_ns)(ctx.namespaces)
+        anchor_results = await each(_anchor_rows_for_ns)(reached_namespaces(ctx))
         for ns, anchor_rows in anchor_results:
             for row in anchor_rows:
                 mk = str(row.get("memory_key") or "")

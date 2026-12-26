@@ -295,14 +295,18 @@ async def _floor_and_computed_evidence(
     and the support count."""
     input = ctx.input
     _clock = ctx.clock
-    # The noise floor runs last, on the fused and assembled window.
+    # A parked page uses this search's scores and filters. It cannot
+    # recover a dropped row or the body of a weak match on the next read.
+    floor = _noise_floor(input, run.ns_calibration)
+    mode = _floor_mode(input)
+    chosen = input.min_similarity is not None
     final_hits = _apply_min_similarity_floor(
-        final_hits,
-        _noise_floor(input, run.ns_calibration),
-        top_k=int(input.top_k),
-        mode=_floor_mode(input),
-        chosen=input.min_similarity is not None,
+        final_hits, floor, top_k=int(input.top_k), mode=mode, chosen=chosen
     )
+    if getattr(input, "paging", False) and ctx.page_tail:
+        ctx.page_tail = _apply_min_similarity_floor(
+            ctx.page_tail, floor, top_k=len(ctx.page_tail), mode=mode, chosen=chosen
+        )
     # Computed-evidence injection: a computed scalar rides results[] as the
     # first row, before the abstain/calibration block so confidence accounts
     # for it. Two legs in precedence order:
