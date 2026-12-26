@@ -1702,9 +1702,9 @@ async def _derive(
     kind's gate whose fleet cannot be read the gate's refusal (`source_profile.kind_gate`),
     and a failed read as the store raised it, before anything is written, so the wave's
     items read `pending`. An owner held back until every live build copies label columns
-    (`_held_back`) derives nothing: what it holds is withdrawn last (`_withhold`). That
+    (`_split_held`) derives nothing: what it holds is withdrawn last (`_withhold`). That
     gate's fleet unread refuses too, before anything is written."""
-    pairs, held = await _held_back(pairs)
+    pairs, held = await _split_held(pairs)
     items = await _derived_items(org, pairs)
     classes = derive_classes()
     named = frozenset(d.source for d in items)
@@ -1812,7 +1812,7 @@ async def _derive(
 _DERIVE_WORKER: Final = "item_links"
 
 
-async def held_back(heads: Sequence[Mapping[str, Any]]) -> frozenset[int]:
+async def held_positions(heads: Sequence[Mapping[str, Any]]) -> frozenset[int]:
     """The positions of the owner `heads`, each a head's namespace and label columns, that
     derive nothing yet: until every live build copies an owner head's label columns onto
     the links, facet values and record derived from it (`labels.derivation_gate`), an
@@ -1834,12 +1834,12 @@ async def held_back(heads: Sequence[Mapping[str, Any]]) -> frozenset[int]:
     return held
 
 
-async def _held_back(
+async def _split_held(
     pairs: Sequence[tuple[DocumentRow, str]],
 ) -> tuple[list[tuple[DocumentRow, str]], list[tuple[DocumentRow, str]]]:
     """`pairs` (row, actor) split into the owners that derive and those held back
-    (`held_back`)."""
-    held = await held_back([{"namespace": r.namespace, **_head_label(r)} for r, _ in pairs])
+    (`held_positions`)."""
+    held = await held_positions([{"namespace": r.namespace, **_head_label(r)} for r, _ in pairs])
     return (
         [p for i, p in enumerate(pairs) if i not in held],
         [p for i, p in enumerate(pairs) if i in held],
@@ -1847,7 +1847,7 @@ async def _held_back(
 
 
 async def _withhold(org: str, namespace: str, held: Sequence[tuple[DocumentRow, str]]) -> None:
-    """Tombstone the source-written links and facet values of the owners `_held_back`
+    """Tombstone the source-written links and facet values of the owners `_split_held`
     holds back, (row, actor), and mark their records `pending` (`_mark_pending`), so the
     sync's catch-up derives them once every live build copies their label columns. Its
     reads choose what is tombstoned, so they are decision reads."""

@@ -11711,6 +11711,10 @@ LLM_MAX_TOKENS: dict[str, int] = {
     "decision_evidence": 600,
     # the entity extractor: one memory's entities.
     "entity_extract": 160,
+    # the entity extractor in a namespace with entity types: one memory's entities, each an
+    # object of its name and a listed type, about 12 tokens more than the name alone, so 8
+    # long names (paths, URLs) pass the untyped budget and their JSON would be cut off.
+    "entity_extract_typed": 320,
     # memory.search HyDE: the hypothetical answer embedded in place of the query.
     "hyde": 128,
     # knowledge.synthesize with datasets: the knowledge.query plan proposed as JSON.

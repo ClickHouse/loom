@@ -14116,7 +14116,7 @@ export interface ProfileAnswer {
 }
 
 export interface KnowledgeSourceTranscription {
-  /** Hours of audio one window transcribes. A rolling Drive source: every media file each time its copy is derived again, no more than the daily quota over the windo */
+  /** Hours of audio one window transcribes: for a rolling Drive source every media file each time its copy is derived again, no more than the daily quota over the wi */
   audio_hours_per_window?: number | null;
   /** The window in days: the source's rolling window, or the recording listing's 30 days; null when audio_hours_per_window is. */
   window_days?: number | null;

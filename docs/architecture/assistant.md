@@ -1285,14 +1285,18 @@ that follows, and to turn a relative date ("last week", "since Monday") into `si
 `until` from the current time, with `date: "created"` when the question asks when
 something was written. It names each counting tool the answer is offered: the SQL tool
 with `doc_sets` to count documents by what their text holds, and the facet tool to break
-them down by facet value. It tells the answer to cite the statement each result returns in
-a fenced `sql` block. When the SQL tool is offered, it tells the answer to give a count as
-a lower bound ("at least N") when a document set reports `truncated`, since the set holds
-fewer documents than matched; and with either tool, to say more rows matched than a result
-lists when the result reports `truncated`, since each count it lists stays exact. The
-block holds no statement of its own: the model writes each from the catalogues it reads.
-When the indexed sources do not answer, it tells the answer to name the sources it
-searched and end with "The indexed sources do not answer this.", an abstention.
+them down by facet value, in one plan grouped by every field the question compares, never
+a plan per field or value: plans of one shape return one statement
+([citing a document-set statement](#citing-a-document-set-statement)), whose citation
+binds to no run once they ran with different fields or values. It tells the answer to cite
+the statement each result returns in a fenced `sql` block. When the SQL tool is offered,
+it tells the answer to give a count as a lower bound ("at least N") when a document set
+reports `truncated`, since the set holds fewer documents than matched; and with either
+tool, to say more rows matched than a result lists when the result reports `truncated`,
+since each count it lists stays exact. The block holds no statement of its own: the model
+writes each from the catalogues it reads. When the indexed sources do not answer, it tells
+the answer to name the sources it searched and end with "The indexed sources do not answer
+this.", an abstention.
 
 `loom_search` offers `query`, `top_k`, `contains`, `contains_whole`, `match`, `order`,
 `since`, `until`, `date`, `tags`, `page`, `sources`, `kinds`, `sections`, `exclude`,
