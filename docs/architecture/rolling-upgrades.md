@@ -22195,6 +22195,31 @@ in ClickHouse as before.
      it again after rolling forward. `tests/unit/test_decision_extract_discussion.py` checks
      the gate's call, and the mixed-version gate does not check this rule.
 
+910. **An ontology file plans and applies, and the scope records the version it applied**
+     (`453_ontology_files.sql`: `loom.ontology_files`, one row per
+     `(org, namespace, source)`). `namespace.plan_ontology` and
+     `namespace.apply_ontology` are new ops, so N-1 answers them as unknown, and only N
+     reads or writes the table: the CLI and the dashboard say the server cannot plan
+     files yet. An apply stores `source` and `parent_type` on each row it writes, so it
+     waits for every live process to run `409_ontology_types.sql` (503 `OVERLOADED`,
+     reason `rollout_incomplete`), a row at a reserved status for the layer gate, and a
+     row that sets or changes an entity type's live binding for every live process to
+     run `428_entity_catalog_gate.sql`, as a register does: a build before it would
+     rewrite the kind without its binding. N-1 runs 409, so its register of a term an
+     apply wrote keeps the `source` the apply stored (rule 818: a build with the column
+     keeps the stored value). A build before 409 would reset it, and an apply waits
+     until no such build is live.
+     `namespace.list_ontology` gains `files`, `files_truncated` and the input
+     `files_source`; N-1 answers without the two outputs and names `files_source` in
+     `ignored_args`, and `loom ontology applied` then says the server is older and
+     exits 1, so a CI run never reads N-1's missing list as no applied version.
+     Registers count every live term against `namespace_ontology_entries_max` on N
+     alone; N-1 keeps its own limits until it is replaced. A rollback to N-1 leaves the
+     table, which N-1 never reads.
+     `tests/unit/test_schema_baseline.py` journals the file,
+     `tests/integration/test_ontology_plan_apply.py` checks N's side, and the
+     mixed-version gate checks N-1's (`ontology_files_across`).
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -22583,6 +22608,14 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   record of the schema the base build stored with no `finding`; once the base build
   stops, this build stores the link and a record write answers its `finding`
   (`findings_across`, rule 766; skipped where the base build declares the field);
+- the base build answers `namespace.plan_ontology` and `namespace.apply_ontology` 404,
+  and this build's `loom ontology apply` against it says the server does not support
+  ontology files and exits 1; it names `files_source` in the list's `ignored_args`, and
+  `loom ontology applied --source` exits 1; this build applies a file while the base
+  build serves (a 503 `rollout_incomplete` with a 30-second retry beside a base build
+  without `409_ontology_types.sql`) and records its version, and the base build's
+  register of the term keeps the `source` the apply stored (`ontology_files_across`,
+  rule 910; skipped where the base build serves the plan);
 - a build on a ledger newer than itself logs the WARNING;
 - every asset each dashboard page names loads from a replica of the other build
   (rule 9);
