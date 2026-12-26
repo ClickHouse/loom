@@ -654,8 +654,11 @@ build before answers the op 404, and the worker sends the rest of that turn by
 `knowledge.source.worker.put`, one document a call and a token of the namespace's
 `source.worker.write` bucket each, until the turn's deadline. Such a turn uploads fewer
 documents; the next turn goes on from its checkpoint and sends batches again. Upgrade
-the worker binary before a settings file names `batch_entries`: a worker release without
-the key stops at start on a key it does not know.
+the worker binary before a settings file names `batch_entries` or sets
+`documents_per_turn` above 1,000: a worker release without the key stops at start on a
+key it does not know, and one whose bound is 1,000 on a value past it. Before rolling a
+worker back to such a release, remove `batch_entries` and set `documents_per_turn` to
+1,000 or less.
 
 ## Table walks and turns at once in source workers
 
@@ -1272,12 +1275,34 @@ shadow's chunks alone. Every other document chunk's vector is in its coded copy,
 `loom.chunk_ivf`, where searches, the lexical leg's distances, the near-duplicate check
 and the index and cluster builds read it.
 
-- **Before the upgrade.** Migration 441 (`441_chunk_vectors_in_copy.sql`) refuses while
-  a namespace that holds chunk vectors has no complete copy, and names the first ones.
-  The previous release's `knowledge_vector_index` worker fills them in the background,
-  the most searched first. Run `loom doctor` on the previous release until its
-  `vector_copy` line passes (`N of N namespaces ready`), then upgrade. A refused
-  migration leaves the previous release serving.
+- **The upgrade.** Before it applies migration 441 (`441_chunk_vectors_in_copy.sql`),
+  the runner copies into `loom.chunk_ivf`, inside ClickHouse, about twenty thousand
+  chunk rows a statement, the vectors of every namespace whose copy is not complete.
+  From 1.4, whose releases keep no copy, that is every chunk vector no erasure stamped,
+  a retired version's too. A coded copy takes vectors of its codec's width alone: the
+  run leaves out a chunk vector of another width, an earlier model's that no search
+  reads, and says how many. The first boot lasts about as long as ClickHouse takes to
+  read `chunks.embedding` once and write it again: on a 32-core server shared with other
+  work, 15 to 40 seconds per GiB of 3,072-dimension vectors this query reports, spread
+  over six monthly partitions, with the database `LOOM_CH_DATABASE` sets in place of
+  `<LOOM_CH_DATABASE>`:
+
+  ```sql
+  SELECT formatReadableSize(sum(data_compressed_bytes)) FROM system.parts_columns
+  WHERE active AND database = '<LOOM_CH_DATABASE>' AND table = 'chunks'
+    AND column = 'embedding'
+  ```
+
+  `loom migrate --dry-run` says how many namespaces the run copies and how many chunk
+  vectors they hold, and the run prints a line per million rows it copied. More
+  partitions of `loom.chunks` and many small namespaces take longer than the size alone
+  says: a statement reads some rows past its range in every part it reaches, and each
+  namespace takes an insert of its own. A run stopped part way copies only what is still
+  missing when it runs again. Where the copy may pass the startup probe's 15 minutes
+  (`probes.startup`), run the new build's `loom migrate` before it starts, as step 6 of
+  [the full stop](#the-full-stop-from-14) says, or raise
+  `probes.startup.failureThreshold`: a pod the probe stops keeps what it copied, but the
+  rollout waits through its restarts.
 - **During the rollout.** A chunk write still stores the vector in `loom.chunks` too
   until every live server process of every deployment runs this release: an older one
   reads it there.
@@ -2601,8 +2626,10 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    `loom migrate --target` from the new build, then run the dry run again until it passes.
    Size the stop first: past a million turns, which this counts as migration 200's check
    does, the stop also lasts `loom lexical-stats-rebuild --backfill`, about 180 minutes
-   per 100 million turns. Put the database `LOOM_CH_DATABASE` sets in place of
-   `<LOOM_CH_DATABASE>`:
+   per 100 million turns, and the first boot copies every document chunk's vector into
+   its coded copy ([document vectors stored in the coded
+   copy](#document-vectors-stored-in-the-coded-copy)). Put the database
+   `LOOM_CH_DATABASE` sets in place of `<LOOM_CH_DATABASE>`:
 
    ```sql
    SELECT sum(rows) FROM system.parts
@@ -2752,7 +2779,12 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    learnings queue, the conversation threads, the messages' saved state, the knowledge
    reports and the corrections among them; a boot would do both under the startup probe's
    budget, and refuses to copy more than 1,000,000 conversation thread rows or saved
-   messages, naming `loom migrate`. No sync state is read before their copy ends (rules 322,
+   messages, naming `loom migrate`. Under either authority, where the copy of the document
+   vectors may pass the startup probe's 15 minutes ([document vectors stored in the coded
+   copy](#document-vectors-stored-in-the-coded-copy) sizes it), run the new build's
+   `loom migrate` first too, with the chart as `new_job loom-migrate 'loom migrate'`
+   (`new_job` is defined in step 2 of the [upgrade procedure](#upgrade-procedure)), while
+   every 1.4 process stays stopped. No sync state is read before their copy ends (rules 322,
    370, 561 and 572 of [rolling upgrades](../architecture/rolling-upgrades.md#the-rules)
    give the queries that size the sync states, the learnings queue, the knowledge reports
    and the corrections). The copy of the working-memory blocks and the conflict allowlist
@@ -3306,8 +3338,8 @@ serves again clear each with
 `loom knowledge vector-search set default --namespace <ns> --apply` (`--class memory`
 for a row of `loom.memory_vector_state`).
 
-Run the ClickHouse statements on `loom.memory_vector_state`, which is in ClickHouse
-under either authority, and on `loom.chunk_vector_state`:
+Run the ClickHouse statements on `loom.chunk_vector_state`, then again with
+`loom.memory_vector_state` in its place, which is in ClickHouse under either authority:
 
 ```sql
 SELECT org, namespace, anyIf(value, slot = 'method') AS method

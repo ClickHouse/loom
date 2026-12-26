@@ -39,6 +39,7 @@ from server.erasure.domain.held_scope import (
 )
 from server.erasure.store.mutations import DOC_FILTER_KINDS
 from server.erasure.store.predicates import DOCUMENT_PERSON, DRAFT_PERSON, ORG_UID, person_ends
+from server.erasure.store.steps_index_vectors import CHUNK_COPIES
 from server.erasure.store.steps_item_links import ALIAS_USER, FACET_USER, LINK_USER, SPELLED
 from server.knowledge.domain.ingest_states import OPEN_STATES
 from server.knowledge.domain.legal_holds import (
@@ -55,12 +56,13 @@ from server.knowledge.domain.legal_holds import (
 from server.knowledge.domain.owed_originals import INGESTION_SHAS
 
 # Every table of kind `doc` whose rows a document step deletes by row (DOC_FILTER_KINDS
-# less loom.chunk_vectors, whose rows go by partition drop), plus loom.chunk_terms through
-# its chunk rows (term = '', which carry source_uri), plus every `owner_doc` table through
-# its owner (`owner_uri`). A table holding an owner-keyed table's rows in another order
-# (loom.item_link_ends, loom.address_aliases, loom.document_facets) is read through that
-# table, which every delete reaches after it, so a stopped run leaves its rows there: its
-# sort key puts an address key or a field before the owner, which no page read prunes.
+# less loom.chunk_vectors and its staging table, whose rows go by partition drop), plus
+# loom.chunk_terms through its chunk rows (term = '', which carry source_uri), plus every
+# `owner_doc` table through its owner (`owner_uri`). A table holding an owner-keyed
+# table's rows in another order (loom.item_link_ends, loom.address_aliases,
+# loom.document_facets) is read through that table, which every delete reaches after it,
+# so a stopped run leaves its rows there: its sort key puts an address key or a field
+# before the owner, which no page read prunes.
 # loom.link_target_checks is the exception, read although its sort key puts the source
 # name before the owner: the link steps delete check rows after their links, so a run
 # stopped between the two leaves check rows no other table names. Each page of a held
@@ -1075,20 +1077,26 @@ async def released_have_vectors(
     user_id: str = "",
     ch: _CHClient | None = None,
 ) -> bool:
-    """Whether a vector copy of any of `uris` is stored, of `user_id`'s chunks only when
-    given (a user's runner deletes no other writer's): whether their release needs an
-    index rebuild."""
+    """Whether a vector copy of any of `uris` is stored in the document index's build
+    staging table or in the index (`CHUNK_COPIES`, read in that order), of `user_id`'s chunks only
+    when given (a user's runner deletes no other writer's): whether their release needs
+    an index rebuild, which drops both. A copy only the staging table holds counts: the
+    build would move it into the index table."""
     if not uris:
         return False
     mine = " AND user_id = {uid:String}" if user_id else ""
-    rows = await _read(
-        "SELECT 1 FROM loom.chunk_vectors WHERE org = {org:String} AND namespace = {ns:String} "
-        f"AND source_uri IN {{uris:Array(String)}}{mine} LIMIT 1",
-        {"org": org, "ns": namespace, "uris": list(uris), "uid": user_id},
-        ch=ch,
-        sliced="uris",
-    )
-    return bool(rows)
+    params = {"org": org, "ns": namespace, "uris": list(uris), "uid": user_id}
+    for table in CHUNK_COPIES:
+        rows = await _read(
+            f"SELECT 1 FROM {table} WHERE org = {{org:String}} AND namespace = {{ns:String}} "
+            f"AND source_uri IN {{uris:Array(String)}}{mine} LIMIT 1",
+            params,
+            ch=ch,
+            sliced="uris",
+        )
+        if rows:
+            return True
+    return False
 
 
 @dataclass(frozen=True, slots=True)

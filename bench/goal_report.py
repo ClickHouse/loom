@@ -56,6 +56,7 @@ from bench._gate import (
     DEFAULT_BAND_PP,
     FEW_CLUSTERS,
     JUDGE_J_FLOOR,
+    MIN_LINKED_MULTI_HOP,
     GateResult,
     JudgeContext,
     WithheldResult,
@@ -165,7 +166,7 @@ IDENTITY_SKIPS: Final = ("skipped:identity", "skipped:owner")  # live legs skipp
 # not a setting: the trigger floors docs/benchmarks/methodology.md states.
 CHAIN_SHARE, CHAIN_TURNS = 0.20, 200
 SELECTION_LB, MULTI_HOP_FAILURE, JUDGED_MIN, MULTI_HOP_MIN = 0.10, 0.15, 250, 50
-LINKED_FAILURE, LINKED_MIN, SINGLE_HOP_MIN = 0.15, 50, 200
+LINKED_FAILURE, SINGLE_HOP_MIN = 0.15, 200
 SEMANTIC_GAIN_PP, CLASS_MIN = 3.0, 300
 BATCHED_CUT = 0.9
 
@@ -1384,10 +1385,10 @@ def _linked_failure(m: Manifest, r: Mapping[str, Any]) -> TriggerState:
     judged = sorted(_labels(b))
     linked = [c for c in judged if hops[c] == "linked_multi"]
     single = [c for c in judged if hops[c] == "single"]
-    if len(linked) < LINKED_MIN or len(single) < SINGLE_HOP_MIN:
+    if len(linked) < MIN_LINKED_MULTI_HOP or len(single) < SINGLE_HOP_MIN:
         return _unmeasurable(
             f"{len(linked)} linked multi-hop and {len(single)} single-hop questions; the floors "
-            f"are {LINKED_MIN} and {SINGLE_HOP_MIN}"
+            f"are {MIN_LINKED_MULTI_HOP} and {SINGLE_HOP_MIN}"
         )
     failure = _failure_share(b, linked)
     return _state(

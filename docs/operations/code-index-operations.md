@@ -2722,13 +2722,13 @@ row records no base namespace and has no such sibling embeds every chunk.
 
 `loom code reconcile --namespace NS` lists indexed paths whose chunks predate their last
 change at the branch head; `--heal` re-ingests them without moving the watermark, then
-re-resolves the dependents of what it healed the way a commit does. It records each batch
-of `LOOM_CODE_RECONCILE_HEAL_PER_PASS` paths in the `dependents_owed` row before it
-heals them, as a reconciliation does, so a run stopped between a heal and that step, or
-whose step fails, leaves them for the next `--heal` or reconciliation, which runs the step
-even with nothing stale. It exits 1 when that step fails. Paths past the step's cap wait
-in `dependents_pending` for the worker's next reconcile, which drains them
-(`LOOM_CODE_RECONCILE_ENABLED`).
+re-resolves the dependents of what it healed the way a commit does. It records each batch of
+`LOOM_CODE_RECONCILE_HEAL_PER_PASS` paths in the `dependents_owed` row before it heals them,
+as a reconciliation does, so a run stopped between a heal and that step, or whose step
+fails, leaves them for the next `--heal` or reconciliation, which runs the step even with
+nothing stale. It exits 1 when that step fails. Paths past the step's cap wait in
+`dependents_pending` for the drain of the worker's next passes, up to
+`LOOM_CODE_RECONCILE_HEAL_PER_PASS` paths a pass.
 
 **After an extractor change.** The code of the modules in `EXTRACTOR_MODULES`
 (`server/code/domain/extract/extractor_stamp.py`) and the grammar versions form the
@@ -3037,7 +3037,21 @@ that is held whole builds nothing and writes the hold's record the same way. A `
 record written beside a hold keeps the refusal's own line, so the next record's fix still
 names the cap.
 
-The record is read where each reader already looks:
+A commit whose dependents step finds its record full (`dependents_scans`) lands with the
+step owed, and the next commit waits for the drain to free room: its pass fails the ingest
+tier with kind `dependents_backlog`, whose fix names `LOOM_CODE_RECONCILE_HEAL_PER_PASS`
+(the files a drain re-extracts), and `code.index_status` warns that indexing waits. A first
+index waits the same way when a slice finds the record full: it runs that slice again on
+every pass, re-ingesting its files, and lands it once the drain has freed room. The tier's
+record clears once the drain makes room and the owed step runs. The pass's errors and the
+worker log name the lookup the step stopped at and how many it has
+(`dependents scan queue full at lookup 20 of 57`), so the step's progress can be followed
+from pass to pass. A drain whose own write would pass the record's limit fails, and the
+worker log names it: `dependents scan record write passes its size limit`. The drain then
+cannot write the record, no setting clears it and the entry stays stalled: report it as a
+defect with that log line.
+
+A tier's record is read where each reader already looks:
 
 - an agent's code answers carry it in `as_of.failing_tiers`
   ([freshness](../features/code-index/freshness.md#the-as_of-block));

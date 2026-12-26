@@ -160,6 +160,11 @@ _COMPOSITE = (
 NOT_STORING: dict[str, str] = {
     "admin.users": _READS,
     "assistant.ask": "answers from reads and stores no row of a labelled table",
+    "assistant.feedback.list": _READS,
+    "assistant.feedback.submit": (
+        "stores a viewer's label and note on an answer in loom.answer_feedback, which the "
+        "table census lists unlabelled"
+    ),
     "blacklist.add": "stores a pattern; the rows holding it are tombstoned with their columns",
     "blacklist.remove": "removes a pattern from loom.blacklist, no labelled table",
     "code.calibrate": _CODE,
@@ -231,6 +236,7 @@ NOT_STORING: dict[str, str] = {
     "inbox.policy_set": "stores an inbox's poster policy, no labelled table",
     "inbox.principals": _READS,
     "inbox.register": "registers an inbox in loom.task_inboxes, no labelled table",
+    "instance.absorb": _TRANSFER,
     "instance.bundle.get_part": _TRANSFER,
     "instance.bundle.put_part": _TRANSFER,
     "instance.export": _TRANSFER,
@@ -314,6 +320,10 @@ NOT_STORING: dict[str, str] = {
     "knowledge.suites.submit_results": _SUITE,
     "knowledge.synthesize": "answers a synthesis of documents it reads; stores none",
     "knowledge.vector_search_set": "stores a namespace's vector search method",
+    "live.catalogue.confirm": (
+        "confirms a held catalogue partition in the catalogue's state row and an audit row; "
+        "the next refresh writes loom.entity_records, which the table census lists unlabelled"
+    ),
     "live.source.add": _LIVE,
     "live.source.approve": _LIVE,
     "live.source.check": _LIVE,
@@ -452,6 +462,10 @@ UNLABELLED: dict[str, str] = {
     "memory.import_curated": "stores a curated file's memories in the namespace",
     "memory.import_evidence": "stores raw evidence and digests in the namespace",
     "memory.move": "moves a memory to a new key in the namespace",
+    "memory.proposal_decide": (
+        "writes each decided proposal again with every column of its row; a reject stores "
+        "the reason it sends, under its row's label"
+    ),
     "memory.record.write": "stores a record in the namespace",
     "memory.set_aside": "rewrites a row with the set-aside note it sends, under its row's label",
     "memory.set_from_messages": "stores extracted memories in the namespace",

@@ -1478,9 +1478,11 @@ source's cap (each new copy of the call counted, the turn's access probe never, 
 holds is retired when the keep-out entries are read, as a `put` retires it before its
 screen, and stays retired when an earlier entry
 then ends the batch: its entry answers `not_attempted`, and `unchanged` when the worker
-sends it again. The call holds its texts until its write, so the texts of its entries,
-inflated or extracted, hold at most 32,000,000 bytes: the entry past that answers
-`failed` with `BATCH_SPLIT`, and the worker sends it and the rest in smaller batches. The
+sends it again. The call holds its texts until its write, and inflating a text costs
+it the same whether or not it is written, so the texts of its entries, inflated or
+extracted, an entry's answered without a write (such as `unchanged` or `too_large`)
+included, hold at most 32,000,000 bytes: the entry past that answers `failed` with
+`BATCH_SPLIT`, and the worker sends it and the rest in smaller batches. The
 entries left are written on the bulk write path: one embedding pass, one chunks insert
 and one documents commit under the turn's proof, as `put` writes its copy. A failure of
 that write as a whole (the turn ended, a store, the provider) writes none of them and
@@ -1563,13 +1565,17 @@ what to report removed, so a turn's `stored` calls follow what it lists: one for
 500 ids of a page it reads. A turn uploads up to `documents_per_turn` documents, 500 for
 the service and 40 beside an account host, and the page its bound cuts is listed again
 by the next turn, so a first import of N documents, in pages of up to 500 ids, makes
-about N / min(page size, `documents_per_turn`) `stored` calls. It pages every copy once,
-in the turn that ends a full listing of a `listed` source, to find the copies the
-listing no longer names. That read stops 30 seconds before the claim ends: the turn then
-ends `partial` and reports no copy absent, so its last commit lands inside the claim. An
-answer that holds a copy the call did not name came from a build that does not read
-`document_ids`: the worker then pages every copy once and keeps the list for the rest of
-the turn.
+about N / min(page size, `documents_per_turn`) `stored` calls, and N /
+`documents_per_turn` more when the bound is a whole number of pages: the bound is
+checked at a document to upload, so a turn whose last upload ends a page lists the next
+page and asks for its copies before it stops, and the next turn asks again. At the
+service's defaults, 500 uploads a turn and pages of 500, that is about 2N / 500 calls.
+It pages every copy once, in the turn that ends a full listing of a `listed` source, to
+find the copies the listing no longer names. That read stops 30 seconds before the
+claim ends: the turn then ends `partial` and reports no copy absent, so its last commit
+lands inside the claim. An answer that holds a copy the call did not name came from a
+build that does not read `document_ids`: the worker then pages every copy once and keeps
+the list for the rest of the turn.
 
 **What a reader is told of the range.** `knowledge.source.list` and `inspect` answer the
 start of the source's addresses, `source-doc:<source id>:`, as its `uri_prefix`, to

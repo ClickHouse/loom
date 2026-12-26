@@ -47,7 +47,6 @@ from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import chunks as chunks_repo
 from server.knowledge.store import restore as restore_repo
 from server.knowledge.store import vector_index as repo
-from server.settings import settings
 from tests.integration import _copy_vectors, _in_process, _vector_index
 from tests.integration._resources import unique_org
 
@@ -459,7 +458,7 @@ async def test_a_stale_index_that_retired_copies_crowd_catches_up_and_is_ready()
         model=MODEL,
         vector=stored["v"],
         count=vi.CANDIDATE_COUNT,
-        candidate_list=settings.vector_hnsw_ef_search,
+        candidate_list=engine.candidate_list(),
         seconds=vi.VERIFY_READ_SECONDS,
     )
     assert len(crowd) == vi.CANDIDATE_COUNT and all(c["retired"] for c in crowd)
@@ -616,7 +615,7 @@ async def test_copies_of_one_text_under_many_addresses_do_not_fail_the_recall_ch
         ns.ns,
         **asked,
         count=vi.CANDIDATE_COUNT,
-        candidate_list=settings.vector_hnsw_ef_search,
+        candidate_list=engine.candidate_list(),
         seconds=vi.VERIFY_READ_SECONDS,
         keys=20,
     )
@@ -654,7 +653,7 @@ async def test_more_copies_of_one_vector_than_a_read_has_candidates_do_not_fail_
         ns.ns,
         **asked,
         count=vi.CANDIDATE_COUNT,
-        candidate_list=settings.vector_hnsw_ef_search,
+        candidate_list=engine.candidate_list(),
         seconds=vi.VERIFY_READ_SECONDS,
         keys=20,
     )

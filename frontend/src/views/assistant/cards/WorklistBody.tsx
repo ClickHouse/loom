@@ -637,7 +637,7 @@ function LastCorrection({ read, admin }: { read: LastCorrectionRead; admin: bool
         {admin ? "No correction has run." : "You have opened no correction."}
       </p>
     );
-  const outcome = outcomeWords(row);
+  const outcome = outcomeWords(row, true);
   const applied = row.applied_items ?? 0;
   return (
     <p className="text-xs text-text-muted tabular" data-last-correction>

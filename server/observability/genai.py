@@ -174,6 +174,9 @@ _KNOWN_STAGES: frozenset[str] = frozenset(
         # (decision_extract) and the support check of what was read (decision_support).
         "decision_extract",
         "decision_support",
+        # decision.record: whether the turns a call names as evidence state its people
+        # fields, one call per record.
+        "decision_evidence",
         # tracker.duplicate_check judge over the uncertain band
         "dupcheck_judge",
         "observe_extract.event",

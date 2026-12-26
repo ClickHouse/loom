@@ -9,7 +9,7 @@ const RESULT: Record<string, string> = {
   no_correction_needed: "No correction needed",
   evidence_unavailable: "Evidence unavailable",
   budget_exhausted: "Budget exhausted",
-  awaiting_review: "Plan ready",
+  awaiting_review: "Plan submitted",
 };
 const PLAN: Record<string, string> = {
   awaiting_review: "Awaiting review",
@@ -71,15 +71,43 @@ export const worded = (words: Record<string, string>, code: string) =>
 export const stateWords = (code: string) => worded(STATE, code);
 export const resultWords = (code: string) => worded(RESULT, code);
 
+type PlanProgress = Pick<CorrectionRow, "plan_state" | "plan_items" | "applied_items">;
+
+// A report can still be open after its last change was published.
+const reportPending = (row: PlanProgress) =>
+  row.plan_state === "partly_applied" && (row.applied_items ?? 0) > 0 && row.applied_items === row.plan_items;
+
+export function planSummary(row: PlanProgress, countsSeparately = false): string {
+  const applied = row.applied_items ?? 0;
+  if (reportPending(row)) {
+    return "All changes published. Report resolution pending.";
+  }
+  const state = worded(PLAN, row.plan_state ?? "");
+  if (!countsSeparately && applied > 0 && (row.plan_state === "rejected" || row.plan_state === "stale")) {
+    const progress =
+      row.plan_items && row.plan_items > 1 ? `${fmtInt(applied)} of ${fmtInt(row.plan_items)}` : fmtInt(applied);
+    return `${state}. Published ${progress} ${(row.plan_items || applied) === 1 ? "change" : "changes"}.`;
+  }
+  return state;
+}
+
 /** A plan's state, followed by how many of its changes are published: wherever one is,
  *  a rejected plan included, and with `counted` also where none is. */
-export function planWords(
-  row: Pick<CorrectionRow, "plan_state" | "plan_items" | "applied_items">,
-  counted = false,
-): string {
-  const state = worded(PLAN, row.plan_state ?? "");
+export function planWords(row: PlanProgress, counted = false): string {
+  const state = planSummary(row, true);
   const applied = row.applied_items ?? 0;
-  return applied > 0 || counted ? `${state}, ${fmtInt(applied)} of ${fmtInt(row.plan_items ?? 0)} published` : state;
+  const total = row.plan_items ?? 0;
+  if (row.plan_state === "applied" && applied === total && total > 0) {
+    return applied === 1 ? "Published 1 change" : `Published all ${fmtInt(applied)} changes`;
+  }
+  if (reportPending(row))
+    return total === 1
+      ? "Published 1 change. Report resolution pending."
+      : `Published ${fmtInt(applied)} of ${fmtInt(total)} changes. Report resolution pending.`;
+  if (row.plan_state === "partly_applied" && applied > 0 && applied < total) {
+    return `${fmtInt(applied)} of ${fmtInt(total)} changes published`;
+  }
+  return applied > 0 || counted ? `${state}, ${fmtInt(applied)} of ${fmtInt(total)} published` : state;
 }
 
 /** A sum in US dollars; a dash for none. */
@@ -87,13 +115,21 @@ export const usd = (sum: number | undefined) => (sum && sum > 0 ? `$${sum.toFixe
 
 /** The state of a correction that waits, as the worklist names it: `interrupted`, else its
  *  plan's state. */
-export const waitingWords = (state: string) => (state === "interrupted" ? INTERRUPTED : worded(PLAN, state));
+export function waitingWords(state: string) {
+  // A worklist entry gives no separate counts for changes and reports.
+  if (state === "partly_applied") return "Needs follow-up";
+  return state === "interrupted" ? INTERRUPTED : worded(PLAN, state);
+}
 
-/** Where a correction stands, in one phrase: interrupted; for a closed one its result,
- *  then its plan's state when it has a plan; else its state. */
-export function outcomeWords(row: Pick<CorrectionRow, "state" | "result" | "plan_state" | "interrupted">): string {
+/** Once a plan exists, its current state tells the reviewer what still needs a decision. */
+export function outcomeWords(
+  row: PlanProgress & Pick<CorrectionRow, "state" | "result" | "interrupted">,
+  countsSeparately = false,
+): string {
   if (row.interrupted) return INTERRUPTED;
   if (row.state !== "closed" || !row.result) return stateWords(row.state);
+  const plan = planSummary(row, countsSeparately);
+  if (row.plan_state && row.result === "awaiting_review") return plan;
   const result = resultWords(row.result);
-  return row.plan_state ? `${result}, ${worded(PLAN, row.plan_state)}` : result;
+  return row.plan_state ? `${result}, ${plan}` : result;
 }
