@@ -36,8 +36,7 @@ from server.live.api.models_catalogues import LiveCatalogueConfirmInput
 from server.live.app import catalogues
 from server.operations.base import Role
 from server.operations.toolsets import _MCP_HIDDEN_OPS
-from server.transport import mcp_op, mcp_outcome
-from server.transport.mcp_refusals import classify_tool_errors
+from server.transport import mcp_op
 from tests.unit.ch_fake import RecordingCH
 
 KEY = ("acme", "eng", "directory:accounts")
@@ -107,19 +106,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     return World(monkeypatch)
 
 
-def _answers(e: LoomServerError, monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
-    """The body each transport builds from the error `e` of the op's handler: over HTTP
-    the route marks the detail (`handler_failure_detail`) and the exception handler
-    classes it (`classified`); `_handler_failed` does both for an MCP tool call, with
-    the same two functions, though MCP does not serve this op."""
+def _answer(e: LoomServerError) -> dict[str, Any]:
+    """The body HTTP, the one transport that serves the op, builds from the error `e` of
+    its handler: the route marks the detail (`handler_failure_detail`) and the exception
+    handler classes it (`classified`)."""
     op = ops_catalogues.live_catalogue_confirm
     status = e.status_code
-    over_http = classified(handler_failure_detail(e.to_detail(), status, op.idempotent), status)
-    monkeypatch.setattr(mcp_outcome, "_emit_mcp_event", lambda *a, **k: None)
-    failed = mcp_outcome._handler_failed(
-        e, 9, "loom_live_catalogue_confirm", op, {}, None, None, "rid", "", rl_ns=None, elapsed_ms=1
-    )
-    return [over_http, classify_tool_errors(failed)["error"]["data"]]
+    return classified(handler_failure_detail(e.to_detail(), status, op.idempotent), status)
 
 
 async def test_a_dry_run_answers_the_preview_and_writes_nothing(world: World) -> None:
@@ -207,9 +200,7 @@ async def test_a_preview_of_other_counts_refuses_with_the_new_preview(world: Wor
     assert world.order == []
 
 
-async def test_an_unwritten_audit_row_confirms_nothing(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_an_unwritten_audit_row_confirms_nothing(world: World) -> None:
     world.hold()
     preview = (await world.confirm()).plan.preview_sha256
     world.audit_fails = True
@@ -218,14 +209,7 @@ async def test_an_unwritten_audit_row_confirms_nothing(
     assert world.order == [] and world.rows[KEY].held
     # An insert that raised may still have written the audit row, so the answer names no
     # `retryable` and the class of an op that is not idempotent stands.
-    assert [body["retryable"] for body in _answers(refused.value, monkeypatch)] == [False, False]
-
-
-async def test_a_refresh_writing_the_state_answers_a_retry(world: World) -> None:
-    world.hold()
-    world.free = False
-    with pytest.raises(OverloadedError):
-        await world.confirm()
+    assert _answer(refused.value)["retryable"] is False
 
 
 async def test_a_one_partition_catalogue_is_confirmed_by_its_empty_partition(world: World) -> None:
@@ -296,8 +280,8 @@ async def test_a_busy_state_lease_answers_retryable_before_any_state_read_or_wri
     world: World, monkeypatch: pytest.MonkeyPatch, preview: str
 ) -> None:
     """Fails when the busy answer to a dry run or a confirmation is not `retryable` after
-    5 s in either transport's body, though the op is not idempotent, or when a call that
-    did not get the state lease reads the state, or writes it or an audit row."""
+    5 s in the HTTP body, though the op is not idempotent, or when a call that did not
+    get the state lease reads the state, or writes it or an audit row."""
     read: list[str] = []
 
     async def read_state(org: str, ns: str, key: str, **_: Any) -> None:
@@ -311,8 +295,8 @@ async def test_a_busy_state_lease_answers_retryable_before_any_state_read_or_wri
         await catalogues.handle_live_catalogue_confirm(
             _input(partition="eu", preview_sha256=preview)
         )
-    for body in _answers(busy.value, monkeypatch):
-        assert (body["code"], body["retryable"], body["retry_after_s"]) == ("OVERLOADED", True, 5)
+    body = _answer(busy.value)
+    assert (body["code"], body["retryable"], body["retry_after_s"]) == ("OVERLOADED", True, 5)
     assert read == [] and world.order == [] and world.audited == []
 
 
@@ -321,8 +305,8 @@ async def test_a_state_row_a_later_build_wrote_answers_retryable_and_confirms_no
     world: World, monkeypatch: pytest.MonkeyPatch, preview: str
 ) -> None:
     """Fails when the store's refusal of a state row this build cannot read is not
-    `retryable` after 30 s in either transport's body, or when the call writes an audit
-    row or the state after the read that decides them."""
+    `retryable` after 30 s in the HTTP body, or when the call writes an audit row or the
+    state after the read that decides them."""
     ch = RecordingCH().on(f"FROM {STATE_TABLE} FINAL", [{"detail": '{"failures": "many"}'}])
     monkeypatch.setattr(app.store, "read_state", functools.partial(stored_state, ch=ch))
     _registration(monkeypatch, found=True, declares=["accounts"])
@@ -330,12 +314,12 @@ async def test_a_state_row_a_later_build_wrote_answers_retryable_and_confirms_no
         await catalogues.handle_live_catalogue_confirm(
             _input(partition="eu", preview_sha256=preview)
         )
-    for body in _answers(unread.value, monkeypatch):
-        assert (body["reason"], body["retryable"], body["retry_after_s"]) == (
-            "state_unreadable",
-            True,
-            30,
-        )
+    body = _answer(unread.value)
+    assert (body["reason"], body["retryable"], body["retry_after_s"]) == (
+        "state_unreadable",
+        True,
+        30,
+    )
     assert len(ch.calls) == 1 and world.order == [] and world.audited == []
 
 

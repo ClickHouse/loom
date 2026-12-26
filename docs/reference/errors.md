@@ -43,9 +43,9 @@ A non-2xx response from `POST /v1/<op>` has one body shape:
   502, 503 and 504 `dependency` and retryable, other 5xx `internal`, other 4xx `input`).
   Three cases set their own:
   - A 5xx from the handler of an op that is not idempotent is not retryable, since the
-    call may have written, unless the error says itself that the call stored nothing: a
-    working-memory write that waited too long for another write of its block (503
-    `BACKEND_UNAVAILABLE`), a `procedure.revise` or `procedure.evolve` that other
+    call may have written, unless the error says itself that the call stored nothing, as
+    these do: a working-memory write that waited too long for another write of its block
+    (503 `BACKEND_UNAVAILABLE`), a `procedure.revise` or `procedure.evolve` that other
     writers of the procedure beat six times, or whose write
     [gave up before its commit](../architecture/storage-authority.md#admission-under-concurrency)
     under the Postgres memory authority (503 `ADMISSION_CONTENDED`), and a
