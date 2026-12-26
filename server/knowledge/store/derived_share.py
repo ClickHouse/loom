@@ -1,7 +1,8 @@
 """The deleted-row share of the link, alias, facet and entity tables: per table, one
-statement over its active parts, without FINAL, that reads only the tombstone column and
-returns every row and the tombstones among them. The table names come from the closed
-DERIVED_TABLES and are written into the statement; no caller's value reaches it."""
+statement over its active parts, without FINAL, that reads the tombstone column, plus the
+delete mask of a part that has one, and returns every row and the tombstones among them.
+The table names come from the closed DERIVED_TABLES and are written into the statement; no
+caller's value reaches it."""
 
 from __future__ import annotations
 
@@ -29,8 +30,9 @@ DERIVED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
     }
 )
 
-# not a setting: the one-byte column of a 200M-row table is about 200 MB, so seven
-# statements at this bound stay inside the pass's 900 s deadline
+# not a setting: the one-byte column of a 200M-row table is about 200 MB, and a part's
+# one-byte delete mask as much again, so seven statements at this bound stay inside the
+# pass's 900 s deadline
 STATEMENT_S: Final = 120.0
 
 # Both counts come from one read of the same parts, so they agree with each other.
