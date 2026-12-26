@@ -16,17 +16,19 @@ entry id as the confirmation, and the page the entry holds for the person's word
 are refused and remove nothing. No let-back wrote the entries' table outside the
 governance journal (`ops.health`'s `governance_journal_bypass`).
 
-A table source assigned to a worker stores each row with its link column. A person
-erasure purged one row and keeps it out whole. While the revision of the source's spec
-that declares the rows' link pattern has qualified but waits for its approval, the row's
-link names nothing and a let-back by it is refused, removing nothing; once a namespace
-admin approved it, Check a link answers the link `excluded` for the person, and that link
-lets the row back: its next sync stores it, and a meeting written after still stores none
-of the person's turns.
+A table source assigned to a worker stores each row with its link column. An entry keeps
+one row, which names the person, out whole, as an erasure that purged the row leaves it.
+While the revision of the source's spec that declares the rows' link pattern has
+qualified but waits for its approval, the row's link names nothing and a let-back by it
+is refused, removing nothing; once a namespace admin approved it, Check a link answers
+the link `excluded` for the person and the row's sync is kept out, and that link lets
+the row back: its next sync stores it, and a meeting written after still stores none of
+the person's turns.
 
 Entries are written in this process with `speaker_suppressions.insert_entry`, as an
-erasure that erased the pages whole writes them; the pages and the meeting are written
-in-process as their sources' syncs write them, and the table's rows by the worker's turns.
+erasure that erased the pages or the row whole writes them, for documents Loom does not
+store; the pages and the meeting are written in-process as their sources' syncs write
+them, and the table's rows by the worker's turns.
 
 A defect these fail on: a link resolved to another address than the one the entry hashed,
 a let-back after which the next sync is still kept out, one that lets the person's turns
@@ -90,8 +92,9 @@ PAGE = f"Budget review\nowner: {EMAIL}\nreply: thanks, noted"
 COPY = "Budget review\nreply: thanks, noted"
 SHIP = "We ship the export on Friday after the review."
 DEMO = "Then the demo moves to Monday morning."
-# A table row's text, which names nobody: once its address is let back nothing holds it.
-ROW = "Row 8: budget line for travel, approved."
+# A table row's text, which names the person, so the entry keeps each sync of it out until
+# its address is let back.
+ROW = f"Row 8: travel budget, owner {EMAIL}"
 _LIVE = (
     "SELECT content FROM loom.documents FINAL"
     " WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}"
@@ -300,18 +303,19 @@ def test_one_document_let_back_is_stored_at_its_next_sync_and_the_persons_turns_
     _later_meeting_keeps_the_turns_out(url, mint_test_token, ch_client, org, ns)
 
 
-def test_a_purged_rows_link_lets_it_back_once_its_link_pattern_is_approved(
+def test_a_kept_out_rows_link_lets_it_back_once_its_link_pattern_is_approved(
     control_plane_url: str,
     mint_test_token: Callable[..., str],
     ch_client: Any,
     worker_source_org: Any,
 ) -> None:
-    """Fails when the purged row's link names it, or lets it back, before the revision
+    """Fails when the kept-out row's link names it, or lets it back, before the revision
     that declares the link pattern is approved; when Check a link does not then answer
-    the link `excluded` for the person with its entry; when the let-back by that link
-    removes nothing or answers another address than the row's; when the row stays out at
-    its next sync; or when the let-back ends the entry or lets the person's turns back
-    into a meeting written after."""
+    the link `excluded` for the person with its entry; when a sync on the approved spec
+    stores the row before its let-back; when the let-back by that link removes nothing or
+    answers another address than the row's; when the row stays out at its next sync; or
+    when the let-back ends the entry or lets the person's turns back into a meeting
+    written after."""
     url = control_plane_url
     org, worker = _assigned(
         url, mint_test_token, ch_client, worker_source_org, "let-back-row", reader=TABLE_READER
@@ -319,8 +323,8 @@ def test_a_purged_rows_link_lets_it_back_once_its_link_pattern_is_approved(
     admin = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
     scope = {"org": org, "namespace": HOME}
     turn_of = {**scope, "name": "notes"}
-    # The assigned spec's first turn proves its words; the erasure purged row 8 and its
-    # entry keeps the row's address out whole.
+    # The assigned spec's first turn proves its words. The entry keeps row 8's address out
+    # whole, as an erasure that purged the row leaves it; Loom stores no copy of the row.
     first = _qualified(url, worker, org, reader=TABLE_READER)
     row = assigned_uri(first["source"]["source_id"], "row-8")
     link = PATTERN.format(id="row-8")
@@ -334,6 +338,21 @@ def test_a_purged_rows_link_lets_it_back_once_its_link_pattern_is_approved(
     def held_out() -> list[tuple[str, int]]:
         listed = _post(url, admin, "erasure.suppressions_list", scope)["entries"]
         return [(e["entry_id"], e["documents_held_out"]) for e in listed]
+
+    def synced() -> tuple[str, str]:
+        """The row's put in a turn of the approved spec: its status and copy address."""
+        _post(url, admin, "knowledge.source.sync_now", turn_of)
+        poll = {"org": org, "readers": [TABLE_READER], "profile_digests": [REVISION]}
+        turn = _post(url, worker, "knowledge.source.worker.claim", poll)
+        assert turn["status"] == "claimed", turn
+        put = {**turn_of, "claim": turn["claim"], **_upload("row-8", ROW, source_link=link)}
+        answer = _post(url, worker, "knowledge.source.worker.put", put)
+        _ended(url, worker, org, turn["claim"])
+        return answer["status"], answer["source_uri"]
+
+    def stored() -> bool:
+        params = {"org": org, "ns": HOME, "uri": row}
+        return bool(ch_client.query(_LIVE, parameters=params).result_rows)
 
     qualify_revision(
         url,
@@ -362,19 +381,17 @@ def test_a_purged_rows_link_lets_it_back_once_its_link_pattern_is_approved(
     [found] = located()["matches"]
     assert (found["state"], found["address"], found["reason"]) == ("excluded", row, "person")
     assert [(h["entry_id"], h["whole"]) for h in found["holders"]] == [(entry, True)]
+    # The row names the person, so the entry keeps its sync on the approved spec out.
+    assert synced() == ("unchanged", row)
+    assert not stored()
+    assert held_out() == [(entry, 1)]
 
     done = _post(url, admin, "erasure.suppressions_remove", body)
     assert (done["removed"], done["address"]) == (True, row)
 
-    # The row's next sync, on the approved spec, stores it.
-    _post(url, admin, "knowledge.source.sync_now", turn_of)
-    poll = {"org": org, "readers": [TABLE_READER], "profile_digests": [REVISION]}
-    turn = _post(url, worker, "knowledge.source.worker.claim", poll)
-    assert turn["status"] == "claimed", turn
-    put = {**turn_of, "claim": turn["claim"], **_upload("row-8", ROW, source_link=link)}
-    stored = _post(url, worker, "knowledge.source.worker.put", put)
-    assert (stored["status"], stored["source_uri"]) == ("stored", row)
-    _ended(url, worker, org, turn["claim"])
+    # The row's next sync stores it.
+    assert synced() == ("stored", row)
+    assert stored()
     [after] = located()["matches"]
     assert (after["state"], after["address"], after["holders"]) == ("indexed", row, [])
     assert held_out() == [(entry, 0)]
