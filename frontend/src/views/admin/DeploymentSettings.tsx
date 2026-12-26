@@ -5,7 +5,7 @@ import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { SearchField } from "@clickhouse/click-ui/SearchField";
 import { Table } from "@clickhouse/click-ui/Table";
 import { TextField } from "@clickhouse/click-ui/TextField";
-import { useStore } from "../../lib/state";
+import { setViewParam, urlParam, useStore } from "../../lib/state";
 import { hasPlatformAdminClaim } from "../../lib/role";
 import {
   adminSettingReset,
@@ -86,8 +86,10 @@ export function DeploymentSettings() {
   const [clickhouse, setClickhouse] = useState<ClickHouseFloor | null | undefined>(undefined);
   const [changes, setChanges] = useState<SettingChange[]>([]);
   const [error, setError] = useState<unknown>(null);
-  const [query, setQuery] = useState("");
-  const [changedOnly, setChangedOnly] = useState(true);
+  // The search rides the address (`?q=`): a link to one setting opens on it, with every
+  // value shown, changed or not.
+  const [query, setQuery] = useState(() => urlParam("q") ?? "");
+  const [changedOnly, setChangedOnly] = useState(() => !urlParam("q"));
   const [liveOnly, setLiveOnly] = useState(false);
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = usePageSize("deployment-settings");
@@ -180,6 +182,7 @@ export function DeploymentSettings() {
             value={query}
             onChange={(v) => {
               setQuery(v);
+              setViewParam("q", v || null);
               setPage(0);
             }}
             placeholder="Filter by name or description — e.g. memory_ask_, recency…"

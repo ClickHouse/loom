@@ -24,9 +24,9 @@ for a viewer of the namespace, and
 [`knowledge.vector_search_set`](../reference/operations/knowledge.md#knowledgevector_search_set),
 for an administrator of it. Both are experimental. They cover every vector class of a
 namespace ([vector index methods](../architecture/vector-index-methods.md)); this page is
-about documents. In the dashboard, the namespace's **Settings** dialog reads and sets the
-method in its [**Document vector search** block](dashboard.md#the-pages): a pick sends a
-dry run and shows what the change costs, Confirm applies it and Cancel changes nothing.
+about documents. In the dashboard, the **Vector search** tab of a namespace's
+**Settings** reads every class and scope and sets their methods after a dry run
+([in the dashboard](#in-the-dashboard)).
 
 ## When to choose `hnsw`
 
@@ -185,6 +185,41 @@ namespace that follows the class default, and its dry run and its status say so
 refused while a graph may be in place, since nothing drops it once the method is `ivf`.
 [The index build](../architecture/clickhouse.md#the-index-row-is-written-first) has the
 statements.
+
+## In the dashboard
+
+The **Vector search** tab of a namespace's **Settings**, and of a shared collection's
+**Settings…** in the Library, shows a table for each vector class the namespace holds, a
+row for each scope: the method set, with **Class default** under it while the scope
+follows the class default; the method searches read now, with the clusters of a clustered
+read; and the state. The state is the phase with its progress, as in
+**Waiting for a build slot**, **Clustering 42%** or **Loading on replicas**, then the
+server's sentence, each warning, the clusters line the command prints, and for a ready
+graph its checked recall, its sizes and one line per replica. Under each class's name the
+coded copy reads as the command prints it, `Vector copy: backfilling 42% (1,234,567 of
+2,939,445 rows)`. Above the tables are the org's share of the vector index budget and each
+class's default, read-only; a platform admin gets a link to the default on
+**Deployment settings**. The status is read again every ten seconds while a copy fills or
+a scope waits for a build slot, builds, verifies, backfills, clusters or loads, and a
+screen reader hears each scope whose phase changed.
+
+An admin of the namespace, or of the collection, gets **Change** on each row a set
+reaches (not on the `chunks` memory scope or mirrored sources). The dialog lists the four
+methods with what each does, and **Class default** while the scope has a method of its
+own. It opens on the first method the [threshold report](#threshold-reports)
+recommends, else on the one the scope holds. Picking another method sends the dry run
+`loom knowledge vector-search set` sends without `--apply` and shows its figures and
+warnings; a newer pick drops the answer of the one before. **Confirm** sends the change
+once the dry run has answered, and **Cancel** sends nothing. A method the server refuses
+now is unavailable with its sentence, a failed build offers **Retry build**, and Confirm
+stays disabled when the server did not take the class or the scope sent. A scope that
+follows a default no build reads (`default_not_built`) takes the default's own method
+like any other. Anyone else reads the same tables with no **Change**.
+
+Health links here: each row of the current org on the **Index methods** tab opens the
+Vector search tab of the namespace that sets it, and the namespace section of **Is it
+good** lists each scope of the namespace past its method's threshold, or whose graph is
+not helping, with **Review in Vector search**.
 
 ## Warm-up after a restart
 
@@ -584,7 +619,8 @@ share.
 Where to read it:
 
 - the **Index methods** tab of the dashboard's **Health** page, for an org admin (a
-  platform admin can read every org at once);
+  platform admin can read every org at once), each row of the current org linked to the
+  Vector search settings that change it, and the namespace section of the same page;
 - `loom knowledge vector-search report` (`--every-org` for a platform admin, `--all` for
   every page, `--json`);
 - `loom doctor --capacity --check` (`--capacity-org <org>` for one org's scopes), which

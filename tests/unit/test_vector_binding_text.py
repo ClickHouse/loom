@@ -1,5 +1,5 @@
-"""The threshold report's words: the server's templates, the dashboard's and the fixture
-both are tested against stay one set."""
+"""The threshold report's words and the method words: the server's, the dashboard's and the
+fixture both are tested against stay one set."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from server.knowledge.domain.vector_method_report import (
 )
 from server.knowledge.domain.vector_search_option import (
     BINDING_TEXT,
+    METHOD_WORDS,
     NO_RECOMMENDATION,
     binding_text,
     report_detail,
@@ -27,6 +28,8 @@ def test_the_templates_are_the_fixtures() -> None:
     fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
     assert fixture["binding_text"] == BINDING_TEXT
     assert fixture["no_recommendation"] == NO_RECOMMENDATION
+    # The dashboard's short method names are the server's method words.
+    assert fixture["method_words"] == METHOD_WORDS
 
 
 def test_every_binding_has_a_template() -> None:

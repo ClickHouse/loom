@@ -2083,10 +2083,20 @@ export async function vectorSearchStatus(
   return { ...out, classes: out.classes ?? [] };
 }
 
+/** The body fields `vectorSearchSet` sends besides the method and `dry_run`, which every
+ *  server takes: the class and the scope, each only away from the documents whole
+ *  namespace, so a plain documents call reads the same to every server. */
+export function vectorSetTarget(
+  vectorClass: VectorClass,
+  scope: string,
+): { vector_class?: VectorClass; scope?: string } {
+  return { ...(vectorClass === "documents" ? {} : { vector_class: vectorClass }), ...(scope ? { scope } : {}) };
+}
+
 /** Set the method of one class and scope (`knowledge.vector_search_set`); the documents
- *  whole namespace unless `vectorClass` or `scope` say otherwise, which the body names
- *  only away from those defaults. A dry run changes nothing and states what the change
- *  would cost; the answer is the status after the call. */
+ *  whole namespace unless `vectorClass` or `scope` say otherwise (`vectorSetTarget`). A
+ *  dry run changes nothing and states what the change would cost; the answer is the status
+ *  after the call. */
 export async function vectorSearchSet(
   id: Pick<Identity, "org" | "namespace">,
   method: VectorSearchRequest,
@@ -2094,16 +2104,14 @@ export async function vectorSearchSet(
     dryRun = false,
     vectorClass = "documents",
     scope = "",
-  }: { dryRun?: boolean; vectorClass?: VectorClass; scope?: string } = {},
+    signal,
+  }: { dryRun?: boolean; vectorClass?: VectorClass; scope?: string; signal?: AbortSignal } = {},
 ): Promise<VectorSearchSetAnswer> {
-  const out = await post<VectorSearchSetAnswer>("/v1/knowledge.vector_search_set", {
-    org: id.org,
-    namespace: id.namespace,
-    method,
-    ...(vectorClass === "documents" ? {} : { vector_class: vectorClass }),
-    ...(scope ? { scope } : {}),
-    dry_run: dryRun,
-  });
+  const out = await post<VectorSearchSetAnswer>(
+    "/v1/knowledge.vector_search_set",
+    { org: id.org, namespace: id.namespace, method, ...vectorSetTarget(vectorClass, scope), dry_run: dryRun },
+    signal,
+  );
   return { ...out, classes: out.classes ?? [] };
 }
 

@@ -175,8 +175,9 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // (`?sources=open`) and the panel's tab (`?sources_tab=catalogue|live`; none is Sources),
   // whether its document check is open (`?checks=1`), how a connection
   // of the person's own worker account ended (`?worker_account=`, which the section says
-  // once and drops), the list's date range (`from`, `to`) and the filter row and facet
-  // filters of its passage search (the `passage_` keys).
+  // once and drops), the list's date range (`from`, `to`), the filter row and facet
+  // filters of its passage search (the `passage_` keys), and the tab the shown
+  // collection's settings are open on (`?settings_tab=`).
   knowledge: [
     "doc",
     "mark",
@@ -202,6 +203,7 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
     "passage_source",
     "passage_date",
     "passage_facets",
+    "settings_tab",
   ],
   // Conversations also carries the search hit whose turns are open (`?ref=`).
   sessions: ["thread", "ref", ...HANDOFF_QUERY_KEYS],
@@ -226,6 +228,11 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   "admin:legal_holds": ["tab", "hold", "hold_ns", "all"],
   // Usage carries its open tab (`?tab=clients`).
   "admin:usage": ["tab"],
+  // Namespaces in your org carries the page namespace's open settings and their tab
+  // (`?settings=open&settings_tab=vector_search`).
+  browse: ["settings", "settings_tab"],
+  // Deployment settings carries its search (`?q=`), which a link to one setting fills.
+  "admin:settings": ["q"],
 };
 
 /** The key naming the namespace a page shows. The app's own addresses carry it first (a

@@ -513,7 +513,9 @@ def _backfill_and_builds_show_their_progress(journey: Journey) -> None:
     out = journey.loom("knowledge", "vector-search", "status", "--namespace", NAMESPACE).out
     assert "Vector copy: backfilling 42% (1,234,567 of 2,939,445 rows)" in out, out
     assert "whole namespace: configured ivf; serving codes_first; clustering" in out, out
-    assert "agent:support: configured hnsw; serving codes_first; queued" in out, out
+    assert "agent:support: configured hnsw; serving codes_first; waiting for a build slot" in out, (
+        out
+    )
 
 
 def _fleet_gated_changes_apply_once_the_roll_ends(journey: Journey) -> None:

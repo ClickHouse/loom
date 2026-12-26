@@ -383,7 +383,7 @@ export function Health() {
             <Section
               id="namespace"
               title="This namespace's memory"
-              about="How much of what this namespace stores is served, how often people correct their agents, the gates its searches use and its recent extractions. Many silent memories or a rising correction rate mean what it stores needs review."
+              about="How much of what this namespace stores is served, how often people correct their agents, the gates its searches use, its recent extractions, and each vector scope past its search method's threshold. Many silent memories or a rising correction rate mean what it stores needs review."
               arrived={arrived("namespace")}
             >
               {namespaceReason ? (
@@ -407,10 +407,9 @@ export function Health() {
             <p className="m-0 mb-3 text-sm text-text-muted">
               The vector scopes whose search method is near or past the size it keeps its latency target at, or whose
               graph serves few of their searches, ranked by their share of the scan CPU. Nothing changes on its own: an
-              admin of a namespace sets a recommended method for its documents on the Vector search tab of its settings,
-              where brute force sets the class's scan, and for its memory with{" "}
-              <code>loom knowledge vector-search set &lt;method&gt; --namespace &lt;ns&gt; --class memory --apply</code>
-              . Every other scope follows its stored method or its class's default.
+              admin of a namespace sets a recommended method for any of its scopes on the Vector search tab of its
+              settings, which each row of this organization links to. Every other scope follows its stored method or its
+              class's default.
             </p>
             <Suspense fallback={<TableSkeleton label="Loading the index methods" />}>
               <HealthIndexMethods />

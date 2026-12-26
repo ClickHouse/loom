@@ -356,7 +356,7 @@ def test_a_scope_line_leaves_out_what_the_answer_does_not_hold() -> None:
         line = cli.scope_line(clustered | {"clusters": none, "phase": "clustering", "progress": 0})
         assert line == "shared: configured ivf; serving ivf; clustering 0%"
     assert cli.scope_line(_scope(scope="agent:bot", label="One agent")).startswith("One agent:")
-    assert cli.scope_line(_scope(phase="below_minimum")).endswith("; below minimum")
+    assert cli.scope_line(_scope(phase="below_minimum")).endswith("; below the graph minimum")
 
 
 def _ivf_scope(**over: Any) -> dict[str, Any]:
@@ -451,7 +451,7 @@ def test_a_graph_scope_prints_one_line_a_replica(
     server.answers = [(200, status)]
     assert _run("status") == 0
     lines = capsys.readouterr().out.splitlines()
-    at = lines.index("  whole namespace: configured hnsw; serving codes_first; warming")
+    at = lines.index("  whole namespace: configured hnsw; serving codes_first; loading on replicas")
     assert lines[at + 1] == "    Why."
     at = lines.index(
         "    Replica 1: warm since 2026-01-02T03:04:05Z, loaded in 12.5 s after a restart."

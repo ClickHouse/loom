@@ -1,0 +1,39 @@
+"""`loom knowledge vector-search status` words a scope's phase, its progress and its
+clusters as the dashboard does: both read frontend/src/lib/vectorStatusProgress.fixture.json,
+and vectorMethods.test.ts asserts the dashboard's lines from the same answers.
+
+A defect these fail on: a phase the command line words otherwise than the dashboard, a
+phase either side has no word for, a copy line that differs from the dashboard's, a
+percentage or a cluster count one side prints and the other does not.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any, get_args
+
+from server.cli import knowledge_vector_search as cli
+from server.core.vectors.index.methods import MethodPhase
+
+FIXTURE = Path(__file__).resolve().parents[2] / "frontend/src/lib/vectorStatusProgress.fixture.json"
+
+
+def _fixture() -> dict[str, Any]:
+    return json.loads(FIXTURE.read_text(encoding="utf-8"))
+
+
+def test_the_phase_words_are_the_dashboards_and_cover_every_phase() -> None:
+    assert _fixture()["phase_text"] == cli.PHASE_TEXT
+    assert set(cli.PHASE_TEXT) == set(get_args(MethodPhase))
+
+
+def test_each_answer_prints_the_dashboards_copy_line_phase_percentage_and_clusters() -> None:
+    fixture = _fixture()
+    printed = [cli.status_lines(status) for status in fixture["statuses"]]
+    for lines, (copy, phase, _serving) in zip(printed, fixture["lines"], strict=True):
+        assert lines[1] == f"  {copy}"
+        assert lines[2].endswith(f"; {phase[:1].lower()}{phase[1:]}")
+    assert printed[0][1] == "  Vector copy: backfilling 42% (1,234,567 of 2,939,445 rows)"
+    assert printed[1][2] == "  whole namespace: configured ivf; serving codes_first; clustering 42%"
+    assert printed[2][2] == "  whole namespace: configured ivf; serving ivf, 812 clusters; ready"

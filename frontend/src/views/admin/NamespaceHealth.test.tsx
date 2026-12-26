@@ -1,9 +1,16 @@
 import { cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
-import { post } from "../../api";
+import {
+  post,
+  vectorSearchStatus,
+  type VectorClass,
+  type VectorScopeThreshold,
+  type VectorSearchStatus,
+} from "../../api";
 import * as api from "../../api/maintenance";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../../lib/state";
+import { NO_RECOMMENDATION } from "../../lib/vectorMethods";
 import { axeViolations, unlabeledControls } from "../../test/axe";
 import { NamespaceHealthPanel } from "./NamespaceHealth";
 
@@ -48,7 +55,56 @@ const EVENT = {
 vi.mock("../../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api")>()),
   post: vi.fn(),
+  vectorSearchStatus: vi.fn(),
 }));
+
+const THRESHOLD: VectorScopeThreshold = {
+  threshold_state: "report",
+  evaluated_method: "codes_first",
+  share: 0.85,
+  binding: "vector_rows",
+  filtered_share: 0.04,
+  recommended: ["hnsw", "ivf"],
+  scope_vectors: 980_000,
+  projected_p95_ms: 213,
+  cpu_ms_per_search: 425,
+  scan_cpu_share: 0.3,
+  rate_source: "ledger",
+  flags: ["method_threshold_passed"],
+  evaluated_at: "2026-01-01T00:00:00Z",
+};
+
+/** A status whose `vectorClass` holds one scope, `scope`, which the threshold watch found
+ *  as `threshold` says (none: nothing to report). */
+const vectors = (
+  threshold: VectorScopeThreshold | null,
+  vectorClass: VectorClass = "memory",
+  scope = "shared",
+): VectorSearchStatus => ({
+  classes: (["documents", "memory"] as const).map((c) => ({
+    vector_class: c,
+    default: "codes_first",
+    exact_tables: [],
+    embedding_model: "m",
+    embedding_dim: 3,
+    vector_copy: null,
+    scopes:
+      c === vectorClass
+        ? [
+            {
+              scope,
+              configured: threshold?.evaluated_method ?? "codes_first",
+              serving: threshold?.evaluated_method ?? "codes_first",
+              phase: "ready",
+              source: "default",
+              threshold,
+            },
+          ]
+        : [],
+  })),
+  can_change_defaults: false,
+  org_budget: null,
+});
 
 vi.mock("../../api/maintenance", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../api/maintenance")>();
@@ -112,6 +168,7 @@ beforeEach(() => {
   vi.mocked(post).mockImplementation(async (_path, body) =>
     report((body as { silent_after_days: number }).silent_after_days),
   );
+  vi.mocked(vectorSearchStatus).mockResolvedValue(vectors(null));
 });
 afterEach(() => {
   cleanup();
@@ -370,5 +427,101 @@ describe("NamespaceHealthPanel", () => {
     expect(screen.getByLabelText("Window")).toHaveTextContent("30 days");
     expect(unlabeledControls(container)).toEqual([]);
     expect(await axeViolations(container)).toEqual([]);
+  });
+
+  const lines = async () => {
+    const heading = await screen.findByRole("heading", { name: "Vector method" });
+    return within(heading.closest("section") as HTMLElement).getAllByRole("listitem");
+  };
+
+  // Fails when a scope past its method's threshold is not said, or said without the way to
+  // change it.
+  it("says a memory scope is past its method's threshold and links its Vector search settings", async () => {
+    vi.mocked(vectorSearchStatus).mockResolvedValue(vectors(THRESHOLD));
+    render(<NamespaceHealthPanel />);
+    const [line] = await lines();
+    expect(line).toHaveTextContent(
+      "Memory · Shared memories: 85% of the compressed scan row threshold. Projected p95 213 ms, 425 ms CPU " +
+        "per search. Recommended: Graph index (HNSW), Clusters (IVF).",
+    );
+    expect(within(line).getByRole("link", { name: "Review in Vector search" })).toHaveAttribute(
+      "href",
+      "/spaces?namespace=team&settings=open&settings_tab=vector_search",
+    );
+    expect(vectorSearchStatus).toHaveBeenCalledWith(
+      { org: "acme", namespace: "team", agent: "loom-ui" },
+      expect.anything(),
+    );
+    cleanup();
+    vi.mocked(vectorSearchStatus).mockResolvedValue(vectors({ ...THRESHOLD, binding: "conflict_scan", share: 1.12 }));
+    render(<NamespaceHealthPanel />);
+    expect((await lines())[0]).toHaveTextContent(
+      "Memory · Shared memories: write-time conflict check p95 at 112% of its 200 ms target.",
+    );
+  });
+
+  // Fails when a graph that is not helping gets no row, or two rows give two answers.
+  it("says a graph is not helping, once, beside a threshold row", async () => {
+    vi.mocked(vectorSearchStatus).mockResolvedValue(
+      vectors(
+        {
+          ...THRESHOLD,
+          threshold_state: "clear",
+          evaluated_method: "hnsw",
+          binding: "filtered_share",
+          filtered_share: 0.8,
+          recommended: ["codes_first"],
+          flags: ["method_not_helping"],
+        },
+        "documents",
+        "",
+      ),
+    );
+    render(<NamespaceHealthPanel />);
+    const [helping] = await lines();
+    expect(helping).toHaveTextContent(
+      /^Documents · Whole namespace: the graph is not helping its searches: 80% of reads filtered/,
+    );
+    expect(helping).toHaveTextContent(/Recommended: Compressed scan\. Review in Vector search$/);
+    cleanup();
+    vi.mocked(vectorSearchStatus).mockResolvedValue(
+      vectors({
+        ...THRESHOLD,
+        evaluated_method: "hnsw",
+        recommended: ["ivf"],
+        flags: ["method_threshold_passed", "method_not_helping"],
+      }),
+    );
+    render(<NamespaceHealthPanel />);
+    const both = await lines();
+    expect(both).toHaveLength(1);
+    expect(both[0]).toHaveTextContent("The graph is also not helping its searches.");
+    expect(both[0]).toHaveTextContent("Recommended: Clusters (IVF).");
+  });
+
+  // Fails when a mirror's row recommends a method it cannot take, or drops its link.
+  it("says a mirror's method cannot change, and still links its settings", async () => {
+    vi.mocked(vectorSearchStatus).mockResolvedValue(vectors({ ...THRESHOLD, recommended: [] }, "documents", "mirror"));
+    render(<NamespaceHealthPanel />);
+    const [line] = await lines();
+    expect(line).toHaveTextContent(/^Documents · Mirrored sources: /);
+    expect(line).toHaveTextContent(`${NO_RECOMMENDATION.mirror} Review in Vector search`);
+    expect(line).not.toHaveTextContent("Recommended:");
+    expect(within(line).getByRole("link", { name: "Review in Vector search" })).toBeInTheDocument();
+  });
+
+  // Fails when a clear scope or a failed read adds a row, or the read's failure hides the
+  // other sections.
+  it("adds nothing for a clear scope or a failed read", async () => {
+    vi.mocked(vectorSearchStatus).mockResolvedValue(vectors({ ...THRESHOLD, threshold_state: "clear", flags: [] }));
+    render(<NamespaceHealthPanel />);
+    expect(await screen.findByText("25%")).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Vector method" })).toBeNull();
+    cleanup();
+    vi.mocked(vectorSearchStatus).mockRejectedValue(new Error("down"));
+    render(<NamespaceHealthPanel />);
+    expect(await screen.findByText("25%")).toBeInTheDocument();
+    expect(screen.getByText("bge-small")).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Vector method" })).toBeNull();
   });
 });

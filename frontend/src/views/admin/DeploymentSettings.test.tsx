@@ -144,6 +144,23 @@ describe("DeploymentSettings", () => {
     expect(screen.queryByRole("button", { name: "Change ch_host" })).toBeNull();
   });
 
+  // Fails when a link to one setting opens on the changed settings alone, so a setting at
+  // its default is not on the page, or the search typed after it is lost on reload.
+  it("opens on the setting a link names, changed or not, and keeps the search in the address", async () => {
+    window.history.replaceState(null, "", "/admin/settings?q=memory_search_default_mode");
+    try {
+      render(<DeploymentSettings />);
+      expect(await screen.findByText("memory_search_default_mode")).toBeInTheDocument();
+      expect(screen.getByRole("textbox", { name: "Filter settings" })).toHaveValue("memory_search_default_mode");
+      expect(screen.getByRole("checkbox", { name: "Changed only" })).not.toBeChecked();
+      expect(screen.queryByText("ch_host")).toBeNull();
+      fireEvent.change(screen.getByRole("textbox", { name: "Filter settings" }), { target: { value: "ch_" } });
+      expect(new URLSearchParams(window.location.search).get("q")).toBe("ch_");
+    } finally {
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
   it("offers the MCP reply ceiling as a live setting, with what it bounds", async () => {
     const ceiling = row({
       name: "mcp_reply_max_chars",

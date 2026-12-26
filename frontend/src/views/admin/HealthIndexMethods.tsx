@@ -8,7 +8,18 @@ import { useAbortableEffect } from "../../lib/hooks";
 import { useIdentity, useStore } from "../../lib/state";
 import { hasPlatformAdminClaim } from "../../lib/role";
 import { ApiError } from "../../lib/errors";
-import { bindingText, noRecommendationText, percent, size } from "../../lib/vectorMethods";
+import {
+  CLASS_LABEL,
+  METHOD_LABEL,
+  METHOD_SHORT,
+  bindingText,
+  noRecommendationText,
+  percent,
+  scopeLabel,
+  size,
+  vectorSettingsLink,
+} from "../../lib/vectorMethods";
+import { PageLink } from "../../components/PageLink";
 import { Skeleton } from "../../components/Skeleton";
 import { ListState } from "../../components/ui/ListState";
 import { LoadingSkeleton } from "../../components/ui";
@@ -34,35 +45,57 @@ export function reportState(
   return lines;
 }
 
-function scopeLabel(scope: string): string {
-  if (scope === "") return "Whole namespace";
-  if (scope === "mirror") return "Mirrored sources";
-  return scope;
-}
-
 function cost(e: VectorSearchReportEntry): string {
   if (!e.cost) return "—";
   return `${size(e.cost.memory_bytes)}, ${Math.max(1, Math.round(e.cost.build_seconds / 60))} min`;
 }
 
-function row(e: VectorSearchReportEntry, everyOrg: boolean) {
+/** The method set on the scope, and the one searches use where that differs (an index not
+ *  built or not loaded yet). */
+function MethodCell({ e }: { e: VectorSearchReportEntry }) {
+  return (
+    <span className="whitespace-normal">
+      {METHOD_LABEL[e.configured]}
+      {e.serving !== e.configured && (
+        <span className="block text-xs text-text-muted">{`Serving ${METHOD_SHORT[e.serving]}`}</span>
+      )}
+    </span>
+  );
+}
+
+/** Where the scope's method is changed: the Vector search settings of the namespace that
+ *  sets it, which list every class and scope; another org's are opened from that org. */
+function SettingsCell({ e, org, home }: { e: VectorSearchReportEntry; org: string; home: string }) {
+  if (e.org !== org)
+    return <span className="whitespace-normal text-text-muted">{`Switch to ${e.org} to change it`}</span>;
+  return (
+    <PageLink
+      {...vectorSettingsLink(e.namespace, home)}
+      mono={false}
+      label={`Open the Vector search settings of ${e.label || e.namespace}`}
+    >
+      Vector search
+    </PageLink>
+  );
+}
+
+function row(e: VectorSearchReportEntry, everyOrg: boolean, org: string, home: string) {
   const cells = [
     ...(everyOrg ? [{ label: e.org }] : []),
     { label: <span className="font-mono text-xs">{e.label || e.namespace}</span> },
-    { label: e.vector_class },
-    { label: scopeLabel(e.scope) },
-    { label: <span className="font-mono text-xs">{`${e.configured} → ${e.serving}`}</span> },
-    { label: bindingText(e.binding, e.share, e.serving, e.filtered_share) },
+    { label: CLASS_LABEL[e.vector_class] },
+    // The entry's label names its namespace (`repository@branch`), shown in the column before.
+    { label: scopeLabel({ scope: e.scope }) },
+    { label: <MethodCell e={e} />, overflowMode: "wrap" as const },
+    { label: bindingText(e.binding, e.share, METHOD_SHORT[e.serving], e.filtered_share) },
     { label: <span className="tabular-nums">{percent(e.scan_cpu_share)}%</span> },
     { label: <span className="tabular-nums">{Math.round(e.projected_p95_ms)} ms</span> },
     { label: <span className="tabular-nums">{Math.round(e.cpu_ms_per_search)} ms</span> },
     { label: e.filtered_share === null ? "—" : `${percent(e.filtered_share)}%` },
     {
-      label: e.recommended.length ? (
-        <span className="font-mono text-xs">{e.recommended.join(", ")}</span>
-      ) : (
-        noRecommendationText(e.scope, e.pending_build, e.graph_refused, e.ivf_refused)
-      ),
+      label: e.recommended.length
+        ? e.recommended.map((m) => METHOD_LABEL[m]).join(", ")
+        : noRecommendationText(e.scope, e.pending_build, e.graph_refused, e.ivf_refused),
     },
     { label: cost(e) },
     {
@@ -75,6 +108,7 @@ function row(e: VectorSearchReportEntry, everyOrg: boolean) {
         </span>
       ),
     },
+    { label: <SettingsCell e={e} org={org} home={home} />, overflowMode: "wrap" as const },
   ];
   return { id: `${e.org}/${e.namespace}/${e.vector_class}/${e.scope}`, items: cells };
 }
@@ -92,11 +126,14 @@ const HEADERS = [
   { label: "Recommended" },
   { label: "Cost" },
   { label: "Flags" },
+  { label: "Settings" },
 ];
 
 /** The vector scopes past their method's report share, or whose graph is not helping,
- *  in the server's order (`knowledge.vector_search_report`). An org admin reads its own
- *  org; a platform admin can read every org's. */
+ *  in the server's order (`knowledge.vector_search_report`), with the dashboard's method,
+ *  class and scope names, each row of this org linked to the Vector search settings of the
+ *  namespace that sets it. An org admin reads its own org; a platform admin can read every
+ *  org's. */
 export default function HealthIndexMethods() {
   const identity = useIdentity();
   const whoami = useStore((s) => s.whoami);
@@ -182,7 +219,12 @@ export default function HealthIndexMethods() {
         </p>
       ))}
       {entries.length > 0 && (
-        <Table aria-label="Index methods" size="sm" headers={headers} rows={entries.map((e) => row(e, everyOrg))} />
+        <Table
+          aria-label="Index methods"
+          size="sm"
+          headers={headers}
+          rows={entries.map((e) => row(e, everyOrg, identity.org, identity.namespace))}
+        />
       )}
       {next && (
         <Button type="secondary" disabled={more} onClick={() => loadMore(next)}>

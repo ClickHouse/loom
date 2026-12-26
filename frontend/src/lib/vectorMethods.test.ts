@@ -1,6 +1,30 @@
 import { describe, expect, it } from "vitest";
+import type { VectorScopeThreshold, VectorSearchStatus } from "../api";
 import fixture from "./vectorBindingText.fixture.json";
-import { BINDING_TEXT, NO_RECOMMENDATION, bindingText, noRecommendationText, percent, size } from "./vectorMethods";
+import progress from "./vectorStatusProgress.fixture.json";
+import { loadHref } from "./state";
+import {
+  BINDING_TEXT,
+  CLASS_LABEL,
+  METHOD_LABEL,
+  METHOD_SHORT,
+  NO_RECOMMENDATION,
+  PHASE_TEXT,
+  bindingText,
+  budgetText,
+  copyText,
+  durationText,
+  methodAlert,
+  noRecommendationText,
+  percent,
+  progressText,
+  scopeLabel,
+  servingText,
+  settable,
+  size,
+  transient,
+  vectorSettingsLink,
+} from "./vectorMethods";
 
 describe("vector threshold report words", () => {
   it("hold the templates the server words a report with", () => {
@@ -53,5 +77,180 @@ describe("vector threshold report words", () => {
     expect(noRecommendationText("", null, "memory_budget", "graph_in_place")).toBe(NO_RECOMMENDATION.graph_in_place);
     expect(noRecommendationText("", null, null, "graph_dropping")).toBe(NO_RECOMMENDATION.graph_dropping);
     expect(noRecommendationText("mirror", null, null, "graph_in_place")).toBe(NO_RECOMMENDATION.mirror);
+  });
+});
+
+describe("vector method words", () => {
+  // Fails when the dashboard names a method in a sentence otherwise than the server does.
+  it("name every method, the short names being the server's method words", () => {
+    expect(METHOD_SHORT).toEqual(fixture.method_words);
+    expect(Object.keys(METHOD_LABEL)).toEqual(Object.keys(METHOD_SHORT));
+    expect(bindingText("vector_rows", 0.85, METHOD_SHORT.codes_first, null)).toBe(
+      "85% of the compressed scan row threshold",
+    );
+    expect(Object.keys(CLASS_LABEL)).toHaveLength(7);
+  });
+
+  it("name each scope, its label first, and a viewer's agent scope by its place", () => {
+    expect(scopeLabel({ scope: "" })).toBe("Whole namespace");
+    expect(scopeLabel({ scope: "private" })).toBe("Private memories");
+    expect(scopeLabel({ scope: "shared" })).toBe("Shared memories");
+    expect(scopeLabel({ scope: "chunks" })).toBe("Memory chunks");
+    expect(scopeLabel({ scope: "derived" })).toBe("Derived shadow");
+    expect(scopeLabel({ scope: "mirror" })).toBe("Mirrored sources");
+    expect(scopeLabel({ scope: "agent:support" })).toBe("Agent support");
+    expect(scopeLabel({ scope: "agent#2" })).toBe("An agent's conversations (2)");
+    expect(scopeLabel({ scope: "", label: "repo@main" })).toBe("repo@main");
+  });
+
+  // Fails when a row whose method follows other rows or is fixed offers a change.
+  it("set every scope from its row but the memory chunks and mirrored sources", () => {
+    expect(["", "private", "shared", "agent:a", "derived"].every(settable)).toBe(true);
+    expect(settable("chunks")).toBe(false);
+    expect(settable("mirror")).toBe(false);
+  });
+
+  it("word a duration in one unit, as the command line does", () => {
+    expect(durationText(45)).toBe("45 s");
+    expect(durationText(720)).toBe("12 min");
+    expect(durationText(4 * 3600)).toBe("4 h");
+    expect(durationText(86400)).toBe("1 day");
+    expect(durationText(7 * 86400)).toBe("7 days");
+  });
+
+  // Fails when a link opens a page on the wrong namespace or names a scope.
+  it("link a namespace's settings on Namespaces, and a collection's in the Library", () => {
+    const at = (l: ReturnType<typeof vectorSettingsLink>) => loadHref(l.view, l.query, l.namespace);
+    expect(at(vectorSettingsLink("ns-a", "team"))).toBe(
+      "/spaces?namespace=ns-a&settings=open&settings_tab=vector_search",
+    );
+    expect(at(vectorSettingsLink("col-c", "team"))).toBe(
+      "/library?namespace=team&collection=col-c&settings_tab=vector_search",
+    );
+  });
+});
+
+describe("a scope's phase, progress and serving line", () => {
+  // Fails when the dashboard and the command line word a phase apart: both read the words
+  // from one fixture.
+  it("word every phase as the command line does, and poll only one that moves by itself", () => {
+    expect(PHASE_TEXT).toEqual(progress.phase_text);
+    const moving = Object.keys(PHASE_TEXT).filter((phase) => transient({ phase }));
+    expect(moving).toEqual(["queued", "building", "verifying", "backfilling", "clustering", "warming"]);
+  });
+
+  // Fails when a percentage is printed where the server sent none, or changed on the way.
+  it("print the server's percent as it is, and a phase alone without one", () => {
+    expect(progressText({ phase: "clustering", progress: 42 })).toBe("Clustering 42%");
+    expect(progressText({ phase: "clustering", progress: null })).toBe("Clustering");
+    expect(progressText({ phase: "ready" })).toBe("Ready");
+    expect(progressText({ phase: "failed", progress: null })).toBe("Build failed");
+    expect(progressText({ phase: "queued" })).toBe("Waiting for a build slot");
+    expect(progressText({ phase: "below_minimum" })).toBe("Below the graph minimum");
+    expect(progressText({ phase: "later_phase" })).toBe("later_phase");
+  });
+
+  // Fails when a cluster count of none is printed.
+  it("print an ivf scope's clusters only where the answer counts them", () => {
+    expect(servingText({ serving: "ivf", clusters: 812 })).toBe("Serving IVF, 812 clusters");
+    expect(servingText({ serving: "ivf", clusters: null })).toBe("Serving IVF");
+    expect(servingText({ serving: "ivf", clusters: 0 })).toBe("Serving IVF");
+    expect(servingText({ serving: "codes_first", clusters: 9 })).toBe("Serving compressed scan");
+  });
+
+  it("word the org's budget use, and a memory budget switched off", () => {
+    expect(budgetText({ memory_share: 0.42, parts_share: null })).toBe("Organization budget use: memory 42%");
+    expect(budgetText({ memory_share: 0.42, parts_share: 0.18 })).toBe(
+      "Organization budget use: memory 42%, parts 18%",
+    );
+    expect(budgetText({ memory_share: null, parts_share: null })).toBe(
+      "Organization budget use: index memory budget switched off",
+    );
+  });
+
+  // Fails when the dashboard's line of an answer differs from the command line's, which
+  // test_cli_vector_search_progress.py asserts from the same answers.
+  it("render the shared answers' copy line, phase and serving method", () => {
+    const statuses = progress.statuses as unknown as VectorSearchStatus[];
+    const lines = statuses.map((status) => {
+      const [cls] = status.classes;
+      const [scope] = cls.scopes;
+      return [cls.vector_copy ? copyText(cls.vector_copy) : "", progressText(scope), servingText(scope)];
+    });
+    expect(lines).toEqual(progress.lines);
+    expect(copyText({ ...statuses[0].classes[0].vector_copy!, reason: "copy_rows_missing" })).toBe(
+      "Vector copy: backfilling 42% (1,234,567 of 2,939,445 rows) (copy rows were missing)",
+    );
+  });
+});
+
+describe("methodAlert", () => {
+  const past: VectorScopeThreshold = {
+    threshold_state: "report",
+    evaluated_method: "codes_first",
+    share: 0.85,
+    binding: "vector_rows",
+    filtered_share: 0.04,
+    recommended: ["hnsw", "ivf"],
+    scope_vectors: 980_000,
+    projected_p95_ms: 213.4,
+    cpu_ms_per_search: 425,
+    scan_cpu_share: 0.3,
+    rate_source: "ledger",
+    flags: ["method_threshold_passed"],
+    evaluated_at: "2026-01-01T00:00:00Z",
+  };
+  const shared = { scope: "shared" };
+
+  it("words a scope past its threshold with its projection and the methods recommended", () => {
+    expect(methodAlert(past, "memory", shared)).toBe(
+      "Memory · Shared memories: 85% of the compressed scan row threshold. " +
+        "Projected p95 213 ms, 425 ms CPU per search. Recommended: Graph index (HNSW), Clusters (IVF).",
+    );
+    expect(methodAlert({ ...past, binding: "conflict_scan", share: 1.12 }, "memory", shared)).toMatch(
+      /^Memory · Shared memories: write-time conflict check p95 at 112% of its 200 ms target\. /,
+    );
+  });
+
+  // Fails when a scope past its threshold whose graph is not helping gets two rows of advice.
+  it("gives a scope past its threshold whose graph is not helping one sentence", () => {
+    const both: VectorScopeThreshold = {
+      ...past,
+      evaluated_method: "hnsw",
+      recommended: ["ivf"],
+      flags: ["method_threshold_passed", "method_not_helping"],
+    };
+    expect(methodAlert(both, "documents", { scope: "" })).toBe(
+      "Documents · Whole namespace: 85% of the HNSW row threshold. The graph is also not helping its searches. " +
+        "Projected p95 213 ms, 425 ms CPU per search. Recommended: Clusters (IVF).",
+    );
+  });
+
+  it("words a graph that is not helping, with its filtered share", () => {
+    const notHelping: VectorScopeThreshold = {
+      ...past,
+      threshold_state: "clear",
+      evaluated_method: "hnsw",
+      binding: "filtered_share",
+      filtered_share: 0.8,
+      recommended: ["codes_first"],
+      flags: ["method_not_helping"],
+    };
+    expect(methodAlert(notHelping, "documents", { scope: "" })).toBe(
+      "Documents · Whole namespace: the graph is not helping its searches: 80% of reads filtered, " +
+        "key-range or version-resolved, which the graph does not serve. Recommended: Compressed scan.",
+    );
+  });
+
+  it("says why there is no recommendation, and nothing for a clear scope", () => {
+    expect(methodAlert({ ...past, recommended: [] }, "documents", { scope: "mirror" })).toBe(
+      "Documents · Mirrored sources: 85% of the compressed scan row threshold. " +
+        `Projected p95 213 ms, 425 ms CPU per search. ${NO_RECOMMENDATION.mirror}`,
+    );
+    // A graph set and still building is no method to change, as the report words it.
+    expect(methodAlert({ ...past, recommended: [], pending_build: "building" }, "documents", { scope: "" })).toContain(
+      NO_RECOMMENDATION.building,
+    );
+    expect(methodAlert({ ...past, threshold_state: "clear", flags: [] }, "documents", { scope: "" })).toBeNull();
   });
 });

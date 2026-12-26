@@ -32,7 +32,9 @@ import { ALL_DOCUMENTS } from "../lib/libraryPlace";
 import { needsRole, NO_NAMESPACE_PICKED } from "../lib/namespaceRole";
 import { hasPlatformAdminClaim } from "../lib/role";
 import { docsText } from "../lib/docsText";
-import { useStore } from "../lib/state";
+import { setViewParam, urlParam, useStore } from "../lib/state";
+import { oneOf } from "../lib/oneOf";
+import { SETTINGS_TABS, type SettingsTab } from "../flows/namespaceSettings/tabs";
 import { REGRESSION_SUITES } from "../lib/suiteCaseWords";
 import { suitesQuery } from "../lib/suitesPlace";
 
@@ -285,6 +287,8 @@ export function LibraryCollections({
   const picked = useStore((s) => s.identity?.namespace);
   const [moving, setMoving] = useState<CollectionEntry | null>(null);
   const [setting, setSetting] = useState<CollectionEntry | null>(null);
+  // The tab a link opened the settings on (`?settings_tab=`); none from the menu.
+  const [settingTab, setSettingTab] = useState<SettingsTab | undefined>(undefined);
   const [budgeting, setBudgeting] = useState<CollectionEntry | null>(null);
   const [ruling, setRuling] = useState<CollectionEntry | null>(null);
   const [protecting, setProtecting] = useState<CollectionEntry | null>(null);
@@ -306,6 +310,24 @@ export function LibraryCollections({
     setRuling(null);
     setProtecting(null);
   }, [org, current?.namespace, current?.role]);
+  // Why the collection's settings stay shut: they open for its admin, or a platform admin.
+  const settingsReason = (c: CollectionEntry) =>
+    c.role === "admin" || hasPlatformAdminClaim(whoami) ? null : needsRole("admin", collectionTitle(c), whoami, c.role);
+  // A link's `?settings_tab=` opens the shown collection's settings on that tab, once the
+  // list confirms the collection. My files, which has no settings, and a collection whose
+  // settings stay shut drop the key, so a later move opens none unasked; the shut one says why.
+  useEffect(() => {
+    const linked = oneOf(SETTINGS_TABS, urlParam("settings_tab"));
+    if (!linked || !current) return;
+    const reason = current.personal ? null : settingsReason(current);
+    if (current.personal || reason) {
+      setViewParam("settings_tab", null);
+      if (reason) toast(reason, "info");
+      return;
+    }
+    setSettingTab(linked);
+    setSetting(current);
+  }, [current?.namespace]);
   // The select's order; beside the tree there is no select.
   const ordered = useMemo(() => (besideTree ? [] : treeOrder(rows ?? [])), [rows, besideTree]);
   // A phone gets the path as one back button in the select's row, and no chips.
@@ -383,11 +405,11 @@ export function LibraryCollections({
     items.push({
       label: "Settings…",
       icon: "gear",
-      reason:
-        collection.role === "admin" || hasPlatformAdminClaim(whoami)
-          ? null
-          : needsRole("admin", collectionTitle(collection), whoami, collection.role),
-      onSelect: () => setSetting(collection),
+      reason: settingsReason(collection),
+      onSelect: () => {
+        setSettingTab(undefined);
+        setSetting(collection);
+      },
     });
     items.push({
       label: "Budget…",
@@ -540,7 +562,12 @@ export function LibraryCollections({
             org={org}
             collection={setting}
             open
-            onOpenChange={(open) => !open && setSetting(null)}
+            initialTab={settingTab}
+            onOpenChange={(open) => {
+              if (open) return;
+              setSetting(null);
+              setViewParam("settings_tab", null);
+            }}
           />
         </Suspense>
       )}
