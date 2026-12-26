@@ -27,6 +27,7 @@ from bench.goal_records import load_plan
 from bench.judge_configs import fingerprint_of
 from bench.raw_sessions import plan_sha256, sha256_text, write_plan
 from server.observability.judge_trust import TrustThresholds
+from server.settings import Settings
 
 FIXTURES = Path(__file__).resolve().parents[2] / "bench" / "fixtures" / "read_surface"
 MODEL = "claude-sonnet-5-5"  # priced, so the estimate bounds the budget
@@ -711,6 +712,23 @@ def test_a_linked_item_that_does_not_chain_to_its_evidence_is_refused(
     with pytest.raises(rs.PlanInputError) as caught:
         _load_row(tmp_path, _linked_row(path, hops, evidence))
     assert str(caught.value) == error
+
+
+def test_a_linked_item_needs_a_gold_record(tmp_path: Path) -> None:
+    row = _linked_row(CHAIN, 3)
+    del row["gold"]
+    with pytest.raises(rs.PlanInputError) as caught:
+        _load_row(tmp_path, row)
+    assert str(caught.value) == "items: rs-l01: stratum linked_multi_hop needs a gold record"
+
+
+def test_a_linked_path_walks_at_most_the_hops_a_links_read_walks() -> None:
+    [ceiling] = [
+        m.le
+        for m in Settings.model_fields["knowledge_links_traverse_max_hops"].metadata
+        if getattr(m, "le", None) is not None
+    ]
+    assert rs.MULTI_HOP_MAX == ceiling
 
 
 def test_only_a_linked_item_has_a_link_path(tmp_path: Path) -> None:

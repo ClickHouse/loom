@@ -2461,8 +2461,10 @@ With no flag it prints the table. `--write-doc` writes
 the page differs from what the checkout renders; `tests/unit/test_link_quality.py` runs
 the check, so a change to an extractor, the profile or the labels writes the page again
 in the same pull request. `--fixture <dir>` scores another labelled set in the same
-three files, and `--out <file>` writes the rows as JSON. A fixture file the harness
-cannot read exits 2, naming the file and line.
+three files, and `--out <file>` writes the rows as JSON. The page reports the committed
+fixture alone, so `--write-doc` or `--check-doc` with another fixture exits 2, and that
+set's rows go only to the terminal or `--out`. A fixture file the harness cannot read
+exits 2, naming the file and line.
 
 ### Measured-goal report
 

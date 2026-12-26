@@ -1,11 +1,11 @@
 """bench/link_quality.py: per-extractor link precision and recall over the labelled link
 set in `bench/fixtures/link_quality/`, and its report page.
 
-A defect these fail on: a report page that no longer matches its fixture, recall held
-to labels another extractor is expected to find, an interval not the Wilson interval,
-a decoy that counts as a true link, an extractor with too few labels to measure, a page
-that differs between two runs, a fixture file scored where it should be refused, and a
-fixture that names a private party.
+A defect these fail on: a report page that no longer matches its fixture, or that
+another fixture's numbers overwrite, recall held to labels another extractor is expected
+to find, an interval not the Wilson interval, a decoy that counts as a true link, an
+extractor with too few labels to measure, a page that differs between two runs, a fixture
+file scored where it should be refused, and a fixture that names a private party.
 """
 
 from __future__ import annotations
@@ -31,10 +31,11 @@ def _copy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     doc = tmp_path / lq.DOC.relative_to(lq.ROOT)
     doc.parent.mkdir(parents=True)
     shutil.copy(lq.DOC, doc)
-    fixture = shutil.copytree(lq.FIXTURE, tmp_path / lq.FIXTURE.relative_to(lq.ROOT))
+    fixture = Path(shutil.copytree(lq.FIXTURE, tmp_path / lq.FIXTURE.relative_to(lq.ROOT)))
     monkeypatch.setattr(lq, "ROOT", tmp_path)
     monkeypatch.setattr(lq, "DOC", doc)
-    return Path(fixture)
+    monkeypatch.setattr(lq, "FIXTURE", fixture)
+    return fixture
 
 
 def test_the_page_is_current_and_a_changed_label_makes_it_stale(
@@ -54,6 +55,27 @@ def test_the_page_is_current_and_a_changed_label_makes_it_stale(
     )
     assert lq.main(["--fixture", str(fixture), "--write-doc"]) == 0
     assert lq.main(["--fixture", str(fixture), "--check-doc"]) == 0
+
+
+@pytest.mark.parametrize("mode", ["--write-doc", "--check-doc"])
+def test_the_page_reports_the_committed_fixture_alone(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    mode: str,
+) -> None:
+    fixture = _copy(tmp_path, monkeypatch)
+    page = lq.DOC.read_text()
+    other = shutil.copytree(fixture, tmp_path / "elsewhere" / "link_quality")
+    assert lq.main(["--fixture", str(other), mode]) == 2
+    assert capsys.readouterr().err == (
+        "link_quality: docs/benchmarks/link-quality.md reports bench/fixtures/link_quality "
+        "alone; score another fixture without --write-doc or --check-doc\n"
+    )
+    assert lq.DOC.read_text() == page
+    out = tmp_path / "rows.json"
+    assert lq.main(["--fixture", str(other), "--out", str(out)]) == 0
+    assert [r["extractor"] for r in json.loads(out.read_text())][-1] == lq.ALL
 
 
 def test_recall_is_held_to_the_labels_an_extractor_is_expected_to_find() -> None:

@@ -114,6 +114,7 @@ from bench.goal_records import (
     CallTrace,
     CohortPlan,
     Failure,
+    Hop,
     LedgerRow,
     Plan,
     Proof,
@@ -212,8 +213,8 @@ class PlanInputError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class LinkStep:
-    """One link a linked question walks: from the item at `source`, under the registered
-    relation `relation`, to the item at `target`."""
+    """One link a linked question walks: from the item at `source`, under the relation
+    `relation`, to the item at `target`."""
 
     source: str
     relation: str
@@ -380,13 +381,13 @@ def _link_path(item_id: str, raw: Any) -> tuple[LinkStep, ...]:
         raise PlanInputError(f"items: {item_id}: link_path is not a list of steps")
     steps = []
     for i, step in enumerate(raw):
-        ends = [step.get(k) for k in _STEP_KEYS] if isinstance(step, dict) else [None]
-        if not all(isinstance(v, str) and v for v in ends):
+        values = [step.get(k) for k in _STEP_KEYS] if isinstance(step, dict) else [None]
+        if not all(isinstance(v, str) and v for v in values):
             raise PlanInputError(
                 f"items: {item_id}: link_path step {i} is not an object with source, relation "
                 "and target"
             )
-        steps.append(LinkStep(*ends))
+        steps.append(LinkStep(*values))
     return tuple(steps)
 
 
@@ -394,8 +395,8 @@ def _check_linked(
     item_id: str, hops: int, path: Sequence[LinkStep], gold: Mapping[str, Any] | None
 ) -> None:
     """A linked multi-hop item walks 2 to MULTI_HOP_MAX links, as many as its hops, each
-    starting where the one before ended, and its gold evidence holds the item the last
-    one reaches. Addresses compare in canonical form."""
+    starting where the one before ended, and it has a gold record whose evidence holds the
+    item the last one reaches. Addresses compare in canonical form."""
     if not 2 <= hops <= MULTI_HOP_MAX or len(path) != hops:
         raise PlanInputError(
             f"items: {item_id}: stratum {LINKED_STRATUM} needs hops 2 to {MULTI_HOP_MAX} and "
@@ -413,9 +414,11 @@ def _check_linked(
             raise PlanInputError(
                 f"items: {item_id}: link_path step {i} does not start where step {i - 1} ended"
             )
+    if gold is None:
+        raise PlanInputError(f"items: {item_id}: stratum {LINKED_STRATUM} needs a gold record")
     evidence = {
         _address(item_id, e["source_uri"], f"gold evidence {i} source_uri")
-        for i, e in enumerate((gold or {}).get("evidence") or ())
+        for i, e in enumerate(gold["evidence"])
     }
     if ends[-1][1] not in evidence:
         raise PlanInputError(
@@ -2166,7 +2169,7 @@ def _messages(messages: Sequence[Mapping[str, Any]]) -> tuple[list[Message], lis
     return out, ends
 
 
-def hop_of(item: Item) -> Literal["single", "multi", "linked_multi"]:
+def hop_of(item: Item) -> Hop:
     """The row's hop class: `linked_multi` for the linked multi-hop stratum, else `multi`
     for a question that walks two links or more, else `single`."""
     if item.stratum == LINKED_STRATUM:

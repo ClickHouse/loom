@@ -19,12 +19,14 @@ The fixture folder holds:
 
 `--write-doc` writes docs/benchmarks/link-quality.md, and `--check-doc` writes nothing
 and exits 1 when that page differs from what this checkout renders. The unit suite runs
-the check, so every release carries a current report. Run outputs go to `--out`.
+the check, so every release carries a current report. The page reports the committed
+fixture alone: another `--fixture` prints its rows or writes them to `--out`.
 
     PYTHONPATH=$PWD .venv/bin/python bench/link_quality.py [--fixture DIR] [--out FILE.json]
         [--write-doc | --check-doc]
 
-Exit codes: 0 done; 1 the page is stale; 2 a fixture file refused.
+Exit codes: 0 done; 1 the page is stale; 2 a fixture file refused, or a page mode
+asked of another fixture.
 """
 
 from __future__ import annotations
@@ -339,6 +341,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--check-doc", action="store_true", help="exit 1 when the report page is stale"
     )
     args = ap.parse_args(argv)
+    if (args.write_doc or args.check_doc) and args.fixture.resolve() != FIXTURE.resolve():
+        print(
+            f"link_quality: {DOC.relative_to(ROOT)} reports {FIXTURE.relative_to(ROOT)} "
+            "alone; score another fixture without --write-doc or --check-doc",
+            file=sys.stderr,
+        )
+        return 2
     try:
         profile, corpus, gold = load(args.fixture)
         rows = score(extract(profile, corpus), gold)

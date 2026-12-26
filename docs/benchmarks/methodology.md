@@ -1031,12 +1031,12 @@ judged. An item id is a declared id of at most 64 characters, so each trial's
 
 **Linked multi-hop questions.** A `linked_multi_hop` item is answered by following links
 from one item to the next. It walks 2 to 4 links (`hops`), and its `link_path` lists them
-in order, each as `{source, relation, target}` with a registered relation, each starting
-at the item where the one before ended. Its gold record is required, and its evidence
-holds the item the last link reaches; addresses compare in canonical form. Only this
-stratum's items have a `link_path`. Their rows carry the hop class `linked_multi`: the
-linked multi-hop failure rate reads them alone, and the multi-hop failure rate reads them
-with every other question that walks two links or more.
+in order, each as `{source, relation, target}` and each starting at the item where the
+one before ended. Its gold record is required, and its evidence holds the item the last
+link reaches; addresses compare in canonical form. Only this stratum's items have a
+`link_path`. Their rows carry the hop class `linked_multi`: the linked multi-hop failure
+rate reads them alone, and the multi-hop failure rate reads them with every other
+question that walks two links or more.
 
 **Hold-out.** Each stratum's items take a seeded order, and its first 30%, rounded up, are
 frozen as the hold-out.
