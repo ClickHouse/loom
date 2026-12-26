@@ -782,7 +782,14 @@ def test_compact_keeps_the_guard_and_finishes_a_multiline_statement() -> None:
     assert result.context.count("# ...") == 2
 
 
-def test_compact_repetition_cannot_displace_a_stronger_match() -> None:
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Check range bounds after reading width. Preserve width.",
+        "Check range bounds after reading left width and right width.",
+    ],
+)
+def test_compact_repetition_cannot_displace_a_stronger_match(query: str) -> None:
     source = (
         "def parse():\n    left = width[0]\n    right = width[1]\n"
         + "    step()\n" * 22
@@ -790,12 +797,45 @@ def test_compact_repetition_cannot_displace_a_stronger_match() -> None:
         + "    step()\n" * 50
     )
     result = python_edit_excerpt(
-        "Check range bounds after reading width. Preserve width.",
+        query,
         [("a.py", 1)],
         {"a.py": source},
         compact=True,
     )
     assert {2, 3, 26} <= {line.number for line in result.lines if line.editable}
+
+
+def test_compact_preserves_a_distant_check_with_its_arguments() -> None:
+    source = (
+        "def parse():\n    left = width[0]\n    right = width[1]\n"
+        + "    step()\n" * 18
+        + "    check_range_bounds(\n        left,\n        right,\n    )\n"
+        + "    step()\n" * 40
+    )
+    result = python_edit_excerpt(
+        "Check range bounds after reading left width and right width.",
+        [("a.py", 1)],
+        {"a.py": source},
+        compact=True,
+    )
+    assert [line.number for line in result.lines] == [1, 2, 3, 22, 23, 24, 25]
+    assert result.context.count("# ...") == 2
+
+
+def test_a_keyword_does_not_make_a_second_branch_stronger() -> None:
+    source = (
+        "def parse():\n    left = width[0]\n    right = width[1]\n"
+        + "    step()\n" * 18
+        + "    if offline:\n        raise NetworkError()\n"
+        + "    step()\n" * 40
+    )
+    result = python_edit_excerpt(
+        "Read left width and right width. Raise a network error if invalid.",
+        [("a.py", 1)],
+        {"a.py": source},
+        compact=True,
+    )
+    assert [line.number for line in result.lines] == [1, 2, 3]
 
 
 @pytest.mark.parametrize(

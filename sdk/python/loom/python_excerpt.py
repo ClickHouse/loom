@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import io
+import keyword
 import re
 import sys
 import tokenize
@@ -670,10 +671,22 @@ def _focus(method: _Method, width: int, query: _Question, shown: dict[_Method, i
     if len(active) < 2:
         return window
     focused = _statement_span(method, width, ranges, active[0], active[-1])
+
     # Two mentions of a variable can sit far from the check the question names.
-    covered = {word for n in focused for word in terms.get(n, ())}
-    if any(len(words) > len(covered) for words in terms.values()):
-        return window
+    def strength(n: int) -> int:
+        # Count words in identifiers and literals. A keyword such as
+        # "raise" cannot make an unrelated exception a stronger match.
+        names = re.findall(rf"\b{_NAME}\b", method.file.lines[n])
+        text = " ".join(w for w in names if not keyword.iskeyword(w))
+        return len(_tokens(text) & query.words)
+
+    peak = max(map(strength, focused), default=0)
+    retained = set(focused)
+    for n in window:
+        if n not in retained and strength(n) > peak:
+            retained.update(_statement_span(method, width - len(retained), ranges, n, n))
+            if len(retained) > width:
+                return window
     for helper in shown:
         if _calls_method(method, helper):
             keep.update(c.lineno for c in method.calls[helper.owner, helper.fn.name])
@@ -682,7 +695,7 @@ def _focus(method: _Method, width: int, query: _Question, shown: dict[_Method, i
     keep.update(
         n for n in window if exact.intersection(re.findall(rf"\b{_NAME}\b", method.file.lines[n]))
     )
-    return focused if keep.intersection(window).issubset(focused) else window
+    return sorted(retained) if keep.intersection(window) <= retained else window
 
 
 def _editable(text: str) -> bool:
