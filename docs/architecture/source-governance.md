@@ -175,9 +175,9 @@ lists only what changed since its checkpoint, a full listing comes each full int
 and `knowledge.source.sync_now` with `full` asks for one. A push source stores them only
 when its owner pushes them again. A narrower window deletes nothing stored. A save that
 changes only the window is in force at once, even while a retention change waits its
-hour, and its answer names that change. A save that sends neither `retention_days` nor
-`follow_store` (the two fields whose saves rewrite the whole row), such as the window or
-the scope alone, to a source whose controls row does not decode answers 409
+hour, and its answer names that change. A save that sends no `retention_days` (the one
+field whose save rewrites the whole row), such as the window, the scope or either
+`follow_store` switch alone, to a source whose controls row does not decode answers 409
 `PRECONDITION_FAILED` with `reason` `retention_unreadable`, a dry run too: the defaults
 it would be saved beside would undo the retention, scope and secret policy the row
 holds, so the retention is set again first.
@@ -1426,8 +1426,7 @@ candidate: the check stays done with its candidates, and **Review and turn on…
 the same documents until the check goes stale or is replaced. `follow_store: false` is in
 force at once. Under the lease it puts the follow id and the ids of the checks that turned
 the switch on into `unsettled`, then writes the controls; after the lease it cancels their
-candidates. Either switch, like a retention save, rewrites a controls row that does not
-decode with the defaults and clears `retention_unreadable`. A retry finds the switch off and answers unchanged, so governance finishes a
+candidates. A retry finds the switch off and answers unchanged, so governance finishes a
 cancel the op did not. A governance pass that reads the new controls removes nothing, and
 one that read the old ones stops at its next batch's version check. A held transcript that
 check found stays deferred and is removed when its hold is released
@@ -1437,6 +1436,11 @@ back on when it applies. A follow sweep reads the controls again when it ends, a
 too (its records are written before a later page or its save can fail), and cancels the
 follow id's candidates when the source no longer follows, since the op's cancel may have
 run before its records.
+
+Either switch over a controls row that does not decode, a dry run too, answers 409
+`PRECONDITION_FAILED` with `reason` `retention_unreadable` and writes nothing: saved beside
+the defaults, it would undo the row's retention, scope and secret policy, so the retention
+is set again first.
 
 ### The worker
 
