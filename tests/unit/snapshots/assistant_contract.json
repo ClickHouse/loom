@@ -4240,7 +4240,7 @@
             "doc_sets": [],
             "fetched_at": null,
             "kind": "doc",
-            "link": "https://wiki.example.com/handbook/deploys",
+            "link": "https://wiki.example.com/handbook/refunds",
             "modified_at": "2026-03-02T09:30:00+00:00",
             "namespace": "acme-public-docs",
             "operation": "",
@@ -4257,10 +4257,10 @@
             "status": "",
             "synced_at": "<time>",
             "tags": [
-              "deploys"
+              "refunds"
             ],
             "text": "[doc:handbook/refunds.md \u00a7 Refunds]",
-            "title": "Deploy handbook",
+            "title": "Refunds",
             "topic": "",
             "verified": true
           }

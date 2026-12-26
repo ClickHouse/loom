@@ -36,7 +36,9 @@ async def test_a_failure_stops_the_reads_after_it_before_any_is_made() -> None:
             await fail_closed.gather_noted(read, range(3 * fail_closed.NOTED_READS_AT_ONCE))
         gc.collect()
     assert made == list(range(fail_closed.NOTED_READS_AT_ONCE))
-    assert not [w for w in warned if "never awaited" in str(w.message)]
+    # Only this test's reads: the collection may finalize what an earlier test left behind.
+    unawaited = f"coroutine '{answer.__qualname__}' was never awaited"
+    assert not [w for w in warned if unawaited in str(w.message)]
 
 
 @pytest.mark.asyncio

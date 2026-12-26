@@ -1,8 +1,9 @@
 """The assistant's wire shape, pinned in `tests/unit/snapshots/assistant_contract.json`:
 `assistant.ask`'s input and output schemas, the chat route's request, response headers,
 event order and whole-answer keys, the error fields of each outcome row, and one example
-stream per outcome. A change to any of them fails here until the snapshot is regenerated
-on purpose, with the changed contract named in the commit:
+stream per outcome, a charted answer and an answer for the public. A change to any of them
+fails here until the snapshot is regenerated on purpose, with the changed contract named in
+the commit:
 
     LOOM_UPDATE_ASSISTANT_SNAPSHOT=1 .venv/bin/python -m pytest tests/unit/test_assistant_contract.py
 
@@ -107,8 +108,11 @@ REFUNDS_HIT = {
     "source_uri": "handbook/refunds.md",
     "chunk_idx": 0,
     "content": "Refunds reach the card within a week.",
-    "section": "Refunds",
+    "tags": ["refunds"],
     "namespace": PUBLIC_DOCS,
+    "section": "Refunds",
+    "title": "Refunds",
+    "source_link": "https://wiki.example.com/handbook/refunds",
 }
 
 
@@ -495,8 +499,8 @@ def test_event_order_holds_in_every_stream() -> None:
 
 def test_an_answer_for_the_public_echoes_what_it_read_whole_and_streamed() -> None:
     """The `public_audience` stream's `loom.citations` event, and the whole answer to the
-    same request, name the audience, the one namespace read and the one left out, and
-    cite only documents of the public collection."""
+    same request, name the audience and the one namespace read, count the one left out
+    without naming it, and cite only documents of the public collection."""
     with pytest.MonkeyPatch.context() as mp:
         answer, _ = run_answer(mp, QUESTION, **_outcome("public_audience"))
     whole = json.loads(bytes(whole_response(answer).body))

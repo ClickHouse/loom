@@ -15455,13 +15455,19 @@ async def test_an_overlap_channel_of_a_namespace_read_source_shows_to_admins_alo
     assert (shown["id"], shown["name"]) == (_THREAD_CHANNEL, _THREAD_CHANNEL_NAME)
 
 
+def _without_keys(value: Any, keys: frozenset[str], query: str = "") -> Any:
+    """`value` without `keys`, at any depth, and with `query`, when one is given, masked
+    in every string it echoes."""
+    if isinstance(value, dict):
+        return {k: _without_keys(v, keys, query) for k, v in value.items() if k not in keys}
+    if isinstance(value, list):
+        return [_without_keys(v, keys, query) for v in value]
+    return value.replace(query, "<query>") if query and isinstance(value, str) else value
+
+
 def _without_request(answer: Any, query: str) -> Any:
     """`answer` with the query it echoes and its per-request fields dropped."""
-    if isinstance(answer, dict):
-        return {k: _without_request(v, query) for k, v in answer.items() if k not in _PER_REQUEST}
-    if isinstance(answer, list):
-        return [_without_request(v, query) for v in answer]
-    return answer.replace(query, "<query>") if isinstance(answer, str) else answer
+    return _without_keys(answer, _PER_REQUEST, query)
 
 
 async def test_a_member_finds_a_private_thread_over_mcp_and_a_colleague_gets_nothing_and_no_count(
@@ -17677,7 +17683,7 @@ def test_a_strict_bots_default_search_for_a_person_reads_only_the_persons_share(
         assert r.status_code == 200, r.text[:300]
         assert not seed.leaked(r.text), seed.leaked(r.text)
         assert seed.ns_a not in r.text
-        return _without_per_read(r.json())
+        return _without_keys(r.json(), _VARIES_PER_READ)
 
     assert answer(wide) == answer(narrow)
 
@@ -17695,15 +17701,6 @@ _VARIES_PER_READ = frozenset(
         "read_your_writes_fresh_hit",
     }
 )
-
-
-def _without_per_read(value: Any) -> Any:
-    """`value` without the `_VARIES_PER_READ` keys, at any depth."""
-    if isinstance(value, dict):
-        return {k: _without_per_read(v) for k, v in value.items() if k not in _VARIES_PER_READ}
-    if isinstance(value, list):
-        return [_without_per_read(v) for v in value]
-    return value
 
 
 def test_positive_control_the_walks_bot_reads_namespace_a_through_its_grant(
@@ -25837,21 +25834,13 @@ def _echo(answers: dict[str, httpx.Response]) -> list[tuple[Any, ...]]:
     return [tuple(b.get(k) for k in keys) for b in (*bodies, checked)]
 
 
-def _bare(value: Any) -> Any:
-    """`value` without the keys `_PER_ANSWER` names, at every depth."""
-    if isinstance(value, dict):
-        return {k: _bare(v) for k, v in value.items() if k not in _PER_ANSWER}
-    if isinstance(value, list):
-        return [_bare(v) for v in value]
-    return value
-
-
 def _comparable(answers: dict[str, httpx.Response]) -> list[Any]:
     """Each surface's answer, every streamed event included, without the ids and timings
     two answers never share."""
     for name in ("op", "whole"):
         assert answers[name].status_code == 200, f"{name}: {answers[name].text[:400]}"
-    return _bare([answers["op"].json(), answers["whole"].json(), _frames(answers["stream"])])
+    surfaces = [answers["op"].json(), answers["whole"].json(), _frames(answers["stream"])]
+    return _without_keys(surfaces, _PER_ANSWER)
 
 
 def test_answer_set_hides_unreadable_names(control_plane_url, mint_test_token) -> None:

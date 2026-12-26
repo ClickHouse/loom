@@ -421,7 +421,7 @@ class Asked:
     ignored: list[str]
 
 
-def ask_options(raw: Any, header: str = "") -> Asked:
+def ask_options(raw: Any, header: str) -> Asked:
     """The body's `loom` object `raw` read as the answer's options, beside the
     `X-Loom-Audience` `header`. Absent: the defaults. Not an object, an audience that is
     no string, a value an option refuses, or unread keys that cannot all be listed

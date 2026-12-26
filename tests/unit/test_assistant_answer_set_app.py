@@ -632,7 +632,6 @@ def test_one_set_asked_for_an_audience_reads_a_catalogue_of_its_own(
         )
 
     monkeypatch.setattr(catalogue, "_read", cards)
-    catalogue._cards.clear()
 
     async def ask(answer_reach: reach.Reach) -> tuple[tuple[str, ...], set[str]]:
         set_current_auth(_caller())

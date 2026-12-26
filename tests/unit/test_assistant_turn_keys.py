@@ -683,7 +683,7 @@ def test_a_key_out_of_shape_is_refused_before_the_claim_reads_or_writes(
 def test_a_key_that_is_not_a_string_is_refused_as_an_option() -> None:
     """The model's own refusal, as for any option of the wrong type: no claim is made."""
     with pytest.raises(ValidationError) as refused:
-        routes.ask_options({"turn_key": 42})
+        routes.ask_options({"turn_key": 42}, "")
     assert refused.value.to_detail()["reason"] == "option_invalid"
 
 
