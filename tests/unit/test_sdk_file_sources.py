@@ -790,6 +790,8 @@ async def test_live_preview_and_source_ranking_agree_on_two_files(question: str)
         "Where does checkout record the invoice currency?",
         "Show where checkout records the invoice currency and where the queue resumes delivery.",
         _TWO_STEPS + " Where is the shipping label?",
+        _TWO_STEPS[:-1] + ". What validates the shipping label?",
+        "Show where checkout records the invoice currency and where the notification queue resumes delivery. Why is shipping delayed?",
         _TWO_STEPS[:-1] + " and how do I disable it?",
         _TWO_STEPS.replace("checkout", "unknown.module checkout"),
         _TWO_STEPS.replace("and where", "or where"),
@@ -850,3 +852,33 @@ async def test_only_a_relevant_link_can_confirm_two_files_repeating_the_same_ter
         + "def send_notification(): pass\n",
     }
     assert not await _select(_preview(), sources=unrelated, linked=True)
+    unrelated[_PAIR[0]] = unrelated[_PAIR[0]].replace("send_batch", "fetch_invoice_logo")
+    preview = _preview()
+    for row in preview["results"]:
+        source = unrelated[row["path"]]
+        row["symbol"] = _row(row["path"], source)["declarations"][0]["qualified_name"]
+        row["body"] = "1\t" + source.splitlines()[0] + "\n"
+    assert not await _select(preview, sources=unrelated, linked=True)
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "`Refund`",
+        "Refund",
+        "REFUND",
+        "`refund`",
+        "refund_work",
+        "RefundWork",
+    ],
+)
+async def test_preview_pair_cannot_ignore_a_named_declaration_in_another_file(target: str) -> None:
+    sources = _QUEUE | {"src/other.py": f"def {target.strip('`')}(): pass\n"}
+    query = _TWO_STEPS.replace("checkout", target)
+    assert not await _select(_preview(), query, sources)
+
+
+@pytest.mark.parametrize("word", ["`missing`", "`Refund`", "refund"])
+async def test_preview_pair_does_not_identify_a_missing_definition(word: str) -> None:
+    question = _TWO_STEPS.replace("does checkout", f"is {word} defined for checkout")
+    assert not await _select(_preview(), question)

@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 from loom.file_selection import (
     _DEFINITION_REQUEST,
     _EXCLUSION,
+    _QUESTION_START,
     _checked_files,
     _ordered_anchors,
     _root,
@@ -137,6 +138,8 @@ def _stages(query: str) -> tuple[str, str] | None:
         or not query.isprintable()
         or "?" in query[:-1]
         or _EXCLUSION.search(query)
+        or _DEFINITION.search(query)
+        or "`" in query
         or re.search(
             r"\b(?:not|never|neither|nor|unless|instead|except|excluding)\b|n't\b"
             r"|\b(?:and|or)\s+(?:which|why|who|how|what)\b",
@@ -147,6 +150,11 @@ def _stages(query: str) -> tuple[str, str] | None:
     ):
         return None
     locations = list(re.finditer(r"(?<!\.)(?<!::)\bwhere\s+", query, re.I))
+    # A preceding sentence may describe the problem. A follow-up asks for
+    # another answer even if only the last sentence ends in a question mark.
+    steps = query[locations[0].start() :] if locations else query
+    if any(_QUESTION_START.match(s.strip()) for s in re.split(r"[.!;]\s+", steps)[1:]):
+        return None
     if locations:
         if len(locations) != 2 or not re.search(r"\band\s+$", query[: locations[1].start()], re.I):
             return None
@@ -483,11 +491,19 @@ class SourceCatalog:
         if all((a.positions.keys() & terms) - b.positions.keys() for a, b in orders):
             return True
         paths = {doc.path for doc in pair}
-        return any(
-            {link.caller.path, link.target.path} == paths
-            and not terms.isdisjoint(_terms(link.caller.name + " " + link.target.name))
-            for link in self.catalog._links
-        )
+        for link in self.catalog._links:
+            if {link.caller.path, link.target.path} != paths:
+                continue
+            # Include the declaring type but not the file path. A shared
+            # word in the module name cannot establish a call.
+            caller, target = (
+                set(_terms(d.qualified.split("::", 1)[-1])) for d in (link.caller, link.target)
+            )
+            for x, y in ((caller, target), (target, caller)):
+                a, b = x & left, y & right
+                if a and b and len(a | b) >= 2:
+                    return True
+        return False
 
     def _preview_pair(
         self, query: str, org: str, namespace: str, preview: Mapping[str, Any]
@@ -516,7 +532,11 @@ class SourceCatalog:
         pair = ranked[0].doc, ranked[1].doc
         if {d.path for d in pair} != set(paths) or not self._corroborated(pair, stages):
             return ()
-        for name in _ordered_anchors(query):
+        anchors = set(_ordered_anchors(query))
+        anchors.update(
+            name for name in re.findall(r"\b[A-Z]\w*\b", query) if name in catalog._owners
+        )
+        for name in anchors:
             # A declaration outside the pair can own a named operation.
             owners = catalog._matches(name)
             if ("." in name and not owners) or any(d.path not in paths for d in owners):
