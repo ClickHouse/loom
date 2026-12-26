@@ -1,5 +1,5 @@
 """The outbound screen of text bound for an audience wider than its asker: an assistant
-answer, its citations' quotes and titles, or a host's text through `content.screen`.
+answer with what its citations show, or a host's text through `content.screen`.
 
 `screen` runs the detectors and the org's terms (`screen.screen_outbound`) over every
 part, then, with `outbound_screen_classifier_model` set and nothing blocked, asks that
@@ -9,10 +9,12 @@ terms, holds more terms than `outbound_screen_terms_max`, reads more than
 verdict from the classifier answers `unavailable`: the caller withholds the text, never
 sends it unscreened.
 
-The terms are kept per org (at most `_ORGS_MAX`), checked against the store on every
-screen by one cheap read (`store.probe`), so a change made through any replica applies to
-the next screen. Nothing screened is stored, cached, traced or logged: the classifier's
-call skips the response cache and the tracer, and a log line names the org and a reason.
+The terms are kept per org (at most `_ORGS_MAX` orgs and `_TERMS_KEPT_MAX` terms across
+them), checked against the store on every screen by one cheap read (`store.probe`), so a
+change made through any replica applies to the next screen; concurrent screens of one org
+whose list changed share one read of it. Nothing screened is stored, cached, traced or
+logged: the classifier's call skips the response cache and the tracer, and a log line
+names the org and a reason.
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import weakref
 from collections import Counter, OrderedDict
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -55,13 +58,16 @@ Outcome = Literal["pass", "redact", "block", "unavailable"]
 # allows, the screen outlasted its timeout, the classifier gave no clear verdict, or the
 # text is longer than one screen reads.
 Reason = Literal["", "load", "over_limit", "timeout", "classifier", "too_long"]
-# not a setting: the orgs whose term lists one process keeps
+# not settings: the orgs whose term lists one process keeps, and the terms across them
+# (two lists at `outbound_screen_terms_max`'s ceiling); the newest list is always kept
 _ORGS_MAX: Final = 1024
+_TERMS_KEPT_MAX: Final = 200_000
 # How long a screen that could not run stays a Health problem.
 UNAVAILABLE_SHOWN: Final = timedelta(minutes=15)
 # The most rows one read of an org's list takes: outbound_screen_terms_max's ceiling, the
-# detectors' rows and one more, so a list past any limit reads as past it.
-LOAD_MAX: Final = 100_000 + len(DETECTOR_KINDS) + 1
+# detectors' rows and one more, so a list past any limit reads as past it. The term ops
+# read the whole list, which a lowered limit can leave past the setting.
+_LOAD_MAX: Final = 100_000 + len(DETECTOR_KINDS) + 1
 _CLASSIFIER_SYSTEM: Final = (
     "You check an answer that will be posted where a group of people reads it. Answer "
     'only JSON {"block": true|false}. Block when it shows personal data about a person, '
@@ -94,6 +100,8 @@ class ScreenOutcome:
 
 # org -> (the store's (newest version, row count) when the list was read, the list)
 _terms: OrderedDict[str, tuple[tuple[int, int], TermList]] = OrderedDict()
+# org -> the lock its reads of the store take, while any screen holds it.
+_reading: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
 # When this process last could not screen, and why; None when it always could.
 _last_unavailable: tuple[datetime, Reason] | None = None
 
@@ -101,18 +109,33 @@ _last_unavailable: tuple[datetime, Reason] | None = None
 async def held(org: str) -> TermList:
     """`org`'s whole term list, read again whenever the store's rows changed since this
     process read them, at most the setting's ceiling of terms (and one more, so a list
-    past it still reads as past it). Raises what the store raises."""
+    past it still reads as past it). A screen that finds the list changed while another
+    reads it waits for that read. Raises what the store raises."""
     stamp = await store.probe(org)
+    if (terms := _kept(org, stamp)) is not None:
+        return terms
+    lock = _reading.setdefault(org, asyncio.Lock())
+    async with lock:
+        if (terms := _kept(org, stamp)) is not None:
+            return terms
+        rows = await store.load(org, _LOAD_MAX) if stamp[1] else []
+        terms = build_terms(rows) if rows else NO_TERMS
+        _terms.pop(org, None)
+        _terms[org] = (stamp, terms)
+        held_terms = sum(len(t.terms) for _, t in _terms.values())
+        while len(_terms) > 1 and (len(_terms) > _ORGS_MAX or held_terms > _TERMS_KEPT_MAX):
+            _, (_, gone) = _terms.popitem(last=False)
+            held_terms -= len(gone.terms)
+        return terms
+
+
+def _kept(org: str, stamp: tuple[int, int]) -> TermList | None:
+    """`org`'s kept list when it was read under `stamp`, else None."""
     kept = _terms.get(org)
-    if kept is not None and kept[0] == stamp:
-        _terms.move_to_end(org)
-        return kept[1]
-    rows = await store.load(org, LOAD_MAX) if stamp[1] else []
-    terms = build_terms(rows) if rows else NO_TERMS
-    _terms[org] = (stamp, terms)
-    if len(_terms) > _ORGS_MAX:
-        _terms.popitem(last=False)
-    return terms
+    if kept is None or kept[0] != stamp:
+        return None
+    _terms.move_to_end(org)
+    return kept[1]
 
 
 async def terms_for(org: str) -> TermList:
@@ -171,11 +194,6 @@ async def screen(org: str, parts: Sequence[str]) -> ScreenOutcome:
     return ScreenOutcome(verdict, sent, found, revision)
 
 
-def last_unavailable() -> tuple[datetime, Reason] | None:
-    """When this process last could not screen, and why; None when it always could."""
-    return _last_unavailable
-
-
 def recent_unavailable() -> Reason:
     """Why this process last could not screen, when that was within `UNAVAILABLE_SHOWN`;
     '' otherwise."""
@@ -224,17 +242,16 @@ async def _classifier_blocks(parts: Sequence[str]) -> bool:
 def reset_for_tests() -> None:
     global _last_unavailable
     _terms.clear()
+    _reading.clear()
     _last_unavailable = None
 
 
 __all__ = [
-    "LOAD_MAX",
     "SCREEN_TERMS_MIGRATION",
     "ScreenOutcome",
     "ScreenUnavailable",
     "forget",
     "held",
-    "last_unavailable",
     "recent_unavailable",
     "reset_for_tests",
     "screen",

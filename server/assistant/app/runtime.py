@@ -19,6 +19,7 @@ import contextlib
 import itertools
 import json
 import logging
+import re
 import time
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Iterator, Sequence
 from dataclasses import asdict, dataclass, field, replace
@@ -919,8 +920,8 @@ async def _stream(
                     yield _event("loom.text_done", answer.run_id)
                 await _verify(ticket, answer)
             else:
-                # The text goes once screened, its citations verified first: their
-                # titles and passages are screened with it.
+                # The text goes once screened, its citations verified first: what a
+                # destination shows of them is screened with it.
                 await _verify(ticket, answer)
                 for chunk in await _screened(ticket, answer, held):
                     yield chunk
@@ -1048,33 +1049,57 @@ class _HeldFrames:
         return sent + [_frame(f) for f in self.rest]
 
 
-# The citation fields an answer shows as text, which the outbound screen reads with it.
-_SCREENED_CITATION_FIELDS: Final = ("text", "title", "snippet", "topic")
+# What a destination shows of a citation, which the outbound screen reads with its answer:
+# every field of text or names, but not its kind, reason, dates, digests or fixed words.
+_SHOWN_FIELDS: Final[dict[str, Any]] = {
+    **dict.fromkeys(
+        (
+            "text",
+            "ref",
+            "title",
+            "link",
+            "origin",
+            "namespace",
+            "source",
+            "topic",
+            "tags",
+            "snippet",
+            "operation",
+            "operation_title",
+        ),
+        True,
+    ),
+    "doc_sets": {"__all__": {"name", "predicate", "query", "tags", "prefix", "sources", "kinds"}},
+}
+# A host links a citation by these: one the screen masked would link nowhere.
+_ADDRESS_FIELDS: Final = ("ref", "link", "namespace")
 
 
 async def _screened(ticket: Ticket, answer: Answer, held: _HeldFrames) -> list[bytes]:
     """The frames of an answer held for an audience wider than its asker, once the outbound
-    screen ran over its text and its citations' shown text. Under `pass` or `redact`, the
-    text and those fields as screened. Under `block` or `unavailable`, no text and no
-    citation: the answer is withheld (`withheld.screen`, `screen_withheld`) and claims
-    nothing, so its outcome is `no_answer`. Either way the calls it did not send are
-    labelled by their ops' fixed words, as its steps are (`unnamed`)."""
+    screen ran over its text, the searches and names it lists and what a destination shows
+    of each citation (`_SHOWN_FIELDS`). Under `pass` or `redact`, each as screened, less a
+    citation whose address the screen masked, which is left out with its marker. Under
+    `block` or `unavailable`, no text, citation, name or search: the answer is withheld
+    (`withheld.screen`, `screen_withheld`) and claims nothing, so its outcome is
+    `no_answer`. Either way the calls it did not send are labelled by their ops' fixed
+    words, as its steps are (`unnamed`)."""
     answer.not_checked = [
         AssistantNotChecked(op=n.op, label=LABEL_BY_OP.get(n.op, n.label))
         for n in answer.not_checked
     ]
-    places = [
-        (c, name)
-        for c in answer.citations
-        for name in _SCREENED_CITATION_FIELDS
-        if getattr(c, name)
-    ]
-    parts = ["".join(answer.text), *(getattr(c, name) for c, name in places)]
+    shown: dict[str, Any] = {
+        "text": "".join(answer.text),
+        "searched": answer.searched,
+        "unknown_names": answer.unknown_names,
+        "citations": [c.model_dump(include=_SHOWN_FIELDS) for c in answer.citations],
+    }
     # The stream can run in another task than its request: its ledger row takes the notes.
     with request_work.bind(ticket.work):
-        out = await outbound_screen.screen(ticket.org, parts)
+        out = await outbound_screen.screen(ticket.org, list(_strings(shown)))
     if out.verdict == "block" or out.verdict == "unavailable":
-        answer.text, answer.citations, answer.unknown_names = [], [], []
+        answer.text, answer.citations = [], []
+        answer.unknown_names, answer.searched = [], []
         answer.support, answer.screen_withheld = NONE, out.verdict
         # Counted even for an answer that read nothing, which has no coverage of its own.
         cov = answer.coverage or Coverage(complete=True, summary="")
@@ -1082,10 +1107,48 @@ async def _screened(ticket: Ticket, answer: Answer, held: _HeldFrames) -> list[b
         empty = sum(leg.hits or 0 for leg in cov.legs) == 0
         answer.coverage = finish_coverage(cov, empty=empty, view="summary", narrowed=True)
         return held.released("")
-    answer.text = [out.parts[0]]
-    for (citation, name), value in zip(places, out.parts[1:], strict=True):
-        setattr(citation, name, value)
-    return held.released(out.parts[0])
+    screened = _restrung(shown, iter(out.parts))
+    text: str = screened["text"]
+    answer.searched, answer.unknown_names = screened["searched"], screened["unknown_names"]
+    kept = []
+    for c, was, now in zip(
+        answer.citations, shown["citations"], screened["citations"], strict=True
+    ):
+        if any(now[f] != was[f] for f in _ADDRESS_FIELDS):
+            if marker := now["text"]:
+                text = re.sub(" ?" + re.escape(marker), "", text)
+            continue
+        sets = [
+            s.model_copy(update=d) for s, d in zip(c.doc_sets, now.pop("doc_sets"), strict=True)
+        ]
+        kept.append(c.model_copy(update={**now, "doc_sets": sets}))
+    answer.text, answer.citations = [text], kept
+    return held.released(text)
+
+
+def _strings(value: Any) -> Iterator[str]:
+    """Each non-empty string `value` holds, through its dicts and lists, in order."""
+    if isinstance(value, str):
+        if value:
+            yield value
+    elif isinstance(value, dict):
+        for v in value.values():
+            yield from _strings(v)
+    elif isinstance(value, list):
+        for v in value:
+            yield from _strings(v)
+
+
+def _restrung(value: Any, strings: Iterator[str]) -> Any:
+    """`value` with each non-empty string it holds replaced by the next of `strings`, in
+    the order `_strings` reads them."""
+    if isinstance(value, str):
+        return next(strings) if value else value
+    if isinstance(value, dict):
+        return {k: _restrung(v, strings) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_restrung(v, strings) for v in value]
+    return value
 
 
 async def _ended(

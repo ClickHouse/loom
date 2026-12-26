@@ -1,12 +1,15 @@
 """An answer bound for an audience wider than its asker passes the outbound screen before
 its first byte leaves (`runtime._screened`): its text frames are held, a term set to block
 withholds the whole answer (`withheld.screen`, outcome `no_answer`, `screen_withheld`), one
-set to redact masks it in every frame sent, a citation's shown text is screened with it,
-and a screen that cannot run withholds. The same answer to its asker alone streams as
-before."""
+set to redact masks it in every frame sent, what a destination shows of a citation and
+the searches the answer lists are screened with it, a citation whose address holds a term
+is left out with its marker, and a screen that cannot run withholds. The same answer to
+its asker alone streams as before."""
 
 from __future__ import annotations
 
+import json
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import pytest
@@ -16,15 +19,22 @@ from server.assistant.domain.answer_set import AnswerSet
 from server.auth import reach
 from server.knowledge.app import outbound_screen
 from server.knowledge.domain.screen import build_terms, term_id
-from tests.unit._assistant_script import NAMESPACE, ORG, ScriptedModel, Turn, run_answer
+from tests.unit._assistant_script import (
+    NAMESPACE,
+    ORG,
+    ScriptedModel,
+    ToolAnswer,
+    Turn,
+    run_answer,
+)
 from tests.unit.test_assistant_citation_fields import CITED, HIT
-from tests.unit.test_assistant_sink import ANSWER, GROUP, QUESTION, _search
+from tests.unit.test_assistant_sink import ANSWER, GROUP, QUESTION, SEARCH, _search
 
 TERM = "Fridays"
 
 
-def _terms(monkeypatch: pytest.MonkeyPatch, action: str = "block") -> None:
-    rows = [{"term_id": term_id(TERM), "term": TERM, "action": action}]
+def _terms(monkeypatch: pytest.MonkeyPatch, action: str = "block", term: str = TERM) -> None:
+    rows = [{"term_id": term_id(term), "term": term, "action": action}]
 
     async def held(org: str) -> Any:
         assert org == ORG
@@ -40,12 +50,13 @@ def _answer(
     text: str = ANSWER,
     tools_answer: Any = None,
     enabled: bool = True,
+    calls: Sequence[tuple[str, Mapping[str, Any]]] = (),
 ) -> tuple[runtime.Answer, list[Any]]:
     outbound_screen.reset_for_tests()
     return run_answer(
         monkeypatch,
         QUESTION,
-        agent_model=ScriptedModel([Turn(text)]),
+        agent_model=ScriptedModel([Turn(calls=calls), Turn(text)] if calls else [Turn(text)]),
         tools_answer=tools_answer or _search(GROUP),
         answer_set=AnswerSet(NAMESPACE, (NAMESPACE,), audience=audience),
         answer_reach=reach.Reach(org=ORG, audience=reach.parse_audience(audience))
@@ -72,6 +83,19 @@ def _done(events: list[Any]) -> dict[str, Any]:
 def _citations(events: list[Any]) -> list[dict[str, Any]]:
     found = [e for e in events if isinstance(e, dict) and e.get("object") == "loom.citations"]
     return list(found[0].get("citations", [])) if found else []
+
+
+def _hit(**fields: Any) -> ToolAnswer:
+    """Each document search answers the deploy hit with `fields`, unlabelled and echoing
+    the group, so the answer reads it."""
+
+    def answer(name: str, arguments: dict[str, Any]) -> Any:
+        found = _search(None)(name, arguments)
+        if found.get("results"):
+            found["results"] = [{**HIT, "namespace": NAMESPACE, **fields}]
+        return found
+
+    return answer
 
 
 def test_a_blocked_term_withholds_the_whole_answer(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -120,6 +144,37 @@ def test_a_citations_shown_text_is_screened_with_the_answer(
     shown = str(_citations(events))
     assert address not in shown and "[removed: email]" in shown
     assert address not in str([c.model_dump() for c in answer.citations])
+
+
+def test_a_term_in_a_search_tag_or_a_citation_tag_is_masked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _terms(monkeypatch, "redact", "falcon")
+    calls = [(SEARCH, {"query": "deploy freeze", "tags": ["falcon"]})]
+    tools_answer = _hit(tags=["deploys", "falcon"])
+    _, alone = _answer(monkeypatch, tools_answer=tools_answer, calls=calls, enabled=False)
+    assert "falcon" in json.dumps(alone), "unscreened, the search and the tags show the term"
+    answer, events = _answer(monkeypatch, tools_answer=tools_answer, calls=calls)
+    assert "all sources (tag [removed: term])" in answer.searched
+    assert answer.citations and all(
+        c.tags == ["deploys", "[removed: term]"] for c in answer.citations
+    )
+    assert "falcon" not in json.dumps(events)
+
+
+def test_a_citation_whose_address_holds_a_term_is_left_out_with_its_marker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _terms(monkeypatch, "redact", "falcon")
+    ref = "handbook/falcon.md"
+    tools_answer = _hit(source_uri=ref)
+    text = f"Deploys freeze on Friday [doc:{ref} § Deploys > Freeze]."
+    alone, _ = _answer(monkeypatch, text=text, tools_answer=tools_answer, enabled=False)
+    assert [c.ref for c in alone.citations if c.verified] == [ref], "unscreened, it is cited"
+    answer, events = _answer(monkeypatch, text=text, tools_answer=tools_answer)
+    assert answer.citations == [] and _citations(events) == []
+    assert "".join(answer.text) == _text(events) == "Deploys freeze on Friday."
+    assert "falcon" not in json.dumps(events)
 
 
 def test_a_screen_that_cannot_run_withholds(monkeypatch: pytest.MonkeyPatch) -> None:

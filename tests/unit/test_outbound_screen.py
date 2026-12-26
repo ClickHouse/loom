@@ -105,6 +105,13 @@ def test_the_longest_term_at_a_word_wins() -> None:
     assert screen_outbound("The Project brief.", terms).verdict == "redact"
 
 
+def test_a_shorter_term_that_blocks_at_a_word_blocks_the_longer_match() -> None:
+    terms = _terms(("Falcon", "block"), ("Falcon project", "redact"))
+    out = screen_outbound("The Falcon project brief.", terms)
+    assert out.verdict == "block"
+    assert [(s, e, k) for s, e, k in out.spans] == [(4, 18, "term")]
+
+
 def test_overlapping_spans_join_and_block_wins() -> None:
     terms = _terms(("ada", "block"))
     out = screen_outbound("Mail ada@example.com.", terms)
@@ -173,6 +180,20 @@ def test_a_long_text_under_many_terms_screens_in_linear_time() -> None:
     text = " ".join(rnd.choice(words) for _ in range(23_000))[:200_000]
     began = time.perf_counter()
     screen_outbound(text, terms)
+    assert time.perf_counter() - began < 2.0
+
+
+def test_a_text_repeating_the_first_word_of_every_term_screens_in_linear_time() -> None:
+    """10,000 terms share their first word and the text repeats it: a word looks up one
+    slice per length of its terms, never each term."""
+    rnd = random.Random(7)
+    names = (
+        "".join(rnd.choices(string.ascii_lowercase, k=rnd.randint(3, 40))) for _ in range(10_000)
+    )
+    terms = _terms(*((f"Project {n}{i}", "redact") for i, n in enumerate(names)))
+    text = ("project " * 25_000)[:200_000]
+    began = time.perf_counter()
+    assert screen_outbound(text, terms).verdict == "pass"
     assert time.perf_counter() - began < 2.0
 
 
@@ -309,6 +330,43 @@ async def test_a_set_through_another_replica_applies_to_the_next_screen(
     rows[0] = {**ROWS[0], "action": "block"}
     stamp[0] = 2
     assert (await outbound_screen.screen("acme", ["Project Falcon"])).verdict == "block"
+
+
+async def test_screens_of_a_changed_list_share_one_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    loads = 0
+
+    async def probe(org: str) -> tuple[int, int]:
+        return (1, len(ROWS))
+
+    async def load(org: str, cap: int) -> list[dict[str, Any]]:
+        nonlocal loads
+        loads += 1
+        await asyncio.sleep(0.01)
+        return list(ROWS)
+
+    monkeypatch.setattr(store, "probe", probe)
+    monkeypatch.setattr(store, "load", load)
+    held = await asyncio.gather(*(outbound_screen.held("acme") for _ in range(5)))
+    assert loads == 1 and all(h is held[0] for h in held)
+
+
+async def test_the_kept_lists_are_bounded_by_their_terms(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(outbound_screen, "_TERMS_KEPT_MAX", 20)
+    sizes = {"big": 15, "small": 1, "other": 10}
+
+    async def probe(org: str) -> tuple[int, int]:
+        return (1, sizes[org])
+
+    async def load(org: str, cap: int) -> list[dict[str, Any]]:
+        return [
+            {"term_id": f"{org}{i}", "term": f"t{i}", "action": "redact"} for i in range(sizes[org])
+        ]
+
+    monkeypatch.setattr(store, "probe", probe)
+    monkeypatch.setattr(store, "load", load)
+    for org in sizes:
+        await outbound_screen.held(org)
+    assert list(outbound_screen._terms) == ["small", "other"]
 
 
 # ---- what is kept of a screen ----

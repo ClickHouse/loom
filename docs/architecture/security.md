@@ -5253,18 +5253,23 @@ The outbound screen (`server/knowledge/app/outbound_screen.py`, its matcher in
 `server/knowledge/domain/screen.py`) keeps what an org marked as not for a wider
 audience out of an answer that reaches one. With `outbound_screen_enabled`, the
 assistant runtime holds every text frame of an answer whose audience reaches past its
-asker, screens the whole text with its citations' text, titles, snippets and topics,
-and sends the screened answer or none. An answer for the asker alone is not held.
+asker, screens the whole text with the searches and names it lists and every field of
+text or names its citations show, and sends the screened answer or none. A citation
+whose key, link or namespace the screen masked is left out with its marker, since a
+host links it by them. An answer for the asker alone is not held.
 
 - **Detectors.** Email addresses and phone numbers in the shapes the sensitivity
   classifier reads, and payment card numbers that pass the Luhn check.
 - **Terms.** An org admin's list (`content.screen_terms.set`), matched literally after
-  case folding, at word boundaries only, the longest term at a word first. A term starts
-  and ends with a word character and holds no control character.
+  case folding, at word boundaries only. A term starts and ends with a word character
+  and holds no control character. The list is indexed by each term's first word and
+  then by its length, so a word of the text looks up one slice of it per length its
+  terms have, at most 256, however many terms share the word.
 - **Actions.** Each detector and each term redacts its span (`[removed: <kind>]`) or
   blocks the answer. Overlapping spans join, and `block` wins.
 - **Classifier.** `outbound_screen_classifier_model` may read the text after the
-  matchers and may only block: a failure or a reply that is not a clear verdict blocks.
+  matchers and may only block. A failure or a reply that is not a clear verdict
+  withholds the answer as `unavailable` (reason `classifier`).
 - **Withholding.** A list that cannot be read or holds more than
   `outbound_screen_terms_max` terms, a screen past `outbound_screen_timeout_ms` and a
   text past `outbound_screen_max_chars` withhold the answer, counted as
@@ -5272,12 +5277,15 @@ and sends the screened answer or none. An answer for the asker alone is not held
   `screen_unavailable` instead.
 - **Never stored.** No answer, refusal, log line, metric or ledger row quotes a term or
   the screened text: a span names its place and kind, a refused term its index, and the
-  ledger keeps the verdict, the span count, the revision and how long the screen took.
+  ledger keeps the verdict, the span kinds with their counts, and the revision.
 
 The list is one org's rows in `loom.content_screen_terms`. A replica keeps it and checks
 it on every screen with one read of the rows' newest version, so a set through any
-replica applies to the next screen. A set is refused 503 `rollout_incomplete`
-until every live replica runs the table's migration. The security canary's
+replica applies to the next screen; concurrent screens of an org whose list changed
+share one read of it. A replica keeps the lists of the orgs it screened most recently, at
+most 200,000 terms across them. A set is refused 503 `rollout_incomplete` until every
+live replica runs the table's migration, and refused 422 `screen_terms_over_limit` only
+when it grows the list past `outbound_screen_terms_max`. The security canary's
 `outbound_screen` check sends a synthetic address for `everyone` and expects a span.
 
 ## Outbound hosts

@@ -205,6 +205,24 @@ async def test_a_list_past_the_limit_is_refused_naming_the_setting(
     assert out.count == 2
 
 
+async def test_a_list_over_a_lowered_limit_shrinks_in_steps(
+    terms: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await content_screen.handle_content_screen_terms_set(
+        _set(add=[ScreenTermIn(term=t) for t in ("a", "b", "c")])
+    )
+    monkeypatch.setattr(settings, "outbound_screen_terms_max", 1)
+    terms.written.clear()
+    out = await content_screen.handle_content_screen_terms_set(
+        _set(remove=[term_id("a")], detectors={"card": "block"})
+    )
+    assert (out.removed, out.count) == (1, 3)
+    assert [(r["term"], r["removed"]) for r in terms.written] == [("a", 1), ("", 0)]
+    with pytest.raises(ValidationError) as e:
+        await content_screen.handle_content_screen_terms_set(_set(add=[ScreenTermIn(term="d")]))
+    assert e.value.extra["reason"] == "screen_terms_over_limit"
+
+
 async def test_a_set_waits_for_every_replica_to_run_the_migration(
     terms: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:

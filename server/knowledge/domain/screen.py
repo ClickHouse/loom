@@ -745,14 +745,14 @@ class TermList:
     `redact` unless a row set another action. `revision` names the list a screen ran
     under: the first 12 hex characters of SHA-256 over its sorted `<id>:<action>` lines,
     a detector's included, so an equal list has an equal revision whatever order its rows
-    came in. `index` maps a term's first word, case-folded, to its terms with their
-    case-folded text, longest first, so each word of a text reads only the terms that can
-    start there."""
+    came in. `index` maps a term's first word, case-folded, to its terms by their length
+    and then by their case-folded text, so a word of a text looks up one slice of it per
+    length its terms have, at most `TERM_MAX_CHARS`, however many terms share the word."""
 
     terms: tuple[ScreenTerm, ...]
     detectors: Mapping[DetectorKind, Action]
     revision: str
-    index: Mapping[str, tuple[tuple[str, ScreenTerm], ...]]
+    index: Mapping[str, Mapping[int, Mapping[str, ScreenTerm]]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -808,15 +808,13 @@ def build_terms(rows: Sequence[Mapping[str, Any]]) -> TermList:
         [f"{t.term_id}:{t.action}" for t in terms]
         + [f"{DETECTOR_ID_PREFIX}{k}:{a}" for k, a in detectors.items()]
     )
-    index: dict[str, list[tuple[str, ScreenTerm]]] = {}
+    index: dict[str, dict[int, dict[str, ScreenTerm]]] = {}
     for t in terms:
         if first := _WORD.match(t.term):
-            index.setdefault(first.group().casefold(), []).append((t.term.casefold(), t))
+            by_length = index.setdefault(first.group().casefold(), {})
+            by_length.setdefault(len(t.term), {})[t.term.casefold()] = t
     return TermList(
-        tuple(terms),
-        detectors,
-        hashlib.sha256("\n".join(lines).encode()).hexdigest()[:12],
-        {k: tuple(sorted(v, key=lambda e: -len(e[0]))) for k, v in index.items()},
+        tuple(terms), detectors, hashlib.sha256("\n".join(lines).encode()).hexdigest()[:12], index
     )
 
 
@@ -825,26 +823,34 @@ NO_TERMS: Final = build_terms(())
 
 def screen_outbound(text: str, terms: TermList, *, detectors: bool = True) -> OutboundVerdict:
     """What `text` may not carry to an audience wider than its asker: the detectors'
-    spans (with `detectors`), then at each word the longest of `terms` that starts there,
-    matched literally after case folding and ending at a word boundary, so `secret` does
-    not match `secretary`. Linear in the text: a word reads only the terms that start
-    with it. A term whose folding changes its length (`ß`) matches only text of the
-    same length."""
+    spans (with `detectors`), then at each word one span over the longest of `terms` that
+    starts there, which blocks when any term matched there blocks. A term matches
+    literally after case folding and ends at a word boundary, so `secret` does not match
+    `secretary`. Linear in the text: a word looks up one slice per length of the terms
+    that start with it (`TermList.index`). A term whose folding changes its length (`ß`)
+    matches only text of the same length."""
     spans: list[tuple[int, int, SpanKind, Action]] = []
     if detectors:
         acts = terms.detectors
         spans += [(s, e, "email", acts["email"]) for s, e in sensitivity.email_spans(text)]
         spans += [(s, e, "phone", acts["phone"]) for s, e in sensitivity.phone_spans(text)]
         spans += [(s, e, "card", acts["card"]) for s, e in sensitivity.card_spans(text)]
-    index = terms.index
+    index, size = terms.index, len(text)
     if index:
         for m in _WORD.finditer(text):
-            start = m.start()
-            for folded, t in index.get(m.group().casefold(), ()):
-                end = start + len(t.term)
-                if text[start:end].casefold() == folded and not _WORD_CHAR.match(text, end):
-                    spans.append((start, end, "term", t.action))
-                    break
+            if not (by_length := index.get(m.group().casefold())):
+                continue
+            start, longest = m.start(), 0
+            action: Action = "redact"
+            for length, by_text in by_length.items():
+                end = start + length
+                if end > size or _WORD_CHAR.match(text, end):
+                    continue
+                if (t := by_text.get(text[start:end].casefold())) is not None:
+                    longest = max(longest, end)
+                    action = "block" if t.action == "block" else action
+            if longest:
+                spans.append((start, longest, "term", action))
     merged = _merged(spans)
     if not merged:
         return OutboundVerdict("pass", (), text)

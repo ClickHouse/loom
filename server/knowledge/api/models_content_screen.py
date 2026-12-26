@@ -85,17 +85,20 @@ class ContentScreenTermsSetInput(BaseModel):
     one another action, or remove one.
 
     A term matches whole words in any case. The change is refused whole when a term is
-    invalid or the list would pass `outbound_screen_terms_max`."""
+    invalid or it grows the list past `outbound_screen_terms_max`."""
 
     org: str
     # The terms to add, or to give another action. A term matches whole words, in any case.
     add: Annotated[list[ScreenTermIn], LEDGER_HIDDEN] = Field(
-        default_factory=list, max_length=100_000
+        default_factory=list, max_length=100_000, fail_fast=True
     )
     # The ids of the terms to remove (`term_id`, as content.screen_terms.list answers it).
-    remove: Annotated[list[str], LEDGER_HIDDEN] = Field(default_factory=list, max_length=100_000)
+    remove: Annotated[list[str], LEDGER_HIDDEN] = Field(
+        default_factory=list, max_length=100_000, fail_fast=True
+    )
     detectors: dict[DetectorKind, ScreenAction] = Field(
         default_factory=dict,
+        fail_fast=True,
         description="Each detector's action to set; a detector left out keeps its action.",
     )
 

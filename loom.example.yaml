@@ -4246,12 +4246,12 @@ settings:
   # replica runs this release: an older one serves shared answers unscreened. [live]
   # outbound_screen_enabled: false
 
-  # Most terms one org's outbound screen list may hold; a set past it is refused 422,
-  # and a stored list past it (the limit lowered) withholds every screened answer.
-  # [live]
+  # Most terms one org's outbound screen list may hold; a set that grows the list past
+  # it is refused 422, and a stored list past it (the limit lowered) withholds every
+  # screened answer until removes bring it under. [live]
   # outbound_screen_terms_max: 10000
 
-  # Most characters one screen reads, an answer's quotes and titles included; past it
+  # Most characters one screen reads, what an answer's citations show included; past it
   # content.screen is refused 422 screen_text_too_long and an answer is withheld.
   # Nothing is screened in part. [live]
   # outbound_screen_max_chars: 200000

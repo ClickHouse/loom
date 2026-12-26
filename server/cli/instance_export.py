@@ -1215,9 +1215,10 @@ _LEFT_BEHIND = (
         "WHERE org IN {orgs:Array(String)})",
         "retention_days > 0",
     ),
-    # The org's outbound screen terms and detector actions, which its admins set again.
+    # The org's outbound screen terms and detector actions, which its admins set again:
+    # counted together, as what its outbound screen leaves behind.
     (
-        "screen_terms",
+        "outbound_screen",
         "(SELECT org, '' AS namespace, removed FROM loom.content_screen_terms FINAL "
         "WHERE org IN {orgs:Array(String)})",
         "removed = 0",

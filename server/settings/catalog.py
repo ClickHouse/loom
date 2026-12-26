@@ -3768,10 +3768,11 @@ class KnowledgeSettings(BaseModel):
     # answers are not screened; content.screen still answers. Turn it on once every replica
     # runs this release: an older one serves shared answers unscreened.
     outbound_screen_enabled: Annotated[bool, LIVE] = False
-    # Most terms one org's outbound screen list may hold; a set past it is refused 422, and
-    # a stored list past it (the limit lowered) withholds every screened answer.
+    # Most terms one org's outbound screen list may hold; a set that grows the list past it
+    # is refused 422, and a stored list past it (the limit lowered) withholds every screened
+    # answer until removes bring it under.
     outbound_screen_terms_max: Annotated[int, LIVE] = Field(default=10000, ge=1, le=100000)
-    # Most characters one screen reads, an answer's quotes and titles included; past it
+    # Most characters one screen reads, what an answer's citations show included; past it
     # content.screen is refused 422 screen_text_too_long and an answer is withheld. Nothing
     # is screened in part.
     outbound_screen_max_chars: Annotated[int, LIVE] = Field(default=200000, ge=1000, le=2000000)

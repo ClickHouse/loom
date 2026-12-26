@@ -1264,8 +1264,8 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
 | `LOOM_OUTBOUND_SCREEN_ENABLED` | `bool` | `False` | live | Screen assistant answers bound for an audience wider than the asker, with the email, phone and card detectors and the org's terms, before their first byte leaves. Off: answers are not screened; content.screen still answers. Turn it on once every replica runs this release: an older one serves shared answers unscreened. |
-| `LOOM_OUTBOUND_SCREEN_TERMS_MAX` | `int` | `10000` | live | Most terms one org's outbound screen list may hold; a set past it is refused 422, and a stored list past it (the limit lowered) withholds every screened answer. |
-| `LOOM_OUTBOUND_SCREEN_MAX_CHARS` | `int` | `200000` | live | Most characters one screen reads, an answer's quotes and titles included; past it content.screen is refused 422 screen_text_too_long and an answer is withheld. Nothing is screened in part. |
+| `LOOM_OUTBOUND_SCREEN_TERMS_MAX` | `int` | `10000` | live | Most terms one org's outbound screen list may hold; a set that grows the list past it is refused 422, and a stored list past it (the limit lowered) withholds every screened answer until removes bring it under. |
+| `LOOM_OUTBOUND_SCREEN_MAX_CHARS` | `int` | `200000` | live | Most characters one screen reads, what an answer's citations show included; past it content.screen is refused 422 screen_text_too_long and an answer is withheld. Nothing is screened in part. |
 | `LOOM_OUTBOUND_SCREEN_TIMEOUT_MS` | `int` | `2000` | live | Milliseconds a screen may take, its term read and classifier included; one that has not finished withholds the answer (content.screen answers 503). |
 
 ### Server-side ingestion (knowledge.upload, knowledge.ingest)

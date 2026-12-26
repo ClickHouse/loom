@@ -173,12 +173,12 @@ def add_parsers(groups: Any) -> None:
 
 def _with_agent(
     args: argparse.Namespace, base_url: str | None, work: Callable[[Any], Awaitable[_T]]
-) -> tuple[str, _T]:
-    """The session's org and what `work` answers with the session's agent."""
+) -> _T:
+    """What `work` answers with the session's agent."""
 
-    async def go() -> tuple[str, _T]:
+    async def go() -> _T:
         async with _session(args, base_url) as agent:
-            return str(agent.org), await work(agent)
+            return await work(agent)
 
     return asyncio.run(go())
 
@@ -241,7 +241,7 @@ def render_list(rows: Sequence[Mapping[str, Any]], answer: Mapping[str, Any]) ->
 def _list(args: argparse.Namespace, base_url: str | None) -> int:
     if args.file_format and (args.contains or args.json):
         return _refuse(args, "--file-format prints the whole list: drop --contains and --json", 2)
-    _, (rows, answer) = _with_agent(args, base_url, lambda a: _every_term(a, args.contains))
+    rows, answer = _with_agent(args, base_url, lambda a: _every_term(a, args.contains))
     if args.file_format:
         for r in rows:
             print(f"{r.get('action')}\t{r.get('term')}")
@@ -315,7 +315,7 @@ def _set(args: argparse.Namespace, base_url: str | None) -> int:
         return lines, answer
 
     try:
-        _, (lines, answer) = _with_agent(args, base_url, work)
+        lines, answer = _with_agent(args, base_url, work)
     except LoomError:
         if total:
             _refuse(args, f"sent {sent[0]} of {total} changes; run set again to send the rest", 1)
@@ -350,7 +350,7 @@ def _add(args: argparse.Namespace, base_url: str | None) -> int:
             added += int(answer.get("added") or 0)
         return added, answer
 
-    _, (added, answer) = _with_agent(args, base_url, work)
+    added, answer = _with_agent(args, base_url, work)
     lines = [f"added {added}, already present {len(entries) - added}"]
     return _print(args, answer, lines)
 
@@ -358,7 +358,7 @@ def _add(args: argparse.Namespace, base_url: str | None) -> int:
 def _remove(args: argparse.Namespace, base_url: str | None) -> int:
     given = args.term.strip()
     tid = given if _ID.fullmatch(given) else screen_term_id(given)
-    _, answer = _with_agent(args, base_url, lambda a: a.call(SET_OP, {"remove": [tid]}))
+    answer = _with_agent(args, base_url, lambda a: a.call(SET_OP, {"remove": [tid]}))
     if not answer.get("removed"):
         _print(args, answer, [])
         return _refuse(args, "no such term", 1)
@@ -368,9 +368,9 @@ def _remove(args: argparse.Namespace, base_url: str | None) -> int:
 def _detectors(args: argparse.Namespace, base_url: str | None) -> int:
     chosen = {k: v for k in DETECTORS if (v := getattr(args, k))}
     if not chosen:
-        _, answer = _with_agent(args, base_url, lambda a: a.call(LIST_OP, {"limit": 1}))
+        answer = _with_agent(args, base_url, lambda a: a.call(LIST_OP, {"limit": 1}))
         return _print(args, answer, [_detectors_line(answer)])
-    _, answer = _with_agent(args, base_url, lambda a: a.call(SET_OP, {"detectors": chosen}))
+    answer = _with_agent(args, base_url, lambda a: a.call(SET_OP, {"detectors": chosen}))
     return _print(args, answer, [f"set {k} {v}" for k, v in chosen.items()])
 
 

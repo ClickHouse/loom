@@ -1366,8 +1366,10 @@ The blacklist keeps a value out of memory; the outbound screen keeps it out of a
 that reaches more people than the one who asked. With `outbound_screen_enabled`, an
 `assistant.ask` answer or a chat answer bound for an audience wider than its asker (a
 group, a channel, `everyone`) is screened before its first byte leaves: the answer's
-text is held back, screened with its citations' text, titles, snippets and topics, and
-only then sent. An answer for the asker alone streams as before.
+text is held back, screened with the searches and names it lists and with every field of
+text or names its citations show (a title, a passage, a key, a link, tags, a source),
+and only then sent. A citation whose key, link or namespace held a redacted span is
+left out, with its marker. An answer for the asker alone streams as before.
 
 The screen finds spans with three detectors (email addresses, phone numbers, and payment
 card numbers that pass the Luhn check) and with the org's own terms. A term matches
@@ -1377,6 +1379,9 @@ falcon.`, never `falconry`. Each detector and each term has an action:
 - `redact` replaces the span with `[removed: <kind>]`, where the kind is `email`,
   `phone`, `card` or `term`, and sends the rest;
 - `block` withholds the whole answer.
+
+Where spans overlap they join, and `block` wins: with `Falcon` set to block and `Falcon
+project` to redact, `the Falcon project` withholds the answer.
 
 When `outbound_screen_classifier_model` names a model, it reads the answer too and may
 only block. A screen that cannot run (the term list cannot be read or holds more than
@@ -1407,6 +1412,11 @@ that differ only in case are one term. A host that posts text itself (a bot, a
 connector) checks it first with `content.screen`, naming where the text goes: it answers
 `pass`, `redact` with the redacted text, or `block`, with each span's place and kind. No
 answer, refusal, log line or audit row quotes a term or the screened text.
+
+A change that would grow the list past `outbound_screen_terms_max` is refused. After the
+setting is lowered under a stored list, removes and action changes still pass, so `set
+--file` can bring the list under the limit in its batches; until it is, every screened
+answer is withheld.
 
 ## Settings
 

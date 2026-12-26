@@ -3197,10 +3197,11 @@ def record_security_canary_check(check: str, result: str) -> None:
 
 def record_outbound_screen_verdict(verdict: str, kinds: Sequence[str]) -> None:
     """One outbound screen's verdict: one tick of `loom.outbound_screen.verdicts` per
-    distinct span kind in `kinds` (`none` for a pass). No org, never a term. Never raises."""
+    span kind it found, `kinds` each named once (`none` for a pass). No org, never a term.
+    Never raises."""
     try:
         if _outbound_screen_verdicts is not None:
-            for kind in set(kinds):
+            for kind in kinds:
                 _outbound_screen_verdicts.add(1, attributes={"verdict": verdict, "kind": kind})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass

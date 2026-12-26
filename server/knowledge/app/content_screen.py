@@ -4,8 +4,9 @@
 for a destination wider than the caller, under the caller's org's terms; for the caller
 alone it screens nothing. An org admin keeps the terms with the two term ops: a set is
 refused until every live replica runs the terms table's migration, and refused whole when
-a term is invalid or the list would pass `outbound_screen_terms_max`. No answer, refusal
-or log line quotes a term: a refused term is named by its index.
+a term is invalid or it grows the list past `outbound_screen_terms_max`; one that shrinks
+a list the limit was lowered under passes. No answer, refusal or log line quotes a term:
+a refused term is named by its index.
 """
 
 from __future__ import annotations
@@ -94,7 +95,8 @@ async def handle_content_screen_terms_set(
     removed = {i for i in inp.remove if i in current and i not in wanted}
     added = {i: v for i, v in wanted.items() if i not in current or current[i][1] != v[1]}
     after = {i: v for i, v in current.items() if i not in removed} | wanted
-    if len(after) > (most := settings.outbound_screen_terms_max):
+    # Only growth is refused: a list over a lowered limit can be brought under it in steps.
+    if len(after) > (most := settings.outbound_screen_terms_max) and len(after) > len(current):
         raise ValidationError(
             f"The list would hold {len(after)} terms; outbound_screen_terms_max is {most}",
             reason="screen_terms_over_limit",
@@ -143,7 +145,7 @@ async def handle_content_screen_terms_list(
             )
             for r in rows
         ],
-        detectors={k: a for k, a in live.detectors.items()},
+        detectors=dict(live.detectors.items()),
         count=len(live.terms),
         revision=live.revision,
         next_after=str(rows[-1]["term_id"]) if more else "",
