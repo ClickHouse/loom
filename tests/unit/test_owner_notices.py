@@ -152,7 +152,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(admin_mail, "owner_mailbox", owner_mailbox)
     monkeypatch.setattr(mail, "can_send", lambda: w.mail_on)
     monkeypatch.setattr(mail, "send_owner_notice", send_owner_notice)
-    monkeypatch.setattr(app.machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(app.instances, "fleet_at_cached", fleet_at_cached)
     monkeypatch.setattr(app, "naive_utc_now", lambda: NOW)
     monkeypatch.setattr(app, "_settle_after", None)
     return w

@@ -64,7 +64,7 @@ The documents whole-namespace scope answers:
 
 | Field                                | Holds                                                                                                                                                                                                |
 | ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `configured`, `source`               | The method set (`override`), or the class default (`default`).                                                                                                                                       |
+| `configured`, `source`               | The method set (`override`), the class default (`default`), or the scan the upgrade kept the namespace on (`upgrade`, [below](#namespaces-the-upgrade-kept-on-their-scan)).                          |
 | `serving`                            | What a search of the namespace that sets only its query reads now. The search's own plan decides it, for the rows that search asks its vector leg for, so the status and that search agree.          |
 | `phase`, `progress`                  | `ready`, `queued`, `building`, `verifying`, `held`, `failed`, `backfilling`, `clustering`, `warming` or `below_minimum`, with a whole percent while a build runs.                                    |
 | `reason`, `detail`                   | Why `serving` is not `configured`, or why the newest build failed while the graph it was to replace still serves: a word from the table below and one sentence.                                      |
@@ -230,6 +230,8 @@ have spared.
 `replicas` in the status names each replica: by host name to a platform administrator,
 and by its place among the replicas (`1`, `2`, ...) to anyone else. `warmup_seconds` is
 the time from the replica's last restart until the build found the graphs loaded on it.
+When the replica list cannot be read, `replicas` lists the replicas the warm-ups
+recorded, none of them warm, and `degraded` names `knowledge: vector_replicas_unread`.
 `loom knowledge vector-search status` prints one line a replica, and the dashboard one
 row a replica. `loom.vector_index.cold_scopes` counts the ready document indexes each
 replica has not loaded, and every one under `replica="unread"` when the build could not
@@ -313,7 +315,7 @@ status reports each class's block with its `default` and `exact_tables`:
 | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `exact`       | A full-precision scan.                                                                                                                                         |
 | `codes_first` | A scan of the column's Quantized codes, rescored at full precision. A table whose vector column carries no codec is read exactly, and `exact_tables` names it. |
-| `hnsw`        | A graph index. Documents only.                                                                                                                                 |
+| `hnsw`        | A graph index. Documents and memory.                                                                                                                           |
 | `ivf`         | A codes-first scan of the coded copy's clusters nearest the query. Documents only.                                                                             |
 
 A document search reads the documents default: a namespace keeps the method its row
@@ -321,9 +323,13 @@ stores, a stored `brute_force` read as the class's scan (`codes_first` on a code
 column, else `exact`), and one with no row takes the default, `exact` and `codes_first`
 each ranked by its own scan, from its coded copy ([below](#searches-read-the-copy)). An
 index or clusters are built only for a namespace whose row stores `hnsw` or `ivf`, so one
-whose `hnsw` or `ivf` comes from the default alone is ranked by the class's scan. The memory default sets the method
-of a write's conflict check candidate read in a namespace with no row, and `exact` keeps
-the main fact leg off the codes. No search reads the other defaults. A default is changed
+whose `hnsw` or `ivf` comes from the default alone is ranked by the class's scan. A
+memory search ranks a scope with no memory `method` row by the memory default, and so
+does a write's conflict check candidate read: `exact` keeps the fact statement off the
+codes, and `hnsw` is ranked by the scan, since a graph is built only for a namespace whose
+memory `method` row says `hnsw`
+([vector methods of memory scopes](../architecture/memory-architecture.md#vector-methods-of-memory-scopes)).
+No search reads the other defaults. A default is changed
 by a platform administrator (`/v1/admin/settings.set`; an org admin is refused with a
 sentence that names it a platform setting), and a method this release does not serve for
 the class is refused.
@@ -335,6 +341,34 @@ release ranks a namespace whose stored method it does not serve by the class's s
 while a fleet runs both releases a search returns the same rows from either. A set to
 `brute_force` over such a stored method writes the class's scan. The documents
 default `ivf` is refused while a server below this release is live.
+
+## Namespaces the upgrade kept on their scan
+
+A namespace that held chunks before the deployment applied the staging tables' migration
+(`444_vector_staging_tables.sql`) was searched by a scan. Once every live server runs
+that migration, the index worker writes each such namespace with no method row one that
+keeps it on the compressed scan (`codes_first`), and begins no build: its status reads
+source `upgrade`. A namespace whose method was set keeps it, a stored `brute_force`
+included, and one created since follows the class default. Access mirrors, code stores
+and derived rows are left as they are. The worker does this once per organization, and
+for one that kept a namespace the audit log records `vector_index.upgrade_kept`, with the
+namespaces kept (`kept`) and those of them holding at least
+`LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` live chunks (`past_min`).
+
+While such a namespace holds that many chunks and the documents default is `hnsw` or
+`ivf`, its status warns `kept_by_upgrade`:
+
+```text
+Kept on compressed scan by the upgrade although past the minimum size; choose the class default (HNSW) to adopt it.
+```
+
+A set of `default` makes the namespace follow the class default, as one created since
+does, and a set of any method, the scan it holds included, makes the method the admin's:
+the source is `default` or `override`, and the warning leaves.
+
+```bash
+loom knowledge vector-search set default --namespace docs --apply
+```
 
 ## The coded copy
 
@@ -477,7 +511,8 @@ All are live settings ([configuration](../reference/configuration.md)).
 | `LOOM_VECTOR_INDEX_PART_BUDGET`              | `2500`        | The active parts one index table may take (four times this for a managed ClickHouse service as a whole). A clustered namespace takes 8 partitions of the coded copy of its own only within it. |
 | `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS`     | `200000`      | The live chunks from which a graph pays off; a dry run of `hnsw` below it warns.                                                                                                               |
 | `LOOM_VECTOR_METHOD_DEFAULT_DOCUMENTS`       | `hnsw`        | The default method of the documents class: `exact`, `codes_first`, `hnsw` or `ivf`.                                                                                                            |
-| `LOOM_VECTOR_METHOD_DEFAULT_<CLASS>`         | `codes_first` | The default method of each other class (`MEMORY`, `CODE`, `CONVERSATIONS`, `ENTITIES`, `TRACKER`, `OTHER`): `exact` or `codes_first`.                                                          |
+| `LOOM_VECTOR_METHOD_DEFAULT_MEMORY`          | `codes_first` | The default method of the memory class: `exact`, `codes_first` or `hnsw`.                                                                                                                      |
+| `LOOM_VECTOR_METHOD_DEFAULT_<CLASS>`         | `codes_first` | The default method of each other class (`CODE`, `CONVERSATIONS`, `ENTITIES`, `TRACKER`, `OTHER`): `exact` or `codes_first`.                                                                    |
 | `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS`     | `2200000`     | The rows of one namespace past which its coded copy is clustered, the rows a clustered read's probes are cut to, and the most rows of the copies one search reads whole.                       |
 | `LOOM_VECTOR_METHOD_THRESHOLD_<CLASS>`       | `1070000`     | The same for each other class. No read of this release uses them.                                                                                                                              |
 | `LOOM_VECTOR_HNSW_EF_SEARCH`                 | `256`         | The graph's candidate list while a search reads it, at least the candidates the read asks for.                                                                                                 |

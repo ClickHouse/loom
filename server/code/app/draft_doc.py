@@ -210,7 +210,7 @@ async def handle_code_draft_doc(input: CodeDraftDocInput) -> CodeDraftDocOutput:
             row = await _one(call, sf, tree_root="")  # DraftLimitError propagates: 409
         except _ScopeGone as gone:
             raise await _refusal(call, path, gone.fault, gone.head) from None
-        return _answer(call, [row], await _after(call, as_of))
+        return _answer(call, [row], await _after(call, as_of, one_build=True))
     note_budget_shape("tree")
     return await _tree(call, sf, as_of)
 
@@ -823,12 +823,15 @@ def _across(call: _Call) -> AsOfAcross:
     return call.across
 
 
-async def _after(call: _Call, as_of: dict[str, Any]) -> dict[str, Any]:
+async def _after(call: _Call, as_of: dict[str, Any], *, one_build: bool = False) -> dict[str, Any]:
     """The answer's block: for an entry another Loom instance indexes, made after the
     call's last read of the trunk's rows, across them; `as_of`, read at the start,
-    otherwise."""
+    otherwise. `one_build`: one document, gathered at one head (`AsOfAcross.after`); a
+    tree is not, since it lists its modules at the call's first read."""
     across = _across(call)
-    return as_of if across.watch is None else await across.after(settled=call.settled)
+    if across.watch is None:
+        return as_of
+    return await across.after(settled=call.settled, one_build=one_build)
 
 
 def _answer(

@@ -58,7 +58,7 @@ participant to acknowledge the same configuration ID after requests, worker
 passes, registered finite child tasks and buffered writes have drained. A newborn
 loads either the pending closed gate or the committed replacement before serving. A
 process acknowledges no transition, and runs none of its steps, while a live replica of
-any deployment runs a build before migration 441 (`machines.fleet_at_cached`): such a
+any deployment runs a build before migration 441 (`instances.fleet_at_cached`): such a
 build publishes the coded copy of document vectors empty, and this one reads every
 namespace's vectors from it. A transition saved during that rollout waits for its end.
 

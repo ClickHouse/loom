@@ -67,6 +67,7 @@ from server.code.domain.index.remote import (
     entry_tag,
     parse_remote,
     public_provider,
+    remote_repo,
     repo_key,
 )
 from server.code.domain.inheritance import Blocked
@@ -233,6 +234,19 @@ class RepoConfig:
         # bitbucket.org, under any alias, `#N` is an issue whatever the entry says.
         on_server = (public_provider(self.git_remote) or self.provider) == "git"
         return "git" if self.forge == "git" and on_server and not externally_indexed(self) else ""
+
+    @property
+    def remote_repo(self) -> str:
+        """The repository the entry's GitHub reads, links and citations name
+        (`remote.remote_repo`); the entry's name for any other PR source."""
+        return remote_repo(self.repo, self.git_remote) if self.pr_source == "github" else self.repo
+
+    def pr_state_key(self, key: str) -> str:
+        """The `code_index_state` key of a cursor over the pull requests or issues of
+        `remote_repo`: `key`, and with that repository's name where the entry is named
+        otherwise, since `key` alone is the cursor of the repository the entry's name
+        gives."""
+        return key if self.remote_repo == self.repo else f"{key}:{self.remote_repo}"
 
     @property
     def profile(self) -> str:

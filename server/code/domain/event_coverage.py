@@ -165,7 +165,7 @@ def forge_host(cfg: RepoConfig) -> str:
 def display_repo(cfg: RepoConfig) -> str:
     """The repository as coverage names it: `github.com/o/r`, or `cfg.repo`, which keeps
     the host of any other forge. Never `cfg.label`, which is org/namespace."""
-    return f"github.com/{cfg.repo}" if cfg.provider == "github" else cfg.repo
+    return f"github.com/{cfg.remote_repo}" if cfg.provider == "github" else cfg.repo
 
 
 def fix_text(cov: EventCoverage) -> str:

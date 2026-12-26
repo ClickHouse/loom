@@ -21,7 +21,7 @@ from server.knowledge.domain.source_profile import digest_text
 
 ORG, NS = "acme", "code-widgets"
 REPO = "Acme/Widgets"
-CFG = SimpleNamespace(org=ORG, namespace=NS, repo=REPO, label="acme/widgets")
+CFG = SimpleNamespace(org=ORG, namespace=NS, repo=REPO, remote_repo=REPO, label="acme/widgets")
 
 
 def ledger_row(n: int, excerpt: str = "", *, version: int = 0, tombstoned: bool = False) -> dict:

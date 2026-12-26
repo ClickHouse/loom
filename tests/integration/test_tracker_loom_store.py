@@ -26,6 +26,7 @@ from typing import Any
 
 import pytest
 
+from server.core import instances
 from tests.fixtures import tracker_store_corpus as tsc
 from tests.fixtures.tracker_store_corpus import Corpus
 from tests.fixtures.tracker_store_corpus import store_loom_corpus as store_loom_corpus
@@ -83,7 +84,6 @@ class Bound:
 async def bound(store_loom_corpus: Corpus, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Bound]:
     """The corpus bound to a standard and a restricted tracker namespace, added with the
     auth off (the dev posture) on a fleet that runs this build."""
-    from server.auth import machines
     from server.auth.context import set_current_auth
     from server.settings import settings
     from server.tracker.api.models import TrackerSourceAddInput, TrackerSourceNamespaceSpec
@@ -94,7 +94,7 @@ async def bound(store_loom_corpus: Corpus, monkeypatch: pytest.MonkeyPatch) -> A
     async def every_replica_current(ch: Any, migration: int) -> bool | None:
         return True  # this process sends no heartbeat
 
-    monkeypatch.setattr(machines, "fleet_state", every_replica_current)
+    monkeypatch.setattr(instances, "fleet_state", every_replica_current)
     monkeypatch.setattr(settings, "auth_required", False)
     monkeypatch.setattr(settings, "tracker_live_serve", True)
     monkeypatch.setattr(settings, "tracker_self_service_enabled", True)

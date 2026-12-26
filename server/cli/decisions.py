@@ -230,10 +230,10 @@ def _cmd_extract_pr(args: argparse.Namespace) -> int:
         try:
             pr = await pr_history.merged_pr(cfg, args.pr)
         except GitHubError as e:
-            print(f"error: #{args.pr} of {cfg.repo} could not be read: {e}", file=sys.stderr)
+            print(f"error: #{args.pr} of {cfg.remote_repo} could not be read: {e}", file=sys.stderr)
             return 1
         if pr is None:
-            print(f"error: #{args.pr} is not a merged PR of {cfg.repo}", file=sys.stderr)
+            print(f"error: #{args.pr} is not a merged PR of {cfg.remote_repo}", file=sys.stderr)
             return 1
         repo = display_repo(cfg)
         stripped = strip_for_read_back(pr.title, pr.body)

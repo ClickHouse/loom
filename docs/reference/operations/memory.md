@@ -503,7 +503,7 @@ Fetch many memory entries by key in one CH round-trip.
 
 Insert many memory entries in one batched CH insert.
 
-`POST /v1/memory.bulk_set` · not served over MCP · role `writer` · idempotent · contract 1 (stable)
+`POST /v1/memory.bulk_set` · not served over MCP · role `writer` · idempotent · contract 2 (stable)
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -2342,8 +2342,7 @@ WHAT: Save a standing fact and protect it.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `label_checked` | `bool \| None` | True when the server computed this write's label; false when stored without one (see label_unchecked_reason); null from a server that does not check labels. |
-| `label_unchecked_reason` | `str` | Why label_checked is false: derivation_required, the write declared no derivation and its run read nothing. |
+| `label_checked` | `bool \| None` | True when the server computed this write's label; null from a server that does not check labels. |
 | `input_namespaces` | `list[str]` | Namespaces the label of the stored row names; empty when the write stored it in the namespace itself, or stored no row (a merge, a restatement or a dry run). |
 | `version` | `int` | nanosecond version assigned by the server |
 | `pinned` | `bool` | True when the stored row is pinned: a write with `pinned=true`, or a restatement of a pinned row. |
@@ -3108,7 +3107,7 @@ Read loom.search_trace_log for a namespace (requires the telemetry flag).
 
 Save a durable fact to Loom, which teammates and the user's other tools share.
 
-`POST /v1/memory.set` · MCP `loom_memory_set` · role `writer` · idempotent · contract 1 (stable)
+`POST /v1/memory.set` · MCP `loom_memory_set` · role `writer` · idempotent · contract 2 (stable)
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -3159,8 +3158,7 @@ Save a durable fact to Loom, which teammates and the user's other tools share.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `label_checked` | `bool \| None` | True when the server computed this write's label; false when stored without one (see label_unchecked_reason); null from a server that does not check labels. |
-| `label_unchecked_reason` | `str` | Why label_checked is false: derivation_required, the write declared no derivation and its run read nothing. |
+| `label_checked` | `bool \| None` | True when the server computed this write's label; null from a server that does not check labels. |
 | `input_namespaces` | `list[str]` | Namespaces the label of the stored row names; empty when the write stored it in the namespace itself, or stored no row (a merge, a restatement or a dry run). |
 | `version` | `int` | nanosecond version assigned by the server |
 | `pinned` | `bool` | True when the stored row is pinned: a write with `pinned=true`, or a restatement of a pinned row. |

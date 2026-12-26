@@ -17,10 +17,9 @@ from typing import Any, cast
 import httpx
 import pytest
 
-from server.auth import machines
 from server.clients import recording, upstream_draw
 from server.clients._vendor import CredentialRefused
-from server.core import environment_tier, gcra
+from server.core import environment_tier, gcra, instances
 from server.core.errors import ValidationError
 from server.knowledge.app import (
     ingest_jobs,
@@ -138,7 +137,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(ingest_jobs, "latest_media_jobs", latest)
     monkeypatch.setattr(ingest_jobs, "open_media_items", open_items)
     monkeypatch.setattr(ingest_jobs, "submit", submit)
-    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at)
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at)
     monkeypatch.setattr(media, "effective_max_seconds", lambda bound, route: bound)
     return state
 

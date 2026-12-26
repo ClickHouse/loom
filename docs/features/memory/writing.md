@@ -325,7 +325,6 @@ self-published; with it on, an administrator other than the author does.
   - The batch changes no row but its own: it retires, supersedes and flags no other
     row, links no value update (`value_updates_linked` is 0), and its proposals are
     not announced to webhooks.
-  - `dry_run=true` answers the same lists and stores nothing.
 - **What an extraction and an import answer.** Both write through the bulk write:
   [extraction](./extraction.md#under-the-review-rule) lists the proposals in `proposed` and
   the skipped keys in `refused`, and an
@@ -921,10 +920,11 @@ it. `--agent` is required; `--user-id` defaults to `-`.
 Before anything is sent, the command checks every line:
 
 - A line that is not such an object, a key outside that list, a value past a bound, or a
-  `source_trace` the op refuses (one that starts with a marker Loom's own writes stamp,
-  or holds the marker of a moved row anywhere) stops the command with exit 2. So does a row with the same `value` as an earlier row but
-  other fields, since the item's key comes from its text and the later row's fields would
-  be lost. The command prints each line's number and what is wrong, never the row's text.
+  `source_trace` the op refuses (one that starts with a marker Loom's own writes stamp, or
+  holds the marker of a moved row anywhere) stops the command with exit 2. So does a row
+  with the same `value` as an earlier row but other fields, since the item's key comes
+  from its text and the later row's fields would be lost. The command prints each line's
+  number and what is wrong, never the row's text.
 - A row that repeats an earlier row counts as a duplicate and is not sent. A field given as
   the op's default (empty `tags`, a null `valid_at` or `valid_to`, an empty text) counts as
   left out, as the op reads it.

@@ -20,8 +20,7 @@ from typing import Any
 
 import pytest
 
-from server.auth import machines
-from server.core import keyed_hash, leases
+from server.core import instances, keyed_hash, leases
 from server.core.errors import OverloadedError, ValidationError
 from server.erasure.domain.person_hash import person_hash
 from server.knowledge.app import item_links_write, suppression
@@ -144,6 +143,7 @@ def _row(ns: str, key: str, **over: Any) -> dict[str, Any]:
         "first_seen": T0,
         "last_seen": T0,
         "version": 1,
+        "source_class": "external",
     } | over
 
 
@@ -164,6 +164,7 @@ async def test_a_key_read_serves_every_record_asked_for() -> None:
     assert all(c.params["nss"] == nss for c in ch.calls)
     assert sorted(k for c in ch.calls for k in c.params["keys"]) == keys
     assert sorted((r.namespace, r.key) for r in got) == sorted((n, k) for n in nss for k in keys)
+    assert {r.source_class for r in got} == {"external"}  # the writer's class, as stored
 
 
 async def test_a_match_key_read_bounds_the_holders_of_each_key_in_each_namespace() -> None:
@@ -303,7 +304,7 @@ class Records:
                 yield
                 self.events.append(("released", name))
 
-        monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+        monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
         monkeypatch.setattr(suppression, "suppressor", suppressor)
         monkeypatch.setattr(suppression, "entry_ids", entry_ids)
         monkeypatch.setattr(leases, "cluster_lease", cluster_lease)

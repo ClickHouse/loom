@@ -1567,6 +1567,7 @@ jobs:
           tests/integration/test_cli_questions.py
           tests/integration/test_plugin_run_ledger.py::test_the_person_is_told_of_their_own_questions_and_the_agent_of_none
           tests/integration/test_plugin_labels.py
+          tests/integration/test_label_journeys.py
           tests/integration/test_run_retract_credit.py
           tests/integration/test_mcp_session_run_scope.py
           tests/integration/test_read_receipts_narrowed_token.py
@@ -2073,6 +2074,7 @@ jobs:
           tests/integration/test_signing_keys_pg.py
           tests/integration/test_audit_keys_pg.py
           tests/integration/test_service_accounts_pg.py
+          tests/integration/test_erasure_person_fold_pg.py
           tests/integration/test_bot_flags.py
           tests/integration/test_run_reads_pg.py
           tests/integration/test_run_read_items_pg.py
@@ -2721,6 +2723,9 @@ jobs:
       # that enforces auth labels a write, and a parked memory page reads its rows' label
       # columns from the Postgres heads, so the label shadow file runs here and in the
       # ClickHouse job's auth-on step.
+      # A person's wrong label on an answer files its review drafts as knowledge reports,
+      # Postgres heads under this authority, with the server's actor in place of the
+      # caller's.
       - name: pytest isolation gates (Postgres authority, auth on)
         if: ${{ !cancelled() && matrix.profile == 'isolation' && steps.auth_on.outcome == 'success' }}
         env:
@@ -2746,6 +2751,7 @@ jobs:
           tests/integration/test_sensitivity_high_canary.py
           tests/integration/test_run_presence_leakage.py
           tests/integration/test_pg_authority.py
+          tests/integration/test_answer_feedback.py::test_a_persons_wrong_files_a_draft_on_each_cited_item_still_at_its_version
           tests/integration/test_run_begin_claims.py
           tests/integration/test_labelled_audit_rows.py
           tests/integration/test_tenant_quota_routes.py

@@ -5,7 +5,7 @@ an entry carries: usage notes, code refs (`server/identity/app/code_refs.py`), a
 type's aliases and a relation verb's transitive flag. The statements are in
 `server/identity/store/ontology.py`. A namespace's entries are read once per namespace
 and cached (`load_snapshot`): the extraction prompt offers the accepted entity types and
-verbs (`load_ontology`), the facts reads' types and type filters and a memory write's
+verbs (`offerable`), the facts reads' types and type filters and a memory write's
 types take the accepted types from the snapshot's type tree (`types`), link
 writers and readers read the relation registry, the seed vocabulary merged under the
 namespace's relation verbs (`load_relations`), and the cardinality of stored triples
@@ -55,6 +55,7 @@ from server.core.ch import get_client, query_step_tag, sequential_reads
 from server.core.datetimes import ago, iso_utc_ms, naive_utc_now_seconds, to_naive_utc
 from server.core.error_summary import error_summary
 from server.core.errors import PreconditionFailedError, ValidationError
+from server.core.log_every import LogEvery
 from server.core.repo_base import _CHClient
 from server.core.ttl_cache import TtlCache
 from server.identity.api.models_namespace_catalog import (
@@ -77,6 +78,7 @@ from server.identity.app.code_refs import ResolvedRef
 from server.identity.domain import (
     ontology_hash,
     ontology_layers,
+    ontology_offer,
     relation_map,
     relations,
     type_tree,
@@ -85,7 +87,6 @@ from server.identity.domain.code_refs import shown_ref, split_stored
 from server.identity.domain.ontology_layers import (
     RESERVED,
     SEED_BY_NAME,
-    OntologyEntry,
     OntologySnapshot,
     Refused,
     counts_live,
@@ -852,7 +853,9 @@ class LayersView:
         """The relation verbs among `rows` this build can read, parsed on first use: a row
         it cannot read is warned of once per write, and not by a preview that never reads
         them, which the dashboard sends at each change of a create dialog's form."""
-        return _relation_defs(self.rows)[0]
+        defs, unread = _relation_defs(self.rows)
+        _warn_unread(unread)
+        return defs
 
     def stored(self, kind: str, name: str) -> dict[str, Any] | None:
         """The namespace's row of the term, any status; None when it holds none."""
@@ -1712,7 +1715,7 @@ def _relation_defs(rows: Iterable[Mapping[str, Any]]) -> tuple[list[RelationDef]
     """The relation verbs among stored rows as definitions at the status links read them
     (a seed relation's row that applies is accepted, a hidden one retired:
     `ontology_layers.served_status`), and the names of those this build cannot parse,
-    with one warning for the read."""
+    which the caller warns of (`_warn_unread`)."""
     defs: list[RelationDef] = []
     unread: list[str] = []
     for r in rows:
@@ -1723,6 +1726,11 @@ def _relation_defs(rows: Iterable[Mapping[str, Any]]) -> tuple[list[RelationDef]
             unread.append(str(r["name"]))
         else:
             defs.append(d)
+    return defs, unread
+
+
+def _warn_unread(unread: Sequence[str]) -> None:
+    """One warning for relation entries this build cannot parse, when there are any."""
     if unread:
         log.warning(
             "%d relation entries cannot be read and are left out, links under them are "
@@ -1730,7 +1738,11 @@ def _relation_defs(rows: Iterable[Mapping[str, Any]]) -> tuple[list[RelationDef]
             len(unread),
             unread[0],
         )
-    return defs, unread
+
+
+# `load_relations_of` reads uncached on a request, so the entries a later release wrote
+# are warned of once a minute at most, as a cached snapshot warns once per build.
+_UNREAD_OF = LogEvery(60.0)
 
 
 def _relation_wire(rel: RelationDef) -> dict[str, Any]:
@@ -2052,7 +2064,7 @@ async def handle_namespace_list_ontology(
         else None,
         extraction=ExtractionOffer(
             types_accepted=len(snap.types.accepted),
-            offered_per_input=ontology_layers.OFFERED_TYPES,
+            offered_per_input=ontology_offer.OFFERED_ONTOLOGY_NAMES,
         ),
         section_warnings=[
             TermWarning(code=c, text=t)
@@ -2238,14 +2250,6 @@ def _warn_of(org: str, namespace: str, snapshot: OntologySnapshot) -> None:
         )
 
 
-async def load_ontology(org: str, namespace: str) -> tuple[OntologyEntry, ...]:
-    """What memory extraction offers, by kind and name: the namespace's accepted entries
-    but its derived rules, and a seed relation only while memory facts use it and it
-    applies, so a stored row of another state offers nothing, as no row does; empty on a
-    cold namespace. The typed facts reads take the accepted entity types from it."""
-    return (await load_snapshot(org, namespace)).entries
-
-
 async def load_relations(org: str, namespace: str) -> RelationIndex:
     """The namespace's relation registry: the seed merged under its relation verbs, every
     status kept, so a retired relation still renders stored links."""
@@ -2269,9 +2273,13 @@ async def load_relations_of(org: str, namespaces: Iterable[str]) -> dict[str, Re
     for r in rows:
         held[str(r["namespace"])].append(r)
     out = dict.fromkeys(order, _BASE.shared.relations)
+    unread: list[str] = []
     for ns, verbs in held.items():
         defs, unreadable = _relation_defs(verbs)
         out[ns] = relations.index(defs, unreadable=unreadable)
+        unread += unreadable
+    if unread and _UNREAD_OF.count() is not None:
+        _warn_unread(unread)
     return out
 
 

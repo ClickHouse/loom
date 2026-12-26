@@ -1759,6 +1759,7 @@ _SHARED_THREAD_PREFIXES = (
     "asyncio_",
     "loom-object-store",
     "loom-blacklist",
+    "loom-sweep",
     "loom-archive",
     "loom-overlay-parse",
     "loom-overlay-bind",
@@ -2187,6 +2188,26 @@ def _no_doctor_models_read(request: pytest.FixtureRequest) -> Iterator[None]:
     yield
     doctor._doctor_saved_configurations = read
     served.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def _no_extractor_ontology_read(request: pytest.FixtureRequest) -> Iterator[None]:
+    """The entity extractor reads each namespace's ontology snapshot before its calls
+    (`entity_extractor._snapshot`) with the server's client: in unit tests no namespace has
+    one, with no read, so the calls stay untyped and a ClickHouse listening on this host
+    decides nothing, unless a test is marked `extractor_ontology` and answers
+    `namespace_ontology.load_snapshot` itself. Set by hand, as `_no_doctor_models_read`."""
+    from server.memory.workers import entity_extractor
+
+    read = entity_extractor._snapshot
+    if not request.node.get_closest_marker("extractor_ontology"):
+
+        async def _unread(org: str, namespace: str) -> None:
+            return None
+
+        entity_extractor._snapshot = _unread  # type: ignore[assignment]
+    yield
+    entity_extractor._snapshot = read  # type: ignore[assignment]
 
 
 @pytest.fixture(autouse=True)

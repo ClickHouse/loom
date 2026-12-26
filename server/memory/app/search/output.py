@@ -170,9 +170,8 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
             "tags, tags_every and exclude_tags cannot change between pages: "
             "send the first page's or none"
         )
-    # The ranking's notes, and the note of a failed head read for the tail.
-    _degradations.restore(payload.get("degraded"))
     readable = await _readable_namespaces(input.org, input.namespace, payload)
+    _degradations.restore(_readable_notes(payload, readable))
     # Count authorized first-page hits as well as the tail when access changed.
     first_page = payload.get("first_page_scope") or []
     parked_rows = first_page + (payload.get("hits") or [])
@@ -199,6 +198,7 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
     total = len(parked_rows) - withheld if withheld else int(payload.get("candidates_total") or 0)
     unit_counts = await _shape_page_hits(hits, input)
     verdict = _page_verdict(hits, nxt, offset)
+    checked = type_check.parked(payload.get("type_check"), readable)
     out = MemorySearchOutput(
         results=hits,
         embedding_model=_embedder_name(),
@@ -219,7 +219,10 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
         abstain_reason=verdict.abstain_reason,
         retrieval_risk=verdict.retrieval_risk,
         score_explanation=verdict.score_explanation,
+        type_check=checked,
     )
+    # Kept apart from `type_check`, as a first page keeps it (`_build_search_output`).
+    out._pass_type_check = None if checked is None else checked.model_copy(deep=True)
     # The page's own filters, which the call that reads it need not send again.
     out._page_filters = PageFilters(
         bool(payload.get("reviewed_only")),
@@ -488,6 +491,23 @@ async def _review_window(
         await enforce_reviewed_only([h for h in hits if not h.governed], input, {})
 
 
+def _parked_notes(payload: dict[str, Any]) -> list[str]:
+    """The notes a page parked: the ranking's, and the note of a failed head read for the
+    tail."""
+    stored = payload.get("degraded")
+    return [str(note) for note in stored] if isinstance(stored, list) else []
+
+
+def _readable_notes(payload: dict[str, Any], readable: Collection[str]) -> list[str]:
+    """The notes a page parked (`_parked_notes`) less one that names a namespace outside
+    `readable`, those the reader still reads, as `type_check` leaves one out."""
+    return [
+        note
+        for note in _parked_notes(payload)
+        if not (ns := taken_up.dropped_namespace(note)) or ns in readable
+    ]
+
+
 async def _readable_namespaces(org: str, namespace: str, payload: dict[str, Any]) -> set[str]:
     """The namespaces of a parked page the caller may still read: the
     addressed one, and the others while they are in the caller's fan-out now.
@@ -498,9 +518,13 @@ async def _readable_namespaces(org: str, namespace: str, payload: dict[str, Any]
     # anchor rows) count as the addressed one.
     authorized = {"", namespace}
     named = {str(h.get("namespace", "")) for h in payload.get("hits") or []}
+    checked = payload.get("type_check") or {}
     named |= {
         *(payload.get("namespaces_searched") or []),
         *(payload.get("namespaces_skipped") or []),
+        *checked.get("ranked_only", ()),
+        *checked.get("skipped", ()),
+        *(taken_up.dropped_namespace(note) for note in _parked_notes(payload)),
     }
     if named <= authorized:
         return authorized
@@ -824,6 +848,9 @@ def _build_search_output(
         term_leg=ctx.term_leg_status,
         type_check=None if ctx.type_scope is None else ctx.type_scope.answer(),
     )
+    if ctx.type_scope is not None:
+        # A copy of its own, which the reads beside the pass do not add to.
+        _output._pass_type_check = ctx.type_scope.answer()
     if getattr(input, "render", "") == "reader":
         # in memory.ask's order, not `kinds_first`'s
         _output._reader_rows = tuple(ctx.reader_order or final_hits)
@@ -914,6 +941,7 @@ async def _finish_search_output(
                 date_window=date_window.parked_window(input),
                 tag_filter=parked_tag_filter(input),
                 entity_type=input.entity_type,
+                type_check=_output._pass_type_check,
                 counted_notes=_output._counted_notes,
             )
             _blob_key = await _pages.store_page(

@@ -6,7 +6,7 @@ from __future__ import annotations
 import pytest
 
 from server.identity.domain import relations
-from server.identity.domain.relation_seed import RESERVED, SEED
+from server.identity.domain.relation_seed import SEED
 from server.knowledge.domain.addresses import DECISION_END
 
 # A board's status and its declared fields' values, keyed by field id (`field.<id>`).
@@ -57,8 +57,9 @@ def test_the_seed_names_the_fifteen_relations() -> None:
 
 
 def test_the_decision_relations_are_reserved_with_their_inverses_ends_and_class() -> None:
-    assert frozenset({"decided_in", "supersedes", "restates", "revises"}) == RESERVED
-    assert {r.name for r in SEED if r.reserved} == RESERVED
+    decisions = {"decided_in", "supersedes", "restates", "revises"}
+    assert {r.name for r in SEED if r.reserved} == decisions
+    assert {r.name for r in SEED if relations.is_reserved(r.name)} == decisions
     decision = (DECISION_END,)
     assert DECISION_END == "item:decision"
     shapes = {

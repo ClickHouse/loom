@@ -249,7 +249,12 @@ def test_a_rule_needs_a_person_who_reads_its_source(
     robot = mint_test_token(org=org, namespaces=[team, source], roles=["writer"], subject="sa:bot")
     owner = mint_test_token(org=org, namespaces=[private], roles=["writer"], subject="sa:owner")
     fact = {"agent": "w", "memory_key": "k", "value": "the private namespace holds a row"}
-    ok(control_plane_url, owner, "memory.set", {"org": org, "namespace": private, **fact})
+    ok(
+        control_plane_url,
+        owner,
+        "memory.set",
+        {"labels": [], "org": org, "namespace": private, **fact},
+    )
 
     def code(r: httpx.Response) -> tuple[int, str]:
         return r.status_code, r.json()["detail"]["code"]

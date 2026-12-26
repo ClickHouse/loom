@@ -35,7 +35,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from server.auth import machines
+from server.core import instances
 from server.core.ch import query_tag
 from server.core.datetimes import iso_seconds, utc_now
 from server.core.diagnostics import private_work
@@ -185,7 +185,7 @@ async def _insert(col: Collector, listing_id: str, mirror: str, now: datetime) -
         if mirror
         else []
     )
-    if not (shared or private) or not await machines.fleet_at_cached(store.UNREAD_MIGRATION):
+    if not (shared or private) or not await instances.fleet_at_cached(store.UNREAD_MIGRATION):
         return 0, 0
     await store.insert([*shared, *private])
     return len(shared), len(private)

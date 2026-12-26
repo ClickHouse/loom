@@ -19,10 +19,15 @@ up whole; `scopes_of` alone cuts one, after its kind and class, which hold none.
   reads as the class's scan method;
 - a stored `default` is a cleared override: the class default, with no fallback to the
   namespace-wide row;
+- a row the upgrade wrote (`state.SlotValues.by_upgrade`) reads as any other but for its
+  source, `upgrade`: a namespace from before the staging build that keeps its scan
+  (`server/knowledge/app/vector_index_upgrade.py`);
 - `codes_first` on a table without a Quantized codec reads as `exact`;
 - `hnsw` serves once its `build` row says `ready`, and the scan serves until then,
   unless the build keeps the graph it replaces serving until it moves its own parts
-  in (`state.SlotValues.serving_graphs`);
+  in (`state.SlotValues.serving_graphs`). The memory scopes `private` and `shared` are
+  partitions of one graph table that one build of the namespace fills, so both read
+  the namespace-wide `build` row;
 - `ivf` always serves: at the generation its `generation` row names, or, with none, as
   one cluster, a scan of the whole coded copy. Its phase is its `build` row's.
 
@@ -31,16 +36,18 @@ method this build does not know. A writer of a slot this module names, or of a m
 other than `hnsw` and `brute_force`, waits for `machines.fleet_at(ch,
 METHOD_SLOTS_MIGRATION)`, so no replica that predates these readers serves beside it.
 
-`switch` is the one writer of a scope's `method` row and of the `queued` build row a
-change asks for (`knowledge.vector_search_set`), after `plan` read what the change
-writes; `classes_present` and `scopes_of` are what the status reads to list a
-namespace's classes and scopes.
+`switch` writes a scope's `method` row and the `queued` build row a change asks for
+(`knowledge.vector_search_set`), after `plan` read what the change writes; the only
+other writer of a `method` row is the upgrade, for a namespace that holds none.
+`classes_present` and `scopes_of` are what the status reads to list a namespace's
+classes and scopes.
 
-Memory's write-time conflict check reads `method_for` to pick its candidate read. The
-document read plan (`vector_index_read.plan`) reads the org's slots once and ranks each
-namespace of a search by `method_from` over them. A build begins only for a namespace
-whose `method` row says `hnsw` (`state.indexed_namespaces`) or `ivf`, so the plan ranks
-a namespace whose `hnsw` or `ivf` is the class default by its scan.
+Memory's write-time conflict check reads `method_for` to pick its candidate read, and
+memory search's vector leg (`memory_vector_leg.plan_leg`) to pick its read of a scope.
+The document read plan (`vector_index_read.plan`) reads the org's slots once and ranks
+each namespace of a search by `method_from` over them. A build begins only for a
+namespace whose `method` row says `hnsw` (`state.indexed_namespaces`) or `ivf`, so both
+rank a scope whose `hnsw` or `ivf` is the class default by its scan.
 """
 
 from __future__ import annotations
@@ -87,6 +94,7 @@ SlotKind = Literal[
     "fallback",
     "maintenance",
     "recentre",
+    "upgrade",
     "reset",
     "purge",
     "purge_due",
@@ -102,17 +110,28 @@ METHOD_SLOTS_MIGRATION: Final = 271
 SERVED: Final[Mapping[VectorClass, frozenset[Method]]] = MappingProxyType(
     {
         "documents": frozenset({"exact", "codes_first", "hnsw", "ivf"}),
-        **{c: frozenset({"exact", "codes_first"}) for c in VECTOR_CLASSES if c != "documents"},
+        "memory": frozenset({"exact", "codes_first", "hnsw"}),
+        **{
+            c: frozenset({"exact", "codes_first"})
+            for c in VECTOR_CLASSES
+            if c not in ("documents", "memory")
+        },
     }
 )
+# The memory scopes whose rows one graph table holds, a partition each: one build of the
+# namespace fills both, under the namespace-wide `build` row.
+_MEMORY_GRAPH_SCOPES: Final = frozenset({"private", "shared"})
 # The classes whose namespace-wide scope keeps the bare slot names of its state table.
 _BARE: Final = frozenset({"documents", "memory"})
 # The kinds a class holds one of, with no scope.
-_CLASS_KINDS: Final = frozenset({"table", "copy"})
+_CLASS_KINDS: Final = frozenset({"table", "copy", "upgrade"})
 # The slot kinds a scope of its own holds rows of.
 _SCOPE_KINDS: Final[tuple[SlotKind, ...]] = ("method", "build")
 
 Scan = Literal["exact", "codes_first"]
+# Where a scope's configured method comes from: its class default, an admin's `method`
+# row, or one the upgrade wrote for a namespace from before the staging build.
+Source = Literal["default", "override", "upgrade"]
 Reason = Literal[
     "method_not_served", "unknown_method", "not_built", "building", "failed", "state_unread"
 ]
@@ -144,7 +163,8 @@ _IVF_PHASES: Final[Mapping[str, MethodPhase]] = MappingProxyType(
 def slot(kind: SlotKind, cls: VectorClass, scope: str = "") -> str:
     """The slot name of (kind, class, scope). The namespace-wide scope of documents and
     of memory keeps the bare names (`method`, `build`, `reset`, ...); every other scope
-    and class is `<kind>/<class>/<scope>`; `table` and `copy` are `<kind>/<class>`."""
+    and class is `<kind>/<class>/<scope>`; `table`, `copy` and `upgrade` are
+    `<kind>/<class>`."""
     if kind in _CLASS_KINDS:
         return f"{kind}/{cls}"
     if not scope and cls in _BARE:
@@ -167,6 +187,11 @@ TABLE_SLOT: Final = slot("table", "documents")
 # delete outside the clusters lease took (`vector_ivf_maintenance`, `vector_recentre`).
 MAINTENANCE_SLOT: Final = slot("maintenance", "documents")
 RECENTRE_SLOT: Final = slot("recentre", "documents")
+# The namespace an org-level row is under: none.
+ORG_WIDE: Final = ""
+# The org's marker, an org-level row written once, that the upgrade has kept the document
+# namespaces from before the staging build on their scan.
+UPGRADE_SLOT: Final = slot("upgrade", "documents")
 # The keys of the `generation` row's detail the namespace's next training reads: the
 # first and last cluster id the copy's rows are filed under, and what capped their
 # count. A user erasure that deletes the generation the row names keeps these alone.
@@ -211,6 +236,13 @@ def class_default(cls: VectorClass) -> Method:
     raise ValueError(f"unknown vector class {cls!r}")
 
 
+def _build_scope(cls: VectorClass, scope: str) -> str:
+    """The scope whose `build` row says whether a scope's graph is ready: the
+    namespace-wide one for a memory scope, since one build fills both scopes'
+    partitions; the scope's own for any other."""
+    return "" if cls == "memory" and scope in _MEMORY_GRAPH_SCOPES else scope
+
+
 def _known(word: str) -> TypeGuard[Method]:
     return word in METHODS
 
@@ -226,7 +258,7 @@ class MethodState:
     # The method reads use now.
     serving: Method
     phase: MethodPhase
-    source: Literal["default", "override", "upgrade"]
+    source: Source
     # Why `serving` differs from what the stored row asked for; None when it does not.
     reason: Reason | None
     # The graph table a scope serving `hnsw` reads; None otherwise.
@@ -240,6 +272,13 @@ class MethodState:
     band: int = 0
     # What serves a graph scope while its graph cannot.
     fallback: Literal["copy", "exact"] = "exact"
+
+    def graph_skip(self) -> str | None:
+        """Why a search names the scan for a scope whose method is `hnsw` and whose graph
+        does not serve: `building`; None when no graph is planned for it, its `hnsw` the
+        class default, since a build begins only for a namespace whose `method` row says
+        `hnsw`."""
+        return None if self.source == "default" else vi.SKIP_BUILDING
 
 
 async def method_for(
@@ -268,11 +307,16 @@ def method_from(
             source="default",
             reason="state_unread",
         )
-    raw = values.get((ns, slot("method", cls, scope)), "")
+    method_slot = (ns, slot("method", cls, scope))
+    raw = values.get(method_slot, "")
     if scope and not raw:  # a scope with no row of its own takes the namespace-wide row
-        raw = values.get((ns, slot("method", cls)), "")
+        method_slot = (ns, slot("method", cls))
+        raw = values.get(method_slot, "")
     if raw == vi.DEFAULT:  # no override, and no namespace-wide fallback
         raw = ""
+    source: Source = "default"
+    if raw:  # an admin's choice, or the upgrade's
+        source = "upgrade" if method_slot in values.by_upgrade else "override"
     stored = raw or class_default(cls)
     method: Method
     reason: Reason | None = None
@@ -290,7 +334,7 @@ def method_from(
     if method not in SERVED[cls]:
         serving, reason = scan, "method_not_served"
     elif method == "hnsw":
-        build_slot = (ns, slot("build", cls, scope))
+        build_slot = (ns, slot("build", cls, _build_scope(cls, scope)))
         build = values.get(build_slot, "")
         if build != vi.READY:
             phase, reason = _NOT_READY.get(build, _QUEUED)
@@ -307,7 +351,7 @@ def method_from(
         configured=method,
         serving=serving,
         phase=phase,
-        source="override" if raw else "default",
+        source=source,
         reason=reason,
         table=CLASS_TABLES[cls][0].graph[0] if serving == "hnsw" else None,
         generation=generation,
@@ -406,8 +450,14 @@ class Switch:
         return self.method != self.current.configured or self.current.phase == "failed" or newly
 
     @property
+    def writes_method(self) -> bool:
+        """Whether the `method` row is written: the value it stores changes, or an admin
+        sets the method the upgrade's row holds, which makes the choice theirs."""
+        return self.value != self.stored or self.current.source == "upgrade"
+
+    @property
     def changed(self) -> bool:
-        return self.builds or self.value != self.stored
+        return self.builds or self.writes_method
 
 
 async def plan(
@@ -461,7 +511,8 @@ async def graph_in_place(
 async def switch(org: str, ns: str, change: Switch, *, spec: vi.IndexSpec, actor: str) -> bool:
     """Write `change`: first a `queued` build row naming the method and the one reads
     use until it is built, when a build is queued (`Switch.builds`); then the `method`
-    row, when the value it stores changes. The build row goes first, so no pass finds
+    row, when the value it stores changes or an admin adopts the upgrade's
+    (`Switch.writes_method`). The build row goes first, so no pass finds
     the new method without a build that keeps the old one serving. A queued graph of
     the namespace-wide scope, which the index build reads, writes a reset before both:
     a pass that read the graph `ready` before the change may still stamp it `ready`
@@ -502,7 +553,7 @@ async def _write(org: str, ns: str, change: Switch, *, spec: vi.IndexSpec, actor
                 stamp=stamp,
                 actor=actor,
             )
-    if change.value != change.stored:
+    if change.writes_method:
         if method_slot == vi.METHOD:
             await state.write_method(spec, org, ns, change.value, actor=actor)
         else:

@@ -13,7 +13,7 @@ the author of the change it is indexing) and the backfill's.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from typing import Any, NamedTuple, TypedDict, cast
 
 from server.code.domain.pr_lexemes import BODY_EXCERPT_CHARS
@@ -162,18 +162,23 @@ class PrHistoryMixin(CodeRepoBase):
         )
         return [r | {"merge_commit_sha": _hex(r.get("merge_commit_sha"))} for r in rows]
 
-    async def pr_numbers_merged_on(self, org: str, ns: str, day: date) -> set[int]:
-        """The PRs the ledger holds merged on one UTC day, tombstoned ones too, so the
-        history walk reads only the others and never writes a tombstoned PR back."""
+    async def prs_merged_on(self, org: str, ns: str, day: date) -> set[tuple[int, datetime]]:
+        """The PRs the ledger holds merged on one UTC day, each its number and the time it
+        merged (naive UTC), tombstoned ones too, so the history walk reads only the others
+        and never writes a tombstoned PR back. The time tells a PR from another
+        repository's of the same number."""
         rows = await self._ch.query_all(
             """
-            SELECT DISTINCT pr_number FROM loom.code_pr_history
+            SELECT DISTINCT pr_number, toUnixTimestamp(merged_at) AS at FROM loom.code_pr_history
             WHERE org = {org:String} AND namespace = {ns:String}
               AND toDate(merged_at, 'UTC') = {day:Date}
             """,
             {"org": org, "ns": ns, "day": day},
         )
-        return {int(r["pr_number"]) for r in rows or []}
+        return {
+            (int(r["pr_number"]), datetime.fromtimestamp(int(r["at"]), UTC).replace(tzinfo=None))
+            for r in rows or []
+        }
 
     async def merge_commit_of(self, org: str, ns: str, pr_number: int) -> str:
         """The merge commit the ledger records for a PR, or ''."""

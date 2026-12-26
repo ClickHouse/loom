@@ -43,7 +43,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, Literal, Protocol
 
 from server.auth import authz
-from server.core import principals
+from server.core import instances, principals
 from server.core.errors import AuthInsufficientError
 from server.observability.metrics import record_auth_refusal
 from server.operations.base import Role, grant_rank
@@ -496,12 +496,10 @@ def flags_out(flags: BotFlags, *, row: bool) -> dict[str, Any]:
 async def state() -> Literal["pending", "enforced"]:
     """`enforced` once every live replica runs `BOT_FLAGS_MIGRATION` or later, so each
     enforces read-only, grants-only and strict acting-for bots; `pending` before, and when
-    the fleet cannot be read. Kept `machines.FLEET_CACHE_S` in this process, a failed read
+    the fleet cannot be read. Kept `instances.FLEET_CACHE_S` in this process, a failed read
     for no later call. A bot that requires an audience waits for
     `REQUIRE_AUDIENCE_MIGRATION` too (`account_admin.create_bot`)."""
-    from server.auth import machines
-
-    return "enforced" if await machines.fleet_at_cached(BOT_FLAGS_MIGRATION) else "pending"
+    return "enforced" if await instances.fleet_at_cached(BOT_FLAGS_MIGRATION) else "pending"
 
 
 async def for_subject(org: str, name: str) -> BotFlags:

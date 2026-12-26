@@ -709,6 +709,49 @@
   },
   {
     "cli": "server",
+    "words": ["knowledge", "source", "list"],
+    "ops": ["knowledge.source.list"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": ["knowledge", "source", "list", "--org", "acme", "--namespace", "docs", "--json"],
+    "answers": {
+      "knowledge.source.list": {
+        "sources": [
+          {
+            "name": "handbook",
+            "kind": "notion",
+            "sync": {
+              "first_full_at": "2026-02-01T08:00:00+00:00",
+              "last_full_at": "2026-02-27T08:00:00+00:00"
+            },
+            "progress": {
+              "engine": "native",
+              "scope": "all",
+              "documents_done": 40,
+              "documents_total_estimate": 120,
+              "rate_per_hour": 12,
+              "listing_ended_at": ""
+            },
+            "last_good_pass": [
+              {
+                "engine": "native",
+                "pass_id": "p_0001",
+                "trigger": "schedule",
+                "full": true,
+                "started_at": "2026-02-27T07:00:00+00:00",
+                "ended_at": "2026-02-27T08:00:00+00:00",
+                "listed": 120,
+                "written": 3,
+                "unchanged": 117
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "cli": "server",
     "words": ["knowledge", "source", "locate"],
     "ops": ["knowledge.source.locate"],
     "json": true,

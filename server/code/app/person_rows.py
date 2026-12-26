@@ -29,7 +29,7 @@ def _by_login(org: str) -> list[RepoConfig]:
 def login_repositories(org: str) -> dict[str, str]:
     """code namespace -> its repository (`owner/name`), for each entry of `org` whose
     history names its authors by login (`_by_login`)."""
-    return {cfg.namespace: cfg.repo for cfg in _by_login(org)}
+    return {cfg.namespace: cfg.remote_repo for cfg in _by_login(org)}
 
 
 def citation_repositories(org: str) -> dict[str, str]:
