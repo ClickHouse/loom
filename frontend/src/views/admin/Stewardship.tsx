@@ -339,6 +339,12 @@ export function StewardshipPanel() {
           </span>
         </div>
       )}
+      {mine && (
+        <p className="m-0 text-sm text-text-muted">
+          Mine shows items assigned to you directly or as the backup owner. Group membership alone doesn’t add items
+          here.
+        </p>
+      )}
       {gone && (
         <p className="m-0 text-sm text-text-muted" role="status">
           {GONE}
@@ -421,8 +427,17 @@ export function StewardshipPanel() {
                           <div className="break-all">
                             {item.steward ? stewardName(item.steward) : <span className="text-text-muted">—</span>}
                           </div>
-                          {!!item.responsible && item.responsible !== item.steward && (
-                            <div className="text-xs text-text-muted">falls to {stewardName(item.responsible)}</div>
+                          {item.steward?.startsWith("group:") ? (
+                            <div className="break-words text-xs text-text-muted">
+                              {item.responsible
+                                ? `Only ${stewardName(item.responsible)} sees this under Mine.`
+                                : "No one sees this under Mine."}
+                            </div>
+                          ) : (
+                            !!item.responsible &&
+                            item.responsible !== item.steward && (
+                              <div className="text-xs text-text-muted">falls to {stewardName(item.responsible)}</div>
+                            )
                           )}
                         </div>
                       ),

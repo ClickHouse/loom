@@ -533,7 +533,7 @@ describe("acting on an opened report", () => {
           vi.mocked(listCorrections).mockResolvedValue({
             items: [correction({ state: "closed", result: "awaiting_review", plan_state: "awaiting_review" })],
           }),
-        "Correction · Plan ready, Awaiting review",
+        "Correction · Awaiting review",
       ],
       [
         () => vi.mocked(listCorrections).mockRejectedValue(refused(503, "BACKEND_UNAVAILABLE", "the store is down")),

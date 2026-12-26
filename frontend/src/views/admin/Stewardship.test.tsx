@@ -301,6 +301,7 @@ describe("the Stewardship tab", () => {
     expect(within(rows[0]).getByText("falls to lead@example.com")).toBeVisible();
     // A group by its id, and the agent when the row has one.
     expect(within(rows[1]).getByText("group ops")).toBeVisible();
+    expect(within(rows[1]).getByText("Only lead@example.com sees this under Mine.")).toBeVisible();
     expect(within(rows[1]).getByText("support")).toBeVisible();
     // A missing item says so in place of a state.
     expect(within(rows[2]).getByText("Item unavailable")).toBeVisible();
@@ -346,6 +347,18 @@ describe("the Stewardship tab", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("shows when a group has no personal review assignment", async () => {
+    seed("writer");
+    vi.mocked(listStewardship).mockResolvedValue({
+      ...LIST,
+      fallback_steward: "",
+      items: [item("roster", { steward: "group:ops", responsible: "" })],
+    });
+    render(<StewardshipPanel />);
+    const table = await screen.findByRole("table", { name: "Owners & review dates" });
+    expect(within(table).getByText("No one sees this under Mine.")).toBeVisible();
+  });
+
   // Fails when a filter runs in the browser over the listed rows instead of on the server.
   it("sends Mine and Problems only to the server, and says when nothing matches", async () => {
     seed("writer");
@@ -358,6 +371,7 @@ describe("the Stewardship tab", () => {
     await waitFor(() => expect(listStewardship).toHaveBeenCalledTimes(2));
     expect(vi.mocked(listStewardship).mock.calls[1][1]).toMatchObject({ mine: true, problemsOnly: false });
     expect(mine).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText(/Group membership alone/)).toHaveTextContent("backup owner");
     // Items exist, none match: not the empty state.
     expect(await screen.findByRole("button", { name: "Clear filters" })).toBeVisible();
     expect(screen.queryByText("No review owners yet")).toBeNull();
