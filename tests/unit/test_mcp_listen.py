@@ -25,7 +25,13 @@ from fastapi.testclient import TestClient
 import server.auth.revocation as rev
 import server.transport.mcp as mcp
 from server.auth import consent, login, scim
-from server.auth.jwt import TokenError, mint_token, verify_token
+from server.auth.jwt import (
+    RevocationUnavailable,
+    TokenError,
+    mint_token,
+    refusal_now,
+    verify_token,
+)
 from server.code.domain.scope import current_code_scope, set_code_scope
 from server.core import admission
 from server.core.hashing import sha256_value
@@ -468,18 +474,46 @@ def test_a_listing_read_across_a_toolset_change_is_not_shared_under_the_old_tool
 # ---------------------------------------------------------------- the token
 
 
-def test_the_stream_ends_once_its_token_would_be_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_stream_ends_once_its_token_would_be_refused_and_counts_the_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """By the checks verification runs (`jwt._check_still_held`): expired, revoked by its
+    id or in its org, or unjudgeable with the revocation list unloaded (fail closed). Each
+    end counts its refusal under the reason a request would get."""
+    counted: list[str] = []
+
+    def record(error: TokenError, *, transport: str) -> None:
+        counted.append(error.reason)
+
+    monkeypatch.setattr(mcp_listen, "record_auth_refusal", record)
     held = principal("viewer", token_id="tok-1", issued_at=1, expires_at=None)
-    assert not token_ended(None) and not token_ended(held)
+    assert not token_ended(None) and not token_ended(held) and counted == []
     assert token_ended(principal("viewer", token_id="tok-1", issued_at=1, expires_at=1))
-    monkeypatch.setattr(rev, "_revoked_jtis", frozenset({"tok-1"}))
-    monkeypatch.setattr(rev, "_revoked_folded", frozenset({"tok-1"}))
-    assert token_ended(held)
+    for revoked in ("tok-1", rev.in_org_key("acme", "sa:viewer")):
+        monkeypatch.setattr(rev, "_revoked_jtis", frozenset({revoked}))
+        assert token_ended(held)
     monkeypatch.setattr(rev, "_revoked_jtis", frozenset())
-    monkeypatch.setattr(rev, "_revoked_folded", frozenset())
     assert not token_ended(held)
     monkeypatch.setattr(rev, "_loaded", False)
     assert token_ended(held)
+    assert counted == ["expired", "revoked", "revoked", "unavailable"]
+
+
+def test_an_unread_revocation_list_is_a_delegation_tokens_own_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """As at verification, so it counts in `loom.auth.delegation` too."""
+    monkeypatch.setattr(rev, "_loaded", False)
+    for act, own in (("sa:helper", True), ("", False)):
+        refused = refusal_now(principal("viewer", token_id="tok-1", issued_at=1, act=act))
+        assert isinstance(refused, RevocationUnavailable) and refused.delegation is own
+
+
+def test_an_end_users_token_is_refused_rather_than_judged_by_its_bare_subject() -> None:
+    """Its revocation is keyed by its org (`<org>/user:<id>`), which the bare subject does
+    not name, so it is never judged as held."""
+    end_user = principal(subject="user:ana", service_account=False, token_id="tok-1")
+    assert token_ended(end_user)
 
 
 @pytest.mark.parametrize("role", ["org_admin", "viewer"])

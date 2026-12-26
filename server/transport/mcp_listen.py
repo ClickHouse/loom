@@ -26,7 +26,7 @@ from fastapi import Request, Response
 from fastapi.responses import JSONResponse
 from starlette.responses import StreamingResponse
 
-from server.auth.jwt import TokenError, check_admitted, no_longer_holds
+from server.auth.jwt import TokenError, check_admitted, refusal_now
 from server.core import admission, tenant_slots
 from server.core.errors import LoomServerError
 from server.core.hashing import sha256_value
@@ -163,10 +163,14 @@ async def listing_digest(
 
 
 def token_ended(auth: Any) -> bool:
-    """Whether the stream's token would be refused now (`jwt.no_longer_holds`): expired,
+    """Whether the stream's token would be refused now (`jwt.refusal_now`): expired,
     revoked, or unjudgeable because the revocation list is not loaded or is stale (fail
-    closed). A request with no token has none to end."""
-    return auth is not None and no_longer_holds(auth)
+    closed). That refusal is counted in `loom.auth.refusals`, as a request's is. A request
+    with no token has none to end."""
+    refused = refusal_now(auth) if auth is not None else None
+    if refused is not None:
+        record_auth_refusal(refused, transport="mcp")
+    return refused is not None
 
 
 def token_watch(
@@ -176,7 +180,7 @@ def token_watch(
     expiry and the revocation list (`token_ended`), and each `RECHECK_S` also by the state
     its verification read past the token (`jwt.check_admitted`): its person no longer
     provisioned, or the delegation it reads under no longer held. That state unread ends it
-    too (fail closed). Such a refusal is counted in `loom.auth.refusals`, as a request's is."""
+    too (fail closed). Either refusal is counted in `loom.auth.refusals`, as a request's is."""
     read_at = clock()
 
     async def ended() -> bool:

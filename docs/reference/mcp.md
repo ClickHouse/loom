@@ -303,8 +303,9 @@ error `-32602`. The answer is a `text/event-stream`:
    the token has expired, is revoked, or cannot be judged because the revocation list is
    not loaded or is stale. Once a minute the stream also reads again what verification
    reads beside the token, and ends when the person is no longer provisioned, the
-   delegation a bot reads under no longer holds, or that state cannot be read, counting
-   that refusal in `loom.auth.refusals` as a request's.
+   delegation a bot reads under no longer holds, or that state cannot be read. A stream
+   that one of these ends counts the refusal in `loom.auth.refusals` under the reason a
+   request would get.
 
 A stream holds one of the process's held slots and one of its org's until its last
 frame; with either pool full the request is HTTP 429 with `Retry-After` and error

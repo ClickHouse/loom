@@ -292,7 +292,7 @@ class AuthorizationClaims:
     # (`verify_token`).
     bot_flags: BotFlags = NO_FLAGS
     # A `read_only` token whose `roles` claim names org_admin, which `roles` holds at viewer:
-    # `no_longer_holds` checks the role was kept, as verification does on the claim. False on
+    # `refusal_now` checks the role was kept, as verification does on the claim. False on
     # every other token, whose `roles` names the role itself.
     org_admin_at_viewer: bool = False
     # A delegation token's bot (`act.sub`, `sa:<bot>`), which reads as the person in
@@ -682,11 +682,6 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
     refused = subject_refusal(sub) if isinstance(sub, str) else BLANK_SUBJECT
     if refused:
         raise TokenError(f"claim 'sub': {refused}")
-    try:
-        _check_not_revoked(decoded)
-    except RevocationUnavailable as e:
-        e.delegation = "act" in decoded
-        raise
 
     roles: list[Role] = []
     for name in _str_list(decoded, "roles"):
@@ -699,10 +694,7 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
     org = decoded.get("org", "")
     if not isinstance(org, str):
         raise TokenError("claim 'org' must be a string")
-    if Role.ORG_ADMIN in roles and org not in ("", "*"):
-        _check_org_admin_kept(decoded, org)
-    _check_org_scim(decoded, org)
-    _check_revoked_in_org(decoded, org)
+    _check_still_held(decoded, org, org_admin=Role.ORG_ADMIN in roles, delegation="act" in decoded)
     act, delegation_id, delegation_group = _delegation_claims(decoded)
     aud_principal = _aud_principal_claim(decoded)
     exp = decoded.get("exp")
@@ -1008,7 +1000,7 @@ async def check_admitted(auth: AuthorizationClaims, *, org: str | None = None) -
     actively provisioned (`scim.refuses_auth`, in ``org`` for a token of no one org), it
     carries flags this build cannot enforce (`bot_flags.check_enforced`), or the delegation
     it reads under no longer holds (`consent.verify`). AuthUnavailable when that state
-    cannot be read. For an answer that outlives its request too, beside `no_longer_holds`."""
+    cannot be read. For an answer that outlives its request too, beside `refusal_now`."""
     from server.auth import login, scim
 
     try:
@@ -1265,16 +1257,39 @@ def _check_revoked_in_org(decoded: dict[str, Any], org: str) -> None:
         )
 
 
-def no_longer_holds(auth: AuthorizationClaims) -> bool:
-    """Whether a token verified earlier would be refused now: past its `exp`, or revoked
-    as verification judges it, by its id, its sign-in session, its holders or its org. A
+def _check_still_held(
+    decoded: dict[str, Any], org: str, *, org_admin: bool, delegation: bool
+) -> None:
+    """Refuse a token revoked since its mint, as verification and `refusal_now` both judge
+    it: by its id, its sign-in session or its holders (`_check_not_revoked`), its org admin
+    role removed when it claims one (``org_admin``) in a named org, or its holders
+    deprovisioned or revoked in ``org``. A revocation list this process cannot read counts
+    as a ``delegation`` token's own refusal (`AuthUnavailable.delegation`)."""
+    try:
+        _check_not_revoked(decoded)
+    except RevocationUnavailable as e:
+        e.delegation = delegation
+        raise
+    if org_admin and org not in ("", "*"):
+        _check_org_admin_kept(decoded, org)
+    _check_org_scim(decoded, org)
+    _check_revoked_in_org(decoded, org)
+
+
+def refusal_now(auth: AuthorizationClaims) -> TokenError | None:
+    """The refusal a token verified earlier would get now, or None while it still holds:
+    past its `exp`, or revoked as verification judges it (`_check_still_held`), where a
     revocation list that is not loaded or is stale refuses, as it does there. For an
-    answer that outlives the request that verified its token, an MCP listen stream: an
-    end user's token, which MCP refuses, is not judged here. It reads no store, so the
-    state verification reads past the token, the person's provisioning and a delegation,
-    is `check_admitted`'s."""
+    answer that outlives the request that verified its token, an MCP listen stream. An end
+    user's token, whose revocation is keyed by its org (`_verify_end_user`), is refused
+    rather than judged by another key. It reads no store, so the state verification reads
+    past the token, the person's provisioning and a delegation, is `check_admitted`'s."""
+    from server.core.principals import USER
+
+    if auth.subject.startswith(USER):
+        return TokenError("an end user's token is judged only at its request")
     if auth.expires_at is not None and time.time() >= auth.expires_at:
-        return True
+        return TokenError("token expired", reason="expired")
     claims: dict[str, Any] = {
         "jti": auth.token_id,
         "sid": auth.session_id,
@@ -1285,16 +1300,12 @@ def no_longer_holds(auth: AuthorizationClaims) -> bool:
         "parent_iats": list(auth.parent_iats),
         "creator": auth.creator,
     }
+    org_admin = Role.ORG_ADMIN in auth.roles or auth.org_admin_at_viewer
     try:
-        _check_not_revoked(claims)
-        org_admin = Role.ORG_ADMIN in auth.roles or auth.org_admin_at_viewer
-        if org_admin and auth.org not in ("", "*"):
-            _check_org_admin_kept(claims, auth.org)
-        _check_org_scim(claims, auth.org)
-        _check_revoked_in_org(claims, auth.org)
-    except TokenError:
-        return True
-    return False
+        _check_still_held(claims, auth.org, org_admin=org_admin, delegation=bool(auth.act))
+    except TokenError as e:  # AuthUnavailable is one: an unread revocation list refuses
+        return e
+    return None
 
 
 def _bool_claim(decoded: dict[str, Any], claim: str) -> bool:
