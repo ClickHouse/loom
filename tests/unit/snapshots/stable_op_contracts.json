@@ -445,6 +445,8 @@
      "enum": [
       "meeting",
       "chat",
+      "email",
+      "issue",
       "document",
       "recorded"
      ],
@@ -37821,6 +37823,8 @@
      "enum": [
       "meeting",
       "chat",
+      "email",
+      "issue",
       "document",
       "recorded"
      ],
@@ -39940,6 +39944,8 @@
      "enum": [
       "meeting",
       "chat",
+      "email",
+      "issue",
       "document",
       "recorded"
      ],
