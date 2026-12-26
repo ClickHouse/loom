@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from server.core.ch import sequential_reads_active
 from server.memory.app import blacklist_sweep as bs
 
 
@@ -50,7 +51,7 @@ async def test_sweep_tombstones_matches_through_the_cascade_and_records_drops(mo
     async def fake_cascade(
         org, ids, *, when, namespace, update=None, ch=None, skip=None, strong=False
     ):
-        assert strong, "a pass after a refused commit reads what that commit judged"
+        assert strong, "the text judged again is the current one"
         # One call per namespace: a restored namespace keeps the memory ids.
         calls.setdefault("ids", []).extend((namespace, mid) for mid in ids)
         calls["override"] = update(row) if update else {}
@@ -232,6 +233,44 @@ async def test_a_failure_over_matches_the_caller_cannot_read_answers_as_no_match
     assert await _sweep([_HIDDEN]) == await _sweep([]) == bs.SweepResult("p", 0, 0, False)
     with pytest.raises(GovernanceOutboxUnavailable):
         await _sweep([_SERVED])
+
+
+@pytest.mark.parametrize("pattern_type", ["substring", "regex"])
+async def test_a_row_rewritten_since_the_match_stays(monkeypatch, pattern_type: str) -> None:
+    """Fails when, on ClickHouse alone, a sweep tombstones a row for a text its writer has
+    replaced since the match, or matches with a read a lagging replica may answer."""
+    texts = {"m1": '"the secret"', "m2": '"nothing to hide"'}
+    sequential: list[bool] = []
+
+    class _Matched(_CH):
+        async def query_all(self, sql: str, params: dict[str, Any] | None = None):
+            sequential.append(sequential_reads_active())
+            return await super().query_all(sql, params)
+
+    async def fake_cascade(
+        org, ids, *, when, namespace, update=None, ch=None, skip=None, strong=False
+    ):
+        heads = [SimpleNamespace(memory_id=mid, value_text=texts[mid]) for mid in ids]
+        return [{"memory_id": h.memory_id, "version": 7} for h in heads if not skip(h)]
+
+    async def fake_announce(_changes):
+        return None
+
+    monkeypatch.setattr("server.memory.store.tombstone_cascade_by_ids", fake_cascade)
+    monkeypatch.setattr("server.memory.app.webhooks.announce", fake_announce)
+    monkeypatch.setattr("server.memory.app.drops.record_drop", lambda *_a, **_k: None)
+    ch = _Matched([{"memory_id": mid, "namespace": "a", "served": 1} for mid in texts])
+    res = await bs.sweep_pattern(
+        org="o",
+        namespace="a",
+        pattern_id="p1",
+        pattern="secret",
+        pattern_type=pattern_type,
+        scope="namespace",
+        ch=ch,
+    )
+    assert (res.matched, res.tombstoned, res.error) == (2, 1, "")
+    assert sequential == [True]
 
 
 async def test_sweep_reports_truncation_and_a_failed_regex(monkeypatch) -> None:
