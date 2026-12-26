@@ -257,6 +257,11 @@ class ValidationError(LoomServerError):
     `knowledge.suites.decision_sample` answers it for a `draw` with `reason` `window` for an
     item-time window that is empty or wider than 366 days, and `unknown_source` with
     `source` for a source name the namespace does not hold; nothing was written.
+    `knowledge.suites.decision_label` answers it with `reason` `invalid_labels` and the
+    problems in `lines` for decisions whose spans or pointers do not fit the item's set,
+    or whose `revisions` name no revision of an item they are read from, and
+    `review_in_queue` for a label of a sampled decision, which `decision.review`
+    reviews.
     `live.query` answers it with `reason` `limit_exceeded`, `setting`
     `live_query_max_calls` and `limit` for a request with more calls than that setting
     allows; nothing was run. A page read of a `live.query` handle answers it with `reason`
@@ -1000,6 +1005,10 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     table, in a namespace with a field of such a class: they mask no value. A search's
     `facets` condition, and a facets dataset's `where`, answer it, with `field`, for a
     facet field of such a class: the items a filter keeps would confirm its value.
+    `knowledge.suites.decision_label` answers it with `reason: person_required` to a
+    credential with no person behind it, and with `reason: not_assigned` for an item the
+    caller holds no claim on, no longer reads, or holds to do something else with (a
+    label of a set held to adjudicate, or the reverse).
     """
 
     code = "AUTH_INSUFFICIENT"
@@ -1416,6 +1425,16 @@ class PreconditionFailedError(LoomServerError):
     its documents back. Nothing was written.
     `knowledge.suites.decision_sample` answers a `draw` with `reason: "task_open"` and the
     open task's `task_id` while the namespace has an open task: close it first.
+    `knowledge.suites.decision_label` answers it with `reason: "task_closed"` for an
+    action other than `list` while the namespace has no open task, or naming a closed
+    one; `"item_changed"` for a label of an item whose document changed after it was
+    labelled, or, with each pinned revision by item in `revisions`, of an item the label
+    is read from that is pinned at another revision than the one it was read at;
+    `"stale"`, with the current `label_version`, for an `if_version` of another version;
+    `"both_labelled"` for a label that would replace one once the item's other label is
+    in; `"not_disputed"` for an adjudication of an item whose labels agree; and
+    `"not_seated"` for a label or adjudication by a holder of the set past the seats it
+    needs, whose claim earlier claims outrank.
     Any other op that answers it names the precondition in its own description, and the
     message says which one failed."""
 
@@ -2017,7 +2036,10 @@ class ErasureRunningError(LoomServerError):
     report or a correction is refused the same way while an erasure that reaches the row,
     its namespace's or one of the people it names, is unfinished or finished after the
     request began, and a live source's add, rotate or remove while an erasure of its
-    namespace is."""
+    namespace is. `knowledge.suites.decision_label` answers it while an erasure of the
+    namespace, of a sampled item's namespace or of the person who drew the items is
+    unfinished or finished after the request began, when the action would pin an item
+    again or mark it drifted: that row copies the item row the erasure may have taken."""
 
     code = "ERASURE_RUNNING"
     status_code = 409

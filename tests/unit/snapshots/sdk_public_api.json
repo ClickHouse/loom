@@ -1707,6 +1707,10 @@
               "body",
               "options"
             ],
+            "suites_decision_label": [
+              "body",
+              "options"
+            ],
             "suites_decision_sample": [
               "body",
               "options"
