@@ -63,7 +63,7 @@ def _screened(text: str) -> screening.Screened:
 
 def _entry(i: int, text: str, hidden: Any = None) -> ingest_lane._ToWrite:
     p = SimpleNamespace(
-        i=i,
+        place=i,
         uri=f"wiki/{i}",
         address=f"s-1/{i}",
         text=text,
@@ -192,7 +192,7 @@ def test_an_entry_past_the_deadline_answers_not_attempted_with_every_later_one(
     batch["outcomes"] = {"late": "defer"}
     lane = _Lane()
     out = _run(batch, lane, [_entry(0, "a"), _entry(1, "late"), _entry(2, "c")])
-    assert [w.p.i for w in out] == [0]
+    assert [w.p.place for w in out] == [0]
     assert lane.deferred == [1] and lane.failed == []
 
 
@@ -209,7 +209,7 @@ def test_a_fetch_that_fails_ends_the_batch_at_its_entry(batch: dict[str, Any]) -
     batch["outcomes"] = {"b": RuntimeError("broken")}
     lane = _Lane()
     out = _run(batch, lane, [_entry(0, "a"), _entry(1, "b"), _entry(2, "c")])
-    assert [w.p.i for w in out] == [0]
+    assert [w.p.place for w in out] == [0]
     assert [i for i, _ in lane.failed] == [1]
 
 
@@ -222,7 +222,7 @@ def test_the_entries_after_the_batch_is_cut_stop_fetching(
     batch["outcomes"] = {"b": cut, "c": "hang"}
     lane = _Lane()
     out = _run(batch, lane, [_entry(0, "a"), _entry(1, "b"), _entry(2, "c")])
-    assert [w.p.i for w in out] == [0]
+    assert [w.p.place for w in out] == [0]
     assert batch["cancelled"] == ["c"]
 
 
@@ -237,7 +237,7 @@ def test_a_secret_in_a_quoted_page_is_masked_where_the_policy_refuses(
     batch["page"] = f"deploy with {SECRET}"
     lane = _Lane()
     out = _run(batch, lane, [_entry(0, "a"), _entry(1, "b"), _entry(2, "c")])
-    assert [w.p.i for w in out] == [0, 1, 2] and lane.failed == []
+    assert [w.p.place for w in out] == [0, 1, 2] and lane.failed == []
     assert batch["policies"] == ["redact"]
     for w in out[:2]:
         assert w.stored is not None and SECRET not in w.screen.content
@@ -255,7 +255,7 @@ def test_a_page_the_keep_out_holds_is_left_out_of_its_entry_alone(
     batch["erased"] = {"s-1/1"}
     lane = _Lane()
     out = _run(batch, lane, [_entry(0, "plain"), _entry(1, "names"), _entry(2, "clean")])
-    assert [w.p.i for w in out] == [0, 1, 2] and lane.results == {} and lane.admitted == []
+    assert [w.p.place for w in out] == [0, 1, 2] and lane.results == {} and lane.admitted == []
     names, clean = out[1:]
     assert names.stored is None and names.screen is names.seen
     assert names.unfurled is not None and names.unfurled.sections == ()
@@ -287,7 +287,7 @@ def test_a_failed_screen_ends_the_batch_at_its_first_entry_that_quotes(
     batch["screen_error"] = LoomServerError("screen failed")
     lane = _Lane()
     out = _run(batch, lane, [_entry(0, "a"), _entry(1, "b"), _entry(2, "c")])
-    assert [w.p.i for w in out] == [0]
+    assert [w.p.place for w in out] == [0]
     assert [i for i, _ in lane.failed] == [1]
 
 

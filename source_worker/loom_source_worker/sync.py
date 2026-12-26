@@ -1856,7 +1856,7 @@ class _Turn(_Paced):
         present = {held for held in sorted(unnamed) if await self._not_gone(reader, held)}
         searched = set(present)
         await self._ask_moves(mover, kept, present)
-        unnamed -= searched - present
+        unnamed.difference_update(searched - present)
 
     async def _ask_moves(
         self, mover: FollowsMoves, asked: list[tuple[str, str]], wanted: set[str]
@@ -1899,7 +1899,7 @@ class _Turn(_Paced):
                 raise _Spent
             await self._step()
             with self._bound():
-                unnamed -= await confirms.still_held(batch, deadline=self._deadline)
+                unnamed.difference_update(await confirms.still_held(batch, deadline=self._deadline))
 
     async def _not_gone(self, reader: SourceReader, document_id: str) -> bool:
         """Whether the upstream may still have the document at `document_id`: its reader
@@ -2165,8 +2165,8 @@ class _Turn(_Paced):
     async def _put_one(self, one: _Upload) -> None:
         """Send `one` by put and count its answer."""
         try:
-            # The bound above measured the document alone: the put carries no
-            # rate-limit answer (`_exchange`).
+            # No rate-limit answer rides on a put (`_exchange`): where `_put` measured
+            # the put's JSON against a bound, it measured the document alone.
             answer = await self._exchange(self._loom.put, {**self._scope(), **one.entry})
         except LoomError as e:
             if not self._count_refused(e):

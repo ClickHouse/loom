@@ -1392,9 +1392,9 @@ class KnowledgeSourceWorkerPutOutput(BaseModel):
 
 
 BATCH_ENTRIES_MAX = 500  # not a setting: the put_batch op's wire contract
-# Bytes of text, inflated or extracted, the entries of one put_batch hold at most: eight
-# texts at the live bound. A gzip payload inflates far past its size, and a call holds
-# every text until its one write.
+# Bytes of text, inflated or extracted, one put_batch reads at most, an entry's answered
+# without a write included: eight texts at the live bound. A gzip payload inflates far
+# past its size, and a call holds every text it writes until its one write.
 BATCH_TEXT_BYTES_MAX = 32_000_000  # not a setting: the put_batch op's wire contract
 # Documents of a type the extractor converts that one put_batch carries at most: bounds
 # the extraction one call waits for.

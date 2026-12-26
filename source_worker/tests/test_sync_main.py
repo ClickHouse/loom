@@ -652,8 +652,8 @@ class _Lanes(_Sources):
 
 
 async def test_turn_concurrency_runs_lanes() -> None:
-    """Fails when a worker with three turns at once runs them one after another, when
-    two lanes claim the same source, or when a stop leaves a lane running."""
+    """Fails when a worker with three turns at once runs them one after another, when a
+    lane commits under another lane's claim, or when a stop leaves a lane running."""
     backend = _backend()
     loom = _Lanes(backend.digests[0])
     waits: list[float] = []

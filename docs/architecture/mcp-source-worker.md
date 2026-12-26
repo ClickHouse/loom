@@ -53,8 +53,14 @@ contract between the two. Running the worker is in its
   `batch_entries` to a server whose claim answer lists `put_batch`, and by put to any
   other ([the engine's turn](source-mapping.md#the-engines-turn)).
   `source_worker/loom_source_worker/sync_main.py` runs it as the `loom-source-sync`
-  service, whose binary is upgraded before its settings file names `batch_entries`
-  ([upgrades](../operations/upgrades.md#source-worker-settings)).
+  service, up to `turn_concurrency` turns at once, each for a source of its own. Its
+  binary is upgraded before its settings file names `batch_entries` or sets
+  `documents_per_turn` above 1,000
+  ([upgrades](../operations/upgrades.md#source-worker-settings)), or names
+  `turn_concurrency`; a table reader walks its table newest first and writes a
+  checkpoint the release before does not read, so every worker that syncs a table
+  source is upgraded together
+  ([table walks and turns at once](../operations/upgrades.md#table-walks-and-turns-at-once-in-source-workers)).
 
 ## Invariants
 
