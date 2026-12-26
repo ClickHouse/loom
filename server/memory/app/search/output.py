@@ -649,6 +649,19 @@ def _kinds_first(
     return serve_kinds_first(hits, tags, keeps_served_place)
 
 
+async def _current_hits(
+    input: MemorySearchInput,
+    hits: list[_MemorySearchHit],
+    caller: settled_first.Caller | None,
+    *,
+    replacing_name: bool = False,
+) -> list[_MemorySearchHit]:
+    await flag_upstream(input, hits, move=True)
+    checked = await attach_search_guidance(input, hits, replacing_name=replacing_name)
+    mark_not_current(checked, caller)
+    return checked
+
+
 async def _select_served_hits(
     ctx: SearchContext, run: _SearchRun, final_hits: list[_MemorySearchHit]
 ) -> tuple[list[_MemorySearchHit], bool, list[_MemorySearchHit]]:
@@ -676,17 +689,19 @@ async def _select_served_hits(
     # and moved the same way.
     merged = input._merged_into_parent
     caller = await settled_first.caller_of(input)
+    # A key match can be rejected on the head read. Count only the
+    # surviving rows against the session cap when filling its place.
+    named = ctx.actual_work.get("identifier_pinned") and any(
+        h.score_components.get("named_match") for h in window
+    )
     rows = (
         []
-        if merged or ctx.chronological_intent
+        if merged or ctx.chronological_intent or named
         else await settled_first.rising(ctx, run, window, caller)
     )
-    hits = settled_first.beside(window, rows)
-    await flag_upstream(input, hits, move=True)
-    hits = await attach_search_guidance(input, hits)
+    hits = await _current_hits(input, settled_first.beside(window, rows), caller)
     kept = {id(h) for h in hits}
     dropped = any(id(h) not in kept for h in window)
-    mark_not_current(hits, caller)
     cut: list[_MemorySearchHit] = []
     if not merged:
         hits, vacancies = settled_first.check_names(ctx, run, window, rows, hits)
@@ -694,7 +709,16 @@ async def _select_served_hits(
         if ctx.chronological_intent:
             code_change.spend_marks(hits)
         else:
-            hits, rows = settled_first.put_back(input, hits, rows, vacancies=vacancies)
+            if named:
+                rows = await settled_first.rising(ctx, run, hits, caller, vacancies=vacancies)
+                if rows:
+                    checked = await _current_hits(input, rows, caller, replacing_name=True)
+                    hits, more = settled_first.check_names(
+                        ctx, run, hits, rows, settled_first.beside(hits, checked)
+                    )
+                    vacancies += more
+                    dropped = dropped or more > 0
+            hits, rows = settled_first.put_back(ctx, hits, rows, vacancies=vacancies)
             hits = move_stale(hits, input)
             if rows:
                 hits, cut = settled_first.cut_back(ctx, hits, len(window), rows)

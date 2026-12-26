@@ -599,7 +599,7 @@ def parse_handle(handle: str) -> tuple[str, int] | None:
 
 # Keep the insert off the search path. An agent can follow a handle before
 # the insert buffer flushes. Only a missing page pays for the short wait.
-_PAGE_RETRY_DELAYS = (0.05, 0.15, 0.3, 0.55)
+_PAGE_RETRY_DELAYS = (0.05, 0.15, 0.3, 0.55, 0.4)
 PARK_INSERT_SETTINGS: dict[str, int] = {"async_insert": 1, "wait_for_async_insert": 0}
 
 
