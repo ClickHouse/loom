@@ -14,7 +14,7 @@ export const VEGA_LITE_V5 = "https://vega.github.io/schema/vega-lite/v5.json";
 // The most values one spec may hold, and the longest title or axis title it may carry.
 const MAX_VALUES = 10_000;
 const MAX_TITLE = 200;
-// A number written as text, as the server accepts one for y.
+// A number written as text, as the server parses one for y, or for x on a number scale.
 const NUMERIC = /^[-+]?(\d+(\.\d*)?|\.\d+)([eE][-+]?\d+)?$/;
 
 type Scalar = string | number | boolean | null;
@@ -100,14 +100,18 @@ function xyAxes(e: Plain, mark: ChartMark): Axes | null {
   return { xTitle: x.title, yTitle: y.title, colorTitle: color?.title ?? null, xType: x.type };
 }
 
-/** The one format a spec may name: y parsed as a number. */
-function parsesY(format: unknown): boolean {
-  const parse = only(format, ["parse"])?.parse;
-  return only(parse, ["y"])?.y === "number";
+/** The fields `format` parses as numbers, as the server writes it: y, x on a number scale,
+ *  or both; [] for no format, null for any other. */
+function numberFields(format: unknown, xType: XType): string[] | null {
+  if (format === undefined) return [];
+  const parse = only(only(format, ["parse"])?.parse, xType === "quantitative" ? ["x", "y"] : ["y"]);
+  if (!parse) return null;
+  const fields = Object.keys(parse);
+  return fields.length > 0 && fields.every((f) => parse[f] === "number") ? fields : null;
 }
 
 /** A y value as a number, null for a gap, undefined when it is no number: text reads as one
- *  only under the parse rule, written as the server accepts one. */
+ *  only when the format parses y, written as the server accepts one. */
 function yOf(v: Scalar, parse: boolean): number | null | undefined {
   if (v === null || typeof v === "number") return v;
   if (typeof v !== "string" || !parse || !NUMERIC.test(v)) return undefined;
@@ -125,11 +129,12 @@ export function chartModel(spec: unknown): ChartModel | null {
   if (!isChartMark(mark)) return null;
   const data = only(s.data, ["values", "format"]);
   if (!data || !Array.isArray(data.values) || data.values.length > MAX_VALUES) return null;
-  const parse = data.format !== undefined;
-  if (parse && !parsesY(data.format)) return null;
   const encoding = only(s.encoding, ["x", "y", "color", "xOffset", "theta"]);
   const axes = encoding && (mark === "arc" ? pieAxes(encoding) : xyAxes(encoding, mark));
   if (!axes) return null;
+  const parsed = numberFields(data.format, axes.xType);
+  if (!parsed) return null;
+  const parse = parsed.includes("y");
   const rows: ChartRow[] = [];
   const series = new Set<string>();
   for (const value of data.values) {

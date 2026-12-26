@@ -36,9 +36,13 @@ function specOf(
             ...(mark === "bar" && { xOffset: { field: "color" } }),
           }),
         };
-  const data = values.some((v) => typeof v.y === "string")
-    ? { values, format: { parse: { y: "number" } } }
-    : { values };
+  // y, and x on a number scale, parsed as numbers when any of its values is text.
+  const text = (k: "x" | "y") => values.some((v) => typeof v[k] === "string");
+  const parse = {
+    ...(xType === "quantitative" && mark !== "arc" && text("x") && { x: "number" }),
+    ...(text("y") && { y: "number" }),
+  };
+  const data = Object.keys(parse).length > 0 ? { values, format: { parse } } : { values };
   return { $schema: VEGA_LITE_V5, title: "Escalations by month", data, mark: { type: mark }, encoding };
 }
 
@@ -258,6 +262,14 @@ describe("each mark", () => {
     expect(model?.rows.map((r) => r.y)).toEqual([12.5, -3, null]);
     expect(model?.rows.map((r) => r.yText)).toEqual(["12.50", "-3", ""]);
   });
+
+  it("parses x on a number scale written as text under the spec's parse rule", () => {
+    const years = ["2020", "2021", "2022"].map((x, i) => ({ x, y: i + 1 }));
+    const spec = specOf("line", years, { xType: "quantitative", x: "year" });
+    expect(spec.data).toMatchObject({ format: { parse: { x: "number" } } });
+    draw(spec);
+    expect(tickTexts("x")).toEqual(["2020", "2021", "2022"]);
+  });
 });
 
 describe("its axes", () => {
@@ -408,6 +420,15 @@ describe("a spec outside the server's shape", () => {
     ],
     ["a date parse", () => ({ ...base(), data: { values: [{ x: "a", y: "1" }], format: { parse: { y: "date" } } } })],
     ["text y with no parse rule", () => ({ ...base(), data: { values: [{ x: "a", y: "12" }] } })],
+    [
+      "text y under an x parse",
+      () => ({ ...base(), data: { values: [{ x: "a", y: "12" }], format: { parse: { x: "number" } } } }),
+    ],
+    [
+      "an x parse on a bar's bands",
+      () => ({ ...base(), data: { values: [{ x: "1", y: 12 }], format: { parse: { x: "number" } } } }),
+    ],
+    ["an empty parse", () => ({ ...base(), data: { values: [{ x: "a", y: 12 }], format: { parse: {} } } })],
     ["a y that is no number", () => specOf("bar", [{ x: "a", y: "twelve" }])],
     ["a negative slice", () => specOf("arc", [{ x: "a", y: -1 }])],
     ["no spec at all", () => null],
