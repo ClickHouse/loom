@@ -279,3 +279,164 @@ def test_code_budget_keeps_the_transport_reply_intact_for_reuse():
         == wire
         == json.dumps(reply, ensure_ascii=False, separators=(",", ":"))
     )
+
+
+def _file_preview(**changes):
+    return {
+        "results": [
+            {
+                "path": "src/" + file,
+                "symbol": name,
+                "kind": "function",
+                "via": "both",
+                "start_line": 2,
+                "end_line": 5,
+                "body": "2\tdef " + name + "():\n",
+                "granularity": "preview",
+                "elided": False,
+                "next": "code.read expected_commit=" + "a" * 40,
+            }
+            for file, name in (("messages.py", "put"), ("cli.py", "main"), ("store.py", "put"))
+        ],
+        "as_of": {"status": "fresh", "commit": "a" * 40},
+        "retrieval_risk": "low",
+        "trace_run_id": "preview",
+        "note": 'Preview omits results. Use bodies="auto" to page the ranking.',
+        **changes,
+    }
+
+
+@pytest.mark.parametrize(
+    ("target", "query", "indexes"),
+    [
+        ("Which file implements message dispatch?", "message dispatch", [0]),
+        ("What source files define `put`?", "put", [0, 2]),
+    ],
+)
+async def test_file_question_keeps_all_preview_rows_in_one_scoped_request(target, query, indexes):
+    data = _file_preview()
+    agent, calls = harness(data)
+    tools = agent.tools(code_namespace="code-repo", user_id="u", session_id="s")
+    reply = json.loads(
+        await tools.execute("loom_code_lookup", {"kind": "search", "target": target})
+    )
+    assert reply == {
+        "op": "code.search",
+        "request_id": "code-result-123",
+        "scope": {"org": "acme", "namespace": "code-repo"},
+        "data": data,
+        "candidate_result_indexes": indexes,
+    }
+    (call,) = calls
+    path, sent = call
+    assert path == "/v1/code.search"
+    assert (
+        sent.items()
+        >= {
+            "org": "acme",
+            "namespace": "code-repo",
+            "user_id": "u",
+            "session_id": "s",
+            "query": query,
+            "top_k": 8,
+            "bodies": "preview",
+            "include_lessons": False,
+            "annotate": False,
+            "llm_legs": "none",
+            "rerank": "none",
+        }.items()
+    )
+    await agent.close()
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "What does message dispatch do?",
+        "Which files implement message dispatch and why?",
+        "Which files implement message dispatch including callers?",
+        "Which files implement message dispatch plus its documentation?",
+        "Which files implement asynchronous message dispatch?",
+        "Which file defines put? Explain the body.",
+        "Which file defines put. Explain the body",
+        "Which tests define put?",
+        "Which file defines put in this diff?",
+        "Which files implement message dispatch, including tests?",
+        "Which files use put?",
+    ],
+)
+async def test_other_questions_keep_the_ordinary_search_and_result(target):
+    data = _file_preview()
+    agent, calls = harness(data)
+    text = await agent.tools(code_namespace="code-repo").execute(
+        "loom_code_lookup", {"kind": "search", "target": target}
+    )
+    ((_, sent),) = calls
+    assert sent["query"] == target and sent["top_k"] == 3 and "bodies" not in sent
+    assert json.loads(text)["data"] == data
+    assert "candidate_result_indexes" not in text
+    await agent.close()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"retrieval_risk": "high"},
+        {"partial": True},
+        {"degraded": {"code_index": "partial"}},
+        {
+            "note": 'Preview omits results. Use bodies="auto" to page the ranking. Vector indexing is incomplete.'
+        },
+        {"abstain": True},
+        {"as_of": {"status": "stale", "commit": "a" * 40}},
+        {"coverage": {"complete": False}},
+    ],
+)
+async def test_uncertain_file_preview_keeps_warnings_without_suggestions(change):
+    data = _file_preview(**change)
+    agent, calls = harness(data)
+    text = await agent.tools(code_namespace="code-repo").execute(
+        "loom_code_lookup", {"kind": "search", "target": "Which files define put?"}
+    )
+    assert len(calls) == 1 and calls[0][1]["bodies"] == "preview"
+    assert json.loads(text)["data"] == data
+    assert "candidate_result_indexes" not in text
+    await agent.close()
+
+
+async def test_file_preview_requires_an_explicit_code_namespace():
+    agent, calls = harness({})
+    target = "Which file defines Reader?"
+    await agent.tools(code_namespace="-").execute(
+        "loom_code_lookup", {"kind": "search", "target": target}
+    )
+    ((_, sent),) = calls
+    assert sent["query"] == target and "bodies" not in sent
+    await agent.close()
+
+
+async def test_file_candidates_never_displace_evidence_or_outlive_it():
+    data = _file_preview()
+    data["results"][1]["body"] = "2\t# 😀\n"
+    agent, calls = harness(data)
+    plain = fit_code_result(
+        {
+            "op": "code.search",
+            "request_id": "code-result-123",
+            "scope": {"org": "acme", "namespace": "code-repo"},
+            "data": data,
+        },
+        8000,
+    )
+    units = len(plain.encode("utf-16-le")) // 2
+    args = {"kind": "search", "target": "Which files define put?"}
+    for limit in (units, units - 1, 256):
+        tools = agent.tools(code_namespace="code-repo", max_result_chars=limit)
+        text = await tools.execute("loom_code_lookup", args)
+        assert "candidate_result_indexes" not in text
+        if limit == units:
+            assert text == plain
+        else:
+            assert json.loads(text)["client_truncation"]["insufficient"] is True
+    assert len(calls) == 3
+    await agent.close()
