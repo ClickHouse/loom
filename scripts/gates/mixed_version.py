@@ -269,6 +269,10 @@ Then it writes from each build and reads from the other, and checks:
   it serves, N refuses a change of the field with a 503, a 30-second retry and reason
   `rollout_incomplete`, and stores nothing; once it stops, N stores the change (skipped
   where N-1 carries the person grouping migration);
+- a default answer set sent to `namespace.register` on N-1 is named in `ignored_args`
+  and not stored; while N-1 serves, N refuses it with a 503, a 30-second retry and
+  reason `rollout_incomplete`, and serves the namespace with an empty set (skipped where
+  N-1 carries the migration);
 - a report filed through N that cites a schema check's result as evidence
   (`schema_check:<result id>`) is served by N with the reference, and N takes more
   evidence on it; a base build that does not know the reference kind serves the report
@@ -1313,6 +1317,7 @@ class Scenario:
         self.derived_relations_across()
         self.findings_across()
         self.person_grouping_waits_for_the_fleet()
+        self.answer_defaults_across()
         self.check_evidence_across()
         self.review_without_revision_across()
         self.facets_dataset_across()
@@ -5656,6 +5661,42 @@ class Scenario:
             )
         finally:
             base.start()
+
+    def answer_defaults_across(self) -> None:
+        """A default answer set on a mixed fleet, on a namespace of its own so that no
+        other scenario reads its registration. N-1 does not know
+        `assistant_default_namespaces`: its `namespace.register` registers the namespace
+        and names the field in `ignored_args`. While N-1 serves, N refuses a
+        `namespace.register` that sets the field with a 503, a 30-second retry and reason
+        `rollout_incomplete`, before it writes, so N serves the namespace with an empty
+        default set. Skipped where N-1 carries the migration: the fleet is then at it."""
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_namespace_answer_defaults.sql")):
+            print("  skip  default answer set on N-1: N-1 has the column")
+            return
+        scope = {"org": self.org, "namespace": "mixed-answers"}
+        token = mint(self.org, scope["namespace"])
+        register = {
+            **scope,
+            "owner_email": "owner@example.com",
+            "assistant_default_namespaces": ["mixed"],
+        }
+        old = self.call("N-1", "namespace.register", register, token)
+        self.check(
+            "assistant_default_namespaces" in (old.get("ignored_args") or []),
+            "N-1 names a default answer set it does not know in ignored_args",
+        )
+        status, detail = self.answer("N", "namespace.register", register, token=token)
+        self.check(
+            (status, detail.get("retry_after_s"), detail.get("reason"))
+            == (503, 30, "rollout_incomplete"),
+            "N refuses a default answer set with a 503 and a 30-second retry while N-1 serves",
+        )
+        served = self.call("N", "namespace.get", scope, token)
+        self.check(
+            (served.get("found"), served.get("assistant_default_namespaces")) == (True, []),
+            f"N serves no default answer set while N-1 serves ({served})",
+        )
 
     def check_evidence_across(self) -> None:
         """A report that cites a schema check's result as evidence, filed through N

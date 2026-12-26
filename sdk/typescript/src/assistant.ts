@@ -243,10 +243,11 @@ export interface AssistantAnswer {
    *  predates fitting, which reads no `name` or `speaker` and refuses a history over its
    *  context bound. */
   historyUsed: AssistantHistoryUsed | null;
-  /** The namespaces it read: its own first, then each named one its caller (and its
-   *  audience) may read; [] from an older server. */
+  /** The namespaces it read: its own first, then each one of its set (those named, or
+   *  its namespace's default answer set) its caller (and its audience) may read; [] from
+   *  an older server. */
   namespacesRead: string[];
-  /** How many named namespaces it left out, never which. */
+  /** How many namespaces of its set it left out, never which. */
   namespacesUnreadCount: number;
   /** The audience it was written for, as the server reads it (stripped and lower-cased);
    *  '' for none. */
@@ -296,8 +297,9 @@ export interface AskInput {
    *  deployment's effort, and a request may ask more or less. */
   effort?: "low" | "medium" | "high";
   /** More namespaces to read beside `namespace`; one the caller cannot read is left out
-   *  and counted. A server that did not read them throws `NotAppliedError` once the
-   *  answer ends, in place of the answer. */
+   *  and counted. Absent reads the namespace's default answer set, and [] the namespace
+   *  alone. A server that did not read them throws `NotAppliedError` once the answer
+   *  ends, in place of the answer. */
   namespaces?: string[];
   /** The reader the answer is written for (`group:<id>`, `everyone`, `public` or
    *  `user:<person>`): it reads only what that reader may read too. Sent in the

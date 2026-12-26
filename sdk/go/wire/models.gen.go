@@ -5484,22 +5484,23 @@ type CollectionDocumentRulesSetOutput struct {
 
 // CollectionEntry is a model used by Loom operations.
 type CollectionEntry struct {
-	Namespace              string                     `json:"namespace"`
-	Parent                 string                     `json:"parent"`
-	Personal               bool                       `json:"personal"`
-	Role                   string                     `json:"role"`
-	Description            *string                    `json:"description,omitempty"`
-	Title                  *string                    `json:"title,omitempty"`
-	DocumentCount          Optional[int64]            `json:"document_count,omitempty"`
-	InSessions             Optional[bool]             `json:"in_sessions,omitempty"`
-	DocumentRules          Optional[DocumentRulesOut] `json:"document_rules,omitempty"`
-	ArchivedOn             Optional[string]           `json:"archived_on,omitempty"`
-	PreferredNamespaces    *[]string                  `json:"preferred_namespaces,omitempty"`
-	ArchivedDownRankFactor Optional[float64]          `json:"archived_down_rank_factor,omitempty"`
-	AttributionOptOut      Optional[[]OptOutEntryOut] `json:"attribution_opt_out,omitempty"`
-	FacetPersonGrouping    Optional[string]           `json:"facet_person_grouping,omitempty"`
-	LabelPersonWrites      Optional[bool]             `json:"label_person_writes,omitempty"`
-	LabelSettings          Optional[LabelSettingsOut] `json:"label_settings,omitempty"`
+	Namespace                  string                     `json:"namespace"`
+	Parent                     string                     `json:"parent"`
+	Personal                   bool                       `json:"personal"`
+	Role                       string                     `json:"role"`
+	Description                *string                    `json:"description,omitempty"`
+	Title                      *string                    `json:"title,omitempty"`
+	DocumentCount              Optional[int64]            `json:"document_count,omitempty"`
+	InSessions                 Optional[bool]             `json:"in_sessions,omitempty"`
+	DocumentRules              Optional[DocumentRulesOut] `json:"document_rules,omitempty"`
+	ArchivedOn                 Optional[string]           `json:"archived_on,omitempty"`
+	PreferredNamespaces        *[]string                  `json:"preferred_namespaces,omitempty"`
+	ArchivedDownRankFactor     Optional[float64]          `json:"archived_down_rank_factor,omitempty"`
+	AssistantDefaultNamespaces *[]string                  `json:"assistant_default_namespaces,omitempty"`
+	AttributionOptOut          Optional[[]OptOutEntryOut] `json:"attribution_opt_out,omitempty"`
+	FacetPersonGrouping        Optional[string]           `json:"facet_person_grouping,omitempty"`
+	LabelPersonWrites          Optional[bool]             `json:"label_person_writes,omitempty"`
+	LabelSettings              Optional[LabelSettingsOut] `json:"label_settings,omitempty"`
 }
 
 // CollectionListInput is the request to collection.list.
@@ -5547,21 +5548,22 @@ type CollectionMoveOutput struct {
 
 // CollectionSettingsSetInput is the request to collection.settings_set.
 type CollectionSettingsSetInput struct {
-	Org                     string             `json:"org"`
-	Namespace               string             `json:"namespace"`
-	ArchivedOn              Optional[string]   `json:"archived_on,omitempty"`
-	PreferredNamespaces     Optional[[]string] `json:"preferred_namespaces,omitempty"`
-	ArchivedDownRankFactor  Optional[float64]  `json:"archived_down_rank_factor,omitempty"`
-	AttributionOptOutAdd    Optional[[]string] `json:"attribution_opt_out_add,omitempty"`
-	AttributionOptOutRemove Optional[[]string] `json:"attribution_opt_out_remove,omitempty"`
-	FacetPersonGrouping     Optional[string]   `json:"facet_person_grouping,omitempty"`
-	DryRun                  *bool              `json:"dry_run,omitempty"`
-	PreviewSHA256           Optional[string]   `json:"preview_sha256,omitempty"`
-	DefaultLabel            Optional[[]string] `json:"default_label,omitempty"`
-	WorkingFor              Optional[[]string] `json:"working_for,omitempty"`
-	DeclassifyRole          Optional[string]   `json:"declassify_role,omitempty"`
-	LabelPersonWrites       Optional[bool]     `json:"label_person_writes,omitempty"`
-	DeclassifyReview        Optional[bool]     `json:"declassify_review,omitempty"`
+	Org                        string             `json:"org"`
+	Namespace                  string             `json:"namespace"`
+	ArchivedOn                 Optional[string]   `json:"archived_on,omitempty"`
+	PreferredNamespaces        Optional[[]string] `json:"preferred_namespaces,omitempty"`
+	ArchivedDownRankFactor     Optional[float64]  `json:"archived_down_rank_factor,omitempty"`
+	AssistantDefaultNamespaces Optional[[]string] `json:"assistant_default_namespaces,omitempty"`
+	AttributionOptOutAdd       Optional[[]string] `json:"attribution_opt_out_add,omitempty"`
+	AttributionOptOutRemove    Optional[[]string] `json:"attribution_opt_out_remove,omitempty"`
+	FacetPersonGrouping        Optional[string]   `json:"facet_person_grouping,omitempty"`
+	DryRun                     *bool              `json:"dry_run,omitempty"`
+	PreviewSHA256              Optional[string]   `json:"preview_sha256,omitempty"`
+	DefaultLabel               Optional[[]string] `json:"default_label,omitempty"`
+	WorkingFor                 Optional[[]string] `json:"working_for,omitempty"`
+	DeclassifyRole             Optional[string]   `json:"declassify_role,omitempty"`
+	LabelPersonWrites          Optional[bool]     `json:"label_person_writes,omitempty"`
+	DeclassifyReview           Optional[bool]     `json:"declassify_review,omitempty"`
 }
 
 // CollectionSettingsSetOutput is the response from collection.settings_set.
@@ -22003,6 +22005,8 @@ type NamespaceGetOutput struct {
 	ArchivedOn                          Optional[string]                       `json:"archived_on,omitempty"`
 	PreferredNamespaces                 Optional[[]string]                     `json:"preferred_namespaces,omitempty"`
 	ArchivedDownRankFactor              Optional[float64]                      `json:"archived_down_rank_factor,omitempty"`
+	AssistantDefaultNamespaces          Optional[[]string]                     `json:"assistant_default_namespaces,omitempty"`
+	AssistantMaxNamespaces              Optional[int64]                        `json:"assistant_max_namespaces,omitempty"`
 	AttributionOptOut                   Optional[[]OptOutEntryOut]             `json:"attribution_opt_out,omitempty"`
 	FacetPersonGrouping                 Optional[string]                       `json:"facet_person_grouping,omitempty"`
 	LabelPersonWrites                   Optional[bool]                         `json:"label_person_writes,omitempty"`
@@ -22433,6 +22437,7 @@ type NamespaceRegisterInput struct {
 	ArchivedOn                 Optional[string]                     `json:"archived_on,omitempty"`
 	PreferredNamespaces        Optional[[]string]                   `json:"preferred_namespaces,omitempty"`
 	ArchivedDownRankFactor     Optional[float64]                    `json:"archived_down_rank_factor,omitempty"`
+	AssistantDefaultNamespaces Optional[[]string]                   `json:"assistant_default_namespaces,omitempty"`
 	AttributionOptOutAdd       Optional[[]string]                   `json:"attribution_opt_out_add,omitempty"`
 	AttributionOptOutRemove    Optional[[]string]                   `json:"attribution_opt_out_remove,omitempty"`
 	FacetPersonGrouping        Optional[string]                     `json:"facet_person_grouping,omitempty"`

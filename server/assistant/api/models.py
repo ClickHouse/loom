@@ -141,7 +141,7 @@ class AskOptions(BaseModel):
         default=None,
         description=(
             "Namespaces to read besides the home namespace (`@me`: your personal "
-            "collection); omitted or [] reads the home namespace only."
+            "collection); omitted reads its default answer set, [] the home namespace only."
         ),
     )
 
@@ -494,8 +494,9 @@ class AssistantAskOutput(AudienceEcho):
     # The namespaces this answer read, the home namespace first: exactly what its token
     # holds. Null from a build that reads the home namespace alone.
     namespaces_read: list[str] | None = None
-    # The requested namespaces left out: unknown, unreadable, outside the audience or not
-    # delegable, counted together and never named.
+    # The namespaces of the answer's set (those named, or the home namespace's default set)
+    # left out: unknown, unreadable, outside the audience or not delegable, counted
+    # together and never named.
     namespaces_unread_count: int | None = Field(default=None, ge=0)
 
 

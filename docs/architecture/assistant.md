@@ -649,6 +649,7 @@ text, statement or path reaches a client.
 | `AUTH_INSUFFICIENT`, over MCP `NAMESPACE_NOT_ACCESSIBLE`                                                   | `token_expires_soon`, `narrowed`, `org_wide`, `no_read` or any other                                                              | `misconfigured` | The assistant is misconfigured; the team has been told.                                                | no              |
 | `VALIDATION_FAILED`                                                                                        | `question_too_long`                                                                                                               | `too_long`      | Your message is over 20,000 characters; send the relevant part.                                        | no              |
 | `VALIDATION_FAILED`                                                                                        | `namespaces_over_limit`                                                                                                           | `misconfigured` | The request names too many namespaces.                                                                 | no              |
+| `VALIDATION_FAILED`                                                                                        | `default_namespaces_over_limit`                                                                                                   | `misconfigured` | This namespace's default answer set is longer than the limit of L; an admin must shorten it.           | no              |
 | `VALIDATION_FAILED`                                                                                        | `turn_key_invalid`                                                                                                                | `misconfigured` | The request's turn key is invalid.                                                                     | no              |
 | `VALIDATION_FAILED`                                                                                        | `option_invalid`                                                                                                                  | `misconfigured` | The request carries an option Loom does not accept. Fix the named option and ask again.                | no              |
 | `VALIDATION_FAILED`                                                                                        | `history_invalid`                                                                                                                 | `misconfigured` | The request's history is not valid. Fix what the error names and ask again.                            | no              |
@@ -656,10 +657,14 @@ text, statement or path reaches a client.
 | any other                                                                                                  | any                                                                                                                               | `error`         | The assistant is unavailable right now; try again in a minute.                                         | the error's own |
 
 N is the error's `retry_after_s`, at least 1; an `ASSISTANT_UPSTREAM_FAILED` names a wait
-only where it is retryable. An access refusal whose check ran and that names no reason
-reads as `no_read`, a question over its length refused by the op's input model as
-`question_too_long`, a refused earlier message as `history_invalid`, a refused field of
-`AskOptions` as `option_invalid`, and a turn key out of shape as `turn_key_invalid`.
+only where it is retryable. L is the error's `detail.limit`, the deployment's
+`assistant_max_namespaces`: a default answer set stored under a higher limit is the
+namespace admin's to shorten, not the asker's
+([answer sets](answer-sets.md#the-default-set)). An access refusal whose check ran and
+that names no reason reads as `no_read`, a question over its length refused by the op's
+input model as `question_too_long`, a refused earlier message as `history_invalid`, a
+refused field of `AskOptions` as `option_invalid`, and a turn key out of shape as
+`turn_key_invalid`.
 A namespace list over the op's input bound of 100 and a set over
 `assistant_max_namespaces`, the home namespace included, both read as
 `namespaces_over_limit`.
