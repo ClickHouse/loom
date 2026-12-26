@@ -245,6 +245,14 @@ def test_payment_and_identity_numbers_are_labelled_on_write(
     got["tags"] = sorted(got.get("tags", []))
     assert {f: v for f, v in got.items() if f not in assigned} == {
         "found": True,
+        "coverage": {
+            "complete": True,
+            "legs": [{"leg": "memory", "state": "searched", "hits": 1}],
+            "sources": [],
+            "withheld": {},
+            "trimmed": {},
+            "summary": "Searched memory.",
+        },
         "unchanged": False,
         "value": value,
         "memory_type": "semantic",
