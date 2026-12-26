@@ -22,7 +22,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
-from server.core import ch, content_directory, content_placement, pg
+from server.core import content_directory, content_placement, pg
 from server.core.content_directory import Entry, ShardRefused
 from server.core.schema import content_migrate
 from server.settings import settings
@@ -236,15 +236,3 @@ CASES: Mapping[str, tuple[str, Callable[[Mapping[str, int]], Awaitable[list[str]
     "two-cells-one-shard": ("I3", two_cells_one_shard),
     "rewound-sequence": ("I3", rewound_sequence),
 }
-
-
-async def run(payload: Mapping[str, Any]) -> dict[str, Any]:
-    """child.py's `directory`: the case `payload["case"]` on the shards
-    `payload["shards"]` names (container name -> port)."""
-    invariant, case = CASES[str(payload["case"])]
-    try:
-        shards = await register_shards({str(k): int(v) for k, v in payload["shards"].items()})
-        return {"invariant": invariant, "problems": await case(shards)}
-    finally:
-        await ch.disconnect_content_shard_clients()
-        await pg.close_pool()

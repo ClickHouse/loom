@@ -25,7 +25,7 @@ from server.core import ch, content_directory, content_placement, pg
 from server.core.naming import new_mirror_name
 from server.knowledge.app import access_scope, copy_freshness, source_access
 from server.knowledge.domain import access_groups as groups
-from server.knowledge.domain.access_groups import GROUP_ZERO, NIL_SOURCE, AccessScope, SourceTraits
+from server.knowledge.domain.access_groups import GROUP_ZERO, NIL_SOURCE, AccessScope
 from server.knowledge.domain.access_list import AccessList
 from server.knowledge.domain.assigned_source import assigned_prefix
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
@@ -40,7 +40,6 @@ pytestmark = pytest.mark.asyncio
 
 ANA = ReaderIdentity("ana", frozenset({"ana@example.com"}), frozenset({"example.com"}))
 BOB = ReaderIdentity("bob", frozenset({"bob@example.com"}), frozenset({"example.com"}))
-PLAIN = SourceTraits()
 # The candidates' groups in the test statement: every head's.
 CANDIDATES = "SELECT access_group FROM heads"
 
@@ -132,11 +131,9 @@ async def test_a_narrowing_refuses_the_removed_reader_and_keeps_the_versions_row
     org = unique_org("ag-narrow")
     entry, client = await _placed(org, new_mirror_name(), shards.pooled[0])
     both = groups.list_group(
-        entry.ns_id, UUID(int=1), AccessList(emails=("ana@example.com", "bob@example.com")), PLAIN
+        entry.ns_id, UUID(int=1), AccessList(emails=("ana@example.com", "bob@example.com"))
     )
-    narrowed = groups.list_group(
-        entry.ns_id, UUID(int=1), AccessList(emails=("ana@example.com",)), PLAIN
-    )
+    narrowed = groups.list_group(entry.ns_id, UUID(int=1), AccessList(emails=("ana@example.com",)))
     await _intern(client, entry, [both])
     await _head(client, entry, 1, both.id)
     version = {"org_id": entry.org_id, "ns_id": entry.ns_id, "doc_key": _doc(1)}
@@ -175,7 +172,7 @@ async def test_a_new_group_passes_for_its_readers_as_soon_as_its_rows_land(
     scope = AccessScope(ana, terms, frozenset({docs.ns_id}))
     for n in range(3):
         group = groups.list_group(
-            entry.ns_id, UUID(int=1), AccessList(emails=("ana@example.com", f"{n}@x.org")), PLAIN
+            entry.ns_id, UUID(int=1), AccessList(emails=("ana@example.com", f"{n}@x.org"))
         )
         await _intern(client, entry, [group])
         await _head(client, entry, 10 + n, group.id)
@@ -223,7 +220,7 @@ async def test_stale_permission_evidence_admits_nobody_until_a_listing_completes
     )
     src = await _mirrored_source(org, mirror, stale)
     group = groups.list_group(
-        entry.ns_id, UUID(src.source_id), AccessList(emails=("ana@example.com",)), PLAIN
+        entry.ns_id, UUID(src.source_id), AccessList(emails=("ana@example.com",))
     )
     await _intern(client, entry, [group])
     lists = await access_scope.group_lists(client, entry.org_id, entry.ns_id, [group.id])
@@ -286,8 +283,8 @@ async def test_two_orgs_on_one_pooled_shard_never_match_each_others_rows(
     a, client = await _placed(a_org, mirror, shards.pooled[0])
     b, _ = await _placed(b_org, mirror, shards.pooled[0])
     access = AccessList(emails=("ana@example.com",))
-    a_group = groups.list_group(a.ns_id, UUID(int=1), access, PLAIN)
-    b_group = groups.list_group(b.ns_id, UUID(int=1), access, PLAIN)
+    a_group = groups.list_group(a.ns_id, UUID(int=1), access)
+    b_group = groups.list_group(b.ns_id, UUID(int=1), access)
     assert a_group.id != b_group.id and a.ns_id != b.ns_id
     await _intern(client, a, [a_group])
     await _intern(client, b, [b_group])
@@ -318,7 +315,7 @@ async def test_a_reader_in_more_groups_than_the_reader_bound_carries_every_one(
     ]
     for start in range(0, count, 200):  # as an identity turn writes them, a page at a time
         await group_members.insert(rows[start : start + 200])
-    last = groups.list_group(entry.ns_id, source, AccessList(groups=(f"team-{count - 1}",)), PLAIN)
+    last = groups.list_group(entry.ns_id, source, AccessList(groups=(f"team-{count - 1}",)))
     await _intern(client, entry, [last])
     await _head(client, entry, 1, last.id)
     principals = await access_scope.reader_principals(org, ANA)

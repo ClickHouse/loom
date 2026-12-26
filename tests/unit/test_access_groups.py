@@ -17,6 +17,7 @@ from uuid import UUID
 
 import pytest
 
+from server.auth.aliases import tie_key
 from server.auth.reader_identity import BotReader, ReaderIdentity
 from server.core import ch, ch_params, grant_cache
 from server.knowledge.app import access_scope, copy_freshness, source_access
@@ -33,7 +34,6 @@ from server.knowledge.domain.access_groups import (
     HeadTerms,
     IndexesExhausted,
     MirroredCopy,
-    SourceTraits,
     StoredList,
 )
 from server.knowledge.domain.access_list import AccessList, to_json
@@ -55,7 +55,6 @@ SRC, OTHER_SRC = UUID(SID), UUID(OTHER)
 MIRROR = "acl-" + "2" * 24
 KEY = (MIRROR, SID)
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
-PLAIN = SourceTraits()
 ANA = ReaderIdentity("ana", frozenset({"ana@example.com"}), frozenset({"example.com"}))
 ZOE = ReaderIdentity("zoe", frozenset({"zoë@exämple.com"}), frozenset({"exämple.com"}))
 BOB = ReaderIdentity("bob", frozenset({"bob@other.org"}), frozenset({"other.org"}))
@@ -72,18 +71,16 @@ def _list(**entries: Any) -> AccessList:
 
 def test_one_list_makes_one_id_and_one_set_of_members_in_every_bucket() -> None:
     access = _list(emails=("ana@example.com",), groups=("eng",))
-    first = groups.list_group(NS_ID, SRC, access, PLAIN)
-    again = groups.list_group(
-        NS_ID, SRC, _list(groups=("eng",), emails=("ana@example.com",)), PLAIN
-    )
+    first = groups.list_group(NS_ID, SRC, access)
+    again = groups.list_group(NS_ID, SRC, _list(groups=("eng",), emails=("ana@example.com",)))
     assert first == again and len(first.id) == 16
     # The first 16 bytes of SHA-256 over (ns_id, source, stored form), pinned so that every
     # process and build makes this id.
     form = f"{NS_ID}\x1f{SID}\x1f{to_json(access)}".encode()
     assert first.id == hashlib.sha256(form).digest()[:16]
     assert first.id.hex() == "ce65912ed73c6fba7a96eeebd2764ace"
-    assert groups.list_group(NS_ID + 1, SRC, access, PLAIN).id != first.id
-    assert groups.list_group(NS_ID, OTHER_SRC, access, PLAIN).id != first.id
+    assert groups.list_group(NS_ID + 1, SRC, access).id != first.id
+    assert groups.list_group(NS_ID, OTHER_SRC, access).id != first.id
     # Two buckets interning the list at once: one id and one set of member rows, which
     # ReplacingMergeTree keeps once, and each bucket's own row with an index of its range.
     in_3 = groups.intern([first], bucket=3, stored={}, largest=None)
@@ -109,7 +106,7 @@ def test_a_list_read_again_names_its_group_and_keeps_its_index() -> None:
         _list(emails=("ana@example.com",), checked_at=(NOW + timedelta(hours=h)).isoformat())
         for h in range(3)
     ]
-    found = [groups.list_group(MIRROR_ID, SRC, access, PLAIN) for access in reads]
+    found = [groups.list_group(MIRROR_ID, SRC, access) for access in reads]
     assert len({g.id for g in found}) == 1 and found[0] == found[2]
     assert found[0].access_json == to_json(_list(emails=("ana@example.com",)))
     first = groups.intern(found[:1], bucket=0, stored={}, largest=None)
@@ -130,14 +127,14 @@ def test_an_index_depends_on_the_bucket_number_and_sequence_alone() -> None:
     assert all(a.stop <= b.start or b.stop <= a.start for a in spans for b in spans if a != b)
     assert all(len(s) == 1 << 26 for s in spans)
     # A split that moves bucket 69 elsewhere keeps its indexes: the shard plays no part.
-    group = groups.list_group(NS_ID, SRC, _list(emails=("ana@example.com",)), PLAIN)
+    group = groups.list_group(NS_ID, SRC, _list(emails=("ana@example.com",)))
     moved = groups.intern([group], bucket=69, stored={}, largest=None)
     assert moved.indexes == {group.id: 5 << 26} and groups.index_range(69) == groups.index_range(5)
 
 
 def _three() -> list[groups.Group]:
     return [
-        groups.list_group(NS_ID, SRC, _list(emails=(f"{name}@example.com",)), PLAIN)
+        groups.list_group(NS_ID, SRC, _list(emails=(f"{name}@example.com",)))
         for name in ("ana", "bob", "cy")
     ]
 
@@ -185,7 +182,7 @@ def test_a_batch_past_the_buckets_indexes_is_refused_whole() -> None:
 
 def test_bitmap_entries_of_each_kind_of_group() -> None:
     access = _list(emails=("ana@example.com",), domains=("example.com",))
-    org_wide = groups.list_group(NS_ID, SRC, access, PLAIN)
+    org_wide = groups.list_group(NS_ID, SRC, access)
     ana = groups.principal_id("e:ana@example.com")
     domain = groups.principal_id("d:example.com")
     # Its domain is fetch only: under the group's source, which search counts only while
@@ -226,8 +223,8 @@ def _keys(*keys: str) -> set[bytes]:
 def test_members_key_an_upstream_group_by_the_source_whose_memberships_prove_it() -> None:
     names_eng = _list(groups=("eng",))
     in_a = groups.principals(subject="ana", emails=["ana@example.com"], groups=[(SID, "eng")])
-    of_b = {m.principal for m in groups.members(names_eng, OTHER_SRC, PLAIN)}
-    of_a = {m.principal for m in groups.members(names_eng, SRC, PLAIN)}
+    of_b = {m.principal for m in groups.members(names_eng, OTHER_SRC)}
+    of_a = {m.principal for m in groups.members(names_eng, SRC)}
     assert not in_a & of_b and in_a & of_a
     # Each entry is keyed under the source and under the org identity source, whichever
     # evidence the source declares when the list is read.
@@ -236,65 +233,72 @@ def test_members_key_an_upstream_group_by_the_source_whose_memberships_prove_it(
     assert groups.group_key(SID, " Eng\t") == f"g:{SID}:eng"
 
 
-def test_non_ascii_entries_add_the_unicode_buckets_every_such_reader_holds() -> None:
-    access = _list(emails=("zoë@exämple.com",), domains=("exämple.com",))
-    found = {m.principal for m in groups.members(access, SRC, PLAIN)}
-    assert _keys("email_unicode", "domain_unicode") <= found
-    # A reader whose address the store spelled otherwise still meets the strict check.
+def test_a_non_ascii_entry_is_keyed_by_its_spelling_alone() -> None:
+    # Both sides are spelled in Python, as main's check compares them: no key every reader
+    # with a non-ASCII address holds.
+    access = _list(emails=("Zoë@Exämple.com",), domains=("exämple.com",), owner="Zoë@exämple.com")
+    found = {m.principal for m in groups.members(access, SRC)}
+    assert found == _keys("e:zoë@exämple.com", "d:exämple.com", "owner:zoë@exämple.com")
+    assert found <= groups.principals(
+        subject="zoe", emails=["zoë@exämple.com"], domains=["exämple.com"]
+    )
     other = groups.principals(subject="zoe", emails=["zoe@xn--exmple-cua.com"], domains=["x.com"])
-    assert _keys("email_unicode", "domain_unicode") <= other
-    assert not _keys("email_unicode") & groups.principals(subject="zoe", domains=["example.com"])
+    assert not found & other
 
 
 @pytest.mark.parametrize(
-    ("access", "traits", "fetch_only"),
+    ("access", "classified", "fetch_only"),
     [
-        (_list(domains=("example.com",)), PLAIN, {"d:example.com"}),
-        (_list(domains=("example.com",)), SourceTraits(discover_org_wide=True), set()),
-        (_list(anyone=True, discoverability="link"), PLAIN, {"anyone"}),
-        (_list(anyone=True), SourceTraits(classified=True), {"anyone"}),
-        (_list(anyone=True), PLAIN, set()),  # public: anyone finds it
-        (_list(domains=("example.com",), discoverability="group"), PLAIN, set()),
+        (_list(domains=("example.com",)), False, {"d:example.com"}),
+        (_list(anyone=True, discoverability="link"), False, {"anyone"}),
+        (_list(anyone=True), True, {"anyone"}),  # a worker's anyone is a link
+        (_list(anyone=True), False, set()),  # public: anyone finds it
+        (_list(domains=("example.com",), discoverability="group"), False, set()),
         (
             _list(emails=("ana@example.com",), domains=("exämple.com",), owner="o"),
-            PLAIN,
-            {"d:exämple.com", "domain_unicode"},
+            False,
+            {"d:exämple.com"},
         ),
     ],
 )
 def test_an_org_wide_or_link_list_row_no_entry_names_is_fetch_only(
-    access: AccessList, traits: SourceTraits, fetch_only: set[str]
+    access: AccessList, classified: bool, fetch_only: set[str]
 ) -> None:
-    found = groups.members(access, SRC, traits)
+    # Whatever the source's `discover_org_wide`, which the read applies (`access_sql`'s
+    # `shown`): the rows are the list's alone.
+    found = groups.members(access, SRC, classified=classified)
     assert {m.principal for m in found if m.fetch_only} == _keys(*fetch_only)
     # The owner, emails and groups name a reader: never fetch only.
-    named = _keys(*(groups.owner_key(o) for o in [access.owner] if o), "email_unicode")
+    named = _keys(*(groups.owner_key(o) for o in [access.owner] if o))
     named |= _keys(*(f"e:{e}" for e in access.emails))
     assert not {m.principal for m in found if m.fetch_only} & named
 
 
 def test_an_unread_list_has_no_members_and_its_group_admits_nobody() -> None:
-    unread = groups.list_group(MIRROR_ID, SRC, AccessList(unread=True), PLAIN)
+    unread = groups.list_group(MIRROR_ID, SRC, AccessList(unread=True))
     assert unread.members == () and unread.access_json == ""
     assert groups.bitmap_entries(unread, 1) == [BitmapEntry(PRINCIPAL_ALL, SRC, 1)]
 
 
 def test_a_caller_with_no_person_holds_anyone_alone() -> None:
     assert groups.principals() == _keys("anyone")
-    assert groups.principals(subject="Ana") == _keys("anyone", "owner:ana", "owner_unicode")
+    assert groups.principals(subject="Ana") == _keys("anyone", "owner:ana")
 
 
 def test_a_list_owner_is_matched_only_by_the_spellings_of_its_person() -> None:
     def owner(access: AccessList) -> set[bytes]:
-        return {m.principal for m in groups.members(access, SRC, PLAIN)}
+        return {m.principal for m in groups.members(access, SRC)}
 
     ana = groups.principals(subject="ana", emails=["Ana@Example.com"])
     bob = groups.principals(subject="bob", emails=["bob@other.org"])
     # By the login handle, and by a verified address main's directory maps to it.
     for spelling in ("ana", " ANA ", "ana@example.com", "ANA@example.com"):
         assert owner(_list(owner=spelling)) <= ana and not owner(_list(owner=spelling)) & bob
-    # A non-ASCII spelling falls to the bucket every person holds; a bot holds no owner key.
-    assert owner(_list(owner="änä@example.com")) == _keys("owner_unicode") <= bob
+    # A non-ASCII address by its own spelling, as main's directory ties it by ASCII case.
+    zoe = groups.principals(subject="zoe", emails=["zoë@exämple.com"])
+    assert owner(_list(owner="Zoë@exämple.com")) <= zoe
+    assert not owner(_list(owner="Zoë@exämple.com")) & (ana | bob)
+    # A bot holds no owner key.
     helper = groups.principals(emails=["ana@example.com"])
     assert not owner(_list(owner="ana@example.com")) & helper
 
@@ -370,33 +374,35 @@ def evidence(monkeypatch: pytest.MonkeyPatch) -> Iterator[Evidence]:
     monkeypatch.setattr(ReadPlan, "_refresh_scope", no_refresh)
     monkeypatch.setattr(source_access, "now", lambda: NOW)
     monkeypatch.setattr(settings, "knowledge_source_acl_stale_seconds", 3600)
-    # main's directory: a verified address and a non-ASCII spelling of ana's name her
-    owners = {"ana@example.com": "ana", "änä@example.com": "ana"}
+    # main's directory: an address names the person whose verified address it is, matched
+    # by ASCII case alone (`aliases.tie_key`); any other spelling stays as given
+    people = {tie_key(e): r.subject for r in (ANA, ZOE, BOB) for e in r.emails}
     monkeypatch.setattr(
         source_access,
         "canonical_subject",
-        AsyncMock(side_effect=lambda _o, s: owners.get(s.lower(), s)),
+        AsyncMock(side_effect=lambda _o, s: people.get(tie_key(s), s)),
     )
     yield Evidence(monkeypatch)
     access_scope.reset()
 
 
-VARIANTS: dict[str, tuple[dict[str, Any], SourceTraits]] = {
-    "source": ({}, PLAIN),
-    "opted in": ({"opted_in": frozenset({KEY})}, SourceTraits(discover_org_wide=True)),
+# Each variant's plan fields, and whether its source's writer classes its lists.
+VARIANTS: dict[str, tuple[dict[str, Any], bool]] = {
+    "source": ({}, False),
+    "opted in": ({"opted_in": frozenset({KEY})}, False),
     "worker-assigned": (
         {
             "document_bounds": {KEY: 3600},
             "identity_streams": frozenset({KEY}),
             "classified": frozenset({KEY}),
         },
-        SourceTraits(classified=True),
+        True,
     ),
     # The source's lists are interned as any other's: a source that switches its group
     # evidence after interning is each row of this variant.
     "org evidence": (
         {"org_evidence": {KEY: GroupEvidence(EVIDENCE_ORG, authoritative_directory=True)}},
-        PLAIN,
+        False,
     ),
 }
 READERS: dict[str, dict[str, Any]] = {
@@ -417,7 +423,7 @@ LISTS = {
     "named": _list(emails=("ana@example.com",)),
     "owner": _list(owner="ana"),
     "owner by address": _list(owner="Ana@Example.com"),
-    "non-ascii owner": _list(owner="änä@example.com"),
+    "non-ascii owner": _list(owner="Zoë@exämple.com"),
     "bob's own": _list(owner="bob"),
     "fresh group": _list(groups=("eng",)),
     "org group": _list(groups=("dir-eng",)),
@@ -434,12 +440,12 @@ LISTS = {
 }
 
 
-def _plan(variant: str, reader: str) -> tuple[ReadPlan, SourceTraits]:
-    fields, traits = VARIANTS[variant]
+def _plan(variant: str, reader: str) -> tuple[ReadPlan, bool]:
+    fields, classified = VARIANTS[variant]
     plan = ReadPlan("acme", sources={KEY: "docs"}, listing_starts={KEY: NOW})
     for name, value in {**fields, **READERS[reader]}.items():
         setattr(plan, name, value)
-    return plan, traits
+    return plan, classified
 
 
 def _read(variant: str, name: str) -> AccessList:
@@ -451,12 +457,13 @@ def _read(variant: str, name: str) -> AccessList:
 
 
 async def _judged(variant: str, reader: str, name: str) -> dict[str, bool]:
-    plan, traits = _plan(variant, reader)
+    plan, classified = _plan(variant, reader)
     access = _read(variant, name)
-    group = groups.list_group(MIRROR_ID, SRC, access, traits)
+    group = groups.list_group(MIRROR_ID, SRC, access, classified=classified)
     held = await access_scope.plan_principals(plan)
+    shown = access_scope.shown_sources(plan, MIRROR)
     fetched = {m.principal for m in group.members} & held
-    searched = {m.principal for m in group.members if not m.fetch_only} & held
+    searched = {m.principal for m in group.members if not m.fetch_only or SRC in shown} & held
     stored = {group.id: StoredList(SRC, group.access_json, namespace_wide=False)}
     copy = {b"copy": MirroredCopy(group.id, access.checked_at)}
     one = [(MIRROR, SID, to_json(access))]
@@ -503,7 +510,8 @@ async def test_the_principal_join_is_a_superset_of_mains_check(evidence: Evidenc
         ("source", "ana", "stale group", False, False),
         ("source", "ana", "owner", True, True),
         ("source", "ana", "owner by address", True, True),
-        ("source", "ana", "non-ascii owner", True, True),
+        ("source", "zoe", "non-ascii owner", True, True),
+        ("source", "ana", "non-ascii owner", False, False),
         ("source", "ana", "bob's own", False, False),
         ("source", "bob", "owner", False, False),
         # A source whose group evidence switched after its lists were interned.
@@ -535,8 +543,8 @@ async def test_each_rule_of_mains_check_holds_through_the_process(
 async def test_group_evidence_is_read_on_every_check_and_no_admission_is_kept(
     evidence: Evidence,
 ) -> None:
-    plan, traits = _plan("source", "ana")
-    group = groups.list_group(MIRROR_ID, SRC, LISTS["fresh group"], traits)
+    plan, _ = _plan("source", "ana")
+    group = groups.list_group(MIRROR_ID, SRC, LISTS["fresh group"])
     stored = {group.id: StoredList(SRC, group.access_json, False)}
     copies = {b"copy": MirroredCopy(group.id)}
     assert await access_scope.mirror_admitted(plan, MIRROR, copies, stored, shown=True) == {b"copy"}
@@ -548,13 +556,13 @@ async def test_group_evidence_is_read_on_every_check_and_no_admission_is_kept(
 async def test_a_workers_copies_share_a_group_and_are_each_judged_by_their_own_read(
     evidence: Evidence, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    plan, traits = _plan("worker-assigned", "ana")
+    plan, classified = _plan("worker-assigned", "ana")
     fresh, old = (
         replace(LISTS["named"], checked_at=(NOW - timedelta(seconds=age)).isoformat())
         for age in (60, 7200)
     )
-    group = groups.list_group(MIRROR_ID, SRC, fresh, traits)
-    assert groups.list_group(MIRROR_ID, SRC, old, traits) == group
+    group = groups.list_group(MIRROR_ID, SRC, fresh, classified=classified)
+    assert groups.list_group(MIRROR_ID, SRC, old, classified=classified) == group
     stored = {group.id: StoredList(SRC, group.access_json, False)}
     copies = {
         b"fresh": MirroredCopy(group.id, fresh.checked_at),
@@ -638,7 +646,7 @@ async def test_a_request_carries_every_upstream_group_of_its_reader_uncapped(
     assert len(found) == 2_500 + len(
         groups.principals(subject=ANA.subject, emails=ANA.emails, domains=ANA.domains)
     )
-    last = groups.members(_list(groups=("team-2499",)), SRC, PLAIN)
+    last = groups.members(_list(groups=("team-2499",)), SRC)
     assert {m.principal for m in last} & found
     access_scope.reset()
 
@@ -672,29 +680,36 @@ async def test_principals_are_kept_per_reader_while_the_grant_fence_holds(
     access_scope.reset()
 
 
+async def test_kept_principals_are_bounded_by_their_size(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A reader's groups choose the size of a set: the cache drops readers by bytes too.
+    access_scope.reset()
+    naming = AsyncMock(return_value=[(SID, f"team-{n}") for n in range(1_000)])
+    monkeypatch.setattr(group_members, "groups_naming", naming)
+    monkeypatch.setattr(org_identity, "groups_of", AsyncMock(return_value=[]))
+    monkeypatch.setattr(grant_cache, "fresh", lambda: True)
+    monkeypatch.setattr(grant_cache, "mark", lambda _org, _kind: 1)
+    bound = 1_500 * access_scope._PRINCIPAL_BYTES
+    monkeypatch.setattr(access_scope._principals, "maxweight", bound)
+    await access_scope.reader_principals("acme", ANA)
+    await access_scope.reader_principals("acme", BOB)  # past the bound: ana's set leaves
+    await access_scope.reader_principals("acme", BOB)
+    assert naming.await_count == 2
+    await access_scope.reader_principals("acme", ANA)
+    assert naming.await_count == 3
+    access_scope.reset()
+
+
 def test_the_bot_principals_are_its_mapped_emails_and_groups_never_an_owner() -> None:
     mappings = {
         KEY: Mapped(frozenset({"helper@example.com"}), frozenset({"eng"})),
         (MIRROR, OTHER): Mapped(groups=frozenset({"dir-eng"})),
     }
     found = access_scope.bot_principals(mappings)
-    assert found == _keys(
-        "anyone", "e:helper@example.com", "email_unicode", f"g:{SID}:eng", f"g:{OTHER}:dir-eng"
-    )
-
-
-def test_a_sources_traits_come_from_its_registration_row() -> None:
-    row = {
-        "discover_org_wide": 1,
-        "credential_mode": "worker",
-        "group_evidence": '{"mode": "org", "authoritative_directory": false}',
-    }
-    assert access_scope.source_traits(row) == SourceTraits(True, True)
-    assert access_scope.source_traits({}) == PLAIN
+    assert found == _keys("anyone", "e:helper@example.com", f"g:{SID}:eng", f"g:{OTHER}:dir-eng")
 
 
 def test_the_shown_sources_are_those_a_plan_reads_as_opted_in() -> None:
-    plan = ReadPlan("acme", opted_in=frozenset({KEY, ("acl-other", OTHER)}))
+    plan = ReadPlan("acme", opted_in=frozenset({KEY, ("acl-other", OTHER), (MIRROR, "bad")}))
     assert access_scope.shown_sources(plan, MIRROR) == {SRC}
 
 
@@ -765,7 +780,7 @@ async def test_the_upstream_groups_read_skips_the_rows_that_name_no_reader(
     clickhouse_local.run(
         [
             before,
-            *clickhouse_local.migration("435_group_members_by_member.sql"),
+            *clickhouse_local.migration("466_group_members_by_member.sql"),
             "INSERT INTO loom.knowledge_group_members SELECT 'acme', 'ns', 's', "
             "leftPad(toString(number), 6, '0'), '', "
             "[concat('u', toString(number), '@example.com'), 'x@other.org'], "
@@ -923,7 +938,7 @@ async def test_a_restart_or_a_take_interns_above_the_largest_index_and_reissues_
 @needs_ch
 async def test_the_stored_lists_of_the_groups_a_namespace_holds(shard: LocalShard) -> None:
     access = _list(emails=("ana@example.com",))
-    group = groups.list_group(MIRROR_ID, SRC, access, PLAIN)
+    group = groups.list_group(MIRROR_ID, SRC, access)
     wide = groups.namespace_group(NS_ID, OTHER_SRC)
     shard.intern(groups.intern([group], bucket=0, stored={}, largest=None), 0)
     shard.intern(groups.intern([wide], bucket=1, stored={}, largest=None), 1, ns_id=NS_ID)
@@ -942,7 +957,7 @@ async def test_a_batch_of_more_groups_than_one_field_holds_reads_every_one(
     shard: LocalShard,
 ) -> None:
     many = [
-        groups.list_group(MIRROR_ID, SRC, _list(emails=(f"u{n}@example.com",)), PLAIN)
+        groups.list_group(MIRROR_ID, SRC, _list(emails=(f"u{n}@example.com",)))
         for n in range(2_500)
     ]
     interned = groups.intern(many, bucket=0, stored={}, largest=None)
@@ -959,7 +974,7 @@ async def test_a_group_unreferenced_at_two_passes_a_day_apart_is_deleted(
     shard: LocalShard,
 ) -> None:
     kept, unheaded, headed_later, headed_first = (
-        groups.list_group(MIRROR_ID, SRC, _list(emails=(f"{n}@example.com",)), PLAIN)
+        groups.list_group(MIRROR_ID, SRC, _list(emails=(f"{n}@example.com",)))
         for n in ("a", "b", "c", "d")
     )
     batch = [kept, unheaded, headed_later, headed_first]
@@ -1003,9 +1018,9 @@ async def test_the_access_term_passes_a_reader_its_groups_name_and_no_other(
 ) -> None:
     ana = groups.principals(subject="ana", emails=["ana@example.com"], domains=["example.com"])
     bob = groups.principals(subject="bob", emails=["bob@other.org"], domains=["other.org"])
-    named = groups.list_group(MIRROR_ID, SRC, _list(emails=("ana@example.com",)), PLAIN)
-    org_wide = groups.list_group(MIRROR_ID, SRC, _list(domains=("example.com",)), PLAIN)
-    unread = groups.list_group(MIRROR_ID, SRC, AccessList(unread=True), PLAIN)
+    named = groups.list_group(MIRROR_ID, SRC, _list(emails=("ana@example.com",)))
+    org_wide = groups.list_group(MIRROR_ID, SRC, _list(domains=("example.com",)))
+    unread = groups.list_group(MIRROR_ID, SRC, AccessList(unread=True))
     wide = groups.namespace_group(NS_ID, OTHER_SRC)
     zero = groups.namespace_group(NS_ID, NIL_SOURCE)
     shard.intern(groups.intern([named, org_wide, unread], bucket=0, stored={}, largest=None), 0)
@@ -1055,8 +1070,11 @@ async def test_the_access_term_passes_every_list_mains_check_admits(
     heads: dict[int, tuple[str, str]] = {}
     rows = []
     for variant, ns_id in spaces.items():
-        traits = VARIANTS[variant][1]
-        batch = [groups.list_group(ns_id, SRC, _read(variant, name), traits) for name in LISTS]
+        classified = VARIANTS[variant][1]
+        batch = [
+            groups.list_group(ns_id, SRC, _read(variant, name), classified=classified)
+            for name in LISTS
+        ]
         shard.intern(groups.intern(batch, bucket=0, stored={}, largest=None), 0, ns_id=ns_id)
         for name, group in zip(LISTS, batch, strict=True):
             heads[len(heads) + 1] = (variant, name)
@@ -1065,16 +1083,26 @@ async def test_the_access_term_passes_every_list_mains_check_admits(
     for reader in READERS:
         # A reader's principals depend on no source's evidence.
         held = await access_scope.plan_principals(_plan("source", reader)[0])
-        for fetch in (True, False):
-            params: dict[str, Any] = {}
-            scope = _scope(held, *spaces.values())
-            where = store.access_sql(params, scope, org_id=ORG_ID, groups=CANDIDATES, fetch=fetch)
-            passed = shard.served(where, params)
-            for doc, (variant, name) in heads.items():
-                found = await _judged(variant, reader, name)
-                case = (variant, reader, name, fetch)
-                assert (doc in passed) == found["join fetch" if fetch else "join search"], case
-                assert doc in passed or not found["allows" if fetch else "shown"], case
+        for variant, ns_id in spaces.items():
+            shown = access_scope.shown_sources(_plan(variant, reader)[0], MIRROR)
+            for fetch in (True, False):
+                params: dict[str, Any] = {}
+                where = store.access_sql(
+                    params,
+                    _scope(held, ns_id),
+                    org_id=ORG_ID,
+                    groups=CANDIDATES,
+                    fetch=fetch,
+                    shown=shown,
+                )
+                passed = shard.served(where, params)
+                for doc, (of, name) in heads.items():
+                    if of != variant:
+                        continue
+                    found = await _judged(variant, reader, name)
+                    case = (variant, reader, name, fetch)
+                    assert (doc in passed) == found["join fetch" if fetch else "join search"], case
+                    assert doc in passed or not found["allows" if fetch else "shown"], case
 
 
 @needs_ch
@@ -1083,9 +1111,9 @@ async def test_a_reader_with_more_principals_than_one_field_holds_is_matched_on_
 ) -> None:
     upstream = [(SID, f"team-{n}") for n in range(3_000)]
     reader = groups.principals(subject="ana", emails=["ana@example.com"], groups=upstream)
-    first = groups.list_group(MIRROR_ID, SRC, _list(groups=("team-0",)), PLAIN)
-    last = groups.list_group(MIRROR_ID, SRC, _list(groups=("team-2999",)), PLAIN)
-    other = groups.list_group(MIRROR_ID, SRC, _list(groups=("team-3000",)), PLAIN)
+    first = groups.list_group(MIRROR_ID, SRC, _list(groups=("team-0",)))
+    last = groups.list_group(MIRROR_ID, SRC, _list(groups=("team-2999",)))
+    other = groups.list_group(MIRROR_ID, SRC, _list(groups=("team-3000",)))
     shard.intern(groups.intern([first, last, other], bucket=0, stored={}, largest=None), 0)
     shard.head(1, first.id)
     shard.head(2, last.id)
@@ -1280,10 +1308,12 @@ async def test_the_scope_cuts_the_audience_and_names_the_ordinary_namespaces(
     withheld = AsyncMock(return_value=Withheld())
     monkeypatch.setattr(copy_freshness, "withheld", withheld)
     principals = groups.principals()
-    scope = await access_scope.shard_scope(
-        "acme", {"docs": NS_ID, MIRROR: MIRROR_ID, "team": 9}, principals, audience=["team"]
-    )
+    # The cut namespace's derived shadow goes with it, as main's `hides_address` cuts it.
+    asked = {"docs": NS_ID, MIRROR: MIRROR_ID, "team": 9, "team~derived": 10, "docs~derived": 11}
+    scope = await access_scope.shard_scope("acme", asked, principals, audience=["team"])
     assert scope == AccessScope(
-        principals, {NS_ID: HeadTerms(), MIRROR_ID: HeadTerms()}, frozenset({NS_ID})
+        principals,
+        {NS_ID: HeadTerms(), MIRROR_ID: HeadTerms(), 11: HeadTerms()},
+        frozenset({NS_ID, 11}),
     )
-    withheld.assert_awaited_once_with("acme", ["acl-" + "2" * 24, "docs"])
+    withheld.assert_awaited_once_with("acme", ["acl-" + "2" * 24, "docs", "docs~derived"])

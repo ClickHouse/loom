@@ -1,48 +1,23 @@
-"""What a content shard's statements check access by: the caller's principals, each
-namespace's withholding terms on the head's own columns, and, for a mirrored copy, main's
-check over the copy's list (docs/architecture/content-shards.md#access-groups).
-
-A request carries principals, never groups: a reader of a namespace of per-file shares may
-read tens of millions of groups, and the statement joins `access_members` on its candidates'
-groups instead. A person's principals (`groups_domain.principals`) include every upstream
-group whose current membership row names one of their addresses, uncapped. They are kept per
-reader for the narrowing only, under the grant fence (`grant_cache.fresh`, an org's grant
-and group marks), so a lagging copy only costs that reader recall until it is read again. A
-bot reads as the principals its sources map it to, and a caller with no person as `anyone`.
-
-Main judges a mirrored copy's list: the process runs `ReadPlan.admits` over the copy's
-list, its group's list with the time the head keeps, with the plan's group evidence read on
-every check and no admission kept. An interned list never changes, so lists are kept by
-group id. A copy past its source's recheck age is not served on that alone: the served
-path asks its source first, as main's `ReadPlan.confirm` does (`mirror_admitted`).
-
-What a request withholds is `copy_freshness.withheld`'s answer, turned into terms on the
-head's address and tags (`HeadTerms`); the namespaces the request's audience cut leave its
-set, and a strict caller is refused rather than served less where something was not read.
-"""
+"""What a content shard's statements check access by: the caller's principals, the head
+terms of what a request withholds, and main's check over a mirrored copy's list
+(docs/architecture/content-shards.md#access-groups)."""
 
 from __future__ import annotations
 
 import time
 from collections.abc import Collection, Iterable, Mapping, Sequence
-from typing import Any
+from typing import Final, NamedTuple
 from uuid import UUID
 
 from server.auth.reader_identity import ReaderIdentity
 from server.core import ch, grant_cache
-from server.core.naming import is_mirror_name
+from server.core.naming import is_mirror_name, target_of
 from server.core.ttl_cache import ENTRY_LIFE_MAX_S, TtlCache
 from server.knowledge.app import copy_freshness
 from server.knowledge.app.copy_freshness import StampsUnread, Withheld
-from server.knowledge.app.source_access import Mapped, ReadPlan, classifies, opts_in
+from server.knowledge.app.source_access import Mapped, ReadPlan
 from server.knowledge.domain import access_groups as groups_domain
-from server.knowledge.domain.access_groups import (
-    AccessScope,
-    HeadTerms,
-    MirroredCopy,
-    SourceTraits,
-    StoredList,
-)
+from server.knowledge.domain.access_groups import AccessScope, HeadTerms, MirroredCopy, StoredList
 from server.knowledge.domain.assigned_source import is_copy_address
 from server.knowledge.domain.org_identity import ORG_SOURCE_ID
 from server.knowledge.store import access_groups as store
@@ -50,12 +25,28 @@ from server.knowledge.store import group_members
 from server.knowledge.store import org_identity as org_store
 from server.settings import settings
 
-# Each person's principals, keyed (org, lowered subject), with the org's grant and group
-# marks they were read at and the identity they were read for.
-_principals: TtlCache[tuple[str, str], tuple[tuple[int, int], ReaderIdentity, frozenset[bytes]]] = (
-    TtlCache(
-        lambda: settings.grant_cache_ttl_seconds, name="knowledge.access_principals", maxsize=10_000
-    )
+
+class _Kept(NamedTuple):
+    """A person's principals as kept: the org's grant and group marks they were read at,
+    and the identity they were read for."""
+
+    marks: tuple[int, int]
+    reader: ReaderIdentity
+    principals: frozenset[bytes]
+
+
+# About what one principal costs in a kept frozenset: a 16-byte bytes and its slot.
+_PRINCIPAL_BYTES: Final = 100
+# The bytes the kept principal sets hold in all: a reader's groups choose a set's size.
+# not a setting: a memory bound; a miss only reads that reader's groups again
+_PRINCIPALS_KEPT_BYTES: Final = 64 << 20
+# Each person's principals, keyed (org, lowered subject).
+_principals: TtlCache[tuple[str, str], _Kept] = TtlCache(
+    lambda: settings.grant_cache_ttl_seconds,
+    name="knowledge.access_principals",
+    maxsize=10_000,
+    weigh=lambda kept: len(kept.principals) * _PRINCIPAL_BYTES,
+    maxweight=_PRINCIPALS_KEPT_BYTES,
 )
 # Each group's stored list, keyed (org_id, ns_id, group): it never changes once interned,
 # and names people, so it is kept no longer than an erasure receipt's bound.
@@ -70,12 +61,6 @@ def reset() -> None:
     _lists.clear()
 
 
-def source_traits(row: Mapping[str, Any]) -> SourceTraits:
-    """What an `active_sources` row says about the lists the writer interns for it."""
-    data = dict(row)
-    return SourceTraits(discover_org_wide=opts_in(data), classified=classifies(data))
-
-
 async def reader_principals(org: str, reader: ReaderIdentity | None) -> frozenset[bytes]:
     """The principals of `reader`, the person a credential may read lists as; `anyone`
     alone for none. Kept per reader while the grant fence is fresh and the org's grant and
@@ -85,8 +70,8 @@ async def reader_principals(org: str, reader: ReaderIdentity | None) -> frozense
     key = (org, reader.subject.lower())
     marks = (grant_cache.mark(org, grant_cache.GRANTS), grant_cache.mark(org, grant_cache.GROUPS))
     hit = _principals.get(key)
-    if hit is not None and grant_cache.fresh() and hit[0] == marks and hit[1] == reader:
-        return hit[2]
+    if hit is not None and grant_cache.fresh() and hit.marks == marks and hit.reader == reader:
+        return hit.principals
     started = time.monotonic()
     found = groups_domain.principals(
         subject=reader.subject,
@@ -94,7 +79,7 @@ async def reader_principals(org: str, reader: ReaderIdentity | None) -> frozense
         domains=reader.domains,
         groups=await _upstream_groups(org, reader.emails),
     )
-    _principals.put(key, (marks, reader, found), started=started)
+    _principals.put(key, _Kept(marks, reader, found), started=started)
     return found
 
 
@@ -166,10 +151,11 @@ async def shard_scope(
     fetched: Mapping[str, Sequence[str]] | None = None,
 ) -> AccessScope:
     """The scope of one request over `namespaces` (name to ns_id), less those its
-    `audience` cut, for a caller of `principals`: each namespace's head terms, and the
-    ordinary ones, whose namespace-wide groups pass. With `strict`, raises StampsUnread
-    where `refuses`, for the addresses `fetched` names in a namespace or for any."""
-    asked = {ns: ns_id for ns, ns_id in namespaces.items() if ns not in audience}
+    `audience` cut and their derived shadows, for a caller of `principals`: each
+    namespace's head terms, and the ordinary ones, whose namespace-wide groups pass. With
+    `strict`, raises StampsUnread where `refuses`, for the addresses `fetched` names in a
+    namespace or for any."""
+    asked = {ns: ns_id for ns, ns_id in namespaces.items() if target_of(ns) not in audience}
     held = await copy_freshness.withheld(org, sorted(asked))
     if strict:
         unread = [ns for ns in asked if refuses(held, ns, (fetched or {}).get(ns))]
@@ -201,7 +187,7 @@ def shown_sources(plan: ReadPlan, mirror: str) -> frozenset[UUID]:
     """The sources of mirror namespace `mirror` that set `discover_org_wide` now, as the
     plan read their registrations: their fetch-only member rows count for search and
     listing (`access_groups.access_sql`'s `shown`)."""
-    return frozenset(UUID(source) for ns, source in plan.opted_in if ns == mirror)
+    return groups_domain.source_uuids(source for ns, source in plan.opted_in if ns == mirror)
 
 
 async def mirror_admitted(
@@ -213,15 +199,9 @@ async def mirror_admitted(
     shown: bool,
 ) -> frozenset[bytes]:
     """The keys of `copies`, mirrored heads of mirror namespace `mirror`, whose list admits
-    the plan's reader now by main's check (`ReadPlan.admits`, its group evidence read for
-    this call): each copy's group's list from `lists` with the time the head keeps, so a
-    worker's copy is judged by its own list's age, and with `shown`, for search and
-    listing, that main's `discoverable` shows. A group the shard does not hold, a
-    namespace-wide one and an unread list admit nobody.
-
-    The check is main's `check` less its `confirm`: a copy of a source with a recheck age
-    whose listing is past it is still to be asked of its source, and withheld where it
-    cannot be asked, before it is served (`ReadPlan.confirm`)."""
+    the plan's reader now by main's check (`ReadPlan.admits`), with `shown` for search and
+    listing: main's `check` less its `confirm` and its `acl_stale` count, which the served
+    path adds (docs/architecture/content-shards.md#access-groups)."""
     # Copies read together share a group and a time, so each distinct one is built once.
     forms: dict[MirroredCopy, tuple[str, str, str]] = {}
     for copy in set(copies.values()):
@@ -247,5 +227,4 @@ __all__ = [
     "reset",
     "shard_scope",
     "shown_sources",
-    "source_traits",
 ]

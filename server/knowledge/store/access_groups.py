@@ -1,12 +1,6 @@
-"""The statements and rows of a content shard's access groups (`access_groups`,
-`access_members`; docs/architecture/content-shards.md#access-groups), and the head check's
-access and withholding terms.
-
-Every statement runs on the shard's client (`ch.ContentShardClient`), which sends each with
-the condition cache off, since each decides what a reader is served or what a pass deletes,
-and under sequential consistency, so a read sees every acknowledged insert. Each statement's
-text starts with its `/* content:<name> */` marker.
-"""
+"""The statements and rows of a content shard's access groups, and the head check's access
+and withholding terms (docs/architecture/content-shards.md#access-groups). Each statement
+runs on the shard's client (`ch.ContentShardClient`) and starts with its marker."""
 
 from __future__ import annotations
 
@@ -256,14 +250,11 @@ def access_sql(
     fetch: bool = False,
     shown: Collection[UUID] = (),
 ) -> str:
-    """The head check's access term over the heads row `heads`: its access group names one
-    of the caller's principals, or is a namespace-wide group of an ordinary namespace of
-    `scope`. `groups` is the statement's subquery of its candidates' groups, so the term
-    reads only their `access_members` rows. A fetch-only row counts for a fetch by address
-    (`fetch`), and for search and listing only in the groups of `shown`, the sources that
-    set `discover_org_wide` now (`ReadPlan.opted_in`), whatever they set when the group was
-    interned. The term only narrows: for a mirrored copy main's check over the copy's list
-    decides (`access_scope.mirror_admitted`). Values bound in `params`."""
+    """The head check's access term over the heads row `heads`: its group names one of the
+    caller's principals, or is a namespace-wide group of an ordinary namespace. `groups` is
+    the statement's subquery of its candidates' groups. Fetch-only rows count for a fetch
+    (`fetch`), and for search and listing in the groups of the sources of `shown`. Values
+    bound in `params`."""
     params.update(ag_org=org_id, ag_ns=sorted(scope.terms))
     # A reader in thousands of groups has more principals than one form field holds.
     principal, bound = ch_params.one_of(
@@ -295,12 +286,9 @@ def access_sql(
 
 
 def withheld_sql(params: dict[str, Any], scope: AccessScope, *, heads: str = "h") -> str:
-    """The head check's withholding term over the heads row `heads`, main's predicates on
-    its own address and tags (`copy_freshness.Withheld.hides_address`): a copy address of
-    a withheld source, or of a namespace whose stamps were not read; any other address
-    carrying a withheld `source:<name>` tag, or any `source:` tag where the withhold cards
-    were not read. '' when nothing is withheld. Values bound in `params`, the withheld
-    pairs and tags in as many parameters as a form field's size needs, as main's are."""
+    """The head check's withholding term over the heads row `heads`, main's
+    `Withheld.hides_address` on its address and tags; '' when nothing is withheld. Values
+    bound in `params`."""
     terms = scope.terms
     pairs = sorted((ns, s) for ns, t in terms.items() for s in t.copy_sources)
     unread = sorted(ns for ns, t in terms.items() if t.copies)

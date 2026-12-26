@@ -1,32 +1,5 @@
-"""Access groups on a content shard (docs/architecture/content-shards.md#access-groups).
-
-The namespace's writer interns each distinct (source, access list) as an access group. Its
-id is the first 16 bytes of the SHA-256 of (ns_id, source id, the list's stored form less
-the time it was read, `stored_form`), so every bucket, process and batch that interns one
-list makes one id and one set of member rows, however often the list is read again. The
-copy's head keeps that time (`access_checked_at`), which admission puts back
-(`copy_list`). Each writer bucket also gives the group a dense 32-bit index from the
-bucket's own range, `(bucket % 64) << 26` plus a sequence: the bucket's code rows carry it
-and the principals' bitmaps hold it. A shard holds at most 64 consecutive buckets of a
-namespace, so two buckets of one slice never share a range.
-
-A group's members are the principals its list names, each the first 16 bytes of the
-SHA-256 of a key: an email or a domain as main's keys spell it; an upstream group twice,
-with its own source and with the org identity source, so either source of group evidence
-the source declares at read time proves it; the list's owner by its spelling, or
-`owner_unicode` for one with a non-ASCII character; `anyone`; and main's Unicode buckets for
-a list's non-ASCII addresses. A caller carries its own principals the same way. Members only
-narrow: every row a list admits passes the join of its members and the caller's
-principals, and for a mirrored copy main's `allows` over the copy's list, with main's
-evidence, decides.
-
-An ordinary namespace's direct writes and uploads are group 0, and each of its connector
-sources interns a namespace-wide group of its own; both have no member rows and pass for
-every reader of the namespace. A mirror namespace has none: a mirrored head with no group,
-or with an unread list, admits nobody.
-
-Pure: no I/O.
-"""
+"""Access groups on a content shard: interning, members, principals and bitmap entries
+(docs/architecture/content-shards.md#access-groups). Pure: no I/O."""
 
 from __future__ import annotations
 
@@ -67,19 +40,10 @@ class IndexesExhausted(ValueError):
     """A batch's new groups would pass its writer bucket's indexes. Nothing is interned."""
 
 
-@dataclass(frozen=True)
-class SourceTraits:
-    """What a source's registration says about its lists when the writer interns them:
-    search and listing show its org-wide and link-shared copies (`discover_org_wide`), and
-    its writer classes its lists (`classified`, a worker's)."""
-
-    discover_org_wide: bool = False
-    classified: bool = False
-
-
 class Member(NamedTuple):
     """One principal a group's list names. `fetch_only`: an org-wide or link-shared list's
-    row that names no one, which search and listing skip and a fetch by address counts."""
+    row that names no one, which a fetch by address counts, and search and listing only
+    for a source that sets `discover_org_wide` when they read."""
 
     principal: bytes
     fetch_only: bool = False
@@ -169,15 +133,18 @@ def copy_list(form: str, checked_at: str) -> str:
         return ""
 
 
-def list_group(ns_id: int, source_id: UUID, access: AccessList, traits: SourceTraits) -> Group:
-    """The group of `source_id`'s list `access` in mirror namespace `ns_id`. An unread list
-    is a group with no members, which admits nobody."""
+def list_group(
+    ns_id: int, source_id: UUID, access: AccessList, *, classified: bool = False
+) -> Group:
+    """The group of `source_id`'s list `access` in mirror namespace `ns_id`; `classified`:
+    the source's writer classes its lists (`source_access.classifies`). An unread list is
+    a group with no members, which admits nobody."""
     form = stored_form(access)
     return Group(
         group_id(ns_id, source_id, form),
         source_id,
         form,
-        members=members(access, source_id, traits),
+        members=members(access, source_id, classified=classified),
     )
 
 
@@ -186,30 +153,21 @@ def owner_key(subject: str) -> str:
     return f"owner:{key_spelling(subject)}"
 
 
-def members(access: AccessList, source_id: UUID, traits: SourceTraits) -> tuple[Member, ...]:
-    """The principals `access` names, each once. Each group entry is keyed under both
-    sources of group evidence, the list's source and the org identity source, since a
-    namespace admin may switch the source's `group_evidence` after the list is interned.
-    Its domains and `anyone` are fetch only when the list is shared org-wide or by link
-    and the source does not show such copies in search and listing (main's
-    `discoverable`): only its owner, emails and groups name a reader there."""
+def members(access: AccessList, source_id: UUID, *, classified: bool = False) -> tuple[Member, ...]:
+    """The principals `access` names, each once. Each group is keyed under the list's source
+    and the org identity source, since a namespace admin may switch the source's
+    `group_evidence` after interning. An org-wide or link list's domains and `anyone` are
+    fetch only, whatever the source's `discover_org_wide`, which the read applies."""
     if access.unread:
         return ()
-    unnamed = (
-        not traits.discover_org_wide
-        and effective_discoverability(access, classified=traits.classified)
-        in UNDISCOVERABLE_CLASSES
-    )
     named = [f"e:{key_spelling(e)}" for e in access.emails]
-    named += ["email_unicode"] * any(not e.isascii() for e in access.emails)
     named += [group_key(s, g) for g in access.groups for s in (str(source_id), ORG_SOURCE_ID)]
     if access.owner:
-        # main matches the owner to a person in its directory, which may lower-case a
-        # non-ASCII spelling otherwise than Python does
-        named.append("owner_unicode" if not access.owner.isascii() else owner_key(access.owner))
+        named.append(owner_key(access.owner))
     other = [f"d:{key_spelling(d)}" for d in access.domains]
-    other += ["domain_unicode"] * any(not d.isascii() for d in access.domains)
-    other += ["anyone"] * access.anyone
+    if access.anyone:
+        other.append("anyone")
+    unnamed = effective_discoverability(access, classified=classified) in UNDISCOVERABLE_CLASSES
     found = {principal_id(k): Member(principal_id(k), unnamed) for k in other}
     found |= {principal_id(k): Member(principal_id(k)) for k in named}
     return tuple(found[p] for p in sorted(found))
@@ -222,19 +180,16 @@ def principals(
     domains: Iterable[str] = (),
     groups: Iterable[tuple[str, str]] = (),
 ) -> frozenset[bytes]:
-    """A caller's principals: `anyone`; for a person (`subject`), the owner keys of their
-    subject and of each address, which are every spelling main's canonical owner names
-    them by, and `owner_unicode`; each email and domain with the Unicode bucket of each
-    kind it holds, which every list with a non-ASCII entry of that kind holds; and each
-    (source, group) whose memberships name the caller."""
-    keys = {"anyone"}
+    """A caller's principals: `anyone`, each email and domain, each (source, group) whose
+    memberships name the caller, and for a person (`subject`) the owner keys of the subject
+    and of each address, the spellings main's directory maps them by as a list's owner."""
     addresses = {key_spelling(e) for e in emails}
+    keys = {"anyone", *(f"e:{e}" for e in addresses)}
+    keys.update(f"d:{key_spelling(d)}" for d in domains)
+    keys.update(group_key(source, group) for source, group in groups)
     if subject:
-        keys |= {owner_key(subject), "owner_unicode"} | {owner_key(e) for e in addresses}
-    keys |= {f"e:{e}" for e in addresses} | ({"email_unicode"} if addresses else set())
-    names = {key_spelling(d) for d in domains}
-    keys |= {f"d:{d}" for d in names} | ({"domain_unicode"} if names else set())
-    keys |= {group_key(source, group) for source, group in groups}
+        keys.add(owner_key(subject))
+        keys.update(owner_key(e) for e in addresses)
     return frozenset(principal_id(k) for k in keys)
 
 
@@ -321,18 +276,21 @@ class AccessScope:
 
     def withheld_sources(self, ns_id: int) -> frozenset[UUID]:
         """The `source` keys of the `ALL` rows the vector leg subtracts in `ns_id`: the
-        sources whose copies the head terms leave out. Subtracting them only saves reads,
-        since the terms decide."""
+        sources whose copies the head terms leave out, which still decide."""
         terms = self.terms.get(ns_id)
-        return frozenset(UUID(s) for s in (terms.copy_sources if terms else ()) if _is_uuid(s))
+        return source_uuids(terms.copy_sources if terms else ())
 
 
-def _is_uuid(value: str) -> bool:
-    try:
-        UUID(value)
-    except ValueError:
-        return False
-    return True
+def source_uuids(ids: Iterable[str]) -> frozenset[UUID]:
+    """The source ids among `ids` as UUIDs, the type the shard's `source_id` columns hold;
+    one that is no UUID names no source there and is left out."""
+    found = set()
+    for source in ids:
+        try:
+            found.add(UUID(source))
+        except ValueError:
+            continue
+    return frozenset(found)
 
 
 __all__ = [
@@ -350,7 +308,6 @@ __all__ = [
     "Interned",
     "Member",
     "MirroredCopy",
-    "SourceTraits",
     "StoredList",
     "bitmap_entries",
     "copy_list",
@@ -364,5 +321,6 @@ __all__ = [
     "owner_key",
     "principal_id",
     "principals",
+    "source_uuids",
     "stored_form",
 ]

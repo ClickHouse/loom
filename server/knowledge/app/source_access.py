@@ -461,7 +461,7 @@ class ReadPlan:
             if self.failed or self.unread or not self.sources or not sets:
                 return frozenset()
             try:
-                # Decision statements: a wrong read admits a count to a reader.
+                # Decision statements: a wrong read admits a row or a count to a reader.
                 with (
                     query_tag("knowledge.mirror.check"),
                     sequential_reads(),
@@ -1066,7 +1066,7 @@ def _head_serves(head: store.ReadHead, candidate: dict[str, Any], chunks: bool) 
     )
 
 
-def opts_in(row: dict[str, Any]) -> bool:
+def opts_in(row: Mapping[str, Any]) -> bool:
     """Whether an `active_sources` row sets `discover_org_wide`: search and listing show
     its admitted copies whatever their class."""
     return bool(row.get("discover_org_wide"))
@@ -1084,7 +1084,7 @@ def recheck_age(row: dict[str, Any]) -> RecheckAge | None:
     return RecheckAge(seconds, kind, owner)
 
 
-def classifies(row: dict[str, Any]) -> bool:
+def classifies(row: Mapping[str, Any]) -> bool:
     """Whether an `active_sources` row's writer classes its lists, a source worker's: an
     `anyone` entry it stored with no class was shared by link."""
     return row.get("credential_mode") == "worker"

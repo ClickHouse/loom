@@ -167,14 +167,9 @@ async def groups_naming(
     org: str, emails: Collection[str], *, ch: _CHClient | None = None
 ) -> list[tuple[str, str]]:
     """The (source id, group) of every live group of the org whose current membership row
-    names one of `emails` (lower-cased), each member compared with its spaces trimmed and
-    lower-cased as a mirror read compares it (`source_access.group_members`): the
-    upstream groups a reader's principals carry, the org identity source's among them.
-    Read by member across the org's mirrors through the members' bloom filter index on
-    that spelling, which skips the granules of the org's rows that name none of `emails`,
-    past every committed write, and not capped: a reader in more groups than
-    `knowledge_identity_max_groups_per_reader` keeps them all. The over-cap rows and the
-    org identity source's direct rows are left out."""
+    names one of `emails`, each member compared as a mirror read compares it, uncapped and
+    read through the members' bloom filter index; the over-cap rows and the org identity
+    source's direct rows are left out (docs/architecture/content-shards.md#access-groups)."""
     wanted = sorted({e.lower() for e in emails})
     if not wanted:
         return []

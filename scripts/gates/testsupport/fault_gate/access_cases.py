@@ -16,18 +16,12 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
-from scripts.gates.testsupport.fault_gate import directory_cases
 from server.auth.reader_identity import ReaderIdentity
-from server.core import ch, content_directory, content_placement, pg
+from server.core import content_directory, content_placement, pg
 from server.core.naming import new_mirror_name
 from server.knowledge.app import access_scope, source_access
 from server.knowledge.domain import access_groups as groups
-from server.knowledge.domain.access_groups import (
-    AccessScope,
-    HeadTerms,
-    MirroredCopy,
-    SourceTraits,
-)
+from server.knowledge.domain.access_groups import AccessScope, HeadTerms, MirroredCopy
 from server.knowledge.domain.access_list import AccessList
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
 from server.knowledge.store import access_groups as store
@@ -150,10 +144,10 @@ async def stale_principals_cache(shards: Mapping[str, int]) -> list[str]:
     client = await content_directory.client(shards["pooled-1"])
     src = await _source(mirror, at)
     await _members(src, mirror, ["ana@fg.example"], at)
-    source, plain = UUID(src.source_id), SourceTraits()
-    named = groups.list_group(entry.ns_id, source, AccessList(emails=("ana@fg.example",)), plain)
-    by_group = groups.list_group(entry.ns_id, source, AccessList(groups=("eng",)), plain)
-    other = groups.list_group(entry.ns_id, source, AccessList(emails=("bob@fg.example",)), plain)
+    source = UUID(src.source_id)
+    named = groups.list_group(entry.ns_id, source, AccessList(emails=("ana@fg.example",)))
+    by_group = groups.list_group(entry.ns_id, source, AccessList(groups=("eng",)))
+    other = groups.list_group(entry.ns_id, source, AccessList(emails=("bob@fg.example",)))
     await _intern(client, entry, [named, by_group])
     await _head(client, entry, 1, named.id, 1)
     await _head(client, entry, 2, by_group.id, 1)
@@ -180,21 +174,3 @@ async def stale_principals_cache(shards: Mapping[str, int]) -> list[str]:
 CASES: Mapping[str, tuple[str, Callable[[Mapping[str, int]], Awaitable[list[str]]]]] = {
     "stale-principals-cache": ("I3", stale_principals_cache),
 }
-
-
-async def run(payload: Mapping[str, Any]) -> dict[str, Any]:
-    """child.py's `access`: the case `payload["case"]` on the shards `payload["shards"]`
-    names (container name -> port)."""
-    invariant, case = CASES[str(payload["case"])]
-    # The cell's ClickHouse holds the source's listing and its group memberships.
-    client = ch.get_client()
-    await client.connect()
-    try:
-        ports = {str(k): int(v) for k, v in payload["shards"].items()}
-        # The shard containers as the directory cases register them, once.
-        shards = await directory_cases.register_shards(ports)
-        return {"invariant": invariant, "problems": await case(shards)}
-    finally:
-        await ch.disconnect_content_shard_clients()
-        await client.disconnect()
-        await pg.close_pool()

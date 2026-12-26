@@ -947,16 +947,35 @@ async def plant(payload: Mapping[str, Any]) -> None:
         client.close()
 
 
+async def _shard_case(payload: Mapping[str, Any], cases: Mapping[str, Any]) -> dict[str, Any]:
+    """The case `payload["case"]` of `cases` (case -> its invariant and its run) on the
+    shards `payload["shards"]` names (container name -> port), registered once, with the
+    cell's ClickHouse connected for the rows a case writes there."""
+    from scripts.gates.testsupport.fault_gate.directory_cases import register_shards
+    from server.core import ch, pg
+
+    invariant, case = cases[str(payload["case"])]
+    client = ch.get_client()
+    await client.connect()
+    try:
+        shards = await register_shards({str(k): int(v) for k, v in payload["shards"].items()})
+        return {"invariant": invariant, "problems": await case(shards)}
+    finally:
+        await ch.disconnect_content_shard_clients()
+        await client.disconnect()
+        await pg.close_pool()
+
+
 async def directory(payload: Mapping[str, Any]) -> dict[str, Any]:
     from scripts.gates.testsupport.fault_gate import directory_cases
 
-    return await directory_cases.run(payload)
+    return await _shard_case(payload, directory_cases.CASES)
 
 
 async def access(payload: Mapping[str, Any]) -> dict[str, Any]:
     from scripts.gates.testsupport.fault_gate import access_cases
 
-    return await access_cases.run(payload)
+    return await _shard_case(payload, access_cases.CASES)
 
 
 COMMANDS = {
