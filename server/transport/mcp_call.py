@@ -1558,6 +1558,11 @@ def _validated_input(
         # The call's budget bounds the places. The op's own would elide the bodies
         # their matching lines come from.
         input_obj.token_budget = 0
+        if "annotate" not in arguments:
+            # Places omit per-hit risk and callees. Keep this default out of the
+            # arguments a reply cut passes to the next page (code_search_parker).
+            input_obj.annotate = False
+            input_obj.model_fields_set.discard("annotate")
     return input_obj
 
 

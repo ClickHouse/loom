@@ -1025,6 +1025,71 @@ async def test_a_copy_past_the_bound_goes_with_its_line_as_one_within_it(
     assert out.namespaces[0].mirrors[0].derived == 1
 
 
+def _built_in_mirror(world: World, monkeypatch: pytest.MonkeyPatch, *built: Doc) -> Doc:
+    """Ana's listed item in the block's namespace, and the documents of the mirror behind
+    its line built from it (`built`), as the derived-row reads find them."""
+    listed = _ana()
+    world.docs += [listed, *built]
+
+    async def documents_from(org: str, items: Any, **_: Any) -> list[Any]:
+        found = [d.uri for d in built] if ("eng", listed.uri) in items else []
+        return [derived_rows.DocumentLink(MIRROR, uri, "eng", listed.uri) for uri in found]
+
+    async def derived_heads(org: str, ns: str, uris: Any) -> dict[str, DocumentRow]:
+        return {d.uri: d.row() for d in world.live(ns) if d.uri in uris}
+
+    monkeypatch.setattr(derived_rows, "documents_from", documents_from)
+    monkeypatch.setattr(docs, "derived_heads", derived_heads)
+    return listed
+
+
+def _derived_keys(world: World) -> list[str]:
+    return [k for _p, kind, _ns, k in world.record if kind == speaker_items.PREVIEW_DERIVED]
+
+
+async def test_a_copy_found_as_a_derived_row_goes_with_its_line_while_the_search_waits(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """While a live process runs a build before PERSON_PER_ITEM_MIGRATION, the search from
+    the line reads no copy; a copy of Ana's behind it that a link from her listed item
+    finds is still no derived row, as it goes with its line. A document there whose turn
+    map names only Ben is one, counted on the line for a platform admin."""
+    _mirrored_world(world, monkeypatch)
+    world.fleet_ready = False
+    copy = _ana(ns=MIRROR, uri="zoom://m/2")
+    recap = Doc(MIRROR, "zoom://m/recap", "Recap", [("Ben", "ben@acme.com", "")], [])
+    recap.turns = [("Ben", 1, f"Ana said {_ana().turns[0][2]}")]
+    _built_in_mirror(world, monkeypatch, copy, recap)
+    out = await _preview(world, caller=PLATFORM_ADMIN)
+    assert ("S1", MIRROR) not in world.reads
+    assert _derived_keys(world) == [derived_rows.document_key(MIRROR, recap.uri)]
+    assert out.namespaces[0].mirrors[0].derived == 1
+
+
+async def test_a_mirror_document_naming_the_person_by_a_name_alone_stays_a_derived_row(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a document behind the line, built from Ana's listed item and quoting her
+    there, whose turn map names her by a name alone (a namesake's words, as far as the
+    erasure knows, so no copy of hers the line's rewrite takes), is dropped from the
+    derived rows: no confirmation would judge or erase it, whatever lines it includes."""
+    _mirrored_world(world, monkeypatch)
+    said = _ana().turns[0][2]
+    namesake = Doc(MIRROR, "zoom://m/namesake", "Recap", [("Ana Ruiz", "", "")], [])
+    namesake.turns = [("Ana Ruiz", 0, f"as noted, {said}")]
+    _built_in_mirror(world, monkeypatch, namesake)
+    ids = _ids(emails=["ana@acme.com"], speaker_names=["Ana Ruiz"])
+    out = await _preview(world, caller=PLATFORM_ADMIN, identifiers=ids)
+    assert _derived_keys(world) == [derived_rows.document_key(MIRROR, namesake.uri)]
+    assert (
+        _rows(world, speaker_items.PREVIEW_DERIVED)[
+            ("eng", derived_rows.document_key(MIRROR, namesake.uri))
+        ]["basis"]
+        == "quotes"
+    )
+    assert out.namespaces[0].mirrors[0].derived == 1
+
+
 async def test_a_document_linked_past_the_bound_is_hidden_from_a_namespace_admin_too(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

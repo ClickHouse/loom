@@ -1811,6 +1811,20 @@ export interface VectorIvfStatus {
   band_held_by: string;
 }
 
+/** One ClickHouse replica's hold of a scope's graph. */
+export interface ReplicaWarmth {
+  /** The replica's host name for a platform admin, its position among the replicas
+   *  (`1`, `2`, ...) for anyone else. */
+  replica: string;
+  /** Whether the replica has loaded the graph since it started, with no cache miss since. */
+  warm: boolean;
+  /** When the index worker found the graph loaded on the replica; null before that. */
+  warmed_at: string | null;
+  /** Seconds from the replica's last restart until the index worker found the graph
+   *  loaded on it; null when the replica has not restarted since the graph was ready. */
+  warmup_seconds: number | null;
+}
+
 /** One scope's method and state: `""` is the whole namespace. A viewer reads its sizes
  *  on the documents whole-namespace scope only, and each agent scope as `agent#<n>`. */
 export interface VectorScopeStatus {
@@ -1848,6 +1862,9 @@ export interface VectorScopeStatus {
   budget_limit?: string;
   built_at?: string | null;
   verified_at?: string | null;
+  /** Each ClickHouse replica and whether it has loaded the graph, for a graph searches can
+   *  read; empty otherwise. A search uses the graph only once every replica is warm. */
+  replicas?: ReplicaWarmth[];
   ivf?: VectorIvfStatus | null;
   /** The sentence each method is refused with now; an admin's only. */
   refused?: Partial<Record<VectorSearchMethod, string>>;

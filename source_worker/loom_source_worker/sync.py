@@ -1869,9 +1869,9 @@ class _Turn(_Paced):
             await self._ask_moves(mover, kept, unnamed)
             return
         present = {held for held in sorted(unnamed) if await self._not_gone(reader, held)}
-        searched = set(present)
-        await self._ask_moves(mover, kept, present)
-        unnamed.difference_update(searched - present)
+        unfound = set(present)
+        await self._ask_moves(mover, kept, unfound)
+        unnamed.difference_update(present - unfound)  # the ids a kept-out document was found at
 
     async def _ask_moves(
         self, mover: FollowsMoves, asked: list[tuple[str, str]], wanted: set[str]

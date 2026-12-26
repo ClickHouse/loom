@@ -34,9 +34,10 @@ import pytest
 
 from server.core.ch import sequential_reads_active
 from server.core.errors import OverloadedError, PreconditionFailedError, ValidationError
+from server.core.schema import preflight
 from server.core.schema.vector_codec_ddl import CODED_TABLES
 from server.core.vectors import codes_state
-from server.core.vectors.index import budget, methods
+from server.core.vectors.index import budget, methods, warm
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.classes import VECTOR_CLASSES
@@ -65,6 +66,8 @@ from tests.unit.vector_search_world import GIB, MIB, MODEL, NS, ORG, WIDTH, Embe
 # The state reads themselves, before `install` replaces them with the world's.
 _SLOT_VALUES, _NAMESPACE_SLOTS = index_state.slot_values, index_state.namespace_slots
 _FRESH_SLOT_VALUES = index_state.fresh_slot_values
+# The real gate, which `install` replaces for the tests not about it.
+_IS_WARM = warm.is_warm
 
 
 @pytest.fixture
@@ -306,8 +309,6 @@ async def test_a_scope_the_class_does_not_take_is_invalid(
 async def test_a_clickhouse_replica_below_looms_floor_is_not_eligible(
     world: World, version: str
 ) -> None:
-    from server.core.schema import preflight
-
     world.version = version
     refused = await _refused(world, PreconditionFailedError, "not_eligible")
     assert refused.message == preflight.floor_refusal(version)
@@ -317,7 +318,6 @@ async def test_a_clickhouse_replica_below_looms_floor_is_not_eligible(
     ("change", "method", "sentence"),
     [
         ({"version": RuntimeError("down")}, "hnsw", rules.VERSION_UNREAD),
-        ({"namespace_retention_days": 30}, "hnsw", rules.RETENTION),
         ({"weight": RuntimeError("down")}, "hnsw", rules.BUDGET_UNREAD),
         ({"weight": RuntimeError("down")}, "ivf", rules.BUDGET_UNREAD),
     ],
@@ -415,7 +415,6 @@ async def test_a_scan_is_never_refused_by_a_deployment_state(
 ) -> None:
     world.indexed(vi.READY)
     world.version, world.weight = RuntimeError("down"), RuntimeError("down")
-    world.namespace_retention_days = 30
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 0)
 
     answer = await _set("codes_first")
@@ -443,7 +442,7 @@ async def test_a_graph_past_the_budget_names_the_setting_and_its_own_need(world:
     )
     need = reference.dry_run(
         "hnsw",
-        reference.Scope("documents", "", 300_000, 0, WIDTH, "b1", 32, 0, 40, 0.2, None),
+        reference.Scope("documents", "", 300_000, 0, WIDTH, "b1", 32, 0, 40, 0.2, None, 0, 0),
         budget=None,
         platform_admin=False,
         part_budget=2500,
@@ -486,13 +485,54 @@ async def test_a_build_past_the_budget_is_no_refused_entry_of_the_status(world: 
 
 
 async def test_refused_holds_the_deployment_states_of_each_method(world: World) -> None:
-    world.namespace_retention_days = 30
-    assert _scope(await _status()).refused == {"hnsw": rules.RETENTION}
+    world.version = RuntimeError("down")
+    assert _scope(await _status()).refused == {"hnsw": rules.VERSION_UNREAD}
     world.weight = RuntimeError("down")
     assert _scope(await _status()).refused == {
-        "hnsw": rules.RETENTION,
+        "hnsw": rules.VERSION_UNREAD,
         "ivf": rules.BUDGET_UNREAD,
     }
+
+
+async def test_a_namespace_whose_chunks_expire_takes_hnsw(world: World) -> None:
+    """Index rows expire with their chunks: a chunk retention refuses nothing, and the
+    status counts the chunks not past their expiry, the ones an index holds, while the
+    coded copy counts every live chunk, which it holds until a TTL merge removes it."""
+    world.ttl_days, world.chunks, world.expired = 30, 250_000, 1_000
+    world.row.update(method="codes_first", build=vi.OFF, build_detail="{}")
+
+    assert _scope(await _status()).refused == {}
+    answer = await _set()
+
+    assert answer.changed and world.wrote()[-1] == (NS, vi.METHOD, vi.HNSW)
+    assert _scope(answer).rows == 249_000
+    copy = answer.classes[0].vector_copy
+    assert copy is not None and (copy.copied, copy.total) == (250_000, 250_000)
+
+
+async def test_a_dry_run_says_when_the_graphs_rows_expire(world: World) -> None:
+    """A graph of a namespace whose chunks expire warns that its rows expire with them,
+    the window, the TTL merge grace and the audit period each in one unit; without a
+    window no warning, and no grace is read."""
+    world.ttl_days = 30
+    answer = await _set(dry_run=True)
+
+    assert answer.dry_run is not None
+    [warning] = [w for w in answer.dry_run.warnings if w.code == "index_rows_expire"]
+    assert warning.setting is None
+    assert warning.text == reference.INDEX_ROWS_EXPIRE.format(
+        window="30 days", grace="8 h", audit="1 h"
+    )
+    assert world.written == []
+
+    world.ttl_days = 0
+    answer = await _set(dry_run=True)
+    assert answer.dry_run is not None
+    assert "index_rows_expire" not in {w.code for w in answer.dry_run.warnings}
+    world.ttl_days = 30
+    answer = await _set("codes_first", dry_run=True)
+    assert answer.dry_run is not None
+    assert "index_rows_expire" not in {w.code for w in answer.dry_run.warnings}
 
 
 def test_the_methods_and_scopes_are_closed() -> None:
@@ -568,10 +608,10 @@ async def test_a_set_reads_the_budget_and_the_deployment_once(
     class's presence. The deployment states are read only for a graph or clusters, or an
     answer that holds the documents class's refusals."""
     calls: list[str] = []
-    weigh, present, retention = (
+    weigh, present, version = (
         budget.weigh,
         methods.classes_present,
-        option.namespace_retention_days,
+        preflight.oldest_replica_version,
     )
 
     def counted(name: str, read: Any) -> Any:
@@ -583,20 +623,20 @@ async def test_a_set_reads_the_budget_and_the_deployment_once(
 
     monkeypatch.setattr(budget, "weigh", counted("weigh", weigh))
     monkeypatch.setattr(methods, "classes_present", counted("present", present))
-    monkeypatch.setattr(option, "namespace_retention_days", counted("retention", retention))
+    monkeypatch.setattr(preflight, "oldest_replica_version", counted("version", version))
     world.row["method"] = "codes_first"
 
     await _set(dry_run=True)
-    assert calls == ["weigh", "retention"]
+    assert calls == ["weigh", "version"]
     calls.clear()
     await _set()
-    assert calls == ["weigh", "retention", "present"]
+    assert calls == ["weigh", "version", "present"]
     calls.clear()
     await _set("exact", vector_class="memory", dry_run=True)
     assert calls == ["weigh"]
     calls.clear()
     await _set("exact", vector_class="memory")
-    assert calls == ["weigh", "present", "retention"]
+    assert calls == ["weigh", "present", "version"]
 
 
 async def test_a_write_that_fails_part_way_drops_the_cached_state(
@@ -1311,7 +1351,6 @@ _TEMPLATES = [
     rules.ORG_SHARE_EXCEEDED,
     rules.VERSION_UNREAD,
     rules.RESERVED,
-    rules.RETENTION,
     rules.BUDGET_UNREAD,
     rules.GRAPH_IN_PLACE,
     rules.INDEX_STATE_UNREAD,
@@ -1325,6 +1364,7 @@ _TEMPLATES = [
     reference.ONE_CLUSTER,
     reference.SCOPED_GRAPH,
     reference.DEFAULT_NOT_BUILT,
+    reference.INDEX_ROWS_EXPIRE,
 ]
 _METHOD_ID = re.compile(r"codes_first|\bhnsw\b|\bivf\b")
 
@@ -1396,3 +1436,108 @@ def test_a_reason_names_what_keeps_a_graph_from_serving(world: World) -> None:
     )
     assert said == "erasure"
     assert rules.not_serving(index, "", disabled=False, fleet_ready=True, below_age_ms=None) == ""
+
+
+# --- Each replica's hold of the graphs ---
+
+_RESTARTED = {"at": 1_700_000_100.0, "cold": False, "ms": 41_500}
+_WARM_ON_TWO = {vi.WARM: {"ch-b": {"at": 1_700_000_000.0, "cold": False}, "ch-a": _RESTARTED}}
+
+
+def _two_replicas(monkeypatch: pytest.MonkeyPatch, reps: Any) -> None:
+    """The real gate, over the replicas `reps` (None: the read failed)."""
+
+    async def replicas(*, ch: Any = None) -> Any:
+        return reps
+
+    monkeypatch.setattr(warm, "replicas", replicas)
+    monkeypatch.setattr(warm, "is_warm", _IS_WARM)
+
+
+async def test_the_scope_lists_each_replica_by_place_or_by_host_for_a_platform_admin(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every replica in host-name order, warm with when and its load time after a
+    restart. Host names are the deployment's: a platform admin reads them, anyone else
+    each replica's place."""
+    from tests.unit.principals import acting_as, principal
+
+    reps = (warm.ReplicaStart("ch-a", 1_699_999_000.0), warm.ReplicaStart("ch-b", 1.0))
+    _two_replicas(monkeypatch, reps)
+    world.indexed(vi.READY, **_WARM_ON_TWO)
+
+    with acting_as(principal("viewer", org=ORG, namespaces=[NS])):
+        scope = _scope(await _status())
+    assert (scope.serving, scope.phase, scope.reason) == ("hnsw", "ready", "")
+    assert [(r.replica, r.warm, r.warmup_seconds) for r in scope.replicas] == [
+        ("1", True, 41.5),
+        ("2", True, None),
+    ]
+    assert scope.replicas[0].warmed_at == datetime.fromtimestamp(1_700_000_100, UTC)
+
+    with acting_as(principal("platform_admin", org="*", namespaces=["*"])):
+        scope = _scope(await _status())
+    assert [r.replica for r in scope.replicas] == ["ch-a", "ch-b"]
+
+
+@pytest.mark.parametrize(
+    ("reps", "expected"),
+    [
+        # ch-b restarted after its warm-up
+        (("ch-a", 1_699_999_000.0, "ch-b", 1_700_000_050.0), [("1", True), ("2", False)]),
+        # a third replica never warmed
+        (("ch-a", 1.0, "ch-b", 1.0, "ch-c", 1.0), [("1", True), ("2", True), ("3", False)]),
+        # the replicas could not be read: the recorded ones, none of them warm
+        (None, [("1", False), ("2", False)]),
+    ],
+)
+async def test_a_replica_that_has_not_loaded_the_graphs_holds_the_scope_warming(
+    world: World, monkeypatch: pytest.MonkeyPatch, reps: Any, expected: list[Any]
+) -> None:
+    """A ready graph a search would read but for a cold replica is in phase `warming`,
+    with the reason's sentence, and the replica that is not warm is named."""
+    starts = None
+    if reps is not None:
+        starts = tuple(warm.ReplicaStart(reps[i], reps[i + 1]) for i in range(0, len(reps), 2))
+    _two_replicas(monkeypatch, starts)
+    world.indexed(vi.READY, **_WARM_ON_TWO)
+
+    scope = _scope(await _status())
+
+    assert (scope.serving, scope.phase, scope.reason) == (
+        "codes_first",
+        "warming",
+        rules.REASON_WARMING,
+    )
+    assert scope.detail == rules.detail(rules.REASON_WARMING, serving="codes_first")
+    assert [(r.replica, r.warm) for r in scope.replicas] == expected
+
+
+async def test_a_rebuild_whose_old_graph_a_replica_has_not_loaded_keeps_its_phase(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The graph a worn rebuild keeps serving, cold on a replica, is read by no search:
+    the scope names `warming` and keeps the rebuild's phase and progress."""
+    restarted = (warm.ReplicaStart("ch-a", 1.0), warm.ReplicaStart("ch-b", 1_700_000_050.0))
+    _two_replicas(monkeypatch, restarted)
+    world.row["graph_verified_at_age_ms"] = 20_000
+    world.indexed(vi.BUILDING, phase=vi.PHASE_FILL, staging=True, **_SERVING_GRAPH, **_WARM_ON_TWO)
+    world.staged = 123_456
+
+    scope = _scope(await _status())
+
+    assert (scope.serving, scope.phase, scope.reason, scope.progress) == (
+        "codes_first",
+        "building",
+        rules.REASON_WARMING,
+        41,
+    )
+    assert [(r.replica, r.warm) for r in scope.replicas] == [("1", True), ("2", False)]
+
+
+async def test_a_graph_no_search_can_read_lists_no_replicas(world: World) -> None:
+    world.indexed(vi.BUILDING, phase=vi.PHASE_FILL, **_WARM_ON_TWO)
+
+    scope = _scope(await _status())
+
+    assert (scope.phase, scope.reason, scope.replicas) == ("building", "building", [])

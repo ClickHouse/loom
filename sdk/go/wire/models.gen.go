@@ -19721,6 +19721,7 @@ type MemoryListEntry struct {
 	Expired         *bool                    `json:"expired,omitempty"`
 	ValidAt         Optional[string]         `json:"valid_at,omitempty"`
 	TombstonedAt    Optional[string]         `json:"tombstoned_at,omitempty"`
+	RestoreRefused  *bool                    `json:"restore_refused,omitempty"`
 	Status          *string                  `json:"status,omitempty"`
 	Pinned          *bool                    `json:"pinned,omitempty"`
 	VerifiedBy      *string                  `json:"verified_by,omitempty"`
@@ -20867,6 +20868,7 @@ type MemorySearchInput struct {
 	StatedDatesOnly               *bool              `json:"stated_dates_only,omitempty"`
 	Since                         Optional[string]   `json:"since,omitempty"`
 	Until                         Optional[string]   `json:"until,omitempty"`
+	EntityType                    Optional[string]   `json:"entity_type,omitempty"`
 	Coverage                      *string            `json:"coverage,omitempty"`
 	IncludePerItem                json.RawMessage    `json:"include_per_item,omitempty"`
 }
@@ -20921,6 +20923,7 @@ type MemorySearchOutput struct {
 	FallbackRoundsUsed        *int64                               `json:"fallback_rounds_used,omitempty"`
 	FallbackBudgetExhausted   *bool                                `json:"fallback_budget_exhausted,omitempty"`
 	FallbackElapsedMs         *int64                               `json:"fallback_elapsed_ms,omitempty"`
+	TypeCheck                 Optional[TypeCheck]                  `json:"type_check,omitempty"`
 	RetrievalPlan             *string                              `json:"retrieval_plan,omitempty"`
 	RetrievalCostEstimate     *map[string]json.RawMessage          `json:"retrieval_cost_estimate,omitempty"`
 	RetrievalWork             *map[string]json.RawMessage          `json:"retrieval_work,omitempty"`
@@ -21019,6 +21022,7 @@ type MemorySearchTraceInput struct {
 	StatedDatesOnly               *bool              `json:"stated_dates_only,omitempty"`
 	Since                         Optional[string]   `json:"since,omitempty"`
 	Until                         Optional[string]   `json:"until,omitempty"`
+	EntityType                    Optional[string]   `json:"entity_type,omitempty"`
 	IncludePerItem                json.RawMessage    `json:"include_per_item,omitempty"`
 }
 
@@ -26469,6 +26473,14 @@ type ReplacesOut struct {
 	Live       *bool   `json:"live,omitempty"`
 }
 
+// ReplicaWarmth is a model used by Loom operations.
+type ReplicaWarmth struct {
+	Replica       string            `json:"replica"`
+	Warm          bool              `json:"warm"`
+	WarmedAt      Optional[string]  `json:"warmed_at,omitempty"`
+	WarmupSeconds Optional[float64] `json:"warmup_seconds,omitempty"`
+}
+
 // RepoAnchorTotals is a model used by Loom operations.
 type RepoAnchorTotals struct {
 	Repo      string                  `json:"repo"`
@@ -27811,6 +27823,7 @@ type ScopeStatus struct {
 	BudgetLimit     *string                   `json:"budget_limit,omitempty"`
 	BuiltAt         Optional[string]          `json:"built_at,omitempty"`
 	VerifiedAt      Optional[string]          `json:"verified_at,omitempty"`
+	Replicas        *[]ReplicaWarmth          `json:"replicas,omitempty"`
 	Ivf             Optional[VectorIvfStatus] `json:"ivf,omitempty"`
 	Refused         *map[string]string        `json:"refused,omitempty"`
 	Warnings        *[]ScopeWarning           `json:"warnings,omitempty"`
@@ -27939,6 +27952,7 @@ type SearchInput struct {
 	Live               *bool                                `json:"live,omitempty"`
 	LiveDeadlineMs     Optional[int64]                      `json:"live_deadline_ms,omitempty"`
 	ReviewedOnly       *bool                                `json:"reviewed_only,omitempty"`
+	EntityType         Optional[string]                     `json:"entity_type,omitempty"`
 	IncludeScoped      *bool                                `json:"include_scoped,omitempty"`
 	IncludeSuperseded  *bool                                `json:"include_superseded,omitempty"`
 	Page               *string                              `json:"page,omitempty"`
@@ -31480,6 +31494,13 @@ type TurnUsage struct {
 	TurnAt                *string `json:"turn_at,omitempty"`
 	PromptID              *string `json:"prompt_id,omitempty"`
 	ReasoningTokens       *int64  `json:"reasoning_tokens,omitempty"`
+}
+
+// TypeCheck is a model used by Loom operations.
+type TypeCheck struct {
+	RankedOnly *[]string `json:"ranked_only,omitempty"`
+	Skipped    *[]string `json:"skipped,omitempty"`
+	Partial    *bool     `json:"partial,omitempty"`
 }
 
 // UIVitalsInput is the request to ui.vitals.

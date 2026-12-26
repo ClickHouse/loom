@@ -93,3 +93,10 @@ def test_the_check_has_no_exemption_list() -> None:
     source = inspect.getsource(scopes)
     for word in ("EXEMPT", "ALLOW", "IGNORE", "SKIP"):
         assert word not in source.upper()
+
+
+def test_the_chart_files_need_files_write_and_the_dialog_no_scope() -> None:
+    for method in ("files.getUploadURLExternal", "files.completeUploadExternal", "files.delete"):
+        assert METHODS[method].scopes == frozenset({"files:write"})
+    assert METHODS["views.open"].scopes == frozenset()
+    assert "files:write" in manifest()["oauth_config"]["scopes"]["bot"]

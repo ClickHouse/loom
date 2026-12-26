@@ -29,8 +29,8 @@ export const EDIT_INSTEAD = "To correct a wrong value, edit it instead.";
 const DELETE_VERSION_TRACE = "memory.delete_version:";
 
 /** Whether a deleted row's trace says its delete refused the text. False says nothing:
- *  memory.delete and memory.clear refuse the text too and leave no mark on a list entry,
- *  as an expiry leaves none. */
+ *  memory.delete and memory.clear refuse the text too and leave no mark in the trace, as
+ *  an expiry leaves none; the list's `restore_refused` tells for those. */
 export function deleteRefusedText(sourceTrace: string | undefined): boolean {
   return !!sourceTrace?.startsWith(DELETE_VERSION_TRACE);
 }
@@ -39,7 +39,7 @@ export function deleteRefusedText(sourceTrace: string | undefined): boolean {
 export const REFUSED_LINE = "its text is refused, so it cannot be restored";
 /** Why that row's Restore is unavailable. */
 export const RESTORE_REFUSED = "Its text is refused, so it cannot be restored.";
-/** After the days left to restore a row whose trace does not tell. */
+/** After the days left to restore a row that neither the list nor its trace marks. */
 export const UNLESS_REFUSED = ", unless its text is refused";
 /** Recently deleted with no row. */
 export const NONE_DELETED = "A deleted memory can be restored from here for 14 days, unless its text is refused.";

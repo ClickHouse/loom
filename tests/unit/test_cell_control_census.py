@@ -305,13 +305,14 @@ GENERIC_SQL_EXCLUSIONS = {
         ("sql", "INSERT INTO", "{t}"): 5,
         ("write_layered_sql", "INSERT INTO", "{t}"): 1,
     },
-    # A vector index build's fill of an index table or its staging table, the graph
-    # mutation of a staging partition and the swap of its parts into the index table.
+    # A vector index build's fill of an index table or its staging table (the documents'
+    # through `_from_copy`, the insert a revision's copy shares), the graph mutation of a
+    # staging partition and the swap of its parts into the index table.
     "server/core/vectors/index/staging.py": {
         ("materialize_sql", "ALTER TABLE", "{spec.staging_table}"): 1,
         ("replace_sql", "ALTER TABLE", "{spec.index_table}"): 1,
     },
-    "server/knowledge/store/vector_index.py": {("_fill", "INSERT INTO", "{table}"): 1},
+    "server/knowledge/store/vector_index.py": {("_from_copy", "INSERT INTO", "{table}"): 1},
     "server/memory/store/vector_index.py": {("_fill", "INSERT INTO", "{table}"): 1},
     # The unconfirmed markers of a clear or a direct write, and the confirm's delete.
     "server/core/unconfirmed.py": {("", "INSERT INTO", "{TABLE}"): 1},

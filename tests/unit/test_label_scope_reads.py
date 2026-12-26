@@ -546,9 +546,9 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.vector_copy:unheld_copies",
             "server.knowledge.store.vector_index:_counts",
             "server.knowledge.store.vector_index:_fill",
+            "server.knowledge.store.vector_index:_fill_versions",
             "server.knowledge.store.vector_index:_missing_rows",
             "server.knowledge.store.vector_index:batch_end",
-            "server.knowledge.store.vector_index:fill_versions",
             "server.knowledge.store.vector_index:staging_exact_neighbours",
             "server.knowledge.store.vector_recentre:_held",
             "server.memory.app.edge_repair:close_overtaken_values",
@@ -776,6 +776,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.identity.store.namespace_census:bench_gc_candidates",
             "server.knowledge.store.conversations:opening_turns",
             "server.knowledge.store.conversations:titler_candidates",
+            "server.knowledge.store.conversations:turns_to_embed",
             "server.knowledge.store.thread_turns:has_live_turn",
             "server.knowledge.store.thread_turns:opening_turns",
             "server.memory.app.session_outcomes:distil_contrasts",
@@ -971,6 +972,11 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.record_query:record_field_states",
         ),
         _ADMITTED,
+    ),
+    "server.knowledge.store.documents:uris_at_address_sha256": (
+        "locates the addresses at the hashes its caller names and serves none of them: "
+        "`document_state.stored_at` reads each one's head again under the condition "
+        "(`documents.admitted_heads`), so a hidden document answers as one not stored"
     ),
     **dict.fromkeys(
         (

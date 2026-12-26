@@ -27,7 +27,7 @@ const SINCE: Record<string, { text: string; state: BadgeState }> = {
 };
 
 /** Why the controls that read today's memories are off while a time is chosen. */
-const TODAY_ONLY = "Search, status and recently deleted read today's memories. Choose Today to use them.";
+const TODAY_ONLY = "Search, status, entity type and recently deleted read today's memories. Choose Today to use them.";
 
 /** A page may end before the namespace does without listing a row: the page says that
  *  only part was read, where a list that grew by nothing would read as a list that ended. */
@@ -126,6 +126,14 @@ export function MemoriesAtTime({
           className="hidden w-44 shrink-0 sm:block"
         >
           <Select.Item value="live">Live</Select.Item>
+        </Select>
+        <Select
+          value=""
+          disabled
+          triggerProps={{ "aria-label": "Entity type", "aria-describedby": reason }}
+          className="hidden w-44 shrink-0 sm:block"
+        >
+          <Select.Item value="">Any type</Select.Item>
         </Select>
       </ListToolbar>
       <p id={reason} className="mb-3 text-xs text-text-muted">
