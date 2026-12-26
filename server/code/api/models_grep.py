@@ -426,6 +426,9 @@ class CodeFilesOutput(AudienceEcho):
     # listed as rows of their own (lang `reference`). With include_declarations, every
     # row gets declarations (kind, qualified_name, name, start_line, end_line, tier)
     # or none does if the listing is incomplete, too large or its revisions uncertain.
+    # Optional links [declaration, target file, target declaration, "calls" or "inherits"]
+    # use zero-based positions in this complete reply. They report parser evidence only.
+    # A missing link cannot rule out a dependency.
     files: Annotated[list[dict[str, Any]], CONTENT] = Field(default_factory=list)
     total: int = 0  # matching files before `limit`
     # True when `total` is larger than the files returned.

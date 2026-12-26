@@ -99,7 +99,8 @@ async def handle_code_files(input: Any) -> Any:
     await attach_reference_siblings(repo, org, ns, files)
     enriched = None
     if before and files and len(files) == total:
-        enriched = await file_declarations.listing(repo, org, ns, files, before)
+        filtered = input.glob != "**" or bool(input.path_prefix or input.stem)
+        enriched = await file_declarations.listing(repo, org, ns, files, before, filtered=filtered)
     trace_run_id = new_trace_run_id()
     out = CodeFilesOutput(
         files=files,
@@ -113,7 +114,13 @@ async def handle_code_files(input: Any) -> Any:
     if enriched:
         rows, head = enriched
         candidate = out.model_copy(update={"files": rows})
-        if file_declarations.complete(candidate, head):
+        fits = file_declarations.complete(candidate, head)
+        if not fits and "links" in rows[0]:
+            # Indices refer to the whole response. Drop the links before cutting any rows.
+            for row in rows:
+                del row["links"]
+            fits = file_declarations.complete(candidate, head)
+        if fits:
             out = candidate
             tokens = estimate_json_tokens(rows)
     schedule_code_trace(
