@@ -1460,7 +1460,11 @@ async def test_a_commit_records_each_round_before_it_writes_and_the_step_runs_fr
 
 
 @pytest.mark.asyncio
-async def test_reconcile_drains_the_queue_inside_the_heal_budget(monkeypatch) -> None:
+async def test_reconcile_heals_with_the_whole_budget_and_leaves_the_queue_to_the_drain_leg(
+    monkeypatch,
+) -> None:
+    """The drain leg takes the queued dependents before the walk on every pass, so the
+    reconcile drains nothing and its heal takes the whole budget."""
     from server.code.app.index import ingest_pass as w
     from server.code.app.index import pass_budget as ingest_budget
 
@@ -1475,6 +1479,7 @@ async def test_reconcile_drains_the_queue_inside_the_heal_budget(monkeypatch) ->
         )
 
     repo = _Repo()
+    await d.write_pending(repo, "o", "n", ["src/queued.cpp"], head=SHA)
     result = ingest_budget.CodeIngestResult()
 
     class _Found:
@@ -1487,7 +1492,6 @@ async def test_reconcile_drains_the_queue_inside_the_heal_budget(monkeypatch) ->
         files, chunks_moved, symbols_moved, errors = 2, 0, 0, 0
 
     healed_paths: list[str] = []
-    drain_kw: dict[str, Any] = {}
 
     async def find(*a, **k):
         return _Found()
@@ -1496,9 +1500,8 @@ async def test_reconcile_drains_the_queue_inside_the_heal_budget(monkeypatch) ->
         healed_paths.extend(paths)
         return _Healed()
 
-    async def drain(repo_, cfg, head, *, budget, embedding_model, stop_after):
-        drain_kw.update(budget=budget, model=embedding_model, stop_after=stop_after)
-        return d.DrainResult(files=3, remaining=4)
+    async def drain(*a, **k):
+        raise AssertionError("the reconcile drains nothing")
 
     class _Emb:
         model_name = "m"
@@ -1510,11 +1513,11 @@ async def test_reconcile_drains_the_queue_inside_the_heal_budget(monkeypatch) ->
         patch("server.embedding.embedder.get_embedder", new=lambda: _Emb()),
     ):
         await w._maybe_reconcile(repo, _Cfg(), SHA, result)
-    assert drain_kw == {"budget": 3, "model": "m", "stop_after": None}, "the heal keeps 2 of 5"
-    assert healed_paths == ["src/0.cpp", "src/1.cpp"], "heal gets the budget the drain left"
-    assert result.dependents_drained == 3
+    assert healed_paths == [f"src/{i}.cpp" for i in range(5)], "the heal gets all 5"
+    assert result.dependents_drained == 0
     detail = json.loads(repo.state["reconcile"]["detail"])
-    assert detail["dependents_drained"] == 3 and detail["dependents_pending"] == 4
+    assert "dependents_drained" not in detail and "dependents_pending" not in detail
+    assert (await d.read_pending(repo, "o", "n"))[0] == ["src/queued.cpp"]
 
 
 @pytest.mark.asyncio
@@ -1889,80 +1892,6 @@ async def test_two_reconciles_past_a_stale_lease_keep_each_others_record(monkeyp
             repo, cfg, SHA, owed_b, result=ingest_budget.CodeIngestResult()
         )
     assert _owed(repo) == {}, "B clears its own, the shared path with them"
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("stale", "missing", "share", "drain_budget", "heal_budget"),
-    [
-        (300, 0, 0.5, 100, 100),  # more owed than the reserve: the heal keeps the reserve
-        (30, 10, 0.5, 160, 40),  # fewer owed than the reserve: the heal keeps what it owes
-        (0, 0, 0.5, 200, 0),  # nothing owed: the queue may take the whole budget
-        (300, 0, 0.25, 150, 50),  # a smaller share reserves less
-        (300, 0, 1.0, 0, 200),  # the whole budget reserved while 300 are owed
-    ],
-)
-async def test_the_dependents_queue_never_takes_the_heals_floor(
-    monkeypatch, stale: int, missing: int, share: float, drain_budget: int, heal_budget: int
-) -> None:
-    """A heal's own dependents overflow into `dependents_pending`, which the next
-    reconcile drains ahead of its heal from the same budget. A queue as long as the
-    budget would hold the heal of the stale, missing and gone paths at zero; while any
-    of them is owed, the heal keeps what it owes, up to `code_reconcile_heal_reserve_share`
-    of the budget, and the drain takes the rest."""
-    from server.code.app.index import ingest_pass as w
-    from server.code.app.index import pass_budget as ingest_budget
-    from server.code.app.index import reconcile
-
-    monkeypatch.setattr(settings, "code_reconcile_enabled", True)
-    monkeypatch.setattr(settings, "code_reconcile_heal_per_pass", 200)
-    monkeypatch.setattr(settings, "code_reconcile_heal_reserve_share", share)
-    monkeypatch.setattr(settings, "code_ingest_dependents_enabled", True)
-    cfg = repo_config(
-        org="o", namespace="n", git_dir="/git", embed_reuse_from="", path_prefixes=("",)
-    )
-
-    class _Found:
-        def __init__(self) -> None:
-            self.stale = [f"src/{i}.cpp" for i in range(stale)]
-            self.stale_count = stale
-            self.missing = {f"new/{i}.cpp": "b" for i in range(missing)}
-            self.paths_total, self.commits_distinct, self.commits_checked = 400, 1, 1
-            self.commits_failed, self.truncated, self.took_ms = 0, False, 1
-
-    healed_paths: list[str] = []
-    backfill_left: list[int] = []
-    drain_budgets: list[int] = []
-
-    async def find(*a, **k):
-        return _Found()
-
-    async def do_heal(repo_, cfg_, head, paths, **k):
-        healed_paths.extend(paths)
-        return reconcile.HealResult(files=len(paths), attempted=len(paths))
-
-    async def drain(repo_, cfg_, head, *, budget, embedding_model, stop_after):
-        drain_budgets.append(budget)  # a queue of 5000 fills whatever it is given
-        return d.DrainResult(files=budget, remaining=5000 - budget)
-
-    async def backfill(repo_, cfg_, head, missing_, *, limit, **k):
-        backfill_left.append(limit)
-        return reconcile.HealResult(files=min(limit, len(missing_))), {}
-
-    class _Emb:
-        model_name = "m"
-
-    with (
-        patch("server.code.app.index.reconcile.find_stale_paths", new=find),
-        patch("server.code.app.index.reconcile.heal", new=do_heal),
-        patch("server.code.app.index.reconcile.backfill_missing", new=backfill),
-        patch("server.code.app.index.reconcile.drain_dependents_pending", new=drain),
-        patch("server.embedding.embedder.get_embedder", new=lambda: _Emb()),
-    ):
-        await w._maybe_reconcile(_Repo(), cfg, SHA, ingest_budget.CodeIngestResult())
-
-    assert drain_budgets == [drain_budget]
-    assert len(healed_paths) + min(missing, max(0, backfill_left[0])) == heal_budget
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -2369,6 +2298,36 @@ def test_a_drain_whose_own_write_passes_the_record_limit_fails_with_the_text_its
     assert str(caught.value) in tier_health.fix_for("dependents_backlog", "")
 
 
+def test_one_drain_leg_reads_every_saved_lookup_while_its_budget_lasts(monkeypatch) -> None:
+    """A drain stages a lookup's page only when it starts on an empty path queue, so the leg
+    drains once for each lookup."""
+    from unittest.mock import AsyncMock
+
+    from server.code.app.index import denylist, gitrepo, ingest_pass
+    from server.code.app.index.pass_budget import CodeIngestResult, PassBudget, RepoPass
+    from server.embedding import embedder
+
+    monkeypatch.setattr(settings, "code_reconcile_heal_per_pass", 10)
+    repo = _Repo(edges_to={key: [_edge(f"src/{key}.cpp", key)] for key in ("x", "y")})
+    for key in ("x", "y"):
+        _run(repo, d.CommitDelta(symbols_tombstoned={key}), stop_after=0)
+    paths, detail = asyncio.run(d.read_pending(repo, "o", "n"))
+    assert paths == [] and [scan.keys for scan in detail["scans"]] == [("x",), ("y",)]
+    seen, show_file, ingest_file = _fakes()
+    monkeypatch.setattr(gitrepo, "show_file", show_file)
+    monkeypatch.setattr(ingest, "ingest_file", ingest_file)
+    monkeypatch.setattr(denylist, "load_denylist", AsyncMock(return_value=Denylist()))
+    monkeypatch.setattr(embedder, "get_embedder", lambda: SimpleNamespace(model_name="m"))
+    cfg = repo_config(org="o", namespace="n", git_dir="/git", embed_reuse_from="")
+    result = CodeIngestResult()
+    plan = RepoPass(cfg, repo, SHA, SHA, False, walk=True)
+    asyncio.run(ingest_pass._drain_leg(plan, result, PassBudget(0.0, 1e12)))
+    assert [path for path, _ in seen] == ["src/x.cpp", "src/y.cpp"]
+    assert result.dependents_drained == 2
+    paths, detail = asyncio.run(d.read_pending(repo, "o", "n"))
+    assert paths == [] and not detail["scans"]
+
+
 def test_a_failing_path_yields_to_the_next_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "code_ingest_dependents_pending_max", 1)
     repo = _Repo(misses=[_miss("foo", p) for p in ("src/boom.cpp", "src/caller.cpp")])
@@ -2517,7 +2476,12 @@ async def test_two_pending_commits_share_the_earlier_repairs_checkpoint(
         pass_commit,
         reconcile,
     )
-    from server.code.app.index.pass_budget import CodeIngestResult, git_text_source
+    from server.code.app.index.pass_budget import (
+        CodeIngestResult,
+        PassBudget,
+        RepoPass,
+        git_text_source,
+    )
     from server.embedding import embedder
 
     monkeypatch.setattr(d, "_SCAN_BYTES", 15000)
@@ -2586,7 +2550,8 @@ async def test_two_pending_commits_share_the_earlier_repairs_checkpoint(
             except d.ScanQueueFull:
                 waits += 1  # the commit waits for the drain
             # the pass's order: the commits, the drain leg, then the walk
-            await ingest_pass._drain_dependents(repo, cfg, tip, None, result, None)
+            plan = RepoPass(cfg, repo, tip, earlier, False, walk=True)
+            await ingest_pass._drain_leg(plan, result, PassBudget(0.0, 1e12))
             await ingest_pass._retire_refused(repo, cfg, tip, result)
             await ingest_pass._maybe_reconcile(repo, cfg, tip, result)
     assert [path for path, _ in seen] == ["s08000.cpp", "s09000.cpp", "s10000.cpp"]

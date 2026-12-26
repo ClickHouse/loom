@@ -271,7 +271,7 @@ async def resolve_heal_dependents(
     change the name table as a commit's files do, so the untouched files whose edges or
     declined sites name what they added, removed or retired are re-resolved the same way
     (`pass_commit.resolve_dependents`): the per-commit caps, the overflow queued in
-    `dependents_pending` for the next reconcile to drain. None when nothing ran; with
+    `dependents_pending` for the next pass's drain. None when nothing ran; with
     `reraise`, a failed step raises once it is recorded. A failure reading what the step
     needs (the denylist, the embedder) is recorded the same way."""
     if not stats:

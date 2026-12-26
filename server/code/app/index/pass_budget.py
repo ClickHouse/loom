@@ -51,7 +51,7 @@ class CodeIngestResult:
     # directly when their name gained its single definition
     dependents_reingested: int = 0
     dependents_queued: int = 0  # overflow beyond the per-commit cap
-    dependents_drained: int = 0  # queued paths reconcile re-extracted this pass
+    dependents_drained: int = 0  # queued paths the drain leg re-extracted this pass
     closure_resolved: int = 0
     dependents_ms: int = 0
     closure_ms: int = 0
@@ -74,9 +74,9 @@ class CodeIngestResult:
     # hold the exact point, this is what the pass row shows.
     partial: bool = False
     resume: str = ""
-    # The first cut of each phase (`commits`, `bootstrap`,
-    # `walk`, `documents`), so the next pass starts each phase at the entry this one
-    # starved; `resume` shows them all, first cut first.
+    # The first cut of each phase (`commits`, `bootstrap`, `drain`, `walk`, `documents`), so
+    # the next pass starts each phase at the entry this one starved; `resume` shows them
+    # all, first cut first.
     cuts: dict[str, str] = field(default_factory=dict)
     # Every (org, namespace) a cut or a held model call stopped this pass before it was
     # served in full: its parser tier is not known healthy from this pass.

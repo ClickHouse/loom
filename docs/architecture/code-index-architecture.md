@@ -399,10 +399,11 @@ flowchart LR
    Then it advances `git_head`. A crash re-runs from the last complete commit. Across entries
    the pass takes one commit per entry per round, so a long backlog never holds another
    entry's new commits; a round the budget ends resumes next pass at the entry (org and namespace) it missed.
-3. **Walks** with the share `LOOM_CODE_INGEST_WALK_BUDGET_SHARE` leaves: reconciliation
-   heals, extractor re-chunks (below), then the [registration facts](#registration-facts)
-   of the files that have none yet.
-4. **Brings the Markdown files over as documents** for a repository whose maintainer
+3. **Drains the queued dependents** of each entry that has them, inside the share
+   `LOOM_CODE_INGEST_WALK_BUDGET_SHARE` leaves ([below](#symbols-and-edges)).
+4. **Walks** with what is left: reconciliation heals, extractor re-chunks (below), then
+   the [registration facts](#registration-facts) of the files that have none yet.
+5. **Brings the Markdown files over as documents** for a repository whose maintainer
    turned them on (`code/app/index/repo_documents.py`), after the walk and inside the
    same budget; an entry that never set the option is not in the step, so a pass the
    budget cut before it names only the entries that hold one. The option is the `repo_documents` row
@@ -1754,11 +1755,8 @@ again, and the next scan of a current worker retires it again.
 
 The hourly check in `code_ingest` (`LOOM_CODE_RECONCILE_ENABLED`,
 `LOOM_CODE_RECONCILE_INTERVAL_SECONDS`) re-ingests up to `LOOM_CODE_RECONCILE_HEAL_PER_PASS`
-stale paths through `ingest_file`; only new content is embedded. Queued dependents drain
-first from the same budget. While paths are stale, missing or gone, the heal keeps what it
-owes, up to `LOOM_CODE_RECONCILE_HEAL_RESERVE_SHARE` (half by default) of the budget, and
-the drain takes the rest, since the heal's own dependents refill that queue. The drain leg
-of every pass has drained the queue before this check as well. By hand:
+stale paths through `ingest_file`; only new content is embedded. The queued dependents are
+not its to drain: each pass's drain leg takes them before the walk. By hand:
 `loom code reconcile --heal`, which re-resolves the dependents of what it healed the same
 way. The `loom.code.entries_with_stale_files` gauge counts the entries whose stale paths
 outnumber one pass's heal.

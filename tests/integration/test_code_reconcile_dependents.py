@@ -112,6 +112,18 @@ async def _reconcile(repo: Any, cfg: Any, head: str) -> Any:
     return result
 
 
+async def _drain(repo: Any, cfg: Any, head: str) -> Any:
+    """One ingest pass's drain leg for the entry, with the whole pass to spend."""
+    from server.code.app.index import ingest_pass
+    from server.code.app.index.pass_budget import CodeIngestResult, PassBudget, RepoPass
+
+    result = CodeIngestResult()
+    plan = RepoPass(cfg, repo, head, head, False, walk=True)
+    await ingest_pass._drain_leg(plan, result, PassBudget(0.0, 1e12))
+    assert result.errors == []
+    return result
+
+
 async def _helper_id(repo: Any, cfg: Any) -> str:
     (row,) = await repo.symbols_by_name(cfg.org, cfg.namespace, "DB::helper")
     return str(row["symbol_id"])
@@ -268,9 +280,8 @@ async def test_the_heals_dependents_keep_the_cap_and_queue_the_overflow(
     state = await repo.all_state(cfg.org, cfg.namespace)
     assert json.loads(state["reconcile"]["detail"])["dependents_pending"] == 2
 
-    # the next reconcile drains the queue ahead of its own heal
-    monkeypatch.setattr(settings, "code_reconcile_interval_seconds", 0)
-    drained = await _reconcile(repo, cfg, head)
+    # the next pass's drain leg takes the queue
+    drained = await _drain(repo, cfg, head)
     assert drained.dependents_drained == 2
     for path in callers:
         assert await _edges_to(repo, cfg, path, helper) == []
@@ -569,7 +580,7 @@ async def test_repointing_a_reexport_matches_a_clean_index_and_survives_a_revert
     assert (queued.dependents_reingested, queued.dependents_queued) == (0, 1)
     assert (await dependents.read_pending(repo, cfg.org, cfg.namespace))[0] == [caller]
     assert await _importer_edges(repo, cfg, caller, "b") == expected
-    drained = await _reconcile(repo, cfg, revert)
+    drained = await _drain(repo, cfg, revert)
     assert drained.dependents_drained == 1
     assert (await dependents.read_pending(repo, cfg.org, cfg.namespace))[0] == []
     assert await _importer_edges(repo, cfg, caller, "a") == original
@@ -742,7 +753,7 @@ async def test_an_interrupted_repair_past_the_queue_limit_matches_a_clean_index(
     from dataclasses import replace
 
     from server.code.app.index import dependents, ingest_pass
-    from server.code.app.index.pass_budget import CodeIngestResult, git_text_source
+    from server.code.app.index.pass_budget import RepoPass, git_text_source
     from server.settings import settings
 
     repo, cfg, work, embedder = env
@@ -767,7 +778,7 @@ async def test_an_interrupted_repair_past_the_queue_limit_matches_a_clean_index(
         await _index(repo, clean, embedder, head, list(files))
     result = await _reconcile(repo, cfg, head)
     assert (result.dependents_reingested, result.dependents_queued) == (1, 1)
-    assert (await _reconcile(repo, cfg, head)).dependents_drained == 1
+    assert (await _drain(repo, cfg, head)).dependents_drained == 1
 
     async def interrupted(*_a: Any, **_kw: Any) -> None:
         raise _Killed
@@ -775,11 +786,12 @@ async def test_an_interrupted_repair_past_the_queue_limit_matches_a_clean_index(
     with monkeypatch.context() as m:
         m.setattr(dependents, "reextract_paths", interrupted)
         with pytest.raises(_Killed):
-            await ingest_pass._drain_dependents(repo, cfg, head, None, CodeIngestResult(), None)
+            await _drain(repo, cfg, head)
     for _ in range(2):
-        assert (await _reconcile(repo, cfg, head)).dependents_drained == 1
-    assert (await _reconcile_detail(repo, cfg))["dependents_scans"] == 0
-    assert (await _reconcile(repo, cfg, head)).dependents_drained == 0
+        assert (await _drain(repo, cfg, head)).dependents_drained == 1
+    plan = RepoPass(cfg, repo, head, head, False, walk=True)
+    assert not await ingest_pass._owes_drain(plan), "no path or lookup left queued"
+    assert (await _drain(repo, cfg, head)).dependents_drained == 0
     for path in callers:
         expected = await _importer_edges(repo, clean, path, "b")
         assert await _importer_edges(repo, cfg, path, "b") == expected

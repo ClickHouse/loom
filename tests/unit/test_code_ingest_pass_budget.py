@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import time
 from types import SimpleNamespace
 from typing import Any
 
@@ -27,6 +26,7 @@ from server.code.app.index import pass_budget as ingest_budget
 from server.code.app.index import pass_commit as ingest_commit_mod
 from server.code.app.index import pass_fetch as ingest_fetch
 from server.code.app.index import pass_stream as ingest_stream
+from server.code.app.index.dependents import DrainResult
 from server.code.app.index.round_reads import RoundReads, rounds
 from server.settings import settings
 from server.workers import pass_context, status_store
@@ -945,8 +945,8 @@ class _PendingRepo(_OwedRepo):
 
 
 def _wire_drain(monkeypatch: pytest.MonkeyPatch, repo: _PendingRepo) -> list[tuple[int, Any]]:
-    """Stub the drain below `_drain_dependents`: it empties the queue and its lookups and
-    records each call's budget of paths and the instant it stops at."""
+    """Stub the drain below `_drain_leg`: it empties the queue and its lookups and records
+    each call's budget of paths and the instant it stops at."""
     calls: list[tuple[int, Any]] = []
 
     async def scope(cfg: Any, head: str) -> Any:
@@ -955,7 +955,7 @@ def _wire_drain(monkeypatch: pytest.MonkeyPatch, repo: _PendingRepo) -> list[tup
     async def drain(_repo: Any, cfg: Any, head: str, *, budget: int, **kw: Any) -> Any:
         calls.append((budget, kw.get("stop_after")))
         files, repo.pending, repo.scans = len(repo.pending), [], 0
-        return SimpleNamespace(files=files, remaining=0, scans=0)
+        return DrainResult(files=files)
 
     async def reconciled(*a: Any, **k: Any) -> None:
         return None
@@ -1032,6 +1032,12 @@ def test_an_entry_owes_the_drain_while_paths_or_lookups_are_queued_from_one_read
 
     assert asyncio.run(w._owes_drain(_plan(_Unread(["src/a.py"])))) is False
 
+    class _Drained(_PendingRepo):
+        async def get_states(self, org: str, ns: str, keys: list[str]) -> dict[str, str]:
+            return dict.fromkeys(keys, "0")  # a queue the last drain emptied
+
+    assert asyncio.run(w._owes_drain(_plan(_Drained([])))) is False
+
     monkeypatch.setattr(settings, "code_ingest_dependents_enabled", False)
     off = _PendingRepo(["src/a.py"])
     assert asyncio.run(w._owes_drain(_plan(off))) is False and off.state_reads == 0
@@ -1043,9 +1049,9 @@ def test_the_drain_leg_takes_the_heal_budget_within_its_share_and_the_walk_drain
     repo = _PendingRepo(["src/a.py", "src/b.py"], scans=1)
     calls = _wire_drain(monkeypatch, repo)
     result = ingest_budget.CodeIngestResult()
-    turn = ingest_budget.PassBudget(started=0.0, stop_after=time.monotonic() + 600.0)
+    turn = ingest_budget.PassBudget(started=0.0, stop_after=1e12)
     asyncio.run(w._drain_leg(_plan(repo), result, turn))
-    assert calls == [(int(settings.code_reconcile_heal_per_pass), turn.stop_after)]
+    assert calls == [(int(settings.code_reconcile_heal_per_pass), 1e12)]
     assert repo.pending == [] and repo.scans == 0 and result.dependents_drained == 2
 
     queued = _PendingRepo(["src/c.py"])
@@ -1059,15 +1065,27 @@ def test_the_drain_leg_takes_the_heal_budget_within_its_share_and_the_walk_drain
     ("heal", "drains", "budgets", "drained"),
     [
         # an empty page counts as one path; the third drain leaves paths queued
-        (10, [(4, 0, 2), (0, 0, 1), (3, 5, 1)], [10, 6, 5], 7),
+        (
+            10,
+            [DrainResult(4, scans=2), DrainResult(scans=1), DrainResult(3, remaining=5, scans=1)],
+            [10, 6, 5],
+            7,
+        ),
         # the heal budget runs out with lookups left
-        (5, [(3, 0, 2), (2, 0, 1)], [5, 2], 5),
+        (5, [DrainResult(3, scans=2), DrainResult(2, scans=1)], [5, 2], 5),
+        # paths skipped or failed spend the budget too
+        (
+            10,
+            [DrainResult(2, skipped=3, errors=1, scans=1), DrainResult(scans=1), DrainResult(3)],
+            [10, 4, 3],
+            5,
+        ),
     ],
 )
 def test_the_drain_leg_drains_again_while_a_drain_empties_the_queue_with_lookups_left(
     monkeypatch: pytest.MonkeyPatch,
     heal: int,
-    drains: list[tuple[int, int, int]],
+    drains: list[DrainResult],
     budgets: list[int],
     drained: int,
 ) -> None:
@@ -1079,13 +1097,12 @@ def test_the_drain_leg_drains_again_while_a_drain_empties_the_queue_with_lookups
 
     async def drain(_repo: Any, cfg: Any, head: str, *, budget: int, **kw: Any) -> Any:
         seen.append(budget)
-        files, remaining, scans = next(outcomes)
-        return SimpleNamespace(files=files, remaining=remaining, scans=scans)
+        return next(outcomes)
 
     monkeypatch.setattr(reconcile, "drain_dependents_pending", drain)
     monkeypatch.setattr(embedder, "get_embedder", lambda: SimpleNamespace(model_name="m"))
     result = ingest_budget.CodeIngestResult()
-    turn = ingest_budget.PassBudget(started=0.0, stop_after=time.monotonic() + 600.0)
+    turn = ingest_budget.PassBudget(started=0.0, stop_after=1e12)
     asyncio.run(w._drain_leg(_plan(_PendingRepo([])), result, turn))
     assert seen == budgets and result.dependents_drained == drained
 

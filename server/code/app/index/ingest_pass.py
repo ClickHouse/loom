@@ -114,6 +114,7 @@ def pass_outcome(result: CodeIngestResult) -> dict[str, Any]:
         "briefs_built": result.briefs_built,
         "briefs_failed": result.briefs_failed,
         "dependents": result.dependents_reingested,
+        "dependents_drained": result.dependents_drained,
         "closure_resolved": result.closure_resolved,
         "unit_risk_rows": result.unit_risk_rows,
         "registration_files": result.registration_files,
@@ -157,10 +158,10 @@ def selected_repos(org: str = "", namespace: str = "") -> list[Any]:
 
 async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> None:
     """One pass over the selected entries, in this order: every entry's new commits (the
-    watermark is the cursor, written per commit) → the bootstrap slices owed → the walk
-    (retiring the paths an entry's rules refuse, the queued dependents while
-    reconciliation is off, the reconcile heal and the extractor re-chunk; their cursors
-    are written per leg) → the repositories' Markdown files as documents
+    watermark is the cursor, written per commit) → the bootstrap slices owed → the queued
+    dependents of each entry that has them (`_drain_leg`) → the walk (retiring the paths an
+    entry's rules refuse, the reconcile heal and the extractor re-chunk; their cursors are
+    written per leg) → the repositories' Markdown files as documents
     (`repo_documents`) → the cheap post-steps (the `embedding` → `ready` flip and the
     table counts), after the last leg, or in Postgres mode, in a pass that is not a
     code.refresh, right after each entry's own last unit (`_serve`). Each loop checks the
@@ -321,11 +322,8 @@ async def _serve(
         for org, ns in [k for k in held if k not in planned]:
             await _give_up(org, ns, result, held)
         await ingest_round_robin(plans, result, commit_budget)
-        # The queued dependents drain before the walk, each owing entry in an equal share of
-        # the time left and the walk in one more: a commit whose lookups find the scan
-        # record full waits for that drain, and inside the walk one entry's drain could take
-        # the rest of every pass, since the next pass starts the walk at the entry the last
-        # one was cut in.
+        # The drain runs before the walk: a commit whose lookups find the scan record full
+        # waits for it, and inside the walk one entry's drain held the cut every pass.
         draining = [p for p in plans if p.walk and await _owes_drain(p)]
         legs = (
             ("bootstrap", _bootstrap_leg, [p for p in plans if p.bootstrap]),
@@ -476,9 +474,10 @@ async def _owes_drain(plan: RepoPass) -> bool:
     if not settings.code_ingest_dependents_enabled:
         return False
     try:
-        counts = await plan.repo.get_states(
-            plan.cfg.org, plan.cfg.namespace, [DEPENDENTS_PENDING_KEY, DEPENDENTS_SCANS_KEY]
-        )
+        with own_write_reads():
+            counts = await plan.repo.get_states(
+                plan.cfg.org, plan.cfg.namespace, [DEPENDENTS_PENDING_KEY, DEPENDENTS_SCANS_KEY]
+            )
     except Exception as e:  # noqa: BLE001 — an unread count must not stop the pass
         logger.warning("code_ingest: dependents counts of %s unread: %s", plan.cfg.label, e)
         return False
@@ -489,8 +488,9 @@ async def _drain_leg(plan: RepoPass, result: CodeIngestResult, budget: PassBudge
     """Re-extract the entry's queued dependents, up to `code_reconcile_heal_per_pass` paths
     within `budget`, the entry's share of the leg (`_run_leg`). A drain stages a saved
     lookup's page only when it starts on an empty path queue, so the leg drains again while
-    the last drain emptied the queue and lookups remain. A drain that re-extracts nothing,
-    such as one whose page held no paths, counts as one path, which bounds the loop."""
+    the last drain emptied the queue and lookups remain. Every path a drain tried counts,
+    skipped or failed too, and one that tried none, such as one whose page held no paths,
+    counts as one, which bounds the loop."""
     from server.code.app.index.reconcile import drain_dependents_pending
     from server.embedding.embedder import get_embedder
 
@@ -506,7 +506,7 @@ async def _drain_leg(plan: RepoPass, result: CodeIngestResult, budget: PassBudge
                 stop_after=budget.stop_after,
             )
             result.dependents_drained += drained.files
-            left -= max(1, drained.files)
+            left -= max(1, drained.files + drained.skipped + drained.errors)
             if drained.remaining or not drained.scans:
                 return
 
@@ -981,44 +981,6 @@ async def _retire_refused(
         result.tier_failed(cfg, "ingest", f"retire: {caller_text(e)}")
 
 
-async def _drain_dependents(
-    repo: Any,
-    cfg: Any,
-    head: str,
-    found: Any,
-    result: CodeIngestResult,
-    budget: PassBudget | None,
-) -> tuple[Any, int]:
-    """Re-extract the queued dependents (`dependents_pending`) inside the reconcile's
-    heal budget, ahead of its heal (`found`, the reconcile's measure; None outside a
-    reconcile, which owes nothing). While paths are stale, missing or gone, the heal
-    keeps what it owes, up to `code_reconcile_heal_reserve_share` of the budget, and the
-    drain takes the rest: the heal's own dependents overflow into that queue, so a drain
-    that could take the whole budget would hold the next heals at zero for as many
-    reconciles as the queue is long. Returns the drain (None when dependents are off)
-    and the budget left for the heal, backfill and tombstones."""
-    heal_budget = int(settings.code_reconcile_heal_per_pass)
-    if not settings.code_ingest_dependents_enabled:
-        return None, heal_budget
-    from server.code.app.index.reconcile import drain_dependents_pending
-    from server.embedding.embedder import get_embedder
-
-    owed = 0
-    if found is not None:
-        owed = found.stale_count + len(found.missing) + len(getattr(found, "gone", ()) or ())
-    drained = await drain_dependents_pending(
-        repo,
-        cfg,
-        head,
-        budget=heal_budget
-        - min(owed, int(heal_budget * settings.code_reconcile_heal_reserve_share)),
-        embedding_model=get_embedder().model_name,
-        stop_after=budget.stop_after if budget is not None else None,
-    )
-    result.dependents_drained += drained.files
-    return drained, max(0, heal_budget - drained.files)
-
-
 async def _backfill_missing(
     repo: Any,
     cfg: Any,
@@ -1145,7 +1107,7 @@ async def _maybe_reconcile(
             in_scope=await scope_at(cfg, head),
             unindexable=prior,
         )
-        drained, heal_budget = await _drain_dependents(repo, cfg, head, found, result, budget)
+        heal_budget = int(settings.code_reconcile_heal_per_pass)
         healed = None
         if found.stale and heal_budget:
             result.files_planned += len(found.stale[:heal_budget])
@@ -1227,16 +1189,11 @@ async def _maybe_reconcile(
                     ),
                     "backfilled": backfilled.files - len(refused) if backfilled else 0,
                     "unindexable": kept,
-                    "dependents_drained": drained.files if drained else 0,
-                    "dependents_scans": (
-                        deps.scans
+                    # the queue's size once this reconcile's own step queued more
+                    **(
+                        {"dependents_scans": deps.scans, "dependents_pending": deps.pending_total}
                         if deps is not None and deps.enqueued
-                        else (drained.scans if drained else 0)
-                    ),
-                    "dependents_pending": (
-                        deps.pending_total
-                        if deps is not None and deps.enqueued
-                        else (drained.remaining if drained else 0)
+                        else {}
                     ),
                 }
             ),

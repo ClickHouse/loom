@@ -1789,12 +1789,12 @@
         "code_ingest_dependents_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "Recompute edges for files that depend on changed symbols or import changed Python, JavaScript or TypeScript modules. Reconciliation drains the overflow."
+          "description": "Recompute edges for files that depend on changed symbols or import changed Python, JavaScript or TypeScript modules. Each ingest pass drains the overflow."
         },
         "code_ingest_dependents_max_files": {
           "default": 200,
           "type": "integer",
-          "description": "Dependent files re-extracted per commit; the overflow queues for reconcile."
+          "description": "Dependent files re-extracted per commit; the overflow queues for the drain."
         },
         "code_ingest_dependents_pending_max": {
           "default": 5000,
@@ -1899,7 +1899,7 @@
         "code_ingest_walk_budget_share": {
           "default": 0.3,
           "type": "number",
-          "description": "Share of the ingest pass budget (`code_ingest_pass_budget_fraction` of the deadline) the commit phase leaves to the walk (reconcile heal, extractor re-chunk). 0 = commits may take it all."
+          "description": "Share of the ingest pass budget (`code_ingest_pass_budget_fraction` of the deadline) the commit phase leaves to the legs after it (the queued dependents' drain, the reconcile heal, the extractor re-chunk). 0 = commits may take it all."
         },
         "code_intel_enabled": {
           "default": true,
@@ -2159,14 +2159,7 @@
         "code_reconcile_heal_per_pass": {
           "default": 200,
           "type": "integer",
-          "description": "Stale paths re-ingested per run; also the queued dependents one ingest pass re-extracts, the rows a retirement scan reads a page and the refused paths a pass retires, with reconciliation on or off."
-        },
-        "code_reconcile_heal_reserve_share": {
-          "default": 0.5,
-          "maximum": 1.0,
-          "minimum": 0.0,
-          "type": "number",
-          "description": "Share of `code_reconcile_heal_per_pass` a run keeps for its heal while paths are stale, missing or gone, up to the count owed; the queued dependents drain takes the rest. 0 = the drain may take the whole budget."
+          "description": "Stale paths re-ingested per run; also the queued dependents an entry's drain leg re-extracts per ingest pass, the rows a retirement scan reads a page and the refused paths a pass retires, with reconciliation on or off."
         },
         "code_reconcile_interval_seconds": {
           "default": 3600,
