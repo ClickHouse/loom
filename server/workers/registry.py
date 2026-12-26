@@ -675,6 +675,13 @@ _WORKERS: tuple[_Worker, ...] = (
         "sensitivity_sweep_interval_seconds",
     ),
     _Worker(
+        "conversation_embed_repair",
+        "server.knowledge.workers.conversation_embed_repair",
+        "conversation_embed_repair_enabled",
+        "conversation_embed_repair_interval_seconds",
+        max_pass_live="max_pass_seconds",
+    ),
+    _Worker(
         "conversation_titler",
         "server.knowledge.workers.conversation_titler",
         "conversation_titler_enabled",
@@ -1679,6 +1686,10 @@ ORG_PICKS: dict[str, OrgPicks] = {
         "server.memory.app.entity_suggest_pass.run",
     ),
     "sensitivity_sweep": _picks("server.memory.workers.sensitivity_sweep.run_pass"),
+    "conversation_embed_repair": _picks(
+        "server.knowledge.workers.conversation_embed_repair.run_pass",
+        "server.knowledge.workers.conversation_embed_repair._takes",
+    ),
     "conversation_titler": _picks(
         "server.knowledge.store.conversations.titler_candidates",
         "server.knowledge.workers.conversation_titler.run_pass",

@@ -718,7 +718,7 @@ async def test_a_link_carries_its_heads_label_columns_and_follows_their_change(
     async def gated() -> bool:
         return True
 
-    monkeypatch.setattr(labels, "derivation_gated", gated)
+    monkeypatch.setattr(labels, "derivation_gate", gated)
     hub.board_item("acme", 7, repo=REPO, n=1, values={"PVTSSF_status": "Todo"})
     hub.board_item("acme", 7, repo=REPO, n=2, values={"PVTSSF_status": "Todo"})
     world.stored = {_issue(1), _issue(2)}
@@ -747,19 +747,25 @@ async def test_a_labelled_member_waits_until_every_build_copies_its_labels(
 ) -> None:
     """Before every live build copies an owner head's label columns, a member whose head
     carries removals has no link, and the one it held is retracted; it is still counted a
-    member, and the plain member beside it is linked."""
-    gate = [False]
+    member, and the plain member beside it is linked. A fleet that cannot be read
+    retracts nothing: the board waits `pending`."""
+    gate: list[bool | None] = [None]
 
-    async def gated() -> bool:
+    async def gated() -> bool | None:
         return gate[0]
 
-    monkeypatch.setattr(labels, "derivation_gated", gated)
+    monkeypatch.setattr(labels, "derivation_gate", gated)
     hub.board_item("acme", 7, repo=REPO, n=1)
     hub.board_item("acme", 7, repo=REPO, n=2)
     world.stored = {_issue(1), _issue(2)}
     await _step(world, _src())
     assert _link() in _live(links, _issue(1))
     world.labels[_issue(1)] = {"label_set_id": 0, "reach_removed": ["eng#1:legal"]}
+    before = links.mark()
+    await _step(world, _src())
+    assert _state(world)["boards"]["acme/7"]["status"] == "pending"
+    assert links.calls[before:] == [] and _link() in _live(links, _issue(1))
+    gate[0] = False
     await _step(world, _src())
     assert _live(links, _issue(1)) == {} and _link() in _live(links, _issue(2))
     assert _state(world)["boards"]["acme/7"]["counts"]["member"] == 2

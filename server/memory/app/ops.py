@@ -17,6 +17,7 @@ from server.core.datetimes import end_of_second, naive_utc_now
 from server.core.errors import RequestDeadlineError, SelfLinkError, ValidationError
 from server.core.naming import named
 from server.embedding.documents import document_vectors
+from server.embedding.outage import refused_text
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_admin import (
@@ -414,41 +415,24 @@ def _reindex_position(cursor: str, scope: tuple[str, ...]) -> ReindexPosition:
     return ReindexPosition(int(at.timestamp()), agent, user, session, key)
 
 
-def _refused_text(e: Exception) -> str:
-    """Why `e` may be about one text, for the log, or "" when it is every row's: too long
-    for the model by the embedder's own count (its class), or the provider's status for a
-    400, 413 or 422 whose body does not name the key, or for any 403 (a proxy in front of
-    the provider can answer one text's content 403; the probe in `_page_vectors` tells an
-    account refused everything apart). Anything else (a refused key, a hold, an outage, a
-    malformed answer, missing credentials) is every row's."""
-    from server.clients._http_errors import refused_key
-    from server.embedding._provider import EmbedderInputTooLarge
-
-    if isinstance(e, EmbedderInputTooLarge):
-        return type(e).__name__
-    status = getattr(getattr(e, "response", None), "status_code", None)
-    return str(status) if status in (400, 403, 413, 422) and not refused_key(e) else ""
-
-
 async def _page_vectors(
     embedder: Any, texts: list[tuple[str, str, str]]
 ) -> list[tuple[list[float], list[float]] | None]:
     """Each row's (vector, key-axis vector) of a reindex page, from its `_reindex_texts`:
     one batch of the value texts, then the key texts that exist (memory.set embeds both),
-    strictly paired back. A batch refused for one of its texts (`_refused_text`) is split
-    in halves until each refused text is alone, so k refused texts cost about 2k·log2(n)
-    calls and only their rows are left out (None), all of them if need be: a memory the
-    embedding worker marked failed may be refused again, and the walk goes on past it.
-    The first refusal from the provider embeds a random lowercase word first, which no
-    cache answers and no content filter takes for a credential or a number: a provider that
-    refuses it too refuses every request (an unknown model, a parameter it does not take,
-    an account without access), and that fails the call.
-    Any other failure fails the call too, so the caller runs the same cursor again
-    instead of walking past rows nothing embedded.
-    The embedding stops `HANDOFF_BEFORE_DEADLINE_S` before the request's write deadline,
-    as an erasure's steps do, so the page's writes still start in time: the answer is then
-    the rows decided by that point, the first ones of the page, in order. With that much
-    left or less it does not start, and the answer is empty."""
+    strictly paired back. A batch refused for one of its texts (`refused_text`) is split in
+    halves until each refused text is alone, so k refused texts cost about 2k·log2(n) calls
+    and only their rows are left out (None), all of them if need be: a memory the embedding
+    worker marked failed may be refused again, and the walk goes on past it. The first
+    refusal from the provider embeds a random lowercase word first, which no cache answers
+    and no content filter takes for a credential or a number: a provider that refuses it too
+    refuses every request (an unknown model, a parameter it does not take, an account
+    without access), and that fails the call. Any other failure fails the call too, so the
+    caller runs the same cursor again instead of walking past rows nothing embedded. The
+    embedding stops `HANDOFF_BEFORE_DEADLINE_S` before the request's write deadline, as an
+    erasure's steps do, so the page's writes still start in time: the answer is then the
+    rows decided by that point, the first ones of the page, in order. With that much left or
+    less it does not start, and the answer is empty."""
     from server.embedding._provider import EmbedderInputTooLarge
 
     out: list[tuple[list[float], list[float]] | None] = []
@@ -463,7 +447,7 @@ async def _page_vectors(
                 embedder, [t for _e, t, _k in part] + [part[i][2] for i in keyed], path="memory"
             )
         except Exception as e:  # only a refused text is split out; anything else fails the call
-            if not (why := _refused_text(e)):
+            if not (why := refused_text(e)):
                 raise
             reason = reason or why
             if not probed and not isinstance(e, EmbedderInputTooLarge):

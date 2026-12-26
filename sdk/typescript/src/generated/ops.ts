@@ -5559,7 +5559,7 @@ export interface ConversationAppendOutput {
   stored?: boolean;
   reason?: "" | "duplicate" | "logging_disabled" | "deleted";
   indexed?: boolean;
-  not_indexed?: "" | "embed_failed" | "high_sensitivity" | "role";
+  not_indexed?: "" | "pending" | "embed_failed" | "high_sensitivity" | "role";
 }
 
 export interface ConversationCompactInput {

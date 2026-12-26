@@ -669,7 +669,7 @@ async def _conversations(ch: RecordingCH, c: dict[str, Any]) -> None:
         user_id="u1",
         embedding_model="m",
         role="user",
-        content="x",
+        content_sha256="x",
         ch=ch,
     )
     await R.saved_message_owner(ORG, NS, AGENT, "t1", "m1", ch=ch)

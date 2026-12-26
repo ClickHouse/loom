@@ -879,8 +879,8 @@ Emptying the label clears the bots too, since they need one. A label that names 
 you cannot read is locked, with how many it names, and the bots stay editable. Below them,
 an admin of the namespace or collection sets, with **Save labels** and no dry run, who
 declassifies (on a collection, **Group that declassifies**, a group with a grant on it; on
-a namespace, its admins) and **List labelled rows for review**. When the server could not read the label settings, the whole
-control is locked and says so.
+a namespace, its admins) and **List labelled rows for review**. When the server could not
+read the label settings, the whole control is locked and says so.
 
 The **General** tab of a namespace you manage changes its description, visibility, spend
 caps, join rule and capture consent. On a memory namespace it also sets the
