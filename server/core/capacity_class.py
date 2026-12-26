@@ -83,19 +83,22 @@ BOUNDS: Final[Mapping[ClassName, ClassBounds]] = MappingProxyType(
 ORDER: Final[tuple[ClassName, ...]] = tuple(BOUNDS)
 
 
-def _carried() -> dict[ClassName, dict[BoundKind, int]]:
+def _bounds_in_force() -> dict[ClassName, dict[BoundKind, int]]:
+    """The bound of each kind in force at each class. One a class leaves undefined, as 1b
+    leaves the namespaces one, is the last an earlier class defines: no class run admits a
+    deployment past it, so it holds a deployment above it and raises nothing."""
     table: dict[ClassName, dict[BoundKind, int]] = {}
     last: dict[BoundKind, int] = {}
     for c in BOUNDS.values():
-        last = {k: last[k] if (b := getattr(c, k)) is None else b for k in BOUND_KINDS}
+        last = dict(last)
+        for k in BOUND_KINDS:
+            bound = getattr(c, k)
+            last[k] = last[k] if bound is None else bound
         table[c.name] = last
     return table
 
 
-# The bound of each kind in force at each class. One a class leaves undefined, as 1b
-# leaves the namespaces one, is the last an earlier class defines: no class run admits a
-# deployment past it, so it holds a deployment above it and raises nothing.
-IN_FORCE: Final[Mapping[ClassName, Mapping[BoundKind, int]]] = MappingProxyType(_carried())
+IN_FORCE: Final[Mapping[ClassName, Mapping[BoundKind, int]]] = MappingProxyType(_bounds_in_force())
 
 
 @dataclass(frozen=True)
@@ -381,12 +384,7 @@ def summary(j: Judgement) -> dict[str, object]:
             {
                 "class": c.name,
                 "built": c.built,
-                "bounds": {
-                    "vectors": c.vectors,
-                    "documents": c.documents,
-                    "largest_collection": c.largest_collection,
-                    "namespaces": c.namespaces,
-                },
+                "bounds": {**IN_FORCE[c.name], "largest_collection": c.largest_collection},
             }
             for c in BOUNDS.values()
         ],

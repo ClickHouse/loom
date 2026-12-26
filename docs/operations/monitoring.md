@@ -254,7 +254,8 @@ of the three shares is the one used. The `capacity_class` check of
 | `near_bound`    | past 80% of the bound, up to the bound | `warn` |
 | `above_class`   | past the bound                         | `warn` |
 
-Its `data` lists every published SLO of each built class with its target and its mark:
+Its `data` lists the bounds in force at each class, and every published SLO of each
+built class with its target and its mark:
 `admitted` only for the admitted class while the deployment is within its bound, and
 `not_admitted` otherwise. With no class admitted, every SLO reads `not_admitted`, and
 the check's detail names the class run of the first class whose bounds the deployment

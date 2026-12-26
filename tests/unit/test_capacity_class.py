@@ -251,10 +251,16 @@ def test_the_summary_is_the_health_checks_data_block() -> None:
         2_300,
     )
     assert block["next_run"] == NEXT_100M and block["slos"] == cc.marks(j)
-    assert {"class": "1b", "built": False} == {
-        k: v
-        for k, v in block["classes"][2].items()
-        if k != "bounds"  # type: ignore[index]
+    # Each class reports its bounds in force: 1b holds the namespaces bound 10m defines.
+    assert block["classes"][2] == {  # type: ignore[index]
+        "class": "1b",
+        "built": False,
+        "bounds": {
+            "vectors": 1_000_000_000,
+            "documents": 100_000_000,
+            "namespaces": 10_000,
+            "largest_collection": None,
+        },
     }
 
 
