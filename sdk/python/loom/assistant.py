@@ -235,10 +235,11 @@ class AssistantAnswer:
     budget (`AssistantHistoryUsed`); None from a server that predates fitting, which
     reads no `name` or `speaker` and refuses a history over its context bound.
 
-    `namespaces_read`: the namespaces it read, its own first, then each named one its
-    caller (and its `audience`) may read; `namespaces_unread_count`: how many named ones it
-    left out, never which; `audience`: the audience it was written for, as the server
-    reads it (stripped and lower-cased), or ''. Each is empty from an older server."""
+    `namespaces_read`: the namespaces it read, its own first, then each one of its set
+    (those named, or its namespace's default answer set) its caller (and its `audience`)
+    may read; `namespaces_unread_count`: how many of the set it left out, never which;
+    `audience`: the audience it was written for, as the server reads it (stripped and
+    lower-cased), or ''. Each is empty from an older server."""
 
     text: str
     run_id: str
@@ -524,15 +525,15 @@ class AssistantClient:
         a-z, 0-9, `.`, `_`, `:` and `-`); a second request with it while the answer runs,
         or within the server's window after it completed, raises `AnswerAlreadyStarted`
         with that answer's `run_id`. `namespaces` names more namespaces to read (one the
-        caller cannot read is left out and counted); `audience` (`group:<id>`,
-        `everyone`, `public` or `user:<person>`) narrows what it reads to what that reader
-        may read too. It goes in the `X-Loom-Audience` header as well as the body, so it
-        must be printable ASCII: for a person whose address is not, send
-        `user:<handle>`. A refusal before the answer starts raises its typed error; a
-        failure once it has started (The native assistant failing, the answer limit)
-        raises the same way, after the text written so far. A server that did not apply
-        `namespaces` or `audience` raises `NotAppliedError` once the answer ends, in place
-        of the answer.
+        caller cannot read is left out and counted); None reads the namespace's default
+        answer set and [] the namespace alone; `audience` (`group:<id>`, `everyone`,
+        `public` or `user:<person>`) narrows what it reads to what that reader may read
+        too. It goes in the `X-Loom-Audience` header as well as the body, so it must be
+        printable ASCII: for a person whose address is not, send `user:<handle>`. A
+        refusal before the answer starts raises its typed error; a failure once it has
+        started (The native assistant failing, the answer limit) raises the same way,
+        after the text written so far. A server that did not apply `namespaces` or
+        `audience` raises `NotAppliedError` once the answer ends, in place of the answer.
 
         `request_id` is sent as `X-Request-Id` when it is 1 to 64 letters, digits, `.`,
         `_` or `-`, else a new uuid is. `on_behalf_of` names the person a trusted caller

@@ -172,6 +172,21 @@ def test_a_limit_out_of_its_bounds_is_refused(
     assert (error.code, error.path) == (code, path)
 
 
+@pytest.mark.parametrize(
+    ("marks", "path"),
+    [
+        ({"failed": "eyes"}, "ui.marks.failed"),
+        ({"done": "eyes"}, "ui.marks.done"),
+        ({"done": "x"}, "ui.marks.failed"),
+    ],
+)
+def test_marks_that_replace_one_another_are_refused_when_two_share_a_name(
+    tmp_path: Path, files: dict[str, str], marks: dict[str, str], path: str
+) -> None:
+    error = refused(tmp_path, {**valid(files), "ui": {"marks": marks}})
+    assert (error.code, error.path) == ("marks_not_distinct", path)
+
+
 def test_a_canary_outside_the_domains_loads(tmp_path: Path, files: dict[str, str]) -> None:
     data = {
         **valid(files),

@@ -502,7 +502,7 @@ Fetch many memory entries by key in one CH round-trip.
 
 Insert many memory entries in one batched CH insert.
 
-`POST /v1/memory.bulk_set` · not served over MCP · role `writer` · idempotent · stable
+`POST /v1/memory.bulk_set` · not served over MCP · role `writer` · idempotent · contract 1 (stable)
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -3080,7 +3080,7 @@ Read loom.search_trace_log for a namespace (requires the telemetry flag).
 
 Save a durable fact to Loom, which teammates and the user's other tools share.
 
-`POST /v1/memory.set` · MCP `loom_memory_set` · role `writer` · idempotent · stable
+`POST /v1/memory.set` · MCP `loom_memory_set` · role `writer` · idempotent · contract 1 (stable)
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

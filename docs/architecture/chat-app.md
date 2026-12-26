@@ -15,7 +15,8 @@ in [chat app operations](../operations/chat-app.md).
 ## Source entry points
 
 - `chat_app/loom_chat_app/intake.py` (`take`, `run`): skips the events that ask nothing,
-  stores the turn, then acknowledges the event.
+  stores the turn, then acknowledges the event; a Stop goes to its handler once
+  acknowledged.
 - `chat_app/loom_chat_app/admission.py` (`admit`, `ConversationCache`): whether the app
   answers in the conversation.
 - `chat_app/loom_chat_app/audience.py` (`resolve`, `echo_ok`, `withheld_note_due`,
@@ -32,8 +33,13 @@ in [chat app operations](../operations/chat-app.md).
   store protocol. `store/postgres.py` (`PostgresStore`) and `store/embedded.py`
   (`EmbeddedStore`) implement it; `store/migrations/<backend>/NNN_*.sql` hold the tables.
 - `chat_app/loom_chat_app/scheduler.py` (`Scheduler`): the two pickers, lease renewal,
-  the reaper, the expiry of turns that waited too long for a slot, the retention sweep,
+  the reaper, the clear of the signals ended turns left, the expiry of turns that waited
+  too long for a slot, the poll for Stops asked on other replicas, the retention sweep,
   the gauges and the drain.
+- `chat_app/loom_chat_app/progress.py` (`Progress.begin`, `Progress.show`,
+  `Progress.settle`, `Progress.settle_leftovers`, `Progress.on_stop`,
+  `Progress.poll_stops`): what a turn shows its asker while it is answered, the clear of
+  it on every exit, and Stop.
 - `chat_app/loom_chat_app/lifecycle.py` (`Runner.run_turn`, `Runner._checks`,
   `Runner.post`, `Runner.finish`, `Runner.expire`, `Runner.maintain`): one pass of one
   turn.
@@ -106,7 +112,7 @@ read it, or goes to the asker alone (see
 | `stored`   | intake stores the event; the reaper returns a turn whose lease lapsed; a retryable failure; Loom answers that another request with the same turn key is running; `chat-app replay`                                    | `running` (admission pass)     |
 | `admitted` | the admission pass ends; Loom had no room for the answer and the turn's wait allows a retry; a drain cancels an answering pass                                                                                        | `running` (answering pass)     |
 | `running`  | a pick leases the turn                                                                                                                                                                                                | any other state                |
-| `posted`   | the answer is posted, or an answer an earlier attempt posted is found                                                                                                                                                 | removed by the retention sweep |
+| `posted`   | the answer is posted, an answer an earlier attempt posted is found, or the asker stopped the answer                                                                                                                   | removed by the retention sweep |
 | `failed`   | a check refuses the conversation, the person or the question; a limit refuses it; the question was deleted; Loom or the platform refuses for good; Loom's answer is empty, or was not read for the audience asked for | removed by the retention sweep |
 | `dead`     | a counted attempt fails, or a lease lapses, at `store.max_attempts`                                                                                                                                                   | `stored` by `chat-app replay`  |
 
@@ -371,8 +377,10 @@ settling clears it.
 ## Resume and the turn key
 
 Every post carries the metadata `{type: "loom_answer", run_id, turn_id, part}`, with
-`part` `answer` for the answer and `note` for any other sentence, and is recorded in the
-turn's `marks.posted`.
+`part` `answer` for the answer, `progress` for the progress message, `stopped` for
+`Stopped.` and `note` for any other sentence, and is recorded in the turn's
+`marks.posted`, except the progress message, which `marks.open` records (see
+[Progress and Stop](#progress-and-stop)).
 
 A turn picked with more than one attempt, handed back by a drain, or sent back by
 `chat-app replay` (reason `replayed`, its attempts reset) first looks for an answer an
@@ -598,6 +606,108 @@ the error, its message, its other detail keys or a stack, reaches a post or a lo
 outcome table (`tests/unit/test_chat_app_outcomes_fixture.py` keeps it current), and the
 chat app's suite checks the post of each.
 
+## Progress and Stop
+
+Once a turn passed its checks, its admission pass places the first signals, before the
+turn waits for a slot or for the asker's earlier turn, so the asker sees the question
+taken while every slot is busy (`Progress.begin`). A turn behind the asker's earlier
+turn in the thread places only the start mark and, under `thread` delivery, the status
+at admission; its progress message is posted when its answering pass starts:
+
+| Delivery | In the conversation                                                                                                                                                   | In the asker's direct conversation |
+| -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
+| `thread` | the `ui.marks.start` mark on the question; the platform's session status `processing` in its thread, where the platform shows one; the progress message in the thread | nothing                            |
+| `asker`  | the `ui.marks.start` mark on the question alone                                                                                                                       | the progress message               |
+
+The progress message (`progress`) holds one line, the newest step of the answer, and a
+Stop button under `ui.stop_button`; it never holds answer text. The line is the step's
+label from Loom, such as "Searching Issues, Wiki", else its phase's words, such as
+"Reading…", else "Working on your question…", which is also what a server that sends no
+step labels shows. While the turn waits for a slot it says it is queued. Loom streams
+the steps as it takes them, so the message tells what the answer is doing while nothing
+of the answer is posted. The first line after the post goes out at once; later ones at
+most once every 3 seconds per turn, the newest winning. A rate-limited update holds
+every progress update of the replica until the platform's wait ends, and an update the
+platform refuses is dropped and counted; the answer and the clear are never held or
+dropped. The progress message's post never waits out a rate limit either: a refused
+post is dropped, and when the admission pass dropped it the answering pass posts it.
+The admission pass records the phase of the line it posted or showed, queued or at
+work, and the answering pass reads it once: it sends no line the message already shows,
+so its first step is the update that goes out at once. While the answer runs,
+the session status is set again every minute.
+
+Each signal is claimed in the turn's `marks.open` before it is placed: `start` and
+`status` before the call, `progress` right after its post. Two callers never place two
+of anything, and a turn picked again, on any replica, reuses what an earlier attempt
+placed; of two progress messages posted at once, the one claimed second is deleted.
+Under `asker` delivery the pass holding the progress message records its direct
+conversation in `dm_conversation`, so a turn resumed before its answer was recorded
+looks for it there; when the pass that posted it lost its lease before the record, the
+next pass that takes the message records it. An admission pass may send the answer
+elsewhere than an earlier one did, as to the asker alone once a guest joined while the
+turn waited to be tried again. Its signals then move: the progress message is deleted
+and posted again where the answer now goes, and under `asker` delivery the status an
+earlier pass set is set idle. A pass whose lease lapsed may still claim its progress
+message, where it sent the answer, before the current pass claims its own: the current
+pass deletes both and shows none, and `dm_conversation` never names the question's
+conversation. Loom reads for `asker` delivery with the asker's own reach, so no step
+label of it reaches the conversation.
+
+Every exit clears the signals (`Progress.settle`): the answer posted, a refusal or
+failure after the checks, a dead turn, a lost answer and a Stop. The progress message is
+deleted, the session status set idle unless another running turn holds the same
+session, and the start mark replaced by `ui.marks.done` (posted) or `ui.marks.failed`
+(failed or dead): the end mark is claimed and placed first, and the start mark removed
+only once it is, so the question always shows one. The clear runs after the terminal
+write, so a replica stopped in between never answers the turn twice. A call that finds
+the post or the reaction already gone counts as done, and one that finds the
+conversation gone or left is given up and logged `settle_gave_up`. A retryable failure
+is tried twice more at once, a rate limit waited out up to 5 seconds a time; any other
+failure, or one that persists, is left in `marks.open`. A sweep on every replica, a loop
+of its own beside the reaper's, retries the ended turns that still hold an open signal
+(`settle_leftovers`), each after 5 × 2^n seconds, at most 600, and after 20 tries
+forgets it, counted as `abandoned`. The sweep tries each clear once a pass, its backoff
+being the retry, and claims no more turns once a pass ran 10 seconds. It reads each
+claimed turn again just before its clear, and leaves one that `chat-app replay` sent
+back since the claim to the replay's passes, which reuse its signals. It keeps the
+backoff in `next_attempt_at`, which no pick reads once a turn ended, and recording or
+clearing a signal leaves `updated_at` alone, so a dead turn keeps the time it died,
+which `chat-app replay --list` orders by. A turn the reaper moves to `dead` is cleared
+by the sweep alone, so a platform slow to clear never holds the reaper. A drain or a
+lost lease clears nothing: the turn's next holder owns its signals.
+
+`chat-app replay` sends a dead turn back with no Stop and no settle attempts. Its
+`marks.open` drops an end mark still to place, since the replay ends with its own, and
+records the `ui.marks.failed` mark the turn's death left as `replayed`: the replay's
+start mark replaces it, so the question shows one end mark once the replay ends. A
+replay that ends with no start mark placed, as when it finds the answer an earlier
+attempt posted or is stopped while it waits, places its end mark first and then removes
+the recorded one when they differ. A replay records no first-signal time: its question
+was asked long before.
+
+A Stop is a click on the Stop button (`action` `stop`, its value the turn id) or the
+platform's own stop of the session, whose thread names the turn. Only the asker stops a
+turn: anyone else's click gets `stop_refused` privately, and the answer goes on. The
+replica that received the Stop records it in the turn's `stop_requested_at`:
+
+- A turn that waits ends there, with no Loom call: the replica leases it out of its
+  wait, so of two Stops, or a Stop and a pick, one alone ends it. It posts `Stopped.`,
+  and the turn settles `posted` with the outcome `stopped`. A turn picked after its
+  Stop ends the same way, before its checks, and so does one whose wait for a slot ran
+  out after it.
+- The replica running a pass of the turn sees the Stop at once when it reached it, and
+  otherwise at its next poll, every 0.5 seconds while it runs turns. A pass with no
+  answer running ends the turn rather than hand it back to wait, and asks Loom nothing
+  once stopped. One running the answer cancels the stream, which closes the response
+  within 2 seconds, so Loom stops the answer and records it as cancelled. Either posts
+  `Stopped.` where the answer would have gone and settles the turn `stopped`, with the
+  reason `button`, `platform` or `remote`.
+- An answer whose stream ended first is posted whole, and a Stop that reaches the
+  replica posting it is counted `ended`.
+
+A click on a progress message whose turn already ended deletes that message: one is left
+only when a process stopped between posting it and recording it.
+
 ## Adapters
 
 An adapter implements `base.Adapter` for one platform. The core reads it only through
@@ -614,14 +724,23 @@ The first chat platform's adapter, `slack`:
   the platform: a message in a direct conversation with the app (`message.im`), and a
   mention of the app in any conversation (`app_mention`). A mention names no kind of conversation, so the
   conversation's lookup, never the event, tells a direct conversation of several people
-  from a channel. An
+  from a channel. A person stopping the app's session (`agent_session_stopped`) and a
+  click on one of the app's buttons, an interaction whose action id starts `loom_`, are
+  Stops. An
   envelope is acknowledged once intake stored its turn, and any envelope the app does
   not answer at once. When the platform asks for a new connection it is opened at once;
   after any other end the next waits 2, 4, 8 … seconds, at most 30, jittered.
 - **Calls** go through `calls.WebApi`, which sends each method of `calls.METHODS` with
   its token. A rate-limited call waits the platform's `Retry-After`, at most 30 seconds,
-  up to three times. A failure raises `PlatformError` holding only the platform's error
-  code, retryable for a transient code or a 5xx.
+  up to three times, except the signals' calls (`chat.update`, `chat.delete`,
+  `reactions.add`, `reactions.remove`, `agents.sessions.setStatus` and the progress
+  message's `chat.postMessage`, sent with `WebApi.call_now`), which raise
+  `PlatformRateLimited` with the wait at once: the core decides how long a signal may
+  wait. A failure raises `PlatformError` holding
+  only the platform's error code, retryable for a transient code or a 5xx. `SETTLED`
+  names the codes after which a clear is done (`message_not_found`, `no_reaction`,
+  `already_reacted`, `thread_not_found`), and `GONE` those after which nothing is left
+  to clear (`channel_not_found`, `not_in_channel`, `is_archived`).
 - **Scopes.** `METHODS` names the bot scopes each method needs and `scopes.EVENTS` those
   of each event. `scopes.scope_problems` holds them, the methods the code calls and
   `manifest.yaml`, the app's manifest, to one another: the manifest asks for exactly the
@@ -635,7 +754,12 @@ The first chat platform's adapter, `slack`:
   organisation is not shared.
 - **Private posts and marks.** `post_private` posts with `chat.postEphemeral`, which only
   the asker sees, in the question's thread. `mark` adds a reaction to the question, and
-  a reaction already there is no failure.
+  a reaction already there is no failure; `unmark` removes it (`reactions.remove`).
+- **Progress.** `update` (`chat.update`) replaces a post's blocks and keeps its metadata,
+  and `delete` (`chat.delete`) removes it. `set_status` sets the session status of a
+  thread in a direct conversation or a channel (`agents.sessions.setStatus`, `processing`
+  or `active` for idle), naming its title, at most 200 characters, and the asker only
+  when the call starts the session.
 - **Posts** (`chat.postMessage`) carry the app's metadata as the message's metadata
   (event type `loom_answer`) and turn off link and media previews. `find_post` reads the
   thread with its metadata and keeps the app's own posts (its bot id, from `auth.test`)
@@ -643,7 +767,8 @@ The first chat platform's adapter, `slack`:
   so marked out of its copies.
 - **Rendering** (`blocks.render`): answer text is a `markdown` block, at most 11,000
   characters in all, cut at a line break; text is a plain section, small print a
-  context block. The markdown and the plain-text fallback are escaped (`&`, `<`, `>`),
+  context block; buttons go in one actions block, each with the action id `loom_` and
+  its action. The markdown and the plain-text fallback are escaped (`&`, `<`, `>`),
   and text and small print go out as `plain_text`, which the platform never parses, so
   no answer can write a broadcast, group or user mention.
 
@@ -658,17 +783,20 @@ Every message the app posts is an entry of the message inventory,
 | `trigger`    | when the app posts it                                                                                                                 |
 | `visibility` | who sees it: `thread` (the conversation), `private` (the asker alone), `dm` (the asker's direct conversation with the app) or `owner` |
 | `template`   | one node per item: `text` (plain, never parsed as markup), `markdown` (answer text) or `context` (small print)                        |
-| `example`    | a value for each `{var}` the template names, and for no other key                                                                     |
+| `buttons`    | optional buttons after the nodes, each with its `text`, the `action` a click asks for, the `value` it carries and a `style`           |
+| `words`      | optional fixed texts a var takes, by name, such as the progress message's words for each step phase                                   |
+| `example`    | a value for each `{var}` the template and the buttons name, and for no other key                                                      |
 
-The file is refused when an id repeats, a key, node kind or visibility is unknown, a var
-is not a plain `{name}`, or the example's keys differ from the template's vars.
+The file is refused when an id repeats, a key, node kind, button style or visibility is
+unknown, a var is not a plain `{name}`, a word fills a var, or the example's keys differ
+from the vars the entry fills. A button whose value fills in empty is left out.
 
 A post is rendered once into a neutral form and once into the platform's payload
 (`inventory.render`):
 
 1. `inventory.document` fills the vars into the entry's template: a `Document` of
-   `Text`, `Markdown` and `Context` nodes (`renderer/ir.py`). A missing var or an
-   unknown entry raises `InventoryError`.
+   `Text`, `Markdown`, `Context` and `Button` nodes (`renderer/ir.py`). A missing var or
+   an unknown entry raises `InventoryError`.
 2. The adapter's `render` turns the document into a `Payload`: the platform body, a
    plain-text fallback and the count of characters left out under the platform's limit.
 3. The inventory seals the payload into a `Rendered`, which also keeps the entry, the
@@ -708,15 +836,18 @@ or nothing.
 | `owner_audience_group_incomplete` | `owner`    | full members of the workspace are outside an audience's group                                                                                      |
 | `owner_audience_group_unchecked`  | `owner`    | an audience group's count failed, or none succeeded for two periods and none runs                                                                  |
 | `owner_loom_misconfigured`        | `owner`    | Loom refused an answer as misconfigured, the first time since an answer was posted                                                                 |
+| `progress`                        | `thread`   | a turn passed its checks, and each newer step of its answer; deleted when it ends                                                                  |
+| `stopped`                         | `thread`   | the asker stopped the answer                                                                                                                       |
+| `stop_refused`                    | `private`  | someone other than the asker clicked a Stop button                                                                                                 |
 
 `chat-app preview <id>` prints the payload an adapter posts for an entry, from the
 entry's example or `--var k=v`, with no credential and no network call
 (`inventory.preview`). A post to `private` in a direct conversation is a reply in the
 question's thread, which only the asker and the app see. In any other conversation it
 is a message only the asker sees (`Adapter.post_private`), which carries no metadata
-and is not recorded in `marks.posted`. Under `asker` delivery the answer and its notes
-take the place `dm`, the asker's direct conversation with the app; an `owner` entry
-goes to `identity.owner_contact`'s.
+and is not recorded in `marks.posted`. Under `asker` delivery the answer, its notes, the
+progress message and `Stopped.` take the place `dm`, the asker's direct conversation
+with the app; an `owner` entry goes to `identity.owner_contact`'s.
 
 ## Drain
 
@@ -767,7 +898,8 @@ run and voter), `chat_delegation` (a person's refresh grant and PKCE verifier),
 enums, counts and times. No table holds message, question, answer or note text: the
 answering pass reads the person and the question from the platform, and a deleted
 question settles `failed` with the outcome `skipped` and the reason `question_gone`,
-posting nothing. `marks` holds the platform ids of the turn's posts only. The asker's
+posting nothing. `marks` holds the platform ids of the turn's posts, of its open
+signals and the names of its marks only. The asker's
 email appears only in a `chat_delegation` key, `grant:<email>` or `verifier:<email>`,
 which is the SDK's, beside the platform, workspace and member id the row was written
 for; `forget` deletes by the member id. A refresh grant reads nothing on its own: each
@@ -863,28 +995,32 @@ callback's port, from the peers `delegation.ingressFrom` names under
 The app records its metrics through the OpenTelemetry API, which records nothing until
 `metrics.install` sets a meter provider for `telemetry.otlp_endpoint`.
 
-| Metric                                                | Kind    | What it counts                                                                      |
-| ----------------------------------------------------- | ------- | ----------------------------------------------------------------------------------- |
-| `loom.chat_app.turns{event}`                          | counter | turns by event: `stored`, `duplicate`, `posted`, `failed`, `requeued`, `lease_lost` |
-| `loom.chat_app.open_turns{state}`                     | gauge   | turns in `stored`, `admitted` and `running`                                         |
-| `loom.chat_app.dead_turns`                            | gauge   | turns in `dead`, each waiting for `chat-app replay`                                 |
-| `loom.chat_app.in_flight`                             | gauge   | the answer slots this replica holds                                                 |
-| `loom.chat_app.queued`                                | gauge   | open turns whose next pass is due: waiting for a slot or for a replica to pick them |
-| `loom.chat_app.store_lag`                             | gauge   | seconds the oldest due open turn has waited since its next attempt was due          |
-| `loom.chat_app.answers{outcome,reason}`               | counter | settled turns by outcome and reason                                                 |
-| `loom.chat_app.loom_duplicates{reason}`               | counter | questions Loom refused because another request has the turn key                     |
-| `loom.chat_app.misconfigured_turns{reason}`           | counter | turns Loom refused as misconfigured: what to alert on                               |
-| `loom.chat_app.refusals{reason}`                      | counter | turns refused for their conversation, their person or a limit                       |
-| `loom.chat_app.requeued{reason}`                      | counter | turns Loom had no room for that went back to wait                                   |
-| `loom.chat_app.ready`                                 | gauge   | 1 while every readiness check passes, else 0                                        |
-| `loom.chat_app.not_ready{check}`                      | gauge   | 1 for each check failing at the last pass, 0 for each passing one                   |
-| `loom.chat_app.readiness_failures{check}`             | counter | readiness failures, one per failing check and pass                                  |
-| `loom.chat_app.token_days_left`                       | gauge   | days until the app's token ends, at the last pass                                   |
-| `loom.chat_app.readiness_warnings{warning}`           | gauge   | 1 for each readiness warning active at the last pass, 0 for each cleared one        |
-| `loom.chat_app.audience_group_outside_members{group}` | gauge   | full workspace members outside each audience group, as the answers count them       |
-| `loom.chat_app.audience_map_fallback`                 | counter | answered turns in a conversation `audience.map` lists, answered under another rule  |
-| `loom.chat_app.audience_mismatch`                     | counter | answers not posted because Loom did not echo the audience or read outside the set   |
-| `loom.chat_app.withheld_notes`                        | counter | notes telling the asker the audience left out sources they may read                 |
+| Metric                                                | Kind      | What it counts                                                                                    |
+| ----------------------------------------------------- | --------- | ------------------------------------------------------------------------------------------------- |
+| `loom.chat_app.turns{event}`                          | counter   | turns by event: `stored`, `duplicate`, `posted`, `failed`, `requeued`, `lease_lost`               |
+| `loom.chat_app.open_turns{state}`                     | gauge     | turns in `stored`, `admitted` and `running`                                                       |
+| `loom.chat_app.dead_turns`                            | gauge     | turns in `dead`, each waiting for `chat-app replay`                                               |
+| `loom.chat_app.in_flight`                             | gauge     | the answer slots this replica holds                                                               |
+| `loom.chat_app.queued`                                | gauge     | open turns whose next pass is due: waiting for a slot or for a replica to pick them               |
+| `loom.chat_app.store_lag`                             | gauge     | seconds the oldest due open turn has waited since its next attempt was due                        |
+| `loom.chat_app.answers{outcome,reason}`               | counter   | settled turns by outcome and reason                                                               |
+| `loom.chat_app.loom_duplicates{reason}`               | counter   | questions Loom refused because another request has the turn key                                   |
+| `loom.chat_app.misconfigured_turns{reason}`           | counter   | turns Loom refused as misconfigured: what to alert on                                             |
+| `loom.chat_app.refusals{reason}`                      | counter   | turns refused for their conversation, their person or a limit                                     |
+| `loom.chat_app.requeued{reason}`                      | counter   | turns Loom had no room for that went back to wait                                                 |
+| `loom.chat_app.ready`                                 | gauge     | 1 while every readiness check passes, else 0                                                      |
+| `loom.chat_app.not_ready{check}`                      | gauge     | 1 for each check failing at the last pass, 0 for each passing one                                 |
+| `loom.chat_app.readiness_failures{check}`             | counter   | readiness failures, one per failing check and pass                                                |
+| `loom.chat_app.token_days_left`                       | gauge     | days until the app's token ends, at the last pass                                                 |
+| `loom.chat_app.readiness_warnings{warning}`           | gauge     | 1 for each readiness warning active at the last pass, 0 for each cleared one                      |
+| `loom.chat_app.audience_group_outside_members{group}` | gauge     | full workspace members outside each audience group, as the answers count them                     |
+| `loom.chat_app.audience_map_fallback`                 | counter   | answered turns in a conversation `audience.map` lists, answered under another rule                |
+| `loom.chat_app.audience_mismatch`                     | counter   | answers not posted because Loom did not echo the audience or read outside the set                 |
+| `loom.chat_app.withheld_notes`                        | counter   | notes telling the asker the audience left out sources they may read                               |
+| `loom.chat_app.first_signal{surface}`                 | histogram | seconds from intake to the question's start mark, by `im_top`, `im_thread`, `public` or `private` |
+| `loom.chat_app.stops{source,result}`                  | counter   | Stops by source (`button`, `platform`) and result (`stopped`, `refused`, `ended`)                 |
+| `loom.chat_app.progress_updates_dropped`              | counter   | progress updates the platform refused or asked the app to wait for                                |
+| `loom.chat_app.unsettled_marks{result}`               | counter   | ended turns the clear sweep tried, by result: `settled`, `retry` or `abandoned`                   |
 
 Each settle also logs `turn_settled` with the turn's state, outcome, reason, run id,
 request id and `latency_ms`, the time from the question's post to the settle.
@@ -903,6 +1039,9 @@ request id and `latency_ms`, the time from the question's post to the settle.
   unmapped person; never both acting for and naming one.
 - A requester's turns in one thread are answered in `(posted_at, turn_id)` order.
 - A drain never counts an attempt.
+- Every signal a turn places is recorded before or as it is placed, and every exit
+  clears it, or leaves it recorded for the sweep.
+- Only the asker stops a turn.
 - No question reaches Loom while a readiness check fails or the last pass is stale.
 - An answer in a conversation other than a direct one is read under an audience no
   wider than its readers, or goes to the asker alone; a fallback only narrows, and an

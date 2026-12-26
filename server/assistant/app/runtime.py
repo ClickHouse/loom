@@ -621,12 +621,13 @@ async def open_answer(
 ) -> Ticket:
     """After `authorize` and the caller's rate-limit buckets: the claim of the request's
     `turn_key` (`turn_keys.claim`), the audience's fleet gate, the answer set over
-    `declared` under the request's bound reach `answer_reach`, the org's vector-scan
-    admission, the cost refusals, the answer's slot, its token, its asker line and its
-    folded asker, run before anything streams, so a refused request is an HTTP error and
-    pays for no line. A duplicate is refused first, before anything is spent. The stream
-    gives the slot back (a keyed whole answer's response, once its turn key ended); so does
-    `Ticket.release` on a refusal after this, and `Ticket.end_turn` releases the key."""
+    `declared` (None: the home namespace's default answer set) under the request's bound
+    reach `answer_reach`, the org's vector-scan admission, the cost refusals, the answer's
+    slot, its token, its asker line and its folded asker, run before anything streams, so
+    a refused request is an HTTP error and pays for no line. A duplicate is refused first,
+    before anything is spent. The stream gives the slot back (a keyed whole answer's
+    response, once its turn key ended); so does `Ticket.release` on a refusal after this,
+    and `Ticket.end_turn` releases the key."""
     # Taken before the mirror marking hides the bag (`request_work.current`).
     work = request_work.current()
     run_id = agent.new_run_id()
@@ -663,7 +664,7 @@ async def _admitted(
     from server.assistant.app import feedback
 
     answer_set_app.admit_audience(answer_reach)
-    candidates = answer_set_app.candidates(auth, org, namespace, declared)
+    candidates = await answer_set_app.candidates(auth, org, namespace, declared)
     names = names_to_check(candidates)
     # The single user's names are gated as its answer token is, as `authorize` gates home.
     gate = _answer_claims(auth, org, (namespace, *names)) if single_user(auth) else auth
@@ -1120,8 +1121,8 @@ async def ask(
     answer_reach: reach.Reach | None = None,
 ) -> Answer:
     """One whole answer, for `assistant.ask`, under the request's `options` and id, over
-    the namespaces `options` names besides `namespace` under the request's bound reach
-    `answer_reach`."""
+    the namespaces `options` names besides `namespace` (omitted: its default answer set)
+    under the request's bound reach `answer_reach`."""
     kept = admitted_messages(messages)
     await authorize(auth, org, namespace)
     ticket = await open_answer(

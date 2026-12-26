@@ -547,6 +547,7 @@ def test_the_journal_files() -> None:
         "440_documents_source_link_index.sql",
         "441_chunk_vectors_in_copy.sql",
         "442_answer_feedback.sql",
+        "443_namespace_answer_defaults.sql",
     ]
 
 
