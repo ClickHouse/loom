@@ -131,6 +131,9 @@ class SearchContext:
     term_leg_status: TermLegStatus = "off"
     # Under the Postgres authority: the hits validation dropped (`pg_validation`).
     stale_dropped: int = 0
+    # Rows filling in for a named result which Postgres rejected. Their
+    # similarity, body and current tags are still checked after validation.
+    named_replacements: set[int] = field(default_factory=set)
     # The versions it dropped, so a tier does not count them again.
     stale_versions: StaleVersions = field(default_factory=dict)
 

@@ -360,7 +360,12 @@ async def validate(ctx: SearchContext) -> list[Any]:
     rest = [h for h in ctx.page_tail if id(h) not in gone_ids]
     # A stale row holds nothing: what a key holds is read from the rows left.
     fills = {id(h) for h in without_held_values([*kept, *rest])}
-    kept += [h for h in tail if id(h) in fills][: len(page) - len(kept)]
+    added = [h for h in tail if id(h) in fills][: len(page) - len(kept)]
+    if named:
+        lost = sum(id(h) in gone_ids and is_named_match(h) for h in page)
+        # A replacement that is itself a name already gets the same checks.
+        ctx.named_replacements = {id(h) for h in added[:lost] if not is_named_match(h)}
+    kept += added
     used = {id(h) for h in kept}
     # The remainder a next page serves: the rows neither used nor found stale.
     ctx.page_tail = [h for h in rest if id(h) not in used]

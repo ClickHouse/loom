@@ -385,9 +385,9 @@ class SearchHit:
     # Optional bridge back to the raw source resource (conversation,
     # imported artifact, document, CI run, etc.) the fact came from.
     source_resource_id: str = ""
-    # The row's entities (loom.memory_embeddings.entities) — transient, read
-    # by the handler to explain a graph-mode hit's path.
-    entities: list[str] = field(default_factory=list)
+    # None when the leg did not read the entities. An empty list means
+    # the current version has no references, even if a past version did.
+    entities: list[str] | None = None
     # The session the memory was written under (loom.memory_embeddings.
     # session_id). Provenance for the caller: a bench scores source recall
     # against gold evidence sessions, an agent groups hits by the

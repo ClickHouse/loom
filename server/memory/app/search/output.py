@@ -691,20 +691,32 @@ async def _select_served_hits(
     caller = await settled_first.caller_of(input)
     # A key match can be rejected on the head read. Count only the
     # surviving rows against the session cap when filling its place.
-    named = ctx.actual_work.get("identifier_pinned") and any(
-        h.score_components.get("named_match") for h in window
+    replacements = ctx.named_replacements
+    named = (
+        bool(replacements)
+        or ctx.actual_work.get("identifier_pinned")
+        and any(h.score_components.get("named_match") for h in window)
     )
     rows = (
         []
         if merged or ctx.chronological_intent or named
         else await settled_first.rising(ctx, run, window, caller)
     )
-    hits = await _current_hits(input, settled_first.beside(window, rows), caller)
+    hits = await _current_hits(
+        input, settled_first.beside(window, rows), caller, replacing_name=bool(replacements)
+    )
     kept = {id(h) for h in hits}
     dropped = any(id(h) not in kept for h in window)
     cut: list[_MemorySearchHit] = []
     if not merged:
         hits, vacancies = settled_first.check_names(ctx, run, window, rows, hits)
+        capacity = len(window)
+        if replacements:
+            # A live substitute can still fail the floor or head check.
+            # The floor ran before this window was built.
+            free = max(0, int(input.top_k) - len(hits) - vacancies)
+            vacancies += min(len(replacements - kept), free)
+            capacity = max(capacity, len(hits) + vacancies)
         dropped = dropped or vacancies > 0
         if ctx.chronological_intent:
             code_change.spend_marks(hits)
@@ -721,7 +733,7 @@ async def _select_served_hits(
             hits, rows = settled_first.put_back(ctx, hits, rows, vacancies=vacancies)
             hits = move_stale(hits, input)
             if rows:
-                hits, cut = settled_first.cut_back(ctx, hits, len(window), rows)
+                hits, cut = settled_first.cut_back(ctx, hits, capacity, rows)
             if input.demote_tags:
                 ctx.page_tail.sort(key=lambda h: tag_demoted(input, h))
         # last: a row whose place either branch settled keeps it (`holds_place`)
@@ -806,7 +818,7 @@ async def _fill_entity_via(ctx: SearchContext, hits: list[_MemorySearchHit]) -> 
         ns for ns, identity in ctx.identity_by_ns.items() if any(map(identity.widened, asked))
     }
     hits = [h for h in hits if (h.namespace or ctx.input.namespace) in widened]
-    missing = [h for h in hits if not h.entities]
+    missing = [h for h in hits if h._row_entities is None and not h.entities]
     held: RowEntities = {}
     if missing:
         try:
@@ -823,7 +835,9 @@ async def _fill_entity_via(ctx: SearchContext, hits: list[_MemorySearchHit]) -> 
     for h in hits:
         ns = h.namespace or ctx.input.namespace
         writers = held.get((ns, h.memory_key), {})
-        if h.entities:
+        if h._row_entities is not None:
+            entities = list(h._row_entities)
+        elif h.entities:
             entities = h.entities
         elif h._row_identity is not None:
             entities = writers.get(h._row_identity, [])
@@ -1007,28 +1021,29 @@ async def _finish_search_output(
             with _degradations.scoped():
                 tail = await attach_search_guidance(input, ctx.page_tail, snapshot_only=True)
                 tail_degraded = _degradations.current()
-            _content = _pages.encode_page(
-                query=input.query,
-                top_k=int(input.top_k),
-                candidates_total=_output.candidates_total,
-                tail=tail,
-                first_page=_output.results,
-                namespaces_searched=_output.namespaces_searched,
-                namespaces_skipped=_output.namespaces_skipped,
-                degraded=[*ctx.pool_degraded, *tail_degraded],
-                reviewed_only=input.reviewed_only,
-                date_window=date_window.parked_window(input),
-                tag_filter=parked_tag_filter(input),
-                entity_type=input.entity_type,
-                type_check=_output._pass_type_check,
-                demote_tags=input.demote_tags,
-                counted_notes=_output._counted_notes,
-            )
-            _blob_key = await _pages.store_page(
-                get_client(), **_pages.page_owner(input), content=_content
-            )
-            _output.next_page = _pages.make_handle(_blob_key, 0)
-            ctx.actual_work["page_tail_rows"] = len(ctx.page_tail)
+            if tail:
+                _content = _pages.encode_page(
+                    query=input.query,
+                    top_k=int(input.top_k),
+                    candidates_total=_output.candidates_total,
+                    tail=tail,
+                    first_page=_output.results,
+                    namespaces_searched=_output.namespaces_searched,
+                    namespaces_skipped=_output.namespaces_skipped,
+                    degraded=[*ctx.pool_degraded, *tail_degraded],
+                    reviewed_only=input.reviewed_only,
+                    date_window=date_window.parked_window(input),
+                    tag_filter=parked_tag_filter(input),
+                    entity_type=input.entity_type,
+                    type_check=_output._pass_type_check,
+                    demote_tags=input.demote_tags,
+                    counted_notes=_output._counted_notes,
+                )
+                _blob_key = await _pages.store_page(
+                    get_client(), **_pages.page_owner(input), content=_content
+                )
+                _output.next_page = _pages.make_handle(_blob_key, 0)
+            _output.retrieval_work["page_tail_rows"] = len(tail)
         except Exception as e:  # noqa: BLE001 — a page handle is a courtesy, never a failure
             _degradations.partial("memory.search", "next_page_dropped", e)
             log.warning("memory.search page handle not stored (fail-open): %s", e)
