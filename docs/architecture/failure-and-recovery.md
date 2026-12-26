@@ -408,9 +408,10 @@ key is set or the package installed.
   reads while that one runs (`ingest_jobs.due`'s `probing`), so another route's due job
   still takes a free slot. So while a service stays down, each process asks it once per
   hold period: one job's run, then the outage check. A run that read its job before the
-  hold began puts it back (`dependency_hold` for a document job; for a transcription,
-  `extractor_unavailable` or the wait `ingest_run._route_down_wait` keeps, as step 2 of
-  [a transcription run](document-extraction.md#transcription-jobs) gives it).
+  hold began puts a document job back (`dependency_hold`), and puts a transcription back,
+  or ends it, as step 2 of [a transcription run](document-extraction.md#transcription-jobs)
+  says: it waits `extractor_unavailable` or the wait `ingest_run._route_down_wait` keeps,
+  or ends with `source_changed`, `unsupported_source`, `original_gone` or `too_large`.
 - **A sync turn** sets a dependency failure aside uncharged. A later item that writes
   shows that the store and the upstream answered, so the failures set aside for those
   are charged; the embedder's and the extractor's wait, since that item may have reused
@@ -1209,34 +1210,56 @@ vector, found by the input's sha256 (`embed_input_sha256`). Every write path doe
 add or upsert, a bulk add, a source sync or a worker's put, an ingest job and a re-chunk.
 
 - **Where it looks.** The write's own addresses first, those that hold a document, which
-  answers a re-send, a new revision, an edit and a re-chunk: the read is a prefix of the
-  sort key. Then the whole namespace, only for at most 16 inputs still missing (a text
-  moved to another address), because past a few digests the bloom filter on
-  `embed_input_sha256` skips few granules. Outside a mirror, a batch of new documents
+  answers a re-send, a new revision, an edit and a re-chunk: on `loom.chunks` the read is
+  a prefix of the sort key. Then the whole namespace, only for at most 16 inputs still
+  missing (a text moved to another address), because past a few digests the bloom filter
+  on `embed_input_sha256` skips few granules. Outside a mirror, a batch of new documents
   with more inputs than that sends no lookup at all.
+- **Where the vectors are read.** In every namespace but a derived shadow
+  ([the coded copy](clickhouse.md#reads-of-a-chunks-vector)), both reads take the
+  vectors from `loom.chunk_ivf`, which holds the same BFloat16 values the chunks were
+  written with; in a shadow, which has no copy, from `loom.chunks`. The copy sorts by its cluster before the
+  address (`set_id`, then `cid`, then `source_uri`), so in a clustered namespace or a
+  mirror a write's addresses are no range of its key: there each address costs about a
+  granule of 256 rows in each cluster, less those the bloom filter on `source_uri` skips,
+  where on `loom.chunks` it costs one or two granules of 8,192 rows. Over 10,000,000
+  rows in 1,000 clusters (the default 10,000 rows a cluster), the address term read
+  6,145 rows for one address (8,193 on `loom.chunks`), 60,170 for ten that sort together
+  (8,202), 257,524 for 500 that sort together (8,692), and every row, in 460 ms, for 500
+  spread across the namespace (4,096,500 in 215 ms). So a bulk call over a clustered copy
+  reads up to the namespace's whole copy range, and about 2.6% of it for addresses that
+  sort together. Unlike the probe, the read by address has no row bound: a lookup that
+  stopped would have the write embed every window again. The probe's row counts below
+  are those of `loom.chunks`.
 - **Copies in a mirror.** A mirror keeps one copy of a file per mirrored source that
   reaches it, at `<address>#<source id>`. A write there also reads, in the same
   statement, the copies the namespace's other active mirrored sources keep of the files
   it writes, whatever the number of inputs missing, so a source's first copy of a file
-  reuses the vectors another source's copy already stored. The copies sort beside the
-  write's own address and are listed exactly, as external data, so the read costs the
-  granules of each item's range. The sources are read where the storage authority keeps
-  the registry, on every write, with no cache. Nothing is read in another mirror,
-  namespace or org. A copy still embeds what the other copies do not hold: a window
-  whose title, description or breadcrumb differs between sources, and a file two
-  sources store for the first time at the same moment.
+  reuses the vectors another source's copy already stored. The copies are listed
+  exactly, as external data; in `loom.chunks` they sort beside the write's own address,
+  so the read costs the granules of each item's range. The sources are read where the
+  storage authority keeps the registry, on every write, with no cache. Nothing is read
+  in another mirror, namespace or org. A copy still embeds what the other copies do not
+  hold: a window whose title, description or breadcrumb differs between sources, and a
+  file two sources store for the first time at the same moment.
 - **What the namespace-wide probe costs.** It reads the granules the bloom filter keeps,
   twice (once for the vectors, once for the addresses whose retired ingestions it
-  checks), so its cost grows with the namespace's chunk rows under the model. Over
-  1,000,000 rows it read 66,372 rows (5.1 MiB) for one digest, 89,352 (6.9 MiB) for two
-  and 684,646 (52.6 MiB, 1.8 s) for 16. A probe that would read more than 100,000 rows
-  (`chunks.PROBE_ROWS_READ`) stops at its index analysis, before reading a granule, and
-  finds nothing: there its 16 digests stopped after 368 KiB, mostly the bloom filter,
-  which holds about a byte a chunk row. So a probe of two digests runs in a namespace of
-  up to about 1,100,000 chunk rows under the model and one of 16 up to about 150,000;
-  past that, a write at a new address embeds every window.
-- **What it never reads.** A retired, erased or held chunk's vector, or another org's,
-  namespace's or model's. A reused vector is copied into the new chunk row, which erasure
+  checks), so its cost grows with the namespace's chunk rows under the model. On
+  `loom.chunks`, over 1,000,000 rows it read 66,372 rows (5.1 MiB) for one digest,
+  89,352 (6.9 MiB) for two and 684,646 (52.6 MiB, 1.8 s) for 16. A probe that would read
+  more than 100,000 rows (`vector_copy.PROBE_ROWS_READ`) stops at its index analysis,
+  before reading a granule, and finds nothing: there its 16 digests stopped after
+  368 KiB, mostly the bloom filter, which holds about a byte a chunk row. So a probe of
+  two digests runs in a namespace of up to about 1,100,000 chunk rows under the model
+  and one of 16 up to about 150,000; past that, a write at a new address embeds every
+  window.
+- **What it never reads.** A retired or held chunk's vector, or another org's,
+  namespace's or model's, and from `loom.chunks` an erased chunk's. An erasure deletes
+  the chunk rows before their copy rows, so over the copy the lookup can still find an
+  erased chunk's vector until the erasure's next step deletes its copy row, or until a
+  saga stopped between the two steps resumes. That vector is the one the model returns
+  for the write's own text, so the new row stores nothing of the erased chunk that the
+  write did not send. A reused vector is copied into the new chunk row, which erasure
   covers like any other.
 - **A failed lookup** embeds what it did not find, as a write with nothing stored does,
   and logs a warning.
@@ -1432,6 +1455,14 @@ The metrics are described in [monitoring](../operations/monitoring.md).
   OOM loses at most one flush interval of it, never audit or memory rows.
 - **Namespace size drives read latency**, because vector reads scan the namespace's rows
   with no vector index.
+- **A failed read of the coded copy falls back only through an index, the clusters or
+  the copy page**: the scan answers it, and for the next 30 s the requests that read
+  would serve scan that namespace. The scan, which ranks the copy's rows (a filtered,
+  past-time, brute-force or literal search's, among others), the lexical leg's distances
+  and tie groups and the near-duplicate check fail with their copy statement, as they do
+  with a failed statement on `loom.chunks`: the search answers the error, a literal or
+  rewrite leg is dropped and named in `degraded`, and an audience count is left
+  uncounted ([reads of a chunk's vector](clickhouse.md#reads-of-a-chunks-vector)).
 - **Single-node ClickHouse OSS** has no replication and no failover.
 - **A ClickHouse-only deployment** has one ClickHouse service and no cells; the move to the
   Postgres authority, after which cells apply, needs `loom authority migrate --apply`,

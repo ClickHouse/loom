@@ -296,6 +296,16 @@ class KnowledgeSourceWorkerQualify(BaseModel):
     revision: bool = Field(False, exclude_if=lambda revision: not revision)
 
 
+class KnowledgeSourceWorkerMailbox(BaseModel):
+    """One mailbox a mail source names, as a claim answers it."""
+
+    address: str
+    # '' when the turn reads the mailbox's threads; else why it is withheld: `mailbox_pending`
+    # or `mailbox_unmapped` until the worker's evidence admits it, or `mailbox_refused:<rule>`
+    # for one the guard refused. The worker reports the evidence of every mailbox either way.
+    withheld: str = ""
+
+
 class KnowledgeSourceWorkerTurn(BaseModel):
     """The source a claimed turn syncs, as its assignment registered it."""
 
@@ -348,15 +358,20 @@ class KnowledgeSourceWorkerTurn(BaseModel):
     # under `removal_evidence`, and on what a complete listing leaves unnamed only under
     # `complete_enumeration`.
     proven: list[Word] = Field(default_factory=list)
-    # The turns in a row that may still keep the cursor on a page where a document failed
-    # with `upstream_unavailable` or `timeout`, so the next turn lists that page again; at
-    # 0 the turn moves on and the document stays counted failed.
+    # The turns that may still keep the cursor on a page where a document failed with
+    # `upstream_unavailable` or `timeout`, counted until a commit moves it, so the next turn
+    # lists that page again; at 0 the turn moves on and the document stays counted failed.
     cursor_hold_left: int = Field(default=0, ge=0, le=CURSOR_HOLD_PASSES)
     # The earliest item time a new copy is stored at, ISO 8601 in UTC: the later of the
     # source's retention cut-off and its first-run window's floor. The turn fetches no
     # listed document older than it that holds no copy; a put of one stores nothing. ''
     # for none.
     item_floor: str = ""
+    # Of a mail source, from a server that lists `mail_sources`: each mailbox it names and
+    # whether this turn withholds it. None for any other source.
+    mailboxes: list[KnowledgeSourceWorkerMailbox] | None = Field(
+        default=None, exclude_if=lambda mailboxes: mailboxes is None
+    )
 
 
 class KnowledgeSourceWorkerAttention(BaseModel):
@@ -402,6 +417,8 @@ class KnowledgeSourceWorkerClaimOutput(BaseModel):
     # `api_version_hold`: a commit takes the error `api_version_changed` and its
     # `observed_api_version`. `originals`: a put takes `payload_kind` `original` and
     # `transcript`, and POST /v1/knowledge.upload takes an upload under the turn's claim.
+    # `mail_sources`: a mail source's turn names its `mailboxes`, and the last commit's
+    # `mailbox_evidence` is stored.
     server_features: list[str] = Field(default_factory=list, max_length=32)
     # With `claimed` and `budget_want_rps`: the turn's share of its source's upstream budget.
     budget: KnowledgeSourceWorkerBudget | None = _share()
@@ -459,8 +476,9 @@ class KnowledgeSourceWorkerCounts(BaseModel):
     withheld_n1: int = Field(
         default=0,
         ge=0,
-        description="Documents the worker kept back: they carry an access list and the "
-        "server stores none.",
+        description="Documents the worker kept back from a server that cannot store them: "
+        "one that carries an access list where the server stores none, or a file where the "
+        "server takes none.",
     )
     fields_dropped: int = Field(
         default=0,
@@ -503,7 +521,8 @@ class KnowledgeSourceWorkerCounts(BaseModel):
     object_refused: int = Field(
         default=0,
         ge=0,
-        description="Objects their bucket refused to the worker's credential (HTTP 401 or 403).",
+        description="Objects their bucket refused to serve the worker: a 4xx answer other "
+        "than 404, 408 and 429, such as AccessDenied.",
     )
     object_outside: int = Field(
         default=0,
@@ -753,6 +772,26 @@ class KnowledgeSourceWorkerTableContract(BaseModel):
     )
 
 
+class KnowledgeSourceWorkerMailboxEvidence(ClosedModel):
+    """What the worker read of one mailbox its mapping names."""
+
+    address: str = Field(..., max_length=254, description="The mailbox's address.")
+    type: Literal["shared", "group", "list", "resource", "user", ""] = Field(
+        "", description="The mailbox's type as the directory reports it; '' for none."
+    )
+    converted_from: Literal["user", ""] = Field(
+        "", description="`user` when the directory reports it converted from a user mailbox."
+    )
+    credential_scope: Literal["mailboxes", "wider", "unscoped", ""] = Field(
+        "",
+        description="What the credential reaches: `mailboxes`, the named set; `wider`, more; "
+        "`unscoped`, the provider cannot scope it; '' when the mapping reports none.",
+    )
+    failed: bool = Field(
+        False, description="The read failed: the mailbox keeps the evidence stored before."
+    )
+
+
 class KnowledgeSourceWorkerCommitInput(BaseModel):
     """Record a claimed turn's progress, and with `done` its outcome, which ends the
     turn. The claim must still be current: 409 CLAIM_LOST once the turn ran past its
@@ -928,6 +967,14 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
         "out so far, by kind, such as `script`, `img` or `table_in_cell`; a kind the server "
         "does not count refuses the commit. Stored with each commit and shown on the source "
         "as `sync.dropped_elements`; empty when the turn left none out.",
+    )
+    mailbox_evidence: list[KnowledgeSourceWorkerMailboxEvidence] | None = Field(
+        None,
+        max_length=500,
+        description="With `done`, of a mail source, to a server that lists `mail_sources`: "
+        "the evidence of every mailbox the worker's mapping names, those the claim withheld "
+        "included; a mailbox of the source the list leaves out is one the mapping does not "
+        "name. None reports nothing.",
     )
     total_estimate: int | None = Field(
         None,
@@ -1648,9 +1695,9 @@ class KnowledgeSourceWorkerPutIdentitiesOutput(BaseModel):
     users_refused: int = 0
     # Groups stored, with their members or with none.
     groups_written: int = 0
-    # Groups stored with no member, because they were sent incomplete or with more members
-    # than one group holds, or not stored, because they passed the bound on one source's
-    # groups, had a blank id or repeated an id of the page; each counted once.
+    # Groups stored with no member, because they were sent incomplete, or not stored,
+    # because they passed the bound on one source's groups, had a blank id or repeated an
+    # id of the page; each counted once.
     groups_incomplete: int = 0
     # Groups not stored, because the source's copies are not mirrored.
     groups_skipped: int = 0

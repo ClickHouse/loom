@@ -87,6 +87,12 @@ VECTOR_COLUMNS: Final[Mapping[tuple[str, str], VectorClass | Excluded]] = Mappin
         ("memory_vectors", "embedding"): Excluded(
             "the memory graph table: a copy of memory_embeddings.embedding"
         ),
+        ("chunk_vectors_staging", "embedding"): Excluded(
+            "the documents staging table: a build's copy of chunks.embedding"
+        ),
+        ("memory_vectors_staging", "embedding"): Excluded(
+            "the memory staging table: a build's copy of memory_embeddings.embedding"
+        ),
         ("embedding_cache", "embedding"): Excluded(
             "a cache of provider embeddings by text; no search ranks it"
         ),
@@ -157,6 +163,15 @@ def class_of(table: str, column: str = "embedding") -> VectorClass:
     return found
 
 
+def graph_class(table: str) -> VectorClass:
+    """The class whose graph index tables (`ClassTables.graph`) include `table`,
+    `loom.`-qualified. Raises ValueError for a table no class builds a graph in."""
+    for cls, tables in CLASS_TABLES.items():
+        if any(table in t.graph for t in tables):
+            return cls
+    raise ValueError(f"{table} is no graph index table of a vector class")
+
+
 def columns_of(cls: VectorClass) -> list[tuple[str, str]]:
     """The (table, column) pairs of a class, its base column first."""
     return [key for key, found in VECTOR_COLUMNS.items() if found == cls]
@@ -181,3 +196,12 @@ def codes_first_multiplier(cls: VectorClass) -> float:
         case "other":
             return settings.vector_codes_first_multiplier_other
     raise ValueError(f"unknown vector class {cls!r}")
+
+
+def scanned_columns(cls: VectorClass) -> list[tuple[str, str]]:
+    """The (table, column) pairs a scan of the class reads, the first of which decides its
+    scan method: the copy of a class whose vectors are copied (the documents'
+    `chunk_ivf`), whose base table keeps the vectors only of the namespaces the copy
+    leaves out; else every column of the class."""
+    copies = [(t.copy.removeprefix("loom."), "embedding") for t in CLASS_TABLES[cls] if t.copy]
+    return copies or columns_of(cls)

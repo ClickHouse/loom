@@ -14,9 +14,12 @@ import type { AppState } from "./state";
 import type { CascadeCounts } from "../api/assistant";
 import { INHERIT, sentTier, type TierCheck, tierLine } from "./environmentTiers";
 import type { ContractView, SourceCardSummary } from "../api/catalog";
+import type { MailboxVerdict } from "../api/knowledgeSources";
 import type { SourceProfile } from "./sourceProfile";
 import type { SourceDerivation } from "./sourceDerivation";
 import type { KnowledgeSourceArchiveImport } from "./archiveImport";
+import type { KnowledgeSourceBoard, KnowledgeSourceProposedBoard } from "./sourceBoards";
+import type { KnowledgeSourceUnread } from "./sourceUnread";
 
 /** A file whose write a required regression suite holds, as a source's status lists it. */
 export interface HeldDocument {
@@ -173,9 +176,9 @@ export interface KnowledgeSourceSync {
    *  `store_deleted_held` counts are not removed yet. Null or absent for every other source
    *  and from an older server. */
   store_deleted?: number | null;
-  /** A recording source that follows Zoom: copies Zoom deleted that Loom holds because
-   *  they are more than it removes at once; none was removed. Null or absent when none is
-   *  held, and from an older server. */
+  /** A recording source that follows Zoom: copies (transcripts and summaries) of meetings
+   *  Zoom deleted or trashed that Loom holds because they are more than it removes at once;
+   *  none was removed. Null or absent when none is held, and from an older server. */
   store_deleted_held?: number | null;
   documents_seen: number;
   changed: number;
@@ -193,6 +196,12 @@ export interface KnowledgeSourceSync {
    *  not yet written as copies; null or absent for every other source and from an older
    *  server. */
   pending_transcription?: number | null;
+  /** A source assigned to a worker subject: the rows of a manifest of bucket objects its
+   *  last turn handled, by media type (audio, video, any other); 0 or absent for every
+   *  other source and from an older server. */
+  objects_audio?: number;
+  objects_video?: number;
+  objects_document?: number;
   /** A source whose copies live in its namespace's mirror: which of
    *  `pending_transcription`, `no_extractor` and `transcription_failed:<code>` its last
    *  turn saw, without counts; null or absent for every other source. */
@@ -267,6 +276,9 @@ export interface KnowledgeSourceSync {
   /** The machine blocks the last turn's derives ignored, the last 20. Absent from an older
    *  server and empty for a source whose copies are in a mirror: read as none. */
   block_issues?: BlockIssue[];
+  /** The links its last turn's writes unfurled, by outcome (`fetched`, `capability_url`,
+   *  `not_allowlisted`, `over_limit`, `failed`); absent when that turn unfurled none. */
+  unfurl?: Record<string, number>;
 }
 
 /** How a source's last probe ended. A later server may send another. */
@@ -426,7 +438,7 @@ export interface KnowledgeSourceRepositoryState {
 
 /** Under a repository whose listing is stuck at a page: what Loom does, and what to do. */
 export const STUCK_HINT =
-  "Loom retries this page every turn. If the code host reports an outage, use Sync now once it ends. More retries, which your operator sets, only give the page more time at the smallest size.";
+  "Loom retries this page every turn. If the code host reports an outage, use Sync now once it ends. More retries, which your operator sets, only give the page more time at the smallest size, which your operator can also lower.";
 
 const REPOSITORY_STATUS_WORDS: Record<string, string> = {
   ok: "Read",
@@ -844,10 +856,15 @@ export interface KnowledgeSource {
   /** A source assigned to a worker subject, answered to a namespace admin alone: copies
    *  whose access list is past the source's bound now (left out when they could not be
    *  counted), documents its last turn could not store for want of a list, and those its
-   *  worker kept back because the server stored no lists. Absent to anyone else. */
+   *  worker kept back because the server stored no lists or took no files. Absent to
+   *  anyone else. */
   access_stale?: number | null;
   access_missing?: number | null;
   withheld_n1?: number | null;
+  /** Of a mail source, to a namespace admin alone: each mailbox it names with the guard's
+   *  verdict, decided on the worker's last report. Absent to anyone else and for any other
+   *  source. */
+  mailboxes?: MailboxVerdict[];
   /** The ids and filters the source reads, in the form that names ids per kind; {} when
    *  an item has no place in it. Never a credential. */
   config: Record<string, unknown>;
@@ -923,6 +940,10 @@ export interface KnowledgeSource {
   /** How far the source's current listing has come, as the server shows it to this
    *  caller; null or absent from a server that does not report it. */
   progress?: KnowledgeSourceProgress | null;
+  /** What the source's last complete full listing did not read, to a namespace admin: null
+   *  before one was recorded, when it could not be read, and to anyone else; absent from a
+   *  server that does not count it. */
+  unread?: KnowledgeSourceUnread | null;
   /** Only on a source worker's registration: how it reads, its refresh interval and how
    *  many resources it selected, as the server answers every reader of the place. Null or
    *  absent on any other source, and on a registration the server cannot read. */
@@ -1046,6 +1067,9 @@ export interface KnowledgeSourceKindOptions {
   /** linear: a person attested that every reader of the namespace may read the private
    *  teams' issues (`PRIVATE_TEAMS_ATTESTATION`); an entry answers it `true` once stored. */
   private_teams_attested?: boolean | null;
+  /** github: title patterns whose open boards of the repositories' owners are proposed for
+   *  approval, at most BOARD_RULES_MAX; absent from an older server. */
+  board_rules?: string[] | null;
 }
 
 /** Who reads a private slack source's copies: each channel's current members, or every
@@ -1465,6 +1489,18 @@ export interface KnowledgeSourceDetail extends KnowledgeSource {
    *  preview waiting for its confirm and those that changed last. Answered to a namespace
    *  admin; [] for anyone else and for another kind; absent from an older server. */
   archive_imports?: KnowledgeSourceArchiveImport[];
+  /** A github source, to a caller shown its details: each board its repository items
+   *  select, in board order; [] otherwise, and absent from an older server. */
+  boards?: KnowledgeSourceBoard[];
+  /** With board rules: the boards they propose, as the last listing of the owners' boards
+   *  found them. */
+  proposed_boards?: KnowledgeSourceProposedBoard[];
+  /** The matching boards left out of `proposed_boards`, past the room the source's board
+   *  cap leaves. */
+  proposals_capped?: number;
+  /** Its unfurl option as its writes apply it now, on a source that takes one
+   *  (`takesUnfurl`); absent with none stored and from an older server. */
+  unfurl?: UnfurlView | null;
 }
 
 /** `server/knowledge/api/models_sources.py::KnowledgeSourceGroupEvidenceShown`. With
@@ -1497,6 +1533,38 @@ export const NO_IDENTITY_SOURCE_LINE = "No identity source is designated, so gro
  *  that administrator, so for anyone else a null one says nothing. */
 export function noIdentitySource(evidence: SourceGroupEvidence, admin: boolean): boolean {
   return admin && evidence.mode === "org" && !evidence.identity_source;
+}
+
+/** This deployment's unfurl settings: the most a source may set. */
+export interface UnfurlLimitsView {
+  per_item: number;
+  timeout_s: number;
+  max_chars: number;
+}
+
+/** A source's unfurl option as stored, answered to a namespace admin so an edit starts
+ *  from it; a null limit takes the deployment's. */
+export interface UnfurlStoredView {
+  hosts: string[];
+  per_item: number | null;
+  timeout_s: number | null;
+  max_chars: number | null;
+  key_patterns: string[];
+}
+
+/** A source's unfurl option: its hosts and each limit as in force. `readable` false: the
+ *  stored option cannot be read and nothing is unfurled; `active` false: the per-item limit
+ *  in force is 0. */
+export interface UnfurlView {
+  hosts: string[];
+  per_item: number;
+  timeout_s: number;
+  max_chars: number;
+  key_pattern_count: number;
+  limits: UnfurlLimitsView;
+  readable: boolean;
+  active: boolean;
+  stored?: UnfurlStoredView | null;
 }
 
 export interface KnowledgeSourceList {
@@ -1674,7 +1742,7 @@ export function pullsOffLine(repository: string, n: number): string {
 /** How the reading of a repository's pull requests stands, under its switch and its line
  *  in the source's details; "" when every one is read or none is asked for. */
 export function pullsStatusLine(state: KnowledgeSourceRepositoryState | undefined): string {
-  const since = state?.backfill_stamp ? ` (listed from ${state.backfill_stamp.slice(0, 10)} on)` : "";
+  const since = state?.backfill_stamp ? ` (listed up to ${state.backfill_stamp.slice(0, 10)} so far)` : "";
   switch (state?.pulls_status) {
     case "missing_permission":
       return "Pull requests not read: the GitHub App installation needs the Pull requests: read permission.";
@@ -2430,6 +2498,50 @@ export function takesRetention(
   return takesControls(s) || (isAssignedSource(s) && s.access === "namespace");
 }
 
+/** Whether a source takes an unfurl option, the mirror of the server's rule: one whose
+ *  copies live in the namespace, or one assigned to a worker subject, whatever its access.
+ *  A mirrored source Loom syncs, a connected source and a worker's registration take none. */
+export function takesUnfurl(
+  s: Pick<KnowledgeSource, "kind" | "credential_mode" | "access" | "worker_subject" | "managed_by">,
+): boolean {
+  return isAssignedSource(s) || takesControls(s);
+}
+
+/** The words of the unfurl row and its dialog. */
+export const UNFURL_LABEL = "Unfurl links";
+export const UNFURL_APPLIES = "Applies to each item the next time it changes; items already stored keep their quotes.";
+export const UNFURL_UNREADABLE = "The unfurl setting cannot be read; nothing is unfurled. Save it again to replace it.";
+export const UNFURL_PER_DOCUMENT =
+  "Counts are kept per document for this source: each document shows the pages it quotes.";
+export const UNFURL_SAVED = "Unfurl links saved";
+
+const UNFURL_OUTCOME_WORDS: Readonly<Record<string, string>> = {
+  fetched: "fetched",
+  capability_url: "skipped (capability URL)",
+  not_allowlisted: "not on the list",
+  over_limit: "over the per-item limit",
+  failed: "failed",
+};
+
+/** The unfurl row's text: the hosts and the limits in force, or why nothing is unfurled. */
+export function unfurlLine(view: UnfurlView | null | undefined): string {
+  if (!view) return "Off";
+  if (!view.readable) return UNFURL_UNREADABLE;
+  const hosts = view.hosts.join(", ");
+  if (!view.active) return `Off (per-item limit 0): ${hosts}`;
+  const links = view.per_item === 1 ? "1 link" : `${fmtInt(view.per_item)} links`;
+  return `${hosts} · ${links} per item, ${fmtInt(view.timeout_s)} s, ${fmtInt(view.max_chars)} characters per page`;
+}
+
+/** The last sync turn's unfurled links, "Last sync: 4 fetched, 1 skipped (capability URL)";
+ *  "" when the turn unfurled none. */
+export function unfurlCountsLine(counts: Record<string, number> | undefined): string {
+  const parts = Object.entries(UNFURL_OUTCOME_WORDS)
+    .filter(([outcome]) => (counts?.[outcome] ?? 0) > 0)
+    .map(([outcome, words]) => `${fmtInt(counts?.[outcome] ?? 0)} ${words}`);
+  return parts.length ? `Last sync: ${parts.join(", ")}` : "";
+}
+
 /** The reason the row menu's Privacy and retention… gives on a source that takes none. */
 export const NO_CONTROLS_REASON =
   "Retention and exclusion rules apply to a source whose copies live in this namespace.";
@@ -2476,13 +2588,14 @@ export const STORE_WORDS = {
   heldAction: `Open ${PRIVACY_AND_RETENTION}`,
 } as const;
 
-/** Copies Zoom deleted that Loom holds, more than it removes at once, as two lines: the
- *  count, then the three steps out of the hold. [] when none is held. */
+/** The copies (transcripts and summaries) of meetings Zoom deleted or trashed that Loom
+ *  holds, more than it removes at once, as two lines: the count, then the three steps out of
+ *  the hold. [] when none is held. */
 export function storeHeldLines(held: number | null | undefined): string[] {
   if (!held) return [];
   const copies = held === 1 ? "1 copy" : `${count(held)} copies`;
   return [
-    `Zoom deleted ${copies} at once, more than Loom removes on its own: none was removed.`,
+    `Loom holds ${copies} of meetings Zoom deleted or trashed, more than it removes on its own: none was removed.`,
     STORE_WORDS.heldSteps,
   ];
 }
@@ -3099,14 +3212,14 @@ export const DEPENDENCY_WORDS: Record<string, string> = {
  *  assigned source's `copiesWithheld` line: over a status that waits for nobody (`ok`,
  *  `importing`, never run) the badge says the copies are withheld; a status that names
  *  its own remedy keeps its badge. A source blocked for its environment tier has its
- *  `tierCheck`'s line as the tip, which names both tiers. */
+ *  `tierCheck`'s line as the tip, which names both tiers. `now` is the time a pause or a
+ *  deletion is compared against. */
 export function syncBadge(
   sync: KnowledgeSourceSync,
   credentialMode?: string,
   maxDocuments = 0,
   withheld = "",
-  now: number = Date.now(),
-  tierCheck: TierCheck | null = null,
+  { now = Date.now(), tierCheck = null }: { now?: number; tierCheck?: TierCheck | null } = {},
 ): SyncBadge {
   if (withheld && ["", "ok", "importing"].includes(sync.status))
     return { text: "Copies withheld", tone: "warn", tip: withheld };
@@ -3305,6 +3418,11 @@ const REASON_LABEL: Record<string, string> = {
   transcript_off_host: "transcript link off the meeting store",
   participants_unreadable: "participants not readable",
   too_many_users: "account over the user limit",
+  object_missing: "object missing from its bucket",
+  object_mismatch: "object differs from its row",
+  object_refused: "object refused by its bucket",
+  object_outside: "object outside the profile's buckets",
+  extraction_failed: "file could not be read",
 };
 
 /** A short label for each code an audio or video job of a source ends with (the server's
@@ -3348,6 +3466,35 @@ export const RECORDING_REASONS: readonly string[] = [
   "no_extractor",
   ...Object.keys(MEDIA_CODE_LABEL).map((code) => `${TRANSCRIPTION_FAILED}${code}`),
 ];
+
+/** The reasons a turn over a manifest of bucket objects records for a row its object
+ *  kept out, each worded by `unconvertedDetail`. */
+export const OBJECT_REASONS: readonly string[] = [
+  "object_missing",
+  "object_mismatch",
+  "object_refused",
+  "object_outside",
+];
+
+/** How many rows of a manifest of bucket objects their object kept out: missing from its
+ *  bucket, different from its row, refused by its bucket or outside the profile's
+ *  buckets. */
+export function failedObjects(reasons: Record<string, number> | null | undefined): number {
+  return OBJECT_REASONS.reduce((total, reason) => total + (reasons?.[reason] ?? 0), 0);
+}
+
+/** "Objects: 3 audio, 1 video, 12 documents": the rows of a manifest of bucket objects the
+ *  last turn handled, without a type it handled none of; "" with none. */
+export function objectCounts(
+  sync: Pick<KnowledgeSourceSync, "objects_audio" | "objects_video" | "objects_document">,
+): string {
+  const parts: string[] = [];
+  if (sync.objects_audio) parts.push(`${sync.objects_audio} audio`);
+  if (sync.objects_video) parts.push(`${sync.objects_video} video`);
+  if (sync.objects_document)
+    parts.push(`${sync.objects_document} ${sync.objects_document === 1 ? "document" : "documents"}`);
+  return parts.length ? `Objects: ${parts.join(", ")}` : "";
+}
 
 /** A reason in words: its label, "transcription failed (too long)" for a failed media
  *  item, else the reason as the server wrote it. */
@@ -4373,7 +4520,7 @@ export const ATTENDEES_ONLY_TEXT =
 export const MAX_RECORDING_PEOPLE = 500;
 export const MAX_AUDIENCE_GROUPS = 20;
 
-/** Who reads a source only attendees read, where the review says who reads the copies. */
+/** Who reads a source only attendees read: in the review, and under the destination select. */
 export const ATTENDEES_READ = "Each meeting's attendees read its copy.";
 /** Why a group on an attendees-only source's lists admits nobody. */
 export const AUDIENCE_GROUPS_HELP =
@@ -5060,6 +5207,9 @@ export function sourceFormTouched(f: SourceForm): boolean {
     f.repositories,
     f.githubAppId,
     f.githubInstallationId,
+    f.ignoreLabels,
+    f.ignoreIssueAuthors,
+    f.ignoreCommentAuthors,
     f.credential,
     f.clientId,
     f.clientSecret,
@@ -5676,6 +5826,7 @@ export const SOURCE_FIELD_LABELS: Readonly<Record<string, string>> = {
   recheck_after_s: "the recheck age",
   tier: "the environment tier",
   tier_override_reason: "the tier override reason",
+  unfurl: "the unfurl setting",
 };
 
 /** The `exclude_authors` entry that leaves posts whose metadata event type is `loom_answer`
@@ -6314,6 +6465,7 @@ export const ASSIGNED_ROWS = {
   prefix: "Address prefix",
   derived: "Derived",
   ownerWebhook: "Erasure notice",
+  mailboxes: "Mailboxes",
 } as const;
 /** What the Derived row says of a source whose card says its documents are derived. */
 export const DERIVED_LINE = "Rows are produced from Loom reads; each declares what it came from.";

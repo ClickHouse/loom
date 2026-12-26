@@ -72,6 +72,7 @@ CARD_DEFAULTS: dict[str, Any] = {
     "deletion_lag_action": "flag",
     "owner_webhook": "",
     "derived": False,
+    "mail": "",
 }
 ROW_COLUMNS = (
     "org",
@@ -139,6 +140,7 @@ class CardRow(TypedDict):
     deletion_lag_action: str
     owner_webhook: str
     derived: bool
+    mail: str
 
 
 def card_row(
@@ -240,6 +242,24 @@ async def owner_webhooks(
         (str(r["namespace"]), str(r["card_key"]), str(r["source_id"])): str(r["owner_webhook"])
         for r in rows
     }
+
+
+async def read_mail(
+    org: str, namespace: str, keys: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str], str]:
+    """{(card_key, source_id): its `mail` column} of the cards among `keys` that name a mail
+    source's fields: what a claim, a commit and a list read to decide a mail source's
+    mailboxes. A decision read."""
+    with decision_reads():
+        rows = await _select(
+            ("card_key", "source_id", "mail"),
+            "org = {org:String} AND namespace = {ns:String} "
+            "AND (card_key, source_id) IN {keys:Array(Tuple(String, String))} AND mail != ''",
+            {"org": org, "ns": namespace},
+            keys,
+            ch,
+        )
+    return {(str(r["card_key"]), str(r["source_id"])): str(r["mail"]) for r in rows}
 
 
 async def read_card_tags(

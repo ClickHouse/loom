@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field
 
 import server.core.idempotency as idem
 from server.core.errors import BackendUnavailableError
+from server.core.label_scope import ItemRef
 from server.operations.base import CREDENTIAL
 
 
@@ -85,6 +86,7 @@ async def _store(
         subject=subject,
         row_namespace=row_namespace,
         handler_checks=handler_checks or {},
+        touched_labelled=False,
     )
 
 
@@ -168,6 +170,31 @@ async def test_the_stored_answer_returns_the_checks_it_records(
     assert table.rows[_key()]["handler_checks"] == recorded
     got = await idem.check(_key(), idem.hash_body(BODY))
     assert got.hit is not None and got.hit.handler_checks == recorded
+
+
+async def test_the_stored_answer_returns_the_documents_it_served(table: _Table) -> None:
+    """A stored answer keeps each mirrored document its call served, which its replay
+    records again; one that served none reads back none."""
+    served = (ItemRef("acl-" + "1" * 24, "https://docs.example.com/a"),)
+    await idem.store(
+        _key(),
+        idem.hash_body(BODY),
+        "memory.set",
+        200,
+        {"version": 1},
+        org="acme",
+        subject="alice",
+        row_namespace="",
+        handler_checks={},
+        served_namespaces=[served[0].mirror],
+        served_items=served,
+        touched_labelled=False,
+    )
+    got = await idem.check(_key(), idem.hash_body(BODY))
+    assert got.hit is not None and got.hit.served_items == served
+    await _store(_key(k="k2"))
+    got = await idem.check(_key(k="k2"), idem.hash_body(BODY))
+    assert got.hit is not None and got.hit.served_items == ()
 
 
 @pytest.mark.parametrize(

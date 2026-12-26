@@ -18,6 +18,7 @@ from server.cli import authority_mover as mover
 from server.core import authority_copy, cell_ch, pg
 from server.core.ch_writes import QUORUM_INSERT_TIMEOUT_MS
 from server.core.errors import BackendTimeoutError
+from server.core.schema.preflight import version_key
 from tests.unit import clickhouse_local
 
 # The freeze reads the marker (`authority_copy.marker`), which `_RecordCH` answers.
@@ -189,7 +190,8 @@ async def test_the_freeze_refuses_a_copy_no_longer_held_and_a_freeze_it_did_not_
     with pytest.raises(
         mover.Refused,
         match="^ClickHouse records `migrating` at epoch 5, which this Postgres's copy did not "
-        "write: point LOOM_PG_DSN at the Postgres whose `--apply` froze the deployment$",
+        "write: undo an offline switch's freeze with `loom authority switch --abort`, or "
+        "point LOOM_PG_DSN at the Postgres whose `--apply` froze the deployment$",
     ):
         await mover.freeze(ch, _COPY)
     store.row["frozen_epoch"] = 4  # a freeze of this copy that ClickHouse no longer holds
@@ -1013,14 +1015,29 @@ async def test_the_read_of_the_host_lists_tells_a_server_without_the_user_on_cli
     assert list((await mover._host_lists(ch, "", "v")).values()) == [None]
 
 
+# The first ClickHouse release whose `system.users` shows the network `::ffff:0.0.0.0/96` as
+# it was set. The releases before it, down to the oldest Loom runs on (`MIN_VERSION`), show
+# it as `_MAPPED_NETWORK_SHOWN_BEFORE`, which no release parses.
+_MAPPED_NETWORK_SHOWN_AS_SET = (26, 11)
+_MAPPED_NETWORK_SHOWN_BEFORE = "::ffff:/96"
+
+
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="needs the clickhouse binary")
 def test_a_network_clickhouse_shows_in_a_form_it_cannot_parse_fails_the_lift() -> None:
-    """Fails when the lift statement written from what `system.users` shows for the network
-    `::ffff:0.0.0.0/96` (`::ffff:/96`) is taken: the fence gives the user its lists again
-    before the lock and refuses a list ClickHouse rejects, so a lock is never set that the
-    lift could not undo, and this is the list that needs it."""
+    """Fails when the lift statement written from `::ffff:/96`, what `system.users` shows
+    for the network `::ffff:0.0.0.0/96` before ClickHouse 26.11, is taken: the fence gives
+    the user its lists again before the lock and refuses a list ClickHouse rejects, so a
+    lock is never set that the lift could not undo, and on those releases this is the list
+    that needs it. From 26.11 `system.users` shows the network as it was set."""
     create = "CREATE USER u HOST IP '::ffff:0.0.0.0/96'"
-    before = _host_lists(create)
-    assert before == {**_NONE, "host_ip": ("::ffff:/96",)}
+    [row] = clickhouse_local.run([], "SELECT version() AS v")
+    release = version_key(str(row["v"]))[:2]
+    shown = (
+        _MAPPED_NETWORK_SHOWN_BEFORE
+        if release < _MAPPED_NETWORK_SHOWN_AS_SET
+        else "::ffff:0.0.0.0/96"
+    )
+    assert _host_lists(create) == {**_NONE, "host_ip": (shown,)}
+    unparsed = {**_NONE, "host_ip": (_MAPPED_NETWORK_SHOWN_BEFORE,)}
     with pytest.raises(AssertionError, match="Invalid address"):
-        clickhouse_local.run([create, mover.hosts_statement("u", before, "")], "SELECT 1")
+        clickhouse_local.run([create, mover.hosts_statement("u", unparsed, "")], "SELECT 1")

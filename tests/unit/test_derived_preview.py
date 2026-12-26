@@ -38,6 +38,7 @@ from server.erasure.domain.person_hash import title_token_sequences
 from server.erasure.store import derived_rows
 from server.knowledge.app import speaker_documents
 from server.knowledge.store.documents import DocumentRow
+from server.memory.app import labels as label_state
 from tests.unit._fake_credentials import AWS_KEY_ID
 from tests.unit.speaker_world import WHEN
 
@@ -71,6 +72,14 @@ class Fake:
         self.loads: list[list[int]] = []  # each load of item sets
         self.admitted: set[ItemRef] = set()  # what the per-item check admits
         self.checks: list[list[ItemRef]] = []  # each call of the check
+        # (shadow, label set id) -> the items its item set holds, as the reverse read
+        # from an item answers them
+        self.carried: dict[tuple[str, int], frozenset[ItemRef]] = {}
+        self.labelled_asks: list[list[tuple[str, int]]] = []  # each read of labelled rows
+        # (key, label set id) an older version of a row carried, beside its head's
+        self.older: list[tuple[tuple[str, ...], int]] = []
+        # each read of the documents' links into the mirrors a search cut
+        self.link_asks: list[tuple[list[tuple[str, str]], list[str]]] = []
 
     def page(
         self,
@@ -198,6 +207,34 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> Fake:
         f.checks.append(list(items))
         return frozenset(i for i in items if i in f.admitted)
 
+    async def sets_carrying(org: str, items: Any) -> dict[tuple[str, int], Any]:
+        wanted = set(items)
+        return {k: held & wanted for k, held in f.carried.items() if held & wanted}
+
+    async def labelled_keys(org: str, sets: Sequence[tuple[str, int]], **kw: Any) -> list[Any]:
+        f.labelled_asks.append(list(sets))
+        wanted = set(sets)
+        found = [(h.key, h.label_set_id) for h in f.heads]
+        return [(k, i) for k, i in [*found, *f.older] if (k[0], i) in wanted]
+
+    async def memory_heads_at(org: str, keys: Sequence[Any], **kw: Any) -> dict[Any, Any]:
+        return {h.key: h for h in f.heads if h.key in set(keys)}
+
+    async def links_into(
+        org: str, documents: Sequence[tuple[str, str]], mirrors: Sequence[str], **kw: Any
+    ) -> list[Any]:
+        f.link_asks.append((list(documents), list(mirrors)))
+        return [
+            link
+            for link in f.links
+            if (link.namespace, link.source_uri) in set(documents)
+            and link.item_namespace in mirrors
+        ]
+
+    monkeypatch.setattr(label_state, "sets_carrying", sets_carrying)
+    monkeypatch.setattr(derived_rows, "labelled_keys", labelled_keys)
+    monkeypatch.setattr(derived_rows, "memory_heads_at", memory_heads_at)
+    monkeypatch.setattr(derived_rows, "links_into", links_into)
     monkeypatch.setattr(derived_rows, "documents_from", documents_from)
     monkeypatch.setattr(derived_rows, "memory_edges", memory_edges)
     monkeypatch.setattr(derived_rows, "memory_heads", memory_heads)
@@ -300,11 +337,16 @@ class _Record:
 
 @pytest.mark.parametrize("offered", [True, False])
 async def test_a_row_in_a_mirror_a_block_offers_is_in_the_erasures_reach(
-    fake: Fake, offered: bool
+    fake: Fake, offered: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A namespace admin's request may include a mirror line of its preview, and the
     confirmation then reaches the mirror's derived rows (`scopes.in_reach`): such a
     row is listed, never counted outside the reach; one in a mirror no line offers is."""
+
+    async def no_copies(*_args: Any) -> set[tuple[str, str]]:
+        return set()  # the mirror's document names no one: no copy of the person's
+
+    monkeypatch.setattr(speaker_preview, "_copies_found", no_copies)
     fake.page("wiki://acme/notes", f"Summary: {SAID}", PLANNING, ns="eng-copies")
     finder = speaker_derived.PreviewFinder(ORG, NS, NEEDLES)
     await finder.page(_runs(), [PLANNING])
@@ -793,3 +835,250 @@ def test_the_preview_hash_covers_no_mirror_line_figure() -> None:
     assert speaker_preview._hash_parts(ORG, [block(1, 0)]) == speaker_preview._hash_parts(
         ORG, [block(4, 40)]
     )
+
+
+# ============================================================
+# Rows found through the person's copies behind a mirror line
+# ============================================================
+
+COPY = ItemRef(MIRROR, "drive://acme/standup-copy")  # one of the person's copies there
+OTHER_COPY = ItemRef(MIRROR, "drive://acme/retro-copy")
+
+
+def _hashes(*said: str) -> frozenset[str]:
+    return sm.text_run_hashes(ORG, list(said))
+
+
+def _carrying(
+    fake: Fake, key: str, label: int, *items: ItemRef, text: str = SAID, froms: Sequence[str] = ()
+) -> None:
+    """A shadow row quoting `text` whose label set carries `items`, found from them alone
+    unless a `derived_from` edge names one of `froms`."""
+    fake.memo(key, f"Decided: {text}", *froms, ns=SHADOW, label=label)
+    fake.sets[SHADOW] = (
+        *(s for s in fake.sets.get(SHADOW, ()) if s.label_set_id != label),
+        ShadowSet(label, ("eng#0",), label * 10, len(items)),
+    )
+    fake.items[label * 10] = items
+    fake.shadow_ids[SHADOW] = (*fake.shadow_ids.get(SHADOW, ()), label)
+    fake.carried[(SHADOW, label)] = frozenset(items)
+
+
+async def _finish_mirrored(
+    fake: Fake,
+    mirrored: dict[str, frozenset[str]],
+    *,
+    listed: Sequence[str] = (),
+    cut: bool = False,
+) -> speaker_derived.BlockRows:
+    """A block with `listed` items of its own and a page of the person's copies behind its
+    mirror line (address there -> the run hashes of their words), searched as the preview
+    searches them, with `cut` up to a bound the person's copies there pass."""
+    finder = speaker_derived.PreviewFinder(ORG, NS, NEEDLES)
+    if cut:
+        finder.cut.add(MIRROR)
+    await finder.page(_runs(), listed)
+    await finder.mirrored_documents(MIRROR, mirrored)
+    carried = await finder.mirrored_items([(MIRROR, u) for u in mirrored])
+    await finder.mirrored_shadows(MIRROR, {u: mirrored[u] for _m, u in carried})
+    own = {(NS, u) for u in listed}
+    rows = await speaker_derived.finish_blocks(
+        ORG, [finder], own, in_reach=_org_reach, may_admin=_admin, lines=(MIRROR,)
+    )
+    return rows[NS]
+
+
+async def test_a_row_built_only_from_a_copy_is_judged_on_the_copy_and_hidden_on_its_line(
+    fake: Fake,
+) -> None:
+    """A shadow row whose label carries the copy, a document whose link names it and a
+    shadow row an older version of which carried it, while its head's label carries no
+    item: each quotes the person's words there, which a confirmation that includes the
+    line erases, so each is judged on the copy as on a listed item. Per-item by the copy,
+    each is hidden and counted on the line for a requester the copy's list does not
+    admit, and listed for one it admits, and marked as built only from copies, so it
+    covers no added row of its key."""
+    _carrying(fake, "notes/ship", 9, COPY)
+    fake.page("wiki://acme/notes", f"Summary: {SAID}", COPY.source_uri, item_ns=MIRROR)
+    older = fake.memo("notes/older", f"Decided: {SAID}", ns=SHADOW, label=5)
+    fake.sets[SHADOW] = (*fake.sets[SHADOW], ShadowSet(5, ("eng#0",)))
+    fake.older.append((older.key, 9))
+    hidden = await _finish_mirrored(fake, {COPY.source_uri: _hashes(SAID)})
+    assert _shown(hidden) == ([], 0, 0) and hidden.lines == {MIRROR: 3}
+    recorded = _recorded(hidden)
+    assert len(recorded) == 3
+    for value in recorded.values():
+        assert (value["state"], value["basis"], value["path"]) == (
+            "per_item",
+            "quotes",
+            "derived_from",
+        )
+        assert (value["per_item"], value["line"]) == (True, MIRROR)
+        assert value["sources"] == [[MIRROR, COPY.source_uri]]
+        assert value[speaker_derived.FROM_COPIES] is True
+    assert fake.checks == [[COPY]]
+    fake.admitted = {COPY}
+    listed = await _finish_mirrored(fake, {COPY.source_uri: _hashes(SAID)})
+    assert len(listed.listed) == 3 and listed.lines == {}
+    for value in _recorded(listed).values():
+        assert (value["state"], value[speaker_derived.FROM_COPIES]) == ("listed", True)
+
+
+async def test_a_row_is_judged_against_the_copies_its_label_carries_alone(fake: Fake) -> None:
+    """The page's other copy holds the words the row quotes, but its label carries only
+    the copy that does not: it holds nothing of the person, and is recorded `kept`."""
+    _carrying(fake, "notes/ship", 9, OTHER_COPY)
+    page = {COPY.source_uri: _hashes(SAID), OTHER_COPY.source_uri: _hashes(OTHER)}
+    rows = await _finish_mirrored(fake, page)
+    assert rows.listed == [] and rows.lines == {}
+    [value] = _recorded(rows).values()
+    assert (value["state"], value["basis"], value["sources"]) == (
+        "kept",
+        "",
+        [[MIRROR, OTHER_COPY.source_uri]],
+    )
+
+
+async def test_a_row_built_from_a_listed_item_and_a_copy_is_per_item_by_the_copy(
+    fake: Fake,
+) -> None:
+    """A document whose link names a listed item and a copy, and a shadow row with an edge
+    to the listed item whose label carries the copy: judged on the listed item's words,
+    hidden and counted on the copy's line for a requester the copy's list does not admit,
+    listed for one it admits, with the listed item's address and never the copy's in its
+    path. Its basis holds on the listed item whatever lines the confirmation includes, so
+    it is not marked as resting on copies."""
+    fake.page("wiki://acme/notes", f"Summary: {SAID}", PLANNING)
+    fake.links.append(derived_rows.DocumentLink(WIKI, "wiki://acme/notes", MIRROR, COPY.source_uri))
+    _carrying(fake, "notes/ship", 9, COPY, froms=[PLANNING])
+    copies = {COPY.source_uri: _hashes(SAID)}
+    hidden = await _finish_mirrored(fake, copies, listed=[PLANNING])
+    assert _shown(hidden) == ([], 0, 0) and hidden.lines == {MIRROR: 2}
+    for value in _recorded(hidden).values():
+        assert (value["state"], value["basis"], value["line"]) == ("per_item", "quotes", MIRROR)
+        assert value["path"] == f"derived_from {PLANNING}"
+        assert speaker_derived.FROM_COPIES not in value
+    assert fake.checks[-1] == [COPY]
+    fake.admitted = {COPY}
+    listed = (await _finish_mirrored(fake, copies, listed=[PLANNING])).listed
+    assert [(r.kind, r.key, r.basis, r.path) for r in listed] == [
+        ("document", "wiki://acme/notes", "quotes", f"derived_from {PLANNING}"),
+        ("shadow", "notes/ship", "quotes", f"derived_from {PLANNING}"),
+    ]
+
+
+async def test_a_row_quoting_only_a_copy_beside_a_listed_item_quotes_the_person(
+    fake: Fake,
+) -> None:
+    """Built from a listed item whose words it does not quote and from a copy whose words
+    it does: its basis counts the copy, so it is hidden and counted on the copy's line for
+    a requester the copy's list does not admit, and listed as quoting for one it admits.
+    Its basis rests on the copy, which a confirmation that leaves the line keeps, so it is
+    marked as resting on copies whatever its state."""
+    fake.page("wiki://acme/notes", f"Summary: {SAID}", RETRO)
+    fake.links.append(derived_rows.DocumentLink(WIKI, "wiki://acme/notes", MIRROR, COPY.source_uri))
+    rows = await _finish_mirrored(fake, {COPY.source_uri: _hashes(SAID)}, listed=[RETRO])
+    assert _shown(rows) == ([], 0, 0) and rows.lines == {MIRROR: 1}
+    [value] = _recorded(rows).values()
+    assert (value["state"], value["basis"]) == ("per_item", "quotes")
+    assert value["sources"] == [[MIRROR, COPY.source_uri], [NS, RETRO]]
+    assert value[speaker_derived.FROM_COPIES] is True
+    fake.admitted = {COPY}
+    rows = await _finish_mirrored(fake, {COPY.source_uri: _hashes(SAID)}, listed=[RETRO])
+    assert [(r.key, r.basis) for r in rows.listed] == [("wiki://acme/notes", "quotes")]
+    [value] = _recorded(rows).values()
+    assert (value["state"], value["basis"]) == ("listed", "quotes")
+    assert value[speaker_derived.FROM_COPIES] is True  # it covers no added row of its key
+
+
+async def test_a_listed_row_is_recorded_with_the_basis_it_is_listed_with(fake: Fake) -> None:
+    """Naming the person, and quoting neither a listed item's words nor a copy's: listed
+    as naming, and recorded so, for the export to serve as listed. A name holds on the
+    listed item whatever lines the confirmation includes: not marked as resting on
+    copies."""
+    fake.page("wiki://acme/notes", "Ana Ruiz owns the follow-up", RETRO)
+    fake.links.append(derived_rows.DocumentLink(WIKI, "wiki://acme/notes", MIRROR, COPY.source_uri))
+    fake.admitted = {COPY}
+    rows = await _finish_mirrored(fake, {COPY.source_uri: _hashes(SAID)}, listed=[RETRO])
+    assert [(r.key, r.basis) for r in rows.listed] == [("wiki://acme/notes", "names")]
+    [value] = _recorded(rows).values()
+    assert (value["state"], value["basis"]) == ("listed", "names")
+    assert speaker_derived.FROM_COPIES not in value
+
+
+async def test_a_document_linked_past_the_search_bound_is_hidden_on_the_line(
+    fake: Fake,
+) -> None:
+    """The search read the person's copies behind the line only up to its bound. A
+    document built from a listed item also links to a document of that mirror the search
+    did not match, perhaps a copy of theirs past the bound: it is per-item by the mirror
+    with no address, which no list admits, so it is hidden and counted on the line even
+    for a requester every copy's list admits, its path naming the listed item. One linked
+    there only to a copy the search matched is per-item by that copy alone. With no cut,
+    no link is read and the first is listed on its listed item."""
+    past = "drive://acme/past-copy"
+    fake.page("wiki://acme/notes", f"Summary: {SAID}", PLANNING)
+    fake.links.append(derived_rows.DocumentLink(WIKI, "wiki://acme/notes", MIRROR, past))
+    fake.page("wiki://acme/recap", f"Recap: {SAID}", PLANNING)
+    fake.links.append(derived_rows.DocumentLink(WIKI, "wiki://acme/recap", MIRROR, COPY.source_uri))
+    fake.admitted = {COPY, ItemRef(MIRROR, past)}
+    copies = {COPY.source_uri: _hashes(SAID)}
+    rows = await _finish_mirrored(fake, copies, listed=[PLANNING], cut=True)
+    assert [(r.key, r.path) for r in rows.listed] == [
+        ("wiki://acme/recap", f"derived_from {PLANNING}")
+    ]
+    assert (rows.more, rows.outside, rows.lines) == (0, 0, {MIRROR: 1})
+    hidden = _recorded(rows)[derived_rows.document_key(WIKI, "wiki://acme/notes")]
+    assert (hidden["state"], hidden["basis"], hidden["path"], hidden["line"]) == (
+        "per_item",
+        "quotes",
+        f"derived_from {PLANNING}",
+        MIRROR,
+    )
+    assert hidden["sources"] == [[MIRROR, ""], [NS, PLANNING]]
+    assert fake.link_asks == [
+        ([(WIKI, "wiki://acme/notes"), (WIKI, "wiki://acme/recap")], [MIRROR])
+    ]
+    assert fake.checks[-1] == [COPY]
+    fake.link_asks.clear()
+    whole = await _finish_mirrored(fake, copies, listed=[PLANNING])
+    assert [r.key for r in whole.listed] == ["wiki://acme/notes", "wiki://acme/recap"]
+    assert whole.lines == {} and fake.link_asks == []
+
+
+async def test_a_copy_is_never_a_derived_row_of_its_own(fake: Fake) -> None:
+    """A copy of the person's that is also built from a listed item goes with its mirror
+    line, not with the derived rows."""
+    fake.page(COPY.source_uri, f"Copy: {SAID}", PLANNING, ns=MIRROR)
+    fake.page("wiki://acme/notes", f"Summary: {SAID}", PLANNING)
+    rows = await _finish_mirrored(fake, {COPY.source_uri: _hashes(SAID)}, listed=[PLANNING])
+    assert [r.key for r in rows.listed] == ["wiki://acme/notes"] and rows.lines == {}
+    assert list(_recorded(rows)) == [derived_rows.document_key(WIKI, "wiki://acme/notes")]
+
+
+async def test_a_label_set_carrying_copies_on_two_pages_is_read_once_a_block(
+    fake: Fake,
+) -> None:
+    """The rows carrying the block's copies are read once from their addresses, and judged
+    against each page's copies they carry: quoting only the copy on the second page, the
+    row is found the person's there. Only the copies some row carries are answered."""
+    _carrying(fake, "notes/ship", 9, OTHER_COPY, COPY)
+    finder = speaker_derived.PreviewFinder(ORG, NS, NEEDLES)
+    loose = (MIRROR, "drive://acme/loose-copy")
+    carried = await finder.mirrored_items(
+        [(MIRROR, OTHER_COPY.source_uri), (MIRROR, COPY.source_uri), loose]
+    )
+    assert carried == [(MIRROR, OTHER_COPY.source_uri), (MIRROR, COPY.source_uri)]
+    await finder.mirrored_shadows(MIRROR, {OTHER_COPY.source_uri: _hashes(OTHER)})
+    await finder.mirrored_shadows(MIRROR, {COPY.source_uri: _hashes(SAID)})
+    rows = await speaker_derived.finish_blocks(
+        ORG, [finder], set(), in_reach=_org_reach, may_admin=_admin, lines=(MIRROR,)
+    )
+    [value] = _recorded(rows[NS]).values()
+    assert (value["state"], value["basis"]) == ("per_item", "quotes")
+    assert fake.labelled_asks == [[(SHADOW, 9)]]
+
+
+async def test_no_copy_asks_for_no_carrier(fake: Fake) -> None:
+    finder = speaker_derived.PreviewFinder(ORG, NS, NEEDLES)
+    assert await finder.mirrored_items([]) == [] and fake.labelled_asks == []

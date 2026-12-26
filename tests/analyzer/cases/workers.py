@@ -614,9 +614,23 @@ async def _parse_currency(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 # A purge's step 0 finds one address with one older version, one parse, one chunk
 # version and one dataset, and the original stays needed; a whole purge finds one item
-# set holding the address. So every delete renders.
+# set holding the address, and one below a revision finds one retracted key in each
+# owner-keyed table (step 8c), which the residue counts no longer hold. So every delete
+# renders but the originals' (`blobs.delete`).
 _PURGE_ROWS = rows_by_substring(
     {
+        # First: the residue count's SQL wraps the retracted-key reads below, so it must match
+        # before them.
+        "SELECT owner AS source_uri, count() AS n FROM (": [],
+        "AS top FROM loom.item_links": [
+            {"owner": "doc://a", "k": [NS, "doc://a", "stated:text", "mentions", 11, 12], "top": 6}
+        ],
+        "AS top FROM loom.address_alias_owners": [
+            {"owner": "doc://a", "k": [21, NS, "doc://b", "doc://a"], "top": 6}
+        ],
+        "AS top FROM loom.document_facet_items": [
+            {"owner": "doc://a", "k": [NS, "team", "core", "doc://a"], "top": 6}
+        ],
         # No pre-copy exists: the marker read answers its one aggregate row, empty, so the
         # drive carries on to the residue counts after the purge.
         "FROM loom.authority_copy": [{"m": []}],
@@ -640,9 +654,11 @@ _PURGE_ROWS = rows_by_substring(
 
 async def _document_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The privacy purge of documents: step 0's reads, every delete of a whole purge or one
-    below a revision, the read of the pre-copy's marker, the residue counts and the read of
-    unfinished mutations. The vector request writes nothing here (no namespace has an
-    index); the memory index's case renders the purge window's write."""
+    below a revision, the read of the pre-copy's marker, the residue counts, the read of
+    unfinished mutations and, for a whole purge, the read of the records at a change's
+    closing owner, which only such an address sends. The vector request writes nothing
+    here (no namespace has an index); the memory index's case renders the purge window's
+    write."""
     from server.knowledge.store import document_purge as P
 
     uri = "doc://a"
@@ -656,6 +672,8 @@ async def _document_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await P.purge_documents(ORG, NS, [uri], vectors="window", **floors, ch=ch)
     await P.residue_by_uri(ORG, NS, [uri], **floors, ch=ch)
     await P.unfinished_mutations(postings=True, ch=ch)
+    if c["whole"]:
+        await P._closing_records(ORG, NS, ["code:closing/github://o/n/pull/5"], ch)
 
 
 async def _document_removals(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1165,6 +1183,44 @@ async def _refusal_publication(ch: RecordingCH, c: dict[str, Any]) -> None:
     await queue._drop_refused(ch, row)
 
 
+async def _moved_away(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    """The boot's read of a move away from these stores."""
+    from server.core import moved_away
+
+    await moved_away.moved_refusal(ch)
+
+
+async def _deployment_status(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    """What `deployment.status` reads, and what an org create or a sign-up reads of the
+    absorbs begun here: the ClickHouse version, the moves listing and the absorbs not landed."""
+    from server.core import absorbs_here
+    from server.identity.store import deployment_moves
+
+    await deployment_moves.clickhouse_version(ch=ch)
+    await deployment_moves.recent(10, ch=ch)
+    await absorbs_here.begun(ch)
+    await absorbs_here.unlanded(ch, [ORG])
+
+
+async def _transfer_ledger(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    """The transfer ledger's reads, an absorb's columns among them: one transfer, a page, the
+    latest, the open ones with a refused org (which adds the kinds a refused org never holds
+    back, uploads and absorbs), the absorbs that apply, what a cut-off run left behind, and an
+    erasure's end of a transfer."""
+    from server.erasure.store import steps_ledgers
+    from server.identity.store import instance_transfers
+
+    await instance_transfers.get("t", ch=ch)
+    await instance_transfers.page("t", 10, ch=ch)
+    await instance_transfers.recent(10, ch=ch)
+    await instance_transfers.open_transfers(
+        10, datetime(2026, 1, 1, tzinfo=UTC), refused=[ORG], ch=ch
+    )
+    await instance_transfers.open_absorbs(ch=ch)
+    await instance_transfers.leftovers(10, ch=ch)
+    await steps_ledgers._end_ledger_transfers(["t"], ch)
+
+
 def cases() -> list[Case]:
     return [
         Case(
@@ -1318,6 +1374,9 @@ def cases() -> list[Case]:
             rows=_CLUSTER_ROWS,
         ),
         Case("workers.period_sources", "server.memory.app.period_digest", _period_sources, {}),
+        Case("boot.moved_away", "server.core.moved_away", _moved_away, {}),
+        Case("deployment_status", "server.core.absorbs_here", _deployment_status, {}),
+        Case("transfer_ledger", "server.identity.store.instance_transfers", _transfer_ledger, {}),
         Case("workers.period_keys", "server.memory.app.period_digest", _period_keys, {}),
         Case(
             "workers.observe_extract",

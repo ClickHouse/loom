@@ -223,15 +223,17 @@ async def observations(
 async def type_rows(
     ch: _CHClient, *, org: str, namespace: str, names: Sequence[str], ids: Sequence[str]
 ) -> list[dict[str, Any]]:
-    """The type votes the rows `ids` gave the entities `names`, each value named by its
-    `id` and `sha`. The names are bound a slice at a time: nothing bounds their length."""
+    """The type votes the rows `ids` gave the entities `names`, clears included, each
+    value named by its `id` and `sha` and each vote with its `typed_at`, so a copy keeps
+    which typing is the latest. The names are bound a slice at a time: nothing bounds
+    their length."""
     if not ids:
         return []
     return await query_all_sliced(
         ch,
         """
         SELECT entity, entity_type, toString(memory_id) AS id, user_id,
-               toString(content_sha256) AS sha, agent, session_id, memory_key
+               toString(content_sha256) AS sha, agent, session_id, memory_key, typed_at
         FROM loom.entity_type_rows FINAL
         WHERE org = {org:String} AND namespace = {ns:String}
           AND entity IN {names:Array(String)} AND memory_id IN {ids:Array(UUID)}

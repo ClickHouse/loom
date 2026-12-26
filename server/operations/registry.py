@@ -26,6 +26,7 @@ from server.identity.api import ops_aliases as person_aliases
 from server.identity.api import ops_collections as collections
 from server.identity.api import ops_credentials as credentials
 from server.identity.api import ops_delegation as delegation
+from server.identity.api import ops_deployment as deployment
 from server.identity.api import ops_grants as grants
 from server.identity.api import ops_instance as instance
 from server.identity.api import ops_members_in as members_in
@@ -93,6 +94,7 @@ from server.memory.api import ops_context_offload as context_offload
 from server.memory.api import ops_copy_rules as copy_rules
 from server.memory.api import ops_curator as curator
 from server.memory.api import ops_decision as decision
+from server.memory.api import ops_declassify as declassify
 from server.memory.api import ops_demonstrate as demonstrate
 from server.memory.api import ops_entity as entity
 from server.memory.api import ops_extraction_policy as extraction_policy
@@ -120,6 +122,7 @@ from server.tracker.api import ops as tracker
 # One entry per wire-op group. Order is not semantic.
 _OPERATION_MODULES = (
     memory,
+    declassify,
     memory_brief,
     memory_records,
     knowledge,
@@ -178,6 +181,7 @@ _OPERATION_MODULES = (
     agents,
     admin_users,
     instance,
+    deployment,
     org_admin,
     org_admins,
     model_calls,

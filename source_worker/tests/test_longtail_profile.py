@@ -11,7 +11,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import os
 import sys
+from collections.abc import Iterator
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -26,6 +29,17 @@ from loom_source_worker.sync import SyncLimits, TurnReport, run_turn
 from turn_fakes import Loom
 
 _PROVEN = {"listing", "service_auth"}
+
+
+@pytest.fixture(autouse=True)
+def _process() -> Iterator[None]:
+    """What `main` sets for its process is put back: the umask and the log level."""
+    package = logging.getLogger("loom_source_worker")
+    level, umask = package.level, os.umask(0)
+    os.umask(umask)
+    yield
+    os.umask(umask)
+    package.setLevel(level)
 
 
 async def _turn(

@@ -180,9 +180,11 @@ The description is left out: it changes without changing the call.
 `{"$value": "document_id"}`, `"cursor"`, `"since"` or `"scope"` is replaced by that
 value, at any depth. A placeholder with no value drops its key. A fetch names
 `document_id` and may name `scope`; a listing may name `cursor`, `since` and `scope`.
-Version 2 adds `parent`, the item a listing level lists the items of, and `offset`,
-`page` and `page_size` for its pagination styles; a live operation names its parameters
-as `{"$param": name}`, and a follow-up may name a value of the fetch or the listing as
+Version 2 adds `parent`, the item a listing level lists the items of, `offset`, `page`
+and `page_size` for its pagination styles, and `mailbox`, the address the `mailboxes`
+call reads the evidence of: that call names `mailbox` and may name `scope`, and no other
+call names `mailbox`. A live operation names its parameters as `{"$param": name}`, and a
+follow-up may name a value of the fetch or the listing as
 `{"$from": {"call": "fetch", "path": "$.id"}}`. Nothing else in a call comes from the
 upstream or from the registration.
 
@@ -197,25 +199,26 @@ earlier worker refuses the file, and a host that holds it stops its run. Every v
 mapping keeps its digest, and loads unless it is over 65,536 bytes or writes a key
 twice ([the complexity budget](#the-complexity-budget)). Version 2 adds these keys:
 
-| Key                                                                                                       | Value                                                                                                                                                                                                        |
-| --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `fetch.http`, `list.http`                                                                                 | An HTTP request to the upstream's origin in place of a tool: `method` (`GET`, `HEAD` or `POST`), `path` parts, `query`, `headers`, `body`, `read_post`, `graphql` and `result`. No header names a credential |
-| `fetch.modified_path`, `fetch.created_path`, `fetch.author_path`, `list.created_path`, `list.author_path` | The document's dates and author ([dates and authors](#dates-and-authors))                                                                                                                                    |
-| `fetch.date_format`, `list.date_format`                                                                   | `iso8601` (the default), `epoch_s` or `epoch_ms`                                                                                                                                                             |
-| `fetch.media_type`                                                                                        | `text/plain` (the default), `text/markdown` or `text/html`                                                                                                                                                   |
-| `fetch.follow_ups`                                                                                        | Up to 16 calls made for each fetched document, each one hop from the fetch or the listing                                                                                                                    |
-| `fetch.tombstone`, `list.tombstone`                                                                       | An item marked removed: the value at `path` equals one of `equals`                                                                                                                                           |
-| `list.pagination`                                                                                         | `style` (`cursor`, `offset`, `page_number`, and for an HTTP listing `link_header` or `next_url`), `page_size` (1 to 1,000, 100 by default) and, for `next_url`, `next_url_path`                              |
-| `list.levels`                                                                                             | Up to two listing levels below the listing, each naming the `parent` it lists                                                                                                                                |
-| `list.expired_cursor`                                                                                     | The answer that says a cursor expired                                                                                                                                                                        |
-| `list.lag_s`                                                                                              | How many seconds before the newest time the next listing by time starts: 0 to 3,600, 60 by default ([listing](#listing))                                                                                     |
-| `error_states`                                                                                            | Up to 16 answers that end a turn as `needs_reconnect`, `rate_limited` or `upstream_disabled`; only `upstream_disabled` names an `action`, of at most 200 characters                                          |
-| `link_pattern`                                                                                            | A link with one `{id}` that names the document a link points at ([ids, links and moves](#ids-links-and-moves))                                                                                               |
-| `live_ops`                                                                                                | Up to 32 named reads a live query runs, each with its parameter schema and the parameters of a run that must answer (`golden`)                                                                               |
-| `pacing`                                                                                                  | The upstream's own rate: `requests_per_second` and `concurrency`                                                                                                                                             |
-| `conformance`                                                                                             | The capability words the mapping claims and the recording they are judged on ([qualification](source-contract.md#qualification))                                                                             |
-| `fields`                                                                                                  | The field profile each fetched record is read through: `keep` paths and `redact` forms ([field profiles](mcp-source-worker.md#field-profiles))                                                               |
-| `api_version`                                                                                             | The upstream API version the mapping was reviewed against (`value`) and where the upstream reports the one it serves ([the API version](#the-api-version))                                                   |
+| Key                                                                                                       | Value                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| --------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `fetch.http`, `list.http`                                                                                 | An HTTP request to the upstream's origin in place of a tool: `method` (`GET`, `HEAD` or `POST`), `path` parts, `query`, `headers`, `body`, `read_post`, `graphql` and `result`. No header names a credential                                                                                                                                                                                                                  |
+| `fetch.modified_path`, `fetch.created_path`, `fetch.author_path`, `list.created_path`, `list.author_path` | The document's dates and author ([dates and authors](#dates-and-authors))                                                                                                                                                                                                                                                                                                                                                     |
+| `fetch.date_format`, `list.date_format`                                                                   | `iso8601` (the default), `epoch_s` or `epoch_ms`                                                                                                                                                                                                                                                                                                                                                                              |
+| `fetch.media_type`                                                                                        | `text/plain` (the default), `text/markdown` or `text/html`                                                                                                                                                                                                                                                                                                                                                                    |
+| `fetch.follow_ups`                                                                                        | Up to 16 calls made for each fetched document, each one hop from the fetch or the listing                                                                                                                                                                                                                                                                                                                                     |
+| `fetch.tombstone`, `list.tombstone`                                                                       | An item marked removed: the value at `path` equals one of `equals`                                                                                                                                                                                                                                                                                                                                                            |
+| `list.pagination`                                                                                         | `style` (`cursor`, `offset`, `page_number`, and for an HTTP listing `link_header` or `next_url`), `page_size` (1 to 1,000, 100 by default) and, for `next_url`, `next_url_path`                                                                                                                                                                                                                                               |
+| `list.levels`                                                                                             | Up to two listing levels below the listing, each naming the `parent` it lists                                                                                                                                                                                                                                                                                                                                                 |
+| `list.expired_cursor`                                                                                     | The answer that says a cursor expired                                                                                                                                                                                                                                                                                                                                                                                         |
+| `list.lag_s`                                                                                              | How many seconds before the newest time the next listing by time starts: 0 to 3,600, 60 by default ([listing](#listing))                                                                                                                                                                                                                                                                                                      |
+| `error_states`                                                                                            | Up to 16 answers that end a turn as `needs_reconnect`, `rate_limited` or `upstream_disabled`; only `upstream_disabled` names an `action`, of at most 200 characters                                                                                                                                                                                                                                                           |
+| `link_pattern`                                                                                            | A link with one `{id}` that names the document a link points at ([ids, links and moves](#ids-links-and-moves))                                                                                                                                                                                                                                                                                                                |
+| `live_ops`                                                                                                | Up to 32 named reads a live query runs, each with its parameter schema and the parameters of a run that must answer (`golden`)                                                                                                                                                                                                                                                                                                |
+| `pacing`                                                                                                  | The upstream's own rate: `requests_per_second` and `concurrency`                                                                                                                                                                                                                                                                                                                                                              |
+| `conformance`                                                                                             | The capability words the mapping claims and the recording they are judged on ([qualification](source-contract.md#qualification))                                                                                                                                                                                                                                                                                              |
+| `fields`                                                                                                  | The field profile each fetched record is read through: `keep` paths and `redact` forms ([field profiles](mcp-source-worker.md#field-profiles))                                                                                                                                                                                                                                                                                |
+| `api_version`                                                                                             | The upstream API version the mapping was reviewed against (`value`) and where the upstream reports the one it serves ([the API version](#the-api-version))                                                                                                                                                                                                                                                                    |
+| `mailboxes`                                                                                               | A mail source's mailboxes, 1 to 500 lower-cased addresses, and the one tool call a mailbox (its `mailbox` placeholder the address) whose result names its type, whether it was converted from a user mailbox and what the credential reaches, through `type_path` and `types`, `converted_path` and `converted_from_user`, and `scope_path` and `scopes` ([mail sources](../guides/mail-sources.md#evidence-from-the-worker)) |
 
 ### The API version
 
@@ -723,14 +726,15 @@ listing either ends the turn.
 
 A rate limit carries the answer's status and rate-limit headers alone to the server.
 
-**Budget and pacing.** A step of the turn (a listing page, a fetch, a removal check) may
-make more than one call: the pages of the levels above the documents', a restart after
-an expired cursor, a listing page asked again smaller or read in parts
-([page size](#page-size)), and the follow-ups of a fetch.
+**Budget and pacing.** A step of the turn (a listing page, a fetch) may make more than
+one call: the pages of the levels above the documents', a restart after an expired
+cursor, a listing page asked again smaller or read in parts ([page size](#page-size)),
+and the follow-ups of a fetch. A removal check is no step of the turn.
 
 - **The share.** The turn's share of the upstream budget allows the step's first call.
-  The reader awaits the share before each call after it (`sync_types.CallsPerStep`), so
-  every call is one step of the share.
+  The reader awaits the share before each call after it, and before every call of a
+  removal check, its first included (`sync_types.CallsPerStep`), so every call is one
+  step of the share and a check that calls nothing spends none.
 - **The pace.** The mapping's `pacing` spaces the calls at the upstream's own rate as
   well, with at most its `concurrency` in flight at once. A call's own deadline starts
   once its wait is over.
@@ -1047,24 +1051,38 @@ The checkpoint is version 2: the listing by change's position and the walk's, ea
 time and an id held in base64, with no walk position when none is open, and whether the
 listing by change after a walk is open. The listing by change's position is the walk's
 first row until that listing starts. A position with an empty id is a finished listing
-by change, which the next call starts 60 seconds before. One id of 2,048 bytes fits a
-commit whatever characters it holds; when both positions hold ids too long for the
-commit together, the listing by change keeps only its time, so the next call lists some
-of its rows again and skips none. A checkpoint the reader did not write, one of an
-earlier worker release included, starts a walk, in which the rows whose copies have
-their revision upload nothing. A listed row without a time or an id raises
-`upstream_unavailable`, because no cursor can pass it. A row out of its leg's order
-raises `protocol`: the cursor holds milliseconds, so no later page would name that row.
-The `columns` check refuses a time column finer than a millisecond, which would cause
-it, before the first read. A full page that does not move its leg's cursor raises
-`protocol` too.
+by change, which the next call starts 60 seconds before. Under `body_format: object`
+each listed row also carries the checkpoint after it (`Listed.checkpoint`), the walk
+going on below a row of the walk and the listing by change above a row of that listing.
+A turn that gives up a row's file commits the checkpoint of the row listed before it and
+ends once it fetched another row of the file's page or passed a file of the same leg,
+which each page names (`Page.leg`), so the next turn lists from right before the file.
+Otherwise it commits the row's own and goes on, so a turn passes one file of each leg at
+most. A resumed walk is why: before each walk page its listing by change fetches the
+rows written since the last turn and names the newest row again, so ending at a file
+heading a walk page would end every turn there, and so would a pass of the newest row's
+file, which every turn makes again, if it counted for the walk. A file the turn has no
+time left for is passed so too, counted `too_large` although a turn with nothing to read
+first could carry it. One id of 2,048 bytes fits a commit whatever characters it
+holds; when both positions hold ids too long for the commit together, the listing by
+change keeps only its time, so the next call lists some of its rows again and skips
+none. A checkpoint the reader did not write, one of an earlier worker release included,
+starts a walk, in which the rows whose copies have their revision upload nothing. A
+listed row without a time or an id raises `upstream_unavailable`, because no cursor can
+pass it. A row out of its leg's order raises `protocol`: the cursor holds milliseconds,
+so no later page would name that row. The `columns` check refuses a time column finer
+than a millisecond, which would cause it, before the first read. A full page that does
+not move its leg's cursor raises `protocol` too.
 
 A `snapshot` profile's call that starts a walk reads the item's row count, as the
 listing bounds its rows, from 1970 on, with the walk's first page, as a scalar subquery
 of that page's statement, and once more after the call's last page. That page is
 `complete` only when both counts and the rows the call named are equal. A row written or
 removed during the call changes one of them, and the reader logs
-`table snapshot changed during its listing` with the three numbers. A row added above
+`table snapshot changed during its listing` with the three numbers. A count that fails
+with `timeout` or `upstream_unavailable`, or answers with no number, says nothing either
+way: the page is not `complete`, the reader logs `table row count unread` with the code,
+and a first page that named no count is followed by no end count. A row added above
 the walk's first row and another removed below its cursor change none, and the call then
 named the table as it ended. A row named twice because an edit moved it after the walk
 passed it, and two rows of one key and one time, named once and counted twice, leave the
@@ -1379,13 +1397,17 @@ carries the upstream's answer (`rate_limit_answers`). A document it cut is not c
 `cursor_hold_left` above 0, the page it was on commits its removals with the checkpoint
 the page started from, the turn ends with `listing: partial`, and its last commit says
 `held`. The server starts the next turn a minute later, or at once on a request, and
-that turn lists the page again. The server counts the turns in a row that held one
-cursor and answers `cursor_hold_left` as 3 less that count, so after three of them the
-turn commits the page and moves on, the document counted failed until a listing names it
-again. A commit that moves the checkpoint gives the passes back, and a server that
-answers no `cursor_hold_left` holds no cursor. A full listing held on any page but its
-first goes on from that page's cursor, so, as for any listing that does not fit one
-turn, that pass reports no `absent`.
+that turn lists the page again. The server counts the turns that held the cursor since
+it last moved, a turn that ended on it without holding it counting none, and answers
+`cursor_hold_left` as 3 less that count, so after three of them the turn commits the
+page and moves on, the document counted failed until a listing names it again. A commit
+that moves the checkpoint gives the passes back, and a server that answers no
+`cursor_hold_left` holds no cursor. A full listing held on any page but its first goes
+on from that page's cursor, so, as for any listing that does not fit one turn, that pass
+reports no `absent`. A turn that gives up a file on such a page commits no checkpoint
+inside it (`Listed.checkpoint`), which would pass the failed document too: it ends at
+the file, and its last commit says `held`. Once `cursor_hold_left` is 0, it commits the
+checkpoint before the file.
 
 After `over_cap` and `over_budget` the turn still updates what it can, reports
 removals and ends without an error. When an answer that asks for a wait ends the turn,

@@ -153,6 +153,21 @@
           ],
           "type": "object"
         },
+        "KnowledgeSourceWorkerMailbox": {
+          "properties": {
+            "address": {
+              "type": "string"
+            },
+            "withheld": {
+              "default": "",
+              "type": "string"
+            }
+          },
+          "required": [
+            "address"
+          ],
+          "type": "object"
+        },
         "KnowledgeSourceWorkerQualify": {
           "properties": {
             "canary": {
@@ -235,6 +250,20 @@
                 "$ref": "#/$defs/KnowledgeSourceWorkerItem"
               },
               "type": "array"
+            },
+            "mailboxes": {
+              "anyOf": [
+                {
+                  "items": {
+                    "$ref": "#/$defs/KnowledgeSourceWorkerMailbox"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
             },
             "name": {
               "type": "string"
@@ -698,6 +727,53 @@
           },
           "required": [
             "outcome"
+          ],
+          "type": "object"
+        },
+        "KnowledgeSourceWorkerMailboxEvidence": {
+          "additionalProperties": false,
+          "properties": {
+            "address": {
+              "maxLength": 254,
+              "type": "string"
+            },
+            "converted_from": {
+              "default": "",
+              "enum": [
+                "user",
+                ""
+              ],
+              "type": "string"
+            },
+            "credential_scope": {
+              "default": "",
+              "enum": [
+                "mailboxes",
+                "wider",
+                "unscoped",
+                ""
+              ],
+              "type": "string"
+            },
+            "failed": {
+              "default": false,
+              "type": "boolean"
+            },
+            "type": {
+              "default": "",
+              "enum": [
+                "shared",
+                "group",
+                "list",
+                "resource",
+                "user",
+                ""
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "address"
           ],
           "type": "object"
         },
@@ -1168,6 +1244,21 @@
             "partial"
           ],
           "type": "string"
+        },
+        "mailbox_evidence": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/KnowledgeSourceWorkerMailboxEvidence"
+              },
+              "maxItems": 500,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "name": {
           "maxLength": 64,

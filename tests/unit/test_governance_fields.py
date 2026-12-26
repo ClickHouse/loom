@@ -1214,3 +1214,16 @@ def test_a_tier_change_records_both_and_an_override_widens_without_its_reason() 
     assert narrowed.restrictive == {"tier_override": {"set": False}}
     assert "a reason" not in json.dumps([widened.widening, narrowed.restrictive])
     assert not classify("loom.knowledge_sources", None, plain).widening
+
+
+@pytest.mark.parametrize(("off", "on"), [(0, 1), (False, True)])
+def test_a_bot_set_to_keep_contexts_apart_widens_and_cleared_restricts(off: Any, on: Any) -> None:
+    """Its writes are then attributed to fewer per-item reads, so more readers read them."""
+    row = {"org": "acme", "name": "helper", "isolates_contexts": off, "version": 1}
+    found = classify("loom.machine_identities", row, {**row, "isolates_contexts": on, "version": 2})
+    assert set(found.widening) == {"isolates_contexts"} and not found.restrictive
+    assert found.filed_on["widening"] == "org"
+    back = classify(
+        "loom.machine_identities", {**row, "isolates_contexts": on}, {**row, "version": 2}
+    )
+    assert set(back.restrictive) == {"isolates_contexts"} and not back.widening

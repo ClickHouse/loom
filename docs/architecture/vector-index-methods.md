@@ -28,14 +28,15 @@ aggregate function included):
 | `tracker`       | `qa_item_embeddings.embedding`                                                                                                                                                 |
 | `other`         | `categories.embedding`, `query_nodes.embedding`                                                                                                                                |
 
-Excluded: the graph tables `chunk_vectors` and `memory_vectors` (copies of a class's
-column), `embedding_cache` (provider embeddings kept by text, which no search ranks),
-`vector_centroids.centroid` (the means of a clustered copy's vectors, read whole into the
-process to route a query), `knowledge_catalog_index.embedding` (catalogue card lines,
-compared whole), `events.embedding` (the request telemetry stream, whose rows record that
-a call ran; no writer fills the column and no search ranks it), and lists of scores or
-confidences that are not vectors (`search_trace_log.returned_scores`,
-`code_search_trace.returned_scores`, `discussion_turns.turn_confidence`, `events.scores`).
+Excluded: the graph tables `chunk_vectors` and `memory_vectors` and their staging
+tables (copies of a class's column), `embedding_cache` (provider embeddings kept by
+text, which no search ranks), `vector_centroids.centroid` (the means of a clustered
+copy's vectors, read whole into the process to route a query),
+`knowledge_catalog_index.embedding` (catalogue card lines, compared whole),
+`events.embedding` (the request telemetry stream, whose rows record that a call ran; no
+writer fills the column and no search ranks it), and lists of scores or confidences that
+are not vectors (`search_trace_log.returned_scores`, `code_search_trace.returned_scores`,
+`discussion_turns.turn_confidence`, `events.scores`).
 
 ## Methods
 

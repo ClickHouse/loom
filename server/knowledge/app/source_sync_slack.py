@@ -57,7 +57,10 @@ was shared or was deleted still has every copy removed. A channel-day whose ever
 message became a thread parent is retired, not removed. A rewrite that lost content
 queues a purge of the older versions within the hour. The turn's Slack calls use at
 most `SLACK_TURN_SHARE` of the pass's start window; one channel's failure ends only its
-legs, and the turn's state is written however it ends.
+legs, and the turn's state is written however it ends. After the live legs, the archive
+import leg (`_archive_leg`) drives the source's oldest waiting import job within the
+pass's leg time instead, and asks Slack only for the members whose names a rule compares
+or a document shows (`users.info`).
 
 A source of private channels reads the private channels the app is in, with a token of
 the private scopes; a channel that turns public, is shared outside the organisation or
@@ -86,7 +89,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
-from typing import Any, Literal, TypedDict
+from typing import Any, Literal, TypedDict, cast
 
 from server.auth.machines import fleet_at_cached
 from server.clients import slack
@@ -113,6 +116,7 @@ from server.knowledge.app import (
     source_profile,
     source_revocation,
     source_sync_mirror,
+    source_unread,
 )
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
@@ -140,6 +144,7 @@ from server.knowledge.domain.source_controls import (
 )
 from server.knowledge.domain.source_exclusions import UNREADABLE as EXCLUSIONS_UNREADABLE
 from server.knowledge.domain.source_exclusions import ExclusionsUnreadable
+from server.knowledge.domain.source_unread import channel_reason
 from server.knowledge.domain.sources import (
     SYNC_WORKER_ACTOR,
     KnowledgeSource,
@@ -900,6 +905,7 @@ async def _read_channels(t: _Turn) -> None:
 
     t.excluded = {e.source_uri for e in await source_exclusions.held(t.src)}
     await _probe_channels(t, await _resolve_follow(t))
+    _note_unread_channels(t)
     # Postgres first: a copy it no longer names is in ClickHouse by the read below.
     t.owed = await _owed_stopped(t)
     with sequential_reads():  # a replica behind the last turn would hide a copy
@@ -914,6 +920,15 @@ async def _read_channels(t: _Turn) -> None:
     t.by_channel = _by_channel(t.stored)
     if not t.held.empty():
         t.deferred = await document_removals.deferred_uris(t.src.org, t.ns, source_name=t.src.name)
+
+
+def _note_unread_channels(t: _Turn) -> None:
+    """Each channel the turn holds an entry of and does not read, with its reason
+    (`channel_reason`), for its listing's unread record."""
+    for cid, entry in t.entries.items():
+        if reason := channel_reason(entry):
+            address = slack_domain.channel_prefix(t.auth.team_id, cid)
+            source_unread.note(reason, address, item_key=f"channel:{cid}")
 
 
 def _limited(result: sync.TurnResult) -> None:
@@ -1435,7 +1450,9 @@ async def _resolve_follow(t: _Turn) -> dict[str, slack.ChannelInfo] | None:
     (`_look_up_missing`), so one gone private or deleted starts its privacy removal on a
     turn whose resolution fails too. One channel holds one entry: the follow item never
     takes a channel an offer holds, and the propose item never offers one another
-    holder holds."""
+    holder holds. Each listed channel the follow item's patterns refuse is noted for the
+    listing's unread record; a follow listing that failed or was cut leaves some unknown,
+    so it notes `excluded` uncounted."""
     item, offer = follow_item(t.src.items), propose_item(t.src.items)
     if item is None and offer is None:
         return None
@@ -1450,6 +1467,7 @@ async def _resolve_follow(t: _Turn) -> dict[str, slack.ChannelInfo] | None:
         log.warning("slack source %s/%s: follow listing failed: %s", *where, type(e).__name__)
         if item is not None:
             t.result.kind_state["follow_read"] = "failed"
+            source_unread.note_uncounted("excluded")
         if offer is not None and _listing_due(t):
             t.result.kind_state["propose_read"] = "failed"
         return None
@@ -1457,6 +1475,8 @@ async def _resolve_follow(t: _Turn) -> dict[str, slack.ChannelInfo] | None:
         log.warning(
             "slack source %s/%s: follow listing past %d pages", *where, FOLLOW_CHANNEL_PAGES
         )
+        if item is not None:
+            source_unread.note_uncounted("excluded")
     looked_up = await _look_up_missing(t, listed)
     claimed = await _claimed_by_older(t) if complete else None  # it logs its own failure
     digest = await _notice_sha256(t) if claimed is not None else ""
@@ -1471,6 +1491,15 @@ async def _resolve_follow(t: _Turn) -> dict[str, slack.ChannelInfo] | None:
     offered = {cid: e for cid, e in t.entries.items() if e["origin"] == slack_follow.PROPOSE}
     if item is not None:
         follow = slack_follow.FollowItem.of(item)
+        explicit = frozenset(t.items) | slack_follow.holding(offered)
+        for c in listing:
+            if c.channel_id not in explicit and not slack_follow.matches(c.name, follow):
+                source_unread.note(
+                    "excluded",
+                    slack_domain.channel_prefix(t.auth.team_id, c.channel_id),
+                    item_key=f"channel:{c.channel_id}",
+                    rule_id="follow_exclude",
+                )
         held = {
             cid: e
             for cid, e in t.entries.items()
@@ -1485,7 +1514,7 @@ async def _resolve_follow(t: _Turn) -> dict[str, slack.ChannelInfo] | None:
             listing if digest else None,
             held,
             follow=follow,
-            explicit=frozenset(t.items) | slack_follow.holding(offered),
+            explicit=explicit,
             claimed=claimed or frozenset(),
             cap=max(cap - offer_reads, min(cap, reads)),
             notice_sha256=digest,
@@ -4112,16 +4141,8 @@ def _bounded(queue: dict[str, list[Any]], now: datetime) -> dict[str, list[Any]]
 
 # ---- the archive import leg -------------------------------------------------------------
 
-# The channel statuses an archive import skips a channel for, under their own words.
-_STATUS_SKIPS: dict[str, SkipReason] = {
-    "channel_private": "channel_private",
-    "channel_external": "channel_external",
-    "channel_not_found": "channel_not_found",
-    "archived": "archived",
-    "not_in_channel": "not_in_channel",
-    "channel_public": "channel_public",
-    "not_a_channel": "not_a_channel",
-}
+# The channel statuses an archive import skips a channel for, each its own skip reason.
+_STATUS_SKIPS: frozenset[str] = frozenset(slack_domain.CHANNEL_STATUSES) - {"ok"}
 
 
 async def _archive_leg(t: _Turn) -> None:
@@ -4180,7 +4201,9 @@ class _ArchiveSide:
         if channel_id not in t.items or entry is None:
             return "not_read_live"
         status = str(entry["status"])
-        return None if status == "ok" else _STATUS_SKIPS.get(status, "state_unreadable")
+        if status == "ok":
+            return None
+        return cast(SkipReason, status) if status in _STATUS_SKIPS else "state_unreadable"
 
     def live_status(self, channel_id: str) -> str:
         """`not_held` for a channel the source holds no entry for (or one it keeps only to
@@ -4574,13 +4597,11 @@ class _ArchiveSide:
         """The copy at `uri` retired at `revision`, restorable as any retired copy is:
         False when a live write moved it past that revision, a hold keeps it, or it is no
         longer the source's. The undo's decision is on the job, so no removal record is
-        written."""
+        written. The leg is the turn's last and runs one job, so no later read of the
+        turn's copies needs the retired one taken out."""
         t = self.t
-        t.gone.add(uri)
         if not await sync.retire(t.src, uri, decided=None, expected_revision=revision):
             return False
-        if self.copies is not None:  # read by `held` before any removal
-            self.copies.pop(uri, None)
         t.result.removed += 1
         return True
 

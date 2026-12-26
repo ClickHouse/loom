@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import json
 import time
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -2684,6 +2685,64 @@ async def test_with_no_router_the_org_directory_takes_the_lease_the_admin_rows_t
     with pytest.raises(OverloadedError):
         async with local_orgs._changing("acme"):
             pass
+
+
+class _Absorbing:
+    """This deployment's ClickHouse, with no org directory row and the absorbs not landed
+    `unlanded` (record key -> orgs)."""
+
+    def __init__(self, unlanded: dict[str, list[str]]) -> None:
+        self.unlanded = unlanded
+
+    async def query_one(self, *_a: Any, **_k: Any) -> None:
+        return None
+
+    async def query_all(self, sql: str, *_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        assert "loom.move_partitions" in sql and "loom.deployment_moves" in sql
+        return [
+            {"move_id": key, "orgs": json.dumps(orgs), "source": "http://b"}
+            for key, orgs in self.unlanded.items()
+        ]
+
+    async def insert(self, *_a: Any, **_k: Any) -> None:
+        raise AssertionError("no directory row is written")
+
+
+async def test_with_no_router_an_org_an_absorb_not_landed_brings_is_created_by_no_one(
+    admin_table: _AdminTable, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each pass of that absorb deletes the org's rows here as its own copies until it
+    lands, and its directory row lands last: a create under its name answers 409
+    `ORG_EXISTS`, a platform admin's too, and writes no row."""
+    from server.auth import local_orgs
+
+    monkeypatch.setattr(local_orgs, "get_client", lambda: _Absorbing({"absorb:d2:acme": ["acme"]}))
+    with pytest.raises(OrgExistsError) as refused:
+        await local_orgs.create(
+            "acme", "Acme", "admin", "root", nonce="", claim_hash=b"h" * 32, claim_ttl_s=60
+        )
+    assert refused.value.message == (
+        "org 'acme' exists: an absorb from deployment d2 brings it here and has not landed"
+    )
+
+
+async def test_with_no_router_a_sign_up_takes_no_org_an_absorb_not_landed_brings(
+    admin_table: _AdminTable, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The sign-up's first step refuses such an org (`org_signup._taken`), before it mails a
+    link whose create would be refused."""
+    from server.auth import local_orgs
+
+    class _Census:
+        async def org_in_use(self, org: str) -> bool:
+            return False
+
+    unlanded: dict[str, list[str]] = {}
+    monkeypatch.setattr(local_orgs, "get_client", lambda: _Absorbing(unlanded))
+    monkeypatch.setattr(local_orgs, "directory", _Census)
+    assert not await org_signup._taken("acme")
+    unlanded["absorb:d2:*"] = ["acme", "beta"]
+    assert await org_signup._taken("acme") and not await org_signup._taken("gamma")
 
 
 async def test_on_a_cell_an_admin_write_is_one_postgres_statement_and_takes_no_lease(

@@ -4,13 +4,19 @@ rule needs — its live memory rows, documents, records and runs — and the
 usage-evidence ladder `mentor.brief` reads at each
 brief (call outcomes, indexed keys, reported keys, graded runs, the namespace's
 retention). Each method is one statement (two for the credited-keys
-pair) and returns plain values; the mentor decides what they mean."""
+pair) and returns plain values; the mentor decides what they mean.
+
+A `ProfileReads` statement over labelled rows renders the label scope it was handed,
+which the mentor resolves for its caller (`insights.app.mentor._label_scope`) before the
+agent's read runs in a context that binds no caller. One handed none is not sent
+(`LabelScopeUnresolved`): it never falls back to the plain namespace filter."""
 
 from __future__ import annotations
 
 from typing import Any
 
 from server.core import label_scope
+from server.core.label_scope import LabelScope
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.domain.scopes import ERASED
 from server.memory.domain.excerpt import clipped_sql
@@ -101,12 +107,27 @@ def _in(ops: tuple[str, ...]) -> str:
     return "(" + ", ".join(f"'{o}'" for o in ops) + ")"
 
 
+class LabelScopeUnresolved(Exception):
+    """A statement over labelled rows was asked of reads that hold no label scope: the
+    caller's could not be resolved, so the rows it would count are not counted."""
+
+
+def _resolved(scope: LabelScope | None) -> LabelScope:
+    """The label scope a statement over labelled rows renders; LabelScopeUnresolved, before
+    the statement is sent, for none."""
+    if scope is None:
+        raise LabelScopeUnresolved()
+    return scope
+
+
 class ProfileReads:
     """The statements of one mentor profile read: (org, namespace, agent) over
     the last `window_seconds`. `ops` names the operation classes the rules
     count (`sets`, `gets`, `searches`, `packs`, `reads`); `limits` the value-size
     thresholds (`large`, `huge`, `advisory`, `clip`, `episodic_chars`) and
-    `ttl`, the window of the shown-hints read."""
+    `ttl`, the window of the shown-hints read. `scope` is the label scope of the
+    caller the counts are for, which every statement over labelled rows renders; with
+    none, those statements raise `LabelScopeUnresolved`."""
 
     def __init__(
         self,
@@ -117,10 +138,12 @@ class ProfileReads:
         *,
         ops: dict[str, tuple[str, ...]],
         limits: dict[str, int],
+        scope: LabelScope | None = None,
         ch: _CHClient | None = None,
     ) -> None:
         self.ch = ch or _default_client()
         self.org, self.namespace = org, namespace
+        self.scope = scope
         self.sets, self.gets = ops["sets"], ops["gets"]
         self.searches, self.packs = ops["searches"], ops["packs"]
         self.reads = ops["reads"]
@@ -145,6 +168,11 @@ class ProfileReads:
             "clip": int(limits["clip"]),
             "episodic_chars": int(limits["episodic_chars"]),
         }
+
+    def _label(self) -> LabelScope:
+        """The label scope a statement over labelled rows renders; LabelScopeUnresolved
+        when the reads hold none."""
+        return _resolved(self.scope)
 
     async def _rows(self, sql: str, **extra: Any) -> list[dict[str, Any]]:
         return list(await self.ch.query_all(sql, params={**self.params, **extra}))
@@ -282,12 +310,13 @@ class ProfileReads:
     async def late_duplicates(self) -> int:
         """The agent's writes in the window answered `pending` whose rows their check then
         marked a duplicate, matched by session and key. A key a write answered `duplicate`
-        on the request is left to the ledger's `duplicate_of` count. The rows take the label
-        condition; the profile's agent read (`mentor._agent_read`) binds no caller, so there
-        the condition is the plain namespace filter."""
+        on the request is left to the ledger's `duplicate_of` count. The rows take the
+        condition of the caller's label scope (`scope`)."""
         # The rows take the whole condition after FINAL; the ledger beside them holds no
         # label column, so its calls take the names alone.
-        names, key = await label_scope.terms(self.params, org=self.org, targets=[self.namespace])
+        scope = self._label()
+        names = label_scope.namespaces_sql(scope, self.params)
+        key = label_scope.key_sql(scope, self.params)
         sets = f"{_ledger_agent(key)} AND operation = 'memory.set'"
         r = await self._one(
             f"""
@@ -305,8 +334,11 @@ class ProfileReads:
 
     async def credited_keys(self) -> dict[str, int]:
         """The keys the agent's runs said they relied on (`agent_runs.memories_used`):
-        how many, how many chunk ids, how many no live row answers."""
-        names, key = await label_scope.terms(self.params, org=self.org, targets=[self.namespace])
+        how many, how many chunk ids, how many no live row the caller's label scope reads
+        answers."""
+        scope = self._label()
+        names = label_scope.namespaces_sql(scope, self.params)
+        key = label_scope.key_sql(scope, self.params)
         r = await self._one(
             f"""
             WITH credited AS ({_credited_keys(key)})
@@ -371,8 +403,8 @@ class ProfileReads:
 
     async def live_value_chars(self, key: str) -> int | None:
         """The length of the value a live row of the namespace holds under `key`; None
-        when no live row holds it."""
-        names = await label_scope.where(self.params, org=self.org, targets=[self.namespace])
+        when no live row the caller's label scope reads holds it."""
+        names = label_scope.namespaces_sql(self._label(), self.params)
         row = await self._one(
             f"SELECT length(value) AS hot_key_chars FROM loom.memory FINAL "
             f"WHERE org = {{org:String}} AND {names} AND memory_key = {{hot_key:String}} "
@@ -405,7 +437,7 @@ class ProfileReads:
         counted under a prefix by the patterns `top_id_prefix` counts by. The prefix the
         pattern extracts starts the key, so `startsWith` answers nothing else; it is the
         predicate the sort key and the key's ngram index skip granules by."""
-        names = await label_scope.where(self.params, org=self.org, targets=[self.namespace])
+        names = label_scope.namespaces_sql(self._label(), self.params)
         row = await self._one(
             f"SELECT 1 AS live_prefix FROM loom.memory FINAL "
             f"WHERE org = {{org:String}} AND {names} AND tombstoned_at IS NULL "
@@ -432,7 +464,7 @@ class ProfileReads:
     async def namespace_rows(self) -> dict[str, int]:
         # A transcript row's entities (its files) are no graph worth walking,
         # and transcripts can be most of a namespace's entity-bearing rows.
-        names = await label_scope.where(self.params, org=self.org, targets=[self.namespace])
+        names = label_scope.namespaces_sql(self._label(), self.params)
         r = await self._one(
             f"""
             SELECT count() AS live_rows,
@@ -451,7 +483,7 @@ class ProfileReads:
         }
 
     async def live_documents(self) -> int:
-        names = await label_scope.where(self.params, org=self.org, targets=[self.namespace])
+        names = label_scope.namespaces_sql(self._label(), self.params)
         # FINAL: the condition applies to each document's newest version, so a hidden one
         # never lets an older version count.
         r = await self._one(
@@ -461,7 +493,7 @@ class ProfileReads:
         return int(r.get("n") or 0)
 
     async def active_records(self) -> int:
-        names = await label_scope.where(self.params, org=self.org, targets=[self.namespace])
+        names = label_scope.namespaces_sql(self._label(), self.params)
         # FINAL: the condition applies to each record's newest version.
         r = await self._one(
             "SELECT count() AS n FROM loom.memory_records FINAL "
@@ -473,7 +505,7 @@ class ProfileReads:
         """This agent's live rows that are documents or checkpoints stored as
         memory (the audit's thresholds), never the types that are structured
         by design (a procedure is a graph)."""
-        names = await label_scope.where(self.params, org=self.org, targets=[self.namespace])
+        names = label_scope.namespaces_sql(self._label(), self.params)
         r = await self._one(
             f"""
             SELECT countIf({_SEARCHABLE_ROW} AND length(value) > {{advisory:UInt32}}) AS oversized,
@@ -663,14 +695,16 @@ async def indexed_writes(
     window_seconds: int,
     *,
     model: str,
+    scope: LabelScope | None,
     ch: _CHClient | None = None,
 ) -> int:
     """Memories the agent first created in the window, by any write op, one per user,
     session and key, that have a search vector from `model` (the deployment's embedder; a
     row still waiting has `embedding_dim = 0`), in a served status and not past
-    `expires_at`. An embedding row's `created_at` is its version's write, so when a memory
-    was first created is read from `loom.memory`, which carries it forward across
-    versions."""
+    `expires_at`, among the rows the label scope `scope` of `namespace` reads (None:
+    `LabelScopeUnresolved`, with no statement sent). An embedding row's `created_at` is its
+    version's write, so when a memory was first created is read from `loom.memory`, which
+    carries it forward across versions."""
     ch = ch or _default_client()
     params: dict[str, Any] = {
         "org": org,
@@ -680,7 +714,9 @@ async def indexed_writes(
     }
     # The vectors take the whole condition after FINAL; the memory rows read for when each
     # key was first created are every version of it, by the names alone.
-    names, key = await label_scope.terms(params, org=org, targets=[namespace])
+    label = _resolved(scope)
+    names = label_scope.namespaces_sql(label, params)
+    key = label_scope.key_sql(label, params)
     (row,) = await ch.query_all(
         f"""
         SELECT uniqExact(user_id, session_id, memory_key) AS n
@@ -704,12 +740,20 @@ async def indexed_writes(
 
 
 async def reported_keys(
-    org: str, namespace: str, agent: str, window_seconds: int, *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    agent: str,
+    window_seconds: int,
+    *,
+    scope: LabelScope | None,
+    ch: _CHClient | None = None,
 ) -> int:
     """How many distinct memory keys the agent reported relying on in the window: its runs'
     `run.complete` `memories_used` (which keeps only keys a live row answers; `chunk:` ids,
     which name a passage rather than a memory, left out) and its `memory.outcome` labels by
-    id that said `used` or `positive` and landed on a row, resolved to that row's key.
+    id that said `used` or `positive` and landed on a row the label scope `scope` of
+    `namespace` reads (None: `LabelScopeUnresolved`, with no statement sent), resolved to
+    that row's key.
 
     A label by key is not counted: it resolves under the row writer's `agent`, so the ledger
     records it under the writer, whoever gave it, and a label claims the caller's reliance."""
@@ -720,7 +764,9 @@ async def reported_keys(
         "win": int(window_seconds),
         "inspectors": list(INSPECTOR_CONSUMERS),
     }
-    names, key = await label_scope.terms(params, org=org, targets=[namespace])
+    label = _resolved(scope)
+    names = label_scope.namespaces_sql(label, params)
+    key = label_scope.key_sql(label, params)
     (row,) = await ch.query_all(
         f"""
         SELECT uniqExact(k) AS n FROM (

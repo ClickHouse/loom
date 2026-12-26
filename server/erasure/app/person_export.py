@@ -13,15 +13,23 @@ exported, as the requester reads it now:
 - `derived_rows` and `decisions`: the derived documents, memories and shadow rows that
   quote or name the person, and the decisions that quote them, in a namespace the
   requester administers (a shadow row only where it reads every namespace of its label
-  and, for a label that carries items, every item's list admits it; never a row stored in
-  a mirror), with their current text, each once however many namespaces' items it was
-  found from. A row left out is in no figure of the export. A
+  and, for a label that carries items, every item's list admits it; a row built from the
+  person's copies behind a mirror line only where every such copy's list admits it; never
+  a row stored in a mirror), with their current text, each once however many namespaces'
+  items it was found from. A row left out is in no figure of the export. A
   memory's text is its head in the memory authority (`_memory_heads`), and a
   high-sensitivity one comes with its version beside its key and id, so the page audits
   it as a read by key;
 - `added_rows`: the rows the requester added from the identifier search and kept, as
   `speaker_added.exported` reads them; a row the preview's selection covers is an item
   already.
+
+A request's `include_per_item` (`per_item_scope`, as any read takes it) decides the
+per-item rows of the last three sections: true, or none sent, serves those the checks
+above admit; false or "own" serves none, the requester's own writes included (the export
+reads no row's writer), as if the record held none: the sections read under a `none`
+ceiling (`label_scope.per_item_ceiling`), and an added row the preview recorded as a
+per-item derived row is left out too.
 
 Each section walks the record in (namespace, key) order (`_walk`). A page holds
 `section_limit` served rows, or ends at the row whose text passes the export's byte
@@ -42,19 +50,22 @@ from __future__ import annotations
 
 import json
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
-from contextlib import aclosing
+from contextlib import aclosing, nullcontext
 from dataclasses import dataclass, replace
 from functools import partial
 from itertools import groupby
 from typing import Any, Final, cast
 
-from server.auth import aliases, authz
+from server.auth import aliases, authz, namespace_labels
 from server.auth.jwt import AuthInfo
-from server.core import label_scope, pg
+from server.core import label_scope, per_item_scope, pg
 from server.core.errors import PreconditionFailedError, ValidationError
+from server.core.label_scope import ItemRef
 from server.core.naming import is_mirror_name, is_shadow, shadow_of, target_of
+from server.core.per_item_scope import Rows
 from server.erasure.api.erasure import ExportMatchedId, ExportPersonScope
 from server.erasure.app import speaker_added, speaker_preview
+from server.erasure.domain import per_item_rows
 from server.erasure.domain.keep_out import FormKind
 from server.erasure.domain.scope_sentences import (
     EXPORT_OUTSIDE_SENTENCE,
@@ -246,18 +257,19 @@ async def page(p: Person, section: str, after: Mapping[str, Any] | None, limit: 
     """One page of a person section from `after` (None: its first): its rows, and the
     position of the next page (None on the last)."""
     position = None if after is None else (str(after["ns"]), str(after["key"]))
-    read: Callable[[Position, int], Awaitable[Sequence[Recorded]]]
-    serve: Callable[[Sequence[Recorded]], Served]
     if section == "items":
-        read, serve = partial(_record_rows, p, speaker_items.PREVIEW_DOC), partial(_items, p)
-    elif section == "added_rows":
-        read = partial(speaker_added.recorded_page, p.org, p.preview_id)
-        serve = partial(_added, p)
-    else:
+        read = partial(_record_rows, p, speaker_items.PREVIEW_DOC)
+        return await _walk(read, partial(_items, p), position, limit)
+    # A request whose `include_per_item` admits no per-item row (false, or "own": the
+    # export reads no row's writer) reads every other section under a `none` ceiling.
+    per_item = per_item_scope.current().rows is Rows.ADMITTED
+    with nullcontext() if per_item else label_scope.per_item_ceiling(Rows.NONE):
+        if section == "added_rows":
+            read = partial(speaker_added.recorded_page, p.org, p.preview_id)
+            return await _walk(read, partial(_added, p), position, limit)
         read = partial(_record_rows, p, speaker_items.PREVIEW_DERIVED)
         serve = partial(_derived, p, section, _admin_check(p), _Shadows(p.org))
         return await _walk(read, serve, position, limit, look_ahead=True)
-    return await _walk(read, serve, position, limit)
 
 
 async def _walk(
@@ -309,7 +321,9 @@ def _text_bytes(row: Mapping[str, Any]) -> int:
 async def _record_rows(p: Person, kind: str, after: Position, want: int) -> list[Recorded]:
     """Up to `want` record rows of `kind` in the exported namespaces, in (namespace, key)
     order after `after`: one read across every namespace of the record, and another only
-    past rows of a namespace the record no longer holds."""
+    past rows of a namespace the export leaves: one the record no longer holds, or a
+    mirror, under which the preview records the person's copies it matched (`preview_doc`
+    rows in state `speaker_items.MIRROR_STATE`)."""
     held = set(p.namespaces)
     out: list[Recorded] = []
     while len(out) < want:
@@ -466,9 +480,10 @@ async def _decision_rows(
 async def _derived_rows(
     p: Person, reached: Sequence[_Reached], shadows: _Shadows
 ) -> list[tuple[int, dict[str, Any]]]:
-    """Each reached derived row with its current text, as `_Shadows.serves` admits it;
-    one gone since never."""
+    """Each reached derived row with its current text, as `_Shadows.serves` and
+    `_copies_admitted` admit it; one gone since never."""
     # person-only: an admin's export of a person serves the derived rows that quote them
+    reached = await _copies_admitted(p.org, reached)
     parsed = [(i, derived_rows.parse_key(key)[1], v) for i, key, v in reached]
     memories = [cast(MemoryKey, parts) for _i, parts, v in parsed if v.get("kind") != "document"]
     heads = await _memory_heads(p.org, memories)
@@ -497,6 +512,18 @@ async def _derived_rows(
         served = {"namespace": target_of(h.namespace), "key": h.memory_key}
         out.append((i, {**common, **served, "memory_id": h.memory_id, "text": h.value, **_high(h)}))
     return out
+
+
+async def _copies_admitted(org: str, reached: Sequence[_Reached]) -> list[_Reached]:
+    """The rows of `reached` whose copies behind a mirror line the request's per-item
+    check all admits, as the preview lists such a row: one check over the page's distinct
+    copies, and none under a `none` ceiling, which leaves out every row with a copy."""
+    copies = [(r, per_item_rows.copies(r[2].get("sources") or ())) for r in reached]
+    wanted = per_item_rows.distinct_items(c for _r, c in copies)
+    admitted: frozenset[ItemRef] = frozenset()
+    if wanted and label_scope.lets_in_per_item():
+        admitted = await namespace_labels.items_admitted(org, wanted)
+    return [r for r, c in copies if not c or per_item_rows.admitted(c, admitted)]
 
 
 async def _memory_heads(
@@ -568,13 +595,17 @@ class _Shadows:
 
 async def _added(p: Person, batch: Sequence[Recorded]) -> Served:
     """The batch's added rows the request keeps, as `speaker_added.exported` reads them
-    `speaker_added.PAGE` at a time."""
+    `speaker_added.PAGE` at a time. Under a `none` ceiling, also none the preview recorded
+    as a per-item derived row (`speaker_added.recorded_per_item`)."""
     left = set(p.scope.added_left_out)
     kept = [
         (i, r)
         for i, r in enumerate(batch)
         if f"{r[0]}/{r[1]}" not in left and r[2].get("label") != _COVERED
     ]
+    if kept and not label_scope.lets_in_per_item():
+        per_item = await speaker_added.recorded_per_item(p.org, p.preview_id, [r for _i, r in kept])
+        kept = [(i, r) for i, r in kept if (r[0], r[1]) not in per_item]
     for start in range(0, len(kept), speaker_added.PAGE):
         chunk = kept[start : start + speaker_added.PAGE]
         at = {(ns, key): i for i, (ns, key, _v) in chunk}

@@ -6952,7 +6952,9 @@ async def _unpublished(
     """A later revision of `key` with `change`, now its head, committed by a writer that
     stopped before publishing it: its delivery owes `targets`, its lease ending `lease`
     from now (run out by default). A `content_sha256` in `change` is also the typed column
-    of the journal row and the head, which readers lay over the stored row. Its seq."""
+    of the journal row and the head, which readers lay over the stored row, and content in
+    `change` is sealed under the memory's key, as a writer stores it. Its seq."""
+    from server.memory.domain.sealed_memory import CONTENT_FIELDS, key_sql, open_row, seal_row
     from server.memory.store.pg_memory import JOURNAL_COLUMNS
 
     async with pg_conn.transaction():
@@ -6962,6 +6964,19 @@ async def _unpublished(
             org,
             ns,
         )
+        if set(CONTENT_FIELDS) & set(change):
+            # A reader opens a stored row's ciphertext over its plain fields, so content
+            # merged in plain would never be read.
+            newest = await pg_conn.fetchrow(
+                f"SELECT payload->'row' AS row, {key_sql('j')} AS content_key "
+                "FROM loom.memory_journal j WHERE org = $1 AND namespace = $2 "
+                "AND memory_key = $3 ORDER BY seq DESC LIMIT 1",
+                org,
+                ns,
+                key,
+            )
+            content_key = bytes(newest["content_key"])
+            change = seal_row({**open_row(newest["row"], content_key), **change}, content_key)
         await pg_conn.execute(
             f"INSERT INTO loom.memory_journal ({JOURNAL_COLUMNS}) "
             "SELECT org, namespace, $3, now(), user_id, agent, session_id, memory_key, "

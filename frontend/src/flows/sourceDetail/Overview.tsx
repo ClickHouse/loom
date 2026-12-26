@@ -33,8 +33,14 @@ import {
   sourceConfigText,
   sourceItemText,
   syncBadge,
+  takesUnfurl,
   trackerItemText,
   turnTimesLine,
+  UNFURL_APPLIES,
+  UNFURL_LABEL,
+  UNFURL_PER_DOCUMENT,
+  unfurlCountsLine,
+  unfurlLine,
   UNSHARE_BOUND_LABEL,
   unshareLine,
   type KnowledgeSourceDetail,
@@ -46,6 +52,7 @@ import { NameBadge } from "../../components/AgentBadge";
 import { ColumnValue } from "../../components/ColumnValue";
 import { ListTime, MetaList, MetaRow, SectionHeading } from "../../components/ui";
 import { CardBlock } from "./CardBlock";
+import { MailboxList } from "../MailSourceFields";
 import { CutList } from "./CutList";
 import { UNVERIFIED, type DetailView } from "./view";
 
@@ -63,10 +70,12 @@ function retentionShortens(detail: KnowledgeSourceDetail): string {
 /**
  * What a source is, for every reader of its place: its card (description, tags, authority
  * grade, clocks and tier), its kind and what it reads, who connected or added it, its last
- * sync, its archive, how to leave one's messages out of a Slack source, and the documents
- * it wrote. Where the place's administrator excludes a listed document, `excludeButton`
- * draws its control on the row; `onEditCard` (the administrator) opens the Edit card
- * dialog.
+ * sync, its archive, how to leave one's messages out of a Slack source, a mail source's
+ * mailboxes to the place's administrator, and the documents it wrote. Where the place's
+ * administrator excludes a listed document, `excludeButton` draws its control on the row;
+ * `onEditCard` (the administrator) opens the Edit card dialog. A source that takes an
+ * unfurl option shows it to every reader, with the last sync's counts; `onEditUnfurl`
+ * (the administrator) opens its dialog.
  */
 export function Overview({
   org,
@@ -76,6 +85,7 @@ export function Overview({
   version,
   excludeButton,
   onEditCard,
+  onEditUnfurl,
   onShowDocuments,
 }: {
   org: string;
@@ -87,6 +97,7 @@ export function Overview({
   version: number;
   excludeButton?: (uri: string, title: string) => ReactNode;
   onEditCard?: () => void;
+  onEditUnfurl?: () => void;
   /** Lists an assigned source's documents where the dialog was opened; absent where no
    *  list of them is on the page. */
   onShowDocuments?: () => void;
@@ -114,6 +125,16 @@ export function Overview({
   const copyAge = rolling ? rollingAgeLine(detail) : "";
   // A page store source's bound on serving a page unshared from its integration.
   const unshare = hidden ? null : unshareLine(detail);
+  const unfurl = takesUnfurl(detail) ? (detail.unfurl ?? null) : undefined;
+  // An assigned source's worker writes its items one by one: no sync turn counts them.
+  const unfurlCounts =
+    unfurl === undefined
+      ? ""
+      : assigned
+        ? unfurl?.active && unfurl.readable
+          ? UNFURL_PER_DOCUMENT
+          : ""
+        : unfurlCountsLine(detail.sync.unfurl);
   return (
     <div className="space-y-4">
       <CardBlock
@@ -209,6 +230,13 @@ export function Overview({
                 namespace admin alone, so only an admin reads that row. */}
             {detail.card?.derived && <MetaRow label={ASSIGNED_ROWS.derived}>{DERIVED_LINE}</MetaRow>}
             {!!detail.card?.owner_webhook && <MetaRow label={ASSIGNED_ROWS.ownerWebhook}>{OWNER_WEBHOOK_LINE}</MetaRow>}
+            {/* A mail source's mailboxes, answered to a namespace admin alone, each with
+                the guard's verdict as of the worker's last report. */}
+            {!!detail.mailboxes?.length && (
+              <MetaRow label={ASSIGNED_ROWS.mailboxes}>
+                <MailboxList mailboxes={detail.mailboxes} />
+              </MetaRow>
+            )}
           </>
         ) : hidden ? (
           <MetaRow label="Reads">{unavailable}</MetaRow>
@@ -313,6 +341,26 @@ export function Overview({
             )}
           </MetaRow>
         )}
+        {/* Where the source takes an unfurl option, every reader sees it; the
+            administrator edits it. */}
+        {unfurl !== undefined && (
+          <MetaRow label={UNFURL_LABEL} tone={unfurl && !unfurl.readable ? "warn" : undefined}>
+            <div>{unfurlLine(unfurl)}</div>
+            {unfurlCounts && <div>{unfurlCounts}</div>}
+            <div className="text-xs text-text-muted">{UNFURL_APPLIES}</div>
+            {onEditUnfurl && (
+              <Button
+                type="secondary"
+                htmlType="button"
+                className="mt-1"
+                aria-label={`Edit ${UNFURL_LABEL.toLowerCase()}`}
+                onClick={onEditUnfurl}
+              >
+                Edit…
+              </Button>
+            )}
+          </MetaRow>
+        )}
         {/* A failed turn's error, or why an ok turn stopped early. */}
         {detail.sync.error && (
           <MetaRow label={okTurn ? "Note" : "Error"} tone={okTurn ? undefined : "danger"}>
@@ -341,7 +389,7 @@ export function Overview({
                 : "The documents are not available to you."}
           </p>
         ) : detail.documents.length === 0 ? (
-          <p className="text-sm text-text-muted">No document yet.</p>
+          <p className="text-sm text-text-muted">No document is served now.</p>
         ) : (
           <ul className="mt-1 max-h-64 overflow-y-auto divide-y divide-border">
             {detail.documents.map((d) => (

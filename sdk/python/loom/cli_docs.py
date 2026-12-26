@@ -346,6 +346,10 @@ CLI_TEXT: Mapping[str, str] = {
     # What --fresh says of each document printed, after the documents: `outcome` is
     # changed or unchanged, or the state of one no longer present at its source.
     "cli.files.fresh": "{address}: fresh: read {read_at}, {outcome}",
+    # For an entity, how many rows its live operation read (--json prints them), and
+    # whether rows were left out.
+    "cli.files.fresh_rows": "{address}: fresh: read {read_at}, rows: {n}",
+    "cli.files.fresh_rows_cut": "{address}: fresh: read {read_at}, rows: {n}, more left out",
     "cli.files.fresh_unavailable": "{address}: fresh unavailable: {reason}",
     "cli.files.no_turns": "loom docs cat: {address}: no turns (time_precision: {precision})",
     "cli.files.not_discussion": "loom docs cat: {address}: not a meeting or chat document",

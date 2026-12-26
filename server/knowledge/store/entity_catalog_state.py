@@ -15,6 +15,7 @@ from typing import Any, Final
 
 from pydantic import ValidationError as ShapeError
 
+from server.core import pg_mirrors
 from server.core.ch import decision_reads
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import OverloadedError
@@ -158,10 +159,17 @@ async def write_state(
     await (ch or _default_client()).insert(STATE_TABLE, [_row(org, namespace, key, state)])
 
 
-def held_catalogues_sql(scope: str) -> str:
-    """The org's catalogue rows that hold a partition, in active namespaces, `scope` being
-    a WHERE fragment on `namespace`."""
-    return f"""
+async def held_catalogues(
+    org: str,
+    *,
+    scope: str,
+    scope_params: Mapping[str, Any],
+    ch: _CHClient | None = None,
+) -> dict[tuple[str, str], CatalogState]:
+    """(namespace, `<source_name>:<operation>`) -> its state, of the org's catalogues that
+    hold a partition in the active namespaces `scope`, a WHERE fragment on `namespace`,
+    admits, at most HELD_SCAN_MAX."""
+    sql = f"""
 SELECT namespace, state_key, detail
 FROM {STATE_TABLE} FINAL
 WHERE org = {{org:String}}
@@ -174,21 +182,12 @@ WHERE org = {{org:String}}
 ORDER BY namespace, state_key
 LIMIT {{limit:UInt32}}
 """
-
-
-async def held_catalogues(
-    org: str,
-    *,
-    scope: str,
-    scope_params: Mapping[str, Any],
-    ch: _CHClient | None = None,
-) -> dict[tuple[str, str], CatalogState]:
-    """(namespace, `<source_name>:<operation>`) -> its state, of the org's catalogues that
-    hold a partition in the namespaces `scope` admits, at most HELD_SCAN_MAX."""
-    rows = await (ch or _default_client()).query_all(
-        held_catalogues_sql(scope),
-        params={**scope_params, "org": org, "prefix": STATE_PREFIX, "limit": HELD_SCAN_MAX},
-    )
+    # Under the Postgres authority the namespaces are the head's mirror, read for this org.
+    with pg_mirrors.reading(pg_mirrors.orgs([org])):
+        rows = await (ch or _default_client()).query_all(
+            sql,
+            params={**scope_params, "org": org, "prefix": STATE_PREFIX, "limit": HELD_SCAN_MAX},
+        )
     return {
         (str(r["namespace"]), str(r["state_key"]).removeprefix(STATE_PREFIX)): _shown(
             str(r["detail"])

@@ -381,7 +381,7 @@ def erased(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         org: str, ns: str, erasure_id: str, scope_type: str, held: Any, **kw: Any
     ) -> int:
         if held:
-            seen["waits"].append((ns, scope_type, dict(held), kw["decision_keys"]))
+            seen["waits"].append((ns, scope_type, dict(held), kw["decision_keys"], kw["reference"]))
         return len(held)
 
     async def erase_versions(org: str, erasure_id: str, ns: str, versions: Any) -> int:
@@ -418,7 +418,10 @@ async def _step(plan: Any) -> tuple[int, dict[str, Any]]:
 
     from server.erasure.store.mutations import recorded_scope
 
-    row: dict[str, Any] = {"detail": json.dumps({"label_reach": plan})}
+    row: dict[str, Any] = {
+        "detail": json.dumps({"label_reach": plan}),
+        "reference": "req-made-up-1",
+    }
     with label_reach.request_scope(row), recorded_scope(datetime(2026, 1, 1, tzinfo=UTC)):
         n = await label_reach.erase_label_reached("acme", ["r", "r~derived"])
     return n, json.loads(row["detail"])
@@ -436,9 +439,16 @@ async def test_an_org_plan_erases_every_reached_row_with_its_documents(
     assert erased["docs"] == [("c~derived", ["doc-1", "doc-held"])]
     # A document whose latest version stays loses its reached version alone.
     assert erased["versions"] == [("c~derived", {"doc-old": (1,)})]
-    # A held one stays, its wait row naming the versions the release takes.
+    # A held one stays, its wait row naming the versions the release takes and carrying
+    # the reference of the request row.
     assert erased["waits"] == [
-        ("c~derived", label_reach.WAIT_SCOPE, {"doc-held": (3,)}, {"doc-held": ["version:4"]})
+        (
+            "c~derived",
+            label_reach.WAIT_SCOPE,
+            {"doc-held": (3,)},
+            {"doc-held": ["version:4"]},
+            "req-made-up-1",
+        )
     ]
     assert sorted(erased["purged"]) == ["c~derived", "d"]
     assert erased["outside"] == [("c~derived", None, {"doc-held": (4,)}), ("d", None, {})]
@@ -1091,7 +1101,8 @@ async def test_a_document_held_stays_waiting_and_one_left_otherwise_runs_the_ste
     erased["held"] = {"doc-held": (3,), "doc-old": (5,)}
     docs = [*_DOCS, ReachedDocument("doc-free", False, (6, 7))]
     waiting = {"doc-old": (1,), "doc-held": (4,)}
-    assert await label_reach._erase_documents("acme", "e", "c~derived", docs) == (1 + 2, waiting)
+    taken = await label_reach._erase_documents("acme", "e", "c~derived", docs, reference="")
+    assert taken == (1 + 2, waiting)
     assert erased["hold_reads"] == [["doc-old", "doc-free", "doc-held"]]
     assert erased["waits"] == [
         (
@@ -1099,6 +1110,7 @@ async def test_a_document_held_stays_waiting_and_one_left_otherwise_runs_the_ste
             label_reach.WAIT_SCOPE,
             {"doc-old": (5,), "doc-held": (3,)},
             {"doc-old": ["version:1"], "doc-held": ["version:4"]},
+            "",
         )
     ]
     assert erased["versions"] == [("c~derived", {"doc-free": (6, 7)})]
@@ -1111,7 +1123,7 @@ async def test_a_document_held_stays_waiting_and_one_left_otherwise_runs_the_ste
     erased["held"] = {}
     monkeypatch.setattr(hold_waits, "run_page", run_page)
     with pytest.raises(hold_waits.ReleaseLeft):
-        await label_reach._erase_documents("acme", "e", "c~derived", _DOCS)
+        await label_reach._erase_documents("acme", "e", "c~derived", _DOCS, reference="")
 
 
 async def test_a_document_written_again_since_the_read_loses_the_versions_read_alone(
@@ -1121,10 +1133,8 @@ async def test_a_document_written_again_since_the_read_loses_the_versions_read_a
     the plan took, written again before its page ran, keeps the newer version and loses
     the versions the step read."""
     erased["stored"] = {"doc-1": {2, 3, 9}}
-    assert await label_reach._erase_documents("acme", "e", "c~derived", _DOCS) == (
-        0 + 3,
-        {"doc-held": (4,)},
-    )
+    taken = await label_reach._erase_documents("acme", "e", "c~derived", _DOCS, reference="")
+    assert taken == (0 + 3, {"doc-held": (4,)})
     assert erased["docs"] == [("c~derived", ["doc-held"])]
     assert erased["versions"] == [("c~derived", {"doc-old": (1,), "doc-1": (2, 3)})]
 
@@ -1263,20 +1273,23 @@ async def test_the_documents_run_in_pages_halved_on_overflow_and_ask_one_index_r
     def whole(*uris: str) -> list[ReachedDocument]:
         return [ReachedDocument(u, True, (1,)) for u in uris]
 
+    async def erase(docs: list[ReachedDocument]) -> Any:
+        return await label_reach._erase_documents("acme", "e", "c", docs, reference="")
+
     docs = [f"doc-{i}" for i in range(6)]
-    assert await label_reach._erase_documents("acme", "e", "c", whole(*docs)) == (6, {})
+    assert await erase(whole(*docs)) == (6, {})
     assert runs == [docs[:2], docs[2:4], docs[4:]]
     assert purges == ["c"]
     with pytest.raises(hold_waits.ReleaseLeft) as left:
-        await label_reach._erase_documents("acme", "e", "c", whole("left-1", "doc-0", "left-2"))
+        await erase(whole("left-1", "doc-0", "left-2"))
     assert left.value.left == ("left-1", "left-2")
     assert purges == ["c", "c"]
     with pytest.raises(RuntimeError):
-        await label_reach._erase_documents("acme", "e", "c", whole("doc-0", "failing"))
+        await erase(whole("doc-0", "failing"))
     assert purges == ["c", "c", "c"]
     refused["purge"] = True
     with pytest.raises(RuntimeError, match="a step failed"):
-        await label_reach._erase_documents("acme", "e", "c", whole("doc-0", "failing"))
+        await erase(whole("doc-0", "failing"))
 
 
 async def test_a_released_documents_vector_copies_wait_for_the_legs_rebuild(

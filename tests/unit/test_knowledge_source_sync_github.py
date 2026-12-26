@@ -1047,6 +1047,39 @@ def test_an_issue_an_ignored_label_leaves_out_is_retired_by_the_rule_and_written
     assert address in world.docs
 
 
+def test_the_turn_that_lists_every_repository_whole_records_an_ignored_label_s_issue(
+    world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the turn that ends a repository's listing, every repository listed whole,
+    records no issue an ignored label left out, records it under another rule than the
+    label as the item's list holds it, or a turn that ends no listing records again."""
+    from server.knowledge.app import source_unread
+
+    rows: list[dict[str, Any]] = []
+
+    async def fleet_at_cached(migration: int) -> bool:
+        return True
+
+    async def insert(found: list[dict[str, Any]]) -> None:
+        rows.extend(found)
+
+    monkeypatch.setattr(source_unread.machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(source_unread.store, "insert", insert)
+    world.sources = [
+        dataclasses.replace(world.sources[0], items=[_item(API, ignore_labels=["wontfix"])])
+    ]
+    hub.issue(API, 1, updated=10, labels=("WontFix",))
+    hub.issue(API, 2, updated=10)
+    _sync()
+    recorded = _detail(world)["unread"]
+    assert recorded["shared"]["counts"] == {"ignored_label": 1}
+    assert [(r["reason"], r["rule_id"], r["address"]) for r in rows] == [
+        ("ignored_label", "label:wontfix", github.address(API, 1))
+    ]
+    _sync()
+    assert _detail(world)["unread"] == recorded and len(rows) == 1
+
+
 def test_an_ignored_commenter_loses_only_comments_and_an_ignored_author_loses_issues(
     world: _World, hub: FakeGitHub
 ) -> None:
@@ -1421,6 +1454,33 @@ def test_an_ignored_issue_another_build_wrote_again_is_left_out_no_longer(
     # The listing reaches its end without naming the issue, whose copy changed since the
     # entry was kept.
     assert _listings(hub, API) == ["2026-01-01T00:49:00.000Z"]
+    assert address in world.docs and _removals(world) == {}
+    assert "ruled" not in _repositories(world)[API]
+
+
+def test_an_ignore_list_change_another_build_took_up_drops_the_issues_kept_before_it(
+    world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch, upstream_budgets: FakeBudgets
+) -> None:
+    address = _ruled_by_a_cut_turn(world, hub, monkeypatch)
+    # The lists change to leave the issue in. A build that does not read `ruled` records
+    # their digest and starts a full listing, keeping the key, and stops before it names the
+    # issue again: its copy keeps the revision the entry holds.
+    items = [_item(API, ignore_labels=["duplicate"]), _item(WEB)]
+    world.sources = [dataclasses.replace(world.sources[0], items=items)]
+    digest = github.ignore_digest(items[0])
+    _set_repository_state(world, API, ignore_digest=digest, phase="list", full_since="")
+    # This build's listing of changes reaches its end; its full listing is rate limited.
+    served = hub.answer
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        if request.url.path == f"/repos/{API}/issues" and "since" not in request.url.params:
+            hub.requests.append(request)
+            return httpx.Response(429, headers={"retry-after": "30"})
+        return served(request)
+
+    monkeypatch.setattr(hub, "answer", answer)
+    _sync()
+    assert _listings(hub, API) == ["2026-01-01T00:29:00.000Z", ""]
     assert address in world.docs and _removals(world) == {}
     assert "ruled" not in _repositories(world)[API]
 

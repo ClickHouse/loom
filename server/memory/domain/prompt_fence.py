@@ -150,10 +150,12 @@ UNTRUSTED_TEXT_FIELDS: Final = (
     "span",
     "locator",
     "tags",
-    # a memory's entity names, the ones it shares with another memory and those of the
-    # memory a related read starts from, the files a file read matched it by, the files it
-    # names and the tags a person's decision of it keeps
+    # a memory's entity names, with their types (`entity_types`, keyed by name), the ones
+    # it shares with another memory and those of the memory a related read starts from,
+    # the files a file read matched it by, the files it names and the tags a person's
+    # decision of it keeps
     "entities",
+    "entity_types",
     "shared_entities",
     "source_entities",
     "matched_files",
@@ -244,7 +246,12 @@ UNTRUSTED_ANY_CLASS_FIELDS: Final = frozenset({"via_path", "entity_via", "facet_
 # (`_TaxonomyCommunity.label`, `.top_entities`, `_TaxonomyEntry.value` under `entities`),
 # and the entities `namespace.summary` ranks by graph degree (`_NamespaceTopEntity.entity`
 # under `top_entities`, a record there, where the taxonomy's are names): names the entity
-# graph and the rows hold as their memories wrote them, with no class, as `entity_via` is.
+# graph and the rows hold as their memories wrote them, with no class, as `entity_via` is;
+# and the names and identity attributes of the entity record a fetch serves
+# (`EntityOut.names`, `.attributes` under `entity_record`, a key no other answer holds,
+# where an ontology entry's `entity` spec lists field names a register takes back), which
+# its catalogue read from an upstream or a writer stated, the answer keeping no class of
+# the record.
 # Not every `display_name`: a person's or a source's is Loom's.
 UNTRUSTED_ANY_CLASS_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "identity": frozenset({"display_name", "members_used"}),
@@ -260,12 +267,16 @@ UNTRUSTED_ANY_CLASS_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "communities": frozenset({"label", "top_entities"}),
     "entities": frozenset({"value"}),
     "top_entities": frozenset({"entity"}),
+    "entity_record": frozenset({"names", "attributes"}),
 }
 # The fields of `UNTRUSTED_TEXT_FIELDS` whose mappings' keys their writer chose too, so
 # the keys are fenced as well: a document's metadata (any key on a pushed row) and
-# frontmatter properties, a memory's value, and a demonstration answer's vote by label.
-# Not a locator's keys (`line_start`, `authors`), which Loom names.
-UNTRUSTED_KEYED_FIELDS: Final = frozenset({"metadata", "properties", "value", "votes"})
+# frontmatter properties, a memory's value and its entity types by entity name, and a
+# demonstration answer's vote by label. Not a locator's keys (`line_start`, `authors`),
+# which Loom names.
+UNTRUSTED_KEYED_FIELDS: Final = frozenset(
+    {"metadata", "properties", "value", "entity_types", "votes"}
+)
 # The fields fenced exactly as written, their links kept: a repository path, a file a
 # memory matched or names, an uploaded file's name, a fresh read's permalink, a
 # memory's source and provenance pointer, and that pointer as a clean-up row serves it
@@ -299,8 +310,10 @@ _DECISION_TEXT: Final = frozenset(
 # meeting's or chat's participant, which its upstream or the uploader sets, an email being
 # any text up to 320 characters; the revision stamp and permalink a fresh read serves
 # of a copied item (`server.core.fresh.Fresh`), which its upstream sets, up to 256 and
-# 4096 characters; the passage of a copied document's text or title a facet explanation
-# quotes, and the author its upstream names of the machine block a value was read from
+# 4096 characters, and the rows an entity's fresh read serves, which its live source
+# read (every text value, each row's keys being the operation's declared columns); the
+# passage of a copied document's text or title a facet explanation quotes, and the author
+# its upstream names of the machine block a value was read from
 # (`KnowledgeFacetExplain.excerpt`, `.author`); the names a mark of a replaced decision
 # quotes of a memory's text and of the decision's (`NamesReplaced.name`, `.about`), on a
 # search hit or a `names_replaced` worklist entry (`WorklistEntry.replaced`), which their
@@ -328,7 +341,7 @@ _DECISION_TEXT: Final = frozenset(
 # document's revision number and a code chunk's excerpt.
 UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "participants": frozenset({"name", "email"}),
-    "fresh": frozenset({"revision", "permalink"}),
+    "fresh": frozenset({"revision", "permalink", "rows"}),
     "facet_explain": frozenset({"excerpt", "author"}),
     "names_replaced": frozenset({"name", "about"}),
     "replaced": frozenset({"name", "about"}),

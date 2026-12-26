@@ -213,11 +213,23 @@
     "judge_j": 0.9,
     "margin_pp": 7.0,
     "repeats": 3,
-    "time_sd_log_ratio": 0.1
+    "time_sd_log_ratio": 0.1,
+    "trust_thresholds": {
+      "agreement_lower": 0.8,
+      "cohorts": [],
+      "min_j": 0.6,
+      "min_labels": 100,
+      "min_per_cohort": 20,
+      "self_agreement": 0.9,
+      "undecided_max": 0.1,
+      "wrong_recall": 0.8
+    }
   },
   "goal_cohorts": [],
   "hold_out_share": 0.2,
   "judge": {
+    "fingerprint": "jf1:5f7886b7e2d18962ebdd7d5121d20853",
+    "gold": "person_written",
     "harness": "longmemeval",
     "model": "judge-model"
   },
@@ -229,6 +241,7 @@
     "tool_search_calls": 3
   },
   "model": "model-a",
+  "plan_version": 5,
   "system_prompt_sha256": "bbc5e661e106c6dcd8dc6dd186454c2fcba3c710fb4d8e71a60c93eaf077f073",
   "trials": 3
 }

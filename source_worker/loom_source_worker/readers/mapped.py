@@ -10,11 +10,12 @@ a result cut short and a result the mapping cannot read all refuse; none becomes
 partial document.
 
 Every call ends by its own deadline, `call_timeout_s` after it starts and never past
-the step's. A step of the turn (a page of the listing, a fetch, a removal check) may
-make more than one call: the pages of a listing level, a listing page asked again
-smaller (`page_step.call_stepping`) or read in parts at that size, and the follow-ups of
-a fetch. The turn's share of its upstream budget allows a step's first call, and the
-reader awaits `before_call` before each call after it (`sync_types.CallsPerStep`). The
+the step's. A step of the turn (a page of the listing, a fetch) may make more than one
+call: the pages of a listing level, a listing page asked again smaller
+(`page_step.call_stepping`) or read in parts at that size, and the follow-ups of a
+fetch. The turn's share of its upstream budget allows a step's first call, and the
+reader awaits `before_call` before each call after it, and before every call of a
+removal check, which is no step of the turn (`sync_types.CallsPerStep`). The
 mapping's `pacing` spaces every call at the upstream's own rate as well, with at most
 its `concurrency` in flight, so the slower of the two holds, and a call's deadline
 starts once its wait is over. A call whose wait would reach the step's deadline is not
@@ -80,6 +81,7 @@ from ..mapping import (
     Level,
     Listing,
     LiveOp,
+    Mailboxes,
     Mapping,
     Matcher,
     Pagination,
@@ -299,6 +301,28 @@ def refuse(mapping: Mapping, reply: Reply, *, expired: Matcher | None = None) ->
         raise ReaderError("denied")
     if reply.refusal is not None:
         raise reply.refusal
+
+
+# The failures of one mailbox's evidence call that cost only that mailbox.
+_ONE_MAILBOX: Final = frozenset({"denied", "protocol", "too_large"})
+
+
+def _named_value(value: Any, path: PathSpec | None, table: abc.Mapping[str, str]) -> str:
+    """The table's name for the string at `path`; '' for an unmapped path, an absent value
+    or one the table does not name."""
+    return table.get(optional(value, path), "") if path is not None else ""
+
+
+def _evidence(value: Any, block: Mailboxes) -> dict[str, str]:
+    """One mailbox's evidence from the result of its call."""
+    converted = block.converted_path is not None and (
+        optional(value, block.converted_path) in block.converted_from_user
+    )
+    return {
+        "type": _named_value(value, block.type_path, block.types),
+        "converted_from": "user" if converted else "",
+        "credential_scope": _named_value(value, block.scope_path, block.scopes),
+    }
 
 
 def _tombstoned(value: Any, tombstone: Tombstone | None) -> bool:
@@ -1211,6 +1235,34 @@ class MappedReader:
             self._read, await self._fetch(self._read, deadline), FieldCounts(), deadline
         )
         return True
+
+    async def mailbox_evidence(self, *, deadline: float) -> list[dict[str, Any]]:
+        """The evidence of every mailbox the mapping names, one call each, in its order: its
+        type, whether it was converted from a user mailbox and what the credential reaches,
+        each '' when unreported. A mailbox whose answer is a denial, an error, too large or
+        no value is reported `failed`, which keeps the evidence the server holds; any other
+        failure (a timeout, a rate limit, a tool not advertised as pinned) is raised and ends
+        the turn with its error before any document is read, as a failed listing does, and
+        the last commit then carries no evidence, so the server keeps what it holds. Each
+        call waits for the turn's share first, as a removal check's calls do
+        (`sync_types.CallsPerStep`). None named, none read."""
+        block = self._mapping.mailboxes
+        if block is None:
+            return []
+        self._stepped = False
+        reported: list[dict[str, Any]] = []
+        for address in block.addresses:
+            try:
+                reply = await self._call(
+                    block.call, {"mailbox": address, "scope": self._scope}, deadline
+                )
+                refuse(self._mapping, reply)
+                reported.append({"address": address, **_evidence(reply.value(block.result), block)})
+            except ReaderError as e:
+                if e.code not in _ONE_MAILBOX:
+                    raise
+                reported.append({"address": address, "failed": True})
+        return reported
 
     async def removed(
         self, document_id: str, *, deadline: float

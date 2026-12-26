@@ -60,7 +60,7 @@ from ..mapping_budget import MAX_SPEC_BYTES
 from ..mapping_read import transport
 from ..service_backend import PROFILE_BYTES, ServiceBackend
 from ..spec_check import Finding
-from ..sync import upload
+from ..sync import text_put
 from ..sync_binding import SyncBinding
 from ..sync_types import Profiled, ReaderError, SyncDocument
 from .fake_upstream import NO_FAULTS, FixtureMiss
@@ -241,7 +241,7 @@ def _shown(document: SyncDocument) -> list[str]:
     """The put's title, link, tags and text, as the worker sends them, each control
     character and half of a surrogate pair escaped: the values are the upstream's,
     printed to a terminal."""
-    sent = upload(document, with_access=False, with_dates=False)
+    sent = text_put(document, with_access=False, with_dates=False)
     lines = [f"  title: {sent['title']}"]
     if sent["source_link"]:
         lines.append(f"  link: {sent['source_link']}")

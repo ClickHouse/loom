@@ -850,6 +850,9 @@ async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
     # What a write's label reads of the documents it cites.
     await D.head_reach(ORG, NS, ["doc://a"], ch=ch)
     await D.ordinary_live_source_uris(ORG, NS, ["doc://a"], ch=ch)
+    # The addresses of the documents at a list of address hashes: the words-kept-out
+    # list's count of the documents an entry keeps out whole.
+    await D.uris_at_address_sha256(ORG, NS, ["0" * 64], ch=ch)
     # The documents behind a page of search hits, by their addresses.
     await D.page_documents(ORG, [(NS, "doc://a"), ("n2", "doc://b")], ch=ch)
     # What a named document set holds of the documents a page of its order read.
@@ -1010,11 +1013,10 @@ async def _vector_copy_split(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _ivf_build_generations(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """Two centroid generation statements of an `ivf` build (`vector_ivf_build`) and of
-    the copy back-fill's check (`vector_copy_backfill`): whether the generation it
-    trained is still stored, which an erasure may have deleted, and the delete of the
-    generations below one but the serving one (`keep`; the check keeps none). Their reads
-    of a generation and of the newest one render through `erasure.chunk_ivf_recentre`."""
+    """Two centroid generation statements of an `ivf` build (`vector_ivf_build`): whether
+    the generation it trained is still stored, which an erasure may have deleted, and the
+    delete of the generations below one but the serving one (`keep`). Their reads of a
+    generation and of the newest one render through `erasure.chunk_ivf_recentre`."""
     from server.knowledge.store import vector_centroids
 
     await vector_centroids.has_generation(ORG, NS, "documents", "", 2, ch=ch)
@@ -1023,16 +1025,26 @@ async def _ivf_build_generations(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
-# The index build's reads find one partition, one index row and one process below the
-# migration, so each statement after them renders; the delete's poll finds it done.
+# The index build's reads find one partition, one index row, one process below the
+# migration and ClickHouse's clock, so each statement after them renders; the delete's
+# poll finds it done.
 _INDEX_BUILD_ROWS = rows_by_substring(
     {
         "SELECT DISTINCT _partition_id": [{"partition_id": "0a1b"}],
         "uniqExact(source_uri": [{"n": 1, "keys": 1, "dead": 0}],
         "FROM system.parts": [
-            {"parts": 1, "n": 1, "estimate": 1, "part_rows": [1], "disk_bytes": 0}
+            {
+                "partition_id": "0a1b",
+                "parts": 1,
+                "n": 1,
+                "estimate": 1,
+                "part_rows": [1],
+                "disk_bytes": 0,
+                "graphs": 0,
+            }
         ],
-        "FROM loom.instances": [{"newest_age_ms": 1, "live": 0}],
+        "FROM loom.instances": [{"newest_age_ms": 1, "live": 0, "later_live": 0}],
+        "toString(now64(3, 'UTC')) AS now": [{"now": "2026-01-01 00:00:00.000"}],
         "is_done = 0": [],
         "system.mutations": [
             {"mutation_id": "m1", "is_done": 1, "parts_to_do": 0, "latest_fail_reason": ""}
@@ -1043,9 +1055,11 @@ _INDEX_BUILD_ROWS = rows_by_substring(
 
 async def _vector_index_build(ch: RecordingCH, c: dict[str, Any]) -> None:
     """Every statement of the index build: its state read and write, the walk and its
-    counts, the checks, the reads of a stored vector's candidates, the read that loads
-    the graphs, the fleet read and the delete of a stray `build` row."""
+    counts, the fill of the staging table, its parts, the graphs' mutation and its
+    state, the swap, the checks, the reads of a stored vector's candidates, the read
+    that loads the graphs, the fleet read and the delete of a stray `build` row."""
     from server.core import instances
+    from server.core.vectors.index import staging as index_staging
     from server.core.vectors.index import state as S
     from server.erasure.store import steps_ledgers
     from server.knowledge.domain.vector_index import DOCUMENT_INDEX as DOCS
@@ -1066,23 +1080,31 @@ async def _vector_index_build(ch: RecordingCH, c: dict[str, Any]) -> None:
         ch=ch,
     )
     await V.batch_end(ORG, NS, model="m", after="doc://a", rows=10, ch=ch)
-    await V.missing(ORG, NS, **span, ch=ch)
-    await V.fill(ORG, NS, **span, rows=10, ch=ch)
+    for staged in (False, True):
+        await V.missing(ORG, NS, **span, staged=staged, ch=ch)
+        await V.fill(ORG, NS, **span, rows=10, staged=staged, ch=ch)
+        await V.partition_ids(ORG, NS, model="m", staged=staged, ch=ch)
+        await V.stored_key(ORG, NS, model="m", staged=staged, ch=ch)
     await V.counts(ORG, NS, model="m", after="doc://a", upto="doc://b", ch=ch)
     await V.counts(ORG, NS, model="m", after="doc://b", upto=None, ch=ch)
     await V.parts(ORG, NS, model="m", ch=ch)
-    await V.sample(ORG, NS, model="m", vectors=1, ch=ch)
-    await V.sample(ORG, NS, model="m", vectors=30, ch=ch)
+    await index_staging.parts(DOCS, ["0a1b"], ch=ch)
+    await index_staging.clock(ch=ch)
+    await index_staging.materialize(DOCS, "0a1b", ch=ch)
+    await index_staging.materialize_state(DOCS, "0a1b", since="2026-01-01 00:00:00.000", ch=ch)
+    await index_staging.replace(DOCS, "0a1b", ch=ch)
+    await index_staging.staged(DOCS, ch=ch)
+    await V.staging_sample(ORG, NS, model="m", vectors=30, ch=ch)
     own = ("doc://a", 0, 1)
     read: dict[str, Any] = {"model": "m", "of": own, "count": 160}
     read.update(candidate_list=256, seconds=60)
     await V.candidates_of_stored(ORG, NS, **read, ch=ch)
-    await V.load_probe(ORG, NS, **read, ch=ch)
-    await V.nearest_keys(ORG, NS, **read, keys=20, ch=ch)
-    await V.exact_neighbours(ORG, NS, model="m", dim=8, of=own, count=10, ch=ch)
-    await V.held_keys(ORG, NS, model="m", keys=[own, ("doc://b", 1, 2)], ch=ch)
+    await V.staging_load_probe(ORG, NS, **read, ch=ch)
+    await V.staging_nearest_keys(ORG, NS, **read, keys=20, ch=ch)
+    await V.staging_exact_neighbours(ORG, NS, model="m", dim=8, of=own, count=10, ch=ch)
+    await V.staging_held_keys(ORG, NS, model="m", keys=[own, ("doc://b", 1, 2)], ch=ch)
     await V.orphans(ch=ch)
-    await instances.read_below(ch, 155)
+    await instances.read_below_both(ch, 155, 444)
     await steps_ledgers.delete_index_build_row(ORG, NS, ch=ch)
 
 
@@ -1104,6 +1126,7 @@ _MEMORY_INDEX_ROWS = rows_by_substring(
                 "estimate": 1,
                 "part_rows": [1],
                 "disk_bytes": 0,
+                "graphs": 0,
             }
         ],
     }
@@ -1112,8 +1135,10 @@ _MEMORY_INDEX_ROWS = rows_by_substring(
 
 async def _memory_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     """Every statement of the memory index: its writes and purge request, the build's
-    walk, counts and checks, the reads of a stored vector's candidates and the read
-    that loads the graphs."""
+    walk, counts and checks, the fill of the staging table, its parts, the graphs'
+    mutation and its state, the swap, the reads of a stored vector's candidates and the
+    read that loads the graphs."""
+    from server.core.vectors.index import staging as index_staging
     from server.core.vectors.index import state as S
     from server.erasure.store import steps_ledgers
     from server.memory.domain.vector_index import MEMORY_INDEX
@@ -1132,21 +1157,30 @@ async def _memory_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     start = '["agent", "a", "-", "-", "k"]'
     span: dict[str, Any] = {"model": "m", "dim": 8, "after": "", "upto": start}
     await V.batch_end(ORG, NS, model="m", after="", rows=10, ch=ch)
-    await V.missing(ORG, NS, **span, ch=ch)
-    await V.fill(ORG, NS, **span, rows=10, ch=ch)
+    for staged in (False, True):
+        await V.missing(ORG, NS, **span, staged=staged, ch=ch)
+        await V.fill(ORG, NS, **span, rows=10, staged=staged, ch=ch)
+        await V.partition_ids(ORG, NS, model="m", staged=staged, ch=ch)
+        await V.stored_key(ORG, NS, model="m", staged=staged, ch=ch)
     await V.counts(ORG, NS, model="m", after="", upto=start, ch=ch)
     await V.counts(ORG, NS, model="m", after=start, upto=None, ch=ch)
     await V.parts(ORG, NS, model="m", ch=ch)
-    await V.sample(ORG, NS, model="m", vectors=1, ch=ch)
-    await V.sample(ORG, NS, model="m", vectors=30, ch=ch)
+    await index_staging.parts(MEMORY_INDEX, ["0a1b"], ch=ch)
+    await index_staging.materialize(MEMORY_INDEX, "0a1b", ch=ch)
+    await index_staging.materialize_state(
+        MEMORY_INDEX, "0a1b", since="2026-01-01 00:00:00.000", ch=ch
+    )
+    await index_staging.replace(MEMORY_INDEX, "0a1b", ch=ch)
+    await index_staging.staged(MEMORY_INDEX, ch=ch)
+    await V.staging_sample(ORG, NS, model="m", vectors=30, ch=ch)
     own = ("agent", "a", "-", "-", "k", 1)
     read: dict[str, Any] = {"model": "m", "of": own, "count": 160}
     read.update(candidate_list=256, seconds=60)
     await V.candidates_of_stored(ORG, NS, **read, ch=ch)
-    await V.load_probe(ORG, NS, **read, ch=ch)
-    await V.nearest_keys(ORG, NS, **read, keys=20, ch=ch)
-    await V.exact_neighbours(ORG, NS, model="m", dim=8, of=own, count=10, ch=ch)
-    await V.held_keys(ORG, NS, model="m", keys=[own], ch=ch)
+    await V.staging_load_probe(ORG, NS, **read, ch=ch)
+    await V.staging_nearest_keys(ORG, NS, **read, keys=20, ch=ch)
+    await V.staging_exact_neighbours(ORG, NS, model="m", dim=8, of=own, count=10, ch=ch)
+    await V.staging_held_keys(ORG, NS, model="m", keys=[own], ch=ch)
     await V.orphans(ch=ch)
     await steps_ledgers.delete_index_build_row(ORG, NS, table="loom.memory_vector_state", ch=ch)
 
@@ -2280,6 +2314,35 @@ async def _ontology_vocabulary(ch: RecordingCH, c: dict[str, Any]) -> None:
     await ontology.read_type_parents(ORG, NS, ch=ch)
 
 
+async def _ontology_person_kinds(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The accepted entity types of an org whose spec marks their records people."""
+    from server.identity.store import ontology
+
+    await ontology.person_kind_specs(ORG, limit=101, ch=ch)
+
+
+async def _entity_person_records(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The entity record reads that identify a person: the records one origin keyed by
+    upstream account ids, and the served records of person kinds that hold one of the
+    person keys."""
+    from server.memory.store import entity_records as store
+
+    await store.store_id_records(
+        ORG, NS, ["employee"], ["u01", "u02"], origin="stream:directory", history_days=180, ch=ch
+    )
+    await store.person_holders(
+        ORG, [(NS, "employee"), ("n2", "employee")], ["pk1"], history_days=180, pool=20, ch=ch
+    )
+
+
+async def _entity_decisions_among(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A page of the unrevoked decisions of a kind between two of the ends bound."""
+    from server.memory.store import entity_pairs as store
+
+    ends = ["entity:employee/ada", "entity:employee/bo"]
+    await store.decisions_among(ORG, "employee", [(NS, ends), ("n2", ends)], ch=ch)
+
+
 async def _skill_fetches(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The request ledger's answered `skill.get` rows of one published hash, which
     `skill.usage` counts."""
@@ -2365,8 +2428,10 @@ async def _mentor_evidence(ch: RecordingCH, c: dict[str, Any]) -> None:
         gets=mentor_rules.GETS,
         ch=ch,
     )
-    await mentor_store.indexed_writes(*who, model="fake-ngram-1024", ch=ch)
-    await mentor_store.reported_keys(*who, ch=ch)
+    # The brief resolves its caller's scope first (`mentor.brief_scope`); a plain one here.
+    scope = LabelScope(targets=(NS,))
+    await mentor_store.indexed_writes(*who, model="fake-ngram-1024", scope=scope, ch=ch)
+    await mentor_store.reported_keys(*who, scope=scope, ch=ch)
     await mentor_store.graded_runs(*who, ch=ch)
 
 
@@ -3000,8 +3065,9 @@ async def _record_rewrites(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The statements of a record rewritten in place (`server.memory.store.record_rewrites`):
     the read of a key's records, its active records and their field rows; the insert of
     each record again at a higher version and the read of the ones that landed; and the
-    erasure form's deletes of their lower rows and of the conflict rows naming them. `whole`
-    is a bound parameter, so one insert shape serves both forms."""
+    erasure form's deletes of their lower rows and of the conflict rows naming them, every
+    one or (a person's keys cleared) those of an owner or decision maker ref holding one of
+    the keys. `whole` is a bound parameter, so one insert shape serves both forms."""
     from server.memory.domain.decision_schema import SCHEMA_NAME
     from server.memory.store import record_rewrites as store
 
@@ -3013,6 +3079,7 @@ async def _record_rewrites(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await store.restamp(*key, {_UUID: change}, {_UUID: 5}, version=6, now=_DT, whole=True, ch=ch)
     await store.delete_below(*key, ids, names, version=6, ch=ch)
+    await store.delete_below(*key, ids, names, version=6, conflict_keys=["pk-1"], ch=ch)
 
 
 async def _record_query_at(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -3237,9 +3304,11 @@ async def _speaker_matches(ch: RecordingCH, c: dict[str, Any]) -> None:
     page by page (S6), the live heads whose older versions an attribution opt-out purges
     (S6v), the map keys of the heads ClickHouse is still owed (S7), the chat member ids
     stored beside the person's emails, a bound a namespace (S8), the text an address still
-    holds below its head, with and without a head (S9), and the labels of the documents an
-    earlier answer listed, deleted ones included. S0 runs bare and over an org admin's
-    view, as an org-wide preview reads it."""
+    holds below its head, with and without a head (S9), the upstream ids of the
+    participants whose stored identity holds one of the person keys, a bound a namespace
+    (S10), and the labels of the documents an earlier answer listed, deleted ones
+    included. S0 runs bare and over an org admin's view, as an org-wide preview reads
+    it."""
     from server.knowledge.store import documents
     from server.knowledge.store import speaker_matches as store
 
@@ -3281,6 +3350,7 @@ async def _speaker_matches(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.titles_naming_org(ORG, [NS, "n2"], needles, limit_by=200, ch=ch)
     await store.owed_map_keys(ORG, NS, [("doc://a", 3), ("doc://b", 1)], ch=ch)
     await store.stored_ids(ORG, [NS, "n2"], ["ana@acme.com"], limit_by=101, ch=ch)
+    await store.identified_ids(ORG, [NS, "n2"], ["pk1", "pk2"], limit_by=101, ch=ch)
     await store.retained_text(
         ORG,
         NS,
@@ -3310,6 +3380,14 @@ async def _attribution_optout(ch: RecordingCH, c: dict[str, Any]) -> None:
     await steps_principals.opt_out_lists(ORG, ch=ch)
     await namespaces_repo.opt_out_lists(ORG, [NS, "n2"], ch=ch)
     await namespaces_repo.person_grouping(ORG, [NS, "n2"], ch=ch)
+
+
+async def _answer_defaults(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """`collection.list`'s read-back of a page's default answer sets. The case pins the
+    ClickHouse authority: under Postgres the read goes to the registry's head."""
+    from server.identity.store import namespaces as namespaces_repo
+
+    await namespaces_repo.answer_defaults(ORG, [NS, "n2"], ch=ch)
 
 
 async def _waiting_corrections(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -3695,6 +3773,38 @@ async def _private_note_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await count_by_namespace(every, **notes)
 
 
+async def _answer_feedback(ch: RecordingCH, _v: dict[str, Any]) -> None:
+    """An answer's record and a label on its run as the store builds and inserts them, and
+    the run's answer row as `assistant.feedback.submit` reads it."""
+    from server.assistant.domain.feedback import AnswerRecord, CitedItem, FinishedAnswer
+    from server.assistant.store import feedback
+
+    run_id = "assistant-" + "0" * 32
+    cited = CitedItem("memory", "n2", "k1", 1, -1, True)
+    answer = FinishedAnswer(ORG, NS, run_id, "a" * 64, (NS, "n2"), (cited,), "")
+    answered = _DT.replace(tzinfo=None)
+    record = AnswerRecord(
+        ORG, NS, run_id, answered, "a" * 64, (NS, "n2"), "", "u1", "human:u1", 365
+    )
+    who: dict[str, Any] = {"user_id": "u1", "actor": "human:u1"}
+    await feedback.insert_rows(
+        [
+            feedback.answer_row(answer, answered_at=answered, retention_days=365, **who),
+            feedback.label_row(
+                record,
+                labeler="u1",
+                labeler_kind="person",
+                label="wrong",
+                note="",
+                fingerprint="",
+                source_class="asserted",
+                **who,
+            ),
+        ]
+    )
+    await feedback.answer_by_run(ORG, run_id, retention=365)
+
+
 async def _definition_draft_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.knowledge.store import gaps, query_history
     from server.memory.domain.definitions import PRIVATE_CANDIDATE_KINDS
@@ -3971,6 +4081,107 @@ async def _ranked_lexical_leg(ch: RecordingCH, c: dict[str, Any]) -> None:
     await lexical_leg.keys_page(replace(query, keys=["refund"]), ch=ch)
 
 
+def _copy_vector_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    """The copy's ranking at a past time: one key, so the search also reads its row; a
+    filter's count of its keys, within the keyed ranking's bound; two runs of keys, so the
+    second is ranked past the first one's last key."""
+    if sql.startswith("SELECT count() AS n FROM"):
+        return [{"n": 1}]
+    if sql.startswith("SELECT namespace, source_uri FROM loom.chunks"):
+        return [] if "run_after" in params else [{"namespace": NS, "source_uri": "policies/x.md"}]
+    if "FROM loom.chunk_ivf" in sql and "ORDER BY distance ASC LIMIT {n:UInt32}" in sql:
+        return [
+            {
+                "namespace": NS,
+                "source_uri": "policies/refunds.md",
+                "chunk_idx": 0,
+                "doc_version": 2,
+                "distance": 0.5,
+            }
+        ]
+    return []
+
+
+async def _copy_vector_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The reads that take a chunk's vector from a namespace's coded copy: a
+    search at a past time (the copy's ranking, after the count of a filter's keys, then
+    the hit's row at its key), the lexical leg's distances beside its row read, the three
+    statements that order a tie group, bare and narrowed by every tag, by the time Loom
+    wrote the chunk and by the document's date, and a broad filter's ranking a run of
+    keys at a time; a write's stored-vector probe, and the near-duplicate check's
+    page and sections, over the copy and over the chunks. `shadowed`: the request reads a
+    label set of the namespace's derived shadow, which has no copy, so each read takes its
+    chunks beside the copy."""
+    from server.core import naming
+    from server.knowledge.app import lexical_leg, search
+    from server.knowledge.app.search import ChunkHit, HybridSearchQuery
+    from server.knowledge.domain.near_duplicates import VectorPage
+    from server.knowledge.store import chunk_terms, lexical
+    from server.knowledge.store import near_duplicates as nd_store
+    from server.knowledge.store import vector_copy as copy_repo
+
+    async def shadowed(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, shadows={naming.shadow_of(NS): (7,)})
+
+    at = _DT.replace(tzinfo=None)
+    f = c["filtered"]
+    query = HybridSearchQuery(
+        org=ORG,
+        namespaces=(NS,),
+        embedding_model=MODEL,
+        query_vec=SMALL_VEC,
+        top_k=4,
+        tags=["team"] if f else [],
+        tags_every=f,
+        since_seconds=3600 if f else None,
+        dated=DateRange(at, at) if f else None,
+        record_ns=1_700_000_000_000_000_000,
+        tokens=["refund"],
+        idfs=[1.0],
+        avgdl=10.0,
+    )
+    loader = label_scope._loader
+    if c["shadowed"]:
+        label_scope._loader = shadowed
+    try:
+        await search._scan(query, ch)
+        hits = [
+            ChunkHit(NS, "policies/refunds.md", i, "", [], math.inf, doc_version=2, unread=True)
+            for i in range(2)
+        ]
+        await lexical_leg.distances(query, hits, ch=ch)
+        where, common = await search._where(query, ch)
+        await lexical.tie_group(ch, where, lexical_leg._scored(query, common), bits=7, places=3)
+        named = {**common, "query_keys": ["refund"]}
+        await lexical.keys_tie_group(ch, where, named, matched_n=1, places=3, page_rows=4)
+        params = common | chunk_terms.token_params(["refund"]) | {"idfs": [1.0], "avgdl": 10.0}
+        await chunk_terms.group_nearest(ch, where, params, tokens=1, bits=1, places=3)
+        if f:
+            await copy_repo.ranked_in_runs(where, common | {"q": SMALL_VEC}, limit=4, ch=ch)
+        uris = ["policies/refunds.md"]
+        page = VectorPage(uris=tuple(uris), versions=(2,), doc_ords=(0,), rows=4)
+        dim = len(SMALL_VEC)
+        for copy in (False, True):
+            await nd_store.section_vectors_page(
+                ORG, NS, model=MODEL, dim=dim, page=page, copy=copy, ch=ch
+            )
+            await nd_store.section_vectors(
+                ORG,
+                NS,
+                model=MODEL,
+                dim=dim,
+                sections=[(uris[0], 0, "")],
+                versions={uris[0]: 2},
+                copy=copy,
+                ch=ch,
+            )
+    finally:
+        label_scope._loader = loader
+    # The lookup by address reads its addresses as external data, which the check does not
+    # send: the namespace-wide probe is its statement with the digests bound.
+    await copy_repo.vectors_by_input(ORG, NS, MODEL, len(SMALL_VEC), ["d1"], from_copy=True, ch=ch)
+
+
 async def _matched_search_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The legs of a knowledge.search that keeps the chunks holding every word of its
     query and a literal string: the scan, the exact-key leg, the three statements of
@@ -4182,6 +4393,9 @@ def cases() -> list[Case]:
         Case("private_note_reads", "server.memory.store.private_notes", _private_note_reads, {})
     )
     out.append(
+        Case("assistant_answer_feedback", "server.assistant.store.feedback", _answer_feedback, {})
+    )
+    out.append(
         Case(
             "definition_draft_reads",
             "server.knowledge.store.query_history",
@@ -4240,6 +4454,15 @@ def cases() -> list[Case]:
             _matched_search_legs,
             {},
             rows=_ranked_lexical_rows,
+        )
+    )
+    out.append(
+        Case(
+            "knowledge_search.copy_vector_reads",
+            "server.knowledge.store.vector_copy",
+            _copy_vector_reads,
+            {"filtered": (False, True), "shadowed": (False, True)},
+            rows=_copy_vector_rows,
         )
     )
     out.append(Case("session_runs.ledger", "server.tasks.store.runs", _session_runs, {}))
@@ -4365,6 +4588,25 @@ def cases() -> list[Case]:
     )
     out.append(
         Case("ontology_vocabulary", "server.identity.store.ontology", _ontology_vocabulary, {})
+    )
+    out.append(
+        Case("ontology_person_kinds", "server.identity.store.ontology", _ontology_person_kinds, {})
+    )
+    out.append(
+        Case(
+            "entity_person_records",
+            "server.memory.store.entity_records",
+            _entity_person_records,
+            {},
+        )
+    )
+    out.append(
+        Case(
+            "entity_decisions_among",
+            "server.memory.store.entity_pairs",
+            _entity_decisions_among,
+            {},
+        )
     )
     out.append(Case("curator_status", "server.memory.store.curator", _curator_reads, {}))
     out.append(
@@ -4560,6 +4802,14 @@ def cases() -> list[Case]:
             "attribution_optout",
             "server.knowledge.store.attribution_optout",
             _attribution_optout,
+            {"storage_authority": ("clickhouse",)},
+        )
+    )
+    out.append(
+        Case(
+            "answer_defaults",
+            "server.identity.store.namespaces",
+            _answer_defaults,
             {"storage_authority": ("clickhouse",)},
         )
     )

@@ -1770,8 +1770,9 @@ async def test_the_pre_copy_needs_a_clickhouse_record(
     monkeypatch: pytest.MonkeyPatch, record: Any, reason: str
 ) -> None:
     """Fails when a pass starts without ClickHouse recording `clickhouse`, or when a refusal
-    of a `migrating` record does not send the operator to `--abort`, which undoes the
-    freeze."""
+    of a `migrating` record does not send the operator to `loom authority switch --abort`,
+    which undoes the switch's freeze (`loom authority migrate --abort` thaws only a
+    freeze its copy's row records), or `--abort` does not read past it."""
     from server.core import pg_profile
 
     async def recorded(ch: Any, *, warn: bool = True) -> Any:
@@ -1781,7 +1782,7 @@ async def test_the_pre_copy_needs_a_clickhouse_record(
     with pytest.raises(mover.Refused, match=reason) as refused:
         await mover.ch_record(None)
     if record and record["authority"] == "migrating":
-        assert "--abort" in str(refused.value)  # which undoes the freeze
+        assert "switch --abort" in str(refused.value)  # which undoes the freeze
         # `--abort` reads past it.
         assert await mover.ch_record(None, migrating=True) == record
     else:
@@ -1926,7 +1927,7 @@ async def test_a_command_beside_another_on_the_postgres_refuses(
     # A long place: the command's own short sessions still open under a cap of 1.
     assert classes == ["long", "long"]
     held[0] = True
-    with pytest.raises(mover.Refused, match="another `loom authority migrate` command"):
+    with pytest.raises(mover.Refused, match=mover._PASS_HELD):
         async with mover.pass_lock():
             raise AssertionError("ran beside another command")
 

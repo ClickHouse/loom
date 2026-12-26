@@ -145,6 +145,25 @@ def test_a_title_is_cleaned_to_one_line_of_printable_text() -> None:
     assert _label("knowledge.get", {}, read) == "Reading Release checklist v2 final"
 
 
+def test_a_live_request_names_the_operations_its_calls_ran() -> None:
+    def ran(*titles: object) -> dict[str, Any]:
+        return {
+            "calls": [
+                {"op": f"acme-handbook/tickets/{i}", "title": t} for i, t in enumerate(titles)
+            ]
+        }
+
+    assert _label("live.query", {}, ran("Ticket status")) == "Running Ticket status"
+    assert _label("live.query", {}, ran("Ticket status", "Open incidents", "Ticket status")) == (
+        "Running Ticket status, Open incidents"
+    )
+    # A call that carries no title, or none that reads, names none of them.
+    for untitled in (ran("Ticket status", None), ran(" \n"), ran(), {"calls": "x"}):
+        assert _label("live.query", {}, untitled) == "Running a live operation"
+    failed = step_of("live.query", {}, ran("Ticket status"), ok=False, origin="o", duration_ms=0)
+    assert failed.label == "A live query failed"
+
+
 def test_a_failed_call_says_its_phase_and_nothing_it_asked_for() -> None:
     step = step_of(
         "knowledge.search",
@@ -319,7 +338,7 @@ def test_no_step_holds_model_or_result_text(monkeypatch: pytest.MonkeyPatch) -> 
         f"What does {SENTINEL} say?",
         turns=turns,
         tools_answer=_sentinel_reads,
-        live=True,
+        progress=True,
     )
     assert SENTINEL in "".join(answer.text)
     sent = _steps_of(events)
@@ -372,7 +391,7 @@ def test_blank_text_before_tool_calls_leaves_the_answering_step_last(
     waits for the first text that is not blank, after every call's step."""
     calls = [("loom_knowledge_search", {"query": "freeze", "sources": ["Wiki"]})]
     turns = [Turn(text="\n", calls=calls), "On Fridays."]
-    answer, events = run_answer(monkeypatch, "When do deploys freeze?", turns=turns, live=True)
+    answer, events = run_answer(monkeypatch, "When do deploys freeze?", turns=turns, progress=True)
     assert "".join(answer.text) == "\nOn Fridays."
     first = next(i for i, e in enumerate(events) if _text_of(e).strip())
     assert events[first - 1]["object"] == "loom.step"
@@ -404,7 +423,7 @@ def test_a_sql_query_step_shows_its_statement_and_none_of_its_rows(
         "How many incidents mention out of memory?",
         turns=[Turn(calls=[(query, {"sql": COUNT, "doc_sets": SETS})]), "Four."],
         tools_answer=reads,
-        live=True,
+        progress=True,
     )
     sent = _steps_of(events)
     assert sent and SENTINEL not in json.dumps(sent)
@@ -423,15 +442,15 @@ class _Recorder:
         self.values.append(value)
 
 
-@pytest.mark.parametrize("live", [True, False])
+@pytest.mark.parametrize("progress", [True, False])
 def test_the_first_step_of_a_streamed_answer_is_timed_once(
-    monkeypatch: pytest.MonkeyPatch, live: bool
+    monkeypatch: pytest.MonkeyPatch, progress: bool
 ) -> None:
     recorder = _Recorder()
     monkeypatch.setattr(metrics, "_assistant_first_step", recorder)
-    run_answer(monkeypatch, "When do deploys freeze?", turns=["On Fridays."], live=live)
+    run_answer(monkeypatch, "When do deploys freeze?", turns=["On Fridays."], progress=progress)
     # A whole answer sends no step to wait for.
-    assert len(recorder.values) == (1 if live else 0)
+    assert len(recorder.values) == (1 if progress else 0)
     assert all(value >= 0 for value in recorder.values)
 
 

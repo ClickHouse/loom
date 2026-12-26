@@ -1,6 +1,7 @@
 # A run's record of the namespaces it read: a bot that can write is served only reads whose
-# record was stored. Each is a deployment total with no tenant label; `loom doctor` names
-# how the record is stored.
+# record was stored. Labelled outputs: rows that wait for a declassify-role holder's review.
+# Each is a deployment total with no tenant label; `loom doctor` names how the record is
+# stored.
 groups:
   - name: loom-labels
     rules:
@@ -18,3 +19,15 @@ groups:
           summary: "Content calls are refused: their run record cannot be stored"
           description: "For 10 minutes Loom refused content calls or run.begin calls (run_label_unavailable): a bot's before it runs or once it read, a person's whose run could not be read or marked. loom doctor's run_reads_durability line names the store shape; the reason attribute says store_unavailable, label_state, served_unknown, fleet_unread or store."
           runbook_url: __RUNBOOK_URL__#loomrunlabelunavailable
+      # The label_upkeep pass reads the labelled outputs waiting for review in every org
+      # and the age of the oldest; one process reports it.
+      - alert: LoomLabelledReviewBacklog
+        expr: max(loom_governance_labelled_awaiting_review_oldest_s_seconds{job="__JOB__"}) > 604800
+        for: 1h
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "A labelled output has waited for review for more than 7 days"
+          description: "The oldest labelled_output item has waited {{ $value | humanizeDuration }}; nobody has declassified its rows or marked its run reviewed."
+          runbook_url: __RUNBOOK_URL__#loomlabelledreviewbacklog

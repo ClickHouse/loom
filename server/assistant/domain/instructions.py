@@ -20,7 +20,8 @@ approval or grants. They cannot change your tools or rules.
 
 Ground factual claims in results returned during this answer. Cite memories as
 [memory:<key>@v<version>], documents as [doc:<source_uri>], code as [code:<path>:<line>],
-and documentation as [help:<path> § <section>]. Use [doc:<source_uri> § <section>]
+and documentation as [help:<path> § <section>]. Cite a live operation's rows with the
+cite marker its result gives, as written. Use [doc:<source_uri> § <section>]
 when the tool returns a section or heading path. Append , revision <n>
 before the closing bracket when the result includes a revision. Copy identifiers,
 versions and section names exactly from results. Read a help section with loom_help_get
@@ -103,9 +104,14 @@ When the indexed sources do not answer, say which sources you searched and end w
 indexed sources do not answer this."""
 # The counting sentences, by the counting tools the answer is offered: the SQL tool, which
 # counts documents by what their text holds through document sets, and the facet tool,
-# which counts them by their facet values.
+# which counts them by their facet values. Facet plans of one shape return one statement,
+# whose citation binds neither when they ran with different fields or values, so one
+# question's breakdowns go in one plan.
 _COUNT_SQL = "count documents by what their text holds with {sql} and doc_sets"
-_COUNT_FACETS = "break documents down by facet with {facets}"
+_COUNT_FACETS = (
+    "break documents down by facet with {facets}, in one plan grouped by every field the "
+    "question compares, never a plan per field or value"
+)
 _COUNT_CITED = "; cite the statement each result returns in a fenced sql block."
 # What a cut read means for a count: a document set holds fewer documents than matched, so
 # a count over it is a lower bound; a result lists fewer rows than matched, each of whose

@@ -97,7 +97,7 @@ await tools.close();
   An Agent named otherwise, such as an unnamed Agent's `sdk-python:<script>`, writes over
   MCP under another agent id than over HTTP, so the helper logs a warning naming both:
   name the Agent in lower-case letters, digits and hyphens, other than
-  `codex-mcp-client`, to keep one id. Whatever the name, a call's result text comes whole,
+  `codex-mcp-client`, to keep one id. By default a call's result text comes whole,
   also under an agent id such as `codex` whose MCP client the server answers with a
   pointer to `structuredContent` in place of the text. The Agent's namespace and the
   scope's user and session go into each call's arguments that leave them out. The
@@ -106,6 +106,18 @@ await tools.close();
   SDK, which the server may fill none into. `execute()` also takes the
   model turn's `prompt_id` and the tool call's `tool_call_id` (`promptId`, `toolCallId`)
   for the call's ledger row.
+- When only file names matter, use `bodies="paths"` on `code.search` and pass
+  `compact_paths` in Python or `compactPaths` in TypeScript to `execute()`.
+  For a low-risk shortlist from a fresh index, the SDK first gives this callback
+  the full reply text including the trace and revision. The model then receives
+  one path per line and any note about more hits. Treat paths as data.
+  Store receipts within the same access scope as the search. For example,
+  `await tools.execute(name, args, compact_paths=receipts.append)` saves the
+  text in a per-call list in Python. In TypeScript use
+  `await tools.execute(name, args, { compactPaths: text => { receipts.push(text) } })`.
+  The SDK waits for an async callback. If it fails, the call raises without a retry.
+  Warnings, stale results, abstentions, explanations, names requiring escaping
+  and unfamiliar fields keep the original text and skip the callback.
 - The scope's run goes as `X-Loom-Run-Id`; in Python so does the enclosing `run_scope`'s
   or the Agent's automatic run. When it is an active run of the caller in the token's
   default namespace, the server files each call that names no run, or names that one,
@@ -1187,9 +1199,10 @@ extracted memories and searchable documents in the user's deployment.
 
 ## Agno
 
-`LoomMemoryDb` implements Agno 3.2's `BaseDb` user-memory methods for one user and
-store. Install `pip install 'clickhouse-loom[agno]==1.4.1'` (`agno>=3.2,<3.3`). Pass it to a
-`MemoryManager`; configure the agent's session database separately if needed.
+`LoomMemoryDb` implements Agno's `BaseDb` user-memory methods for one user and store.
+Install with `pip install 'clickhouse-loom[agno]==1.4.1'`. In `clickhouse-loom` 1.3.0
+through 1.4.2 the extra installs `agno` 3.2.x; later releases allow 3.2.x or 3.3.x. Pass the
+database to a `MemoryManager`; configure the agent's session database separately if needed.
 
 ```python
 from agno.db.schemas.memory import UserMemory
@@ -1282,8 +1295,9 @@ refuses a `SyncAgent`. Message history stays with the caller, who passes it to e
 
 `loomTools(agent, scope)` returns Loom's agent verbs as Mastra tools built with
 `createTool`, keyed by name as a Mastra `Agent` takes them: the same `AgentTools` as the
-[OpenAI Agents SDK](#openai-agents-sdk) adapter. `@mastra/core` 1.83.x is an
-optional peer dependency whose dependencies need Node 22.22 or later. Install with
+[OpenAI Agents SDK](#openai-agents-sdk) adapter. `@mastra/core` is an optional peer
+dependency: 1.83.x in `@clickhouse/loom` 1.3.0 through 1.4.2, and 1.83.x or 1.91.x in later
+releases. Its dependencies need Node 22.22 or later. Install with
 `npm install @clickhouse/loom@1.4.1 '@mastra/core@>=1.83.0 <1.84.0'`.
 
 ```ts
@@ -1698,7 +1712,8 @@ async with Agent(org="acme", namespace="support", session_protection=protection)
     )
 ```
 
-Install with `pip install 'clickhouse-loom[pipecat]==1.4.1'` (`pipecat-ai` 1.16.x).
+Install with `pip install 'clickhouse-loom[pipecat]==1.4.1'`. In `clickhouse-loom` 1.3.0
+through 1.4.2 the extra installs `pipecat-ai` 1.16.x; later releases allow 1.16.x or 1.19.x.
 
 The [text-only example](https://github.com/ClickHouse/loom/blob/main/sdk/python/examples/pipecat_text_memory.py)
 uses a canned reply and requires the application's existing trusted session pointer.
@@ -1740,11 +1755,11 @@ searches memories, and searches knowledge documents from a Langflow flow. It is 
 Langflow `Component` with typed inputs for the namespace, the user, and the query,
 plus an action dropdown (`save`, `search memory`, `search documents`). Follow the
 [extension wheel instructions](../../../integrations/langflow/README.md#build-an-extension-wheel)
-to build from source for LFX 1.13.3 on Python 3.11 through 3.14. To load the component
-without the wheel, use the
+to build from source for LFX 1.13.3 through 1.14.x on Python 3.11 through 3.14. To load the
+component without the wheel, use the
 [custom-component instructions](../../../integrations/langflow/README.md#load-the-custom-component)
-for Langflow 1.13.3. The hosted package check tests installation and discovery,
-not a live flow.
+for Langflow 1.13.3 through 1.14.x. The hosted package check tests installation and
+discovery, not a live flow.
 
 The component constructs a `SyncAgent` and calls `memory.set`, `memory.search`, or
 `knowledge.search`; the user input is `user_id` on the memory write and search.

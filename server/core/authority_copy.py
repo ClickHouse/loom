@@ -178,8 +178,10 @@ TABLE_CLASSES: Mapping[str, str] = {
     "label_removals": "empty by design",
     "label_item_sets": "empty by design",
     "run_reads": "empty by design",
+    "run_read_items": "empty by design",
     "authority_mover_scopes": "mover state",
     "authority_mover_copy": "mover state",
+    "absorb_copies": "empty by design",
 }
 
 # The tables a scope's copy replaces and an erasure, a redaction or a privacy purge removes

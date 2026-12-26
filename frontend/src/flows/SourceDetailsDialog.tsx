@@ -13,6 +13,7 @@ import {
   letInConfirm,
   letInLabel,
   SIGN_IN_TO_EXCLUDE,
+  takesUnfurl,
   waitingChannels,
   type ExtractorListing,
   type KnowledgeSourceChannel,
@@ -43,6 +44,7 @@ const SourcePrivacyDialog = lazy(() =>
   import("./SourcePrivacyDialog").then((m) => ({ default: m.SourcePrivacyDialog })),
 );
 const SourceCardDialog = lazy(() => import("./SourceCardDialog").then((m) => ({ default: m.SourceCardDialog })));
+const UnfurlLinksDialog = lazy(() => import("./UnfurlLinksDialog").then((m) => ({ default: m.UnfurlLinksDialog })));
 
 /** A button's key among the dialog's exclusion buttons: what it does and to which address. */
 function buttonKey(action: ExclusionAction, uri: string): string {
@@ -129,6 +131,7 @@ export function SourceDetailsDialog({
   const [nonce, setNonce] = useState(0);
   const [privacyOpen, setPrivacyOpen] = useState(false);
   const [cardOpen, setCardOpen] = useState(false);
+  const [unfurlOpen, setUnfurlOpen] = useState(false);
   // Open the rule: Privacy and retention… opens at that rule's Remove…; Open the setting
   // at a Slack source's opt-out reaction.
   const [privacyAt, setPrivacyAt] = useState<{ rule: string } | { setting: "optout_reaction" } | undefined>(undefined);
@@ -324,6 +327,7 @@ export function SourceDetailsDialog({
                     exclusions && caller.admin ? (uri, title) => changeButton("exclude", uri, title) : undefined
                   }
                   onEditCard={caller.admin ? () => setCardOpen(true) : undefined}
+                  onEditUnfurl={caller.admin && takesUnfurl(detail) ? () => setUnfurlOpen(true) : undefined}
                   onShowDocuments={
                     onShowDocuments
                       ? () => {
@@ -451,6 +455,23 @@ export function SourceDetailsDialog({
               onChanged();
             }}
             onClose={() => setCardOpen(false)}
+          />
+        </Suspense>
+      )}
+      {unfurlOpen && detail && (
+        <Suspense fallback={null}>
+          <UnfurlLinksDialog
+            org={org}
+            namespace={namespace}
+            name={name}
+            stored={detail.unfurl?.stored ?? null}
+            limits={detail.unfurl?.limits ?? null}
+            layer="confirm"
+            onSaved={() => {
+              setNonce((n) => n + 1);
+              onChanged();
+            }}
+            onClose={() => setUnfurlOpen(false)}
           />
         </Suspense>
       )}

@@ -412,8 +412,9 @@ token minted again
 listing, a fetch, or a removal or move check, to the turn's share of the worker
 connection's upstream budget, which Loom answers with the turn's exchanges
 ([remote holders](upstream-budgets.md#remote-holders)). A mapped reader awaits the share
-before each call of a step after its first, a listing level's page or a follow-up, so
-the share counts every call it sends. Any other step counts once: a sitemap fetch that
+before each call of a step after its first, a listing level's page or a follow-up, and
+before every call of its removal check, which the turn takes no step for, so the share
+counts every call it sends. Any other step counts once: a sitemap fetch that
 reads a page's Markdown source and then the page sends the rest at the reader's own
 pace. A rate limit of the upstream ends the turn, and its last commit carries the
 upstream's answer to Loom as a status and its rate-limit headers alone.
@@ -508,6 +509,18 @@ names and turns those took out. A commit that reports a document gone asks an op
 transcription of it to stop. While the source is paused or its environment tier holds
 it, its open transcriptions wait (`source_busy`) and read and write nothing. A worker
 that does not see the word sends text alone, which every server takes.
+
+**Files in a bucket.** The `table` reader with `body_format: object` sends originals: each
+row names a file in an S3-compatible bucket by its key, media type, size and SHA-256
+([a manifest of bucket objects](../guides/document-worker-as-a-service.md#a-manifest-of-bucket-objects)).
+The worker alone holds the bucket's credential, in a file the profile names by its path;
+the server never contacts a bucket and never receives the credential, only the bytes the
+worker uploads under its claim. The worker reads an object only after a put answered
+`upload_required`, from a bucket and under a prefix the approved profile lists, and
+checks the bytes against the row's size and SHA-256 as they pass, so the server stores
+nothing of a file that is not the row's. A server whose claim names no `originals`, such
+as one a release behind, gets no original: the worker counts each object row
+`withheld_n1` and sends nothing of it.
 
 **Turns at once.** The worker runs `turn_concurrency` lanes (1 to 16, 1 by default),
 each one turn at a time, in one process that shares the client, the profiles and their
@@ -637,14 +650,14 @@ only whole: a reason that does not fit the status, a parameter outside `param_in
 a wait outside `rate_limited`, rows outside `ok`, a row whose cells do not match the
 columns, a key it does not know or another request's id is `denied`.
 
-| Status         | Reason            | Meaning                                                                                                                   |
-| -------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `ok`           | none              | The rows, at most the operation's `max_rows`, `truncated` when a row or a long cell was left out                          |
-| `cut_off`      | `bytes`           | The upstream's answer passed the operation's `max_result_bytes`, or a tool call's answers passed the read slot's share    |
-| `refused`      | `mapping_changed` | The profile holds the operation under another definition, or the server advertises its tool otherwise; nothing was called |
-| `refused`      | `param_invalid`   | A parameter the schema refuses, named when it is 64 characters or fewer; nothing was sent                                 |
-| `rate_limited` | none              | The upstream asked for a wait: `retry_after_s` when it named one, its rate headers in `rate`                              |
-| `unavailable`  | `upstream_error`  | The upstream failed, redirected or answered what the operation cannot read                                                |
+| Status         | Reason            | Meaning                                                                                                                                                                  |
+| -------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `ok`           | none              | The rows, at most the operation's `max_rows`, `truncated` when a row or a long cell was left out                                                                         |
+| `cut_off`      | `bytes`           | The upstream's answer passed the operation's `max_result_bytes`, or a tool call's answers passed the read slot's share                                                   |
+| `refused`      | `mapping_changed` | The profile holds the operation under another definition, or the server advertises its tool otherwise; nothing was called                                                |
+| `refused`      | `param_invalid`   | A parameter the schema refuses, named when it is 64 characters or fewer, or a path and query past 2,048 characters once percent-encoded, named by none; nothing was sent |
+| `rate_limited` | none              | The upstream asked for a wait: `retry_after_s` when it named one, its rate headers in `rate`                                                                             |
+| `unavailable`  | `upstream_error`  | The upstream failed, redirected or answered what the operation cannot read                                                                                               |
 
 The worker's own refusals keep the channel's words: `denied` for a grant, profile,
 organization, operation, mode or record it does not serve, and for the upstream's `403`,

@@ -126,6 +126,9 @@ jobs:
           python scripts/codegen/sdk_py_gen.py --check
           python scripts/codegen/sdk_py_client_gen.py --check
           python scripts/codegen/sdk_py_admin_gen.py --check
+      # The SDKs that map refusal reasons read these vectors in their tests.
+      - name: generated sdk/testdata/refusal_vectors.json is current
+        run: python scripts/codegen/refusal_vectors.py --check
       # The SDK's copy of the section split, by which `loom docs stale` hashes a
       # checkout's section as the server does, is the server module byte for byte.
       - name: generated loom/_section_split.py is current
@@ -1144,8 +1147,9 @@ jobs:
     runs-on: ubuntu-latest
     # A numbered part's files weigh about 32 minutes in tests/shard_weights.json, before
     # the setup, in part 1 the native client steps and in part 2 the governance outbox's
-    # run with originals in the bucket; a part runs up to a quarter over its weight.
-    timeout-minutes: 45
+    # run with originals in the bucket; a part runs up to a quarter over its weight. The
+    # isolation part runs its named files against its servers in turn, about 50 minutes.
+    timeout-minutes: ${{ matrix.part == 'isolation' && 60 || 45 }}
     strategy:
       fail-fast: false
       matrix:
@@ -1191,6 +1195,9 @@ jobs:
       # The read parity test registers a live source on this job's ClickHouse, on the
       # loopback address (tests/integration/test_read_op_parity.py).
       LOOM_LIVE_PRIVATE_HOSTS: "127.0.0.1"
+      # The unfurl tests quote pages a host on the loopback address serves over http
+      # (tests/fixtures/unfurl_host.py).
+      LOOM_KNOWLEDGE_UNFURL_PRIVATE_HOSTS: "127.0.0.1"
       # A pure web replica: tests that exercise a worker call its `run_pass`
       # in-process against their own namespace. A live supervisor's workers
       # have no namespace filter and would drain those tests' rows.
@@ -1264,6 +1271,7 @@ jobs:
           pytest -q
           tests/integration/test_provider_empty_twins_live_ch.py
           tests/integration/test_provider_coordination_live_ch.py
+          tests/integration/test_provider_copy_twin_live_ch.py
           tests/integration/test_provider_cleanup_live_ch.py
           tests/integration/test_provider_index_live_ch.py
           tests/integration/test_provider_inventory_live_ch.py
@@ -1521,7 +1529,7 @@ jobs:
           LOOM_BASE_URL: http://localhost:7778
           LOOM_CH_ANALYSIS_PROBE_INTERVAL_S: "10"
           # This server's assistant answers with its offline provider (set where it
-          # boots), so the test that asks it a question runs.
+          # boots), so the tests that ask it a question run.
           LOOM_TEST_ASSISTANT_OFFLINE: "1"
         run: >-
           pytest -q
@@ -1532,6 +1540,11 @@ jobs:
           tests/integration/test_assistant_refusals.py
           tests/integration/test_assistant_options.py
           tests/integration/test_assistant_turn_keys.py
+          tests/integration/test_assistant_answer_set.py
+          tests/integration/test_assistant_sink.py
+          tests/integration/test_assistant_live.py
+          tests/integration/test_answer_feedback.py
+          tests/integration/test_answer_defaults.py
           tests/integration/test_analysis_isolation.py
           tests/integration/test_write_labels_http.py
           tests/integration/test_label_shadow_reads.py
@@ -1564,6 +1577,10 @@ jobs:
           tests/integration/test_per_item_reads.py
           tests/integration/test_permission_bound_cap.py::test_a_namespace_admin_cannot_raise_the_cap
           tests/integration/test_result_audience_labels.py
+          tests/integration/test_read_labels.py
+          tests/integration/test_audience_reads.py
+          tests/integration/test_audience_leakage.py
+          tests/integration/test_audience_surfaces.py
           tests/integration/test_public_grant.py
           tests/integration/test_ops_incidents.py
           tests/integration/test_knowledge_suites.py
@@ -1581,6 +1598,7 @@ jobs:
           tests/integration/test_copy_rule_runs_worker.py
           tests/integration/test_instructions.py
           tests/integration/test_new_op_roles.py
+          tests/integration/test_deployment_status_reach.py
           tests/integration/test_cost_summary.py::test_by_model_org_wide_reads_only_the_tokens_namespaces
           tests/integration/test_egress_allowlist.py
           tests/integration/test_cost_measures.py::test_a_token_of_another_namespace_or_org_reads_no_measure_of_team_a
@@ -1629,9 +1647,13 @@ jobs:
           tests/integration/test_assigned_mirror_source.py::test_a_groups_only_list_admits_nobody
           tests/integration/test_assigned_mirror_source.py::test_a_widened_list_admits_the_reader_it_adds
           tests/integration/test_table_contract.py::test_a_per_document_row_is_read_only_by_whom_its_fresh_list_names
+          tests/integration/test_worker_manifest_objects.py::test_a_manifest_row_whose_list_is_stale_is_read_from_no_bucket
           tests/integration/test_access_explain.py
           tests/integration/test_library_sources_surfaces.py
           tests/integration/test_discoverability.py
+          tests/integration/test_audience_leakage.py::test_a_mirrored_copy_never_reaches_another_persons_audience
+          tests/integration/test_audience_leakage.py::test_a_mirrored_card_is_absent_for_the_public
+          tests/integration/test_audience_leakage.py::test_a_mirrored_copy_is_not_counted_for_another_persons_audience
       # The usage meter's billing cases include a POLICY_FORBIDDEN refusal, so they run
       # against a server that enforces the history policy (`policy_mode` is read at boot),
       # and so do the history policy's cases of an update by id, of a cap by agent, of a
@@ -1720,6 +1742,7 @@ jobs:
       LOOM_MEMORY_WEBHOOK_PRIVATE_HOSTS: "127.0.0.1"
       LOOM_MEMORY_WEBHOOK_REFRESH_SECONDS: "1"
       LOOM_LIVE_PRIVATE_HOSTS: "127.0.0.1"
+      LOOM_KNOWLEDGE_UNFURL_PRIVATE_HOSTS: "127.0.0.1"
       LOOM_BACKGROUND_WORKERS: "off"
       LOOM_INSTANCE_LABEL: "ci:integration"
       LOOM_CODE_ORG: ci
@@ -2047,6 +2070,7 @@ jobs:
           tests/integration/test_service_accounts_pg.py
           tests/integration/test_bot_flags.py
           tests/integration/test_run_reads_pg.py
+          tests/integration/test_run_read_items_pg.py
           tests/integration/test_label_sets_pg.py
           tests/integration/test_namespace_invites_pg.py
           tests/integration/test_revocations_oauth_state_pg.py
@@ -2059,6 +2083,7 @@ jobs:
           tests/integration/test_collection_settings_census.py::test_a_registration_postgres_refuses_leaves_label_person_writes_off
           tests/integration/test_org_identity_ch.py::test_under_the_postgres_authority_a_turn_and_a_removal_run_on_its_rows
           tests/integration/test_org_identity_ch.py::test_under_postgres_a_retirement_leaves_an_alias_rewritten_since_its_pick
+          tests/integration/test_mail_guard_probes.py::test_under_the_postgres_authority_each_person_store_is_read_on_its_head
           tests/integration/test_grant_cache_spellings.py
           tests/integration/test_grants_resolve.py
           tests/integration/test_grant_field_classes.py
@@ -2309,6 +2334,7 @@ jobs:
           tests/integration/test_namespace_registry_columns.py
           tests/integration/test_namespace_grants_head_pg.py
           tests/integration/test_grant_expiry.py
+          tests/integration/test_org_admin_administers_access.py
           tests/integration/test_groups_collections_head_pg.py
           tests/integration/test_runtime_overrides_head_pg.py
           tests/integration/test_provider_configuration_head_pg.py
@@ -2352,6 +2378,9 @@ jobs:
           tests/integration/test_conversation_states_pg.py
           tests/integration/test_shared_heads_pg.py
           tests/integration/test_knowledge_sources_pg.py
+          tests/integration/test_absorb_sealed_pg.py
+          tests/integration/test_move_pg.py
+          tests/integration/test_authority_switch_pg.py
           tests/integration/test_conversation_saved_messages_live_ch.py
           tests/integration/test_conversation_unsave_message_live_ch.py
           tests/integration/test_knowledge_source_lists_pg.py
@@ -2437,6 +2466,7 @@ jobs:
           tests/integration/test_ivf_method.py
           tests/integration/test_erasure_chunk_vectors.py
           tests/integration/test_chunk_ivf_rows.py
+          tests/integration/test_chunk_vector_writes.py
           tests/integration/test_chunk_terms_worker_ch.py
           tests/integration/test_instance_transfers_pg.py
           tests/integration/test_instance_export_shadows_pg.py
@@ -2783,6 +2813,9 @@ jobs:
       LOOM_LATENCY_BUDGET_MULTIPLIER: "10"
       LOOM_BACKGROUND_WORKERS: "off"
       LOOM_INSTANCE_LABEL: "ci:tenant-isolation"
+      # The leakage file's unfurl case quotes a page a host on the loopback address serves
+      # over http (tests/fixtures/unfurl_host.py).
+      LOOM_KNOWLEDGE_UNFURL_PRIVATE_HOSTS: "127.0.0.1"
       # The assistant on its offline provider, which calls no model.
       LOOM_ASSISTANT_ENABLED: "true"
       LOOM_ASSISTANT_PROVIDER: fake
@@ -2948,6 +2981,61 @@ jobs:
       # on an empty ClickHouse or that head migrates a schema the published build created.
       - name: Published build event-view compatibility
         run: python scripts/gates/mixed_version.py --require --base v1.5.0 --schema-from-head
+
+  # The upgrade from the newest release, every move up the deployment ladder, and team
+  # deployments absorbed into a central one of each shape, the same data read back after each
+  # (scripts/gates/deployment_moves.py). The release runs on the ClickHouse its chart pins;
+  # the moves' targets on the resolved release. One job a stage: each starts its own
+  # deployments, and together they outrun one job's limit.
+  deployment-moves:
+    needs: [validate-ref, clickhouse]
+    name: deployment moves (${{ matrix.stage }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        stage: [ladder, lite, consolidate, consolidate-pg]
+    env:
+      LOOM_CLICKHOUSE_IMAGE: ${{ needs.clickhouse.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the release tags
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: python
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: false
+      - name: Install Loom from uv.lock (dev, code extras)
+        env:
+          PYTHON_PATH: ${{ steps.python.outputs.python-path }}
+        run: |
+          uv sync --locked --python "${PYTHON_PATH}" --extra dev --extra code
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      # Only the lite stage opens chDB.
+      - name: Install the newest engine Lite takes
+        if: matrix.stage == 'lite'
+        run: |
+          engine=$(sed -n 's/^ *"\(chdb-core>=[^"]*\)".*/\1/p' lite/pyproject.toml)
+          uv pip install --python "$PWD/.venv/bin/python" "$engine"
+      # The ladder's moves each carry 3000 memories and 200000 agent events.
+      - name: The ${{ matrix.stage }} stage
+        env:
+          STAGE: ${{ matrix.stage }}
+        run: >-
+          python scripts/gates/deployment_moves.py --require --bulk 200000
+          --work "$RUNNER_TEMP/moves" --stage "$STAGE"
+      - name: Upload the logs on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: deployment-moves-logs-${{ matrix.stage }}
+          path: ${{ runner.temp }}/moves/*.log
 
   sdk-rust:
     needs: validate-ref
@@ -3131,8 +3219,9 @@ jobs:
           npm run type-check
           npx vitest run src/integrations/openai-agents.test.ts
           npx vitest run --config vitest.dist.config.ts test/package/exports.test.ts
-      # ADK's dependencies need Node 22.17, above the floor the steps above end on, so the
-      # 2.7 band runs last, on the development runtime, against the same source.
+      # The ADK and Mastra bands' dependencies need Node 22.17 and 22.22, above the floor
+      # the steps above end on, so those bands run last, on the development runtime, against
+      # the same source.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
@@ -3145,6 +3234,17 @@ jobs:
           ln -s "$GITHUB_WORKSPACE/.github/google-adk-2.7/node_modules/@google/adk" node_modules/@google/adk
           npm run type-check
           npx vitest run src/integrations/google-adk.test.ts
+      # The locked dev dependency qualifies the @mastra/core peer's 1.83 band; this
+      # qualifies the 1.91 band with the same locked @mastra/memory the guide pins.
+      - name: Mastra adapter with @mastra/core 1.91
+        working-directory: sdk/typescript
+        run: |
+          npm ci --prefix ../../.github/mastra-1.91 --ignore-scripts --no-audit --no-fund
+          rm -r node_modules/@mastra/core
+          ln -s "$GITHUB_WORKSPACE/.github/mastra-1.91/node_modules/@mastra/core" node_modules/@mastra/core
+          npm run type-check
+          npx vitest run src/integrations/mastra.test.ts src/integrations/mastra-memory.test.ts
+          npx vitest run --config vitest.dist.config.ts test/package/exports.test.ts
 
   sdk-python-adapters:
     needs: validate-ref
@@ -3228,13 +3328,18 @@ jobs:
 
   langflow-extension:
     needs: validate-ref
-    name: Langflow extension wheel (py ${{ matrix.python }})
+    name: Langflow extension wheel (py ${{ matrix.python }}, LFX ${{ matrix.lfx }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # Both ends of the allowed range: its lowest LFX and a release of its newest minor.
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.11", "3.12"]
+        include:
+          - python: "3.11"
+            lfx: "1.13.3"
+          - python: "3.12"
+            lfx: "1.14.1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -3253,15 +3358,17 @@ jobs:
           tar -xzf "$RUNNER_TEMP"/langflow-extension-dist/*.tar.gz -C "$RUNNER_TEMP/langflow-sdist"
           uv build "$RUNNER_TEMP"/langflow-sdist/* --wheel --out-dir "$RUNNER_TEMP/langflow-rebuilt-dist"
       - name: Install and discover the extension outside the checkout
+        env:
+          LFX_VERSION: ${{ matrix.lfx }}
         run: |
           uv venv --python "$(command -v python)" "$RUNNER_TEMP/langflow-extension-venv"
           uv pip install --python "$RUNNER_TEMP/langflow-extension-venv/bin/python" \
             "$RUNNER_TEMP"/langflow-sdk-dist/*.whl \
-            "$RUNNER_TEMP"/langflow-rebuilt-dist/*.whl "lfx==1.13.3"
+            "$RUNNER_TEMP"/langflow-rebuilt-dist/*.whl "lfx==$LFX_VERSION"
           uv pip check --python "$RUNNER_TEMP/langflow-extension-venv/bin/python"
           cd "$RUNNER_TEMP"
           env -u PYTHONPATH "$RUNNER_TEMP/langflow-extension-venv/bin/python" -I \
             "$GITHUB_WORKSPACE/scripts/gates/langflow_extension_smoke.py" \
             "$GITHUB_WORKSPACE" "$RUNNER_TEMP/langflow-extension-dist" \
             "$RUNNER_TEMP/langflow-rebuilt-dist" \
-            "$RUNNER_TEMP/langflow-sdk-dist"
+            "$RUNNER_TEMP/langflow-sdk-dist" "$LFX_VERSION"

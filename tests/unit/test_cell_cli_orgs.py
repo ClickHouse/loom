@@ -28,8 +28,10 @@ _CONNECTS = {
     "_connected",
 }
 # `.connect()` receivers that are not the deployment's ClickHouse writer: the setup
-# command's own admin client and SQLite files an importer reads.
-_OTHER_CLIENTS = {"preflight", "sqlite3"}
+# command's own admin client, SQLite files an importer reads, and a deployment move's or an
+# absorb's clients on the source and target stores it copies between (`move_ch.connect`,
+# and `asyncpg` in `move_pg.connect` on the two Postgres DSNs, which an absorb calls).
+_OTHER_CLIENTS = {"preflight", "sqlite3", "move_ch", "asyncpg", "move_pg"}
 
 
 @pytest.fixture(autouse=True)
@@ -896,12 +898,46 @@ def test_a_cell_the_transports_would_close_refuses_the_command(
     never.assert_not_called()
 
 
-def test_an_unread_tenancy_refuses_with_its_message(monkeypatch: pytest.MonkeyPatch) -> None:
+def _grant_denied() -> Exception:
+    denied = Exception("permission denied for table tenancy")
+    denied.sqlstate = "42501"  # type: ignore[attr-defined]
+    return denied
+
+
+_UNANSWERED_OR_DENIED = pytest.mark.parametrize(
+    ("error", "retried"),
+    [(OSError("connection refused"), True), (_grant_denied(), False)],
+    ids=["unanswered", "denied"],
+)
+
+
+@_UNANSWERED_OR_DENIED
+def test_an_unread_tenancy_asks_for_a_later_run_only_when_postgres_did_not_answer(
+    monkeypatch: pytest.MonkeyPatch, error: Exception, retried: bool
+) -> None:
+    """`ensure_held` raises its 503 from the read that failed: a Postgres that did not
+    answer is `CellStateUnanswered`, which `loom code ship` retries; a missing grant
+    refuses."""
     _serving_cell(monkeypatch)
-    down = errors.BackendUnavailableError("this cell cannot tell whether it holds org 'acme'")
+    down = tenancy._unread("acme", error)
+    down.__cause__ = error  # as `ensure_held` raises it
     monkeypatch.setattr(tenancy, "ensure_held", AsyncMock(side_effect=down))
-    with pytest.raises(_ch.OrgNotHeld, match="cannot tell whether it holds org 'acme'"):
+    with pytest.raises(_ch.OrgNotHeld, match="cannot tell whether it holds org 'acme'") as e:
         asyncio.run(_ch.check_orgs(["acme"]))
+    assert isinstance(e.value, _ch.CellStateUnanswered) is retried
+    assert str(e.value).startswith("refusing: ") is not retried
+
+
+@_UNANSWERED_OR_DENIED
+def test_a_cell_whose_deployment_id_is_unread_asks_for_a_later_run_only_on_an_outage(
+    monkeypatch: pytest.MonkeyPatch, error: Exception, retried: bool
+) -> None:
+    monkeypatch.setattr(settings, "cell", "eu-1")
+    monkeypatch.setattr(pg_profile, "deployment_id", AsyncMock(side_effect=error))
+    with pytest.raises(_ch.OrgNotHeld, match="this cell's Postgres could not be read") as e:
+        asyncio.run(_ch.check_orgs(["acme"]))
+    assert isinstance(e.value, _ch.CellStateUnanswered) is retried
+    assert str(e.value).startswith("refusing: ") is not retried
 
 
 def test_a_cli_counts_the_code_orgs_as_its_server_does(monkeypatch: pytest.MonkeyPatch) -> None:

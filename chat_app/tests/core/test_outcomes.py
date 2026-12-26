@@ -26,12 +26,14 @@ ROWS: list[dict[str, Any]] = json.loads(
     (Path(__file__).parents[1] / "fixtures" / "outcomes.json").read_text(encoding="utf-8")
 )
 # The answers the app acts on itself: the two to a turn key another request holds, no
-# room for the answer, and a person Loom refuses to act for.
+# room for the answer or an audience not every Loom replica reads yet, and a person
+# Loom refuses to act for.
 OWN = {
     ("ANSWER_ALREADY_STARTED", "running"),
     ("ANSWER_ALREADY_STARTED", "completed"),
     ("OVERLOADED", ""),
     ("OVERLOADED", "answer_slots"),
+    ("OVERLOADED", "rollout_incomplete"),
     ("AUTH_INSUFFICIENT", "subject_refused"),
 }
 PROBES = (
@@ -112,7 +114,14 @@ async def test_an_error_posts_loom_s_next_step_and_nothing_else_of_it(
     assert misconfigured == want
 
 
-@pytest.mark.parametrize(("reason", "kept"), [("answer_slots", "answer_slots"), ("", "overloaded")])
+@pytest.mark.parametrize(
+    ("reason", "kept"),
+    [
+        ("answer_slots", "answer_slots"),
+        ("rollout_incomplete", "rollout_incomplete"),
+        ("", "overloaded"),
+    ],
+)
 async def test_no_room_in_loom_waits_again_with_the_attempt_not_counted_and_no_post(
     store: Store,
     backend: Backend,
@@ -129,7 +138,7 @@ async def test_no_room_in_loom_waits_again_with_the_attempt_not_counted_and_no_p
     await both_passes(store, runner)
     waiting = await turn(store, tid)
     assert (waiting.state, waiting.reason, waiting.attempts) == ("admitted", kept, 0)
-    assert platform.posts == []
+    assert [p.payload.entry for p in platform.posts] == ["progress"]  # it waits with the turn
     # Loom named a wait: the turn is not due before it.
     assert await store.pick(runner.holder, TTL) is None
     del fake_loom.errors[QUESTION]
@@ -187,7 +196,7 @@ async def test_a_misconfigured_turn_counts_once_however_many_attempts_its_note_t
     failures = [PlatformError("internal_error", retryable=True)]
 
     async def flaky(*args: Any, **kwargs: Any) -> Any:
-        if failures:
+        if failures and kwargs["metadata"]["part"] != "progress":
             raise failures.pop()
         return await post(*args, **kwargs)
 
@@ -233,7 +242,7 @@ async def test_a_running_turn_key_is_asked_again_with_no_post(
     await both_passes(store, make_runner())
     waiting = await turn(store, tid)
     assert (waiting.state, waiting.reason) == ("stored", "running")
-    assert platform.posts == []
+    assert [p.payload.entry for p in platform.posts] == ["progress"]  # it waits with the turn
 
 
 async def test_a_cut_stream_is_asked_again_until_the_turn_is_dead(
@@ -256,17 +265,43 @@ async def test_a_cut_stream_is_asked_again_until_the_turn_is_dead(
     assert len(fake_loom.requests) == 2 and platform.posts == []
 
 
-async def test_an_empty_answer_posts_the_fixed_sentence(
-    store: Store, platform: MemoryPlatform, fake_loom: FakeLoom, make_runner: Callable[..., Runner]
+# The fixture's one citation, which a case may leave unverified.
+MARKER = "[doc:handbook/deploys.md § Deploys > Freeze]"
+
+
+@pytest.mark.parametrize(
+    ("text", "verified"),
+    [
+        (" ", True),
+        # A link reference definition alone shows nothing.
+        ("[freeze]: https://wiki.example.com/handbook/deploys", True),
+        # So does a marker Loom could not verify, which is removed.
+        (MARKER, False),
+    ],
+    ids=["blank", "link_definition", "unverified_marker"],
+)
+async def test_an_answer_with_nothing_to_show_posts_the_fixed_sentence(
+    store: Store,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+    text: str,
+    verified: bool,
 ) -> None:
-    fake_loom.answers[QUESTION] = " "
+    fake_loom.answers[QUESTION] = text
+    for event in fake_loom.events:
+        if isinstance(event, dict) and event.get("object") == "loom.citations":
+            event["citations"] = [{**c, "verified": verified} for c in event["citations"]]
     tid = await put(store, platform)
     await both_passes(store, make_runner())
     failed = await turn(store, tid)
     assert (failed.state, failed.outcome, failed.reason) == ("failed", "error", "empty_answer")
     [note] = platform.posts
     assert note.payload == inventory.render(
-        platform, "unavailable", {"request_id": failed.request_id}
+        platform, "empty_answer", {"request_id": failed.request_id}
+    )
+    assert note.text == (
+        f"The assistant returned no answer; try again in a minute. Request {failed.request_id}."
     )
 
 

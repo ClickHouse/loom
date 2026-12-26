@@ -37,8 +37,10 @@ from server.memory.app import labels, suite_holds
 from server.memory.domain import protection
 from server.memory.domain.delete_marks import copied_trace, set_aside_marked
 from server.memory.domain.labels import LabelSet
+from server.memory.domain.proposal_review import other_name
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.refused_rows import RefusedRows
+from server.memory.domain.review_policy import holds_fact
 from server.memory.store import pg_memory, protection_gate, refusals
 from server.memory.store.lifecycle import hear_new_rows
 from server.memory.store.rows import KeyInNamespace, identity_key, key_in_namespace
@@ -309,7 +311,7 @@ async def supersede_other_names(rows: Sequence[Mapping[str, Any]], *, ch: Any = 
         key = (str(r["org"]), naming.target_of(str(r["namespace"])), key_in_namespace(r))
         if key not in newest or int(r["version"]) > int(newest[key]["version"]):
             newest[key] = r
-    others = [(org, _other_name(str(r["namespace"])), *k) for (org, _, k), r in newest.items()]
+    others = [other_name(identity_key(r)) for r in newest.values()]
     heads = await store.memory_rows_by_identity_keys(others, ch=ch, sequential=True)
     left = [h for h in heads.values() if not protection.is_protected(h)]
     if not left:
@@ -318,13 +320,6 @@ async def supersede_other_names(rows: Sequence[Mapping[str, Any]], *, ch: Any = 
         left, trace=SUPERSEDED_TRACE, op="namespace.restore", superseded=True
     )
     return len(done)
-
-
-def _other_name(namespace: str) -> str:
-    """The name a key's other version lives under: a target's shadow, a shadow's target."""
-    if naming.is_shadow(namespace):
-        return naming.target_of(namespace)
-    return naming.shadow_of(namespace)
 
 
 async def without_erased(
@@ -346,15 +341,20 @@ async def without_protected[R: Mapping[str, Any]](
     rows: Sequence[R], *, ch: Any
 ) -> tuple[list[R], int]:
     """A restore's rows less those over a memory of its target only a person may change,
-    and how many it left out. A target whose rule does not judge the call, as one the
-    restore creates, reads no head."""
+    held under either of the key's names, and how many it left out. A target whose rule
+    does not judge the call, as one the restore creates, reads no head."""
     if not [t for t in protection_gate.asked(rows) if await protection_gate.of(*t, ch=ch)]:
         return list(rows), 0
+    own = [identity_key(r) for r in rows]
     heads = await store.memory_rows_by_identity_keys(
-        [identity_key(r) for r in rows], ch=ch, sequential=True
+        [*own, *map(other_name, own)], ch=ch, sequential=True
     )
-    protected = {k for k, head in heads.items() if protection.is_protected(head)}
-    kept = [r for r in rows if identity_key(r) not in protected]
+    kept = [
+        r
+        for r, k in zip(rows, own, strict=True)
+        if not protection.is_protected(head := heads.get(k))
+        and not (holds_fact(r) and protection.held_apart(head, heads.get(other_name(k))))
+    ]
     if left := len(rows) - len(kept):
         protection_gate.count_skipped("text", left)
     return kept, len(rows) - len(kept)

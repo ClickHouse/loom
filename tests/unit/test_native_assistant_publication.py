@@ -14,6 +14,7 @@ from starlette.responses import JSONResponse
 
 from server.assistant.api.models import AssistantCompletion, AssistantUsage
 from server.assistant.app import routes, runtime, tools
+from server.assistant.domain.answer_set import AnswerSet
 from server.core import request_tail
 from server.operations.base import Role
 from server.settings import settings
@@ -87,7 +88,9 @@ def publication(monkeypatch):
     async def end_turn():
         return None
 
-    ticket = SimpleNamespace(mirrored=True, release=lambda: None, end_turn=end_turn)
+    ticket = SimpleNamespace(
+        mirrored=True, release=lambda: None, end_turn=end_turn, answer_set=AnswerSet("n", ("n",))
+    )
 
     async def admitted(*args, **kwargs):
         return ticket
@@ -122,7 +125,7 @@ async def _whole_response(state, surface):
 
     messages = [{"role": "user", "content": "our policy"}]
     if surface == "chat":
-        answer = runtime.Answer(mirrored=True)
+        answer = runtime.Answer(state.ticket.answer_set, mirrored=True)
         held = SimpleNamespace(answer=answer, close=close, row=SimpleNamespace(request_id="r"))
         return await routes._whole(runtime.stream(state.ticket, messages, answer), held)
     answer = await runtime.ask(state.auth, "acme", "n", messages)
@@ -220,7 +223,7 @@ def test_stream_terminal_renews_nested_proofs_after_accounting(
 
     held = SimpleNamespace(
         ticket=state.ticket,
-        answer=runtime.Answer(mirrored=mirrored),
+        answer=runtime.Answer(state.ticket.answer_set, mirrored=mirrored),
         close=close,
         finished=False,
         row=SimpleNamespace(request_id="stream-publication"),
@@ -297,6 +300,7 @@ def test_stream_never_sends_private_content_after_source_proof_loss(publication,
         close=close,
         finished=False,
         row=SimpleNamespace(request_id="stream-source-proof"),
+        answer=SimpleNamespace(ignored_args=[]),
     )
 
     async def app(scope, receive, send):

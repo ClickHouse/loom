@@ -78,7 +78,8 @@ unpaced. A renewal the server does not answer, from a build without the op or ov
 rate limit, is a wait and never ends the turn.
 
 A reader whose own pace lets its next request start only past the turn's deadline
-(`sync_types.StepSpent`) ends the step at once: `_Turn._rest` says how the turn ends.
+(`sync_types.StepSpent`) ends the step at once: `_Turn._note_rest` and `_Turn._stalled`
+say how the turn ends.
 
 A reader whose upstream answers that an upstream admin turned its API off ends the turn
 `upstream_disabled`, with what the mapping says that admin does to turn it on again,
@@ -91,9 +92,9 @@ under its reason, which every commit of the turn carries once one failed
 meet, an upstream outage or a call past its deadline (`TRANSIENT`), costs its document
 too, and CONSECUTIVE_TRANSIENT_MAX of them in a row end the turn with the last one's
 code, the page they were on not committed. A page with such a failure keeps the cursor
-where it was, so the next turn lists the page again, as many turns in a row as the
-claim's `cursor_hold_left` allows; the last commit then says `held`. Past them the turn
-moves on and the document stays counted failed. The upstream's rate limit ends the turn
+where it was, so the next turn lists the page again, as many turns as the claim's
+`cursor_hold_left` allows; the last commit then says `held`. Past them the turn moves on
+and the document stays counted failed. The upstream's rate limit ends the turn
 at once at any call: the page it was on is not committed, so neither its removals nor
 its cursor are, and the last commit reports the limit.
 
@@ -169,6 +170,45 @@ by kind (`SyncDocument.dropped`). Each commit once the turn has counted one carr
 turn's total so far as `dropped_elements`. It needs no feature word: a server that does
 not read the field names it ignored, and the next commit to one that does carries the
 whole total.
+
+A document a reader fetched as a file in an object store (`SyncDocument.original`)
+reaches only a server whose claim answer lists `originals`; any other counts it
+`withheld_n1` and is sent nothing of it. Its first put names the file without its bytes,
+and the server answers whether it needs them: a copy read from the same bytes, a file
+still being transcribed and a format the deployment reads nothing of cost no read of the
+store. Only a put answered `upload_required` reads the file, and only when the turn has
+the time left to carry its size at ORIGINAL_MIN_BYTES_PER_S: the bytes stream from the
+reader to the server's upload, checked against the row's size and SHA-256 on the way,
+and a second put names the upload. A file's puts go alone, never in a batch, as each
+answer decides what the turn does next. A streamed upload is never sent twice in a
+turn. A file that is missing, refused or not as its row states is counted and sent
+again at the next listing that names it; none of these is an observation, so no failure
+of the store retires a copy. A read the store fails for now, an outage or a request past
+its own timeout (`TRANSIENT`), costs its row as such a fetch does, and
+CONSECUTIVE_TRANSIENT_MAX such reads in a row end the turn. Only a put that stored a
+copy, or that sent a file to its transcription, spends one of `documents_per_turn`: the
+next turn sends neither again. A server that cannot take a file for now, busy
+(`OVERLOADED`) or with no extractor answering a put of it (`extractor_unavailable`), ends
+the turn `internal` at its row, as a busy server ends a text put's: the cursor stays
+before the row, and the next turn, after the source's back-off, lists it again.
+
+In three cases a turn gives up a file it reached, and either ends at it or passes it
+(`_Turn._give_up`):
+
+- No time left for the file ends the turn `partial`; a passed file counts `too_large`.
+- A put that names the file's upload answered `extractor_unavailable`, as for a file the
+  extractor never finishes, ends the turn `internal`; a passed file counts `failed`.
+- A read the store refuses for its signature before it took any read the credential
+  signed, by serving it or by refusing it with a code other than the signing's, ends the
+  turn `reconnect_required`, as a wrong secret does; a passed file counts
+  `object_refused`. A store that writes a key's path otherwise than the signer refuses
+  that key alone, so only a key with a character other than letters, digits, `.`, `_`,
+  `-` and `/` is passed.
+
+Each document the turn fetched as a file counts once in `objects_audio`, `objects_video`
+or `objects_document`, by its media type. A row the reader refused to fetch, such as one
+outside the profile's buckets or with broken object columns, and a file withheld from
+the server are in none of them.
 """
 
 from __future__ import annotations
@@ -177,6 +217,7 @@ import asyncio
 import base64
 import contextlib
 import dataclasses
+import functools
 import gzip
 import hashlib
 import json
@@ -187,7 +228,7 @@ from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, NamedTuple
+from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, NamedTuple, get_args
 
 from . import field_profile
 from .budget import Pacer, Step
@@ -196,6 +237,7 @@ from .loom_client import (
     BATCH_TIMEOUT_S,
     DOCUMENT_AND_IDENTITY_TURNS,
     MAX_RATE_WAIT_S,
+    ORIGINAL_TIMEOUT_S,
     ClaimLost,
     LoomError,
     LoomOps,
@@ -207,6 +249,8 @@ from .page_step import PageStep
 from .sync_binding import ReadsIdentities, SyncBackend, SyncBinding
 from .sync_types import (
     ONE_DOCUMENT,
+    ORIGINAL_MIN_BYTES_PER_S,
+    ORIGINAL_RESERVE_S,
     CallsPerStep,
     ConfirmsAbsence,
     FollowsMoves,
@@ -215,19 +259,26 @@ from .sync_types import (
     IdentityReader,
     IdentityUser,
     Listed,
+    ObjectMismatch,
+    ObjectMissing,
+    ObjectRefused,
+    OriginalReader,
     Paced,
     Page,
     Profiled,
     ReaderCode,
     ReaderError,
+    ReadsMailboxes,
     RemovalNeedsProof,
     ReportsContract,
     ReportsOptions,
     RevisionCarriesAccess,
+    SignatureRefused,
     SourceReader,
     StepSpent,
     SyncAccess,
     SyncDocument,
+    Withheld,
 )
 
 if TYPE_CHECKING:
@@ -267,6 +318,8 @@ PUT_DATES = "put_dates"
 CONTRACT_DECLARED = "contract_declared"
 # The word that says the server stores a last commit's link pattern and its check.
 LINK_PATTERNS = "link_patterns"
+# The word that says a put takes a file uploaded under the turn's claim.
+ORIGINALS = "originals"
 # The access probe's three fields, as `qualify.canary` names them.
 _CANARY_FIELDS = ("document_id", "member", "group")
 # The word that says the server serves `knowledge.source.worker.put_batch`.
@@ -284,15 +337,18 @@ COMPLETE_ENUMERATION: Final[Word] = "complete_enumeration"
 
 # A failed document is counted under a reason, which a commit's `failed_reasons` names:
 # its fetch's code of ONE_DOCUMENT or TRANSIENT, FOLLOW_UP_FAILED, INVALID_TEXT or a
-# refusal of _ONE_PUT in lower case. The server takes a closed set of reasons and refuses
-# a commit that names another, so a reason added later is sent only to a server that
-# lists a `server_features` word for it, as UPSTREAM_DISABLED is for its error.
+# refusal of _ONE_PUT in lower case (FAILED_REASONS). The server takes a closed set of
+# reasons and refuses a commit that names another, so a reason added later is sent only
+# to a server that lists a `server_features` word for it, as UPSTREAM_DISABLED is for its
+# error. A file whose upload the server lost before the put that names it, and one
+# passed for a put no extractor answered (`_Turn._give_up`), count `failed` under no
+# reason: the set names none for either.
 
 # The codes of a fetch whose failure the next pass may not meet: the upstream fails or a
 # call passed its deadline. Each costs its document, as a code of ONE_DOCUMENT does.
 TRANSIENT: frozenset[ReaderCode] = frozenset({"upstream_unavailable", "timeout"})
 # not a setting: fetches in a row that fail with a code of TRANSIENT read as an outage of
-# the upstream, which ends the turn.
+# the upstream, which ends the turn, and so do such reads of files from their store.
 CONSECUTIVE_TRANSIENT_MAX = 3
 # The reason a document is counted `failed` under when a follow-up call of its fetch
 # failed.
@@ -305,6 +361,9 @@ _ASKS_REMOVED = frozenset({"protocol", "not_found"})
 # The word that says a commit takes the error `api_version_changed` and its
 # `observed_api_version`, and holds the source blocked with both versions shown.
 API_VERSION_HOLD = "api_version_hold"
+# The word that says the server decides a mail source's mailboxes from the evidence a
+# last commit carries.
+MAIL_SOURCES = "mail_sources"
 
 _COUNTS = (
     "listed",
@@ -327,7 +386,8 @@ _COUNTS = (
     # Documents the reader sent nothing of: their list was read upstream longer ago than
     # the source's permission lag.
     "acl_stale",
-    # Documents with an access list that were not sent to a server that stores none.
+    # Documents with an access list, or a file, that were not sent to a server that
+    # stores neither.
     "withheld_n1",
     # The links and facet values of the turn's puts that were not kept with their copy:
     # the reader could not read them, or the server found them malformed; and the links
@@ -339,16 +399,48 @@ _COUNTS = (
     # (`_Turn._links_refused`).
     "links_capped",
     "facets_dropped",
+    # Files handed to transcription, waiting for it.
+    "queued",
+    # Files of a format the deployment reads nothing of.
+    "no_extractor",
+    # Files missing from their store, not as their row states them, refused by the store
+    # to the worker's credential, and named outside what the reader may read.
+    "object_missing",
+    "object_mismatch",
+    "object_refused",
+    "object_outside",
+    # Files the extractor or the transcriber refused.
+    "extraction_failed",
+    # The files the turn fetched, by media type: audio, video, and any other. A row the
+    # reader refused to fetch, such as one outside the profile's buckets, and a file
+    # withheld from the server are in none of them.
+    "objects_audio",
+    "objects_video",
+    "objects_document",
 )
+# The count of a file whose media type is of each top-level type; `objects_document`
+# for any other.
+_MEDIA_COUNTS: Final = {"audio": "objects_audio", "video": "objects_video"}
 # What a put may answer besides `stored`; each is a count of the same name.
 _PUT_COUNTED = frozenset({"unchanged", "too_large", "over_cap", "over_budget", "access_missing"})
+# What a put of a file may answer besides `stored`, `upload_required` and
+# `extractor_unavailable`; each is a count of the same name.
+_ORIGINAL_COUNTED = _PUT_COUNTED | {
+    "queued",
+    "no_extractor",
+    "object_mismatch",
+    "extraction_failed",
+}
 # What a put answers when the source holds the document at its revision afterwards.
 _PUT_HELD = frozenset({"stored", "unchanged"})
 # What a put of the access probe answers when a later turn may store it: the namespace's
 # model budget, or the cap a server of the release before counts the probe toward.
 _PROBE_PUT_AGAIN = frozenset({"over_budget", "over_cap"})
 # Those that keep a document back for its access list: each is a count of its name.
-_WITHHELD = frozenset({"access_missing", "acl_stale"})
+_WITHHELD: Final[frozenset[str]] = frozenset(get_args(Withheld))
+# The codes of a fetch that send nothing of the document and leave its copy as it is:
+# each is a count of its name.
+_HELD_BACK = frozenset({"too_large", "object_outside", *_WITHHELD})
 # The codes a commit's `error` may name.
 _TURN_ERRORS = frozenset(
     {
@@ -375,12 +467,28 @@ _TURN_ERRORS = frozenset(
 # recorded. The document is counted failed under the code in lower case, the turn goes
 # on, and it is sent again when a listing names it: the next full listing at the latest.
 _ONE_PUT = frozenset({"CHECKS_REQUIRED", "SOURCE_ADDRESS_TAKEN", "VALIDATION_FAILED"})
+# Every reason a turn counts a failed document under (`_Turn._fail`): a code of a fetch
+# that costs its document and is no count of its own, a follow-up's failure, a text that
+# is not UTF-8 and a refusal of a put of that document alone.
+FAILED_REASONS: Final[frozenset[str]] = frozenset(
+    {
+        *(ONE_DOCUMENT | TRANSIENT) - _HELD_BACK - {"profile_refused"},
+        FOLLOW_UP_FAILED,
+        INVALID_TEXT,
+        *(code.lower() for code in _ONE_PUT),
+    }
+)
 # A put longer than the server, or a limiter in front of it, takes in one request.
 _PUT_TOO_LARGE = "PAYLOAD_TOO_LARGE"
-# The refusals of a whole batch that one of its entries can cause, and what that entry
-# counts once it is sent alone: the request is over a cap, or the op's input refuses a
-# field of the entry.
-_BATCH_REFUSED = {_PUT_TOO_LARGE: "too_large", "VALIDATION_FAILED": "failed"}
+# An upload whose bytes the server found other than the SHA-256 it was sent with.
+_UPLOAD_MISMATCH = "CHECKSUM_MISMATCH"
+# The code a turn ends with at a put of a file no extractor answered, which its log line
+# names apart from a channel to Loom that failed (`UNAVAILABLE`).
+_NO_EXTRACTOR = "EXTRACTOR_UNAVAILABLE"
+# The refusals of a whole batch that one of its entries can cause: the request is over a
+# cap, or the op's input refuses a field of the entry. That entry, sent alone, is counted
+# as a put the server refused for it (`_Turn._count_refused`).
+_BATCH_REFUSED = frozenset({_PUT_TOO_LARGE, "VALIDATION_FAILED"})
 # The entry of a batch's answer that a smaller call would take: the embedder refused a
 # window of what is left without naming it, or the texts up to the entry pass the call's
 # bound. The server answers it for an entry with others before or after it in the call.
@@ -468,7 +576,7 @@ class TurnReport:
     # The reader's own counts for the turn, from a reader that reports them.
     reader_stats: dict[str, int] = field(default_factory=dict)
     # The source's profile digest, and until when on the turn's `now` clock the claims
-    # leave it out for the reader's own pace (`_Turn._rest`).
+    # leave it out for the reader's own pace (`_Turn._note_rest`).
     paced_until: tuple[str, float] | None = None
 
 
@@ -499,6 +607,15 @@ class Resting:
 
 class _Spent(Exception):
     """The turn reached its document or time bound."""
+
+
+class _GivenUp(Exception):
+    """The turn gave up a file it cannot carry now (`_Turn._give_up`): a file the turn
+    passes counts `count`, and a turn that stops at the file ends with `ended`."""
+
+    def __init__(self, count: str, ended: Exception) -> None:
+        super().__init__(count)
+        self.count, self.ended = count, ended
 
 
 class _Live:
@@ -948,9 +1065,10 @@ class _Turn(_Paced):
         self._links_refused: Counter[str] = Counter()
         # Why the turn's failed documents failed, by reason.
         self._failed_reasons: Counter[str] = Counter()
-        # The fetches in a row that failed with a code of TRANSIENT, and whether one of
-        # the page being read did.
-        self._transient_run = 0
+        # The fetches in a row that failed with a code of TRANSIENT, the reads of a file
+        # from its store in a row that did (`_original`), and whether one of the page
+        # being read did.
+        self._transient_run = self._failed_reads = 0
         self._page_transient = False
         # The turns that may still keep the cursor on a page with such a failure; an
         # older server names none, and the cursor moves on. Whether this turn kept it.
@@ -967,7 +1085,9 @@ class _Turn(_Paced):
         # they named, excluded and removed ones too, as the reader's estimate counts them:
         # how far the source's listing has come, which every commit carries. A page a
         # deadline cut, whose cursor the turn held, or whose commit failed is listed again
-        # by the next turn, so it counts in neither.
+        # by the next turn, so it counts in neither. A commit of a position inside a page,
+        # at a file the turn gave up (`_give_up`), counts the rows listed up to it, and
+        # the page's own commit the rest.
         self._pages = self._passed = 0
         # The upstream's estimate of the documents the listing names, from its last page
         # that gave one; every commit carries it.
@@ -997,17 +1117,22 @@ class _Turn(_Paced):
         # `complete_enumeration` the claim does not name. The last commit of such a turn
         # says so, and clears a retirement held before.
         self._absence_retires = True
-        # Until when, on `now`, the claims leave the profile out for its reader's pace (`_rest`).
+        # Until when, on `now`, the claims leave the profile out for its reader's pace
+        # (`_note_rest`).
         self._paced_until: float | None = None
-        # Whether the turn moved its source on: a page committed, or an upload the next
-        # turn finds current (`_rest`).
+        # Whether the turn moved its source on: a page committed, a file passed, or an
+        # upload the next turn finds current (`_note_rest`, `_stalled`).
         self._moved_on = False
+        # Whether the turn fetched a listed row since the commit that ended the last page,
+        # and the legs of the listing in which it passed a file it gave up (`_give_up`).
+        self._fetched = False
+        self._passed_in: set[str] = set()
         # The bound reader, when it paces itself, and its pace once the turn's share
-        # allowed the listing's first request (`_rest`).
+        # allowed the listing's first request (`_stalled`).
         self._paced: Paced | None = None
         self._paced_from = 0.0
         # The reader's `StepSpent` that cut the turn, with when on `now` its pace lets the
-        # request it did not send start (`_bound`, `_rest`).
+        # request it did not send start (`_bound`, `_note_rest`, `_stalled`).
         self._cut: tuple[StepSpent, float] | None = None
         # Every copy the source holds, once the turn has read them all.
         self._whole: dict[str, _Copy] | None = None
@@ -1050,8 +1175,10 @@ class _Turn(_Paced):
         self._lists = ACCESS_LISTS in features
         # Whether the server stores a put's creation time and author.
         self._dates = PUT_DATES in features
+        # Whether the server takes a put of a file.
+        self._originals = ORIGINALS in features
         # Whether the uploads go in batches: true until a server answers put_batch as an
-        # op it does not serve.
+        # op it does not serve, or the turn binds a reader of files.
         self._batching = PUT_BATCH in features
         # Only a server that advertises the contract stores a report: an older one is
         # never sent one.
@@ -1093,6 +1220,10 @@ class _Turn(_Paced):
         # Whether the server stores a declared contract, and the one the last commit sends.
         self._declares = CONTRACT_DECLARED in features
         self._contract: dict[str, Any] | None = None
+        # A mail source's turn names its mailboxes; the last commit carries what a reader
+        # of mailbox evidence reports of each.
+        self._mail = MAIL_SOURCES in features and isinstance(source.get("mailboxes"), list)
+        self._mailbox_evidence: list[dict[str, Any]] | None = None
         self._mirrored = self._binding.access == "mirrored"
         # The access probe the turn's qualification names, put only where the server
         # reads copies by their lists, and whether the put was stored.
@@ -1134,7 +1265,7 @@ class _Turn(_Paced):
         return field_profile.revision(revision, digest)
 
     def _fail(self, reason: str) -> None:
-        """Count one document `failed`, under `reason`."""
+        """Count one document `failed`, under `reason`, one of FAILED_REASONS."""
         self._counts["failed"] += 1
         self._failed_reasons[reason] += 1
 
@@ -1170,7 +1301,8 @@ class _Turn(_Paced):
         try:
             try:
                 listing = await self._bind_and_sync()
-                if self._rest():
+                self._note_rest()
+                if self._stalled():
                     error = "timeout"
             except ReaderError as e:
                 error = e.code if e.code in _TURN_ERRORS else "protocol"
@@ -1228,8 +1360,9 @@ class _Turn(_Paced):
         return self._report("done", listing, error, paced)
 
     async def _bind_and_sync(self) -> str:
-        """Bind the reader, qualify the spec when the claim asks, and sync unless the turn
-        binds a revision: the last commit's `listing`."""
+        """Bind the reader, qualify the spec when the claim asks, and unless the turn binds
+        a revision read a mail source's mailbox evidence and sync: the last commit's
+        `listing`."""
         reader = await self._backend.bind(self._binding)
         if not reader.budgeted and not self.pacer.declared:
             # An upstream that answers no rate limit is paced to a declared rate alone.
@@ -1251,6 +1384,14 @@ class _Turn(_Paced):
         if isinstance(reader, RevisionCarriesAccess) and reader.revision_carries_access:
             # A copy at the listed revision holds the newest list the upstream has.
             self._refresh_after_s = 0
+        if isinstance(reader, OriginalReader) and reader.reads_files:
+            # A file's puts go alone (`_original`): the turn sends no batch and keeps no
+            # time for one, so it reads until its commit reserve and plans each file on
+            # all of that.
+            self._batching = False
+            self._deadline += self._last_batch_s
+            self._length_s += self._last_batch_s
+            self._last_batch_s = 0.0
         if self._qualify:
             await self._qualify_spec()
         if isinstance(reader, CallsPerStep):
@@ -1260,7 +1401,22 @@ class _Turn(_Paced):
             self._counter = reader
         if self._revision_turn:
             return "partial"
+        if self._mail:
+            self._mailbox_evidence = await self._mailboxes(reader)
         return await self._sync(reader)
+
+    async def _mailboxes(self, reader: SourceReader) -> list[dict[str, Any]] | None:
+        """The evidence of a mail source's mailboxes, as the reader reports it. A reader
+        that cannot read mailbox evidence reports none, so the server keeps each mailbox
+        pending rather than unmapped by a mapping it does not have. The turn's deadline
+        reached while the share holds a call back fails the read as a `timeout`, which
+        ends the turn."""
+        if not isinstance(reader, ReadsMailboxes):
+            return None
+        try:
+            return await reader.mailbox_evidence(deadline=self._deadline)
+        except _Spent:
+            raise ReaderError("timeout") from None
 
     async def _qualify_spec(self) -> None:
         """Qualify the spec the turn binds, within the turn's deadline and
@@ -1330,7 +1486,7 @@ class _Turn(_Paced):
                 checked_at=_utc_now().isoformat(),
             ),
         )
-        arguments = {**self._scope(), **upload(document, with_access=True, with_dates=False)}
+        arguments = {**self._scope(), **text_put(document, with_access=True, with_dates=False)}
         try:
             answer = await self._exchange(self._loom.put, arguments)
         except LoomError as e:
@@ -1354,35 +1510,35 @@ class _Turn(_Paced):
         error: str = "",
         observations: list[tuple[str, str]] | None = None,
         checkpoint: str | None = None,
-        passed: int | None = None,
+        passed: int = 0,
+        ends_page: bool = False,
         disabled_action: str = "",
         observed_api_version: str | None = None,
     ) -> None:
         """Send one commit. `checkpoint` is the cursor it moves to; None keeps the
         cursor. The turn takes the cursor only when the commit landed, so a later commit
-        never carries one that a failed commit asked for. A commit that carries a page's
-        checkpoint counts the page and the `passed` rows it named, and the turn keeps
-        them only when it landed too, as it keeps the cursor. The last commit carries the
-        reader's options and counts, from a reader that reports them, its table contract
-        and what the contract checks found, from a reader that reads under one,
-        `absence_cut` when the deadline cut the absence check, `absence_checked` when that
-        check ran to its end, `absence_retires` false when the turn retires no copy by
-        absence (`_absence_retires`), and `held` when the turn kept its cursor on a page
-        with a document that may read at the next pass. Each commit once the reader is
-        bound names the digest of its field profile, '' for none (`fields_digest`), each
-        once a document failed says why the turn's failed so far (`failed_reasons`), each
-        once a conversion left an element out carries the turn's `dropped_elements` so
-        far, and each once the reader estimated the listing's documents the estimate
-        (`total_estimate`). A server that does not read these names them ignored and
-        records the rest. `disabled_action`, sent only when set, says what an upstream
-        admin does to turn the API on again after `upstream_disabled`;
-        `observed_api_version`, sent unless None, the version the upstream reported with
-        `api_version_changed`."""
+        never carries one that a failed commit asked for. A commit counts the `passed`
+        rows the listing named up to its checkpoint and, with `ends_page`, the page that
+        checkpoint ends; the turn keeps them only when it landed too, as it keeps the
+        cursor. The last commit carries the reader's options and counts, from a reader
+        that reports them, its table contract and what the contract checks found, from a
+        reader that reads under one, `absence_cut` when the deadline cut the absence
+        check, `absence_checked` when that check ran to its end, `absence_retires` false
+        when the turn retires no copy by absence (`_absence_retires`), `held` when the
+        turn kept its cursor on a page with a document that may read at the next pass,
+        and the evidence of a mail source's mailboxes (`mailbox_evidence`). Each commit
+        once the reader is bound names the digest of its field profile, '' for none
+        (`fields_digest`), each once a document failed says why the turn's failed so far
+        (`failed_reasons`), each once a conversion left an element out carries the
+        turn's `dropped_elements` so far, and each once the reader estimated the
+        listing's documents the estimate (`total_estimate`). A server that does not read
+        these names them ignored and records the rest. `disabled_action`, sent only when
+        set, says what an upstream admin does to turn the API on again after
+        `upstream_disabled`; `observed_api_version`, sent unless None, the version the
+        upstream reported with `api_version_changed`."""
         if checkpoint is None:
             checkpoint = self._checkpoint
-        pages, rows = self._pages, self._passed
-        if passed is not None:
-            pages, rows = pages + 1, rows + passed
+        pages, rows = self._pages + ends_page, self._passed + passed
         self._seq += 1
         arguments: dict[str, Any] = {
             **self._scope(),
@@ -1424,6 +1580,8 @@ class _Turn(_Paced):
             arguments["held"] = True
         if self._failed_reasons:
             arguments["failed_reasons"] = dict(self._failed_reasons)
+        if done and self._mailbox_evidence is not None:
+            arguments["mailbox_evidence"] = self._mailbox_evidence
         if disabled_action:
             arguments["disabled_action"] = disabled_action
         if observed_api_version is not None:
@@ -1455,17 +1613,24 @@ class _Turn(_Paced):
         self._absent_held = self._absent_held or (type(held) is int and held > 0)
 
     async def _page(
-        self, observations: list[tuple[str, str]], checkpoint: str, *, passed: int | None = None
+        self,
+        observations: list[tuple[str, str]],
+        checkpoint: str,
+        *,
+        passed: int = 0,
+        ends_page: bool = False,
     ) -> None:
         """Commit `observations`, OBSERVATIONS_PER_COMMIT a commit, and `checkpoint` with
-        the last of them: the cursor never passes a removal that was not reported. A page
-        the listing passed counts, with the `passed` rows it named, once that last commit
-        landed; a page a deadline cut, or whose cursor the turn held (None), counts in
-        neither."""
+        the last of them: the cursor never passes a removal that was not reported. The
+        `passed` rows the listing named up to `checkpoint` count, and with `ends_page` the
+        page it ends, once that last commit landed; a page a deadline cut, or whose cursor
+        the turn held, counts in neither."""
         while len(observations) > OBSERVATIONS_PER_COMMIT:
             await self._commit(observations=observations[:OBSERVATIONS_PER_COMMIT])
             observations = observations[OBSERVATIONS_PER_COMMIT:]
-        await self._commit(observations=observations, checkpoint=checkpoint, passed=passed)
+        await self._commit(
+            observations=observations, checkpoint=checkpoint, passed=passed, ends_page=ends_page
+        )
 
     async def _stored(self, ids: list[str] | None = None) -> dict[str, _Copy]:
         """The source's copies by document id: those of the documents `ids`, at most
@@ -1566,15 +1731,34 @@ class _Turn(_Paced):
                     stored = await self._held(page)
                     self._observed = [(gone, "gone") for gone in page.gone if gone in stored]
                     self._page_transient = False
-                    for item in page.items:
+                    # The rows of the page a commit counted, and the listing's position
+                    # after the last row of it the turn finished or left out, the page's
+                    # start before the first.
+                    counted, after = 0, self._checkpoint
+                    # A row's place among those listed, excluded ones included, counts the
+                    # rows a commit inside the page passes.
+                    for place, item in enumerate(listed.items):
+                        if item.id in self._excluded:
+                            after = item.checkpoint
+                            continue
                         seen.add(item.id)
-                        kind, moved = await self._document(reader, item, stored.get(item.id))
+                        # Where the turn ends if it gives up this row's file (`_give_up`).
+                        before = after if self._fetched or listed.leg in self._passed_in else None
+                        try:
+                            kind, moved = await self._document(reader, item, stored.get(item.id))
+                        except _GivenUp as given:
+                            # Returns only once the file is passed, and counted with the
+                            # rows listed before it.
+                            await self._give_up(given, item.checkpoint, before, place - counted)
+                            self._passed_in.add(listed.leg)
+                            counted, kind, moved = place + 1, "", ""
                         if moved:
                             # The document lives at the id it moved to: the absence
                             # check must not report a copy there.
                             seen.add(moved)
                         if kind:
                             self._observed.append((item.id, kind))
+                        after = item.checkpoint
                     await self._flush()
                     if self._page_transient and self._hold_left:
                         # The next turn lists the page again, for a document the upstream
@@ -1586,10 +1770,11 @@ class _Turn(_Paced):
                     await self._page(
                         self._observed,
                         page.checkpoint,
-                        passed=len(listed.items) + len(listed.gone),
+                        passed=len(listed.items) + len(listed.gone) - counted,
+                        ends_page=True,
                     )
                     self._observed = []
-                    self._moved_on = True
+                    self._moved_on, self._fetched = True, False
                     if more:
                         # Past the last page the deadline cuts only the absence check.
                         if self._now() >= self._deadline:
@@ -1752,7 +1937,7 @@ class _Turn(_Paced):
         left its next request no time and no request is in flight, as when the share has
         no step left. The listing ends `partial`, and the next turn lists the page that
         was cut again from its start. The turn is judged once that page's uploads are
-        sent (`_rest`)."""
+        sent (`_note_rest`, `_stalled`)."""
         try:
             yield
         except StepSpent as e:
@@ -1764,23 +1949,31 @@ class _Turn(_Paced):
                 raise _Spent from e
             raise
 
-    def _rest(self) -> bool:
-        """Judge a turn its reader's pace cut (`_bound`), once the uploads of the page it
-        cut were sent and answered, and answer whether the turn stalled, which then ends
-        `timeout`. The reader sends nothing after the cut, so its pace is still the one
-        that cut the turn.
-
-        The turn moved its source on once it committed a page, or once the server stored
-        one of its uploads or answered `unchanged` for a copy the source held: the next
-        turn finds that copy current. An `unchanged` answer for a document with no copy,
-        as for one the server keeps out, stored nothing.
+    def _note_rest(self) -> None:
+        """For a turn its reader's pace cut (`_bound`), once the uploads of the page it
+        cut were sent and answered, note until when the profile rests. The reader sends
+        nothing after the cut, so its pace is still the one that cut the turn.
 
         The report names the profile with the time the pace lets the unsent request
         start (`TurnReport.paced_until`), and a worker's claims leave the profile out
         until then (`Resting`), when a turn claimed sooner would spend that wait out of
-        time it needs: the turn moved nothing on, so the next turn sends the same
-        requests first, or the wait would leave that turn less than the request's
-        timeout. Otherwise the next turn waits out the pace and reads on.
+        time it needs: the turn moved nothing on (`_stalled`), so the next turn sends
+        the same requests first, or the wait would leave that turn less than the
+        request's timeout. Otherwise the next turn waits out the pace and reads on."""
+        if self._cut is None:
+            return
+        spent, back = self._cut
+        if not self._moved_on or spent.wait_s + spent.timeout_s > self._length_s:
+            self._paced_until = back
+
+    def _stalled(self) -> bool:
+        """Whether a turn its reader's pace cut (`_bound`) stalled, which then ends
+        `timeout`.
+
+        The turn moved its source on once it committed a page or passed a file, or once
+        the server stored one of its uploads or answered `unchanged` for a copy the
+        source held: the next turn finds that copy current. An `unchanged` answer for a
+        document with no copy, as for one the server keeps out, stored nothing.
 
         A turn that moved nothing on is stalled when the pace alone, from the listing's
         first request, would start the unsent request at or past the turn's length: no
@@ -1789,12 +1982,11 @@ class _Turn(_Paced):
         it on the same profile. What else held the listing back (a qualification, the
         share, a slow answer, another turn's requests) does not count, as a turn
         without it reads on."""
-        if self._cut is None:
-            return False
-        spent, back = self._cut
-        if not self._moved_on or spent.wait_s + spent.timeout_s > self._length_s:
-            self._paced_until = back
-        return not self._moved_on and self._pace_s() - self._paced_from >= self._length_s
+        return (
+            self._cut is not None
+            and not self._moved_on
+            and self._pace_s() - self._paced_from >= self._length_s
+        )
 
     def _current(self, held: _Copy | None, revision: str) -> bool:
         """Whether the copy `held` is the document at `revision` and can be searched,
@@ -1866,6 +2058,7 @@ class _Turn(_Paced):
         if self._puts >= self._limits.documents_per_turn or self._now() >= self._deadline:
             raise _Spent
         await self._step()
+        self._fetched = True
         try:
             document = await reader.fetch(item.id, deadline=self._deadline)
         except ReaderError as e:
@@ -1882,7 +2075,7 @@ class _Turn(_Paced):
             # A fetch that failed after the document moved still names where it lives
             # now, so the absence check keeps a copy there.
             moved = (self._mover.moved_to(item.id) if self._mover is not None else None) or ""
-            if e.code == "too_large" or e.code in _WITHHELD:
+            if e.code in _HELD_BACK:
                 # The copy it holds stays as it is.
                 counts[e.code] += 1
                 return "", moved
@@ -1913,6 +2106,10 @@ class _Turn(_Paced):
                 return "", ""
             document = dataclasses.replace(document, revision=self._revision(document.revision))
         self._dropped.update(dict(document.dropped))
+        if document.original is not None:
+            # A file is put at the id it was listed at: a reader of files follows no move.
+            await self._original(reader, document, held)
+            return "", ""
         if document.id == item.id:
             await self._put(document, held)
             return "", ""
@@ -1953,7 +2150,7 @@ class _Turn(_Paced):
             self._moved(retires, unsent)
             return
         try:
-            entry = upload(
+            entry = text_put(
                 document, with_access=self._mirrored and self._lists, with_dates=self._dates
             )
         except UnicodeError:  # text that is not UTF-8 is no document
@@ -1994,11 +2191,7 @@ class _Turn(_Paced):
             # rate-limit answer (`_exchange`).
             answer = await self._exchange(self._loom.put, {**self._scope(), **one.entry})
         except LoomError as e:
-            if e.code == _PUT_TOO_LARGE:
-                self._counts["too_large"] += 1
-            elif e.code in _ONE_PUT:
-                self._fail(e.code.lower())
-            else:
+            if not self._count_refused(e):
                 raise
             return
         self._settle(answer.get("status"), one, answer)
@@ -2057,10 +2250,7 @@ class _Turn(_Paced):
                 if len(batch) > 1:
                     take = (len(batch) + 1) // 2
                 else:
-                    if e.code in _ONE_PUT:
-                        self._fail(e.code.lower())
-                    else:
-                        self._counts[_BATCH_REFUSED[e.code]] += 1
+                    self._count_refused(e)  # each code of _BATCH_REFUSED is counted
                     del pending[0]
                     take = len(pending)
                 continue
@@ -2110,14 +2300,7 @@ class _Turn(_Paced):
         `answer` says the server did not keep or the copy's derive did not store, and
         settle the copy it retires (`_moved`)."""
         counts = self._counts
-        if status == "stored":
-            counts["uploaded"] += 1
-        elif isinstance(status, str) and status in _PUT_COUNTED:
-            counts[status] += 1
-            self._at_cap = self._at_cap or status == "over_cap"
-            self._over_budget = self._over_budget or status == "over_budget"
-        else:
-            raise LoomError("UNREADABLE")
+        self._count_put(status, _PUT_COUNTED)
         for name, unread in zip(("links_invalid", "facets_invalid"), one.unread, strict=True):
             counts[name] += unread + _answered(answer.get(name))
         for name in ("links_capped", "facets_dropped"):
@@ -2152,35 +2335,251 @@ class _Turn(_Paced):
         elif status == "over_cap":
             self._counts["over_cap_moved"] += 1
 
+    def _count_put(self, status: object, counted: frozenset[str]) -> None:
+        """Count a put's answer `status`: `stored`, or one of `counted`, each a count of
+        its name. Any other answer is no put's."""
+        counts = self._counts
+        if status == "stored":
+            counts["uploaded"] += 1
+        elif isinstance(status, str) and status in counted:
+            counts[status] += 1
+            self._at_cap = self._at_cap or status == "over_cap"
+            self._over_budget = self._over_budget or status == "over_budget"
+        else:
+            raise LoomError("UNREADABLE")
+
+    def _count_refused(self, e: LoomError) -> bool:
+        """Count a put the server refused for the one document it carries, or the upload
+        of a file: True when it was counted and the turn goes on. Any other refusal, such
+        as a server busy for now (`OVERLOADED`), ends the turn at the document."""
+        if e.code == _PUT_TOO_LARGE:
+            self._counts["too_large"] += 1
+        elif e.code in _ONE_PUT:
+            self._fail(e.code.lower())
+        else:
+            return False
+        return True
+
+    async def _original(
+        self, reader: SourceReader, document: SyncDocument, held: _Copy | None
+    ) -> None:
+        """Put the file `document` names, whose stored copy is `held`. The first put
+        names the file without its bytes; the server's answer is counted, and only
+        `upload_required` reads the file from the store, uploads it under the claim and
+        puts it with the upload's id. Only a put that stored the copy, or sent the file to
+        its transcription, spends one of the turn's uploads: the turn's deadline bounds the
+        rest, so a run of files that store nothing never stops the turn short of the files
+        listed after them. The read and the upload end ORIGINAL_RESERVE_S before the
+        turn's deadline, which bounds the put that follows. A file this turn has no time
+        left for at ORIGINAL_MIN_BYTES_PER_S is not read, and one read slower than that is
+        cut at that end: the turn gives either up as `too_large` (`_give_up`). A read the
+        store fails for now (`TRANSIENT`) costs the file's row, and
+        CONSECUTIVE_TRANSIENT_MAX of them in a row end the turn."""
+        original = document.original
+        assert original is not None  # the caller's test
+        assert isinstance(reader, OriginalReader)  # a reader that names a file opens it
+        counts = self._counts
+        if not self._originals or (document.access is not None and not self._lists):
+            counts["withheld_n1"] += 1
+            return
+        counts[_media_count(original.media_type)] += 1
+        if self._current(held, document.revision):
+            counts["unchanged"] += 1
+            return
+        if self._count_unsent(held):
+            return
+        if not await self._backend.still_bound(self._binding):
+            raise ReaderError("reconnect_required")
+        with_access = self._mirrored and self._lists
+        arguments = {
+            **self._scope(),
+            **original_put(document, with_access=with_access, with_dates=self._dates),
+        }
+        if await self._put_original(arguments, held) != "upload_required":
+            return
+        need = original.size_bytes / ORIGINAL_MIN_BYTES_PER_S + ORIGINAL_RESERVE_S
+        if self._deadline - self._now() < need:
+            if self._length_s < need:
+                counts["too_large"] += 1  # no turn of this length carries it
+                return
+            raise _GivenUp("too_large", _Spent())
+        # When the read and the upload end, on `now`'s clock and on the running loop's:
+        # the put after them keeps ORIGINAL_RESERVE_S.
+        cut = self._deadline - ORIGINAL_RESERVE_S
+        until = asyncio.get_running_loop().time() + cut - self._now()
+        binding = self._binding
+        # Any outcome of this read but a failure for now ends the run of such reads.
+        failed_reads, self._failed_reads = self._failed_reads, 0
+        try:
+            async with (
+                asyncio.timeout_at(until),
+                reader.open_original(original, deadline=until) as body,
+            ):
+                uploaded = await self._loom.upload(
+                    namespace=binding.namespace,
+                    source=binding.name,
+                    claim=self._claim,
+                    filename=original.filename,
+                    content_type=original.media_type,
+                    sha256=original.content_sha256,
+                    size=original.size_bytes,
+                    chunks=body,
+                )
+        except ObjectMissing:
+            counts["object_missing"] += 1
+            return
+        except ObjectMismatch:
+            counts["object_mismatch"] += 1
+            return
+        except SignatureRefused:
+            # A wrong secret, or a key whose path the store writes otherwise (`_give_up`).
+            raise _GivenUp("object_refused", ReaderError("reconnect_required")) from None
+        except ObjectRefused:
+            counts["object_refused"] += 1
+            return
+        except TimeoutError:
+            raise _GivenUp("too_large", _Spent()) from None
+        except ReaderError as e:
+            # The reader's own deadline is the cut: a timeout before it is the store's.
+            if e.code == "timeout" and self._now() >= cut:
+                raise _GivenUp("too_large", _Spent()) from None
+            if e.code not in TRANSIENT:
+                raise
+            # The store failed the read for now, as a 5xx or a dropped connection may
+            # for one object at every read: the read costs its row as a fetch that
+            # fails so does (`_document`), and such reads in a row end the turn.
+            self._failed_reads = failed_reads + 1
+            self._fail(e.code)
+            if self._failed_reads >= CONSECUTIVE_TRANSIENT_MAX:
+                raise  # an outage of the store: the turn ends, the page uncommitted
+            self._page_transient = True
+            return
+        except LoomError as e:
+            if e.code == _UPLOAD_MISMATCH:
+                counts["object_mismatch"] += 1
+            elif not self._count_refused(e):
+                raise
+            return
+        upload_id = _read(uploaded, "upload_id", str)
+        if not upload_id:
+            raise LoomError("UNREADABLE")
+        arguments["upload_id"] = upload_id
+        # The put extracts the file before it answers: it takes the rest of the turn at
+        # most, a wait the server asks for included, so the claim outlasts it.
+        timeout_s = min(ORIGINAL_TIMEOUT_S, self._deadline - self._now())
+        answer = await self._put_original(arguments, held, timeout_s=timeout_s)
+        if answer == "upload_required":
+            # The upload was gone before the put read it: the next listing sends it again.
+            counts["failed"] += 1
+
+    async def _give_up(
+        self, given: _GivenUp, checkpoint: str, before: str | None, rows: int
+    ) -> None:
+        """Pass a file the turn gave up (`_GivenUp`), or end the turn at it by raising
+        `given.ended`. `checkpoint` is the listing's position after the file, `before` the
+        position after the row listed before it, None when the turn fetched no row of the
+        page before the file (`_fetched`) and passed no file of the page's leg
+        (`_passed_in`), and `rows` the rows of the page listed before the file that no
+        commit counted yet.
+
+        A turn that fetched a row of the page before the file, or passed a file of the
+        page's leg earlier, commits `before` and ends, so the next turn lists from right
+        before the file and fetches none of those rows again. Any other turn passes the
+        file: it counts `given.count`, commits the position after it and goes on. Ending
+        there would start the next turn where this one's page did, and that turn would
+        reach the file past what the reader lists first at each turn, as the table
+        reader's listing by change before each walk page fetches the rows written since
+        and names the newest again: every turn would end at the file and stall every row
+        after it. A file the turn has no time left for is passed so too, counted
+        `too_large` although a turn with nothing to read before it could carry it, and
+        read again at the next listing that names it. A turn passes one file of each leg
+        at most (`Page.leg`) and ends at the next one it gives up there, as at each file
+        when no extractor answers or the secret is wrong. A pass in one leg does not end
+        the turn in another: the listing by change names its newest row again at each
+        turn, and a file of that row which every turn passes would otherwise end every
+        turn at the file the walk gives up next.
+
+        Without a position after the file the turn ends where it is: committing '' would
+        start the listing over, and meet the file again. On a page whose cursor the turn
+        may keep for a document that failed for now (`_sync`), either position would pass
+        that document too: whatever `given.ended` is, the turn ends `partial` at the file
+        and says it kept the cursor, so the server starts the next one after its short
+        wait. Once the claim allows no more such turns, the turn commits the position
+        before the file."""
+        if not checkpoint:
+            raise given.ended
+        if self._page_transient and self._hold_left:
+            self._cursor_held = True
+            raise _Spent
+        await self._flush()
+        if before is not None:
+            if before != self._checkpoint or self._observed:
+                await self._page(self._observed, before, passed=rows)
+                self._observed = []
+            raise given.ended
+        self._counts[given.count] += 1
+        await self._page(self._observed, checkpoint, passed=rows + 1)
+        self._observed = []
+        self._moved_on = True
+
+    async def _put_original(
+        self, arguments: dict[str, Any], held: _Copy | None, *, timeout_s: float | None = None
+    ) -> str:
+        """Send one put of a file whose stored copy is `held`, and count its answer, but
+        `upload_required`, which the caller acts on; '' for a put the server refused for
+        this one document. A put answered `stored`, or one that names an upload answered
+        `queued`, spends one of the turn's uploads. `extractor_unavailable` ends the turn
+        at the file, as a server busy for now does. When the put that names the upload
+        gets that answer, `_give_up` may pass the file instead."""
+        sent = "upload_id" in arguments
+        send = functools.partial(self._loom.put, timeout_s=timeout_s)
+        try:
+            answer = await self._exchange(send, arguments)
+        except LoomError as e:
+            if not self._count_refused(e):
+                raise
+            return ""
+        status = answer.get("status")
+        if status == "upload_required":
+            return "upload_required"
+        if status == "extractor_unavailable":
+            # No extractor answered, which may pass: a turn that went on would upload
+            # each file after it for nothing and commit the cursor past rows an
+            # incremental listing does not name again. Only the put that names the
+            # upload carries a file the extractor may never finish (`_give_up`).
+            if sent:
+                raise _GivenUp("failed", LoomError(_NO_EXTRACTOR))
+            raise LoomError(_NO_EXTRACTOR)
+        self._count_put(status, _ORIGINAL_COUNTED)
+        spent = status == "stored" or (sent and status == "queued")
+        if spent:
+            # The next turn sends neither file again: a copy at its revision is not put,
+            # and a file still in transcription is answered without a read.
+            self._puts += 1
+        if spent or (status == "unchanged" and held is not None):
+            # An `unchanged` answer for a held copy writes it at the put's revision, so
+            # the next turn finds it current; one for a file with no copy stored nothing.
+            self._moved_on = True
+        return str(status)
+
 
 def _answered(count: object) -> int:
     """A count a put's answer holds: a whole number above 0, else 0."""
     return count if type(count) is int and count > 0 else 0
 
 
-def upload(document: SyncDocument, *, with_access: bool, with_dates: bool) -> dict[str, Any]:
-    """The put op's arguments for `document`, less the turn's own; with `with_access`,
-    its access list when it has one, with `with_dates` its creation time and author when
-    it has them, and what it declares it was produced from when it declares it. Its
-    links and facets ride it when it has any."""
-    text = document.text.encode()
-    payload, encoding = document.text, "identity"
-    if len(text) > GZIP_ABOVE_BYTES:
-        payload = base64.b64encode(gzip.compress(text, mtime=0)).decode("ascii")
-        encoding = "gzip"
-    arguments: dict[str, Any] = {
-        "document_id": document.id,
-        "revision": document.revision,
-        "text_sha256": hashlib.sha256(text).hexdigest(),
-        "title": document.title[:_TITLE_CHARS],
-        # A value over the op's bound is left out: the op would refuse the document.
-        "source_link": document.link if len(document.link) <= _LINK_CHARS else "",
-        "mime_type": document.mime_type,
-        "modified_at": document.modified_at if len(document.modified_at) <= _TIME_CHARS else "",
-        "tags": list(document.tags),
-        "payload": payload,
-        "payload_encoding": encoding,
-    }
+def _media_count(media_type: str) -> str:
+    """The count a file of `media_type` is one of."""
+    return _MEDIA_COUNTS.get(media_type.partition("/")[0], "objects_document")
+
+
+def _declared(
+    arguments: dict[str, Any], document: SyncDocument, *, with_access: bool, with_dates: bool
+) -> dict[str, Any]:
+    """`arguments` with what `document` declares beside its content, whatever it carries:
+    with `with_dates` its creation time and author when it has them, its links and facets
+    when it has any, what it declares it was produced from when it declares it, and with
+    `with_access` its access list when it has one."""
     if with_dates and document.created_at and len(document.created_at) <= _TIME_CHARS:
         arguments["created_at"] = document.created_at
     if with_dates and document.author:
@@ -2203,6 +2602,62 @@ def upload(document: SyncDocument, *, with_access: bool, with_dates: bool) -> di
             "checked_at": access.checked_at,
         }
     return arguments
+
+
+def text_put(document: SyncDocument, *, with_access: bool, with_dates: bool) -> dict[str, Any]:
+    """The put op's arguments for `document`, less the turn's own: its text and what
+    describes it, then what it declares (`_declared`). The keys keep their order: the
+    put's body is their JSON."""
+    text = document.text.encode()
+    payload, encoding = document.text, "identity"
+    if len(text) > GZIP_ABOVE_BYTES:
+        payload = base64.b64encode(gzip.compress(text, mtime=0)).decode("ascii")
+        encoding = "gzip"
+    arguments: dict[str, Any] = {
+        "document_id": document.id,
+        "revision": document.revision,
+        "text_sha256": hashlib.sha256(text).hexdigest(),
+        "title": document.title[:_TITLE_CHARS],
+        # A value over the op's bound is left out: the op would refuse the document.
+        "source_link": document.link if len(document.link) <= _LINK_CHARS else "",
+        "mime_type": document.mime_type,
+        "modified_at": document.modified_at if len(document.modified_at) <= _TIME_CHARS else "",
+        "tags": list(document.tags),
+        "payload": payload,
+        "payload_encoding": encoding,
+    }
+    return _declared(arguments, document, with_access=with_access, with_dates=with_dates)
+
+
+def original_put(document: SyncDocument, *, with_access: bool, with_dates: bool) -> dict[str, Any]:
+    """The put op's arguments for the file `document` names, less the turn's own and the
+    upload's id: what describes it, what its row states of the file, each value a
+    recording has only when the row gives it, then what it declares (`_declared`)."""
+    original = document.original
+    assert original is not None  # the caller's test
+    arguments: dict[str, Any] = {
+        "document_id": document.id,
+        "revision": document.revision,
+        "title": document.title[:_TITLE_CHARS],
+        # A value over the op's bound is left out: the op would refuse the document.
+        "source_link": document.link if len(document.link) <= _LINK_CHARS else "",
+        "modified_at": document.modified_at if len(document.modified_at) <= _TIME_CHARS else "",
+        "tags": list(document.tags),
+        "payload_kind": "original",
+        "filename": original.filename,
+        "media_type": original.media_type,
+        "content_sha256": original.content_sha256,
+        "size_bytes": original.size_bytes,
+    }
+    if original.started_at and len(original.started_at) <= _TIME_CHARS:
+        arguments["started_at"] = original.started_at
+    if original.recording_link and len(original.recording_link) <= _LINK_CHARS:
+        arguments["recording_link"] = original.recording_link
+    if original.participants:
+        arguments["participants"] = [
+            {"name": name, "email": email} for name, email in original.participants
+        ]
+    return _declared(arguments, document, with_access=with_access, with_dates=with_dates)
 
 
 async def _identity_turn(

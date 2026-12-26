@@ -168,7 +168,7 @@ async def ch_record(ch: Any, *, migrating: bool = False) -> dict[str, Any]:
     if ch_authority["authority"] == "migrating" and not migrating:
         raise Refused(
             "ClickHouse records `migrating`: the switch has begun; finish it with "
-            "`loom authority migrate --apply`, or undo it with `--abort`"
+            "`loom authority switch --apply`, or undo it with `loom authority switch --abort`"
         )
     if ch_authority["authority"] not in ("clickhouse", "migrating"):
         raise Refused(f"this deployment's memory authority is already {ch_authority['authority']}")
@@ -1368,6 +1368,7 @@ _DOCUMENT_TEXT = (
     "author_kind",
     "evidence_class",
     "derived_from_run",
+    "unfurl_json",
 )
 _DOCUMENT_LISTS = ("tags", "hidden_visible", "hidden_reviewed", "input_namespaces", "reach_removed")
 _DOCUMENT_BYTES = " + ".join(
@@ -2063,6 +2064,15 @@ class Report:
         self.left_out += copied.left_out
         self.replaced += copied.replaced
 
+    def not_copied(self) -> str:
+        """What the pass read and left out, for its report."""
+        skipped = ", ".join(f"{t} {n}" for t, n in self.skipped.items() if n) or "none"
+        return (
+            f"not copied: {self.left_out} deleted document heads an erasure reached; rows "
+            f"Postgres cannot store or may not index: {skipped}; orgs whose name Postgres "
+            f"cannot store, whose refusals are skipped: {self.unstorable_orgs}"
+        )
+
 
 # The default deadline of a pass's fingerprint reads (`--fingerprint-timeout`). One read
 # covers a whole partition: 20 million rows take about 6 s at 4 threads.
@@ -2263,19 +2273,21 @@ async def _refusals_verified(
 # One command at a time: two interleaved passes could record one's older copy over the
 # other's newer one, and a pass beside `--abort` could bind and mark a copy it empties.
 _PASS_LOCK = 0x6C6F6F6D_6D6F7665  # "loommove"
-_PASS_HELD = "another `loom authority migrate` command holds this Postgres"
+_PASS_HELD = (
+    "another `loom authority migrate` or `loom authority switch` command holds this Postgres"
+)
 
 
 @asynccontextmanager
 async def pass_lock() -> AsyncIterator[None]:
-    """Hold this Postgres for one `--precopy` or `--abort`, from its first check of the copy
-    to its last write to the copy: a session lock, which takes no table. Held through the
-    whole ClickHouse copy, so on a connection of its own, whose closing frees it: no unlock,
-    which on a connection that went would replace the command's refusal with the
-    connection's error. A long place, so the command's own short sessions, its migrations
-    included, still open under a cap of 1. A pass whose connection went (an idle timeout, a
-    failover) holds the lock no more, so each of its writes to the copy and its marker also
-    checks `_check_held`."""
+    """Hold this Postgres for one `--precopy` or `--abort`, or one `loom authority switch`'s passes
+    or `--abort`, from its first check of the copy to its last write to the copy: a session lock,
+    which takes no table. Held through the whole ClickHouse copy, so on a connection of its own,
+    whose closing frees it: no unlock, which on a connection that went would replace the command's
+    refusal with the connection's error. A long place, so the command's own short sessions, its
+    migrations included, still open under a cap of 1. A pass whose connection went (an idle timeout,
+    a failover) holds the lock no more, so each of its writes to the copy and its marker also checks
+    `_check_held`."""
     async with pg.dedicated(session_class="long") as lock:
         if not await lock.fetchval("SELECT pg_try_advisory_lock($1)", _PASS_LOCK):
             raise Refused(_PASS_HELD)
@@ -2701,8 +2713,15 @@ async def fence_record(conn: Any, copy_id: str) -> Fence | None:
 
 def _check_own_freeze(frozen_epoch: int | None, recorded: Mapping[str, Any]) -> None:
     """Refuse a `migrating` record `recorded` at another epoch than the copy's freeze,
-    `frozen_epoch`: another Postgres's `--apply` wrote it, and only that Postgres undoes it.
-    """
+    `frozen_epoch`: another Postgres's `--apply` wrote it, and only that Postgres undoes it,
+    or, with no freeze recorded, the offline switch did, whose `--abort` undoes it."""
+    if frozen_epoch is None:
+        raise Refused(
+            f"ClickHouse records `migrating` at epoch {recorded['epoch']}, which this "
+            "Postgres's copy did not write: undo an offline switch's freeze with "
+            "`loom authority switch --abort`, or point LOOM_PG_DSN at the Postgres whose "
+            "`--apply` froze the deployment"
+        )
     if frozen_epoch != int(recorded["epoch"]):
         raise Refused(
             f"ClickHouse records `migrating` at epoch {recorded['epoch']}, which this "

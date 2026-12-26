@@ -119,6 +119,54 @@ def test_a_linked_copied_item_and_every_edge_s_attributes_are_fenced() -> None:
     assert count == 2
 
 
+def test_an_entity_record_s_names_and_attributes_are_fenced() -> None:
+    """A fetch of an entity address serves the record's display names and identity
+    attributes as its catalogue read them from an upstream, with no class: both are
+    fenced, the attributes' names, which its kind declares, and the record's address,
+    key and live call are not."""
+    entity = {
+        "address": "entity:instance/abc",
+        "kind": "instance",
+        "key": "abc",
+        "namespace": "cat",
+        "names": [_SAID],
+        "attributes": {"region": _SAID},
+        "state": "live",
+        "origin": "catalog:inventory/instances",
+        "joined": [],
+        "live": {"registration": "inventory", "operation": "by_id", "params": {"id": "abc"}},
+    }
+    answer = {"found": True, "source_uri": "entity:instance/abc", "entity_record": entity}
+
+    fenced, count = fence_untrusted(answer, NONCE)
+
+    assert fenced == answer | {
+        "entity_record": entity
+        | {
+            "names": [_fenced("names", _SAID)],
+            "attributes": {"region": _fenced("attributes", _SAID)},
+        }
+    }
+    assert count == 2
+
+
+def test_a_listed_entity_kinds_spec_is_left_as_written() -> None:
+    """Fails when the record fields an entity kind's spec names, which a register takes
+    back as listed, are fenced in a `namespace.list_ontology` answer as an entity record's
+    names are."""
+    answer = {
+        "entries": [
+            {
+                "kind": "entity_type",
+                "name": "instance",
+                "entity": {"key_pattern": "[a-z]+", "names": ["display_name"], "context": []},
+            }
+        ]
+    }
+
+    assert fence_untrusted(answer, NONCE) == (answer, 0)
+
+
 @pytest.mark.parametrize("source_class", ["imported", "external"])
 def test_a_derived_edge_s_projected_values_in_a_copied_item_s_graph_are_fenced(
     source_class: str,
@@ -2176,6 +2224,26 @@ def test_a_restored_version_s_lock_and_rejection_reasons_are_fenced_on_its_histo
     ours = {"rows": [_history_row(row | {"source_class": "asserted"})]}
     assert ours["rows"][0]["rejection_reason"] == _SAID
     assert fence_untrusted(ours, NONCE) == (ours, 0)
+
+
+@pytest.mark.parametrize("source_class", ["imported", "external"])
+def test_a_copied_memory_s_entity_types_are_fenced_keys_included(source_class: str) -> None:
+    """`with_entity_types` answers the type of each entity a memory names, keyed by the
+    entity's name, which a copied memory's writer chose as it chose `entities`; a memory
+    written in Loom serves them as stored."""
+    from server.memory.api.models_crud import MemoryGetByIdOutput, MemoryGetOutput
+
+    for answer in (MemoryGetOutput, MemoryGetByIdOutput):
+        out = answer(found=True, source_class=source_class, entity_types={_SAID: "account"})
+        out._entity_types_read = True
+        fenced, _ = fence_untrusted(out.model_dump(mode="json"), NONCE)
+        assert fenced["entity_types"] == {
+            _fenced("entity_types", _SAID): _fenced("entity_types", "account")
+        }
+        ours = out.model_copy(update={"source_class": "asserted"})
+        ours._entity_types_read = True
+        served = ours.model_dump(mode="json")
+        assert fence_untrusted(served, NONCE) == (served, 0)
 
 
 @pytest.mark.parametrize("source_class", ["imported", "external"])

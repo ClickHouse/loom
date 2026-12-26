@@ -183,7 +183,7 @@ class _World:
                 raise self.revise
             return self.revise
 
-        async def write(state: WorkflowState, entries: list[_BulkSetEntry], types: Any) -> None:
+        async def write(state: WorkflowState, entries: list[_BulkSetEntry]) -> None:
             self.written.extend(entries)
 
         async def usage(**kw: Any) -> None:

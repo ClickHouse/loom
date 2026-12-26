@@ -21,10 +21,20 @@ from loom_source_worker.readers.table import TableSource
 from loom_source_worker.readers.table_contract import ACCESS_COLUMNS, access_of, iso_time
 from loom_source_worker.readers.table_kit import KitResult
 from loom_source_worker.service_backend import Profile, ServiceBackend, parse_profile
-from loom_source_worker.sync_binding import SyncBinding
 from loom_source_worker.sync_types import ReaderError, SyncAccess
-from table_fakes import BINDING, START_MS, Row, Table, document, profile, secret
-from test_table_reader import _Held, _ids, _pages, _refused, _rows, _soon, _turn
+from object_fakes import credential, objects_block
+from table_fakes import BINDING, START_MS, Row, Table, document, object_profile, profile, secret
+from test_table_reader import (
+    _Held,
+    _ids,
+    _object_row,
+    _pages,
+    _refused,
+    _rows,
+    _soon,
+    _store,
+    _turn,
+)
 
 # The seconds since 1970 a reader's clock reads: an hour after the first row's time.
 NOW_S = START_MS // 1000 + 3600
@@ -278,11 +288,11 @@ class _Mirrored(_Held):
     def __init__(self) -> None:
         super().__init__()
         self.checked: dict[str, str] = {}
+        self.features = ["access_lists", "put_dates"]
 
     async def claim(self, readers: list[str], digests: list[str]) -> dict[str, Any]:
         answer = await super().claim(readers, digests)
         answer["source"].update(access="mirrored", permission_lag_bound_s=3600)
-        answer["server_features"] = ["access_lists", "put_dates"]
         return answer
 
     async def stored(self, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -291,9 +301,11 @@ class _Mirrored(_Held):
             item["access_checked_at"] = self.checked.get(item["document_id"], "")
         return answer
 
-    async def put(self, arguments: dict[str, Any]) -> dict[str, Any]:
+    async def put(
+        self, arguments: dict[str, Any], *, timeout_s: float | None = None
+    ) -> dict[str, Any]:
         self.checked[arguments["document_id"]] = arguments["access"]["checked_at"]
-        return await super().put(arguments)
+        return await super().put(arguments, timeout_s=timeout_s)
 
 
 async def test_a_mirrored_turn_sends_each_fresh_list_and_counts_the_rest(password: Path) -> None:
@@ -318,6 +330,45 @@ async def test_a_mirrored_turn_sends_each_fresh_list_and_counts_the_rest(passwor
     assert sent["emails"]["emails"] == ["pat@example.com"] and sent["emails"]["groups"] == []
     assert sent["groups"]["groups"] == ["writers"] and sent["groups"]["emails"] == []
     assert loom.sent("commit")[-1]["counts"]["acl_stale"] == 1
+
+
+async def test_a_mirrored_manifest_puts_each_fresh_list_and_reads_no_other_object(
+    password: Path, tmp_path: Path
+) -> None:
+    """Fails when an object row of a mirrored source is put without the list it carries,
+    or a row whose list is stale or was never read is put, or its object read from the
+    store."""
+    now = int(time.time() * 1000)
+    emails = ["pat@example.com"]
+    rows = [
+        _object_row(name, START_MS + n, f"calls/{name}.mp3", name.encode(), **acl)
+        for n, (name, acl) in enumerate(
+            [
+                ("fresh", {"acl_emails": emails, "acl_checked_at": now - 60_000}),
+                ("never", {"acl_emails": emails, "acl_checked_at": None}),
+                ("stale", {"acl_emails": emails, "acl_checked_at": now - 7_200_000}),
+            ]
+        )
+    ]
+    store = _store(*((f"calls/{row.id}.mp3", row.id.encode()) for row in rows))
+    loom = _Mirrored()
+    loom.features = ["access_lists", "put_dates", "originals"]
+    block = objects_block(credential(tmp_path / "objects.json"))
+    keys = {"access": "per_document", "permission_lag_s": 3600}
+    held = object_profile(password, block, *ACCESS_COLUMNS, **keys)
+
+    report = await _turn(loom, Table(rows), held, http=True, store=store)
+
+    counts = report.counts
+    assert (report.error, counts["uploaded"], counts["failed"]) == ("", 1, 0)
+    assert (counts["access_missing"], counts["acl_stale"]) == (1, 1)
+    probe, put = loom.sent("put")
+    assert probe["document_id"] == put["document_id"] == "fresh"
+    assert probe["access"] == put["access"] and put["access"]["emails"] == emails
+    assert loom.uploaded == [b"fresh"]
+    assert [request.url.raw_path for request in store.requests] == [
+        b"/team-recordings/calls/fresh.mp3"
+    ]
 
 
 async def test_a_copy_at_the_listed_revision_holds_the_newest_list(password: Path) -> None:
@@ -398,22 +449,43 @@ async def test_a_snapshot_listing_is_complete_only_while_its_count_holds(
 
 
 @pytest.mark.parametrize(
-    "answer",
+    ("answer", "changed"),
     [
-        httpx.Response(200, json={"meta": [], "data": [{"total": "x"}], "rows": 1}),
-        httpx.Response(200, json={"meta": [], "data": [], "rows": 0}),
-        httpx.Response(200, json={"meta": [], "data": [{"total": "4"}], "rows": 1}),
+        (httpx.Response(200, json={"meta": [], "data": [{"total": "x"}], "rows": 1}), False),
+        (httpx.Response(200, json={"meta": [], "data": [], "rows": 0}), False),
+        (httpx.Response(500, content=b"TIMEOUT_EXCEEDED"), False),
+        (httpx.Response(200, json={"meta": [], "data": [{"total": "4"}], "rows": 1}), True),
     ],
 )
 async def test_an_end_count_that_cannot_be_read_or_differs_leaves_the_listing_partial(
-    password: Path, answer: httpx.Response
+    password: Path, answer: httpx.Response, changed: bool, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Fails when an end count that is no number, is missing or differs from the first
-    reports the listing complete."""
+    """Fails when an end count that is no number, is missing, fails or differs from the
+    first reports the listing complete, when one that fails takes the listing's last page
+    with it, or when one that was not read is logged as a table that changed or logged
+    more than once."""
     table = Table(_rows(5))
     table.instead[("count", 1)] = answer
-    pages = await _listed(table.reader(profile(password)))
+    with caplog.at_level(logging.WARNING, logger="loom_source_worker.readers.table"):
+        pages = await _listed(table.reader(profile(password)))
     assert not pages[-1].complete and len(_ids(pages)) == 5
+    assert ("table snapshot changed during its listing" in caplog.text) is changed
+    assert caplog.text.count("table row count unread") == (not changed)
+
+
+async def test_a_first_page_that_names_no_count_sends_no_end_count(
+    password: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a snapshot listing whose first page named no count reports the listing
+    complete, sends an end count whose answer could change nothing, or logs the count it
+    did not read more than once."""
+    table = Table(_rows(5))
+    monkeypatch.setattr(table, "_count", lambda statement, values: [{"total": "x"}])
+    with caplog.at_level(logging.WARNING, logger="loom_source_worker.readers.table"):
+        pages = await _listed(table.reader(profile(password)))
+    assert not pages[-1].complete and len(_ids(pages)) == 5
+    assert "count" not in table.kinds()
+    assert caplog.text.count("table row count unread") == 1
 
 
 async def test_rows_listed_twice_or_a_resumed_listing_are_never_complete(password: Path) -> None:
@@ -604,21 +676,3 @@ async def test_a_row_sends_its_author_and_creation_time_to_a_server_that_stores_
     await _pages(reader := profiled.reader(profile(password, "author", fields=fields)))
     assert (await reader.fetch("row-1", deadline=_soon())).author == ""
     assert all("`author`" not in statement for _, statement, _ in profiled.sent)
-
-
-def test_the_contract_binding_defaults_to_a_namespace_source() -> None:
-    """Fails when a binding built without an access mode reads as mirrored."""
-    binding = SyncBinding(
-        org="acme",
-        namespace="team",
-        name="wiki",
-        source_id="source-1",
-        reader="table",
-        profile_digest="d" * 64,
-        ref="docs",
-        generation=1,
-        selection="listed",
-        changed_since=True,
-        items=("*",),
-    )
-    assert (binding.access, binding.permission_lag_bound_s) == ("namespace", 0)

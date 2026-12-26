@@ -6,8 +6,12 @@ A statement that reads stored holds' targets inside reads at sequential consiste
 the app reads the hold rows, so what it answers is about the version the app read. Six
 reads a deleting path asks (`active_rows`, `active_count`, `active_namespaces`,
 `source_tags_of`, `waiting_erasure_of` and `held_params_of`) are decision statements for
-every caller (`ch.decision_reads`); a statement that carries the held-documents term in
-its own text keeps the scope of the path that sends it."""
+every caller (`ch.decision_reads`). A statement that carries the held-documents term in
+its own text is a decision statement at sequential consistency where a purge or a hold
+release picks its rows by it (`held_originals` here, and in the modules that send them
+`retired_purge.purgeable_documents`, `document_purge.purge_page`,
+`document_removals.free_deferred` and `hold_waits.free_waiting_rows`), and keeps the
+scope of the path that sends it where it fills an answer."""
 
 from __future__ import annotations
 

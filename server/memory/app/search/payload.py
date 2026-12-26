@@ -14,6 +14,7 @@ from typing import Any, NamedTuple
 from server.core import label_scope, pg
 from server.core.ch import CHClient, get_client
 from server.core.escaped_text import escaped_len
+from server.core.hashing import hash_text
 from server.core.naming import SENTINEL, target_of
 from server.core.read_envelope import current_budget
 from server.identity.app.request_scope import request_scope
@@ -649,13 +650,15 @@ async def _spend_bodies(bodied: _Bodied, budget: int, input: Any) -> tuple[int, 
 
 def _note_served(h: Any, read: Any) -> None:
     """The answer now carries the text of the row `read`, read after the legs: the hit's
-    receipt names that row's revision, not the search document's. A governed hit has no
-    read here: the term leg noted the copy its text came from."""
+    receipt names that row's revision, not the search document's, and a later page serves
+    the hit only while its head holds that row's content. A governed hit has no read here:
+    the term leg noted the copy its text came from."""
     if isinstance(read, _Copy):
-        h._row_version = read.version
+        h._row_version, h._guidance_content_sha256 = read.version, read.sha256
         note_memory(read.namespace, str(h.memory_key), version=read.version, sha256=read.sha256)
     elif read is not None:
         h._row_version = int(getattr(read, "version", 0) or 0)
+        h._guidance_content_sha256 = hash_text(getattr(read, "content_sha256", ""))
         note_row(read)
 
 

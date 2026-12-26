@@ -58,6 +58,14 @@ when the body column is not kept. A row whose kept columns take more than
 MAX_TEXT_BYTES together as JSON, as ClickHouse's `toJSONString` writes them, refuses with
 `too_large`, and one the profile cannot be applied to with `profile_refused`. The row's
 id, times and revision are the listing's, read whatever the profile keeps.
+
+A profile with `body_format: object` reads a manifest: each row names a file in an
+S3-compatible store (`object_uri`) with its media type, size and SHA-256, and the copy is
+that file, which the turn uploads under its claim and puts (`objects`). Such a row has no
+body. A row whose object is outside the buckets and prefixes the profile's `objects`
+block allows is refused `object_outside` with no request, and one whose object columns
+the contract refuses `protocol`. Without a `revision` column, a row is revised by its
+object's SHA-256, so an unchanged object is never read again.
 """
 
 from __future__ import annotations
@@ -73,9 +81,11 @@ import logging
 import re
 import socket
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator, Mapping
 from collections.abc import Set as AbstractSet
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal, NamedTuple
 from urllib.parse import urlencode, urlsplit
@@ -86,15 +96,33 @@ from pydantic import Field, StringConstraints, ValidationError, model_validator
 from .. import budget
 from .._mcp_transport import AddressResolutionError, _is_public, resolve_public_address
 from .._startup import Strict, read_token
-from .._syntax import ProfileRefused, canonical, utf8_size, visible_ascii
+from .._syntax import ProfileRefused, canonical, loads_once, utf8_size, visible_ascii
 from ..field_profile import FieldCounts, FieldsSpec, NonFinite, TooLarge, Unappliable, render
+from ..objects import (
+    ObjectReader,
+    ObjectRef,
+    ObjectsConfig,
+    allowed,
+    parse_object_uri,
+)
 from ..sync_binding import SyncBinding
-from ..sync_types import Listed, Page, ReaderError, SourceReader, SyncDocument
+from ..sync_types import (
+    Listed,
+    ObjectMismatch,
+    ObjectMissing,
+    ObjectRefused,
+    OriginalRow,
+    Page,
+    ReaderError,
+    SourceReader,
+    SyncDocument,
+)
 from ..upstream_http import REQUEST_TIMEOUT_S, Address, Resolver, SiteTransport
 from .grants import ENABLED_ROLES
 from .html_text import to_markdown
 from .table_contract import (
     ACCESS_COLUMNS,
+    OBJECT_COLUMNS,
     access_of,
     answered_ms,
     declared_refusal,
@@ -112,8 +140,10 @@ from .table_kit import (
     judge_access_columns,
     judge_clock,
     judge_columns,
+    judge_endpoint,
     judge_freshness,
     judge_grants,
+    judge_object_rows,
     judge_readonly,
     judge_snapshot,
     judge_unique,
@@ -146,9 +176,10 @@ MAX_TAGS = 32
 MAX_TAG_CHARS = 64
 RESERVED_TAG_PREFIXES = ("source:", "source-id:", "source-kind:")
 # The ids one `still_held` statement names at most, under the 1,000 fields of a URL a
-# ClickHouse server reads by default, and the characters of URL query their parameters
-# take at most, as `_send` encodes them: the HTTP client refuses a query over 65,536,
-# and the item's parameter and the statement's limits take less than the rest.
+# ClickHouse server reads by default, and the characters of URL query their parameters,
+# or a sample statement's, take at most, as `_send` encodes them: the HTTP client refuses
+# a query over 65,536, and the item's parameter and the statement's limits take less
+# than the rest.
 HELD_IDS = 500
 HELD_QUERY_CHARS = 32 * 1024
 # The longest `links` text a row's links are read from, in bytes.
@@ -164,6 +195,27 @@ PUT_FACET_VALUE_CHARS_MAX = 256
 # The rows a grant statement, and the columns statement, may answer.
 GRANT_ROWS = 1000
 COLUMN_ROWS = 10_000
+# An object row's bounds: the largest object, the longest media type and file name in
+# characters, and the people a recording names, at most, in at most this many bytes of
+# JSON; a name and an email take the put's bounds.
+MAX_OBJECT_BYTES = 2**41
+MAX_MEDIA_TYPE_CHARS = 255
+MAX_FILENAME_CHARS = 255
+MAX_PARTICIPANTS = 1000
+MAX_PARTICIPANTS_BYTES = 1_000_000
+MAX_NAME_CHARS, MAX_EMAIL_CHARS = 200, 320
+_MEDIA_TYPE = re.compile(r"^[a-z0-9][a-z0-9!#$&^_.+-]*/[a-z0-9][a-z0-9!#$&^_.+-]*$")
+_SHA256 = re.compile(r"^[0-9a-f]{64}$")
+# What `table-check` reads of a profile's objects: the newest rows by default, and at most
+# MAX_SAMPLE_ROWS, each object read whole while the bytes read stay within a bound.
+SAMPLE_ROWS = 20
+MAX_SAMPLE_ROWS = 10_000
+SAMPLE_BYTES = 1024**3
+# The sampled rows one statement reads at most: their participants, each at most
+# MAX_PARTICIPANTS_BYTES, take at most half of MAX_RESULT_BYTES.
+SAMPLE_BATCH_ROWS = 32
+# How each way an object differs from its row reads in `table-check`'s detail line.
+_DIFFERS = {"size": "size differs", "sha256": "sha256 differs", "encoding": "served encoded"}
 
 # The last millisecond a `DateTime64(3)` holds, 2299-12-31 23:59:59.999: a walk starts
 # below it.
@@ -182,11 +234,12 @@ _ESCAPES = str.maketrans(
 class _Columns(Strict):
     """The table's columns by what they hold. `id`, `title`, `body` and `link` are
     strings, `updated_at` is a time of at most millisecond precision that every write
-    of a row moves forward, and `container` is a string."""
+    of a row moves forward, and `container` is a string. A profile of objects maps no
+    `body`, and the object columns in its place."""
 
     id: _Name
     title: _Name
-    body: _Name
+    body: _Name | None = None
     link: _Name
     updated_at: _Name
     # The document's own date; `updated_at` without one.
@@ -227,6 +280,17 @@ class _Columns(Strict):
     # that declares neither.
     labels: _Name | None = None
     derived_from_run: _Name | None = None
+    # An object row's file: `s3://<bucket>/<key>` (a string), its media type (a string),
+    # its size (an unsigned integer) and its SHA-256 (a string of hex digits); and for a
+    # recording, a link to it (a string), when it started (a time) and who took part (a
+    # string of a JSON array of `{"name", "email"}`).
+    object_uri: _Name | None = None
+    media_type: _Name | None = None
+    size_bytes: _Name | None = None
+    content_sha256: _Name | None = None
+    recording_link: _Name | None = None
+    started_at: _Name | None = None
+    participants: _Name | None = None
 
 
 class _Config(Strict):
@@ -256,7 +320,9 @@ class _Config(Strict):
     # The values of `container` a source of this profile may read, one a source.
     items: Annotated[tuple[_Label, ...], Field(max_length=1000)] = ()
     columns: _Columns
-    body_format: Literal["text", "markdown"] = "text"
+    # `object`: each row names a file in the store `objects` describes.
+    body_format: Literal["text", "markdown", "object"] = "text"
+    objects: ObjectsConfig | None = None
     allow_private: bool = False
     allow_private_address: bool = False
     page_rows: Annotated[int, Field(ge=1, le=10_000)] = 1000
@@ -319,6 +385,29 @@ class _Config(Strict):
         ):
             # Each is written into the statement.
             raise ValueError("a table profile keeps columns by their names")
+        columns = self.columns
+        mapped = [name for name in OBJECT_COLUMNS if getattr(columns, name) is not None]
+        if self.body_format != "object":
+            if columns.body is None or self.objects is not None or mapped:
+                raise ValueError(
+                    "a table profile of text maps a body column, and no objects block or "
+                    "object column"
+                )
+            return self
+        if (
+            self.objects is None
+            or not {"object_uri", "media_type", "size_bytes", "content_sha256"} <= set(mapped)
+            or columns.body is not None
+            or columns.body_format is not None
+            or columns.links is not None
+            or columns.facets is not None
+            or self.fields is not None
+        ):
+            raise ValueError(
+                "body_format object maps object_uri, media_type, size_bytes and "
+                "content_sha256 with an objects block, and no body, body_format, links or "
+                "facets column and no fields"
+            )
         return self
 
 
@@ -349,19 +438,27 @@ class _Statements:
         revision = [f"toString({column(columns.revision)}) AS revision"] if columns.revision else []
         within = f"{column(columns.container)} = {{item:String}}" if columns.container else ""
         inside = f" AND {within}" if within else ""
-        key, at, body = column(columns.id), column(columns.updated_at), column(columns.body)
+        key, at = column(columns.id), column(columns.updated_at)
         # A per-document row's list, each column mapped (`_Config._held_to`).
         acl: tuple[str, ...] = ()
         if config.access == "per_document":
             acl = tuple(getattr(columns, name) for name in ACCESS_COLUMNS)
         # When the row's list was read: the listing's revision carries it.
         acl_at = [f"{milliseconds(acl[-1])} AS acl_at"] if acl else []
+        # A profile of objects maps its file's SHA-256, which revises a row without a
+        # revision column (`_revision`).
+        sha256 = (
+            [f"lower(toString({column(columns.content_sha256)})) AS content_sha256"]
+            if columns.content_sha256
+            else []
+        )
         listed = [
             f"{key} AS id",
             f"{milliseconds(columns.updated_at)} AS at",
             *revision,
             *marks,
             *acl_at,
+            *sha256,
         ]
         # A time before 1970 has no milliseconds since it, so no cursor could pass it.
         since_1970 = f" AND {at} >= toDateTime64(0, 3)"
@@ -398,14 +495,22 @@ class _Statements:
             f"SELECT {held} FROM {table} WHERE {key} IN (",
             f"){inside} ORDER BY {at} DESC LIMIT 1 BY {key} FORMAT JSON",
         )
-        if config.fields is None:
-            self.kept: tuple[str, ...] = ()
+        title, link = f"{column(columns.title)} AS title", f"{column(columns.link)} AS link"
+        tags = [f"{column(columns.tags)} AS tags"] if columns.tags else []
+        self.kept: tuple[str, ...] = ()
+        over = ""
+        if config.body_format == "object":
+            # No body: the row's file and what describes it.
+            content = [title, link, *tags, *sha256, *_object_columns(columns, column, milliseconds)]
+        elif config.fields is None:
+            assert columns.body is not None  # mapped on every profile of text (`_Config`)
+            body = column(columns.body)
             over = f"length({body}) > {{text_bytes:UInt64}}"
             content = [
-                f"{column(columns.title)} AS title",
+                title,
                 f"if({over}, '', {body}) AS body",
-                f"{column(columns.link)} AS link",
-                *([f"{column(columns.tags)} AS tags"] if columns.tags else []),
+                link,
+                *tags,
                 *([f"{column(columns.links)} AS links"] if columns.links else []),
                 *([f"{column(columns.facets)} AS facets"] if columns.facets else []),
             ]
@@ -452,7 +557,7 @@ class _Statements:
             ),
         ]
         read = [
-            f"{over} AS too_large",
+            *([f"{over} AS too_large"] if over else []),
             f"{milliseconds(columns.updated_at)} AS at",
             f"{milliseconds(columns.date or columns.updated_at)} AS date",
             *revision,
@@ -464,6 +569,13 @@ class _Statements:
         # The newest row of the key: a table that is not read `FINAL` may hold a row twice.
         one = f"FROM {table} WHERE {key} = {{id:String}}{inside} ORDER BY {at} DESC LIMIT 1"
         self.body = f"SELECT {', '.join(read)} {one} FORMAT JSON"
+        # The newest row of the item of each id `table-check` samples, as `body` reads
+        # one, with its id: the text before the ids' parameters and after them.
+        sampled = ", ".join([f"{key} AS id", *read])
+        self._bodies = (
+            f"SELECT {sampled} FROM {table} WHERE {key} IN (",
+            f"){inside} ORDER BY {at} DESC LIMIT 1 BY {key} FORMAT JSON",
+        )
         self.marks = f"SELECT {', '.join(['1 AS found', *marks])} {one} FORMAT JSON"
         self.stale = ""
         if columns.fresh_until:
@@ -505,8 +617,62 @@ class _Statements:
     def held(self, count: int) -> str:
         """The statement that answers, for each of `count` ids, the parameters
         `{id_0:String}` on, the newest row of the item that holds it, with its marks."""
-        start, end = self._held
-        return start + ", ".join(f"{{id_{n}:String}}" for n in range(count)) + end
+        return _with_ids(self._held, count)
+
+    def bodies(self, count: int) -> str:
+        """The statement that answers, for each of `count` ids, the parameters
+        `{id_0:String}` on, the newest row of the item that holds it as `body` reads it,
+        with its id."""
+        return _with_ids(self._bodies, count)
+
+
+def _with_ids(around: tuple[str, str], count: int) -> str:
+    """The statement whose text before its ids and after them `around` holds, naming
+    the parameters of `count` ids, `{id_0:String}` on."""
+    start, end = around
+    return start + ", ".join(f"{{id_{n}:String}}" for n in range(count)) + end
+
+
+def _id_batches(ids: Iterable[str], most: int) -> Iterator[list[str]]:
+    """`ids` in order, in batches of one statement each: at most `most` ids, whose
+    parameters take at most HELD_QUERY_CHARS of the URL."""
+    batch: list[str] = []
+    size = 0
+    for one in ids:
+        # The parameter as `_send` encodes it, under the longest name, with its "&".
+        chars = len(urlencode([_parameter(f"id_{most}", one)])) + 1
+        if batch and (len(batch) == most or size + chars > HELD_QUERY_CHARS):
+            yield batch
+            batch, size = [], 0
+        batch.append(one)
+        size += chars
+    if batch:
+        yield batch
+
+
+def _object_columns(
+    columns: _Columns, column: Callable[[str], str], milliseconds: Callable[[str], str]
+) -> list[str]:
+    """What an object row's read answers of its file but its SHA-256: each text as text,
+    the media type lower-cased, the size as text, a time as its milliseconds, and the
+    participants only when they fit MAX_PARTICIPANTS_BYTES, with whether they did not."""
+    uri, media_type, size = columns.object_uri, columns.media_type, columns.size_bytes
+    # Each mapped on every profile of objects (`_Config`).
+    assert uri is not None and media_type is not None and size is not None
+    read = [
+        f"toString({column(uri)}) AS object_uri",
+        f"lower(toString({column(media_type)})) AS media_type",
+        f"toString({column(size)}) AS size_bytes",
+    ]
+    if columns.recording_link:
+        read.append(f"toString({column(columns.recording_link)}) AS recording_link")
+    if columns.started_at:
+        read.append(f"{milliseconds(columns.started_at)} AS started_at")
+    if columns.participants:
+        people = column(columns.participants)
+        over = f"length({people}) > {{participants_bytes:UInt32}}"
+        read += [f"{over} AS participants_too_large", f"if({over}, '', {people}) AS participants"]
+    return read
 
 
 async def _any_address(host: str) -> Address | None:
@@ -965,18 +1131,108 @@ def entry_facets(value: object) -> tuple[dict[str, tuple[str, ...]], int]:
     return kept, invalid
 
 
+def _hidden(config: _Config, row: dict[str, Any]) -> bool:
+    """Whether the row is gone for a source of `config`: marked deleted, or marked
+    private while the profile does not allow private rows. A mapped private mark that is
+    NULL names no audience, so it reads as private."""
+    return bool(row.get("deleted")) or (row.get("private", 0) != 0 and not config.allow_private)
+
+
 def _revision(row: dict[str, Any], at: int) -> str:
-    """What names the row's content: its `revision` column, and its time when the
-    profile maps none or the row's is empty or NULL."""
-    return _text(row, "revision") or str(at)
+    """What names the row's content: its `revision` column, else its object's SHA-256
+    on a profile of objects, and its time when neither is there or each is empty or
+    NULL."""
+    return _text(row, "revision") or _text(row, "content_sha256") or str(at)
+
+
+def _participants(row: dict[str, Any]) -> tuple[tuple[str, str], ...] | None:
+    """The people an object row names, as (name, email) with '' for no email; () for a
+    NULL or an empty value; None for a value over MAX_PARTICIPANTS_BYTES, or that is no
+    JSON array of at most MAX_PARTICIPANTS objects of a `name` of 1 to MAX_NAME_CHARS
+    characters and an optional `email` of at most MAX_EMAIL_CHARS, each written once."""
+    if row.get("participants_too_large"):
+        return None
+    text = _text(row, "participants")
+    if not text:
+        return ()
+    try:
+        found = loads_once(text)
+    except (ValueError, RecursionError):  # a key written twice is a ValueError too
+        return None
+    if not isinstance(found, list) or len(found) > MAX_PARTICIPANTS:
+        return None
+    people: list[tuple[str, str]] = []
+    for person in found:
+        if not isinstance(person, dict) or not {"name"} <= person.keys() <= {"name", "email"}:
+            return None
+        name, email = person["name"], person.get("email", "")
+        if (
+            not isinstance(name, str)
+            or not isinstance(email, str)
+            or not 0 < len(name) <= MAX_NAME_CHARS
+            or len(email) > MAX_EMAIL_CHARS
+            or utf8_size(name) is None
+            or utf8_size(email) is None
+        ):
+            return None
+        people.append((name, email))
+    return tuple(people)
+
+
+class _InvalidColumn(ReaderError):
+    """An object column whose value the contract refuses: the row's defect (`protocol`),
+    which `table-check` names."""
+
+    def __init__(self, column: str) -> None:
+        super().__init__("protocol")
+        self.column = column
+
+
+def _object_of(row: dict[str, Any]) -> OriginalRow:
+    """The file an object row names, as the row states it; `_InvalidColumn` for the first
+    of its object columns whose value the contract refuses."""
+    ref = parse_object_uri(_text(row, "object_uri"))
+    if ref is None:
+        raise _InvalidColumn("object_uri")
+    # The statement lower-cases the media type and the SHA-256 (`_Statements`).
+    media_type = _text(row, "media_type")
+    if len(media_type) > MAX_MEDIA_TYPE_CHARS or not _MEDIA_TYPE.fullmatch(media_type):
+        raise _InvalidColumn("media_type")
+    size = answered_count(row.get("size_bytes"))
+    if size is None or not 0 < size <= MAX_OBJECT_BYTES:
+        raise _InvalidColumn("size_bytes")
+    sha256 = _text(row, "content_sha256")
+    if not _SHA256.fullmatch(sha256):
+        raise _InvalidColumn("content_sha256")
+    recording_link = _link(_text(row, "recording_link"))
+    # Half of a surrogate pair is no text the put can carry (`TableReader.fetch`).
+    if utf8_size(recording_link) is None:
+        raise _InvalidColumn("recording_link")
+    participants = _participants(row)
+    if participants is None:
+        raise _InvalidColumn("participants")
+    return OriginalRow(
+        bucket=ref.bucket,
+        key=ref.key,
+        # The key's last segment, never empty; its end holds the extension that names
+        # the file's format.
+        filename=ref.key.rsplit("/", 1)[-1][-MAX_FILENAME_CHARS:],
+        media_type=media_type,
+        size_bytes=size,
+        content_sha256=sha256,
+        started_at=iso_time(answered_ms(row.get("started_at"))),
+        recording_link=recording_link,
+        participants=participants,
+    )
 
 
 class _Read(NamedTuple):
-    """One page of a leg: the rows it lists, the ids it reports gone, the time and id of
-    every row it passed in order, the last of them (the cursor it started from when it
-    passed none), and whether it ended the leg."""
+    """One page of a leg: the rows it lists and the time and id of each, the ids it
+    reports gone, the time and id of every row it passed in order, the last of them (the
+    cursor it started from when it passed none), and whether it ended the leg."""
 
     items: list[Listed]
+    places: list[tuple[int, str]]
     gone: list[str]
     passed: list[tuple[int, str]]
     last: tuple[int, str]
@@ -988,7 +1244,8 @@ class _Read(NamedTuple):
 class TableReader:
     """One turn of one table source. What it listed is its evidence. `lag_s` is the age
     up to which a per-document row's list is sent, None for a namespace source, and
-    `wall` reads seconds since 1970, which that age is measured on."""
+    `wall` reads seconds since 1970, which that age is measured on. `objects` reads the
+    files a profile of objects names, None for a profile of text."""
 
     # A database answers no rate limit for the turn to learn from: the turn paces it
     # only to a rate a namespace admin declared for the source.
@@ -1004,8 +1261,12 @@ class TableReader:
         lag_s: int | None,
         wall: Callable[[], float],
         pages_per_call: int = PAGES_PER_CALL,
+        objects: ObjectReader | None = None,
     ) -> None:
         self._config, self._statements, self._session = config, statements, session
+        self._objects = objects
+        # Each row of a profile of objects names a file (`sync_types.OriginalReader`).
+        self.reads_files = objects is not None
         self._item = session.scope
         # The source as a log line names it: its namespace and name.
         self._source = f"{binding.namespace}/{binding.name}"
@@ -1045,14 +1306,6 @@ class TableReader:
             "permission_lag_s": config.permission_lag_s,
             "kit": None if kit is None else dataclasses.asdict(kit),
         }
-
-    def _hidden(self, row: dict[str, Any]) -> bool:
-        """Whether the row is gone for this source: marked deleted, or marked private
-        while the profile does not allow private rows. A mapped private mark that is
-        NULL names no audience, so it reads as private."""
-        return bool(row.get("deleted")) or (
-            row.get("private", 0) != 0 and not self._config.allow_private
-        )
 
     async def _refuse_stale(self, deadline: float) -> None:
         """End the turn when the newest `fresh_until` of the item's rows has passed, by
@@ -1105,7 +1358,7 @@ class TableReader:
         asks the table about each copy it did not name (`still_held`). One call lists
         PAGES_PER_CALL pages at most and leaves `more` true on its last page when rows
         are left. A call that starts a walk counts the scope's rows before or with its
-        first page (`_estimate`), and each of its pages carries that count as the
+        first page (`_row_count`), and each of its pages carries that count as the
         listing's estimate."""
         cursor = _decode(checkpoint)
         legs: tuple[_Leg, ...]
@@ -1134,7 +1387,7 @@ class TableReader:
             # scope.
             await self._refuse_repeated_ids(deadline)
         if started and not counted:
-            total = await self._estimate(deadline)
+            total = await self._row_count(deadline)
         leg = 0
         for _ in range(self._pages_per_call):
             if legs[leg] == "walk":
@@ -1151,12 +1404,14 @@ class TableReader:
                     up, first = (read.passed[0] if read.passed else (0, "")), False
                     if counted:
                         total = read.total
+                items = self._resumable(read, _Cursor(up, None), walk=True)
                 down = None if read.ended else read.last
                 cursor = _Cursor(up, down, walked=started and read.ended)
             else:
                 at, key = cursor.up
                 start = (at, key) if key else (max(0, at - LOOKBACK_MS), "")
                 read = await self._page(start, walk=False, skip=named, deadline=deadline)
+                items = self._resumable(read, cursor, walk=False)
                 if cursor.down is not None:
                     # The walk this listing goes on with reads them again.
                     named.update(row for row in read.passed if row < cursor.down)
@@ -1169,12 +1424,13 @@ class TableReader:
             if complete and counted:
                 complete = await self._snapshot_held(total, seen, deadline)
             yield Page(
-                read.items,
+                items,
                 read.gone,
                 _encode(cursor),
                 complete,
                 more=not final,
                 total_estimate=total,
+                leg=legs[leg],
             )
             if final:
                 return
@@ -1209,6 +1465,7 @@ class TableReader:
         self._readable = True
         total = (answered_count(found[0].get("total")) if found else 0) if counted else None
         items: list[Listed] = []
+        places: list[tuple[int, str]] = []
         gone: list[str] = []
         passed: list[tuple[int, str]] = []
         last = after
@@ -1229,7 +1486,7 @@ class TableReader:
             passed.append(last)
             if last in skip:
                 continue
-            if self._hidden(row):
+            if _hidden(self._config, row):
                 gone.append(key)
             else:
                 # A revision that is no UTF-8 names nothing: the row is listed without
@@ -1238,11 +1495,29 @@ class TableReader:
                 if utf8_size(revision) is None:
                     revision = ""
                 items.append(Listed(key, revision, iso_time(at), "", ""))
+                places.append(last)
         ended = len(found) < self._config.page_rows
         if not ended and last == after:
             # A page of rows the cursor does not pass: the leg would not end.
             raise ReaderError("protocol")
-        return _Read(items, gone, passed, last, ended, total)
+        return _Read(items, places, gone, passed, last, ended, total)
+
+    def _resumable(self, read: _Read, cursor: _Cursor, *, walk: bool) -> list[Listed]:
+        """The rows `read` lists, each with the checkpoint after it when this reader reads
+        files, so a turn that gives a file up resumes the listing there: `cursor` with
+        the walk going on below a row of the walk, or with the listing by change going on
+        above a row of that listing."""
+        if self._objects is None:
+            return read.items
+        return [
+            replace(
+                item,
+                checkpoint=_encode(
+                    replace(cursor, down=place, walked=False) if walk else replace(cursor, up=place)
+                ),
+            )
+            for item, place in zip(read.items, read.places, strict=True)
+        ]
 
     async def _scope_rows(self, deadline: float) -> int | None:
         """The rows of the scope now; None for an answer that names no count."""
@@ -1252,26 +1527,37 @@ class TableReader:
         )
         return answered_count(found[0].get("total")) if len(found) == 1 else None
 
-    async def _estimate(self, deadline: float) -> int | None:
-        """A column listing's estimate, the scope's rows read before its first page: a
-        progress figure, so a count the table's ClickHouse does not answer in time, or
-        at all, leaves it None and the listing goes on without it."""
+    async def _row_count(self, deadline: float) -> int | None:
+        """The scope's rows now, as a column listing's estimate before its first page and
+        a snapshot listing's end count after its last: a count the table's ClickHouse
+        does not answer in time, or at all, or answers with no number, reads None, is
+        logged, and the listing goes on."""
+        code = "protocol"
         try:
-            return await self._scope_rows(deadline)
+            if (count := await self._scope_rows(deadline)) is not None:
+                return count
         except ReaderError as error:
             if error.code not in ("timeout", "upstream_unavailable"):
                 raise
-            log.warning("table row count failed: source=%r code=%s", self._source, error.code)
-            return None
+            code = error.code
+        log.warning("table row count unread: source=%r code=%s", self._source, code)
+        return None
 
     async def _snapshot_held(self, total: int | None, seen: int, deadline: float) -> bool:
         """Whether the scope still holds the rows the walk's first page counted after
         the call's last page, and the call named that many: a row added or removed while
         it was read would make its absence say nothing about the table. A row added
         above the walk's first row and another removed below its cursor change neither,
-        and the call then named the table as it ended."""
-        ended = await self._scope_rows(deadline)
-        if total is not None and ended == total == seen:
+        and the call then named the table as it ended. A count that was not read says
+        nothing either way, and the listing ends incomplete: after a first page that
+        named no count, no end count is sent."""
+        if total is None:
+            log.warning("table row count unread: source=%r code=protocol", self._source)
+            return False
+        ended = await self._row_count(deadline)
+        if ended is None:
+            return False
+        if ended == total == seen:
             return True
         log.warning(
             "table snapshot changed during its listing: source=%r total=%s ended=%s seen=%d",
@@ -1292,11 +1578,15 @@ class TableReader:
         return revision_with_access(revision, answered_ms(row.get("acl_at")))
 
     async def fetch(self, document_id: str, *, deadline: float) -> SyncDocument:
-        values = {"id": document_id, "text_bytes": str(MAX_TEXT_BYTES), **self._item}
+        values = {"id": document_id, **self._item}
+        if self._objects is None:
+            values["text_bytes"] = str(MAX_TEXT_BYTES)
+        else:
+            values["participants_bytes"] = str(MAX_PARTICIPANTS_BYTES)
         found = await self._session.rows(self._statements.body, values, most=1, deadline=deadline)
         # A row that left the item, or that is now marked deleted or private, is no
         # document; `removed` is the call that reports it gone.
-        if not found or self._hidden(found[0]):
+        if not found or _hidden(self._config, found[0]):
             raise ReaderError("protocol")
         row = found[0]
         access = None
@@ -1310,8 +1600,14 @@ class TableReader:
         if row.get("too_large"):
             raise ReaderError("too_large")
         updated = answered_ms(row.get("at"))
-        content, body_format = self._content(row)
-        body = content.get("body")
+        original = None
+        if self._objects is None:
+            content, body_format = self._content(row)
+            body = content.get("body")
+        else:
+            # A row of objects has no body: the copy is its file.
+            original = self._original(row)
+            content, body_format, body = row, "", ""
         if not isinstance(body, str) or updated is None:
             # A NULL body is this row's defect: the engine counts `protocol` against
             # the one document, and the rows listed after it are still read. A NULL
@@ -1339,7 +1635,9 @@ class TableReader:
             raise ReaderError("protocol")
         if left_out:
             log.info("table source left out tags: source=%r tags=%d", self._source, left_out)
-        text, mime_type, dropped = self._sent(body, body_format)
+        text, mime_type, dropped = (
+            self._sent(body, body_format) if original is None else ("", "", ())
+        )
         return SyncDocument(
             id=document_id,
             title=title,
@@ -1360,7 +1658,31 @@ class TableReader:
             labels=labels,
             derived_from_run=run,
             dropped=dropped,
+            original=original,
         )
+
+    def _original(self, row: dict[str, Any]) -> OriginalRow:
+        """The file an object row names (`_object_of`). A value the contract refuses is
+        the row's defect (`protocol`); an object outside the buckets and prefixes the
+        profile allows is refused `object_outside`, before any request."""
+        objects = self._config.objects
+        assert objects is not None  # set on every profile of objects (`_Config._admitted`)
+        original = _object_of(row)
+        if not allowed(objects, ObjectRef(original.bucket, original.key)):
+            log.info(
+                "table source refused an object outside the profile's buckets: source=%r",
+                self._source,
+            )
+            raise ReaderError("object_outside")
+        return original
+
+    def open_original(
+        self, original: OriginalRow, *, deadline: float
+    ) -> AbstractAsyncContextManager[AsyncIterator[bytes]]:
+        """The bytes of the file a row of this source named, read from the store with
+        the profile's credential (`sync_types.OriginalReader`)."""
+        assert self._objects is not None  # only a row of a profile of objects names a file
+        return self._objects.open(original, deadline=deadline)
 
     def _labels(self, row: dict[str, Any]) -> tuple[str, ...] | None:
         """The namespaces a row declares it was produced from; None for a profile that
@@ -1409,6 +1731,7 @@ class TableReader:
         except Unappliable:
             raise ReaderError("profile_refused") from None
         columns = self._config.columns
+        assert columns.body is not None  # mapped on every profile of text (`_Config`)
         content = {
             "title": profiled.get(columns.title),
             "link": profiled.get(columns.link),
@@ -1447,24 +1770,13 @@ class TableReader:
             return "unknown"
         if not found:
             return "unknown"
-        return "gone" if self._hidden(found[0]) else "present"
+        return "gone" if _hidden(self._config, found[0]) else "present"
 
     def held_batches(self, document_ids: list[str]) -> Iterator[list[str]]:
         """`document_ids` in order, in batches of one `still_held` statement each: at
         most HELD_IDS ids, whose parameters take at most HELD_QUERY_CHARS of the URL. A
         short id costs little, so a large deletion asks about hundreds a statement."""
-        batch: list[str] = []
-        size = 0
-        for one in document_ids:
-            # The parameter as `_send` encodes it, under the longest name, with its "&".
-            chars = len(urlencode([_parameter(f"id_{HELD_IDS}", one)])) + 1
-            if batch and (len(batch) == HELD_IDS or size + chars > HELD_QUERY_CHARS):
-                yield batch
-                batch, size = [], 0
-            batch.append(one)
-            size += chars
-        if batch:
-            yield batch
+        return _id_batches(document_ids, HELD_IDS)
 
     async def still_held(self, document_ids: list[str], *, deadline: float) -> set[str]:
         """The ids of `document_ids` whose newest row of the item this source may read,
@@ -1479,7 +1791,63 @@ class TableReader:
             most=len(document_ids),
             deadline=deadline,
         )
-        return {_text(row, "id") for row in found if not self._hidden(row)} & set(document_ids)
+        held = {_text(row, "id") for row in found if not _hidden(self._config, row)}
+        return held & set(document_ids)
+
+
+@dataclass(frozen=True)
+class ObjectSample:
+    """The rows whose objects `table-check` reads whole: the `rows` newest current rows,
+    or the rows `ids` names, while the bytes read stay within `max_bytes`."""
+
+    rows: int = SAMPLE_ROWS
+    ids: tuple[str, ...] = ()
+    max_bytes: int = SAMPLE_BYTES
+
+
+def _sampled(
+    config: _Config, objects: ObjectsConfig, row: dict[str, Any] | None
+) -> OriginalRow | str:
+    """The file a row `table-check` samples names, or why the row fails before its
+    object is read: no current row, a column the turn refuses or a file outside the
+    buckets."""
+    if row is None or _hidden(config, row):
+        return "no current row"
+    try:
+        original = _object_of(row)
+    except _InvalidColumn as e:
+        return f"invalid {e.column}"
+    if not allowed(objects, ObjectRef(original.bucket, original.key)):
+        return "outside the buckets"
+    return original
+
+
+async def _differs(reader: ObjectReader, original: OriginalRow, deadline: float) -> tuple[str, int]:
+    """How the object `original` names differs from its row, read whole as a turn reads
+    it, '' for one that matches it, and the bytes the read took. A read `deadline` cut
+    raises `timeout`: the check's time ran out, not the row's."""
+    read = 0
+    try:
+        async with reader.open(original, deadline=deadline) as body:
+            async for chunk in body:
+                read += len(chunk)
+    except ObjectMismatch as e:
+        # A SHA-256 is compared at the row's last byte, whose chunk is held back.
+        return _DIFFERS[e.what], original.size_bytes if e.what == "sha256" else read
+    except ObjectMissing:
+        return "missing", read
+    except ObjectRefused:
+        return "refused by the bucket", read
+    except ReaderError as e:
+        if e.code == "timeout" and _past(deadline):
+            raise
+        return e.code, read
+    return "", read
+
+
+def _past(deadline: float) -> bool:
+    """Whether `deadline`, on the running loop's clock, has passed."""
+    return asyncio.get_running_loop().time() >= deadline
 
 
 class TableSource:
@@ -1490,12 +1858,14 @@ class TableSource:
     rule's code.
 
     `transport` and `resolve` are what the statements are sent with and the origin's
-    name resolved with, `pages_per_call` is the pages one call lists and `wall` reads
-    the seconds since 1970 a row's list is aged on. The worker passes none, so every
-    profile gets a transport that reads no proxy setting, the resolver its
-    `allow_private_address` asks for, PAGES_PER_CALL and the system clock; a test
-    passes its own. `paced` is taken as `ReaderClass` asks and never read: a statement
-    waits for no delay after the one before it."""
+    name resolved with, `object_transport` and `object_resolve` the same for the reads
+    of a profile's objects, `pages_per_call` is the pages one call lists and `wall`
+    reads the seconds since 1970 a row's list is aged on and an object's read is signed
+    at. The worker passes none, so every profile gets a transport that reads no proxy
+    setting (one for each host of its objects), the resolver its `allow_private_address`
+    asks for, PAGES_PER_CALL and the system clock; a test passes its own. `paced` is
+    taken as `ReaderClass` asks and never read: a statement waits for no delay after the
+    one before it."""
 
     def __init__(
         self,
@@ -1506,6 +1876,8 @@ class TableSource:
         paced: bool = True,
         pages_per_call: int = PAGES_PER_CALL,
         wall: Callable[[], float] = time.time,
+        object_transport: httpx.AsyncBaseTransport | None = None,
+        object_resolve: Resolver | None = None,
     ) -> None:
         upstream = profile.upstream
         if upstream is None or upstream.sends_credential:
@@ -1528,9 +1900,35 @@ class TableSource:
         )
         self._pages_per_call = pages_per_call
         self._wall = wall
+        objects = self._config.objects
+        self._object_transport = object_transport
+        self._object_resolve = object_resolve or (
+            _any_address
+            if objects is not None and objects.allow_private_address
+            else resolve_public_address
+        )
+        # The transports this class built for the hosts of its objects, by host.
+        self._host_transports: dict[str, httpx.AsyncBaseTransport] = {}
 
     async def aclose(self) -> None:
+        """Close the transports this class built. One it was given stays open."""
         await self._transport.aclose()
+        built, self._host_transports = self._host_transports, {}
+        for transport in built.values():
+            await transport.aclose()
+
+    def _transport_of(self, host: str) -> httpx.AsyncBaseTransport:
+        """The transport of the object reads at `host`: the one a test gave, else one of
+        the host's own, so a connection made for one host's name is never reused for
+        another's at the same address."""
+        if self._object_transport is not None:
+            return self._object_transport
+        if host not in self._host_transports:
+            self._host_transports[host] = httpx.AsyncHTTPTransport(retries=0, trust_env=False)
+        return self._host_transports[host]
+
+    def _signed_at(self) -> datetime:
+        return datetime.fromtimestamp(self._wall(), UTC)
 
     def _session(self, item: str) -> _Session:
         """A session whose statements read `item`, sent with the transport this class
@@ -1556,6 +1954,11 @@ class TableSource:
             # The profile was approved for other namespaces or other items.
             raise ReaderError("tool_not_allowed")
         lag_s = self._served_lag_s(binding)
+        objects = None
+        if config.objects is not None:
+            objects = ObjectReader(
+                config.objects, self._transport_of, self._object_resolve, self._signed_at
+            )
         return TableReader(
             config,
             self._statements,
@@ -1564,6 +1967,7 @@ class TableSource:
             lag_s=lag_s,
             wall=self._wall,
             pages_per_call=self._pages_per_call,
+            objects=objects,
         )
 
     def declared(self) -> str:
@@ -1576,17 +1980,23 @@ class TableSource:
         )
 
     @property
+    def reads_objects(self) -> bool:
+        """Whether the profile reads a manifest of objects (`body_format: object`)."""
+        return self._config.objects is not None
+
+    @property
     def items(self) -> tuple[str, ...]:
         """The items a source of this profile may read: WHOLE_TABLE alone without a
         container column."""
         return self._config.items if self._config.columns.container else (WHOLE_TABLE,)
 
-    async def check(self, item: str, *, deadline: float) -> list[Finding]:
+    async def check(self, item: str, *, deadline: float, sample: ObjectSample) -> list[Finding]:
         """`table-check`'s findings over `item`, one of `items`: the checks a turn runs
         before its first read (`_Session.inspect`), then the id check, a snapshot
-        table's count check and a per-document table's access freshness. A check whose
-        statement fails is a FAIL that names the failure's code, and a failed connection,
-        `readonly` or grant check runs no further one."""
+        table's count check, a per-document table's access freshness and a manifest's
+        objects (`_check_objects`, over `sample`). A check whose statement fails is a FAIL
+        that names the failure's code, and a failed connection, `readonly` or grant check
+        runs no further one."""
         config, statements = self._config, self._statements
         session = self._session(item)
         findings = await session.inspect(deadline=deadline)
@@ -1626,7 +2036,105 @@ class TableSource:
                 findings.append(await step())
             except ReaderError as e:
                 findings.append(Finding(check, "FAIL", e.code))
+        if config.objects is not None:
+            findings += await self._check_objects(session, config.objects, sample, deadline)
         return findings
+
+    async def _check_objects(
+        self, session: _Session, objects: ObjectsConfig, sample: ObjectSample, deadline: float
+    ) -> list[Finding]:
+        """`object_endpoint`, then `object_rows` once it passed, through the reader a turn
+        reads the objects with: a row this passes is one a turn can read."""
+        reader = ObjectReader(objects, self._transport_of, self._object_resolve, self._signed_at)
+        refused = await reader.refused_hosts(deadline=deadline)
+        endpoint = judge_endpoint(reader.hosts, refused, credential_read=reader.credential_reads())
+        if endpoint.status == "FAIL":
+            return [endpoint]
+        try:
+            rows = await self._object_rows(session, reader, objects, sample, deadline)
+        except ReaderError as e:
+            rows = Finding("object_rows", "FAIL", e.code)
+        return [endpoint, rows]
+
+    async def _object_rows(
+        self,
+        session: _Session,
+        reader: ObjectReader,
+        objects: ObjectsConfig,
+        sample: ObjectSample,
+        deadline: float,
+    ) -> Finding:
+        """`object_rows`: each row of `sample` read as a turn reads it, newest first and
+        SAMPLE_BATCH_ROWS rows a statement, and its object read whole and checked against
+        it while the bytes read stay within the sample's bound; a row whose stated size
+        would pass it is not read, and a read refused at its answer's head reads no byte.
+        Once `deadline` has passed, the rows judged by then are reported and the rest
+        counted late. A statement that fails otherwise raises its `ReaderError`."""
+        ids = sample.ids or await self._newest(session, sample.rows, deadline)
+        values = {"participants_bytes": str(MAX_PARTICIPANTS_BYTES), **session.scope}
+        failed: list[tuple[str, str]] = []
+        matched = unread = spent = 0
+        try:
+            for batch in _id_batches(ids, SAMPLE_BATCH_ROWS):
+                asked = {f"id_{n}": one for n, one in enumerate(batch)}
+                found = await session.rows(
+                    self._statements.bodies(len(batch)),
+                    {**values, **asked},
+                    most=len(batch),
+                    deadline=deadline,
+                )
+                newest = {_text(row, "id"): row for row in found}
+                for document_id in batch:
+                    original = _sampled(self._config, objects, newest.get(document_id))
+                    if isinstance(original, str):
+                        failed.append((document_id, original))
+                    elif spent + original.size_bytes > sample.max_bytes:
+                        unread += 1
+                    else:
+                        differs, read = await _differs(reader, original, deadline)
+                        spent += read
+                        if differs:
+                            failed.append((document_id, differs))
+                        else:
+                            matched += 1
+        except ReaderError as e:
+            if e.code != "timeout" or not _past(deadline):
+                raise
+        late = len(ids) - matched - len(failed) - unread
+        return judge_object_rows(matched, failed, unread, spent, sample.max_bytes, late=late)
+
+    async def _newest(self, session: _Session, rows: int, deadline: float) -> list[str]:
+        """The ids of the `rows` newest current rows, fewer when the scope holds fewer:
+        the walk read a page at a time, as a turn reads it, until `rows` ids whose newest
+        row, the first the walk names, is not gone for the source (`_hidden`)."""
+        page_rows = self._config.page_rows
+        values = {"page_rows": str(page_rows), "id_bytes": str(MAX_ID_BYTES), **session.scope}
+        at, key = _TOP_MS, ""
+        named: set[str] = set()
+        current: list[str] = []
+        while True:
+            listed = await session.rows(
+                self._statements.walk,
+                {**values, "at": _stamp(at), "id": key},
+                most=page_rows,
+                deadline=deadline,
+            )
+            for row in listed:
+                document_id = _text(row, "id")
+                if document_id in named:
+                    continue  # an older row of an id the walk named
+                named.add(document_id)
+                if not _hidden(self._config, row):
+                    current.append(document_id)
+                    if len(current) == rows:
+                        return current
+            if len(listed) < page_rows:
+                return current
+            last_at, last_key = answered_ms(listed[-1].get("at")), _key(listed[-1])
+            if last_at is None or last_key is None:
+                # The walk's cursor cannot pass the row (`_page`).
+                raise ReaderError("upstream_unavailable")
+            at, key = last_at, last_key
 
     def _served_lag_s(self, binding: SyncBinding) -> int | None:
         """The age up to which a row's list is sent, None for a namespace source:

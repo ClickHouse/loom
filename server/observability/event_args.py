@@ -56,6 +56,7 @@ from server.core.credential_fields import alias_keys, without_credentials
 from server.core.fresh import outcome as fresh_outcome
 from server.core.listed_names import LINE_PLACE_CHARS, line_place
 from server.core.operation_privacy import PRIVATE_STATUSES
+from server.core.request_work import IDEMPOTENT_ANSWERS
 from server.observability.audit import is_vocabulary, marks_credential, names_a_hash
 from server.operations.arguments import CARRIED_KEYS, IDENTITY_KEYS, known_fields
 from server.operations.base import LEDGER_HIDDEN, WITHHELD_READ_CHARS, LedgerWithheld
@@ -1254,14 +1255,15 @@ def request_work_columns(work: Any) -> dict[str, str]:
     `out_marked_sections`, the knowledge hits it served ranked lower for an open mark on
     their section, a JSON array of `namespace|source_uri#section_key`;
     `out_document_sections`, the covering sections a memory.for_file answer printed, a
-    JSON array of the same form; `out_idempotent_replay`, how the call's idempotency key
-    answered it (`replayed`, `committed` or `refused`); `writer_rule` and `writer_kind`,
-    the writer rule and kind of the label a write computed; `reply_chars` and `cut`, the
-    reply budget and its cut (`_reply_columns`); each of an assistant answer's facts as
-    `out_<key>` (`_answer_fact_columns`); and, when the handler marked stages of its own
-    and the result carries no `retrieval_work` partition (memory.ask), the `out_stage_ms`
-    stage columns from the bag's partition. Pure; anything odd yields
-    nothing; a bag that recorded nothing yields nothing."""
+    JSON array of the same form; the five `out_*` figures of an assistant answer's quality
+    trail, on its row however the request ends once its checks ran; `out_idempotent_replay`,
+    how the call's idempotency key answered it (`replayed`, `committed` or `refused`);
+    `writer_rule` and `writer_kind`, the writer rule and kind of the label a write computed;
+    `reply_chars` and `cut`, the reply budget and its cut (`_reply_columns`); each of an
+    assistant answer's facts as `out_<key>` (`_answer_fact_columns`); and, when the handler
+    marked stages of its own and the result carries no `retrieval_work` partition
+    (memory.ask), the `out_stage_ms` stage columns from the bag's partition. Pure; anything
+    odd yields nothing; a bag that recorded nothing yields nothing."""
     if work is None:
         return {}
     out: dict[str, str] = {}
@@ -1309,6 +1311,7 @@ def request_work_columns(work: Any) -> dict[str, str]:
         if isinstance(sections, list) and sections:
             # bounded where it is noted: three entries, each URI cut at 160 characters
             out[RESULT_PREFIX + "document_sections"] = _json_list(sections)
+        out.update(_trail_columns(work))
         replay = getattr(work, "idempotent_replay", "")
         if isinstance(replay, str) and replay:
             out[RESULT_PREFIX + "idempotent_replay"] = replay
@@ -1337,6 +1340,15 @@ def _writer_columns(work: Any) -> dict[str, str]:
     """The writer rule and kind a write's label noted (`request_work.note_writer`)."""
     names = ("writer_rule", "writer_kind")
     return {n: v for n in names if isinstance(v := getattr(work, n, ""), str) and v}
+
+
+def _trail_columns(work: Any) -> dict[str, str]:
+    """An assistant answer's quality trail (`request_work.note_answer_trail`), bounded where
+    it is noted: eight `out_*` keys, each value 32 characters."""
+    trail = getattr(work, "answer_trail", None)
+    if not isinstance(trail, dict):
+        return {}
+    return {str(k): str(v) for k, v in trail.items()}
 
 
 def _reply_columns(work: Any) -> dict[str, str]:
@@ -1492,12 +1504,17 @@ def _deferred_column(result: dict[str, Any]) -> dict[str, str]:
     return {RESULT_PREFIX + "deferred": str(deferred)}
 
 
+# The scheme of an entity address, whose fresh reads `out_fresh` counts apart.
+_ENTITY_SCHEME: Final = "entity:"
+
+
 def _fresh_column(result: dict[str, Any]) -> dict[str, str]:
     """`out_fresh`: how many documents a `knowledge.get` with `fresh` served each outcome
     of a source's read now counts, as `unchanged=2,changed=1,no_binding=1`: labelled as
     `loom.fetch.fresh_total` labels them (`server.core.fresh.outcome`), or by why the
-    source was not read. Counts only, never a value the source sent; nothing for a read
-    without `fresh`."""
+    source was not read; an entity address's as `entity:ok` when its live call answered,
+    rows or none, else `entity:` and why it did not. Counts only, never a value the source
+    sent; nothing for a read without `fresh`."""
     items = result.get("items")
     answers = items if isinstance(items, list) else [result]
     counts: dict[str, int] = {}
@@ -1505,12 +1522,16 @@ def _fresh_column(result: dict[str, Any]) -> dict[str, str]:
         if not isinstance(answer, dict):
             continue
         live, reason = answer.get("fresh"), answer.get("fresh_unavailable")
+        entity = str(answer.get("source_uri") or "").lower().startswith(_ENTITY_SCHEME)
         if isinstance(live, dict):
-            outcome = fresh_outcome(str(live.get("state") or ""), bool(live.get("changed")))
+            state, changed = str(live.get("state") or ""), bool(live.get("changed"))
+            outcome = "ok" if entity else fresh_outcome(state, changed)
         elif isinstance(reason, str):
             outcome = reason
         else:
             continue
+        if entity:
+            outcome = _ENTITY_SCHEME + outcome
         counts[outcome] = counts.get(outcome, 0) + 1
     rendered = _numeric_map(counts)
     return {RESULT_PREFIX + "fresh": rendered} if rendered else {}
@@ -1615,6 +1636,29 @@ def _held(
     return rows if span is None else rows[span[0] : span[1]]
 
 
+def _locate_columns(result: dict[str, Any]) -> dict[str, str]:
+    """What a `knowledge.source.locate` answer found: `out_entries`, how many entries it
+    answered, and `out_states`, its matches by state as `state=count`, a match in an item
+    the caller is not admitted to as `listing` and an entry that names nothing as
+    `unrecognised`. Counts and state codes only: never a link, an address or an entry id."""
+    entries = result.get("entries")
+    if not isinstance(entries, list):
+        return {}
+    states: dict[str, int] = {}
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        found = [
+            m.get("state") or "listing" for m in entry.get("matches") or [] if isinstance(m, dict)
+        ]
+        for state in found or (["unrecognised"] if entry.get("unrecognised") else []):
+            states[str(state)] = states.get(str(state), 0) + 1
+    out = {RESULT_PREFIX + "entries": str(len(entries))}
+    if (packed := _numeric_map(states)) is not None:
+        out[RESULT_PREFIX + "states"] = packed
+    return out
+
+
 def _hits_column(op_name: str, result: dict[str, Any]) -> dict[str, str]:
     """`out_hits`: how many rows an assistant op's call found, the summed length of the
     output lists `ASSISTANT_FOUND_FIELD` names for it ("0" on an abstention). The
@@ -1652,6 +1696,7 @@ SERVED_LISTS: dict[str, tuple[str, ...]] = {
 
 _TABLE_FORM = "the table form the transport renders in place of `results`, from the same hits"
 _APPLIED = "the request options served otherwise than sent"
+_IGNORED = "the request fields the answer did not apply"
 _SKIPPED = "the parts of the read that did not run, each with why"
 _COUNTS = "counts by a property, not the rows they count"
 _IDENTITY = "the names the namespace's identity widened or hides"
@@ -1740,10 +1785,11 @@ UNSERVED_LISTS: dict[str, dict[str, str]] = {
         "hold_ids": "the holds that preserve the document",
         "facet_explain": "the rule and source of each of the document's facet values",
         "applied": _APPLIED,
-        "ignored_args": "the request fields the answer did not apply",
+        "ignored_args": _IGNORED,
     },
     "search.query": {
         "applied": _APPLIED,
+        "ignored_args": _IGNORED,
         **{f"memory.{path}": reason for path, reason in _MEMORY_SEARCH_NOTES.items()},
         **{f"knowledge.{path}": reason for path, reason in _KNOWLEDGE_SEARCH_NOTES.items()},
         **{
@@ -1774,11 +1820,16 @@ UNSERVED_LISTS: dict[str, dict[str, str]] = {
     "insights.query": {
         "columns": "the columns of `rows`",
         "doc_sets": "the document sets the statement read",
+        "applied": _APPLIED,
+        "ignored_args": _IGNORED,
     },
+    "live.query": {"applied": _APPLIED, "ignored_args": _IGNORED},
     "knowledge.query": {
         "columns": "the columns of `rows`",
         "row_ids": "the dataset row ids of each of `rows`",
         "incomplete": "why the result may not cover the source, one reason per dataset",
+        "applied": _APPLIED,
+        "ignored_args": _IGNORED,
     },
     "grants.list": {
         "defined_field_classes": "the field classes the deployment defines, built in and "
@@ -1858,10 +1909,24 @@ def _positive(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
 
+def _composite_found(call: Mapping[str, Any]) -> bool:
+    """Whether a part of a composite call answered an item: a leg of its coverage counts
+    hits."""
+    coverage = call.get("coverage")
+    legs = coverage.get("legs") if isinstance(coverage, Mapping) else None
+    return any(isinstance(leg, Mapping) and _positive(leg.get("hits")) for leg in legs or ())
+
+
 # The rules both maps below share.
 _PRESENT: dict[tuple[str, str], Callable[[dict[str, Any]], bool]] = {
     # A presence verdict other than `present` is no find.
     ("code.symbol", "presence"): lambda row: row.get("verdict") == "present",
+    # A live call is a find when it answered rows, a composite call when a part answered
+    # an item; a refused or empty one is not.
+    ("live.query", "calls"): lambda row: (
+        row.get("status") in ("ok", "partial")
+        and (_positive(row.get("row_count")) or _composite_found(row))
+    ),
 }
 # `out_hits` reads these: the rows of an op's list that are a find only when they say so,
 # by (op, path); every other row of a counted list is one.
@@ -1904,6 +1969,17 @@ def _fetched_hash_column(result: dict[str, Any]) -> dict[str, str]:
     return {RESULT_PREFIX + "content_sha256": _clip(sha)} if isinstance(sha, str) and sha else {}
 
 
+# The ops with columns of their own read from their answer alone, and what reads them.
+_ANSWER_COLUMNS: Mapping[str, Callable[[dict[str, Any]], dict[str, str]]] = MappingProxyType(
+    {
+        "context.pack": _pack_size_columns,
+        "knowledge.source.locate": _locate_columns,
+        "memory.for_file": _documents_columns,
+        "search.query": _catalog_column,
+    }
+)
+
+
 def project_result(
     result: Any,
     *,
@@ -1941,8 +2017,8 @@ def project_result(
         out.update(_read_outcome_columns(result))
         out.update(_hits_column(op_name, result))
         out.update(_served_column(op_name, result, carried or {}))
-        if op_name == "memory.for_file":
-            out.update(_documents_columns(result))
+        if (columns := _ANSWER_COLUMNS.get(op_name)) is not None:
+            out.update(columns(result))
         # Before the identifier loop, so the map's entry cap never drops these keys.
         if op_name in COVERAGE_OPS:
             out.update(coverage_columns(result))
@@ -1950,8 +2026,6 @@ def project_result(
             out.update(_rerank_columns(result))
         if op_name in _FOLDING_OPS:
             out.update(_folded_column(op_name, result))
-        if op_name == "search.query":
-            out.update(_catalog_column(result))
         if op_name == "skill.get" and names:
             out.update(_fetched_hash_column(result))
         if op_name == "knowledge.get":
@@ -1959,8 +2033,6 @@ def project_result(
             out.update(_fresh_column(result))
             out.update(_fetch_range_columns(result))
             out.update(_graph_columns(result.get("graph")))
-        if op_name == "context.pack":
-            out.update(_pack_size_columns(result))
         if op_name == "insights.query":
             out.update(_doc_set_columns(result, names=names))
         # A conditional poll returns the same id and version as a read of that revision.
@@ -1997,6 +2069,28 @@ def project_result(
         return out
     except Exception:  # noqa: BLE001 — never drop the event over its outputs
         return {}
+
+
+# A writer rule or kind (`request_work.note_writer`): a closed word of the label's writer,
+# which names no row; `doctor rollback` finds a bot's writes by it.
+_WRITER_WORD: Final = re.compile(r"[a-z_]{1,32}")
+
+
+def private_work_columns(columns: dict[str, str]) -> dict[str, str]:
+    """What a row whose arguments are withheld keeps of its request's work columns
+    (`request_work_columns`): the numeric counters and waits a marked row keeps
+    (`marked_request_args`), how its idempotency key answered it, and the writer rule and
+    kind of the label its write computed, each a closed word. Never a section, a table, a
+    cut or an answer fact: a marked or covering section names a document's address, a
+    shadow's among them, before the answer renames it."""
+    kept = marked_request_args(columns)
+    replay = columns.get(RESULT_PREFIX + "idempotent_replay")
+    if replay in IDEMPOTENT_ANSWERS:
+        kept[RESULT_PREFIX + "idempotent_replay"] = replay
+    for key in ("writer_rule", "writer_kind"):
+        if _WRITER_WORD.fullmatch(word := columns.get(key) or ""):
+            kept[key] = word
+    return kept
 
 
 def marked_request_args(args: dict[str, str]) -> dict[str, str]:
@@ -2053,6 +2147,7 @@ __all__ = [
     "held_args",
     "is_count",
     "marked_request_args",
+    "private_work_columns",
     "project_args",
     "project_result",
     "read_args",

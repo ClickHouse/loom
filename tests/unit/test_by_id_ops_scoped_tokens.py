@@ -14,7 +14,10 @@ caller's view, and
 names the row, and the handler finds the row's namespace and checks it
 (`row_in_scope`, or `row_reach` on each namespace a consent names);
 `memory.apply_everywhere` and `memory.verify` read their `namespace` only with
-a key, and `decision.review` names a decision by id alone. The transport's
+a key, and `decision.review` names a decision by id alone.
+`assistant.feedback.submit` names an answer's run by id: the stored answer row
+admits its asker and its audience, and the handler checks any other caller on
+the answer's home namespace and on every namespace it read. The transport's
 gate must not answer a scoped (ns_roles) token IDENTITY_INCOMPLETE before the
 handler runs — these are the ops the MCP core
 roster hands a conflict-resolution flow (`loom_memory_update_by_id`). A
@@ -35,7 +38,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from server.auth.authz import check_authorized, scope_flags
+from server.auth.authz import check_authorized, gate_flags
 from server.auth.jwt import AuthInfo, mint_token
 from server.core.errors import IdentityIncompleteError
 from server.memory import store as memory_repo
@@ -50,6 +53,7 @@ from tests.unit.principals import acting_as
 _OWN = "11111111-1111-1111-1111-111111111111"
 _FOREIGN = "22222222-2222-2222-2222-222222222222"
 _ROW_SCOPED = [
+    "assistant.feedback.submit",
     "audit.list",
     "audit.reads",
     "blacklist.remove",
@@ -249,6 +253,9 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
     # `row_in_scope` admits at admin, unless the caller reads the org by its org-wide view;
     # `delegation.revoke` admits a namespace's admin where `row_reach` admits a namespace the
     # consent names.
+    # An answer label names its run by id; `readable_answer` admits the run's asker and its
+    # audience from the stored answer row, and any other caller only where `row_in_scope`
+    # admits the answer's home namespace and every namespace it read at viewer.
     gates = (
         "row_in_scope",
         "_authorize_status_read",
@@ -269,17 +276,21 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
     # erasure.status in the function their handler runs inside `repositories_read_once`,
     # a worker claim in the function its handler runs before it lists the server's
     # protocol words, credentials.list in the view each row is shown through,
-    # delegation.revoke in the function that tells who the caller revokes as, and
-    # memory.get_by_id in the handler its op calls for the code state.
+    # delegation.revoke in the function that tells who the caller revokes as,
+    # memory.get_by_id in the handler its op calls for the code state,
+    # memory.instructions_plan in the function its handler runs under the per-item ceiling,
+    # and assistant.feedback.submit in the function that reads the run's answer row.
+    from server.assistant.app import feedback
     from server.erasure.app import handlers as erasure_handlers
     from server.identity.app import credentials, delegation
     from server.insights.app import reads
     from server.knowledge.app import source_worker_turns
     from server.live.app import query as live_query
-    from server.memory.app import apply_everywhere, decision_review
+    from server.memory.app import apply_everywhere, decision_review, instructions_plan
     from server.memory.app import handlers as memory_handlers
 
     gated_in = {
+        "assistant.feedback.submit": feedback.readable_answer,
         "audit.reads": reads.reads_scope,
         "memory.apply_everywhere": apply_everywhere._resolve,
         "decision.review": decision_review._reviewed_row,
@@ -290,6 +301,7 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
         "credentials.list": credentials._Views.of,
         "delegation.revoke": delegation._revoker,
         "memory.get_by_id": memory_handlers.handle_memory_get_by_id,
+        "memory.instructions_plan": instructions_plan._instructions_plan,
     }
     for name in _ROW_SCOPED:
         src = inspect.getsource(gated_in.get(name, _op(name).handler))
@@ -327,7 +339,7 @@ def test_the_gate_admits_a_scoped_token_to_a_listing_that_scopes_itself(name: st
     """Fails when the listing lacks the flag: each of the three calls is then answered
     `IdentityIncompleteError`, which is no `PermissionError`."""
     op = _op(name)
-    flags = scope_flags(op)
+    flags = gate_flags(op)
     asyncio.run(check_authorized(_scoped("viewer"), op.required_role, org="dev", **flags))
     with pytest.raises(PermissionError):
         asyncio.run(
@@ -587,10 +599,10 @@ def test_the_gate_admits_a_delegated_scoped_token_only_while_its_creator_is_acti
     creator: dict[str, Any], name: str
 ) -> None:
     op = _op(name)
-    asyncio.run(check_authorized(_delegated(), op.required_role, org="dev", **scope_flags(op)))
+    asyncio.run(check_authorized(_delegated(), op.required_role, org="dev", **gate_flags(op)))
     creator["active"] = False
     with pytest.raises(PermissionError, match="is not active in 'dev'$"):
-        asyncio.run(check_authorized(_delegated(), op.required_role, org="dev", **scope_flags(op)))
+        asyncio.run(check_authorized(_delegated(), op.required_role, org="dev", **gate_flags(op)))
 
 
 @pytest.mark.parametrize(

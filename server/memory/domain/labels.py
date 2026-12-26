@@ -24,13 +24,18 @@ where it widens the label (`widened`).
 
 A worker derives only from rows `derivable` keeps, and a derived row with text of its own
 carries their removals (`removals_of`).
+
+A read that serves a mirrored document is recorded as item entries (`ItemEntry`) under each
+run that holds it and under the reader's writer identity; `item_evidence` keeps those that
+attribute a write.
 """
 
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from types import MappingProxyType
 from typing import Any, Final, Literal, cast
 
@@ -38,6 +43,7 @@ from server.core import label_scope, naming, set_ids
 from server.core.errors import LabelledCopyRefusedError
 from server.core.label_scope import (
     PERSON_ENTRY_PREFIX,
+    ItemRef,
     LabelScope,
     RemovalRule,
     entry_namespace,
@@ -238,6 +244,63 @@ class TargetFacts:
     mirrors: frozenset[str] = frozenset()
     personal_collection: str = ""
     label_person_writes: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class ItemEntry:
+    """One per-item read a run record holds: the item, the person it was read as ('' for a
+    bot read under an audience), the person a delegated or acting-for read was made for
+    ('' for none), the audience it was read for, its newest read and the run key it is
+    recorded under."""
+
+    item: ItemRef
+    reader_person: str
+    delegator: str
+    audience: str
+    read_at: datetime
+    key: str
+
+
+@dataclass(frozen=True, slots=True)
+class ItemEvidence:
+    """The per-item reads that attribute a write (`entries`), whether a key they were
+    gathered under lost item reads (`incomplete`), each mirror a run read with no item
+    entry of it under that run (`mirror_without_items`: a read a build that records no
+    items served), and whether a level held more item entries than were read
+    (`truncated`)."""
+
+    entries: tuple[ItemEntry, ...] = ()
+    incomplete: bool = False
+    mirror_without_items: tuple[str, ...] = ()
+    truncated: bool = False
+
+
+def item_evidence(
+    items: Iterable[ItemEntry],
+    mirror_reads: Iterable[tuple[str, str]],
+    *,
+    incomplete: bool,
+    writer_key: str,
+    context: tuple[str, str] | None,
+    truncated: bool = False,
+) -> ItemEvidence:
+    """The item evidence of a write's item entries and of `mirror_reads`, the `(run key,
+    mirror)` of each read row of a mirror its run records hold. An entry under the writer
+    identity key `writer_key` attributes only when its (delegator, audience) is `context`,
+    the write's own, for a writer that keeps contexts apart (None for any other); an entry
+    under a run attributes whatever its context. A mirror a run read is without items
+    unless a kept entry of it is recorded under that run: the item a read records goes
+    under the run that holds its read row, so one read in another run, or under the writer
+    identity key alone, says nothing of what that run read. `truncated`: whether a level of
+    those reads held more item entries than it returned."""
+    kept = tuple(
+        e
+        for e in items
+        if context is None or e.key != writer_key or (e.delegator, e.audience) == context
+    )
+    held = {(e.key, e.item.mirror) for e in kept}
+    bare = {mirror for key, mirror in mirror_reads if (key, mirror) not in held}
+    return ItemEvidence(kept, incomplete, tuple(sorted(bare)), truncated)
 
 
 @dataclass(frozen=True, slots=True)
@@ -693,3 +756,20 @@ def remap_entries(entries: Iterable[str], holders: Mapping[str, str]) -> tuple[s
         moved = holders.get(f"{namespace}#{incarnation}")
         out.add(f"{moved}:{rule}" if moved and rule else moved or entry)
     return tuple(sorted(out))
+
+
+# The kinds of row a declassification rewrites, one per labelled table it holds a writer
+# for: a memory row, a working-memory block and a document.
+ItemKind = Literal["memory", "working_memory", "document"]
+# The longest title a declassification's or a labelled list's answer carries.
+TITLE_MAX: Final = 200  # not a setting: the answer's bound, which the statements cut titles to
+
+
+def declassified(entries: Sequence[str], removed: Sequence[str], drop: Collection[str]) -> RowLabel:
+    """A row's label with the namespaces of `drop` (`<namespace>#<incarnation>` entries)
+    taken out: each label entry `drop` holds, and each removal whose holder
+    (`<namespace>#<incarnation>` of `<namespace>#<incarnation>:<rule>`) it holds. A person
+    entry is never dropped, and an entry of another incarnation stays."""
+    kept = {e for e in entries if is_person_entry(e) or e not in drop}
+    left = {r for r in removed if r.rpartition(":")[0] not in drop}
+    return tuple(sorted(kept)), tuple(sorted(left))

@@ -29,7 +29,7 @@ from tests.integration import _in_process, _mirrored_copy
 from tests.integration._archived import post, served, token  # noqa: F401 — fixture reuse
 from tests.integration._audience_world import World, audience_world, person_token
 from tests.integration._eventually import acl_change_adopted
-from tests.integration._resources import grant_rows, register_rows, unique_org
+from tests.integration._resources import auth_on_sync, grant_rows, register_rows, unique_org
 
 # The label fields a found item carries, `_meta` holding the other three.
 LABEL_FIELDS = ("source_class", "audience_label", "machine_authored", "_meta")
@@ -37,11 +37,10 @@ LABEL_FIELDS = ("source_class", "audience_label", "machine_authored", "_meta")
 
 @pytest.fixture(scope="module", autouse=True)
 def _server_requires_a_bearer(control_plane_url: str) -> None:
-    r = httpx.get(f"{control_plane_url}/v1/me/service_accounts", timeout=10.0)
-    assert r.status_code == 401, (
-        f"a call without a bearer got {r.status_code}: run this file against a server "
-        "with LOOM_AUTH_REQUIRED=true"
-    )
+    """A server that admits a call without a bearer answers every caller alike, so the
+    file skips there (the numbered integration parts run with auth off)."""
+    if not auth_on_sync(control_plane_url):
+        pytest.skip("the server admits a call without a bearer: run with LOOM_AUTH_REQUIRED=true")
 
 
 @pytest.fixture
@@ -148,11 +147,13 @@ def test_mcp_results_carry_each_items_label_outside_the_models_text(
     assert all('"_meta"' not in block.get("text", "") for block in searched["content"])
     for ns, label in ((world.p, "internal"), (world.s, "members")):
         at = {"org": world.org, "namespace": ns}
+        # A search reads the person's other collections too unless it names this one alone.
+        alone = {**at, "query": world.words[ns], "namespace_scope": "this"}
         found = _mcp(
             control_plane_url,
             world.token,
             "loom_op",
-            {"op": "knowledge.search", "arguments": {**at, "query": world.words[ns]}},
+            {"op": "knowledge.search", "arguments": alone},
         )
         ifc = found["_meta"]["ifc"]
         assert ifc["audience_labels"] == [label] and ifc["unlabelled"] == 0
@@ -322,7 +323,8 @@ def test_an_end_users_own_collection_reads_personal(control_plane_url: str) -> N
     bearer = end_user_issuer.mint(org, "u-labels")
     word = f"zqlabel{uuid.uuid4().hex[:10]}"
     at = {"org": org, "namespace": "@me"}
-    body = {**at, "source_uri": "notes/own.md", "content": f"{word} rota plan"}
+    # An app's write for its end user declares where the content came from: outside Loom.
+    body = {**at, "source_uri": "notes/own.md", "content": f"{word} rota plan", "labels": []}
     _ok(control_plane_url, bearer, "knowledge.upsert", body)
     searched = _ok(control_plane_url, bearer, "knowledge.search", {**at, "query": word})
     _labelled(_hit(searched["results"], word), "personal")
@@ -336,8 +338,9 @@ async def test_a_chat_passage_a_program_wrote_is_machine_authored(
 ) -> None:
     """A thread a monitoring app started and a person answered: its hit cites the app's
     turn and is `machine_authored` on `knowledge.search` and on the `knowledge` section of
-    `search.query`, and a fetch with its turns is too. A fetch of the person's reply alone
-    reads no turn (`chars` takes no `include_turns`) and answers `false`, not known."""
+    `search.query`, and a fetch with its turns is too. A fetch of one turn alone by
+    `chars`, the app's or the person's, reads no turn's author (`chars` takes no
+    `include_turns`) and answers `false`: not known, whatever the range holds."""
     from tests.integration.test_discussion_turns import _write_alert
 
     org, ns = unique_org("read-labels-bot"), f"rl-{uuid.uuid4().hex[:8]}"
@@ -356,12 +359,14 @@ async def test_a_chat_passage_a_program_wrote_is_machine_authored(
     fetch = {**at, "source_uri": uri, "include_turns": True}
     whole = _ok(control_plane_url, viewer, "knowledge.get", fetch)
     assert whole["machine_authored"] is True and whole["_meta"]["ifc"]["machine_authored"] is True
-    (reply,) = [t for t in whole["discussion"]["turns"] if t["author_kind"] == "person"]
-    chars = {"start": reply["char_start"], "end": reply["char_end"]}
-    alone = {**at, "source_uri": uri, "chars": chars}
-    got = _ok(control_plane_url, viewer, "knowledge.get", alone)
-    assert got["machine_authored"] is False, got.get("range")
-    assert got["_meta"]["ifc"]["machine_authored"] is False
+    turns = whole["discussion"]["turns"]
+    assert [t["author_kind"] for t in turns] == ["bot", "person"], turns
+    for turn in turns:
+        chars = {"start": turn["char_start"], "end": turn["char_end"]}
+        alone = {**at, "source_uri": uri, "chars": chars}
+        got = _ok(control_plane_url, viewer, "knowledge.get", alone)
+        assert got["machine_authored"] is False, (turn["author_kind"], got.get("range"))
+        assert got["_meta"]["ifc"]["machine_authored"] is False
 
 
 async def test_a_label_lookup_that_fails_labels_every_item_unknown(

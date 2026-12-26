@@ -1190,7 +1190,8 @@ def test_a_users_erasure_records_a_wait_for_another_writers_unpublished_held_hea
         return {(r["source_uri"], r["source_name"], r["state"]) for r in rows}
 
     waiting = {(uri, "plans", "waiting") for _, uri in _OWED_ADDRESSES}
-    written = asyncio.run(saga_steps.record_held_waits(ORG, "user_id", "ana", erasure_id=ERASURE))
+    record = saga_steps.record_held_waits(ORG, "user_id", "ana", erasure_id=ERASURE, reference="")
+    written = asyncio.run(record)
     assert written == 3 and recorded(ERASURE) == waiting
     assert state["sessions"] == []
 
@@ -1203,6 +1204,7 @@ def test_a_users_erasure_records_a_wait_for_another_writers_unpublished_held_hea
             "user_id",
             "ana",
             erasure_id=replayed,
+            reference="",
             before=bound,
             in_force_from=bound - timedelta(minutes=1),
         )
@@ -1225,6 +1227,83 @@ def test_a_users_erasure_records_a_wait_for_another_writers_unpublished_held_hea
     )
     assert sorted((ns, uri) for ns, uri, _ in held.docs) == _OWED_ADDRESSES
     assert held.erasable_blobs == _team("f")
+
+
+@pytest.mark.legal_holds  # the erasure's and the store's own hold reads
+def test_a_hold_names_a_users_erasure_that_waits_on_it_by_its_reference(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The record of the held documents of a user's erasure writes, on each wait row,
+    the reference the erasure was requested with, and the hold that keeps the documents
+    names the erasure by it: among its waiting erasures, among the erasures its release
+    lets finish and as a document's waiting erasure."""
+    from datetime import datetime
+
+    from server.erasure.api.erasure import ErasureRequestInput
+    from server.erasure.app import saga, saga_steps
+    from server.erasure.store import hold_waits
+    from server.knowledge.api.models_legal_holds import WaitingErasure
+    from server.knowledge.app import legal_holds
+
+    _owed_world(tmp_path, monkeypatch)
+
+    async def spellings(_org: str, user: str) -> list[str]:
+        return [user]
+
+    monkeypatch.setattr(saga_steps, "folded_spellings", spellings)
+    request = ErasureRequestInput(
+        org=ORG,
+        scope_type="user_id",
+        scope_value="ana",
+        requester="ops",
+        reference="req-made-up-1",
+    )
+    ledger_row = saga.request_row_template(
+        erasure_id=ERASURE,
+        input=request,
+        actor="ops",
+        requested_at=datetime(2026, 12, 3),
+        attempts=1,
+        reference=request.reference,
+        detail="",
+    )
+    assert asyncio.run(saga._record_waits(ORG, "user_id", "ana", ledger_row)) == 3
+
+    uris = [uri for _, uri in _OWED_ADDRESSES]
+    stored = asyncio.run(hold_waits.stored_rows(ORG, "team", ERASURE, uris))
+    assert sorted(stored) == uris
+    row = stored["docs://listed"]
+    assert row.pop("created_at") and int(row.pop("version")) > 0
+    assert row == {
+        "org": ORG,
+        "namespace": "team",
+        "erasure_id": ERASURE,
+        "source_uri": "docs://listed",
+        "source_name": "plans",
+        "agent": "-",
+        "user_id": "ana",
+        "session_id": "-",
+        "scope_type": "user_id",
+        "reference": "req-made-up-1",
+        "hold_ids": [1],
+        "turns": 0,
+        "suppression_entry": "",
+        "decision_keys": [],
+        "state": "waiting",
+        "finished_at": None,
+    }
+    assert {r["reference"] for r in stored.values()} == {"req-made-up-1"}
+
+    (hold,) = asyncio.run(legal_holds._active_holds(ORG, "team"))
+    waiting = WaitingErasure(erasure_id=ERASURE, reference="req-made-up-1", documents=3, turns=0)
+    assert asyncio.run(legal_holds.waiting_by_hold(ORG, [hold])) == {("team", 1): [waiting]}
+    # A release of the hold: the erasure it lets finish, by its id, reference and documents.
+    gone = [target_key(t) for t in hold.targets]
+    ((eid, reference, documents, _),) = asyncio.run(store.would_run_erasures(ORG, "team", 1, gone))
+    assert (eid, reference, documents) == (ERASURE, "req-made-up-1", 3)
+    assert asyncio.run(store.waiting_erasure_of(ORG, ["team"], ["docs://listed"])) == {
+        "docs://listed": "req-made-up-1"
+    }
 
 
 class _CensusCounts:

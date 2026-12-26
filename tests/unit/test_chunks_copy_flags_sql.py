@@ -1,9 +1,13 @@
-"""`chunks.copy_revision` with flags, run on clickhouse-local against the real tables.
+"""`chunks.copy_revision` with flags, and with no vector, run on clickhouse-local against
+the real tables.
 
 A re-flagged copy writes each chunk's hidden-text columns from the flag arrays by
 `chunk_idx` and every other column as stored; a chunk the arrays do not name is written
 hidden. Its count of what landed holds in one namespace, where the copy's rows sit
-beside the rows it copied, as in a move across two.
+beside the rows it copied, as in a move across two. A copy that stores no vector (its
+copy rows hold it) writes an empty one in a plain column and the zeros of the coded
+width in a coded one, which refuses an empty array; one whose column is not read yet
+copies the vector.
 """
 
 from __future__ import annotations
@@ -13,6 +17,7 @@ from typing import Any
 
 import pytest
 
+from server.core.vectors import codes_state
 from server.knowledge.store import chunks
 from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, KeptCH, ddl
 
@@ -125,3 +130,54 @@ async def test_the_count_of_what_landed_holds_in_one_namespace_and_across_two(
         ch=ch,  # type: ignore[arg-type]
     )
     assert [r["chunk_idx"] for r in await _copied(ch, "ns")] == [0]
+
+
+# `loom.chunks` as an install made before a fresh one stored it plain.
+_CODED = "Array(BFloat16) CODEC(Quantized('rabitq', 3072, 0))"
+
+
+@pytest.mark.parametrize(
+    ("coded", "width", "stored"),
+    [(False, None, (0, None)), (True, 3072, (3072, None)), (None, None, (3072, 0.5))],
+    ids=["plain", "coded", "unread"],
+)
+async def test_a_copy_that_stores_no_vector_writes_what_its_column_takes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    coded: bool | None,
+    width: int | None,
+    stored: tuple[int, float | None],
+) -> None:
+    """`stored` is each copied chunk's vector length and, where the copy kept the vector,
+    its values; a coded column's zeros are what its codec makes of them."""
+    table = ddl("chunks")
+    if coded:
+        table = table.replace("`embedding` Array(BFloat16) CODEC(NONE)", f"`embedding` {_CODED}")
+        assert _CODED in table
+    ch = KeptCH(tmp_path, EMBEDDINGS[0], table, ddl("chunk_supersessions"))
+    await ch.insert("loom.chunks", [_chunk(0), _chunk(1)])
+    monkeypatch.setattr(codes_state, "is_coded", lambda _t, _c: coded)
+    monkeypatch.setattr(codes_state, "stored_width", lambda _t, _c: width)
+
+    assert await chunks.copy_revision(
+        "o",
+        "ns",
+        "doc://a",
+        **COPY,
+        to_namespace="other",
+        drop_vector=True,
+        ch=ch,  # type: ignore[arg-type]
+    )
+
+    rows = await ch.query_all(
+        "SELECT chunk_idx, embedding_dim, length(embedding) AS n,"
+        " arrayDistinct(CAST(embedding AS Array(Float32))) AS values"
+        " FROM loom.chunks WHERE namespace = 'other' ORDER BY chunk_idx"
+    )
+    n, value = stored
+    assert [(r["chunk_idx"], r["embedding_dim"], r["n"]) for r in rows] == [
+        (0, 3072, n),
+        (1, 3072, n),
+    ]
+    if value is not None:
+        assert [list(r["values"]) for r in rows] == [[value], [value]]

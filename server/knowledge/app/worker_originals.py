@@ -15,7 +15,8 @@ an audio or video file is queued as a source media job of kind `table`
 transcript file is converted here, held in the claim upload pool while it is read. A
 put of a transcript in Loom's JSON form (`put_transcript`) is converted here too.
 
-Every copy is written by `source_worker_turns.write_copy`, as a text put's is, and a
+Every copy is written by `source_worker_turns.write_copy`, as a text put's is, with the
+pages its links point to quoted after its text under the source's unfurl option, and a
 transcript after the speaker suppression and the attribution opt-out
 (`discussion_writes.suppressed_for_write`). A transcript's copy keeps no original: the
 file holds the turns and the names the suppression and the opt-out took out. Nothing
@@ -62,6 +63,7 @@ from server.knowledge.domain.legal_holds import HoldsUnreadable
 from server.knowledge.domain.media import MediaCapabilities, MediaSourceRef
 from server.knowledge.domain.source_fields import BYTES_KEY
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, json_object, retention_governed
+from server.knowledge.domain.unfurl import Sections
 from server.knowledge.domain.worker_originals import ObjectKind, kind_of
 from server.knowledge.store import blobs
 from server.knowledge.store import documents as documents_repo
@@ -201,7 +203,9 @@ async def _placed(
     # As a put answers it: a copy past retention is left to the governance pass. A
     # mirrored source takes no retention, so nothing reads its mirror outside the scope.
     if retention_governed(src) and await turns.kept_by_controls(
-        turn, checked.date, held=await turns.holds_copy(src, home, uri, input.moved_from)
+        turn,
+        checked.date,
+        holds_copy=functools.partial(turns.holds_copy, src, home, uri, input.moved_from),
     ):
         await turns.admitted(turn, uri)
         return Answer(status="unchanged", source_uri=uri, format=fmt)
@@ -236,12 +240,12 @@ async def _refresh(
     """The answer for a copy that can be searched and was read from the put's bytes,
     which are then not read again; None for any other. At the put's revision, title and
     list nothing is written (`unchanged`); with the same title and tags its row alone is
-    (`keeps_chunks`, `unchanged`); else the copy's own text is written again under the
-    new title or tags, screened under the source's policy now, its original, hidden
-    passages and turn map carried and its description built again without those passages
-    (`write_copy`), unless a person erasure's keep-out holds the new title (`unchanged`,
-    the copy retired, as a text put's is). A transcript file's put that names no title
-    keeps the copy's."""
+    (`keeps_chunks`, `unchanged`); else the copy's own text, before the pages it quotes,
+    is written again under the new title or tags, screened under the source's policy now,
+    its original, hidden passages and turn map carried, its description built again
+    without those passages and its links quoted as a text put's are (`write_copy`),
+    unless a person erasure's keep-out holds the new title (`unchanged`, the copy retired,
+    as a text put's is). A transcript file's put that names no title keeps the copy's."""
     if held is None or not held["searchable"] or held["bytes_sha256"] != input.content_sha256:
         return None
     if plan.kind == "transcript" and not plan.copy.title:
@@ -270,17 +274,22 @@ async def _refresh(
         live = await documents_repo.get_one(src.org, copy.home, copy.uri)
     if live is None or live.actor != SYNC_WORKER_ACTOR:
         return None
-    if await _kept_out(plan, input, live.content):
+    sections = Sections.from_json(live.unfurl_json, live.content)
+    own = sections.item_text(live.content) if sections is not None else live.content
+    address = assigned_uri(src.source_id, input.document_id)
+    if (kept := await _keep_out(plan, address, own)).held:
         return _answer("unchanged", plan, source_uri=copy.uri)
     stored = json_object(live.metadata)
     reading = {key: stored[key] for key in turns.READING_KEYS if key in stored}
-    again = copy._replace(text=live.content, metadata={**copy.metadata, **reading})
-    # The head's extraction marks and turn map go with its text, so they are moved onto
-    # the screened text even where the policy now masks more of it: the write keeps a
-    # head's own only for the same text. The write's screen finds its own marks again.
+    again = copy._replace(text=own, metadata={**copy.metadata, **reading})
+    # The head's extraction marks and turn map go with its own text, which comes before
+    # every page, so they are moved onto the screened text even where the policy now
+    # masks more of it: the write keeps a head's own only for the same text. The write's
+    # screen finds its own marks again.
     status = await turns.write_copy(
         await turns.turn_writer(turn, declared, now),
         again,
+        quoting=(address, kept.erased),
         hidden=hidden_text.without_screen(hidden_text.carried(live, live.content)),
         turn_map=await discussion_writes.carried_map(live, live.content, again.metadata),
     )
@@ -512,7 +521,8 @@ async def _extract_document(
     rendered = convert.artifact_markdown(artifact)
     if len(rendered.content.encode("utf-8")) > MAX_LIVE_TEXT_BYTES:
         return _answer("too_large", plan)
-    if await _kept_out(plan, input, rendered.content):
+    address = assigned_uri(src.source_id, input.document_id)
+    if (kept := await _keep_out(plan, address, rendered.content)).held:
         return _answer("unchanged", plan, source_uri=copy.uri)
     hidden = hidden_text.HiddenMarks(rendered.spans, artifact.attrs.get("hidden_checked") is True)
     # How much of the file the text holds, as a sync's extracted copy records it, so a
@@ -521,6 +531,7 @@ async def _extract_document(
     status = await turns.write_copy(
         await turns.turn_writer(plan.turn, declared, now),
         copy._replace(text=rendered.content, metadata=metadata),
+        quoting=(address, kept.erased),
         hidden=hidden,
         stored_original=(
             upload["sha256"],
@@ -540,16 +551,16 @@ async def _stored(plan: Plan, upload: dict[str, Any]) -> blobs.Stored | Answer:
     return _answer("upload_required", plan) if stored is None else stored
 
 
-async def _kept_out(plan: Plan, input: KnowledgeSourceWorkerPutInput, text: str) -> bool:
-    """Whether a person erasure's keep-out holds this version under the copy's title
-    (`turns.kept_out`, which retires the copy): the put answers `unchanged` and its
-    document leaves the turn's record, as a text put's does."""
+async def _keep_out(plan: Plan, address: str, text: str) -> turns.KeepOut:
+    """A person erasure's keep-out read for this version under the copy's title, its
+    document at the namespace address `address` (`turns.keep_out`, which retires a copy it
+    holds): a put whose version it holds answers `unchanged` and its document leaves the
+    turn's record, as a text put's does."""
     turn, copy = plan.turn, plan.copy
-    address = assigned_uri(turn.src.source_id, input.document_id)
-    if not await turns.kept_out(turn, address, copy.uri, copy.title, text):
-        return False
-    await turns.admitted(turn, copy.uri)
-    return True
+    kept = await turns.keep_out(turn, address, copy.uri, copy.title, text)
+    if kept.held:
+        await turns.admitted(turn, copy.uri)
+    return kept
 
 
 async def _queue_media(
@@ -715,11 +726,13 @@ async def _write_converted(
     except _RULES_UNREAD_ERRORS as e:
         raise BackendUnavailableError(RULES_UNREAD) from e
     written = suppressed.result.item
-    if await _kept_out(plan, input, written.text):
+    address = assigned_uri(turn.src.source_id, input.document_id)
+    if (kept := await _keep_out(plan, address, written.text)).held:
         return _answer("unchanged", plan, source_uri=copy.uri)
     status = await turns.write_copy(
         await turns.turn_writer(turn, declared, now),
         copy._replace(text=written.text),
+        quoting=(address, kept.erased),
         turn_map=written.turn_map,
     )
     if status == "stored":

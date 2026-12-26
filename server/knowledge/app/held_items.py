@@ -60,6 +60,7 @@ from server.knowledge.domain import hidden_text, screen
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.source_controls import HELD_DECISIONS_MIGRATION
 from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.unfurl import Sections
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import held_items
 from server.knowledge.store.documents import DocumentRow
@@ -472,14 +473,16 @@ async def _rewrite(
     head: DocumentRow, edits: screen.Edits, *, route: str, carry_original: bool
 ) -> tuple[bool, int]:
     """`head` with `edits`, stored as its next revision (`speaker_documents.store_revision`,
-    as REWRITE_ACTOR unless a source owns it), its turn map and hidden passages moved
-    with the edits. (True, the new revision) once stored or committed; (False, 0) when
-    another write won."""
+    as REWRITE_ACTOR unless a source owns it), its turn map, hidden passages and quoted
+    sections moved with the edits, so a value released or purged inside a quoted page
+    leaves every page quoted. (True, the new revision) once stored or committed; (False,
+    0) when another write won."""
     org, ns, uri = head.org, head.namespace, head.source_uri
     content = edits.apply(head.content)
     maps = await discussion_reads.turn_maps(org, ns, [(uri, head.revision)])
     turn_map = maps.get((uri, head.revision))
     marks = hidden_text.stored(head.content, head.hidden_json, head.hidden_checked)
+    sections = Sections.from_json(head.unfurl_json, head.content) if head.unfurl_json else None
     # The write's screen reads the decision just stored, on whichever replica serves it:
     # a read that misses it would hold the value again at a version newer than the decision.
     with ch.sequential_reads():
@@ -495,5 +498,10 @@ async def _rewrite(
                 else None
             ),
             carry_original=carry_original,
+            unfurled=(
+                sections.remapped(lambda pos, side: edits.position(pos, side=side), content)
+                if sections is not None
+                else None
+            ),
         )
     return (True, out.revision) if out.written else (False, 0)

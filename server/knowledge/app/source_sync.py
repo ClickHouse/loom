@@ -169,7 +169,7 @@ from server.core.errors import (
     QuotaExceededError,
     ValidationError,
 )
-from server.core.hashing import sha256_text
+from server.core.hashing import sha256_document_text, sha256_text
 from server.core.pg_lease import PublicationPending
 from server.core.secrets_at_rest import SealingUnavailable
 from server.core.vectors.index.domain import PURGE_DUE_BY
@@ -199,6 +199,7 @@ from server.knowledge.app import (
     source_passes,
     source_profile,
     source_tiers,
+    source_unread,
     suite_checks,
     suppression,
     sync_health,
@@ -206,6 +207,7 @@ from server.knowledge.app import (
 )
 from server.knowledge.app import source_gdrive_items as gdrive_items
 from server.knowledge.app import sources as source_ops
+from server.knowledge.app import unfurl as unfurl_app
 from server.knowledge.app.in_flight import InFlight
 from server.knowledge.domain import (
     access_list,
@@ -244,6 +246,7 @@ from server.knowledge.domain.source_exclusions import ExclusionsUnreadable
 from server.knowledge.domain.source_profile import StoredProfile, needs_refetch, strip_entries
 from server.knowledge.domain.source_push import HINT_REQUEST, count_hint
 from server.knowledge.domain.source_rules import Fetched, RulesUnreadable, recorded_fields
+from server.knowledge.domain.source_unread import SUMMARY_KEY, Summary
 from server.knowledge.domain.sources import (
     BUDGET_UNAVAILABLE,
     CHECKS_HELD_RECORDED,
@@ -523,6 +526,8 @@ class TurnResult:
     secrets_masked: int = 0
     secrets_held: int = 0
     documents_refused: int = 0
+    # The links the turn's writes quoted or skipped, by outcome (`unfurl.OUTCOMES`).
+    unfurl: dict[str, int] = field(default_factory=dict)
     error: str = ""
     # Why the turn stopped short (the pass bound, an incomplete listing, a lost item),
     # each once; they lead the error text.
@@ -1584,7 +1589,10 @@ async def _sync_turn(
                 # Every upstream call of the turn draws from the source's budget, waiting
                 # out a refusal until the pass's end: a turn runs past the pass's start
                 # window.
-                with source_draw.sync_scope(src, deadline=_pass_end(run)) as draws:
+                with (
+                    source_draw.sync_scope(src, deadline=_pass_end(run)) as draws,
+                    source_unread.collecting(src) as unread,
+                ):
                     try:
                         turn, gate = await _kind_turn(src, state, run)
                     except SourceGone:
@@ -1596,7 +1604,9 @@ async def _sync_turn(
                     await resolve_uncharged(src, turn)
                 turn.started_at, turn.prompt = started_at, prompt
                 _budget_ending(src, turn, draws)
-                recorded = await _end_turn(src, state, gate, turn, wait_s=lease_wait_s)
+                recorded = await _end_turn(
+                    src, state, gate, turn, unread=unread, wait_s=lease_wait_s
+                )
                 if turn.disabled is not None:
                     log.warning(
                         "knowledge_source_sync: %s/%s/%s upstream disabled (%s); no turn "
@@ -1877,29 +1887,82 @@ async def _end_turn(
     gate: source_gate.Gate | None,
     turn: TurnResult,
     *,
+    unread: source_unread.Collector,
     wait_s: float,
 ) -> list[passes.PassRecord]:
-    """What a turn records once it ran: what its gate learned and its sync state, and the
-    records of its pass for the caller to insert. Its read of every copy is dropped then,
-    since only the turn reads it and a pass keeps the turn's result through the next
-    turn."""
+    """What a turn records once it ran: what its gate learned, what its listing did not
+    read when it ended a complete full listing (`_record_unread`, counted once its sync
+    state is written), and its sync state, and the records of its pass for the caller to
+    insert. Its read of every copy is dropped then, since only the turn reads it and a
+    pass keeps the turn's result through the next turn."""
     await _close_gate(gate, turn)
     # Every turn checked the tier, so a resolved mismatch clears at the next one.
     if TIER_MISMATCH not in turn.block_checked:
         turn.block_checked = (*turn.block_checked, TIER_MISMATCH)
+    summary = await _record_unread(src, state, unread, turn)
     recorded = await _write_state(src, state, turn, wait_s=wait_s)
+    if summary is not None and recorded:
+        source_unread.recorded(summary)
     turn.copies = None
     return recorded
 
 
+async def _ended_full_listing(
+    src: KnowledgeSource, state: dict[str, str], turn: TurnResult
+) -> bool:
+    """`_ends_full_listing` against the row `_date_full_listings` tests, the one the turn's
+    sync state is written to: the namespace row `state`, or a mirrored source's mirror
+    row, read only when a walk time decides it. A mirrored turn that knew no mirror
+    records no listing (`_write_mirrored_state`). A kind that lists each item whole at its
+    own times (github) ends one with a complete turn that ends an item's listing once every
+    item has had one (`listed_whole`)."""
+    if turn.listed_whole and turn.complete:
+        return True
+    if not _mirrored(src):
+        return _ends_full_listing(turn, json_object(state.get("detail", "")))
+    if not turn.mirror:
+        return False
+    row: dict[str, str] = {}
+    if not (turn.full and turn.complete) and turn.kind_state.get("full_listed_at"):
+        with sequential_reads():
+            row = await mirror_state(src, turn.mirror)
+    return _ends_full_listing(turn, json_object(row.get("detail", "")))
+
+
+async def _record_unread(
+    src: KnowledgeSource,
+    state: dict[str, str],
+    unread: source_unread.Collector,
+    turn: TurnResult,
+) -> Summary | None:
+    """The summary of what the turn did not read when it ended a complete full listing
+    (`_ended_full_listing`), into the kind state its sync state is written with: before
+    the sources lease, so a slow insert holds none. A read or a record that fails leaves
+    the summary the state had (None)."""
+    try:
+        if not await _ended_full_listing(src, state, turn):
+            return None
+        summary = await source_unread.flush(unread, listing_id=turn.pass_id, mirror=turn.mirror)
+    except Exception as e:  # noqa: BLE001 — the unread record must not fail the turn
+        log.warning(
+            "knowledge_source_sync: %s: unread not recorded: %s",
+            _cursor_of(unread.src),
+            type(e).__name__,
+        )
+        return None
+    turn.kind_state[SUMMARY_KEY] = summary.stored()
+    return summary
+
+
 async def _close_gate(gate: source_gate.Gate | None, turn: TurnResult) -> None:
     """What the turn's gate learned, into the turn: the kept-out ids by reason, the
-    states it read (so `_record_turn` clears a block they no longer raise), and its new
-    kept items, in one insert."""
+    states it read (so `_record_turn` clears a block they no longer raise), the links its
+    writes unfurled, and its new kept items, in one insert."""
     if gate is None:
         return
     turn.kind_state.update(gate.kind_state(whole=turn.full and turn.complete))
     turn.block_checked = gate.checked
+    turn.unfurl = {k: v for k, v in sorted(gate.unfurl_counts.items()) if v}
     await source_gate.flush(gate)
 
 
@@ -2611,6 +2674,13 @@ async def room_for_new(src: KnowledgeSource, turn: TurnResult) -> bool:
         turn.quota_held += 1
         return False
     return True
+
+
+def hold_for_quota(turn: TurnResult) -> None:
+    """A new copy whose write the org's documents limit refused, reached since the turn
+    read its room: counted `quota_held`, and no later new copy of the turn is fetched."""
+    turn.quota_held += 1
+    turn.org_room = 0
 
 
 def took_room(turn: TurnResult) -> None:
@@ -3399,6 +3469,10 @@ async def sync_file(
     stored_content_sha256 = (
         prior["stored_content_sha256"] if reconvert and not rederive and prior else ""
     )
+    # Of a copy that quotes pages after its text: the hash of its own text before them.
+    stored_item_sha256 = (
+        prior.get("stored_item_sha256", "") if stored_content_sha256 and prior else ""
+    )
     before_fetch = functools.partial(_settled_before_fetch, f, run, turn)
 
     async def fetch_and_write() -> str:
@@ -3415,6 +3489,7 @@ async def sync_file(
             uri,
             turn,
             stored_content_sha256=stored_content_sha256,
+            stored_item_sha256=stored_item_sha256,
             permissions=permissions,
         )
         if outcome == "written" and turn.rolling is not None:
@@ -3459,7 +3534,7 @@ async def _queue_media(
         item_id=str(f["id"]),
         file_id="",
         revision=str(f.get("modifiedTime") or ""),
-        size_bytes=_listed_size(f),
+        size_bytes=listed_size(f),
         address=uri,
     )
     media_type = str(f.get("mimeType") or "")
@@ -3470,7 +3545,7 @@ async def _queue_media(
     )
 
 
-def _listed_size(f: dict[str, Any]) -> int | None:
+def listed_size(f: Mapping[str, Any]) -> int | None:
     """The size the listing gave an uploaded file; None when it gave none."""
     try:
         size = int(f.get("size") or -1)
@@ -3529,6 +3604,21 @@ async def _settled_before_fetch(f: dict[str, Any], run: Pass, turn: TurnResult) 
     return ""
 
 
+def _same_text(
+    f: Mapping[str, Any], content: str, stored_sha256: str, stored_item_sha256: str
+) -> bool:
+    """Whether the converted `content` of the file `f` is the text its stored copy holds:
+    the copy's whole text (`stored_sha256`), or, for a copy that quotes pages after its
+    text, the item's own text before them, whose hash with the file's name its sections
+    record (`stored_item_sha256`, as `write_document` passes it)."""
+    if sha256_text(content) == stored_sha256:
+        return True
+    name = str(f.get("name") or "")
+    return bool(stored_item_sha256) and (
+        sha256_document_text(f"{name}\n{content}") == stored_item_sha256
+    )
+
+
 async def _fetch_and_write(
     src: KnowledgeSource,
     token: Credential,
@@ -3537,11 +3627,12 @@ async def _fetch_and_write(
     turn: TurnResult,
     *,
     stored_content_sha256: str,
+    stored_item_sha256: str = "",
     permissions: access_list.AccessList,
 ) -> str:
     """Fetch, convert and write one file: `written`, `unchanged` (a reconversion whose
-    text equals the stored copy), `skipped` (another writer took the address during the
-    fetch), `waiting` (a failure that may pass holds the turn for
+    text equals the stored copy's, `_same_text`), `skipped` (another writer took the
+    address during the fetch), `waiting` (a failure that may pass holds the turn for
     `failures.GIVE_UP_PASSES` passes), `given_up` (a refusal gives the file up at once;
     for both the wait entry is kept, and `start_waits` says when it is tried again) or
     `stop` (the turn's own failure: a rate limit, a refused credential)."""
@@ -3585,8 +3676,11 @@ async def _fetch_and_write(
     extra: dict[str, Any] = {"extraction_coverage": fetched.coverage} if fetched.coverage else {}
     # A reconversion of a stored copy that held pictures' bytes, compared as the write
     # would store it: without the boilerplate the source's profile strips.
-    if stored_content_sha256 and (
-        sha256_text(await source_profile.strip_text(src, fetched.content)) == stored_content_sha256
+    if stored_content_sha256 and _same_text(
+        f,
+        await source_profile.strip_text(src, fetched.content),
+        stored_content_sha256,
+        stored_item_sha256,
     ):
         # The stored text only shows a definition (in a code sample, say): nothing to
         # write, mine or embed again, and not fetched again at this revision.
@@ -3628,8 +3722,7 @@ async def _fetch_and_write(
                 hidden=fetched.hidden,
             )
     except QuotaExceededError:  # the org reached its limit since the item was checked
-        turn.quota_held += 1
-        turn.org_room = 0
+        hold_for_quota(turn)
         return "skipped"
     except ChecksRequiredError as e:
         return hold_for_checks(f, turn, e)
@@ -3762,7 +3855,7 @@ def _over_size(f: dict[str, Any]) -> bool:
     else:
         return False
     # Unknown: the download's own bound catches it.
-    return (_listed_size(f) or 0) > bound
+    return (listed_size(f) or 0) > bound
 
 
 def wait(
@@ -4084,8 +4177,14 @@ async def write_document(
     (`retire_kept_out`; False); `suppressor` is the one the caller applied (`write_item`),
     else the turn's. A rolling source's copy (`rolling.rolling_of`) is stamped
     `source_terms: rolling` and the time it was derived (`derived_at`), and embedded with
-    no stored vector reused. ExclusionsUnreadable as `_may_write`; RulesUnreadable when
-    the rules cannot be read; SuppressionUnreadable as `discussion_writes.turn_suppressor`."""
+    no stored vector reused. In a gated turn of a source with an unfurl option
+    (`Gate.unfurl`), the pages the item's links to its listed hosts point to are quoted
+    after its text once the item's own text passed the keep-out, less each page the
+    keep-out holds (`_quoted_pages`); the screen masks a value in them
+    (`screening.masking_policy`), the original is kept as the screen of the item's own
+    text keeps it (`screening.quoted`), and the description is still the item's.
+    ExclusionsUnreadable as `_may_write`; RulesUnreadable when the rules cannot be read;
+    SuppressionUnreadable as `discussion_writes.turn_suppressor`."""
     namespace, tag = home(src)
     if (strip := await source_profile.strip_for(src)) is not None:
         cut = await strip.off_loop(content)
@@ -4143,19 +4242,34 @@ async def write_document(
         return False
     title = str(f.get("name") or "")
     suppress = suppressor or await discussion_writes.turn_suppressor(src)
-    if await suppress.kept_out_by(uri, title, content):
+    policy = screening.turn_policy() or screening.policy_for(None)
+    # The item's own text first: one kept out fetches no page.
+    if held := await suppress.holders(uri, title, content):
+        for entry in held:
+            source_unread.note_kept_out(entry.entry_id, uri)
         await retire_kept_out(src, uri)
         return False
-    pass_context.check_stop()  # a stopped pass or a lost lease writes nothing
+    pass_context.check_stop()  # a stopped pass or a lost lease fetches no page
+    if description is None:
+        description = convert.description_without_hidden(content, hidden)
+    u, own = await _quoted_pages(
+        src,
+        namespace,
+        uri,
+        title,
+        content,
+        description,
+        hidden=hidden,
+        policy=policy,
+        suppress=suppress,
+    )
     request = KnowledgeUpsertInput(
         org=src.org,
         namespace=namespace,
         source_uri=uri,
-        content=content,
+        content=u.content,
         title=title,
-        description=description
-        if description is not None
-        else convert.description_without_hidden(content, hidden),
+        description=description,
         tags=tags,
         metadata=metadata,
         source_link=source_fields.stored_link(str(f.get("webViewLink") or "")),
@@ -4168,6 +4282,10 @@ async def write_document(
         source_class=source_class,
         derived_from=derived_from,
     )
+    request, screened = await _screened_request(
+        request, own, quoted=u.content != content, policy=policy
+    )
+    pass_context.check_stop()  # a stopped pass or a lost lease writes nothing
     # A refusal of the source's secret policy (SecretRefusedError, a ValidationError) is
     # counted by the turn's screen and given up on its revision by the caller, as any
     # write the store refuses: it is tried again when the item changes.
@@ -4185,14 +4303,94 @@ async def write_document(
             hidden=hidden,
             turn_map=turn_map,
             embed_path="discussion" if turn_map is not None else "sync",
-            screen_policy=screening.turn_policy(),
+            screen_policy=policy,
+            screened=screened,
             author_kind=author_kind,
             # A stored vector is a copy derived earlier: a rolling source embeds again.
             reuse_vectors=window is None,
+            unfurled=u.sections,  # stated: a page the item no longer quotes is not carried
         )
     if (gate := source_gate.current()) is not None:
         gate.wrote(uri)
     return True
+
+
+async def _quoted_pages(
+    src: KnowledgeSource,
+    namespace: str,
+    uri: str,
+    title: str,
+    content: str,
+    description: str,
+    *,
+    hidden: hidden_text.HiddenMarks | None,
+    policy: screening.ScreenPolicy,
+    suppress: suppression.Suppressor,
+) -> tuple[unfurl_app.Unfurled, screening.Screened | None]:
+    """The item's `content` with the pages its links to the listed hosts of the gated
+    turn's source point to quoted after it (`unfurl_app.apply`, under the turn's budget,
+    counted on its gate), less each page `suppress` holds for `uri`, read as fetched
+    (`Suppressor.held_pages`): a page keeps no item out. With it the screen of the item's
+    `title`, `content` and `description` under `policy`, when it quotes a page or was
+    screened before the fetch, else None. Under a `refuse` policy an item that links to a
+    listed host outside its hidden passages is screened before any fetch, so one refused
+    (SecretRefusedError) fetches nothing; when it then quotes no page, that screen is the
+    write's own, which is not screened again."""
+    gate = source_gate.current()
+    cfg = gate.unfurl if gate is not None else None
+    screen_own = functools.partial(
+        screening.screen_text,
+        org=src.org,
+        namespace=namespace,
+        source_uri=uri,
+        content=content,
+        title=title,
+        description=description,
+        policy=policy,
+    )
+    skip = hidden.ranges() if hidden is not None else ()
+    own: screening.Screened | None = None
+    if (
+        cfg is not None
+        and policy.policy == "refuse"
+        and await unfurl_app.linked_from(cfg, content, skip)
+    ):
+        own = await screen_own()
+    u = await unfurl_app.apply(
+        cfg,
+        content,
+        item_sha256=sha256_document_text(f"{title}\n{content}"),
+        where=gate.source_key if gate is not None else None,
+        skip=skip,
+        budget=gate.unfurl_budget if gate is not None else None,
+        held=functools.partial(suppress.held_pages, uri),
+    )
+    if gate is not None:
+        gate.unfurl_counts.update(u.counts)
+    if u.content == content or own is not None:
+        return u, own
+    return u, await screen_own()
+
+
+async def _screened_request(
+    request: KnowledgeUpsertInput,
+    own: screening.Screened | None,
+    *,
+    quoted: bool,
+    policy: screening.ScreenPolicy,
+) -> tuple[KnowledgeUpsertInput, screening.Screened | None]:
+    """`request` as its write stores it, and its screen, from `own`, the screen of the
+    item's own text `_quoted_pages` answers: None leaves the screen to the upsert. A
+    request that quotes no page was screened before the fetch, so `own` is its screen. One
+    that quotes pages is screened again whole under `policy`, where `refuse` masks: the
+    item's own text passed the policy, so a value in a page its author did not write is
+    masked, never a reason to refuse the item, and the original, which holds the item
+    alone, is dropped only for what the screen changed in the item's text."""
+    if own is None:
+        return request, None
+    if not quoted:
+        return writes.as_screened(request, own), own
+    return await writes.screened_body(request, screening.masking_policy(policy), own=own)
 
 
 async def _held_or_none(src: KnowledgeSource) -> HeldSet | None:
@@ -4571,6 +4769,8 @@ def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str, *, transcri
     back how many files that state holds for a required regression suite. `transcribing`:
     the turn's source hands media to transcription (`media_sources.transcribes`)."""
     ok_at = _ok_at(detail, turn, now)
+    # Absent for a turn that unfurled nothing, so a source with no option stores no key.
+    detail.pop("unfurl", None)
     detail.update(
         last_synced_at=now,
         status=turn.status,
@@ -4588,6 +4788,7 @@ def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str, *, transcri
         error=turn.error or turn.state_error,
         paused_until=turn.paused_until,
         **turn.links.detail(),
+        **({"unfurl": turn.unfurl} if turn.unfurl else {}),
     )
     if ok_at:
         detail[LAST_OK_AT] = ok_at
@@ -4670,14 +4871,11 @@ def _date_full_listings(detail: dict[str, Any], turn: TurnResult, now: str) -> N
     and when the last one that completed ended (`last_full_at`), before the turn's kind
     state joins it. A kind that lists in full over many turns starts the listing at the
     turn that begins its walk, which `walk_began` marks, as a Slack walk's does, and
-    recording discovery makes a full turn, and records the listing's end in its own
-    state: a new `full_listed_at` there completes a full listing too, which ends with the
-    turn that moved it (Slack dates that one by the start of its oldest finished channel
-    walk)."""
+    recording discovery makes a full turn; a listing completes with the turn that ended
+    it (`_ends_full_listing`)."""
     if (turn.full or turn.walk_began) and turn.started_at:
         detail.setdefault("changes_from", turn.started_at)
-    walked = turn.kind_state.get("full_listed_at")
-    if (turn.full and turn.complete) or (walked and walked != detail.get("full_listed_at")):
+    if _ends_full_listing(turn, detail):
         detail.setdefault(FIRST_FULL_KEY, now)
         detail["last_full_at"] = now
 
@@ -4698,6 +4896,16 @@ def _ok_at(stored: Mapping[str, Any], turn: TurnResult, now: str) -> str:
     over the sync state `stored`: `now` for an ok turn, else the stored time
     (`ok_stamp`). It dates the source's freshness: every turn stamps `last_synced_at`."""
     return now if turn.status == "ok" else ok_stamp(stored)
+
+
+def _ends_full_listing(turn: TurnResult, detail: Mapping[str, Any]) -> bool:
+    """Whether `turn` ended a complete full listing of the source whose sync state
+    `detail` it started from: a full turn that completed, or a turn of a kind that lists
+    in full over many turns that records a new `full_listed_at` in its own state. Slack
+    dates that one by the start of its oldest finished channel walk, so the listing ended
+    with the turn that moved it."""
+    walked = turn.kind_state.get("full_listed_at")
+    return (turn.full and turn.complete) or bool(walked and walked != detail.get("full_listed_at"))
 
 
 async def mirror_state(src: KnowledgeSource, mirror: str) -> dict[str, str]:
@@ -5544,7 +5752,9 @@ __all__ = [
     "give_up",
     "hold_entry",
     "hold_for_checks",
+    "hold_for_quota",
     "index_with_room",
+    "listed_size",
     "mark_refetch",
     "mirror_state",
     "newest_first",

@@ -778,6 +778,14 @@ bot's writes from them. For a bot:
   from: its writes may send `derived_from_complete: true` with `derived_from` or `labels`,
   and are then labelled from those alone. Any other writer that sends it is refused 422
   `declares_derivation_required`.
+- A mirrored document a bot reads is recorded under its runs and under the bot itself for
+  `labels_token_run_window_s` (8 hours by default), whatever run, person or audience it
+  read for ([per-item reads](../architecture/labels.md#per-item-reads-and-attribution)).
+  `--isolates-contexts` registers a bot whose host keeps the people and audiences it reads
+  for apart: outside its runs, a write is then attributed only to what the bot read for the
+  same delegating person and audience. Its cost, which `loom bot create` prints: writes
+  are attributed only within the delegating person and audience that read, so declare it
+  only for a bot whose host keeps those contexts apart.
 - A write labels from the run the request names (`X-Loom-Run-Id`, or the MCP session's
   run) and the runs it continues. When those recorded no read, or the write names no run,
   it labels from what the bot's token read for the same person and audience; when they
@@ -870,6 +878,15 @@ label field. An entry whose label names a namespace is stored as a single write,
 keys at once, so a call of `memory.bulk_set` or `knowledge.bulk_add` writes the first 200
 of them and refuses each one past them `labelled_entries_over_limit` on its own result:
 send those again in another call.
+
+What a bot declares is reviewed by a person. A labelled row waits in the Review queue's
+**Labelled outputs** tab for a holder of each namespace's declassify role, who
+declassifies it after a dry run (`governance.declassify`, or `loom compliance declassify`).
+A write declared complete with `derived_from_complete: true` is listed to the target's
+admins under **Declared complete**, and a `labels: []` write under **External content**,
+by writer and day; with `declassify_review` set on the target, each run's Declared
+complete writes wait there until someone marks them reviewed. A bot's token can call
+neither operation: a declassify role is a person's.
 
 ### Ingest writes and derived sources
 

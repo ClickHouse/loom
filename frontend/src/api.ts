@@ -11,6 +11,8 @@ export { ApiError } from "./lib/errors";
 // The code-plane shape the shell reads; the plane itself lives in api/code.ts and rides with the Repositories view.
 import type { CodeRepoSummary } from "./api/code";
 import type { KindState } from "./api/kinds";
+import type { ReadCoverage } from "./api/knowledge";
+import type { LabelView } from "./api/labels";
 import type { NamesReplaced } from "./api/namesReplaced";
 import type { UpstreamChange } from "./api/upstream";
 
@@ -241,6 +243,10 @@ export interface WhoAmI {
   /** Whether the caller can keep a note private to them (`setMemory`'s `private`), and if not,
    *  why and what to do; `fix` holds commands in backticks. Absent from an older replica. */
   private_notes?: { available: boolean; why: string; fix: string } | null;
+  /** The caller has labelled outputs to review: it holds the declassify role of a namespace
+   *  a label names, or answers for a target that holds derived rows or asks for review.
+   *  Absent from an older replica, which reads as false. */
+  declassifies?: boolean;
   kid?: string;
   exp?: number;
   iat?: number;
@@ -346,6 +352,9 @@ export interface MemoryListEntry extends FactScopeFields {
   /** The worst state of the code this memory is linked to; absent when it has none the
    *  caller may read, when the links could not be read, and on a list of another time. */
   code_state?: string;
+  /** Who else the row is hidden from; absent from an unlabelled row and from a server a
+   *  release behind. */
+  label?: LabelView;
 }
 
 /** One repository's instruction-file state of a memory: `present` while a line on its
@@ -423,10 +432,11 @@ export interface MemoryListResponse {
   private_namespace?: string;
   /** What the read left out, each `source: effect (kind)`. */
   degraded?: string[];
-  // Only on a list with `known_as_of` or `as_of`: what the page covers, and the cursor of
-  // the next page while more keys follow. An answer to such a list without `coverage` is
-  // not an answer for the time asked.
-  coverage?: Coverage | null;
+  // What the page covers, on every answer: the past-time block (with `clock`) on a list
+  // with `known_as_of` or `as_of`. An answer to such a list with no block, or with one
+  // without `clock`, is not an answer for the time asked (`pastCoverage`).
+  coverage?: Coverage | ReadCoverage | null;
+  // Only on a list at another time: the cursor of the next page while more keys follow.
   next_cursor?: string | null;
 }
 
@@ -890,6 +900,9 @@ export interface DecisionTrustFields {
 export interface MemoryDetail extends FactScopeFields, DecisionTrustFields {
   found: boolean;
   memory_id?: string;
+  /** Who else the row is hidden from; absent from an unlabelled row and from a server a
+   *  release behind. */
+  label?: LabelView;
   value: unknown;
   memory_type: string | null;
   confidence: number | null;
@@ -938,6 +951,9 @@ export interface MemoryDetail extends FactScopeFields, DecisionTrustFields {
   /** Entity names on the row (memory.get returns them; the drill-down into the Graph
    *  starts from one). */
   entities?: string[];
+  /** Only with with_entity_types: the served type of each entity that has one. null when
+   *  the type read failed; absent from a server that does not read them. */
+  entity_types?: Record<string, string> | null;
   status?: string;
   /** For a `status='superseded'` row, the memory_id of the row it retired behind. */
   superseded_by?: string;
@@ -985,12 +1001,14 @@ export interface MemoryDetail extends FactScopeFields, DecisionTrustFields {
   /** The repositories whose instruction files carry this memory, or whose review declined
    *  its line; absent when there is none. */
   instruction_refs?: InstructionRef[];
+  /** What the answer covers, on every answer: the past-time block (with `clock`) on a read
+   *  with `known_as_of` or `as_of`. An answer to such a read with no block, or with one
+   *  without `clock`, is not an answer for the time asked (`pastCoverage`). */
+  coverage?: Coverage | ReadCoverage | null;
   /** Only on a read with `known_as_of` or `as_of`: what the key answers at that time
    *  (`value`, `no_recorded_assertion`, `not_retained`, `withdrawn`, `ended`, `redacted`,
-   *  `pending`), the served version's times, and what the answer covers. An answer to
-   *  such a read without `coverage` is not an answer for the time asked. */
+   *  `pending`) and the served version's times. */
   verdict?: string;
-  coverage?: Coverage | null;
   recorded_at?: string | null;
   superseded_at?: string | null;
   /** When the content of the version served starts to hold; null when it held from an
@@ -1270,6 +1288,12 @@ export async function countNewAgents(
 
 export interface ConflictRow {
   memory_id: string;
+  claim_order?: {
+    effective_ns: string;
+    asserted_ns: string;
+    dated_day?: string;
+    restored?: Record<string, string>;
+  } | null;
   memory_key: string;
   memory_type: string;
   value: unknown;

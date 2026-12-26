@@ -91,7 +91,7 @@ async def _ask(
 ) -> tuple[runtime.Ticket, runtime.Answer]:
     """One whole answer, opened and ended as `runtime.ask` opens and ends it."""
     ticket = await runtime.open_answer(auth or _caller(), org, NS, turn_key=key)
-    answer = runtime.Answer()
+    answer = runtime.Answer(ticket.answer_set)
     try:
         async for _ in runtime.stream(ticket, QUESTION, answer):
             pass
@@ -212,6 +212,64 @@ def test_a_marker_written_between_the_read_and_the_take_refuses_completed(
     assert cluster.locks == {}
 
 
+@pytest.mark.parametrize("reason", ["running", "completed"])
+def test_a_refused_repeat_keeps_no_argument_in_the_ledger(
+    cluster: FakeCluster, monkeypatch: pytest.MonkeyPatch, reason: str
+) -> None:
+    """A repeat refused as `running` or `completed` repeats an answer that may read or
+    have read a labelled row, which its marker does not record: its ledger row keeps no
+    argument, not even their digest, and says so (`request_work.note_repeat_unknown`). The
+    answer it repeats withholds nothing for its key."""
+    from server.core.event_source import ARGS_WITHHELD
+    from server.observability import ledger
+
+    scripted = _model(monkeypatch)
+    emitted: list[Any] = []
+    monkeypatch.setattr(ledger, "get_emitter", lambda: type("E", (), {"emit": emitted.append})())
+    first, repeat = request_work.RequestWork(), request_work.RequestWork()
+    a, b = cluster.replica("a"), cluster.replica("b")
+
+    async def answer() -> None:
+        with request_work.bind(first):
+            await _ask(KEY)
+
+    async def run() -> None:
+        if reason == "running":
+            scripted.go.clear()
+        answering = _on(cluster, a, answer())
+        await (scripted.started.wait() if reason == "running" else answering)
+        with cluster.on(b), request_work.bind(repeat):
+            assert (await _refused(KEY)).extra["reason"] == reason
+            ledger.emit_agent_event(
+                op_name="assistant.ask",
+                identity={
+                    "org": ORG,
+                    "namespace": NS,
+                    "agent": "-",
+                    "user_id": "-",
+                    "session_id": "-",
+                },
+                request_id="r",
+                latency_ms=1,
+                success=False,
+                error_code="ANSWER_ALREADY_STARTED",
+                memory_key="",
+                raw_args={"org": ORG, "namespace": NS, "question": QUESTION, "turn_key": KEY},
+                result=None,
+            )
+        (row,) = emitted
+        args = dict(row.args)
+        assert args[ARGS_WITHHELD] == "true" and "_sha256" not in args, args
+        scripted.go.set()
+        await answering
+
+    asyncio.run(run())
+    with request_work.bind(first):
+        assert not request_work.args_withheld(ORG)
+    with request_work.bind(repeat):
+        assert request_work.args_withheld(ORG)
+
+
 def test_a_client_that_leaves_releases_the_key_without_a_marker(
     cluster: FakeCluster, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -223,7 +281,7 @@ def test_a_client_that_leaves_releases_the_key_without_a_marker(
     async def leave() -> None:
         ticket = await runtime.open_answer(_caller(), ORG, NS, turn_key=KEY)
         held = routes._Held(ticket, routes._Row(_caller(), ORG, NS, "rid-1"), _org_slot(ORG), [])
-        chunks = runtime.stream(ticket, QUESTION, held.answer, live=True)
+        chunks = runtime.stream(ticket, QUESTION, held.answer, progress=True)
         response = routes._AnswerStream(routes._streamed(chunks, held), held)
 
         async def send(_message: dict[str, Any]) -> None:
@@ -263,8 +321,8 @@ def test_a_streamed_answer_is_marked_before_its_citations_go_out(
     async def run() -> None:
         with cluster.on(a):
             ticket = await runtime.open_answer(_caller(), ORG, NS, turn_key=KEY)
-            answer = runtime.Answer()
-            chunks = runtime.stream(ticket, QUESTION, answer, live=True)
+            answer = runtime.Answer(ticket.answer_set)
+            chunks = runtime.stream(ticket, QUESTION, answer, progress=True)
             try:
                 async for chunk in chunks:
                     if b'"loom.citations"' in chunk:
@@ -457,9 +515,9 @@ def test_a_marker_is_written_past_the_requests_write_deadline(
             ticket = await runtime.open_answer(_caller(), ORG, NS, turn_key=KEY)
             monkeypatch.setattr(write_deadline, "DEADLINE_S", -1.0)
             write_deadline.start()  # drawn at admission, and passed by the answer's end
-            answer = runtime.Answer()
+            answer = runtime.Answer(ticket.answer_set)
             try:
-                async for _ in runtime.stream(ticket, QUESTION, answer, live=True):
+                async for _ in runtime.stream(ticket, QUESTION, answer, progress=True):
                     pass
             finally:
                 ticket.release()
@@ -501,9 +559,9 @@ def test_a_deadline_while_the_marker_is_written_fails_no_answer(
     async def run() -> list[bytes]:
         with cluster.on(cluster.replica("a")):
             ticket = await runtime.open_answer(_caller(), ORG, NS, turn_key=KEY)
-            answer = runtime.Answer()
+            answer = runtime.Answer(ticket.answer_set)
             try:
-                return [c async for c in runtime.stream(ticket, QUESTION, answer, live=True)]
+                return [c async for c in runtime.stream(ticket, QUESTION, answer, progress=True)]
             finally:
                 ticket.release()
                 await ticket.end_turn()

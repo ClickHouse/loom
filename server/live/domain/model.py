@@ -581,8 +581,8 @@ class Leg:
     # Each method class's limit an admin declared for that budget
     # (`source_draw.declared_of`); {} draws at the documented rates.
     declared: Mapping[str, Declared] = field(default_factory=dict, repr=False)
-    # The address of the one item a re-read leg reads, whatever its outcome; '' for any
-    # other leg, whose hits name themselves (`LiveItem.locator`).
+    # The address of the one item a re-read leg or an entity's live read reads, whatever
+    # its outcome; '' for any other leg, whose hits name themselves (`LiveItem.locator`).
     locator: str = ""
     # Answer the call's estimate and read no data; never answered from or kept in the cache.
     estimate_only: bool = False

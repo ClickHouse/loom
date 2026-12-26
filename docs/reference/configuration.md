@@ -80,7 +80,7 @@ Native assistant admission, tool and model budgets.
 | --- | --- | --- | --- | --- |
 | `LOOM_ASSISTANT_ENABLED` | `bool` | `False` |  | Serve the assistant with its explicitly configured provider; false refuses chat. |
 | `LOOM_ASSISTANT_MAX_STEPS` | `int` | `8` |  | Model turns, including the final answer; tool calls share a separate total bound. |
-| `LOOM_ASSISTANT_MAX_TOOL_CALLS` | `int` | `16` |  | Total host-context and model-selected tool calls allowed in one answer. |
+| `LOOM_ASSISTANT_MAX_TOOL_CALLS` | `int` | `16` |  | Total host-context and model-selected tool calls allowed in one answer: each call of a live.query request counts as one, and so does a request refused before it is sent. |
 | `LOOM_ASSISTANT_MAX_CONTEXT_BYTES` | `int` | `100000` |  | UTF-8 bytes of the complete context, tools and messages included. |
 | `LOOM_ASSISTANT_MAX_TOOL_RESULT_CHARS` | `int` | `20000` |  | Characters allowed in one tool result; oversize results refuse, and an assistant connection's worklist answer drops rows to fit. |
 | `LOOM_ASSISTANT_MAX_OUTPUT_CHARS` | `int` | `20000` |  | Characters of provisional answer text allowed across all model turns. |
@@ -89,7 +89,11 @@ Native assistant admission, tool and model budgets.
 | `LOOM_ASSISTANT_ANSWER_TTL_S` | `int` | `600` |  | Seconds one assistant answer may run, and how long its delegated token lives. |
 | `LOOM_ASSISTANT_BUDGET_SHARE` | `float` | `0.5` |  | The share of a namespace's daily model cost cap the assistant may spend, so questions cannot spend what the capped workers and request steps need. |
 | `LOOM_ASSISTANT_CONCURRENT_ANSWERS` | `int` | `2` |  | Answers one web process runs at once per namespace (a replica runs its web workers' count times this); bounds how far answers that each passed the cap check can overshoot it. |
+| `LOOM_ASSISTANT_MAX_NAMESPACES` | `int` | `16` | live | Namespaces one answer reads, the home namespace included; more is refused (VALIDATION_FAILED, reason namespaces_over_limit), never cut. |
 | `LOOM_ASSISTANT_ANSWER_CEILING_USD` | `float` | `0.1` |  | USD reservation ceiling per answer. Unknown usage retains the reserved cost as an estimate; real unpriced models are refused before a send. Zero refuses calls. |
+| `LOOM_ASSISTANT_CHARTS_PER_ANSWER` | `int` | `2` | live | Charts one answer may declare over its query results; 0 offers no chart tool, and a declaration past the limit is left out as too_many_charts. |
+| `LOOM_ASSISTANT_CHART_MAX_POINTS` | `int` | `1000` | live | Rows one chart may plot: a result with more is refused as too_many_points, which bounds the answer's payload and the client's drawing. |
+| `LOOM_ASSISTANT_CHART_MAX_SERIES` | `int` | `5` | live | Series one chart may draw (distinct color values, or an arc's slices); more is refused as too_many_series. |
 | `LOOM_ASSISTANT_PROMPT_CACHE` | `bool` | `True` | live | Mark the answer loop's stable prompt prefix cacheable on the anthropic and bedrock routes; false sends no marker, and no answer waits on another. |
 | `LOOM_ASSISTANT_PROMPT_CACHE_TTL` | `'1h' \| '5m'` | `'5m'` | live | How long the provider keeps a marked prefix: `5m` (its default, sent as no ttl) or `1h`; a model that refused the ttl is sent none. |
 | `LOOM_ASSISTANT_PROMPT_CACHE_WAIT_S` | `float` | `10.0` | live | Seconds an answer's first model call waits, at most, for the answer writing the same prompt prefix to the provider's cache to begin its response; 0 sends at once. |
@@ -103,6 +107,8 @@ Native assistant admission, tool and model budgets.
 | `LOOM_ASSISTANT_THINKING` | `'' \| 'adaptive'` | `''` | live | Thinking an answer asks a Claude model for on the anthropic and bedrock routes: "" sends no thinking field, "adaptive" sends {"type": "adaptive"}; the other routes ignore it. |
 | `LOOM_ASSISTANT_PROVIDER_COMPACTION` | `bool` | `False` | live | Let the anthropic provider clear old tool results once a request's input tokens pass an eighth of assistant_max_context_bytes; citations still verify against Loom's receipts. |
 | `LOOM_ANSWER_JUDGE_MAX_INPUT_TOKENS` | `int` | `32000` | live | The online answer judge's input token budget, which its fingerprint names (`answer_judge.fingerprint_in_force`). |
+| `LOOM_ANSWER_FEEDBACK_NOTE_CHARS` | `int` | `2000` | live | Characters one answer-feedback note may hold; a longer note is refused (422), never cut, and 0 refuses every note. |
+| `LOOM_ANSWER_FEEDBACK_RETENTION_DAYS` | `int` | `365` | live | Days an answer's record and its labels are kept: stamped on each row when written, and reads also drop rows older than the current value. |
 
 ## Auth
 
@@ -227,7 +233,9 @@ Authentication, tokens and identity providers.
 | `LOOM_AUTH_DELEGATION_RENEW_NOTICE_DAYS` | `int` | `7` | live | Days before a consent expires that the token exchange and whoami carry a renewal link, which the bot shows the person, at most half of auth_delegation_max_days; 0 sends none. |
 | `LOOM_IDENTITY_MEMBERS_IN_PER_MINUTE` | `int` | `60` | live | Membership checks one caller may make: a burst of this many, then this many a minute, split across server copies (at least one each); past it 429. An unreadable limiter refuses. |
 | `LOOM_LABEL_REMOVALS_MAX` | `int` | `10000` | live | Removal entries of one org a read loads to decide which labelled rows to hide. Past it every row that carries a removal is hidden from every reader (fails closed). |
+| `LOOM_DECLASSIFY_ROWS_MAX` | `int` | `100` | live | Most rows one governance.declassify call may select; a larger selection is refused 422 SCOPE_TOO_LARGE and is narrowed by run or time range. |
 | `LOOM_RUN_READS_RETENTION_DAYS` | `int` | `30` | live | Days a run's record of the namespaces it read is kept: a run begun within it may be continued (`run.begin` `parent_run`), and an older one reads as unknown. Rows carry their expiry from the write, so a change applies to rows written after it. |
+| `LOOM_LABELS_TOKEN_RUN_WINDOW_S` | `int` | `28800` | live | Seconds a per-item read counts toward the writes of its reader's sign-in session, bot or token outside the runs that read it. A run counts its reads while it lasts. |
 | `LOOM_WRITE_LABEL_MAX_NAMESPACES` | `int` | `16` | live | Namespaces one write's label may name after its removals (the target, its default label, what the public or everyone in the org reaches). A wider label is refused (label_too_wide) rather than stored for almost nobody. |
 
 ### Timeouts, budgets and caches
@@ -546,7 +554,7 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | `LOOM_CODE_INGEST_MAX_FILES_PER_COMMIT` | `int` | `500` |  | Changed files indexed per commit; past it the rest are skipped with a warning and heal on the next backfill. |
 | `LOOM_CODE_PARSE_TIMEOUT_S` | `float` | `3.0` | live | CPU seconds a tree-sitter parse may take, a tenth of them at a stretch between reads or after the last; a PR overlay waits up to this long past its window. |
 | `LOOM_CODE_PARSE_MEMORY_MB` | `int` | `256` | live | Address space (MB) one tree-sitter parse may take; one runs at a time per server process, which holds up to this plus about 170 MB for it. Past it the file is chunks without symbols. |
-| `LOOM_CODE_INGEST_MAX_PASS_SECONDS` | `int` | `900` |  | The ingest pass's own deadline (seconds), kept at the supervisor's cap; `code_ingest_pass_budget_fraction` keeps a pass under it. |
+| `LOOM_CODE_INGEST_MAX_PASS_SECONDS` | `int` | `900` |  | The ingest pass's own deadline (seconds, at least 60), kept at the supervisor's cap; `code_ingest_pass_budget_fraction` keeps a pass under it. |
 | `LOOM_CODE_INGEST_SLICE_SHARE` | `float` | `0.5` |  | Share of the commit phase one oversized commit may take per pass while other entries wait (it is sliced across passes). |
 | `LOOM_CODE_INGEST_PASS_BUDGET_FRACTION` | `float` | `0.75` |  | Fraction of the deadline after which the pass stops STARTING units, finishes the in-flight round, saves cursors and returns `partial: true`. |
 | `LOOM_CODE_INGEST_WALK_BUDGET_SHARE` | `float` | `0.3` |  | Share of the ingest pass budget (`code_ingest_pass_budget_fraction` of the deadline) the commit phase leaves to the walk (reconcile heal, extractor re-chunk). 0 = commits may take it all. |
@@ -990,7 +998,7 @@ context.pack, context offload, session briefs and the mentor's hints.
 | `LOOM_SESSION_BRIEF_LLM` | `bool` | `True` | live | session.brief_save. `session_brief_llm` off = every brief comes from the deterministic builder (goal, status, files, errors, rules, pointers; no decisions or dead ends), except under an operator's extraction policy, where a save of events alone with no model to call writes nothing. The model is the deployment's LLM when `session_brief_llm_model` has no key. A save condenses its events into windows of `session_brief_window_chars` (≈6k tokens each) and revises the brief once per window, at most `session_brief_max_windows` calls per save (the last window takes the remainder, condensed harder). |
 | `LOOM_SESSION_BRIEF_WINDOW_CHARS` | `int` | `24000` | live | Condensed size, characters, of one brief window (floor 2000); a window holds about three times this much raw event text before it is condensed. |
 | `LOOM_SESSION_BRIEF_MAX_WINDOWS` | `int` | `4` | live | Most windows (and model revision calls) per brief save; the last window takes the rest. |
-| `LOOM_MENTOR_TTL_SECONDS` | `int` | `3600` | live | Seconds a per-process (org, namespace, agent) mentor profile is cached; the profile as each token is told it is kept at most as long (a failed read ≤ 300 s). 0 disables the mentor everywhere (no pack section, no call hints, empty mentor.brief). |
+| `LOOM_MENTOR_TTL_SECONDS` | `int` | `3600` | live | Seconds a per-process mentor profile of one (org, namespace, agent) under one label scope is cached; the profile as each token is told it for one audience is kept at most as long (a failed read ≤ 300 s). 0 disables the mentor everywhere (no pack section, no call hints, empty mentor.brief). |
 | `LOOM_MENTOR_MAX_HINTS_PER_SESSION` | `int` | `6` | live | At most this many hints per session, each code once, counted in each namespace the session calls and for each user it names there. |
 | `LOOM_VOCABULARY_SECTION_TOKENS` | `int` | `250` | live | Tokens of context.pack's "Team vocabulary" section and of what a plugin adds per prompt, read as at least 80 (the startup index takes at most 100); 0 turns delivery off. |
 | `LOOM_VOCABULARY_ENTRIES_MAX` | `int` | `5000` | live | Deliverable vocabulary terms a namespace compiles, in kind and name order; a term past it is not delivered, and the pack's meta and namespace.list_ontology count it. |
@@ -1014,6 +1022,7 @@ Erasure: saga recovery, reclaim, purge and the external backends it cascades to.
 | `LOOM_ERASURE_EXPORT_CONVERSATION_MAX_BYTES` | `int` | `67108864` | live | Bytes of text after which an `erasure.export` page ends its `conversations`, `items`, `derived_rows`, `decisions` or `added_rows` section: up to this plus the row that crosses it. |
 | `LOOM_ERASURE_LEDGER_DAYS` | `int` | `89` | live | Days `loom.erasure_ledger` keeps each completed erasure under the Postgres authority: the oldest backup's age plus the longest an erasure runs (at most 89, as ClickHouse's ledger reads). An unfinished one (running or abandoned) is kept 90 days, as long as ClickHouse's ledger keeps it: the erasure fences hold on it. |
 | `LOOM_ERASURE_KEEP_OUT_MAX_ENTRIES` | `int` | `10000` | live | People one namespace keeps out at most (erasures refused at it, writes stopped past it); each sync turn in flight holds the list: about 125 MiB at 10,000 and 620 MiB at 50,000. |
+| `LOOM_ERASURE_HELD_OUT_READ_S` | `float` | `5.0` | live | Seconds the words-kept-out list gives its count of documents kept out whole, all its statements together (at most the read timeout); past it the page answers without it. |
 | `LOOM_ERASURE_PREVIEW_ORG_MAX_NAMESPACES` | `int` | `100000` | live | Namespaces with meetings or chats an org-wide person preview accepts, counted over the requester's view; more are refused 422 preview_org_too_large. |
 
 ### Org deletion
@@ -1151,9 +1160,9 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_SEARCH_RECHECK_MAX_ITEMS` | `int` | `10` | live | How many top per-item hits, 0 to 50, a search may ask to recheck live with `recheck_permissions`; a larger request is served at this many and `applied` names this setting. A hit that takes a revoked hit's place is rechecked in a second round, so a page asks its sources about at most twice this many items. 0 turns rechecks off. |
 | `LOOM_SEARCH_ARCHIVED_DOWN_RANK_FACTOR` | `float` | `0.5` | live | The factor, 0 to 1, a search with `lifecycle: down_rank` multiplies an archived source's or namespace's hit score by; a namespace's archived_down_rank_factor overrides it for its hits. |
 | `LOOM_KNOWLEDGE_TEXT_INDEX_MERGES` | `bool` | `False` |  | Merges keep loom.chunks' two text indexes (true) or leave both out, so literal filters scan merged parts (false). Applied by `loom migrate`; set it the same on every process. |
-| `LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES` | `int \| None` | `None` | live | Bytes of each ClickHouse replica's vector index cache that every vector index graph of the deployment may take, counted as loaded: the cache's growth when a build loaded the graph, else the allocator's block model. Unset = 80% of the replica's vector_similarity_index_cache_size. 0 turns every index off: no search reads one, no write copies a vector into one and the index workers drop every partition. Set 0 and wait for loom.chunk_vectors and loom.memory_vectors to empty before a rollback to a build without the indexes. |
+| `LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES` | `int \| None` | `None` | live | Bytes of each ClickHouse replica's vector index cache that every vector index graph of the deployment may take, counted as loaded: the cache's growth when a build loaded the graph, else the allocator's block model. Unset = 80% of the replica's vector_similarity_index_cache_size. 0 turns every index off: no search reads one, no write copies a vector into one and the index workers drop every partition. Set 0 and wait for loom.chunk_vectors, loom.memory_vectors and their staging tables to empty before a rollback to a build without the indexes or the staging tables. |
 | `LOOM_VECTOR_INDEX_MEMORY_ORG_SHARE_MAX` | `float` | `1.0` | live | Share, 0.01 to 1.0, of vector_index_memory_budget_bytes one org's graphs may take; past it the org's own builds are held. 1.0 = no per-org share. |
-| `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT` | `int` | `2` | live | Builds of a vector index that has never been ready running at once in the deployment, 1 to 32, as each index's pass counts them when it begins; the others wait as `queued`, oldest first. A rebuild that drops copies of rows takes no slot. Each namespace's copy back-fill into the coded copy takes one until it is ready. |
+| `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT` | `int` | `2` | live | Builds of a vector index that has never been ready running at once in the deployment, 1 to 32, as each index's pass counts them when it begins; the others wait as `queued`, oldest first. A rebuild that drops copies of rows takes no slot. |
 | `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT_PER_ORG` | `int` | `1` | live | Of those, builds of one org at once, 1 to 32. |
 | `LOOM_VECTOR_INDEX_PART_BUDGET` | `int` | `2500` | live | Active parts one vector index or coded copy table may take, 10 to 10,000; on a managed service, whose part limit counts every table, the service's active parts within 4 times this. A clustered copy gets partitions of its own only within it. |
 | `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` | `int` | `200000` | live | Live chunks from which a graph of a namespace's documents pays off: below it a scan is as fast, and a dry run of `hnsw` warns `below_min_size`. |
@@ -1167,7 +1176,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_VECTOR_IVF_PROBES` | `int` | `64` | live | Clusters an `ivf` read probes besides the fresh tier, 1 to 4,096, until a build's recall check raises it for the namespace. |
 | `LOOM_VECTOR_IVF_TARGET_CLUSTER_ROWS` | `int` | `10000` | live | Rows per cluster an `ivf` training aims for, 1,000 to 1,000,000: clusters = rows / this, at most 32,768. |
 | `LOOM_VECTOR_IVF_CODES_MULTIPLIER` | `int` | `50` | live | Codes an `ivf` read rescores, as a multiple of its candidates, 1 to 100, until a build's recall check raises it for the namespace. |
-| `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS` | `int` | `2200000` | live | The scan threshold of documents, 10,000 to 50,000,000: rows of one namespace past which its `ivf` coded copy is clustered and an `ivf` read's probes are cut to it, and the copy back-fill of an `hnsw` namespace trains its centroids first; also the most rows of the coded copies one search reads whole. |
+| `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS` | `int` | `2200000` | live | The scan threshold of documents, 10,000 to 50,000,000: rows of one namespace past which its `ivf` coded copy is clustered and an `ivf` read's probes are cut to it; also the most rows of the coded copies one search reads whole. |
 | `LOOM_VECTOR_METHOD_THRESHOLD_MEMORY` | `int` | `1070000` | live | The scan threshold of memories, 10,000 to 50,000,000. Reserved: nothing reads it yet. |
 | `LOOM_VECTOR_METHOD_THRESHOLD_CODE` | `int` | `1070000` | live | The scan threshold of a code branch's chunks, summaries and answers, 10,000 to 50,000,000. Reserved: nothing reads it yet. |
 | `LOOM_VECTOR_METHOD_THRESHOLD_CONVERSATIONS` | `int` | `1070000` | live | The scan threshold of conversations and session summaries, 10,000 to 50,000,000. Reserved: nothing reads it yet. |
@@ -1251,7 +1260,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
 | `LOOM_KNOWLEDGE_UPLOAD_MAX_BYTES` | `int` | `67108864` | live | Largest file POST /v1/knowledge.upload accepts, in bytes; a larger body is refused with 413 before any of it is stored. A replica holds about five times this in memory at once. |
-| `LOOM_KNOWLEDGE_SOURCE_WORKER_MAX_ORIGINAL_BYTES` | `int` | `268435456` | live | Largest original a source worker uploads under its turn's claim (POST /v1/knowledge.upload with X-Loom-Source-Claim), in bytes; a larger body is refused with 413, and a put naming a larger file answers `too_large` before any upload. A replica holds about five times this in memory while a worker uploads one or a put reads a transcript original back, apart from the plain uploads: lower it on a small pod. |
+| `LOOM_KNOWLEDGE_SOURCE_WORKER_MAX_ORIGINAL_BYTES` | `int` | `268435456` | live | Largest original a source worker uploads under its turn's claim, in bytes (larger: 413, or `too_large` to its put); a replica holds five times this while it takes one. |
 | `LOOM_KNOWLEDGE_UPLOAD_TTL_SECONDS` | `int` | `86400` |  | Seconds an upload stays ingestible; the originals sweep keeps its bytes until then, and knowledge.ingest refuses it after. |
 | `LOOM_KNOWLEDGE_INGEST_ENABLED` | `bool` | `True` |  | The worker that runs ingestion jobs: extract, chunk, embed, publish. |
 | `LOOM_KNOWLEDGE_INGEST_INTERVAL_SECONDS` | `int` | `0` |  | Seconds between ingestion passes while jobs wait; 0 takes the next job as soon as one ends, so the queue drains at the speed of its jobs. |
@@ -1272,6 +1281,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_TRANSCRIBE_IDLE_INTERVAL_SECONDS` | `int` | `30` |  | Seconds between transcribe passes when the last one started no call, and between the fills of a running pass once one found nothing to start. |
 | `LOOM_KNOWLEDGE_MAIL_THREAD_WINDOW_DAYS` | `int` | `30` | live | Days a mail reply and the message it answers may lie apart, in either order, and still share a thread; a reply further apart starts a thread of its own. A thread whose messages span more continues in a further document from the first message past it. |
 | `LOOM_KNOWLEDGE_MAIL_MESSAGES_PER_THREAD_MAX` | `int` | `1000` | live | Messages one mail thread document holds; a longer thread continues in a further document that names the one before it. |
+| `LOOM_KNOWLEDGE_MAIL_MAILBOXES_PER_SOURCE_MAX` | `int` | `50` | live | Mailboxes one mail source names at most; the personal-mailbox guard reads every form of each address in one statement per person store. |
 
 ### Timeouts, budgets and caches
 
@@ -1379,7 +1389,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_SOURCE_SYNC_REQUEST_GAP_SECONDS` | `int` | `120` | live | Seconds after a source's turn finished before a sync request may start its next one; a request made sooner starts when they have passed. A change notification's request also waits out a hold (`knowledge_source_sync_interval_seconds`). |
 | `LOOM_KNOWLEDGE_SOURCE_MIRROR_DOCUMENTS_PER_PASS` | `int` | `40` | live | Documents one pass fetches, writes and retires for the mirrored sources, apart from the namespace sources' per-turn bound, so a mirror's size never takes their share. |
 | `LOOM_KNOWLEDGE_SOURCE_RETIRE_DOCUMENTS_PER_PASS` | `int` | `40` | live | Documents of stopped mirrored sources retired per cleanup pass, independently of the content-sync budget. Cleanup continues while syncing is switched off. Also the documents one commit of a worker's turn may report as removed, 500 at most. |
-| `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX` | `float` | `0.1` | live | The share of the copies of a source assigned to a worker subject that one full turn may retire because its listing no longer names them. A turn that finds more absent retires none of them until `knowledge.source.sync_now` with `accept_absent` accepts the loss. Also the share of a recording source's copies that its store deletions may remove while it follows the store: past it, none is removed until following is turned off. A source of fewer than 20 copies is not held; 1 never holds. |
+| `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX` | `float` | `0.1` | live | The share of the copies of a source assigned to a worker subject that one full turn may retire because its listing no longer names them. A turn that finds more absent retires none of them until `knowledge.source.sync_now` with `accept_absent` accepts the loss. Also the share of a recording source's copies its open store deletions may be while it follows the store: past it, each governance pass removes none until one finds them within it, and turning following off cancels them. A source of fewer than 20 copies is not held; 1 never holds. |
 | `LOOM_KNOWLEDGE_REVALIDATE_ITEMS_PER_PASS` | `int` | `1000` | live | Copies the revalidation pass at the end of a sync turn of a kind with a revalidator re-reads at most, oldest-checked first; 0 turns it off. A pass scans 20,000 at most. |
 | `LOOM_KNOWLEDGE_REVALIDATE_AGE_DAYS` | `int` | `7` | live | Days after its last check or write before the revalidation pass re-reads a copy. |
 | `LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_MAX_AGE_SECONDS` | `int` | `604800` | live | Seconds a source assigned to a worker subject keeps its copies after its last turn with no error (`sync.verified_at`). Keep it above `knowledge_source_sync_full_interval_seconds` plus a turn's bound and one sweep. Lowering it retires the copies of sources not verified within it. |
@@ -1406,7 +1416,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_DERIVED_FROM_MAX` | `int` | `50` | live | The most `derived_from` sources one document write names (knowledge.add, upsert, a bulk_add entry), 1 to 1,000; a write naming more is refused with 422 `derived_from_limit`. |
 | `LOOM_KNOWLEDGE_REPLACES_MAX` | `int` | `10` | live | The most documents one `replaces` list names (add, upsert, a bulk_add entry, update_metadata), 1 to 100; more is refused with 422 `replaces_limit`. Frontmatter `replaces` and `supersedes` entries past it are stored, not linked, with a warning. |
 | `LOOM_KNOWLEDGE_RELATIONS_MAX` | `int` | `256` | live | The most relations (relation_verb entries not tombstoned, memory verbs included) a namespace registers, 16 to 4,096; a new one past it is refused with 422 `relations_max`. |
-| `LOOM_KNOWLEDGE_RELATION_ATTRIBUTES_MAX` | `int` | `16` | live | The most typed attributes one relation declares, 1 to 64; more is refused with 422 `relation_attributes_max`. |
+| `LOOM_KNOWLEDGE_RELATION_ATTRIBUTES_MAX` | `int` | `16` | live | The most typed attributes one relation declares, 1 to 64; more is refused with 422 `relation_attributes_max`. Also the most a link of a relation with an attribute family (`member_of`'s `field.*`) carries; a board's fields past it are left off. |
 | `LOOM_KNOWLEDGE_LINKS_PER_ITEM_MAX` | `int` | `2000` | live | The link rows one item may own over all its asserters, 100 to 20,000. Past it a write keeps its strong links first; the rest are counted in the source's `links_capped`, not stored. |
 | `LOOM_KNOWLEDGE_LINKS_HUB_DEGREE` | `int` | `200` | live | The visible links past which a node a links read reaches is a hub: listed, not walked through, and passed by no derived rule's path (an item read is always walked). Also the links one read page takes per address key past the links a read wants, 10 to 100,000. |
 | `LOOM_KNOWLEDGE_LINKS_TRAVERSE_MAX_NODES` | `int` | `2500` | live | The most nodes one links read answers, the items read included, 100 to 20,000; past it the graph is cut with reason `nodes` and a `next` that reads on. |
@@ -1425,7 +1435,8 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_EXTRACTORS_PER_SOURCE_MAX` | `int` | `64` | live | The reference extractors one source profile runs, Loom's defaults it names included, 1 to 512; a profile past it is refused with 422 `extractors_max`. |
 | `LOOM_KNOWLEDGE_EXTRACTOR_MATCHES_PER_ITEM_MAX` | `int` | `500` | live | The distinct extractor matches one item keeps, 10 to 10,000, in profile order: its extractors with a link or mention output share one allowance, the rest counted per item and extractor (`capped`), and those with a key output share another, the rest giving no key and counted in a dry run's totals (`key_capped`). |
 | `LOOM_KNOWLEDGE_FACETS_PER_ITEM_MAX` | `int` | `64` | live | The facet values one item holds over all its profile's facet rules, 8 to 1,024; the rest are dropped and counted under their rule (`cap`). |
-| `LOOM_KNOWLEDGE_CHANGE_ALIAS_COMMITS_MAX` | `int` | `50` | live | Commits a github pull request is aliased by (merge and head first), 1 to 5,000; each 100 past the first costs one more GraphQL query, and the rest count as `commits_omitted`. |
+| `LOOM_KNOWLEDGE_CHANGE_ALIAS_COMMITS_MAX` | `int` | `50` | live | Commits a github pull request is aliased by (merge and head first), 1 to 5,000; each 100 past the first 100 costs one more GraphQL query, and the rest count as `commits_omitted`. A change derives no stored pull request again: each takes the new bound at its next write. |
+| `LOOM_KNOWLEDGE_BOARDS_PER_SOURCE_MAX` | `int` | `50` | live | The boards a github source reads at most, 1 to 500, selected on its repository items; an add or update past it is refused with 422 `BOARDS_MAX`, and proposals past the room selection leaves are counted, not listed. |
 | `LOOM_KNOWLEDGE_FACET_RULES_PER_SOURCE_MAX` | `int` | `256` | live | The facet rules one source profile declares, 1 to 2,048; a profile past it is refused with 422 `facet_rules_max`. |
 | `LOOM_KNOWLEDGE_FRONTMATTER_PROPERTIES_MAX` | `int` | `32` | live | The frontmatter properties a document's `properties` hold, 1 to 256; the rest are listed in its skipped properties. |
 | `LOOM_KNOWLEDGE_FACET_COUNT_MAX_FIELDS` | `int` | `8` | live | The facet fields one search's `facet_counts` may name, 1 to 32; more is refused with 422 `limit_exceeded` naming this setting. |
@@ -1434,6 +1445,15 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_EXTRACTOR_PRECISION_FLOOR` | `float` | `0.95` | live | The Wilson lower bound an extractor version's audited precision must reach to serve strong links, 0.5 to 1.0: a deployment extractor serves leads until it does, a default one once its labels put it under the floor. |
 | `LOOM_KNOWLEDGE_EXTRACTOR_AUDIT_MIN_LABELS` | `int` | `50` | live | The labels an extractor version's audit needs before it gives any verdict, 20 to 1,000; not the number that promotes it: at the default floor, 73 correct labels do. A lead-serving version stays on the admins' worklist until it passes. |
 | `LOOM_KNOWLEDGE_UNRESOLVED_SAMPLES_MAX` | `int` | `20` | live | The distinct sample addresses each group of a source's unresolved-reference report lists (knowledge.source.list with `unresolved`), 0 to 200; 0 lists none. |
+
+### Unfurled links
+
+| Variable | Type | Default | Live | Meaning |
+| --- | --- | --- | --- | --- |
+| `LOOM_KNOWLEDGE_UNFURL_LINKS_PER_ITEM_MAX` | `int` | `3` | live | Links of one item's text a source unfurls, 0 to 20; 0 turns unfurl off for every source. A source may set less, never more. |
+| `LOOM_KNOWLEDGE_UNFURL_TIMEOUT_S` | `int` | `10` | live | Seconds the fetches of one item's links may take together, 1 to 30. A source may set less, never more. |
+| `LOOM_KNOWLEDGE_UNFURL_MAX_CHARS` | `int` | `10000` | live | Characters kept of one fetched page, 1,000 to 100,000. A source may set less, never more. |
+| `LOOM_KNOWLEDGE_UNFURL_PRIVATE_HOSTS` | `str` | `''` |  | Comma-separated hosts or IP literals, no port, that unfurl may reach on a private address and over http on any port; list only a host that serves nothing else. "" = none. |
 
 ## Live
 
@@ -2145,7 +2165,7 @@ Namespace registration, write marks, bench-namespace GC and instance transfers.
 | --- | --- | --- | --- | --- |
 | `LOOM_INSTANCE_BUNDLE_RETENTION_HOURS` | `int` | `72` |  | Hours a bundle stored for an instance transfer (an export, an upload) is kept before it expires, 1 to 8760 (a year); its ledger row stays 30 days longer. |
 | `LOOM_INSTANCE_TRANSFER_INTERVAL_SECONDS` | `int` | `30` |  | Seconds between instance-transfer passes. A pass runs one queued transfer. |
-| `LOOM_INSTANCE_TRANSFER_MAX_PASS_SECONDS` | `int` | `21600` |  | Seconds one export, upload or import may run before its pass is cancelled; a transfer stopped three times is failed (a cancelled run counts, one a rollback held does not). |
+| `LOOM_INSTANCE_TRANSFER_MAX_PASS_SECONDS` | `int` | `21600` |  | Seconds one export, upload, import or absorb may run before its pass is cancelled; a transfer stopped three times is failed (a cancelled run counts, one a rollback held does not). |
 | `LOOM_INSTANCE_TRANSFER_WORK_DIR` | `str` | `''` |  | Where a transfer writes its bundle, which it holds twice (the files and their tar); "" = the system temp dir. |
 
 ### Namespace write marks
@@ -2484,7 +2504,7 @@ Opt-in retention, applied as idempotent ALTER TABLE MODIFY TTL by server/storage
 | `LOOM_RETENTION_RESTAMP_INTERVAL_S` | `int` | `86400` | live | Seconds between the daily restamp runs of one table, which write a retention change onto the rows written before it. |
 | `LOOM_RETENTION_RESTAMP_STATEMENTS_PER_RUN` | `int` | `50` | live | Statements one restamp run of a table sends; past them its changes wait for the next run. |
 | `LOOM_RETENTION_RESTAMP_PAIRS_PER_ORG` | `int` | `10000` | live | Namespaces (an org's default counts as one) of one org a daily restamp run takes, so one org's backlog delays only itself. |
-| `LOOM_RETENTION_RESTAMP_REWRITE_INTERVAL_S` | `int` | `604800` | live | Seconds between the restamp runs of a table restamped by rewriting its parts (memory_embeddings and chunks, a table without the block-number columns, or every table where lightweight updates are off); one such run does the daily and the hold work together. |
+| `LOOM_RETENTION_RESTAMP_REWRITE_INTERVAL_S` | `int` | `604800` | live | Seconds between the restamp runs of a table restamped by rewriting its parts (memory_embeddings, chunks and chunk_ivf, a table without the block-number columns, every table where lightweight updates are off, and every table on ClickHouse 26.12 and later, which refuses a lightweight update of a column a TTL reads); one such run does the daily and the hold work together. |
 | `LOOM_RETENTION_HOLD_RESTAMP_INTERVAL_S` | `int` | `21600` | live | Seconds between the hold restamps of a table, which restamp the namespaces whose retention was lengthened and empty its hold list. One starts early, never within an hour of the last, once the list is half full or an org reaches its share. |
 | `LOOM_RETENTION_HOLD_PAIRS_PER_ORG` | `int` | `500` | live | Lengthened namespaces of one org a table's hold list carries at once; a lengthening past it answers 503 with a Retry-After until the next hold restamp. |
 

@@ -745,7 +745,8 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
     assigned_only |= {"verified_gap_seconds", "outside_bound"}
     assigned_only |= {"absent_held", "copies", "reader_stats", "failed_reasons"}
     assigned_only |= {"dropped_elements"}
-    assigned_only |= {"profile_changed", "fields", "identities"}
+    assigned_only |= {"profile_changed", "fields", "identities", "api_version_held"}
+    assigned_only |= {"objects_audio", "objects_video", "objects_document"}
     # Derived from the setting when shown, never stored; empty with no revoked token. A
     # recording source read by scope shows its window from its stored cursor.
     derived = {"revoked_purge_at", "window_phase", "window_end"}
@@ -764,7 +765,9 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
     governed = {"store_deleted_held"}
     # From the change notifications the state records, to a namespace admin: none here.
     hinted = {"last_hint_at", "hint_share"}
-    shown = set(domain.SYNC_FIELDS) | assigned_only | derived | counted | judged | queued
+    # Left out while the last turn unfurled no link.
+    omitted = {"unfurl"}
+    shown = set(domain.SYNC_FIELDS) - omitted | assigned_only | derived | counted | judged | queued
     shown |= governed | hinted
     assert set(sync) == shown and sync["pending_extract"] == 1
     assert not any(sync[field] for field in assigned_only | derived | queued | governed | hinted)
@@ -805,6 +808,144 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
             elif isinstance(value, str):
                 assert all(secret not in value for secret in (SECRET, sealed, "x/mined"))
         assert all(secret not in answer.model_dump_json() for secret in (SECRET, sealed, "x/mined"))
+
+
+def test_list_and_inspect_show_what_the_last_listing_did_not_read_to_admins_alone(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch, no_grant_reads: None
+) -> None:
+    """Fails when an admin is not shown the last full listing's unread record, inspect
+    leaves out its sampled items or reads them with less consistency than the state that
+    names their listing, or a writer is shown any of it."""
+    from server.core.ch import sequential_reads_active
+    from server.knowledge.app import source_unread
+    from server.knowledge.domain.source_unread import Part, Summary
+    from tests.unit.principals import acting_as
+
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    summary = Summary("pass-1", "2026-12-20T08:00:00+00:00", Part({"excluded": 1}), Part())
+    fake.states["design-decks"] = {
+        "state_value": "stamp",
+        "detail": json.dumps({"status": "ok", "unread": summary.stored()}),
+    }
+    row = {
+        "namespace": NS,
+        "reason": "excluded",
+        "rule_id": "r-1",
+        "address": "https://docs.example.com/a",
+        "item_key": "",
+        "item_private": False,
+        "seen_at": datetime(2026, 12, 20, 8, 0, tzinfo=UTC),
+    }
+
+    sequential: list[bool] = []
+
+    async def read_listing(org: str, namespaces: list[str], sid: str, lid: str) -> Any:
+        assert (namespaces, lid) == ([NS], "pass-1")
+        sequential.append(sequential_reads_active())
+        return [row]
+
+    monkeypatch.setattr(source_unread.store, "read_listing", read_listing)
+    list_body = KnowledgeSourceListInput(org=ORG, namespace=NS)
+    body = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
+    with acting_as(_auth(Role.ADMIN)):
+        listed = asyncio.run(app.handle_knowledge_source_list(list_body))
+        seen = asyncio.run(app.handle_knowledge_source_inspect(body))
+    shown = listed.sources[0].unread
+    assert shown is not None and (shown.listing_id, shown.counts) == ("pass-1", {"excluded": 1})
+    assert shown.items == []
+    assert seen.unread is not None
+    assert [(i.reason, i.rule_id, i.address) for i in seen.unread.items] == [
+        ("excluded", "r-1", "https://docs.example.com/a")
+    ]
+    assert sequential == [True]
+    with acting_as(_auth(Role.WRITER)):
+        listed = asyncio.run(app.handle_knowledge_source_list(list_body))
+        seen = asyncio.run(app.handle_knowledge_source_inspect(body))
+    assert listed.sources[0].unread is None and seen.unread is None
+
+
+def test_a_mirrored_sources_unread_record_goes_to_platform_admins_alone(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch, no_grant_reads: None
+) -> None:
+    """Fails when an admin below platform admin is answered anything computed from a
+    mirrored source's record (an address, a count or a keep-out line) or its request reads
+    the mirror, when a platform admin is not shown the record from the mirror row, or when
+    another org's admin is shown the source at all."""
+    from server.knowledge.api.models_source_unread import KnowledgeSourceUnread
+    from server.knowledge.app import mirrors, source_passes, source_unread
+    from server.knowledge.domain.source_unread import Part, PersonLine, Summary
+    from tests.unit.principals import acting_as
+
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    key = (ORG, NS, "design-decks")
+    src = fake.rows[key] = dataclasses.replace(fake.rows[key], access=domain.MIRRORED_ACCESS)
+    fake.states[src.name] = {"state_value": "", "detail": json.dumps({"status": "ok"})}
+    line = PersonLine("entry-1", "2026-12-01T00:00:00+00:00", 1)
+    summary = Summary(
+        "pass-1", "2026-12-20T08:00:00+00:00", Part(), Part({"excluded": 2}, person=(line,))
+    )
+    row = {
+        "namespace": "mirror-1",
+        "reason": "excluded",
+        "rule_id": "r-1",
+        "address": "https://docs.example.com/private",
+        "item_key": "",
+        "item_private": True,
+        "seen_at": datetime(2026, 12, 20, 8, 0, tzinfo=UTC),
+    }
+    mirror_reads: list[str] = []
+
+    async def live_mirror(org: str, namespace: str) -> str:
+        return "mirror-1" if org == ORG else ""
+
+    async def read_mirror(org: str, ns: str, names: dict[str, str], **_: Any) -> Any:
+        mirror_reads.append(ns)
+        return {n: fake.states[n] for n in names if n in fake.states}
+
+    async def read_listing(org: str, namespaces: list[str], sid: str, lid: str) -> Any:
+        mirror_reads.extend(n for n in namespaces if n != NS)
+        return [row] if "mirror-1" in namespaces and src.source_id in fake.states else []
+
+    monkeypatch.setattr(mirrors, "live_mirror", live_mirror)
+    monkeypatch.setattr(app.request_work, "mark_mirrored", lambda: True)
+    monkeypatch.setattr(source_passes.source_store, "read_states", read_mirror)
+    monkeypatch.setattr(source_unread.store, "read_listing", read_listing)
+    list_body = KnowledgeSourceListInput(org=ORG, namespace=NS)
+    body = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name=src.name)
+
+    def answers(platform_admin: bool) -> tuple[Any, Any]:
+        monkeypatch.setattr(authz, "is_platform_admin", lambda _auth: platform_admin)
+        with acting_as(_auth(Role.ADMIN)):
+            listed = asyncio.run(app.handle_knowledge_source_list(list_body))
+            seen = asyncio.run(app.handle_knowledge_source_inspect(body))
+        return listed, seen
+
+    unseeded = answers(False)
+    fake.states[src.source_id] = {
+        "state_value": "",
+        "detail": json.dumps({"unread": summary.stored()}),
+    }
+    seeded = answers(False)
+    private_only = KnowledgeSourceUnread(listing_id="", at="", private_only=True)
+    assert seeded[0].sources[0].unread == seeded[1].unread == private_only
+    assert [a.model_dump_json() for a in seeded] == [a.model_dump_json() for a in unseeded]
+    assert mirror_reads == []
+    # A platform admin reads the mirror once a request, and is shown the private part.
+    whole = answers(True)
+    listed, seen = whole[0].sources[0].unread, whole[1].unread
+    assert listed is not None and seen is not None and not listed.private_only
+    assert listed.counts == seen.counts == {"excluded": 2}
+    assert [(i.rule_id, i.entry_id, i.address) for i in listed.items] == [("person", "entry-1", "")]
+    assert [i.address for i in seen.items] == ["", "https://docs.example.com/private"]
+    assert mirror_reads == ["mirror-1", "mirror-1", "mirror-1"]
+    # Another org's admin is shown no source, so no record.
+    with acting_as(_auth(Role.ADMIN, org="other-org")):
+        other = asyncio.run(
+            app.handle_knowledge_source_list(
+                KnowledgeSourceListInput(org="other-org", namespace=NS)
+            )
+        )
+    assert other.sources == []
 
 
 class _Counted:
@@ -1089,6 +1230,54 @@ def test_inspect_counts_the_decisions_mined_from_the_source_s_documents(
     assert seen.cascade.model_dump() == {"retired": 0, "deleted": 0, "kept": 0}
     assert seen.decisions.model_dump() == {"unfrozen": 0, "frozen": 0}
     assert any(n.startswith("knowledge.source.inspect: decision_counts_unread") for n in noted)
+
+
+def test_inspect_lists_no_document_a_read_leaves_out(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when inspect, which every reader of the namespace calls, names a document of
+    a source withheld past its deletion bound, of any source while the namespace's
+    withhold cards were not read, or one the caller's label condition hides: a served read
+    answers none of them."""
+    from server.knowledge.app import copy_freshness
+    from server.knowledge.store import documents as documents_store
+
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    tag = domain.source_tag("design-decks")
+    stored = {"https://x/1": "Deck", "https://x/2": "Plan"}
+    hidden: set[str] = set()
+    held = {"withheld": copy_freshness.Withheld()}
+
+    async def source_documents(org: str, ns: str, tag_: str) -> list[dict[str, Any]]:
+        return [{"source_uri": u, "title": t, "tags": [tag_]} for u, t in stored.items()]
+
+    async def tags_of(org: str, ns: str, uris: list[str], **_: Any) -> dict[str, list[str]]:
+        return {u: [tag] for u in uris if u in stored}
+
+    async def label_hidden(org: str, ns: str, uris: list[str], **_: Any) -> set[str]:
+        return hidden & set(uris)
+
+    async def native(org: str, namespaces: Any, ch: Any) -> copy_freshness.Withheld:
+        return held["withheld"]
+
+    monkeypatch.setattr(fake, "source_documents", source_documents)
+    monkeypatch.setattr(documents_store, "tags_of", tags_of)
+    monkeypatch.setattr(documents_store, "label_hidden", label_hidden)
+    monkeypatch.setattr(copy_freshness, "_native", native)
+    body = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
+
+    def listed() -> list[tuple[str, str]]:
+        seen = asyncio.run(app.handle_knowledge_source_inspect(body))
+        return [(d.source_uri, d.title) for d in seen.documents]
+
+    assert listed() == list(stored.items())
+    hidden.add("https://x/2")
+    assert listed() == [("https://x/1", "Deck")]
+    hidden.clear()
+    held["withheld"] = copy_freshness.Withheld(org=ORG, tagged=frozenset({(NS, tag)}))
+    assert listed() == []
+    held["withheld"] = copy_freshness.Withheld(org=ORG, unread_native=frozenset({NS}))
+    assert listed() == []
 
 
 def _retirement_reads(

@@ -46,9 +46,10 @@ access ([worker status](monitoring.md#worker-status)).
   `timeoutSeconds`, 15 minutes by default), so a
   release that exports nothing pages once, as LoomTelemetryAbsent.
 - **Groups.** `requests`, `objectives`, `clickhouse`, `process`, `workers`, `code-tiers`,
-  `vector-index`, `search`, `auth`, `retention`, `meter`, `sources`, `access` and `governance`
-  always render; `postgres` and `delivery` render with `postgres.host`, under the Postgres
-  memory authority. The thresholds are starting values: the ones the chart takes from
+  `vector-index`, `search`, `auth`, `retention`, `meter`, `erasure`, `labels`, `live`,
+  `sources`, `access`, `governance`, `backup`, `credentials`, `links` and `answers` always
+  render; `postgres` and `delivery` render with `postgres.host`, under the Postgres memory
+  authority. The thresholds are starting values: the ones the chart takes from
   `alerts.prometheusRule` state their formula in `values.yaml`.
 - The usage meter's rules (the `meter` group) cover server and worker processes. A `loom`
   command exports no metrics: its lost meter increments are in its own ERROR line
@@ -969,13 +970,15 @@ still fall behind need a larger `LOOM_CODE_RECONCILE_HEAL_PER_PASS`.
 For 15 minutes a vector index build has been `held`, or the loaded bytes of the graphs
 already counted (`loom.vector_index.budget_used_bytes`) have passed the vector index
 memory budget (`loom.vector_index.budget_bytes`). A build is held once it has filled
-its index and its graphs would pass `vector_index_memory_budget_bytes` (unset: 80% of
-each replica's `vector_similarity_index_cache_size`) or, for its org,
+its staging table and its graphs would pass `vector_index_memory_budget_bytes` (unset:
+80% of each replica's `vector_similarity_index_cache_size`) or, for its org,
 `vector_index_memory_org_share_max` of it: a graph the cache cannot keep is loaded again
 by every read. The held namespace's searches rank by the exact scan meanwhile, correct
-and slower; writers keep copying into its index, and each pass checks it again, so the
-build goes on once there is room and a build slot is free. An index that has been ready
-keeps serving past the budget, and only new builds are held.
+and slower, except that a rebuild of a worn index keeps its previous graph serving for
+up to an hour from the build's start. Writers keep copying into its index, and each
+pass checks it again, so the build goes on once there is room and a build slot is free.
+An index that has been ready keeps serving past the budget, and only new builds are
+held.
 
 First step: the held builds' rows in the index's state table name the setting under
 `limit`, and every row its graph's `graph_bytes` and whether they were `observed` or
@@ -1007,26 +1010,37 @@ Raise the bound the queued rows name under `limit` once the builds in flight mov
 ## LoomVectorBuildFailed
 
 In the last hour a vector index build wrote `failed`, for the `reason` the alert names,
-under the table the build writes: `index` is the graph's table (`chunk_vectors`) for an
-`hnsw` build and the coded copy (`chunk_ivf`) for an `ivf` build.
-`recall_check_failed`: on 30 of its namespace's own chunks the build's read found fewer
-of the exact neighbours than its floor. An `hnsw` index stays unread, and its
-namespace's searches scan. An `ivf` namespace's build raised the codes multiplier and
-then the probes up to the scan threshold first. `deletes_unapplied`: an `ivf` build
-waited an hour for ClickHouse to apply the deletes of the rows its rewrite moved. A
-failed `ivf` build leaves the namespace's serving clusters as they were: its searches
-read the generation it served before, or the whole coded copy as one cluster when it
-served none.
+under the table the build writes: `index` is the graph's table (`chunk_vectors` or
+`memory_vectors`) for an `hnsw` build and the coded copy (`chunk_ivf`) for an `ivf` build.
+`recall_check_failed`: on 30 of its namespace's own vectors the build's read found fewer
+of the exact neighbours than its floor. An `ivf` namespace's build raised the codes
+multiplier and then the probes up to the scan threshold first. `materialize_failed`: the
+mutation that builds an `hnsw` build's graphs in its staging table
+(`chunk_vectors_staging` or `memory_vectors_staging`) was killed, or an attempt of it
+still failed an hour after the mutation was created. `deletes_unapplied`: an `ivf` build
+waited an hour for ClickHouse to apply the deletes of the rows its rewrite moved.
+
+A failed `hnsw` build moves nothing into the index table and drops its staging rows. A
+rebuild of a worn index whose stamp was fresh keeps that index's graph serving until an
+hour after the build began; after that, and at once for any other build, the
+namespace's searches scan. A failed `ivf` build leaves the namespace's serving clusters
+as they were: its searches read the generation it served before, or the whole coded
+copy as one cluster when it served none.
 
 First step: `loom knowledge vector-search status` for the namespaces of the index the
-alert names: the failed scope reports its phase and checked recall. Data whose vectors
-crowd together (many near-identical chunks) checks low. Setting an `hnsw` namespace's
-method to `hnsw` again builds it again. An `ivf` namespace's build begins again a day
-after it failed, on a new sample, or at its next reset, such as an erasure in it or an
-embedding model change; a higher `vector_method_threshold_documents` lets its check
-raise the probes further before it fails. For `deletes_unapplied`, the `loom.chunk_ivf`
-rows of `system.mutations` not yet done, and their `latest_fail_reason`, say what keeps
-them unapplied; the build begins again a day later.
+alert names: the failed scope reports its phase, its reason and its checked recall. Data
+whose vectors crowd together (many near-identical chunks) checks low. For
+`materialize_failed`, read the staging table's rows of `system.mutations` whose
+`command` names `MATERIALIZE INDEX embedding_hnsw`, newest first: `latest_fail_reason`
+says why an attempt failed, and the server logged it once at warning. A MergeTree table
+drops a killed mutation from `system.mutations`, and the log line then reads
+`the mutation was killed`. Setting an `hnsw` namespace's method to `hnsw` again is a
+reset, which builds it again. An `ivf` namespace's build begins again a day after it
+failed, on a new sample, or at its next reset, such as an erasure in it or an embedding
+model change; a higher `vector_method_threshold_documents` lets its check raise the
+probes further before it fails. For `deletes_unapplied`, the `loom.chunk_ivf` rows of
+`system.mutations` not yet done, and their `latest_fail_reason`, say what keeps them
+unapplied; the build begins again a day later.
 
 ## LoomDocumentIndexCacheMisses
 
@@ -1066,7 +1080,8 @@ SELECT extract(log_comment, 'leg:([a-z_]+):') AS leg,
        formatReadableSize(avg(read_bytes)) AS read_avg,
        count() AS statements
 FROM clusterAllReplicas('<cluster>', system.query_log)
-WHERE event_time > now() - INTERVAL 1 HOUR
+WHERE event_date >= toDate(now() - INTERVAL 1 HOUR)
+  AND event_time > now() - INTERVAL 1 HOUR
   AND type IN ('QueryFinish', 'ExceptionWhileProcessing')
   AND position(log_comment, 'leg:') > 0
 GROUP BY leg, op ORDER BY cpu_s_p95 DESC
@@ -1248,8 +1263,10 @@ of the newest round, with the answer's status and refusal code or why it did not
 
 ## LoomRetentionRestampBehind
 
-A table's oldest retention change is not on the rows written before it after two days.
-The runbook is in [monitoring](monitoring.md#retention-restamp-behind).
+A table's oldest retention change is not on the rows written before it after the later of
+two days and two of the table's restamp intervals: by default a day each, or a week each
+where a restamp rewrites the table's parts, as it does on ClickHouse 26.12 and later. The
+runbook is in [monitoring](monitoring.md#retention-restamp-behind).
 
 ## LoomRetentionHoldUnapplied
 
@@ -2352,7 +2369,7 @@ Then, for the source it names:
 
 - Check its worker's last turn: `loom knowledge source inspect` shows its sync block, and
   `withheld_n1` counts the documents the worker kept back because the server stored no
-  lists, which a server upgrade ends.
+  lists or took no files, which a server upgrade ends.
 - Upgrade the worker: a worker that reads each list again on every turn sends a list
   younger than the bound.
 - For a `table` source whose profile sets `access: per_document`, the worker sends only
@@ -2450,6 +2467,8 @@ a call served could not be stored, so nothing the call found was sent
 - `fleet_unread`: the record had begun in the deployment, or the process could not read
   whether it had, and the process could not read which releases its replicas run.
 - `store`: a person's read whose incomplete marker failed too: the store took no write.
+- `items`: a read of mirrored documents whose item reads could be neither recorded nor
+  marked lost; refused for a person too, since a later write could carry what it read.
 
 First step: run `loom doctor`. Its `run_reads_durability` line names how the record is
 stored, and `clickhouse_reachable` whether ClickHouse answers.
@@ -2495,6 +2514,70 @@ Then, for that source:
   read the whole directory in one turn.
 - Designate another source with `org.set_identity_source` only if this one no longer
   reads the directory; the new source's first complete turn replaces the evidence.
+
+## LoomAnswerQualityShift
+
+Within a day of a build or live-settings change, the share of assistant answers that are
+`unsupported` or have a citation or name that failed its check rose above
+`answerTrailShiftRatio` (1.5) times its share over the 7 days before, over at least
+`answerTrailMinAnswers` (50) answers in the last 24 hours (`loom.answer.support`). The
+change is the later of this build's first start among the live processes and the newest
+live-settings override (`loom.config.changed_at_seconds`), which only a process with a
+live read of the heartbeat rows reports. A week before with no such answer sets the bar at
+0, so after a change any such answer counts once the minimum is met. A restart reads as a
+build change too whenever it removes the build's oldest live process while every other
+process of the build started within the day: a node drain, the eviction or out-of-memory
+kill of the oldest replica while the others are new from a scale-up or a crash, or any
+restart of a single replica. The ratio and the minimum still need a real rise, but that
+rise then has no build or setting behind it.
+
+The 24 hours hold the hours before the change too. At a steady answer rate, a rise to r
+times the week's share passes a ratio R after 24 × (R − 1) / (r − 1) hours and fires half
+an hour later: at 1.5, a doubling fires about 12.5 hours after the change, a rise to 1.6
+times about 20.5 hours after it, and a rise to about 1.5 times or less never does. The
+group runs every 10 minutes, as each comparison reads a week of samples of every series.
+
+First step: tell a restart from a change. Read the time of the change,
+`max(loom_config_changed_at_seconds)`, against the deploys and `loom settings history`
+(every setting's changes, newest first): a time that matches neither is a restart, which
+the pods' restart counts and ages confirm. The rise is then real but no change caused it,
+so revert nothing and read what rose as below.
+
+Then find what rose and since when, with
+`sum by (grade, check_failed) (increase(loom_answer_support_total[24h]))` against the
+same with `offset 24h`, and compare the `assistant.ask` rows of `loom.agent_events` on
+each side of the change: `args['out_support']` and `args['out_check_failed']` by
+`build_commit` tell a build from a setting, and `loom settings history <name>` names how
+a setting changed ([quality trail](../architecture/assistant.md#quality-trail)). Revert
+the build or the setting that changed.
+
+## LoomLabelledReviewBacklog
+
+A labelled output has waited for review for more than 7 days, as the `label_upkeep` pass
+last read it (`loom.governance.labelled_awaiting_review_oldest_s`;
+`loom.governance.labelled_awaiting_review` counts the items). An item is one run's rows
+labelled with a namespace, or one run's Declared complete writes, in a target whose
+settings ask for review (`declassify_review`)
+([labels](../architecture/labels.md#declassify)). A memory row or a block waits from its
+latest version's write, so one written again since, by a declassify of another of its
+label namespaces among others, waits from that write. The gauges are reported for an
+hour after the pass last counted every org; while a count takes longer, or while an org's
+count keeps failing (the `label_upkeep` worker's failures name the labelled backlog), the
+alert has no data. An org that is suspended, being deleted or deleted is not counted.
+
+Find it on the dashboard under Review queue → Labelled outputs, where a holder of the
+label namespace's declassify role, or the target's admin, sees Waiting for review.
+
+What clears an item depends on its kind:
+
+- a run's labelled rows: declassify them (Declassify, or `loom compliance declassify`), or
+  delete them;
+- a run's Declared complete writes: mark the run reviewed (Mark reviewed, or
+  `loom compliance declassify` with `--run <run> --reviewed`). The item counts the
+  writes, not the rows they stored, so declassifying or deleting those rows leaves it
+  waiting until its writes are more than 90 days old;
+- either kind: turn `declassify_review` off on the target in Namespace settings →
+  Governance.
 
 ## Related
 

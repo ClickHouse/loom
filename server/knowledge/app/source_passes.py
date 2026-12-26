@@ -31,7 +31,7 @@ from typing import Any
 from server.auth import machines
 from server.core import request_work
 from server.core.ch import query_tag
-from server.core.datetimes import as_aware_utc, utc_now
+from server.core.datetimes import iso_seconds, utc_now
 from server.core.diagnostics import private_work
 from server.knowledge.api.models_source_progress import (
     GOOD_WINDOW_DAYS,
@@ -88,31 +88,41 @@ def _good(row: Mapping[str, Any], shown: bool) -> KnowledgeSourcePass:
         pass_id=str(row["pass_id"]),
         trigger=str(row["trigger"]),
         full=bool(row["full"]),
-        started_at=_iso(row["started_at"]),
-        ended_at=_iso(row["last_ended_at"]),
+        started_at=iso_seconds(row["started_at"]),
+        ended_at=iso_seconds(row["last_ended_at"]),
         **counts,
     )
 
 
-def _iso(value: Any) -> str:
-    at = as_aware_utc(value)
-    return at.isoformat(timespec="seconds") if at is not None else ""
+@dataclass(frozen=True, slots=True)
+class MirrorSide:
+    """What a request read of its namespace's mirror (`mirror_side`), once for every
+    answer that needs it: the live mirror ('' for none) and, by source id, the sync state
+    each source whose listing lives there keeps there (`source_sync.mirror_state`).
+    `failed`: the read failed, and nothing of the mirror is known."""
+
+    mirror: str = ""
+    states: Mapping[str, dict[str, Any]] = field(default_factory=dict)
+    failed: bool = False
 
 
-async def _mirror_side(
-    org: str, namespace: str, srcs: Sequence[KnowledgeSource]
-) -> tuple[str, dict[str, dict[str, Any]]]:
-    """The namespace's live mirror and, by source id, the sync state each of `srcs` keeps
-    there (`source_sync.mirror_state`); ('', {}) with no mirror, for an unbound direct
-    call, and when the read fails, which is noted as `mirror_unread`."""
+async def mirror_side(
+    org: str, namespace: str, srcs: Sequence[KnowledgeSource], *, mirror_figures_shown: bool
+) -> MirrorSide:
+    """The mirror side of `srcs`, the namespace's sources: read only for a caller shown a
+    mirror's figures (`coverage`), and only when one of them keeps its copies there
+    (`copies_in_mirror`); empty with no mirror and for an unbound direct call. A failed
+    read is noted as `mirror_unread`."""
     from server.knowledge.app import mirrors  # it reaches the sync modules
 
+    if not mirror_figures_shown or not any(passes.copies_in_mirror(s) for s in srcs):
+        return MirrorSide()
     try:
         mirror = await mirrors.live_mirror(org, namespace)
         if not mirror:
-            return "", {}
+            return MirrorSide()
         if not request_work.mark_mirrored():
-            return "", {}  # an unbound direct call reads no mirror
+            return MirrorSide()  # an unbound direct call reads no mirror
         listed = [s for s in srcs if passes.listing_in_mirror(s)]
         with private_work():
             states = (
@@ -124,8 +134,10 @@ async def _mirror_side(
             )
     except Exception as e:  # noqa: BLE001 — a failed mirror read leaves the mirror's figures out
         degradations.partial("knowledge", "mirror_unread", e)
-        return "", {}
-    return mirror, {sid: json_object(row.get("detail", "")) for sid, row in states.items()}
+        return MirrorSide(failed=True)
+    return MirrorSide(
+        mirror, {sid: json_object(row.get("detail", "")) for sid, row in states.items()}
+    )
 
 
 async def coverage(
@@ -138,6 +150,7 @@ async def coverage(
     op: str,
     sync_block_shown: Container[str],
     admitted: Mapping[str, int | None] | None = None,
+    side: MirrorSide | None = None,
 ) -> dict[str, Coverage]:
     """{name: Coverage} of `srcs`, the namespace's, from their sync states `details` (by
     name), for a caller shown the figures of copies only some readers of the namespace
@@ -146,29 +159,30 @@ async def coverage(
     names, whose sync block the caller is shown, answer their last good passes (of the
     last `GOOD_WINDOW`). `admitted` gives the documents the caller may read of each source
     whose counts it is not shown, by name: the catalogue's cards count them; a source it
-    does not name shows none. The records are read only once every live replica writes
-    them (`record`); records that cannot be read leave the rate and the last good passes
-    out, which is noted (`passes_unread`)."""
+    does not name shows none. A caller shown a mirror's figures reads them from `side`
+    when the request read it (`mirror_side`), else here. The records are read only
+    once every live replica writes them (`record`); records that cannot be read leave the
+    rate and the last good passes out, which is noted (`passes_unread`)."""
     if not srcs:
         return {}
     now = utc_now()
     shown = {s.name: mirror_figures_shown or passes.counts_shown(s) for s in srcs}
-    in_mirror = [s for s in srcs if passes.copies_in_mirror(s)]
-    mirror = ""
-    mirrored_states: dict[str, dict[str, Any]] = {}
-    mirrored_ids = {s.source_id for s in in_mirror}
-    if mirror_figures_shown and in_mirror:
-        mirror, mirrored_states = await _mirror_side(org, namespace, in_mirror)
+    mirrored_ids = {s.source_id for s in srcs if passes.copies_in_mirror(s)}
+    # A caller not shown a mirror's figures reads no mirror, and none it passed is shown.
+    if side is None or not mirror_figures_shown:
+        side = await mirror_side(org, namespace, srcs, mirror_figures_shown=mirror_figures_shown)
+    mirror, mirrored_states = side.mirror, side.states
     admitted = admitted or {}
     # Where the records a caller is shown live: one shown a mirror's figures reads its.
     read_from = {
         s.source_id: mirror if mirror and s.source_id in mirrored_ids else namespace for s in srcs
     }
     good: dict[str, list[KnowledgeSourcePass]] = {}
-    rates: dict[tuple[str, str], int] | None = {}
+    rates: dict[tuple[str, str], int] = {}
     rows: list[dict[str, Any]] = []
     try:
         with query_tag("knowledge.source_passes.read"), private_work() if mirror else nullcontext():
+            # Nothing is recorded before every live replica writes the records.
             if await machines.fleet_at_cached(store.PASSES_MIGRATION):
                 nss = sorted({namespace, mirror} - {""})
                 synced = [s.source_id for s in srcs if s.name in sync_block_shown]
@@ -178,11 +192,8 @@ async def coverage(
                     store.last_good(org, nss, synced, now - GOOD_WINDOW),
                     store.written_since(org, nss, rated, now - RATE_WINDOW),
                 )
-            else:
-                rates = None  # nothing is recorded yet
     except Exception as e:  # noqa: BLE001 — the pass records must not fail the answer
         degradations.partial(op, "passes_unread", e)
-        rows, rates = [], None
     by_id = {s.source_id: s for s in srcs}
     for row in rows:
         src = by_id.get(str(row["source_id"]))
@@ -193,7 +204,7 @@ async def coverage(
     for src in srcs:
         detail = details.get(src.name) or {}
         state = mirrored_states.get(src.source_id, {}) if passes.listing_in_mirror(src) else detail
-        rate = None if rates is None else rates.get((src.source_id, read_from[src.source_id]))
+        rate = rates.get((src.source_id, read_from[src.source_id]))
         view = passes.progress_view(
             engine=passes.engine_of(src),
             listing=passes.ListingProgress.of(state),

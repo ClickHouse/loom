@@ -241,7 +241,7 @@ async def require_session_rollout() -> None:
 async def _require_preview_rollout(
     input: ErasureRequestInput,
     migration: int,
-    holds: Callable[[str, str, Sequence[str]], Awaitable[bool]],
+    holds: Callable[[str, SpeakerScope], Awaitable[bool]],
 ) -> None:
     """A confirmation whose preview record holds a row `holds` finds, in any state, is
     accepted only once every live replica runs `migration`; until then a retryable 503
@@ -250,7 +250,7 @@ async def _require_preview_rollout(
     if await machines.fleet_at(ch.get_client(), migration):
         return
     scope = parse_speaker_scope(input.scope_value)
-    if scope.preview_id and await holds(input.org, scope.preview_id, scope.namespaces):
+    if scope.preview_id and await holds(input.org, scope):
         raise machines.rollout_refusal()
 
 
@@ -263,10 +263,13 @@ async def require_derived_rollout(input: ErasureRequestInput) -> None:
 
 
 async def require_per_item_rollout(input: ErasureRequestInput) -> None:
-    """A preview record holding a per-item derived row (one stored in a mirror, or whose
-    label carries items) waits until every replica tells such rows apart
+    """A preview record holding a per-item derived row (one stored in a mirror, whose label
+    carries items, or built from a copy behind a mirror line), or one of the person's
+    copies behind a mirror line the request includes (a `mirror` row), waits until every
+    replica tells such rows apart and erases those copies as sources
     (`PERSON_PER_ITEM_MIGRATION`): a build before it would count the row in the receipt's
-    derived figures and record it outside its reach for any admin to list."""
+    derived figures, record it outside its reach for any admin to list, and keep a row
+    built from a copy its request includes."""
     await _require_preview_rollout(input, PERSON_PER_ITEM_MIGRATION, speaker_derived.holds_per_item)
 
 
@@ -1435,6 +1438,7 @@ _SPEAKER_COUNTS = (
     "titles_kept",
     "decisions_purged",
     "decisions_outside_scope",
+    "decisions_person_removed",
     "found_after_preview",
     "name_only_not_erased",
     "deleted_documents_purged",

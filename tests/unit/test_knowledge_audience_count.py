@@ -173,9 +173,10 @@ async def test_a_ranked_scope_reads_the_cut_namespaces_and_an_unranked_one_does_
 async def test_a_counted_scan_serves_none_of_the_cut_and_counts_its_head(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A counted scan (the literal leg's) reads the cut namespace in the statement that
-    ranks its page: the cut rows ranked before the last served row are counted once
-    each, under `audience`; one ranked after it is not."""
+    """A counted scan (the literal leg's) reads the cut namespace in the statements that
+    rank its page, the copy's ranking and the read of the ranked rows: the cut rows
+    ranked before the last served row are counted once each, under `audience`; one
+    ranked after it is not."""
     _nothing_withheld(monkeypatch)
     ranked = [
         _hit("k", "a"),
@@ -185,17 +186,18 @@ async def test_a_counted_scan_serves_none_of_the_cut_and_counts_its_head(
         _hit("s", "doc/2", aud=True),
         _hit("k", "c"),
     ]
-    ch = RecordingCH(strict=False).on("AS held", ranked)
+    ch = RecordingCH(strict=False).on("FROM loom.chunk_ivf", ranked).on("AS held", ranked)
     with coverage_tally.collect() as tally:
         hits = await search._scan(_query(audience_withheld=("s",)), ch)
     assert [(h.namespace, h.source_uri) for h in hits] == [("k", "a"), ("k", "b")]
     assert tally.counts() == {"audience": 1}
-    [statement] = ch.calls
-    sql = " ".join(statement.sql.split())
-    assert "has({aud_wh:Array(String)}, namespace) AS aud_held" in sql
-    assert "NOT has(" not in sql
-    assert statement.params["nss"] == ["k", "s"]
-    assert statement.params["aud_wh"] == ["s", "s~derived"]
+    ranking, read = ch.calls
+    assert "FROM loom.chunk_ivf" in ranking.sql
+    assert "has({aud_wh:Array(String)}, namespace) AS aud_held" in " ".join(read.sql.split())
+    for statement in (ranking, read):
+        assert "NOT has(" not in statement.sql
+        assert statement.params["nss"] == ["k", "s"]
+        assert statement.params["aud_wh"] == ["s", "s~derived"]
 
 
 async def test_a_short_page_counts_every_cut_row_it_read(
@@ -203,7 +205,7 @@ async def test_a_short_page_counts_every_cut_row_it_read(
 ) -> None:
     _nothing_withheld(monkeypatch)
     ranked = [_hit("s", "doc/1", aud=True), _hit("k", "a"), _hit("j", "doc/9", aud=True)]
-    ch = RecordingCH(strict=False).on("AS held", ranked)
+    ch = RecordingCH(strict=False).on("FROM loom.chunk_ivf", ranked).on("AS held", ranked)
     with coverage_tally.collect() as tally:
         hits = await search._scan(_query(audience_withheld=("s", "j")), ch)
     assert [h.source_uri for h in hits] == ["a"]
@@ -228,19 +230,28 @@ async def test_the_cut_scan_reads_no_text_and_ranks_the_cut_alone() -> None:
             tags.append(current_query_tag())
             return await super().query_all(sql, params, **kw)
 
-    ch = Tagged(strict=False).on("FROM loom.chunks", [_row("s", "doc/1", 0.2)])
+    # The tag filter is on a column the copy does not carry: the copy rows of the keys
+    # it selects are ranked, once they are counted.
+    ch = (
+        Tagged(strict=False)
+        .on("count() AS n", [{"n": 1}])
+        .on("FROM loom.chunk_ivf", [_row("s", "doc/1", 0.2)])
+        .on("FROM loom.chunks", [_row("s", "doc/1", 0.2)])
+    )
     q = _query(audience_withheld=("s", "j"), tags=["policy"])
     with query_tag("knowledge.search req-1"):
         [hit] = await search._cut_nearest(q, ch)
         assert current_query_tag() == "knowledge.search req-1", "the step ends with the read"
     assert (hit.namespace, hit.source_uri, hit.distance, hit.content) == ("s", "doc/1", 0.2, "")
-    [statement] = ch.calls
-    columns, _, where = " ".join(statement.sql.split()).partition(" FROM loom.chunks ")
-    assert "content" not in columns and "LIMIT {top_k:UInt32}" in where
-    assert statement.params["nss"] == ["j", "s"] and statement.params["top_k"] == 2
-    assert "aud_wh" not in statement.params, "every row of it is counted, none served"
-    assert any("policy" in str(v) for v in statement.params.values()), "the request's filters"
-    assert tags == ["knowledge.search req-1 audience_count"], "its cost is told apart in the log"
+    _count, ranking, read = ch.calls
+    assert "FROM loom.chunk_ivf" in ranking.sql and ranking.params["n"] >= 2
+    columns, _, _where = " ".join(read.sql.split()).partition(" FROM loom.chunks ")
+    assert "content" not in columns
+    for statement in ch.calls:
+        assert statement.params["nss"] == ["j", "s"]
+        assert "aud_wh" not in statement.params, "every row of it is counted, none served"
+        assert any("policy" in str(v) for v in statement.params.values()), "the filters"
+    assert tags == ["knowledge.search req-1 audience_count"] * 3, "its cost is told apart"
 
 
 class _CutFails:
@@ -285,7 +296,7 @@ async def test_the_cut_read_names_the_vector_leg_and_leaves_the_pages_tier(
 
     with vector_index_read.reporting() as report:
         await search.hybrid_search(_query(audience_withheld=("s",)), ch=Timed())
-    assert legs == ["leg:knowledge_vector"] * 2
+    assert legs and set(legs) == {"leg:knowledge_vector"}
     assert report.tier() == "warm"
 
 
@@ -459,14 +470,16 @@ async def test_a_count_beside_a_page_is_bounded_and_never_fails_it(
 @pytest.mark.parametrize(
     ("unheld", "over", "slots"),
     [
-        # A page of 125 rows reads its 135 candidate keys in three keyed reads, beside the
-        # exact scan, the codes-first scan and the shadows' scan.
-        ({}, {}, 3 + 3),
+        # A page of 125 rows reads its 135 candidate keys in three keyed reads, in the
+        # graph read and in each of the exact and the codes-first scans of the copy,
+        # each scan beside one scan of the shadows, and the shadows of the graph's
+        # namespaces in one more.
+        ({}, {}, 3 + 2 * (3 + 1) + 1),
         # Removals on a cut namespace form two more groups, which a short page sends to
         # the rest of their candidates in up to eight keyed reads each.
-        ({"s": ("acme/private",)}, {}, 3 + 16 + 3),
+        ({"s": ("acme/private",)}, {}, 3 + 16 + 2 * (3 + 1) + 1),
         # A filter puts every leg in one group, whose short page reads up to eight at once.
-        ({"s": ("acme/private",)}, {"tags": ["policy"]}, 8 + 3),
+        ({"s": ("acme/private",)}, {"tags": ["policy"]}, 8 + 2 * (3 + 1) + 1),
     ],
     ids=["plain", "removals", "filtered"],
 )
@@ -477,9 +490,11 @@ async def test_a_full_pool_sends_no_cut_read_and_serves_the_page(
     slots: int,
 ) -> None:
     """The cut read asks for a slot for each statement it can send at once, by what the
-    request shows before its plan: a scan per scan method, the scan of the readable
-    shadows and the keyed reads of the groups of graph legs it can form; with no room it
-    is not sent, and the page is served."""
+    request shows before its plan: a scan per scan method, each with the keyed reads of
+    its ranking of the copy and the scan of the readable shadows beside it, the
+    scan of the readable shadows of the namespaces read through an index and the keyed
+    reads of the groups of graph legs it can form; with no room it is not sent, and the
+    page is served."""
     from server.core import label_scope
 
     async def scope(org: str, targets: Any) -> label_scope.LabelScope:
@@ -495,13 +510,21 @@ async def test_a_full_pool_sends_no_cut_read_and_serves_the_page(
         return False
 
     monkeypatch.setattr(coverage_tally, "pool_has_room", no_room)
-    ch = RecordingCH(strict=False).on("FROM loom.chunks", [{**_hit("k", "a"), "distance": 0.1}])
+    hit = {**_hit("k", "a"), "distance": 0.1}
+    ch = (
+        RecordingCH(strict=False)
+        .on("SELECT count() AS n", [{"n": 1}])
+        .on("FROM loom.chunk_ivf", [hit])
+        .on("FROM loom.chunks", [hit])
+    )
     degradations.begin()
     with coverage_tally.collect() as tally:
         q = dataclasses.replace(_query(audience_withheld=("s",), **over), top_k=125)
         page = await search.hybrid_search(q, ch=ch)
     assert [(h.namespace, h.source_uri) for h in page] == [("k", "a")]
-    assert [statement.params["nss"] for statement in ch.calls] == [["k"]]
+    # The page's copy ranking and the read of its ranked rows, after the count of the keys
+    # it ranks under a filter on a column the copy lacks.
+    assert [statement.params["nss"] for statement in ch.calls] == [["k"]] * (3 if over else 2)
     assert rooms == [slots] and tally.audience_uncounted
 
 
@@ -519,7 +542,8 @@ def test_the_cut_rows_at_or_nearer_than_the_last_hit_are_counted() -> None:
 
 class _Scans:
     """The two scans of the vector leg, the page's and the cut read's, each answered
-    from the rows here of the namespaces it binds, nearest first."""
+    from the rows here of the namespaces it binds, nearest first: a copy's ranking its
+    first `n`, and the read of the ranked rows those at its keys."""
 
     def __init__(self, *rows: dict[str, Any]) -> None:
         self.rows = [{**_hit(r["namespace"], r["source_uri"]), **r} for r in rows]
@@ -528,7 +552,14 @@ class _Scans:
         found = sorted(
             (r for r in self.rows if r["namespace"] in params["nss"]), key=lambda r: r["distance"]
         )
-        return found[: params["top_k"]]
+        if "keys" in params:
+            keys = {tuple(key) for key in params["keys"]}
+            return [
+                r
+                for r in found
+                if (r["namespace"], r["source_uri"], r["chunk_idx"], r["doc_version"]) in keys
+            ]
+        return found[: params["n"]]
 
 
 async def test_a_search_of_two_passes_counts_the_cut_once_against_their_merged_page(

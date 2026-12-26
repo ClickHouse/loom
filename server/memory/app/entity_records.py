@@ -31,7 +31,7 @@ from itertools import batched
 from typing import Final
 
 from server.auth import machines
-from server.core import leases
+from server.core import governance_journal, leases
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import OverloadedError, ValidationError
@@ -326,7 +326,8 @@ async def remove_expired(
                 return 0
             owners = {address_of(kind, key): version for key, version in cuts.items()}
             await item_links_write.retract_aliases(org, namespace, owners, actor=actor)
-            await store.delete_up_to(org, namespace, kind, cuts)
+            with governance_journal.not_journalled("entity.record_expiry"):
+                await store.delete_up_to(org, namespace, kind, cuts)
     except leases.LeaseBusy:
         raise OverloadedError(
             "another write of these entity records is under way; retry", retry_after_s=30

@@ -15,7 +15,9 @@ One function sends every ClickHouse statement of the erasure's held steps
 (`server/erasure/store/steps_held.py`), which a case below checks by the module's source.
 The legal hold store's reads that a deleting path asks have one funnel, which calls the
 functions this file imported before the unit suite's stand-ins replace them, and the check
-under a tombstone write has its own.
+under a tombstone write has its own. The statements a purge or a hold release picks its
+rows by, which read the legal holds in their own text, have one funnel each, and so has
+the head read of a document purge's hold check.
 """
 
 from __future__ import annotations
@@ -38,6 +40,7 @@ import numpy as np
 import pytest
 from fastapi import HTTPException
 
+from server.assistant.store import feedback as feedback_store
 from server.auth import (
     agents,
     alias_rows,
@@ -61,11 +64,12 @@ from server.auth import (
 from server.auth.alias_rows import AliasClaim
 
 # Imported before the unit suite's stand-ins replace the module's function for every gate
-# check and its read of an org's removal entries for every test (`_no_label_state`).
+# check and its reads of an org's removal entries and label sets for every test
+# (`_no_label_state`).
 from server.auth.namespace_labels import _load as load_label_settings
-from server.auth.namespace_labels import _load_removals
+from server.auth.namespace_labels import _load_any_set, _load_removals
 from server.auth.reader_identity import ReaderIdentity
-from server.cli import doctor_rollback, instance_export, journal_widening
+from server.cli import authority_switch, doctor_rollback, instance_export, journal_widening
 from server.cli.journal_replay import Opened
 from server.code.api.models_repos import CodeRepoAddBranchInput
 from server.code.app import person_rows, repo_admin
@@ -73,6 +77,7 @@ from server.code.app.index import mirrors, repo_registry, retire
 from server.code.app.index import registry as code_registry
 from server.code.store.index import code_repo_audience
 from server.core import (
+    absorbs_here,
     backup_points,
     ch,
     control_state,
@@ -99,9 +104,11 @@ from server.erasure.app import (
     speaker_derived,
     speaker_entries,
     speaker_outside,
+    speaker_preview,
     speaker_saga,
 )
 from server.erasure.domain.held_scope import HeldScope, include
+from server.erasure.domain.scopes import SpeakerScope, parse_speaker_scope
 from server.erasure.domain.speaker_match import HashedPerson, runs_record
 from server.erasure.store import (
     census,
@@ -111,6 +118,7 @@ from server.erasure.store import (
     removal_markers,
     speaker_code_rows,
     speaker_items,
+    speaker_suppressions,
     steps_held,
     steps_living_documents,
     steps_memory,
@@ -147,6 +155,7 @@ from server.identity.store import namespaces as namespaces_repo
 from server.insights.store import sql_access as sql_access_store
 from server.knowledge.api.models_access_explain import KnowledgeAccessExplainInput
 from server.knowledge.api.models_findings import KnowledgeLinksConfirmInput
+from server.knowledge.api.models_source_locate import KnowledgeSourceLocateInput
 from server.knowledge.api.models_sources import KnowledgeSourceWorkerAssignInput
 from server.knowledge.app import (
     access_explain,
@@ -159,6 +168,7 @@ from server.knowledge.app import (
     restore_reconcile,
     revocation_purge,
     source_access,
+    source_locate,
     source_search,
     vector_ivf_maintenance,
 )
@@ -172,7 +182,8 @@ from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.domain.addresses import decision_address
 from server.knowledge.domain.discussion import Turn, section_map
 from server.knowledge.domain.item_links import ItemRef, Writer
-from server.knowledge.domain.legal_holds import EMPTY, HeldSet
+from server.knowledge.domain.legal_holds import EMPTY, HeldSet, held_params
+from server.knowledge.domain.removals import Removal
 from server.knowledge.domain.source_controls import Controls
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.domain.speaker_text import PLACEHOLDER
@@ -191,6 +202,8 @@ from server.knowledge.store import (
     item_links,
     legal_holds,
     link_checks,
+    person_addresses,
+    retired_purge,
     revocation_queue,
     source_controls,
     source_governance,
@@ -234,14 +247,18 @@ from server.live.store import sources as live_sources
 from server.live.store import specs as live_specs
 from server.memory.api.models_records import MemoryRecordWriteInput, RecordFieldInput
 from server.memory.app import (
+    curation,
     decision_cascade_acts,
     decision_people_read,
     decision_purge,
     decision_versions_read,
+    declassify,
     derived_erasure,
     entity_person_erasure,
     labels,
+    person_identity,
     run_reads,
+    speaker_decisions,
 )
 from server.memory.store import (
     Identity,
@@ -255,6 +272,7 @@ from server.memory.store import (
     review_gate,
 )
 from server.memory.store import decision_purge as decision_purge_store
+from server.memory.store import declassify as declassify_store
 from server.memory.store import shared as shared_repo
 from server.observability import invocation
 from server.tracker.app import github_feed as tracker_feed
@@ -567,29 +585,60 @@ async def _label_reached_step(client: _SettingsRecorder) -> None:
     assert any("loom.documents" in sql for sql, _ in client.sent)
 
 
+async def _link_check(client: _SettingsRecorder) -> None:
+    """An admin's check of where a link and an address stand: the namespace's sources, their
+    sync states and mirror, the documents that store the link, the heads at the address,
+    the keep-out entries that hold it and the exclusion lists. The namespace has no
+    mirror, so no copy stream runs."""
+    body = KnowledgeSourceLocateInput(
+        org="acme", namespace="docs", entries=["https://example.com/page", "notion:page"]
+    )
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("server.knowledge.store.source_documents.get_client", lambda: client)
+        await source_locate.handle_knowledge_source_locate(body)
+    assert any("AS whole_hits" in sql for sql, _ in client.sent)
+    assert any("DISTINCT source_uri, source_link" in sql for sql, _ in client.sent)
+
+
 async def _speaker_census(client: _SettingsRecorder) -> None:
-    """The speaker erasure's census of one decision the saga recorded and of the code rows
-    of a person matched by an upstream id: the logins a step read before are read again."""
+    """The speaker erasure's census of one decision the saga recorded, of one it kept with
+    an earlier version scrubbed, a proposal deleted and the person's keys cleared, and of
+    the code rows of a person matched by an upstream id: the logins a step read before are
+    read again."""
+    kept = ("docs", "notes", "-", "-", "decision-2")
+    change = {"scrub": {"00000000-0000-0000-0000-0000000000a1": [3]}, "proposals": ["p1"]}
 
     async def recorded(kind: str, namespace: str | None, **_: Any) -> AsyncIterator[list[Item]]:
         if kind == "decision":
             yield [decision_item(("docs", "notes", "-", "-", "decision-1"))]
+        if kind == speaker_items.DECISION_KEPT:
+            value = speaker_items.dumps({**change, "clear": True})
+            yield [(kind, "docs", speaker_items.key_text(kept), value)]
+
+    async def values(kind: str, namespace: str, keys: Any) -> dict[str, str]:
+        return {}
 
     run = SimpleNamespace(
         org="acme",
-        scope=SimpleNamespace(namespaces=("docs",), emails=()),
+        scope=SimpleNamespace(namespaces=("docs",), emails=(), person_keys=("pk-1",)),
         namespaces=(),
         recorded=recorded,
+        values=values,
         person=HashedPerson(
             "acme", frozenset(), frozenset(), frozenset(), uids=frozenset({"a" * 64})
         ),
         principals={},
         code_logins=("read-before",),
+        _person_keys=None,
         code_namespaces=lambda: ["docs"],
     )
     run.logins = lambda: speaker_saga.SpeakerRun.logins(run)  # type: ignore[arg-type]
+    run.person_keys = lambda: speaker_saga.SpeakerRun.person_keys(run)  # type: ignore[arg-type]
     await speaker_saga.speaker_residue(run)  # type: ignore[arg-type]
     assert any("lowerUTF8(author) AS login" in sql for sql, _ in client.sent)
+    # The kept decision's reads are among those checked.
+    for table in ("loom.decision_proposals", "loom.memory_record_fields", "loom.memory FINAL"):
+        assert any(f"count() AS n FROM {table}" in sql for sql, _ in client.sent), table
 
 
 Rows = list[dict[str, Any]]
@@ -620,9 +669,11 @@ def _speaker_run(*listed: str) -> speaker_saga.SpeakerRun:
     """A speaker run in one scope namespace whose request selects the person in each
     address of `listed`. It reads the saga's items through the client, so the selection
     and the labels the preview showed are statements the funnel checks (the preview record
-    it reads holds nothing). Her code login was read before."""
+    it reads holds nothing). Her code login and person keys were read before."""
     req = sw.request(selection={sw.NS: {uri: ["Ana Ruiz"] for uri in listed}})
-    return dataclasses.replace(sw.run_of(sw.stored(req)), code_logins=("ana",))
+    return dataclasses.replace(
+        sw.run_of(sw.stored(req)), code_logins=("ana",), _person_keys=frozenset({"pk-1"})
+    )
 
 
 async def _speaker_selection(client: _SettingsRecorder) -> None:
@@ -782,6 +833,123 @@ async def _speaker_prepare_record(client: _SettingsRecorder) -> None:
     assert len(read) == 2, read
 
 
+async def _speaker_upstream_keys(client: _SettingsRecorder) -> None:
+    """A person erasure preview's read of the person keys that the person's upstream ids
+    name in each searched source's identity stream: the confirmation stores them and clears
+    them from the decisions it reaches, and its census counts by the same keys."""
+
+    async def kinds(org: str, namespace: str) -> dict[str, Any]:
+        return {"employee": SimpleNamespace(person=True)}
+
+    srcs = SimpleNamespace(active=[SimpleNamespace(namespace="docs", kind="slack", name="chat")])
+    ids = SimpleNamespace(chat=(SimpleNamespace(kind="slack", id="u01"),), items=())
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(person_identity, "load_entity_kinds", kinds)
+        await speaker_preview._upstream_keys("acme", srcs, ids, {"docs"})  # type: ignore[arg-type]
+    assert any("FROM loom.entity_records FINAL" in sql for sql, _ in client.sent)
+
+
+async def _speaker_people_fields(client: _SettingsRecorder) -> None:
+    """The speaker erasure's read of the decisions whose people fields hold the person's
+    keys: each namespace's keys a page at a time, for an org-wide confirmation the
+    namespaces holding a decision record, and the read of which of them a read serves,
+    which decides whether the confirmation may delete them, then their judgement."""
+    key = ("docs", "notes", "-", "-", "decision-3")
+    real_holding, real_served = decision_purge_store.keys_holding, speaker_decisions.served_keys
+    served: list[list[Any]] = []
+
+    # The first page answers one decision after sending its statement, so the reads after
+    # it run too.
+    async def keys_holding(*a: Any, after: Any, **kw: Any) -> list[Any]:
+        await real_holding(*a, after=after, **kw)
+        return [key] if after is None else []
+
+    async def served_keys(org: str, keys: Any) -> set[Any]:
+        served.append(list(keys))
+        return await real_served(org, keys)
+
+    async def values(*_a: Any, **_kw: Any) -> dict[str, str]:
+        return {}
+
+    async def record(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    person = HashedPerson("acme", frozenset(), frozenset(), frozenset())
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(decision_purge_store, "keys_holding", keys_holding)
+        patch.setattr(speaker_decisions, "served_keys", served_keys)
+        for reach in ("scope", "org"):
+            run = SimpleNamespace(
+                org="acme",
+                scope=SimpleNamespace(namespaces=("docs",), decisions_reach=reach),
+                namespaces=("docs",),
+                person=person,
+                values=values,
+                record=record,
+            )
+            await speaker_saga._record_holding(run, frozenset({"pk-1"}))  # type: ignore[arg-type]
+    assert served == [[key], [key]]
+    for sql in (
+        "SELECT DISTINCT memory_key, identity_agent",
+        "SELECT DISTINCT namespace FROM loom.memory_records",
+    ):
+        assert any(sent.startswith(sql) for sent, _ in client.sent), sql
+
+
+async def _speaker_kept_decisions(client: _SettingsRecorder) -> None:
+    """The reads that decide what a person erasure changes on a decision it keeps: the
+    stored records it judges by, the records it rewrites, the active record and the edges
+    a version stamp left, the memory ids of the scrubbed memory versions and the version
+    each redacts, the proposals still stored, and the live rows holding the person's
+    people tags and their heads."""
+    key = ("docs", "notes", "-", "-", "decision-2")
+    rid = "00000000-0000-0000-0000-0000000000a1"
+    real_ids, real_heads = decision_purge_store.version_ids, decision_purge_store.tagged_heads
+
+    async def stamp(*_a: Any, **_kw: Any) -> int:
+        return 0
+
+    # Each read sends its statement, then answers a row, so the reads after it run too.
+    async def version_ids(*a: Any, **kw: Any) -> dict[Any, str]:
+        await real_ids(*a, **kw)
+        return {(key, 3): "00000000-0000-0000-0000-0000000000b2"}
+
+    async def tagged_heads(*a: Any, **kw: Any) -> list[Any]:
+        await real_heads(*a, **kw)
+        return [("acme", *key)]
+
+    async def redact_version(*_a: Any, **_kw: Any) -> Any:
+        return SimpleNamespace(refused_head=False)
+
+    person = HashedPerson("acme", frozenset(), frozenset(), frozenset())
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(speaker_decisions.store, "stamp_versions", stamp)
+        patch.setattr(decision_purge_store, "version_ids", version_ids)
+        patch.setattr(decision_purge_store, "tagged_heads", tagged_heads)
+        patch.setattr(curation, "redact_version", redact_version)
+        await speaker_decisions.judge_keys(
+            "acme",
+            [key],
+            speaker_decisions.quoted_in({}),
+            person_keys=("pk-1",),
+            needles=person.needles,
+        )
+        await speaker_decisions.restamp_kept("acme", key, {rid}, person_keys=("pk-1",))
+        await speaker_decisions.scrub_versions("acme", key, {rid: (3,)}, redacted_by="erasure")
+        await speaker_decisions.delete_proposals("acme", key, ["p1"])
+        await speaker_decisions.clear_people("acme", key, ("pk-1",))
+    for sql in (
+        "SELECT DISTINCT memory_key, identity_agent, user_id, session_id FROM loom.memory_records",
+        "SELECT toString(record_id) AS rid",
+        "SELECT DISTINCT namespace, agent, user_id, session_id, memory_key, version",
+        "SELECT org, toString(memory_id) AS memory_id, namespace",
+        "SELECT count() AS n FROM loom.decision_proposals",
+        "SELECT agent, user_id, session_id, memory_key FROM loom.memory FINAL",
+        "SELECT memory_id, org, namespace, agent, user_id, session_id, memory_key",
+    ):
+        assert any(sent.startswith(sql) for sent, _ in client.sent), sql
+
+
 async def _speaker_release(client: _SettingsRecorder) -> None:
     """The speaker runner of a released hold, which reports a document erased."""
     doc = "doc://acme/meetings/planning"
@@ -924,10 +1092,32 @@ async def _speaker_outside_judgement(client: _SettingsRecorder) -> None:
     assert run.detail["outside_recorded"] == {"speaker.decisions": 1}
 
 
+def _gated_scope() -> SpeakerScope:
+    """A confirmation's scope of the preview `sw.PREVIEW_ID` that includes a mirror line."""
+    mirrors = {"acl-0123456789abcdef01234567": "include"}
+    req = sw.request(preview_id=sw.PREVIEW_ID, namespaces=["docs"], mirrors=mirrors)
+    return parse_speaker_scope(json.dumps(req))
+
+
 async def _speaker_derived_gate(client: _SettingsRecorder) -> None:
     """The confirmation gate's read of whether a preview record holds a derived row: a
     short answer lets a replica without `speaker.derived` run the saga."""
-    assert not await speaker_derived.holds_derived("acme", sw.PREVIEW_ID, ["docs"])
+    assert not await speaker_derived.holds_derived("acme", _gated_scope())
+
+
+async def _speaker_per_item_gate(client: _SettingsRecorder) -> None:
+    """The confirmation gate's reads of whether a preview record holds a per-item derived
+    row or a copy of the person's behind a mirror line: a short answer lets a replica that
+    keeps a row built from a copy run the saga."""
+    assert not await speaker_derived.holds_per_item("acme", _gated_scope())
+
+
+async def _person_export_per_item_added(client: _SettingsRecorder) -> None:
+    """The person export's read of which added rows the preview recorded as a per-item
+    derived row, which it leaves out when the request admits no per-item row: a short
+    answer serves one."""
+    rows = [("ops", "upload://ops/notes", {"kind": "document"})]
+    assert await speaker_added.recorded_per_item("acme", sw.PREVIEW_ID, rows) == set()
 
 
 async def _speaker_added_step(client: _SettingsRecorder) -> None:
@@ -1062,6 +1252,87 @@ async def _held_originals_under_postgres(client: _SettingsRecorder) -> None:
     assert "arrayJoin([blob_path, artifact_sha256])" in originals
     assert holds.startswith("SELECT org, namespace, hold_no, state, reason, targets")
     assert addresses.startswith("SELECT source_uri, groupUniqArray(sha) AS shas")
+    assert all(sent.get("select_sequential_consistency") == 1 for _, sent in client.sent)
+
+
+def _sequential(
+    drive: Callable[[_SettingsRecorder], Awaitable[Any]],
+) -> Callable[[_SettingsRecorder], Awaitable[None]]:
+    """`drive`, each of whose statements reads at sequential consistency."""
+
+    async def driven(client: _SettingsRecorder) -> None:
+        await drive(client)
+        assert all(sent.get("select_sequential_consistency") == 1 for _, sent in client.sent)
+
+    return driven
+
+
+async def _retired_purge_candidates(client: _SettingsRecorder) -> None:
+    """The documents a retired-version purge may purge, with hold parameters and
+    without: one statement each at sequential consistency."""
+    for holds in (held_params("org-a", ["a"], owners={}), None):
+        await retired_purge.purgeable_documents(
+            client,  # type: ignore[arg-type]
+            "org-a",
+            "a",
+            ["doc://made-up/one"],
+            deleted_before=datetime(2026, 1, 1),
+            written_before=1,
+            holds=holds,
+        )
+    assert len(client.sent) == 2
+    assert all(sent.get("select_sequential_consistency") == 1 for _, sent in client.sent)
+
+
+async def _tombstone_purge_page(client: _SettingsRecorder) -> None:
+    """A page of the old-tombstone purge, with hold parameters and without: one
+    statement each at sequential consistency, and the purge of the page's keys is
+    called outside both scopes."""
+    scopes: list[tuple[bool, bool]] = []
+
+    async def purge(*_: Any) -> int:
+        scopes.append((ch.sequential_reads_active(), ch.decision_reads_var.get()))
+        return 0
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(document_purge, "purge_tombstones", purge)
+        for holds in (held_params("org-a", ["a"], owners={}), None):
+            page = await document_purge.purge_page(
+                "org-a",
+                "loom.document_parses",
+                None,
+                holds=holds,
+                ch=client,  # type: ignore[arg-type]
+            )
+            assert page == (None, 0)
+    assert scopes == [(False, False), (False, False)]
+    assert len(client.sent) == 2
+    assert all(sent.get("select_sequential_consistency") == 1 for _, sent in client.sent)
+
+
+async def _purge_hold_check(client: _SettingsRecorder) -> None:
+    """A document purge's hold check beside a hold that names a source: the head tags
+    of the batch's addresses, one statement at sequential consistency."""
+    record = Removal(
+        removal_id="r1",
+        kind="privacy",
+        cause="source_removed",
+        state="removed",
+        source_name="",
+        item_type="",
+        item_time=None,
+        hold_ids=(),
+        pass_id="p",
+        source_uri="doc://made-up/one",
+    )
+
+    async def a_hold_on_a_source(org: str, namespace: str) -> HeldSet:
+        return HeldSet({"plans": (1,)}, {})
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(removals_app.legal_holds, "held_set", a_hold_on_a_source)
+        assert await removals_app._defer_held("org-a", "a", [record], "p", []) == ([record], 0)
+    assert len(client.sent) == 1
     assert all(sent.get("select_sequential_consistency") == 1 for _, sent in client.sent)
 
 
@@ -1466,9 +1737,18 @@ async def _clustered_of(client: _SettingsRecorder) -> None:
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(index_state, "org_build_states", building)
-        state = await saga_steps.vector_copy_backfill.cluster_state("acme")
+        state = await saga_steps.vector_copy_state.cluster_state("acme")
         assert await saga_steps._clustered_of("acme", "ada", state) == ([], [])
     assert len(client.sent) == 3
+
+
+async def _scim_addresses(client: _SettingsRecorder) -> None:
+    """The provisioning users' addresses a mail source's personal-mailbox guard reads,
+    under the ClickHouse authority."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(scim.pg, "enabled", lambda: False)
+        await scim.addresses_held("acme", ["ada@example.com"])
+    assert "arrayPushFront(addresses, email)" in client.sent[-1][0]
 
 
 async def _restricted_rows(read: Callable[[], Awaitable[Any]]) -> None:
@@ -1935,6 +2215,9 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         spellings=["ada"],
     ),
     "speaker erasure census": _speaker_census,
+    "speaker people-field decisions": _speaker_people_fields,
+    "speaker upstream person keys": _speaker_upstream_keys,
+    "speaker kept decisions": _speaker_kept_decisions,
     "speaker release runner": _speaker_release,
     "speaker selection": _speaker_selection,
     "speaker decisions below a head": _speaker_quoting_below,
@@ -1993,8 +2276,10 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "speaker derived step": _speaker_derived_step,
     "speaker outside judgement": _speaker_outside_judgement,
     "speaker derived gate": _speaker_derived_gate,
+    "speaker per-item gate": _speaker_per_item_gate,
     "speaker derived release runners": _speaker_derived_release,
     "speaker added step": _speaker_added_step,
+    "person export per-item added rows": _person_export_per_item_added,
     "hold release residue": _hold_release_residue,
     # The live grants a person's spellings fold onto, which decide the grants a reconciler
     # writes (`grants.resolve`).
@@ -2058,6 +2343,26 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # The originals a document purge keeps beside a hold, read next to its delete.
     "purge held originals": _held_originals,
     "purge held originals under postgres": _held_originals_under_postgres,
+    # The statements a purge or a hold release picks its rows by, each a decision
+    # statement in the store function that sends it, and the head tags a document purge's
+    # hold check reads.
+    "retired version purge candidates": _retired_purge_candidates,
+    "old tombstone purge page": _tombstone_purge_page,
+    "document purge hold check": _purge_hold_check,
+    "hold release free records": _sequential(
+        lambda c: document_removals.free_deferred(
+            "org-a",
+            "a",
+            holds=held_params("org-a", ["a"], owners={}),
+            after=("", ""),
+            upto="g",
+            limit=10,
+            ch=c,  # type: ignore[arg-type]
+        )
+    ),
+    "erasure release free waits": _sequential(
+        lambda c: hold_waits.free_waiting_rows("org-a", "a", 10, ch=c)  # type: ignore[arg-type]
+    ),
     # The hold store's reads every deleting path asks, each a decision statement in the
     # hold read that asks it, and the check under a tombstone write, which calls them.
     "hold reads of a deleting path": _hold_reads_of_a_deleting_path,
@@ -2233,6 +2538,9 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "grant load": lambda c: grant_cache._load(("acme", "ada@example.com"), None, None),
     # The removal entries that decide which labelled rows a read hides.
     "label removals": lambda c: _load_removals("acme"),
+    # Whether the org holds a label set: a keyed call's refusal row keeps its arguments
+    # where it holds none and no removal entry.
+    "label sets held": lambda c: _load_any_set("acme"),
     "restricted namespaces of an org": lambda c: _restricted_rows(
         lambda: namespace_classification.restricted_set("acme")
     ),
@@ -2260,6 +2568,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "acme", {"desk": ("user:desk@example.com", "group:support")}
     ),
     "access explanation": _access_explanation,
+    "link check": _link_check,
     "retirement page": lambda c: source_retirements.page(("", ""), ch=c),  # type: ignore[arg-type]
     "identity stream group retirement": lambda c: identity_groups.older_than(
         "acme",
@@ -2379,7 +2688,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     # The purged records that decide which restored heads a reconcile deletes or leaves
-    # unpublished, and which claimed deliveries a publication sends.
+    # unpublished, which claimed deliveries a publication sends, and which heads still
+    # owed a read of a namespace's own document serves.
     "purged removal records": lambda c: document_removals.purges(
         [("acme", "docs", "a" * 64)],
         ch=c,  # type: ignore[arg-type]
@@ -2428,6 +2738,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "turn key marker read": lambda c: idempotency.read_marker(
         idempotency.Scope(key="key-1", org="acme", subject="alice")
     ),
+    # What a retry replays once the switch hands the authority to Postgres.
+    "authority switch idempotency copy": lambda c: authority_switch._copy_idempotency(c, None),
     "transcription quota read": lambda c: transcribed_audio.seconds_today(
         "acme",
         "docs",
@@ -2439,6 +2751,9 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "control state prefix read": lambda c: control_state.KeeperControlState(c).read_prefix("f:"),
     # A reconcile after a Postgres restore ends a transfer by this read.
     "transfer org index": lambda c: instance_transfers.indexed_orgs(["t-1"], ch=c),  # type: ignore[arg-type]
+    # Whether an absorb not landed brings an org, which refuses an import into it and an
+    # org created under its name.
+    "unlanded absorbs": lambda c: absorbs_here.unlanded(c, ["acme"]),
     # Whether a derived shadow holds deletion refusals an export would leave behind.
     "export shadow probe": lambda c: instance_export.refuse_shadow_refusals(c, {"acme": ["n"]}),
     "archive import job": lambda c: archive_imports.job("acme", "docs", "chat", _JOB, ch=c),  # type: ignore[arg-type]
@@ -3089,6 +3404,14 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "label item sets holding an item": lambda c: label_item_sets.sets_holding(
         "acme", [_LABEL_ITEM]
     ),
+    # From those sets to the label sets that carry them and the rows those label: what a
+    # person erasure finds as built from its items behind a mirror line.
+    "label sets carrying an item set": lambda c: label_sets.carrying("acme", [7]),
+    "rows whose label carries an item set": lambda c: derived_rows.labelled_keys(
+        "acme",
+        [("docs~derived", 7)],
+        ch=c,  # type: ignore[arg-type]
+    ),
     # Whether a purge retired a set, which decides the id a write stores its items under.
     "label item set retired": lambda c: label_item_sets.retired("acme", 7),
     # The sets a whole purge of a document retires, which no reader reads again.
@@ -3097,13 +3420,25 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         {"org": "acme", "ns": "docs", "full": ["doc://a"]},
         c,  # type: ignore[arg-type]
     ),
+    # The newest derivation record at a change's closing owner, which decides whether a
+    # whole purge of a document there deletes the change's record too.
+    "purge closing records": lambda c: document_purge._closing_records(
+        "acme",
+        "docs",
+        ["code:closing/github://o/n/pull/5"],
+        c,  # type: ignore[arg-type]
+    ),
     # The shadow's label sets that carry no items: an export leaves every other row behind.
     "export plain label sets": lambda c: instance_export._plain_label_sets(
         c, "acme", "docs~derived"
     ),
+    # Who may label an assistant answer's run is decided on its answer row.
+    "answer run lookup": lambda c: feedback_store.answer_by_run(
+        "acme", "assistant-" + "0" * 32, retention=365
+    ),
     # A grant of a collection to the public confirms only its caller's own dry run, and
     # never a collection whose directory row says restricted.
-    "public grant dry run": lambda c: public_previews.recorded(
+    "public grant confirm's dry run record": lambda c: public_previews.recorded(
         "acme",
         "col-launch",
         "a" * 64,
@@ -3113,6 +3448,42 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "public grant classification": lambda c: public_grant.stored_restricted("acme", "col-launch"),
     # The confirm's hash: the collection's grants, label settings and lapsing removals.
     "public grant hash": lambda c: public_grant.stored_hash("acme", "col-launch"),
+    # The person stores a mail source's personal-mailbox guard reads, and the card whose
+    # mailboxes each claim decides.
+    "mail guard provisioning addresses": _scim_addresses,
+    "mail guard account addresses": lambda c: alias_rows.held_by_accounts(
+        "acme", ["ada@example.com"]
+    ),
+    "mail guard released account addresses": lambda c: alias_rows.released_by_accounts(
+        "acme", ["ada@example.com"]
+    ),
+    "mail guard alias addresses": lambda c: alias_rows.addresses_named("acme", ["ada@example.com"]),
+    "mail guard address history": lambda c: person_addresses.held([("acme", "a" * 64)]),
+    "mail guard keep-out hashes": lambda c: speaker_suppressions.email_hashes_held(
+        "acme",
+        ["a" * 64],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "source card mail fields": lambda c: catalog.read_mail("acme", "docs", [("notes", "s1")], ch=c),  # type: ignore[arg-type]
+    # A declassification's confirm widens exactly the rows its selection reads, and a
+    # reviewed confirm settles the writes these read.
+    "declassify selection": lambda c: declassify_store.select(
+        "acme",
+        "team",
+        declassify_store.Selector(run="r1"),
+        entries=["legal#0"],
+        removals=["legal#0:public"],
+        cap=11,
+    ),
+    "reviewed declared writes": lambda c: declassify.reviewed_writes("acme", "team", "r1", cap=10),
+}
+
+
+# The funnels whose store the unit suite stands in for in every other test
+# (`tests/unit/conftest.py`), by the marker that keeps the real one.
+_STOOD_IN = {
+    "mail guard address history": pytest.mark.address_history,
+    "source card mail fields": pytest.mark.source_controls,
 }
 
 
@@ -3261,7 +3632,9 @@ async def test_a_registry_read_that_decides_sends_the_cache_off(
 @pytest.mark.claim_cap  # the grant cache reads through its own statement here
 @pytest.mark.page_documents  # a copy's row read is a decision statement too
 @pytest.mark.review_gate  # exercise the namespace rule read instead of the all-off fixture
-@pytest.mark.parametrize("funnel", sorted(FUNNELS))
+@pytest.mark.parametrize(
+    "funnel", [pytest.param(f, marks=_STOOD_IN.get(f, ())) for f in sorted(FUNNELS)]
+)
 async def test_every_statement_of_a_decision_funnel_sends_the_cache_off(
     funnel: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -74,6 +74,13 @@ _RECORD: Final = (
     "person_keys, attributes, toString(state) AS state, retired_at, first_seen, last_seen, "
     "version"
 )
+# What a suggestion pool reads of a record: the planners (`entity_suggest.plan_mention`,
+# `plan_record`) score its names and compare its origin, match keys and person keys, so its
+# name keys, aliases and attributes, the widest columns, stay unread (`_pool_record`).
+_POOL_RECORD: Final = (
+    "namespace, kind, key, origin, partition, names, match_keys, person_keys, "
+    "toString(state) AS state, retired_at, first_seen, last_seen, version"
+)
 _OWNERS: Final = (
     "SELECT key, origin, toString(state) AS state, digest, first_seen, version "
     f"FROM {TABLE} FINAL "
@@ -158,7 +165,7 @@ _CHANGED_SINCE: Final = (
 # `pool` records with the most keys in common, the union of every query's keys on
 # `idx_name_keys`.
 _BY_NAME_KEYS: Final = (
-    f"SELECT q.1 AS qi, {_RECORD}, length(arrayIntersect(name_keys, q.2)) AS overlap "
+    f"SELECT q.1 AS qi, {_POOL_RECORD}, length(arrayIntersect(name_keys, q.2)) AS overlap "
     f"FROM {TABLE} FINAL "
     "ARRAY JOIN {queries:Array(Tuple(UInt32, Array(String)))} AS q "
     "WHERE org = {org:String} AND namespace = {ns:String} AND kind = {kind:String} "
@@ -168,7 +175,7 @@ _BY_NAME_KEYS: Final = (
 )
 # The holders of many match keys in one namespace, at most `pool` of each.
 _HOLDERS_BY_MATCH_KEY: Final = (
-    f"SELECT mk, {_RECORD} FROM {TABLE} FINAL "
+    f"SELECT mk, {_POOL_RECORD} FROM {TABLE} FINAL "
     "ARRAY JOIN arrayIntersect(match_keys, {mks:Array(String)}) AS mk "
     "WHERE org = {org:String} AND namespace = {ns:String} AND kind = {kind:String} "
     "AND hasAny(match_keys, {mks:Array(String)}) "
@@ -325,6 +332,25 @@ def _record(row: dict[str, Any]) -> EntityRecord:
         last_seen=to_naive_utc(row["last_seen"]),
         version=int(row["version"]),
     )
+
+
+def _pool_record(row: dict[str, Any]) -> EntityRecord:
+    """A record as a pool read serves it (`_POOL_RECORD`): no name keys, aliases or
+    attributes."""
+    return _record(row | {"name_keys": (), "aliases": (), "attributes": {}})
+
+
+def _pool_records(rows: Sequence[dict[str, Any]]) -> list[EntityRecord]:
+    """The records of one pool statement's `rows`, each built once however many pools
+    hold it: a statement reads one namespace and kind, so its key names it."""
+    built: dict[str, EntityRecord] = {}
+    out = []
+    for r in rows:
+        k = str(r["key"])
+        if (record := built.get(k)) is None:
+            record = built[k] = _pool_record(r)
+        out.append(record)
+    return out
 
 
 async def owners(
@@ -705,8 +731,8 @@ async def by_name_keys(
                     "limit": pool * len(part),
                 },
             )
-            for r in rows:
-                out[int(r["qi"])].append(_record(r))
+            for r, record in zip(rows, _pool_records(rows), strict=True):
+                out[int(r["qi"])].append(record)
     return out
 
 
@@ -739,8 +765,8 @@ async def holders_by_match_key(
                     "limit": pool * len(part),
                 },
             )
-            for r in rows:
-                out.setdefault(str(r["mk"]), []).append(_record(r))
+            for r, record in zip(rows, _pool_records(rows), strict=True):
+                out.setdefault(str(r["mk"]), []).append(record)
     return out
 
 

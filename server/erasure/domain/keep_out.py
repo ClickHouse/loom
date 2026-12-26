@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from server.core.keyed_hash import CONTACT_RE
+from server.core.listed_names import quoted_names
 from server.erasure.domain.person_hash import (
     MAX_NGRAM,
     normalize_form,
@@ -38,6 +39,31 @@ KEEP_OUT_BEFORE_GATE = 10_000  # not a setting: the bound of the previous releas
 # login or chat member id, a raw mention), a mention of a display name, or a name's words.
 FormKind = Literal["identifier", "display_name", "name"]
 
+# The refusals of a one-document Remove (`erasure.suppressions_remove` with `address`),
+# the same words on every surface; each removes nothing.
+LINK_AMBIGUOUS = (
+    "This link resolves to more than one address: {addresses}. Give one of them as the address."
+)
+# LINK_AMBIGUOUS for addresses that cannot be listed together (`quoted_names`).
+LINK_AMBIGUOUS_COUNTED = (
+    "This link resolves to {count} addresses, too long to list here. Give one of them as the "
+    "address."
+)
+NOT_KEPT_OUT = "Entry {entry_id} does not keep this address out."
+ADDRESS_KEEPS_UNITS = (
+    "This entry keeps only the erased person's words out of this document; removing the "
+    "entry lets them back."
+)
+CONFIRM_IS_ENTRY_ID = (
+    "A one-document Remove is confirmed with the document's address, not the entry id: "
+    "send the address as confirm. Nothing was removed."
+)
+# What a listed entry written in a namespace its preview did not search says beside it.
+LIMITED_LINE = (
+    "This entry keeps the person out only of the documents added to its erasure from this "
+    "namespace; on its own it keeps none of their other turns here out."
+)
+
 # A chat's unrendered mention of an account, `<@U024BE7LH>` or `<@U024BE7LH|ana>`.
 _RAW_MENTION = re.compile(r"<@([\w.-]+)(?:\|[^>]*)?>")
 # An `@` that starts a mention: not inside an email, a raw mention or another word.
@@ -57,6 +83,17 @@ class Identifiers:
     upstream_ids: Sequence[str] = ()
     # A chat member id -> the display names its mentions render as.
     member_ids: Mapping[str, Sequence[str]] = field(default_factory=dict)
+
+
+def link_ambiguous(addresses: Sequence[str]) -> str:
+    """The `link_ambiguous` refusal naming `addresses`, each quoted (`quoted_names`): a
+    failed request's ledger row keeps the message with quoted text removed, so a document's
+    address, which can carry the erased person's name, never lands there. Their count when
+    they cannot be listed together."""
+    listed = quoted_names(addresses)
+    if listed is None:
+        return LINK_AMBIGUOUS_COUNTED.format(count=len(addresses))
+    return LINK_AMBIGUOUS.format(addresses=listed)
 
 
 def _split(identifiers: Identifiers, names: Sequence[str]) -> tuple[list[str], list[str]]:
@@ -151,6 +188,34 @@ def form_hashes(org: str, text: str) -> Iterator[str]:
     yield from run_hashes(org, text)
 
 
+def _erased(
+    entries: Iterable[SuppressionEntry], address_sha256: str
+) -> tuple[list[SuppressionEntry], frozenset[str]]:
+    """Those of `entries` that erased the document at `address_sha256` whole and hold a
+    form, in their order, and every form they hold."""
+    erased = [e for e in entries if address_sha256 in e.added and e.forms]
+    return erased, frozenset().union(*(e.forms for e in erased))
+
+
+def holders(
+    org: str, entries: Iterable[SuppressionEntry], address_sha256: str, title: str, text: str
+) -> tuple[SuppressionEntry, ...]:
+    """Those of `entries` that keep this version of the document at `address_sha256` out,
+    in their order: each erased the document whole, and the title or text writes one of
+    its forms. The text is hashed once for every such entry, until each holds a form it
+    writes; a document no entry erased whole is never read."""
+    erased, forms = _erased(entries, address_sha256)
+    if not erased:
+        return ()
+    found: set[int] = set()
+    for h in form_hashes(org, f"{title}\n{text}"):
+        if h in forms:
+            found.update(i for i, e in enumerate(erased) if h in e.forms)
+            if len(found) == len(erased):
+                break
+    return tuple(e for i, e in enumerate(erased) if i in found)
+
+
 def version_held(
     org: str, entries: Iterable[SuppressionEntry], address_sha256: str, title: str, text: str
 ) -> SuppressionEntry | None:
@@ -158,22 +223,29 @@ def version_held(
     out, else None: it erased the document whole and the title or text writes one of its
     forms. The text is hashed once for every such entry, until the first form one of them
     holds; a document no entry erased whole is never read."""
-    erased = [e for e in entries if address_sha256 in e.added and e.forms]
+    erased, forms = _erased(entries, address_sha256)
     if not erased:
         return None
-    forms = frozenset().union(*(e.forms for e in erased))
     hit = next((h for h in form_hashes(org, f"{title}\n{text}") if h in forms), None)
     return None if hit is None else next(e for e in erased if hit in e.forms)
 
 
 __all__ = [
+    "ADDRESS_KEEPS_UNITS",
+    "CONFIRM_IS_ENTRY_ID",
     "KEEP_OUT_BEFORE_GATE",
     "KEEP_OUT_UIDS_MIGRATION",
+    "LIMITED_LINE",
+    "LINK_AMBIGUOUS",
+    "LINK_AMBIGUOUS_COUNTED",
+    "NOT_KEPT_OUT",
     "FormKind",
     "Identifiers",
     "form_hashes",
     "form_kinds",
     "form_sha256",
     "forms_of",
+    "holders",
+    "link_ambiguous",
     "version_held",
 ]

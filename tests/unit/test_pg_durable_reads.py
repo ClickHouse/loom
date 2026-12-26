@@ -107,6 +107,9 @@ _CALLERS = {
     "server/knowledge/app/restore_reconcile.py": "the reconcile's heads, held sources and "
     "lost dataset sources decide holds and print commands; a held head reaches ClickHouse "
     "through a claim",
+    "server/knowledge/app/pg_delivery.py": "reads a claimed delivery's key again to open "
+    "the row its claim locked, which is all it sends: the rotation that sealed that row "
+    "committed before the claim did",
     "server/knowledge/app/pg_serving.py": "filters what a knowledge search serves; sends nothing",
     "server/knowledge/app/texts_boot.py": "the upgrade's copy step pages the heads by key; "
     "each page's copy and strip run in their own transaction; sends nothing",
@@ -175,7 +178,7 @@ _CALLERS = {
     "through a commit",
     "server/memory/app/restore.py": "the outcome of the caller's own commit",
     "server/memory/app/retrieval/chunks.py": "drops the chunks of a parent a search would "
-    "not serve, and dates the rest; sends nothing",
+    "not serve, and dates and classes the rest for the hit; sends nothing",
     "server/memory/app/retrieval/pool.py": "the values a search matches its set chunks "
     "against; sends nothing",
     "server/memory/app/search/payload.py": "a search's usage rows to the caller; sends nothing",

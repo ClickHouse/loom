@@ -21,6 +21,7 @@ from server.knowledge.domain.derived_rules import DERIVED_RULES_MIGRATION
 from server.knowledge.domain.entity_catalog import ENTITY_CATALOG_MIGRATION
 from server.knowledge.domain.item_links import SERVED_TEXT_MIGRATION
 from server.knowledge.domain.link_checks import LINK_CHECKS_MIGRATION
+from server.knowledge.domain.mail_guard import MAIL_SOURCES_MIGRATION
 from server.knowledge.domain.media import SOURCE_MEDIA_MIGRATION
 from server.knowledge.domain.recording_scope import (
     RECORDING_AUDIENCE_MIGRATION,
@@ -88,6 +89,10 @@ TRANSIENT_TABLES = {
     "run_intents": "advisory intents of active runs, expire 30 days after last seen",
     "memory_suggestion_jobs": "the suggestion pass's queue of captures (ids only)",
     "run_reads": "a run older than run_reads_retention_days can no longer be cited",
+    "answer_feedback": (
+        "answer labels and notes, kept for the retention an admin sets"
+        " (answer_feedback_retention_days)"
+    ),
     "memory_suggestions": (
         "advisory suggestions; every state ages out by retain_until, and a refusal stays in"
         " memory_suggestion_rejections"
@@ -531,6 +536,22 @@ def test_the_journal_files() -> None:
         "429_live_source_tier.sql",
         "430_person_erasure_per_item_rows.sql",
         "431_standard_webhooks_gate.sql",
+        "432_unfurl.sql",
+        "433_person_erasure_mirrored_rows.sql",
+        "434_knowledge_source_unread.sql",
+        "435_run_read_items.sql",
+        "436_deployment_moves.sql",
+        "437_person_address_history.sql",
+        "438_github_boards_gate.sql",
+        "439_person_erasure_copies_gate.sql",
+        "440_documents_source_link_index.sql",
+        "441_chunk_vectors_in_copy.sql",
+        "442_answer_feedback.sql",
+        "443_namespace_answer_defaults.sql",
+        "444_vector_staging_tables.sql",
+        "445_person_decision_versions_gate.sql",
+        "446_idempotency_touched_labelled.sql",
+        "447_entity_type_writes.sql",
     ]
 
 
@@ -562,6 +583,7 @@ def test_the_gate_constants_name_their_files() -> None:
     assert (MIGRATIONS / f"{LABELLED_BLOCKS_MIGRATION}_working_memory_labels_gate.sql").is_file()
     assert (MIGRATIONS / f"{ONTOLOGY_TYPES_MIGRATION}_ontology_types.sql").is_file()
     assert (MIGRATIONS / f"{ENTITY_CATALOG_MIGRATION}_entity_catalog_gate.sql").is_file()
+    assert (MIGRATIONS / f"{MAIL_SOURCES_MIGRATION}_person_address_history.sql").is_file()
 
 
 def test_the_catalogue_index_constant_names_its_file() -> None:
@@ -715,9 +737,10 @@ def test_the_partition_guard_finds_a_column_that_places_the_tenant() -> None:
 
 
 def test_vector_indexes_are_declared_only_on_index_tables() -> None:
-    """Exactly two migration statements declare an HNSW index, the CREATEs of
-    loom.chunk_vectors and loom.memory_vectors, one index each, and the schema holds those
-    two alone: every other vector search is an exact cosineDistance scan."""
+    """Exactly four migration statements declare an HNSW index, the CREATEs of
+    loom.chunk_vectors and loom.memory_vectors and of their staging tables, one index each,
+    and the schema holds those four alone: every other vector search is an exact
+    cosineDistance scan."""
     from server.core.schema.journal import sorted_migrations, split_statements
     from server.core.schema.vector_index_ddl import INDEX_TABLES, declares_index
 
@@ -731,7 +754,7 @@ def test_vector_indexes_are_declared_only_on_index_tables() -> None:
         f"CREATE TABLE IF NOT EXISTS loom.{table}" for table in INDEX_TABLES
     ]
     assert all(declares_index(stmt) and stmt.count("vector_similarity(") == 1 for stmt in declaring)
-    assert schema_text().count("vector_similarity(") == len(INDEX_TABLES) == 2
+    assert schema_text().count("vector_similarity(") == len(INDEX_TABLES) == 4
     assert all("vector_similarity(" in ddl(table) for table in INDEX_TABLES)
     assert "vector_similarity(" not in BASELINE.read_text()
 

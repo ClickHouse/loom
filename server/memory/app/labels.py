@@ -59,11 +59,18 @@ from server.core.errors import (
     LoomServerError,
     ValidationError,
 )
-from server.core.label_scope import PERSON_ENTRY_PREFIX, RemovalRule, entry_namespace
+from server.core.label_scope import (
+    PERSON_ENTRY_PREFIX,
+    LapseReason,
+    Removal,
+    RemovalRule,
+    entry_namespace,
+)
 from server.core.logging_config import log_value
 from server.core.principals import PUBLIC
 from server.core.ttl_cache import TtlCache
 from server.identity.app.request_scope import request_scope
+from server.memory.api.models_declassify import LabelView, LapsedEntry
 from server.memory.api.models_labels import LABELS_MAX
 from server.memory.app import run_reads
 from server.memory.domain import labels as rules
@@ -498,17 +505,68 @@ async def _stores_unchecked(op: Operation, out: Refusal) -> bool:
 
 
 async def declares_derivation(ctx: WriteContext, p: Principal) -> bool:
-    """Whether the writer is a bot registered to declare what each write derives from: by
-    its own token's flags, or for a delegated or acting-for token by its bot's row, read
-    past every write that landed."""
+    """Whether the writer is a bot registered to declare what each write derives from."""
+    return await _bot_flag(ctx, p, "declares_derivation")
+
+
+async def isolates_contexts(ctx: WriteContext, p: Principal) -> bool:
+    """Whether the writer is a bot registered to keep its delegating persons' and
+    audiences' contexts apart."""
+    return await _bot_flag(ctx, p, "isolates_contexts")
+
+
+async def _bot_flag(
+    ctx: WriteContext, p: Principal, flag: Literal["declares_derivation", "isolates_contexts"]
+) -> bool:
+    """A bot writer's registered flag: by its own token's flags, or for a delegated or
+    acting-for token by its bot's row, read past every write that landed; False for a
+    person."""
     if p.rule != "bot":
         return False
     if not (p.act or p.impersonated_by):
-        return ctx.auth is not None and ctx.auth.bot_flags.declares_derivation
+        return ctx.auth is not None and bool(getattr(ctx.auth.bot_flags, flag))
     if not p.bot_name:
         return False
     row = await machines.get(p.bot_name)
-    return row is not None and row["org"] == ctx.org and bool(row.get("declares_derivation"))
+    return row is not None and row["org"] == ctx.org and bool(row.get(flag))
+
+
+async def item_evidence(
+    ctx: WriteContext, run: RunReads, token: RunReads = _NO_READS, cited: RunReads = _NO_READS
+) -> rules.ItemEvidence:
+    """The per-item reads that attribute the write, from the records its label computation
+    loads: `run`, the request run's chain read, which also reads the MCP session's run
+    and, for a writer without a token run, the writer identity key; `token`, a bot's token
+    run read, which reads its writer identity key; and `cited`, the chain read of the run
+    the write cites. Every item entry under a run attributes. One under the writer
+    identity key, which the statements bound to `labels_token_run_window_s`, attributes
+    too, but for a bot that keeps contexts apart only when it was read for the write's
+    delegator and audience (the bot's flags are read only when such an entry is there).
+    The mirrors without item entries are those `run`'s and `cited`'s runs read with no item
+    entry under the same run. A token run's are left out: its namespace rows outlive the
+    window that bounds its writer identity's item entries, so they cannot tell a mirror an
+    older build served from one whose item entries aged out, and a bot's write in no run
+    names none."""
+    p = ctx.principal
+    key = run_reads.writer_key(p, ctx.auth)
+    records = (run, token, cited)
+    items = tuple(e for r in records for e in r.items)
+    context: tuple[str, str] | None = None
+    if (
+        p is not None
+        and key
+        and any(e.key == key for e in items)
+        and await isolates_contexts(ctx, p)
+    ):
+        context = (p.delegator, ctx.audience)
+    return rules.item_evidence(
+        items,
+        run.mirror_reads | cited.mirror_reads,
+        incomplete=any(r.items_incomplete for r in records),
+        truncated=any(r.items_truncated for r in records),
+        writer_key=key,
+        context=context,
+    )
 
 
 async def person_user(ctx: WriteContext, label: LabelSet, requested: str) -> str:
@@ -690,20 +748,34 @@ async def _run_reads(
     rid = run_reads.request_run()
     if not rid or (p.rule != "bot" and not person_reads):
         return _NO_READS, False
+    session = run_context.current_session_run()
     b = await run_reads.family_of_run(ctx.org, rid)
-    own = b.family == p.family if b is not None else rid == run_context.current_session_run()
+    own = b.family == p.family if b is not None else rid == session
     if not own:
         return _NO_READS, False
+    # The MCP session's run holds the writer's item reads, and so does the writer identity
+    # key, which rides the token run's statement for a bot that has one; their rows join
+    # the run's first statement, and only the caller's own are recorded there.
+    writer = "" if _reads_token_run(p) else run_reads.writer_key(p, ctx.auth)
+    extra = (rules.run_key(session) if session else "", writer)
     read = run_reads.marked_reads if person_reads else run_reads.label_reads
-    return await read(ctx.org, rules.run_key(rid), chain=True), True
+    return await read(ctx.org, rules.run_key(rid), chain=True, extra_keys=extra), True
 
 
 async def _token_reads(ctx: WriteContext, p: Principal) -> RunReads:
-    """What a bot's token read for the write's delegator and audience."""
-    if p.rule != "bot" or not p.token_id:
+    """What a bot's token read for the write's delegator and audience, and the item reads
+    under its writer identity key, which join the same statement whether or not the write
+    names a run."""
+    if not _reads_token_run(p):
         return _NO_READS
     key = rules.token_run_key(p, ctx.audience)
-    return await run_reads.label_reads(ctx.org, key, chain=False)
+    writer = (run_reads.writer_key(p, ctx.auth),)
+    return await run_reads.label_reads(ctx.org, key, chain=False, extra_keys=writer)
+
+
+def _reads_token_run(p: Principal) -> bool:
+    """Whether a write reads its writer's token run: a bot's, with a token."""
+    return p.rule == "bot" and bool(p.token_id)
 
 
 async def _cited_reads(
@@ -1226,6 +1298,22 @@ async def record_item_set(org: str, items: Collection[label_scope.ItemRef]) -> i
     return set_id
 
 
+async def sets_carrying(
+    org: str, items: Collection[label_scope.ItemRef]
+) -> dict[tuple[str, int], frozenset[label_scope.ItemRef]]:
+    """(shadow, label set id) -> those of `items` its item set holds, for each live label
+    set whose item set holds one: the item sets that hold one (`items_held`, through their
+    item indexes), then the label sets that carry those sets, from Postgres under its
+    authority. What finds the rows whose label carries one of a person's items. Raises
+    what a read raises."""
+    on_pg = pg.enabled()
+    held = await (label_item_sets_pg if on_pg else label_item_sets).items_held(org, items)
+    if not held:
+        return {}
+    carried = await (label_sets_pg if on_pg else label_sets).carrying(org, held)
+    return {(shadow, label_set_id): held[set_id] for shadow, label_set_id, set_id in carried}
+
+
 async def _write_set(org: str, shadow: str, label: LabelSet, actor: str) -> bool:
     """Store the set of `label` under `shadow` unless the shadow holds it live; whether it
     was stored or made live again, keeping what the shadow held of it but `removed`."""
@@ -1506,3 +1594,45 @@ async def reach_plan(org: str, reached: Mapping[str, Reached]) -> dict[str, Any]
             plan[n] = sorted(ids)[:room]
             room -= len(plan[n])
     return {"label_reach": plan}
+
+
+# Each target's lapsed removal entries as `view_of` read them, kept for the rows of one
+# answer: an answer of many rows reads each of its targets' once.
+Lapses = dict[str, Mapping[str, tuple[Removal, LapseReason]]]
+
+
+async def view_of(org: str, row: Any, lapses: Lapses | None = None) -> LabelView | None:
+    """The label a read serves with `row` (a mapping, or an object with the label columns
+    as attributes), a row the reader is served: its label namespaces, whether its label
+    holds a person's entry, and its removal entries that lapsed whose namespace the reader
+    holds, each with why. None for a row with neither a label entry nor a lapsed entry: no
+    reader learns of a label from a row it is not served. An answer of many rows passes
+    one `lapses` for them all."""
+    from server.auth import authz
+
+    get = row.get if isinstance(row, Mapping) else lambda c, d=None: getattr(row, c, d)
+    entries = [str(e) for e in get("input_namespaces", ()) or ()]
+    removed = sorted({str(e) for e in get("reach_removed", ()) or ()})
+    if not entries and not removed:
+        return None
+    lapsed: list[LapsedEntry] = []
+    if removed:
+        target = naming.target_of(str(get("namespace", "") or ""))
+        held = None if lapses is None else lapses.get(target)
+        if held is None:
+            try:
+                held = await namespace_labels.lapses(org, target)
+            except LabelStateUnavailable:
+                held = {}  # nothing is shown as lapsed while the summary cannot be read
+            if lapses is not None:
+                lapses[target] = held
+        for e in removed:
+            if e not in held:
+                continue
+            removal, reason = held[e]
+            if await authz.row_reach(org, removal.namespace, Role.VIEWER) is True:
+                lapsed.append(LapsedEntry(namespace=removal.namespace, reason=reason))
+    names, person = label_scope.label_names(entries)
+    if not names and not person and not lapsed:
+        return None
+    return LabelView(namespaces=names, person_only=person, lapsed=lapsed)

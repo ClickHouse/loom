@@ -37,9 +37,17 @@ role it was admitted at: the transports serve the answer to a repeat whose calle
 each of those roles. A row that records none is served on the checks above alone.
 
 Every row also records, in `served_namespaces`, the namespaces the call's handler noted
-it served from (`request_work.served_namespaces`): a replay of a content call records
-them as the resend's run's reads, as the first call recorded them
+it served from (`request_work.served_namespaces`), and in `served_items` each mirrored
+document it noted it served (`request_work.served_items`): a replay of a content call
+records them as the resend's run's reads, as the first call recorded them
 (`run_reads.record_replay`).
+
+Every row also records, in `touched_labelled`, whether the call wrote, removed or was
+served a row that not every reader of its namespace reads
+(`request_work.touched_labelled`): a replay runs no handler, so its ledger row reads this
+to keep no payload, as the first call's row kept none. An answer rebuilt from what an
+earlier send committed (`_committed_hit`) is judged by the label columns of the rows it
+committed, and counts as one that touched a labelled row where it cannot tell.
 """
 
 from __future__ import annotations
@@ -59,13 +67,14 @@ from typing import Any
 
 from cryptography.exceptions import InvalidTag
 
-from server.core import election_fence, governance_journal, leases, pg, request_work
+from server.core import audit_label, election_fence, governance_journal, leases, pg, request_work
 from server.core.background import TaskSet
 from server.core.ch import decision_reads, get_client, own_write_reads
 from server.core.credential_fields import carries_credential
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError, NotFoundError
+from server.core.label_scope import ItemRef
 from server.core.read_envelope import AudienceInput
 from server.core.seal import SEALED, SealedTable, ciphertext, seal_content, unseal_content
 from server.settings import settings
@@ -92,8 +101,13 @@ class CacheHit:
     handler_checks: dict[str, str] = field(default_factory=dict)
     # The namespaces the call's handler noted it served from (`store`); empty for none.
     served_namespaces: tuple[str, ...] = ()
+    # The mirrored documents the call's handler noted it served (`store`); empty for none.
+    served_items: tuple[ItemRef, ...] = ()
     # Rebuilt from what an earlier send committed (`_committed_hit`), not a stored answer.
     committed: bool = False
+    # The call wrote, removed or was served a labelled row (`store`); a committed answer
+    # reads it off the rows it committed (`_committed_hit`).
+    touched_labelled: bool = False
 
 
 @dataclass(frozen=True)
@@ -133,8 +147,6 @@ _row_key: ContextVar[tuple[str, str] | None] = ContextVar("loom_idempotency_row_
 # `conflict`, `in_progress`, `refused` (the store did not answer) and `store_failed` (an
 # answer not kept). `loom.idempotent.replays_total` reads them.
 _OUTCOMES: Counter[tuple[str, str]] = Counter()
-# The outcomes a request's ledger row names (`out_idempotent_replay`).
-_ANSWERED = frozenset({"replayed", "committed", "refused"})
 
 
 def bound_key() -> tuple[str, str, int] | None:
@@ -173,7 +185,7 @@ def note(operation: str, result: str) -> None:
     """Count one replay outcome of `operation`; one that answers the request is named on
     its ledger row too."""
     _OUTCOMES[operation, result] += 1
-    if result in _ANSWERED:
+    if result in request_work.IDEMPOTENT_ANSWERS:
         request_work.note_idempotent_replay(result)
 
 
@@ -381,7 +393,7 @@ async def _stored(idempotency_key: str) -> dict[str, Any] | None:
     with decision_reads():
         return await get_client().query_one(
             "SELECT body_hash, status_code, response_body, response_headers, expires_at, "
-            "row_namespace, handler_checks, served_namespaces "
+            "row_namespace, handler_checks, served_namespaces, served_items, touched_labelled "
             "FROM loom.idempotency FINAL WHERE idempotency_key = {k:String}",
             params={"k": idempotency_key},
         )
@@ -445,6 +457,8 @@ def _result(row: dict[str, Any], body_hash: str) -> CacheResult | None:
             row_namespace=_to_str(row["row_namespace"]),
             handler_checks={_to_str(k): _to_str(v) for k, v in row["handler_checks"].items()},
             served_namespaces=tuple(_to_str(n) for n in row["served_namespaces"]),
+            served_items=tuple(ItemRef(_to_str(m), _to_str(u)) for m, u in row["served_items"]),
+            touched_labelled=bool(row["touched_labelled"]),
         ),
         conflict=False,
     )
@@ -463,6 +477,8 @@ async def store(
     row_namespace: str,
     handler_checks: dict[str, str],
     served_namespaces: Sequence[str] = (),
+    served_items: Sequence[ItemRef] = (),
+    touched_labelled: bool,
 ) -> None:
     """Best-effort cache write after a successful handler. Never raises: the write has
     applied, so a refusal now would invite another attempt. A failed insert means the next
@@ -474,7 +490,9 @@ async def store(
     caller on as the one that holds the row, or "-" for none; "" records nothing.
     `handler_checks`: each other namespace the call's handler was admitted on, with the
     name of the highest role it was admitted at; {} records none. `served_namespaces`:
-    the namespaces its handler noted it served from; () records none."""
+    the namespaces its handler noted it served from, and `served_items` the mirrored
+    documents; () records none. `touched_labelled`: whether the call wrote, removed or was
+    served a labelled row."""
     if pg.enabled():
         await _pg_store(
             org,
@@ -486,6 +504,8 @@ async def store(
             row_namespace,
             handler_checks,
             served_namespaces,
+            served_items,
+            touched_labelled,
         )
         return
     try:
@@ -501,6 +521,8 @@ async def store(
             row_namespace=row_namespace,
             handler_checks=handler_checks,
             served_namespaces=served_namespaces,
+            served_items=served_items,
+            touched_labelled=touched_labelled,
             ttl=TTL,
         )
         await get_client().insert("loom.idempotency", [row])
@@ -522,7 +544,9 @@ def _ch_row(
     row_namespace: str,
     handler_checks: dict[str, str],
     served_namespaces: Sequence[str],
+    served_items: Sequence[ItemRef],
     ttl: timedelta,
+    touched_labelled: bool,
 ) -> dict[str, Any]:
     """One `loom.idempotency` row as ClickHouse stores it, stamped now and living `ttl`.
     `store` and `record_marker` both build theirs here, so a column is added once."""
@@ -539,6 +563,8 @@ def _ch_row(
         "row_namespace": row_namespace,
         "handler_checks": handler_checks,
         "served_namespaces": list(served_namespaces),
+        "served_items": [(i.mirror, i.source_uri) for i in served_items],
+        "touched_labelled": int(touched_labelled),
         "created_at": now,
         "expires_at": now + ttl,
     }
@@ -615,7 +641,7 @@ _PG_READ = """
 SELECT request_digest, state, operation, lease_token,
        coalesce(lease_until > now(), false) AS held, expires_at < now() AS expired,
        status_code, response_body, response_headers, revisions, row_namespace,
-       handler_checks, served_namespaces
+       handler_checks, served_namespaces, served_items, touched_labelled
 FROM loom.idempotency WHERE org = $1 AND key_hash = $2 FOR UPDATE
 """
 
@@ -756,6 +782,8 @@ async def _done_hit(conn: Any, owner: Scope, row: Any) -> CacheHit | None:
         row_namespace=row["row_namespace"] or "",  # null: the row records none
         handler_checks=dict(row["handler_checks"] or {}),  # null: the row records none
         served_namespaces=tuple(row["served_namespaces"] or ()),  # null: none
+        served_items=tuple(ItemRef(m, u) for m, u in row["served_items"] or ()),  # null: none
+        touched_labelled=bool(row["touched_labelled"]),  # null: none
     )
 
 
@@ -769,12 +797,16 @@ async def _committed_hit(conn: Any, row: Any) -> CacheHit:
     its answer records the namespace that holds the row, as its stored answer does
     (`gates._stored_answer_admitted`). Their ClickHouse rows are the publication lanes'
     to send, as for any commit. The memory journal keeps each revision for as long as
-    its answer is kept (`pg_journal_partitions`)."""
+    its answer is kept (`pg_journal_partitions`). The answer touched a labelled row when
+    one of its revisions is labelled (`_labelled_revision`), or when it names none."""
     refs = list(row["revisions"] or [])
     revs = await conn.fetch(
         "SELECT DISTINCT ON (j.seq, j.org, j.namespace) j.namespace, j.seq, "
         "j.memory_id::text AS memory_id, "
-        "j.version, j.content_sha256, j.memory_key FROM loom.memory_journal j "
+        "j.version, j.content_sha256, j.memory_key, "
+        "jsonb_typeof(j.payload->'row') IS NOT DISTINCT FROM 'object' AS has_row, "
+        "j.payload->'row'->'label_set_id' AS label_set_id, "
+        "j.payload->'row'->'reach_removed' AS reach_removed FROM loom.memory_journal j "
         "JOIN unnest($1::text[], $2::text[], $3::bigint[]) AS k(org, namespace, seq) "
         "USING (org, namespace, seq) ORDER BY j.seq, j.org, j.namespace, j.committed_at DESC",
         [str(r[0]) for r in refs],
@@ -824,7 +856,19 @@ async def _committed_hit(conn: Any, row: Any) -> CacheHit:
         headers={"X-Loom-Idempotent-Replay": "committed"},
         row_namespace=row_namespace,
         committed=True,
+        # An answer naming no revision leaves nothing to judge: read as a labelled one.
+        touched_labelled=not revs or any(_labelled_revision(r) for r in revs),
     )
+
+
+def _labelled_revision(revision: Any) -> bool:
+    """Whether a revision a request committed is a labelled row (`audit_label.label_of`):
+    stored in a derived shadow, or carrying a label set or a removal. One whose journal
+    payload holds no row object to read the columns from counts as labelled."""
+    if not revision["has_row"]:
+        return True
+    columns = ("namespace", "label_set_id", "reach_removed")
+    return audit_label.label_of({c: revision[c] for c in columns}) is not None
 
 
 async def _pg_store(
@@ -837,6 +881,8 @@ async def _pg_store(
     row_namespace: str,
     handler_checks: dict[str, str],
     served_namespaces: Sequence[str],
+    served_items: Sequence[ItemRef],
+    touched_labelled: bool,
 ) -> None:
     bound = _bound.get()
     if bound is None or bound[:2] != (org, key):
@@ -854,7 +900,9 @@ async def _pg_store(
             await conn.execute(
                 "UPDATE loom.idempotency SET state = 'done', status_code = $4, "
                 "response_body = $5, response_headers = $6, row_namespace = $7, "
-                "handler_checks = $8, served_namespaces = $9, lease_until = NULL "
+                "handler_checks = $8, served_namespaces = $9, served_items = $10, "
+                "touched_labelled = $11, "
+                "lease_until = NULL "
                 "WHERE org = $1 AND key_hash = $2 AND lease_token = $3 "
                 # A claim from before the org's last fence stores nothing: the erasure
                 # deletes it, and the key this answer would be sealed under outlives it.
@@ -870,6 +918,8 @@ async def _pg_store(
                 row_namespace or None,
                 handler_checks or None,
                 list(served_namespaces) or None,
+                [[i.mirror, i.source_uri] for i in served_items] or None,
+                touched_labelled or None,
             )
     except Exception as e:  # noqa: BLE001 — the answer stands; a retry gets the committed replay
         # Its type and code only: the error may quote the answer.
@@ -898,7 +948,9 @@ _PG_MARKER_UPSERT = (
     "operation = EXCLUDED.operation, request_digest = '', state = 'done', "
     "status_code = EXCLUDED.status_code, response_body = NULL, response_headers = '{}'::jsonb, "
     "row_namespace = NULL, handler_checks = NULL, served_namespaces = NULL, "
-    "lease_until = NULL, created_at = EXCLUDED.created_at, expires_at = EXCLUDED.expires_at"
+    "served_items = NULL, touched_labelled = NULL, lease_until = NULL, "
+    "created_at = EXCLUDED.created_at, "
+    "expires_at = EXCLUDED.expires_at"
 )
 _PG_MARKER_SEAL = "UPDATE loom.idempotency SET response_body = $3 WHERE org = $1 AND key_hash = $2"
 
@@ -964,7 +1016,9 @@ async def record_marker(
         row_namespace="",
         handler_checks={},
         served_namespaces=(),
+        served_items=(),
         ttl=ttl,
+        touched_labelled=False,
     )
     await get_client().insert(
         "loom.idempotency",

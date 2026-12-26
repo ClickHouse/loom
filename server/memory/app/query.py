@@ -21,7 +21,7 @@ from server.core import audit_label, label_scope, pg, usage_counters
 from server.core.ch import caller_shaped, get_client
 from server.core.datetimes import naive_utc_now
 from server.core.past_time import Instants
-from server.core.read_envelope import continues
+from server.core.read_envelope import Coverage, continues
 from server.core.tag_sql import TagFilter, list_tag_filter, tag_where
 from server.core.ttl_cache import TtlCache
 from server.identity.app.request_scope import request_scope
@@ -46,13 +46,14 @@ from server.memory.api.models_search import (
     MemoryAggregateOutput,
     _AggregateRow,
 )
-from server.memory.app import private_notes, scope_ended, serve_line
+from server.memory.app import labels, private_notes, scope_ended, serve_line
 from server.memory.app.code_state import read_states, set_states, wants_states
 from server.memory.app.decision_trust import apply_page_trust, wanted_trust_fields
 from server.memory.app.expiry import awaits_delete
 from server.memory.app.get_output import duplicate_of_shown, reads_usage_totals, row_output
 from server.memory.app.protected_marks import mark_protected
 from server.memory.app.provenance import writer_actor
+from server.memory.app.read_coverage import present_read_coverage
 from server.memory.app.serve_line import person_label
 from server.memory.app.served_superseded import ServedFlags, shown_successors
 from server.memory.domain import memory_stage, provenance, usage_score
@@ -475,6 +476,8 @@ async def _handle_memory_list(
         input, identity, tag_filter, _served, scope, namespace_version, ids
     )
     preview_chars = _preview_chars(input)
+    lapses: labels.Lapses = {}
+    label_views = {str(r.memory_id): await labels.view_of(input.org, r, lapses) for r in rows}
     out = MemoryListOutput(
         total=total,
         today=today,
@@ -484,6 +487,7 @@ async def _handle_memory_list(
             _MemoryListEntry(
                 memory_key=r.memory_key,
                 memory_id=str(r.memory_id),
+                label=label_views.get(str(r.memory_id)),
                 memory_type=r.memory_type,
                 confidence=r.confidence,
                 version=r.version,
@@ -542,9 +546,27 @@ PRIVATE_ENTRIES = 50  # not a setting: an answer's bound, as the output model st
 
 
 async def handle_memory_list_op(input: MemoryListInput) -> MemoryListOutput:
-    """The memory.list op: `_listed`, and on the first page of today's list the caller's own
-    private notes about the namespace, listed beside it from their own under the same
-    filters. The team's part is the one every other caller gets, `unchanged` included."""
+    """The memory.list op: `_list_op`, with what a list of the present covered
+    (`present_read_coverage`), the same on the team's part."""
+    out = await _list_op(input)
+    if out.coverage is None:
+        out.coverage = _list_coverage(out)
+        if (team := private_notes.team_part(out)) is not out:
+            team.coverage = _list_coverage(team)
+    return out
+
+
+def _list_coverage(out: MemoryListOutput) -> Coverage:
+    """The coverage of `out`, a list of the present: the entries it holds, an answer
+    that counts rows or tells a poller nothing moved holding something."""
+    held = len(out.entries) + len(out.private_entries)
+    return present_read_coverage(held, empty=not held and not out.total and not out.unchanged)
+
+
+async def _list_op(input: MemoryListInput) -> MemoryListOutput:
+    """`_listed`, and on the first page of today's list the caller's own private notes
+    about the namespace, listed beside it from their own under the same filters. The
+    team's part is the one every other caller gets, `unchanged` included."""
     today = input.as_of is None and input.known_as_of is None and input.cursor is None
     if input.offset or input.private_to or not today or continues(input):
         return await _listed(input)
@@ -1216,6 +1238,7 @@ async def handle_memory_bulk_get(
     # sees identity, lifecycle, sensitivity, attestation and code links without N gets. The
     # conflict verdict is left to memory.get.
     fetched: dict[str, tuple[MemoryRow, MemoryGetOutput]] = {}
+    lapses: labels.Lapses = {}
     for r in rows:
         canonical_key = canonical.get(r.memory_key)
         out = row_output(
@@ -1224,6 +1247,7 @@ async def handle_memory_bulk_get(
             canonical_key=canonical_key,
             duplicate_of=duplicate_of_shown(r, canonical_key),
             superseded_by=successors.get(str(r.memory_id), ""),
+            label=await labels.view_of(input.org, r, lapses),
         )
         out._projection = keep
         fetched[r.memory_key] = (r, out)

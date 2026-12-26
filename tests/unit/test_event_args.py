@@ -4,6 +4,7 @@ never raises."""
 
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import json
 from datetime import UTC, datetime
@@ -578,6 +579,21 @@ def test_a_worklist_counts_the_rows_it_listed_and_a_taxonomy_its_tags_and_entiti
     assert "out_served_n" not in read("namespace.summary", summary)
 
 
+def test_a_live_request_finds_only_the_calls_that_answered_rows() -> None:
+    from server.observability.event_args import project_result
+
+    calls = [
+        {"status": "ok", "row_count": 3},
+        {"status": "partial", "row_count": 1},
+        {"status": "ok", "row_count": 0},
+        {"status": "rate_limited", "row_count": 2},
+    ]
+    projected = project_result({"calls": calls}, op_name="live.query")
+    assert projected["out_hits"] == projected["out_served_n"] == "2"
+    refused = {"calls": [{"status": "refused", "row_count": None}]}
+    assert project_result(refused, op_name="live.query")["out_hits"] == "0"
+
+
 def test_a_worklist_answer_is_a_find_only_when_a_kind_holds_a_waiting_thing() -> None:
     from server.observability.event_args import project_result
 
@@ -750,6 +766,54 @@ def test_a_marked_row_keeps_neither_key() -> None:
 
     args = {"out_pack_tokens": "910", "out_pack_sections": "memories=310", "out_ch_statements": "4"}
     assert marked_request_args(args) == {"out_ch_statements": "4"}
+
+
+def test_a_locate_answer_projects_its_entry_count_and_states() -> None:
+    """Fails when `out_entries` is not the number of entries answered, when `out_states`
+    leaves out a match's state, a match answered by its listing state alone (`listing`) or
+    an entry that names nothing (`unrecognised`), or when the row holds a link, an address
+    or a keep-out entry's id."""
+    from server.knowledge.api.models_source_locate import (
+        KnowledgeSourceLocateEntry,
+        KnowledgeSourceLocateHolder,
+        KnowledgeSourceLocateMatch,
+        KnowledgeSourceLocateOutput,
+        KnowledgeSourceLocateUnrecognised,
+    )
+    from server.observability.event_args import project_result
+
+    held = KnowledgeSourceLocateHolder(entry_id="sx_1", created_at="2026-03-04", whole=True)
+    answer = KnowledgeSourceLocateOutput(
+        entries=[
+            KnowledgeSourceLocateEntry(
+                entry="https://example.com/a",
+                matches=[
+                    KnowledgeSourceLocateMatch(state="indexed", address="notion:a"),
+                    KnowledgeSourceLocateMatch(
+                        state="excluded", address="notion:b", reason="person", holders=[held]
+                    ),
+                    KnowledgeSourceLocateMatch(source="drive", listing_state="fresh"),
+                ],
+            ),
+            KnowledgeSourceLocateEntry(
+                entry="https://example.com/b",
+                matches=[],
+                unrecognised=KnowledgeSourceLocateUnrecognised(
+                    message="link not recognised", kinds_not_reading=[]
+                ),
+            ),
+            KnowledgeSourceLocateEntry(
+                entry="notion:c", matches=[KnowledgeSourceLocateMatch(state="indexed")]
+            ),
+        ]
+    )
+    out = project_result(answer, op_name="knowledge.source.locate")
+    assert out["out_entries"] == "3"
+    assert out["out_states"] == "indexed=2,excluded=1,listing=1,unrecognised=1"
+    stored = json.dumps(out)
+    for trace in ("example.com", "notion:", "sx_1", "drive"):
+        assert trace not in stored, trace
+    assert "out_states" not in project_result(answer, op_name="knowledge.source.list")
 
 
 def test_another_ops_result_is_unchanged() -> None:
@@ -977,3 +1041,21 @@ def test_a_facet_search_names_its_counted_fields_and_never_the_values() -> None:
     }
     out = project_result(answer, op_name="knowledge.search")
     assert not any("facet" in key for key in out) and "billing" not in json.dumps(out)
+
+
+def test_an_answer_trail_reaches_the_row_bounded_where_it_is_noted() -> None:
+    bag = rw.RequestWork()
+    with rw.bind(bag):
+        rw.note_answer_trail({"out_support": "supported", "out_words": "12"})
+        assert request_work_columns(bag) == {"out_support": "supported", "out_words": "12"}
+        # A later note replaces the earlier one: the final check's trail is the row's.
+        rw.note_answer_trail({"out_support": "unsupported"})
+        assert request_work_columns(bag) == {"out_support": "unsupported"}
+        noted = {f"out_k{i:02d}": "v" * 40 for i in range(20)}
+        rw.note_answer_trail({"question": "free text", **noted})
+    out = request_work_columns(bag)
+    assert list(out) == [f"out_k{i:02d}" for i in range(8)]
+    assert set(out.values()) == {"v" * 32}
+    # Outside a request there is no bag to note on, and a bag with no trail adds no column.
+    contextvars.Context().run(rw.note_answer_trail, {"out_support": "supported"})
+    assert request_work_columns(rw.RequestWork()) == {}

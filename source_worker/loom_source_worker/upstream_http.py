@@ -27,11 +27,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import copy
 import ipaddress
 import json
 import math
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Final, Literal, Protocol
 from urllib.parse import unquote, urlencode
@@ -85,16 +84,37 @@ def loop_time() -> float:
     return asyncio.get_running_loop().time()
 
 
+@contextlib.contextmanager
+def reader_errors() -> Iterator[None]:
+    """Raise the failure of a call to an upstream as the `ReaderError` the turn reads:
+    `timeout` for a deadline or a wait that passed, or a name that did not resolve in
+    time, and `upstream_unavailable` for any other failure of the name or the
+    connection."""
+    try:
+        yield
+    except (TimeoutError, httpx.TimeoutException):
+        raise ReaderError("timeout") from None
+    except AddressResolutionError as error:
+        code: Literal["timeout", "upstream_unavailable"] = (
+            "timeout" if error.code == "timeout" else "upstream_unavailable"
+        )
+        raise ReaderError(code) from None
+    except (httpx.HTTPError, OSError):
+        raise ReaderError("upstream_unavailable") from None
+
+
 @dataclass(slots=True)
 class _Schedule:
     """The starts of the requests to one upstream, which every spacing shared from one
     keeps: the interval between two starts, the requests that may be in flight at once
-    (None for no bound), when the next may start, and how many starts were reserved."""
+    (None for no bound), when the next may start, how many starts were reserved, and
+    when the last request started."""
 
     interval_s: float
     flights: asyncio.Semaphore | None
     next: float = -math.inf
     reserved: int = 0
+    started: float = -math.inf
 
 
 class Spacing:
@@ -104,9 +124,11 @@ class Spacing:
     A request reserves its start before it waits, so the turns a service runs at once
     keep the one pace. The start of the request reserved last is read on `clock` once
     its wait is over, so the next one is counted from the start it had, never further
-    ahead of `clock` than `interval_s`. `share` answers a spacing on the same schedule
-    that counts its own starts alone (`paced_s`). A replay of a recording, which answers
-    each request at once, is spaced with no interval and no bound."""
+    ahead of `clock` than `interval_s`; a request whose wait ended less than `interval_s`
+    after the last start, as after one that woke late, waits out the rest. `share`
+    answers a spacing on the same schedule that counts its own starts alone (`paced_s`).
+    A replay of a recording, which answers each request at once, is spaced with no
+    interval and no bound."""
 
     def __init__(
         self,
@@ -129,8 +151,8 @@ class Spacing:
     def share(self) -> Spacing:
         """A spacing on this one's schedule that counts the starts it lets alone: one
         turn's, beside the other turns of one reader class."""
-        shared = copy.copy(self)
-        shared._started = 0
+        shared = Spacing(timeout_s=self.timeout_s, clock=self.clock, sleep=self.sleep)
+        shared._schedule = self._schedule
         return shared
 
     def paced_s(self) -> float:
@@ -169,9 +191,20 @@ class Spacing:
         if start > now:
             await self.sleep(start - now)
             now = self.clock()
-            if schedule.reserved == reserved:
-                # No request reserved a later start meanwhile.
-                schedule.next = now + schedule.interval_s
+        # A clock that moved past the start reserved can read the last start too close:
+        # the request before this one woke late.
+        while now >= start and (rest := schedule.started + schedule.interval_s - now) > 0:
+            if now + rest >= deadline:
+                if schedule.reserved == reserved:
+                    # The start this request reserved goes back to the schedule.
+                    schedule.next = schedule.started + schedule.interval_s
+                raise StepSpent(rest, self.timeout_s)
+            await self.sleep(rest)
+            now = self.clock()
+        if schedule.reserved == reserved:
+            # No request reserved a later start meanwhile.
+            schedule.next = now + schedule.interval_s
+        schedule.started = now
         self._started += 1
         return min(deadline, now + self.timeout_s)
 
@@ -358,7 +391,7 @@ class PinnedOrigin:
         elif form is not None:
             body = urlencode(form).encode()
             sent["content-type"] = "application/x-www-form-urlencoded"
-        try:
+        with reader_errors():
             async with asyncio.timeout_at(deadline), self._one:
                 if self._asked:
                     await self._sleep(self._delay_s)
@@ -380,15 +413,6 @@ class PinnedOrigin:
                 return await self._send(
                     method, path, sent, body, limit, deadline, media_types, every_status, feed
                 )
-        except (TimeoutError, httpx.TimeoutException):
-            raise ReaderError("timeout") from None
-        except AddressResolutionError as error:
-            code: Literal["timeout", "upstream_unavailable"] = (
-                "timeout" if error.code == "timeout" else "upstream_unavailable"
-            )
-            raise ReaderError(code) from None
-        except (httpx.HTTPError, OSError):
-            raise ReaderError("upstream_unavailable") from None
 
     async def _pin(self) -> httpx.URL:
         """The origin at the one address this turn asks."""
@@ -414,7 +438,7 @@ class PinnedOrigin:
         feed: Callable[[bytes], bool] | None,
     ) -> Answer:
         # Each wait of the transport ends by the call's deadline too.
-        left = max(deadline - asyncio.get_running_loop().time(), 0.001)
+        left = max(deadline - loop_time(), 0.001)
         # Assigned, each replaces a caller's header of that name in any spelling.
         headers["host"] = self._url.netloc.decode("ascii")
         headers["user-agent"] = AGENT

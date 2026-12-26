@@ -682,7 +682,12 @@ For each source, under its turn lease:
    would leave ClickHouse no live row of the thread. Each visit runs the owed purges
    first, in calls of the same bound, once no delivery of the head is owed and no hold
    covers the thread; one whose document is gone, or whose head is below its revision
-   (the write never committed), is settled with nothing purged. A thread whose purge is
+   (the write never committed), is settled with nothing purged. Under the Postgres
+   authority, before a visit purges or settles any of them, it asks, in the read a list
+   delete uses, whether an address it would settle with nothing purged has a head above
+   the row it read, or a head and no row; with one the source's pass fails with 409
+   (`HeadMoved`), no purge of the visit runs and every one stays owed ([storage
+   authority](storage-authority.md#knowledge-documents)). A thread whose purge is
    still owed is not rewritten again until it ran, and while more than 1,000 purges are
    owed (`OWED_MAX`) the leg rewrites nothing until fewer are. The sync owes the purge
    of each thread it writes without a stored version's older messages in the same key,
@@ -1194,18 +1199,19 @@ the series the same way, but reads them from one listing of the account's active
 (`GET /users`, `recording.list_users`) when a slice opens, with the excluded people left
 out as the walk leaves them: a listed person is visible with no lookup. Each page of the
 listing waits its turn on the credential's pace as any other request does. The listing
-reads up to one person past `knowledge_recording_account_max_users`, as the turn's does,
-so an account within the bound is read whole, and no more pages than half of the slice's
-time left reads (`LISTING_SHARE`), so a slice keeps as long again to ask about its
-transcripts and never spends its time on a listing it cannot finish. An account with more
-people than either is read from its first page alone. A listing read whole serves the
-lane's later slices in that pass, which share the credential and so the account. A
-transcript of a person the listing does not name (one who left the account, an excluded
-one, or one past the bound or past what the slice could list) is judged by its meeting
-id, as above. A listing read whole that names no one fails the check as above; with one
-read in part, every transcript is then judged by its meeting id. A 429 or a server error
-on it ends the slice as for an instance listing, and a 401 or a 403 (a credential without
-the users scope) fails the check as a refused credential does.
+reads up to one person past the lower of two limits: the people of the pages that half of
+the slice's time left can read at that pace (`LISTING_SHARE`), so a slice keeps as long
+again to ask about its transcripts and never spends its time on a listing it cannot
+finish, and `knowledge_recording_account_max_users`, as the turn's listing reads. An
+account within both limits is read whole, and one with more people than either is read
+from its first page alone. A listing read whole serves the lane's later slices in that
+pass, which share the credential and so the account. A transcript of a person the listing
+does not name (one who left the account, an excluded one, or one past the bound or past
+what the slice could list) is judged by its meeting id, as above. A listing read whole
+that names no one fails the check as above; with one read in part, every transcript is
+then judged by its meeting id. A 429 or a server error on it ends the slice as for an
+instance listing, and a 401 or a 403 (a credential without the users scope) fails the
+check as a refused credential does.
 
 #### A recording in Zoom's trash
 

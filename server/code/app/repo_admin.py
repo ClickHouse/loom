@@ -859,6 +859,8 @@ async def _add_extra_branches(
     """The other branches chosen at add time, each its own
     index sharing the mirror. Refusals are per branch and never undo the
     ones already registered."""
+    from server.identity.app.namespace import reaches_new_name
+
     also: list[dict[str, str]] = []
     skipped: list[dict[str, str]] = []
     for raw in input.branches:
@@ -870,6 +872,11 @@ async def _add_extra_branches(
             continue
         if not await _repo_room(input.org):
             skipped.append({"branch": branch, "reason": "the org's repository quota is reached"})
+            continue
+        namespace = reg.namespace_for(repo, branch, input.name)
+        # Before the remote job: the answer reads the token, not what is indexed.
+        if not await reaches_new_name(input.org, namespace):
+            skipped.append({"branch": branch, "reason": f"this token does not write {namespace}"})
             continue
         # The remote first: what is indexed here is told only to a caller who reads it.
         try:
@@ -884,7 +891,6 @@ async def _add_extra_branches(
         except ValueError as e:
             skipped.append({"branch": branch, "reason": str(e)})
             continue
-        namespace = reg.namespace_for(repo, branch, input.name)
         if _indexed(input.org, repo, git_remote, branch):
             # The namespace that holds it may be restricted: it is not named.
             skipped.append({"branch": branch, "reason": "already indexed here"})
@@ -1074,6 +1080,9 @@ async def _add_external(input: CodeRepoAddInput) -> CodeRepoAddOutput:
     namespace = explicit or reg.namespace_for(repo, branch, input.name)
     if reason := _refused_name(namespace):
         raise ValidationError(f"index_namespace: {reason}", code="BAD_NAMESPACE")
+    from server.identity.app.namespace import refuse_unreached_name
+
+    await refuse_unreached_name(input.org, namespace, current_caller()[0])
     await _require_repo_room(input.org)
     await _require_unindexed(input.org, repo, git_remote, branch)
     if await _namespace_taken(input.org, namespace):
@@ -1142,6 +1151,11 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
                 _HEAD_NAMES_NO_BRANCH if by_path else _NO_DEFAULT_BRANCH, code="BAD_BRANCH"
             )
     _require_branch_name(branch)
+    namespace = reg.namespace_for(repo, branch, input.name)
+    from server.identity.app.namespace import refuse_unreached_name
+
+    # Before the branch's remote read: a name outside the token's reach costs no job.
+    await refuse_unreached_name(input.org, namespace, current_caller()[0])
     classification = input.classification
     # code.repo.add never registers a restricted repository open: a maintainer approves each
     # reader. Nor one added by path: an open namespace admits every member of the org at
@@ -1160,7 +1174,6 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
         )
     except ValueError as e:
         raise ValidationError(str(e), code="REMOTE_REFUSED") from None
-    namespace = reg.namespace_for(repo, branch, input.name)
     await _require_unindexed(input.org, repo, git_remote, branch, by_path=by_path)
     if await _namespace_taken(input.org, namespace):
         raise ValidationError(
@@ -1838,6 +1851,9 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
     await _taken_from(input, src, current)
     namespace = reg.namespace_for(src.repo, branch, stem)
     from server.code.app.index.gitrepo import is_path_entry
+    from server.identity.app.namespace import refuse_unreached_name
+
+    await refuse_unreached_name(input.org, namespace, current_caller()[0])
 
     if by_path := is_path_entry(src):
         # Before the answer that the branch is indexed, which would name the index of

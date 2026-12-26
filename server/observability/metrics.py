@@ -35,6 +35,7 @@ Two design rules, both load-bearing:
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from itertools import product
 from typing import Any, Final, Literal, get_args
@@ -96,6 +97,7 @@ _extractor_matches: Any = None
 _entity_resolutions: Any = None
 _entity_suggestions: Any = None
 _label_summary_repaired: Any = None
+_entity_fetches: Any = None
 _instruction_plans: Any = None
 _suggestion_events: dict[str, Any] = {}
 _anchoring: Any = None
@@ -105,9 +107,11 @@ _anchor_marks_raised: Any = None
 _anchor_marks_cleared: Any = None
 _hidden_marked: Any = None
 _secrets: Any = None
+_unfurl_links: Any = None
 _hidden_reads: Any = None
 _hidden_spans_stale: Any = None
 _person_only_refusals: Any = None
+_mail_mailboxes_refused: Any = None
 _hidden_recheck: Any = None
 _stt_jobs: Any = None
 _stt_audio_seconds: Any = None
@@ -135,6 +139,7 @@ _catalog_requests: Any = None
 _source_pass_records: Any = None
 _source_hint_events: Any = None
 _source_hint_turns: Any = None
+_source_unread_items: Any = None
 _source_qualification: Any = None
 _source_clock_lag: Any = None
 _mode_advice: Any = None
@@ -143,6 +148,7 @@ _source_redactions: Any = None
 _source_profile_refused: Any = None
 _revalidation: Any = None
 _change_requests_written: Any = None
+_board_items: Any = None
 _decision_cascade: Any = None
 _turn_map_writes: Any = None
 _person_identified: Any = None
@@ -200,6 +206,11 @@ _assistant_turn_key_unchecked: Any = None
 _assistant_duplicate_turns: Any = None
 _assistant_wrap_ups: Any = None
 _assistant_recoverable: Any = None
+_answer_record_failures: Any = None
+_answer_support: Any = None
+_answer_feedback: Any = None
+_assistant_charts_dropped: Any = None
+_assistant_sink_withheld: Any = None
 _agents_provisioned: Any = None
 _delegation: Any = None
 _security_events: Any = None
@@ -714,8 +725,10 @@ def _init_document_instruments(meter: Any) -> None:
     _init_source_field_instruments(meter)
     _init_facet_instruments(meter)
     _init_revalidation_instruments(meter)
+    _init_board_instruments(meter)
     _init_hidden_text_instruments(meter)
     _init_screen_instruments(meter)
+    _init_unfurl_instruments(meter)
     _init_document_purge_instruments(meter)
     _init_rolling_instruments(meter)
     _init_unshare_instruments(meter)
@@ -860,6 +873,7 @@ def _init_catalog_instruments(meter: Any) -> None:
     mode advice."""
     global _catalog_lint_findings, _catalog_requests, _source_clock_lag, _source_qualification
     global _mode_advice, _source_pass_records, _source_hint_events, _source_hint_turns
+    global _source_unread_items
     _catalog_lint_findings = meter.create_counter(
         name="loom.catalog.lint.findings",
         description="Findings the source card lint made of a card write, by rule and action "
@@ -874,8 +888,12 @@ def _init_catalog_instruments(meter: Any) -> None:
     _source_pass_records = meter.create_counter(
         name="loom.source.pass_records",
         description="Records of document source passes, by result (written, waiting while "
-        "a replica runs an older build, failed, or unfolded: a lapsed worker turn whose "
-        "counts its claim could not fold into the listing)",
+        "a replica runs an older build, or failed; up to two per pass of a mirrored "
+        "source), and unfolded: one per failed fold of a lapsed worker turn into the "
+        "listing, whatever the source's record count; a fold whose write was not answered "
+        "may have landed, keeping the turn's counts in the listing with no pass recorded, "
+        "else a later claim can fold that turn again, and its counts are lost once the new "
+        "turn commits",
         unit="1",
     )
     _source_hint_events = meter.create_counter(
@@ -887,6 +905,12 @@ def _init_catalog_instruments(meter: Any) -> None:
     _source_hint_turns = meter.create_counter(
         name="loom.source.hint_turns",
         description="Sync requests a change notification recorded or made full",
+        unit="1",
+    )
+    _source_unread_items = meter.create_counter(
+        name="loom.source.unread_items",
+        description="Items the complete full listings of document sources saw and did not "
+        "read, by reason, added once a listing is recorded",
         unit="1",
     )
     _source_qualification = meter.create_counter(
@@ -972,6 +996,16 @@ def _init_revalidation_instruments(meter: Any) -> None:
     )
 
 
+def _init_board_instruments(meter: Any) -> None:
+    """The instrument of the board items a sync turn's board listing sees."""
+    global _board_items
+    _board_items = meter.create_counter(
+        name="loom.board.items",
+        description="Board items seen by a complete board listing, by state: member or withheld",
+        unit="1",
+    )
+
+
 def _init_document_purge_instruments(meter: Any) -> None:
     """The instrument of the purge of documents removed for privacy."""
     global _document_purge
@@ -1004,8 +1038,9 @@ def _init_entity_instruments(meter: Any) -> None:
     """Entity links resolved per served link, by `outcome` (exact, verified, suggested,
     tied, unresolved); and entity suggestions by the state they entered: `open` and
     `dropped` from the suggestion pass, `decided` when a decision on entity addresses
-    settles one, `reopened` when that decision's revoke opens it again."""
-    global _entity_resolutions, _entity_suggestions
+    settles one, `reopened` when that decision's revoke opens it again; and the reads of an
+    entity address by `outcome` (found, missing)."""
+    global _entity_resolutions, _entity_suggestions, _entity_fetches
     _entity_resolutions = meter.create_counter(
         name="loom.entity.resolution",
         description="Entity links resolved per served link, by outcome",
@@ -1017,6 +1052,11 @@ def _init_entity_instruments(meter: Any) -> None:
             "Entity suggestions by the state they entered: opened or dropped by the suggestion "
             "pass, decided by a decision on entity addresses, reopened by its revoke"
         ),
+        unit="1",
+    )
+    _entity_fetches = meter.create_counter(
+        name="loom.entity.fetch",
+        description="Reads of an entity address by knowledge.get, by outcome: found or missing",
         unit="1",
     )
 
@@ -1102,10 +1142,24 @@ def _init_screen_instruments(meter: Any) -> None:
     )
 
 
+def _init_unfurl_instruments(meter: Any) -> None:
+    """The instrument of unfurled links."""
+    global _unfurl_links
+    _unfurl_links = meter.create_counter(
+        name="loom.unfurl.links",
+        description="Links in source items' text a write met while its source unfurls links, "
+        "by outcome: fetched (quoted after the item), capability_url (it may carry a key: "
+        "never requested), not_allowlisted (its host is not on the source's list or the "
+        "outbound allowlist refuses it), over_limit (past the per-item limit) or failed "
+        "(not quoted)",
+        unit="1",
+    )
+
+
 def _init_hidden_text_instruments(meter: Any) -> None:
     """The instruments of text an original file hid, and of the acts only a person takes."""
     global _hidden_marked, _hidden_reads, _hidden_spans_stale, _person_only_refusals
-    global _hidden_recheck
+    global _hidden_recheck, _mail_mailboxes_refused
     _hidden_marked = meter.create_counter(
         name="loom.knowledge.hidden_passages_marked",
         description="Hidden passages document writes stored as an ingest, a source sync or an "
@@ -1126,6 +1180,12 @@ def _init_hidden_text_instruments(meter: Any) -> None:
     _person_only_refusals = meter.create_counter(
         name="loom.knowledge.person_only_refusals",
         description="Acts only a person may take refused, by act and why: agent or mcp",
+        unit="1",
+    )
+    _mail_mailboxes_refused = meter.create_counter(
+        name="loom.knowledge.mail_mailboxes_refused",
+        description="Mailboxes of mail sources a turn's claim withheld as refused by the "
+        "personal-mailbox guard, by rule, counted at each claim",
         unit="1",
     )
     _hidden_recheck = meter.create_counter(
@@ -1935,14 +1995,16 @@ def _init_live_instruments(meter: Any) -> None:
         ),
         unit="1",
     )
-    # Each document a knowledge.get with `fresh` served, by what its source said now.
-    # Beside `loom.live.verifies`, which counts the reads, it says how often an agent's
-    # stored copy had changed, and counts the documents no read was made for.
+    # Each document a knowledge.get with `fresh` served, by what its source said now, and
+    # each entity, by whether its live call answered. Beside `loom.live.verifies`, which
+    # counts the reads, it says how often an agent's stored copy had changed, and counts
+    # the documents and entities no read was made for.
     _fetch_fresh = meter.create_counter(
         name="loom.fetch.fresh_total",
         description=(
-            "Documents a knowledge.get with fresh served, by outcome: changed or unchanged,"
-            " the state of one no longer present upstream, or why the source was not read"
+            "Documents and entities a knowledge.get with fresh served, by outcome: changed or"
+            " unchanged, the state of one no longer present upstream, ok for an entity whose"
+            " live call answered, or why the source was not read"
         ),
         unit="1",
     )
@@ -1974,7 +2036,9 @@ def _init_assistant_instruments(meter: Any) -> None:
     """The native assistant's instruments."""
     global _assistant_refusals, _assistant_cost_status, _assistant_first_step
     global _assistant_turn_key_unchecked, _assistant_duplicate_turns
-    global _assistant_wrap_ups, _assistant_recoverable
+    global _assistant_wrap_ups, _assistant_recoverable, _answer_record_failures
+    global _answer_support, _answer_feedback, _assistant_charts_dropped
+    global _assistant_sink_withheld
     # Every error the assistant answers, on assistant.ask and on its chat route, before
     # its answer or inside its stream: a rise of one reason names what to fix (a bound,
     # a provider, a grant) without reading the ledger.
@@ -2039,6 +2103,52 @@ def _init_assistant_instruments(meter: Any) -> None:
         name="loom.assistant.recoverable",
         description=(
             "Native assistant tool calls refused as the model can correct, by the refusal's code"
+        ),
+        unit="1",
+    )
+    # An answer that streamed whole but left no record to label: no folded asker, a live
+    # replica below the record's migration, a timeout or a failed insert.
+    _answer_record_failures = meter.create_counter(
+        name="loom.answer.record_failures",
+        description="Finished assistant answers whose feedback record was not written",
+        unit="1",
+    )
+    # Every answer whose checks ran: the share that is unsupported or failed a citation or
+    # name check is what LoomAnswerQualityShift compares across a build or settings change.
+    _answer_support = meter.create_counter(
+        name="loom.answer.support",
+        description=(
+            "Assistant answers whose checks ran, by support grade, whether a citation or a"
+            " name failed its check, and whether the answer abstained"
+        ),
+        unit="{answer}",
+    )
+    _answer_feedback = meter.create_counter(
+        name="loom.answer.feedback",
+        description="Labels written on assistant answers, by label and labeler kind",
+        unit="{label}",
+    )
+    # Charts answers declared and left out, by why: a rise of one names the limit or the
+    # receipt rule answers keep running into.
+    _assistant_charts_dropped = meter.create_counter(
+        name="loom.assistant.charts_dropped",
+        description=(
+            "Charts native assistant answers declared and left out, by reason (unknown_receipt,"
+            " missing_column, non_numeric, too_many_points, too_many_series, too_many_charts"
+            " or rows_cut)"
+        ),
+        unit="1",
+    )
+    # Items of tool results withheld from an answer that goes beyond its asker, by the
+    # item's label, and results not read for its audience: a rise of one names what the
+    # audience's reads keep serving.
+    _assistant_sink_withheld = meter.create_counter(
+        name="loom.assistant.sink_withheld",
+        description=(
+            "Items of native assistant tool results withheld from an answer for an audience,"
+            " by audience label (restricted, group and user for a label that names one,"
+            " other for one this build does not know); no_echo counts a content result not"
+            " read for the audience, once"
         ),
         unit="1",
     )
@@ -2206,12 +2316,94 @@ def record_assistant_recoverable(code: str) -> None:
 
 
 @public_only
+def record_assistant_chart_dropped(reason: str) -> None:
+    """One tick of `loom.assistant.charts_dropped`; `reason` is a chart's `DropReason`,
+    which bounds the label. Never raises."""
+    if _assistant_charts_dropped is None:
+        return
+    try:
+        _assistant_charts_dropped.add(1, attributes={"reason": reason})
+    except Exception:  # noqa: BLE001 — a metric must not fail an answer
+        pass
+
+
+@public_only
+def record_assistant_sink_withheld(labels: Sequence[str]) -> None:
+    """One tick of `loom.assistant.sink_withheld` per entry of `labels`, by the entry: a
+    withheld item's bounded label (`sink.metric_label`), or `no_echo` for a whole result.
+    Never raises."""
+    if _assistant_sink_withheld is None:
+        return
+    try:
+        for label, n in Counter(labels).items():
+            _assistant_sink_withheld.add(n, attributes={"label": label})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
 def record_assistant_first_step(ms: int) -> None:
     """One reading of `loom.assistant.first_step_ms`. Never raises."""
     if _assistant_first_step is None:
         return
     try:
         _assistant_first_step.record(ms)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_answer_record_failure() -> None:
+    """One tick of `loom.answer.record_failures`. Never raises."""
+    if _answer_record_failures is None:
+        return
+    try:
+        _answer_record_failures.add(1)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+# The answer counters' closed attribute values; any other value counts as the fallback its
+# recorder names.
+_SUPPORT_GRADES = frozenset({"supported", "unsupported", "unchecked", "none"})
+_FEEDBACK_LABELS = frozenset({"correct", "partly_correct", "wrong", "unsure", "retracted"})
+_LABELER_KINDS = frozenset({"person", "automation"})
+
+
+@public_only
+def record_answer_support(*, grade: str, check_failed: bool, abstain: bool) -> None:
+    """One tick of `loom.answer.support` for an answer whose checks ran: its support
+    `grade` (`unchecked` for one outside the closed set), whether a citation or a name
+    failed its check, and whether it abstained. Never raises."""
+    if _answer_support is None:
+        return
+    try:
+        _answer_support.add(
+            1,
+            attributes={
+                "grade": grade if grade in _SUPPORT_GRADES else "unchecked",
+                "check_failed": "true" if check_failed else "false",
+                "abstain": "true" if abstain else "false",
+            },
+        )
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_answer_feedback(*, label: str, labeler_kind: str) -> None:
+    """One tick of `loom.answer.feedback` for a label written; a label or labeler kind
+    outside its closed set counts as `other`. Never raises."""
+    if _answer_feedback is None:
+        return
+    try:
+        _answer_feedback.add(
+            1,
+            attributes={
+                "label": label if label in _FEEDBACK_LABELS else "other",
+                "labeler_kind": labeler_kind if labeler_kind in _LABELER_KINDS else "other",
+            },
+        )
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -3139,8 +3331,9 @@ def record_live_verify(*, kind: str, outcome: str) -> None:
 def record_fetch_fresh(*, outcome: str) -> None:
     """One tick of `loom.fetch.fresh_total` for a document a `knowledge.get` with `fresh`
     served: `changed` or `unchanged` against its copy while present upstream, else its
-    state (`gone`, `moved`, `no_access`, `unknown`), or a `FreshUnavailableReason`. A
-    mirrored copy is private work, and is not counted. Never raises."""
+    state (`gone`, `moved`, `no_access`, `unknown`), or a `FreshUnavailableReason`; for an
+    entity, `ok` when its live call answered, or a `FreshUnavailableReason`. A mirrored
+    copy is private work, and is not counted. Never raises."""
     if _fetch_fresh is None:
         return
     try:
@@ -3316,6 +3509,18 @@ def record_entity_resolution(outcome: str, n: int = 1) -> None:
 
 
 @public_only
+def record_entity_fetch(outcome: str) -> None:
+    """One tick of `loom.entity.fetch` for a `knowledge.get` of an entity address: `found`
+    or `missing`. It carries no kind, so its series stay few. Never raises."""
+    if _entity_fetches is None:
+        return
+    try:
+        _entity_fetches.add(1, attributes={"outcome": str(outcome)[:16]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
 def record_entity_suggestions(state: str, n: int) -> None:
     """Count `n` entity suggestions that entered `state`: `open` or `dropped` by the
     suggestion pass, `decided` by a decision on entity addresses, `reopened` by its revoke.
@@ -3457,6 +3662,18 @@ def record_secrets(action: str, n: int = 1) -> None:
         pass
 
 
+@public_only
+def record_unfurl_links(outcome: str, n: int) -> None:
+    """Count `n` links an item write met with `outcome` while its source unfurls links;
+    nothing for 0. No host is a label. Never raises."""
+    if _unfurl_links is None or n <= 0:
+        return
+    try:
+        _unfurl_links.add(n, attributes={"outcome": str(outcome)[:24]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 def record_hidden_marked(reasons: Mapping[tuple[str, bool], int]) -> None:
     """Count the hidden passages one write stored as its caller marked them, by (reason,
     excluded)."""
@@ -3573,9 +3790,12 @@ def record_catalog_request(result: str) -> None:
 
 @public_only
 def record_source_pass_records(result: str, count: int) -> None:
-    """Add `count` records of document source passes. `result`: written, waiting,
-    failed, or unfolded (a lapsed worker turn whose fold failed, so the listing misses its
-    counts and no record is written). No org, namespace or source. Never raises."""
+    """Add `count` records of document source passes. `result`: written, waiting or
+    failed, one per record; or unfolded, one per failed fold of a lapsed worker turn. A
+    fold whose write was not answered may have landed, keeping the turn's counts in the
+    listing with no record; otherwise a later claim can fold the turn again, and its counts
+    are lost and record never written once the new turn commits. No org, namespace or
+    source. Never raises."""
     try:
         if _source_pass_records is not None and count > 0:
             _source_pass_records.add(count, attributes={"result": result})
@@ -3600,6 +3820,19 @@ def record_source_hint_turn() -> None:
     try:
         if _source_hint_turns is not None:
             _source_hint_turns.add(1)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_source_unread(counts: Mapping[str, int]) -> None:
+    """Add the items one recorded listing did not read, by reason. No org, namespace or
+    source. Never raises."""
+    try:
+        if _source_unread_items is not None:
+            for reason, n in counts.items():
+                if n > 0:
+                    _source_unread_items.add(n, attributes={"reason": reason})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -3697,6 +3930,20 @@ def record_change_request_written() -> None:
     try:
         if _change_requests_written is not None:
             _change_requests_written.add(1)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+BOARD_ITEM_STATES = frozenset({"member", "withheld"})
+
+
+@public_only
+def record_board_items(state: str, n: int) -> None:
+    """Add `n` items a complete board listing saw in `state` (BOARD_ITEM_STATES), a
+    closed set: no board, source or org is a label. Never raises."""
+    try:
+        if _board_items is not None and n > 0 and state in BOARD_ITEM_STATES:
+            _board_items.add(n, attributes={"state": state})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -3883,6 +4130,18 @@ def record_person_only_refusal(*, act: str, why: str) -> None:
         return
     try:
         _person_only_refusals.add(1, attributes={"act": str(act)[:24], "why": str(why)[:8]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_mail_mailbox_refused(*, rule: str) -> None:
+    """One mailbox a claim withheld as refused by the personal-mailbox guard: an event of
+    the claim, so a mailbox refused for several passes counts once a pass. Which mailboxes
+    stand refused is the source's state, shown by `knowledge.source.inspect`."""
+    if _mail_mailboxes_refused is None:
+        return
+    try:
+        _mail_mailboxes_refused.add(1, attributes={"rule": str(rule)[:32]})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

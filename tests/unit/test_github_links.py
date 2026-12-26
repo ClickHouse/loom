@@ -128,7 +128,7 @@ def test_a_closed_issue_keeps_its_own_repository() -> None:
         _ref("acme/api", 0),  # no number
         {"number": 9},  # no repository
     ]
-    node = _pull_node(closingIssuesReferences={"totalCount": 5, "nodes": closing})
+    node = _pull_node(closingIssuesReferences={"nodes": closing})
     d = github_pulls.detail_of(node)
     assert d.closes == (ISSUE, "github://globex/web/issues/3")
     assert github_pulls.change_facts(d, commits_max=250) == {github.CLOSES_KEY: list(d.closes)}
@@ -568,6 +568,25 @@ async def test_a_derive_links_a_pull_request_to_the_issue_it_closes_from_both_si
     commit = github.commit_address(REPO, MERGE)
     assert ("extractor:repos/commit_references@1", "references", commit) in links.live(ISSUE)
     assert links.live_alias_reasons(PULL)[commit] == AliasReason.EXTERNAL_KEY.value
+
+
+async def test_a_pull_request_naming_its_own_commit_stores_no_link_to_itself(
+    links: Store, gate: Gate
+) -> None:
+    """Fails when a merged pull request's text, whose head line names its merge commit,
+    stores a `references` link from the pull request to the commit its own alias names it
+    by: a link from the item to itself."""
+    _register(links)
+    gate[github.GITHUB_LINKS_MIGRATION] = True
+    content = f"Merge commit: {MERGE}\n\nReverts {FIRST}."
+    await item_links_write.on_wave(
+        [stored(_copy(PULL, content=content, **{github.COMMITS_KEY: [MERGE]}))]
+    )
+    own, other = github.commit_address(REPO, MERGE), github.commit_address(REPO, FIRST)
+    assert [to for _, relation, to in links.live(PULL) if relation == "references"] == [other]
+    assert links.live_alias_reasons(PULL)[own] == AliasReason.EXTERNAL_KEY.value
+    record = links.record(PULL)
+    assert record is not None and record["counts"].get("self_link") == 1
 
 
 async def test_naming_the_shipped_closing_extractor_keeps_the_closing_links_strong(

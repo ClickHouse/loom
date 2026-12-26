@@ -258,3 +258,92 @@ describe("Overview's Last hint", () => {
     }
   });
 });
+
+const LIMITS = { per_item: 3, timeout_s: 10, max_chars: 10000 };
+const UNFURL = {
+  hosts: ["docs.example.com", "wiki.example.com"],
+  per_item: 2,
+  timeout_s: 10,
+  max_chars: 10000,
+  key_pattern_count: 1,
+  limits: LIMITS,
+  readable: true,
+  active: true,
+};
+
+function withUnfurl(detail: KnowledgeSourceDetail, onEditUnfurl?: () => void) {
+  return (
+    <main>
+      <Overview
+        org="acme"
+        namespace={ROLE_NAMESPACE}
+        detail={detail}
+        view={detailView(detail, "namespace")}
+        version={0}
+        onEditUnfurl={onEditUnfurl}
+      />
+    </main>
+  );
+}
+
+/** The unfurl row's value: the <dd> after its label. */
+const unfurlRow = () => screen.getByText("Unfurl links").nextElementSibling;
+
+describe("the Overview's unfurl row", () => {
+  // Fails when a reader of a source that takes the option misses its hosts, the limits in
+  // force, the last sync's counts or when a change applies, or Edit… shows without the
+  // administrator's handler.
+  it("shows every reader the hosts, the limits in force and the last sync's counts", async () => {
+    const onEditUnfurl = vi.fn();
+    const detail = {
+      ...DETAIL,
+      unfurl: UNFURL,
+      sync: { ...DETAIL.sync, unfurl: { fetched: 4, capability_url: 1, not_allowlisted: 2 } },
+    };
+    const { baseElement, unmount } = render(withUnfurl(detail, onEditUnfurl));
+    await screen.findByText(/^Content:/, {}, { timeout: 5000 });
+    expect(
+      screen.getByText("docs.example.com, wiki.example.com · 2 links per item, 10 s, 10,000 characters per page"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Last sync: 4 fetched, 1 skipped (capability URL), 2 not on the list")).toBeInTheDocument();
+    expect(screen.getByText(/^Applies to each item the next time it changes/)).toBeInTheDocument();
+    expect(await axeViolations(baseElement)).toEqual([]);
+    await userEvent.click(screen.getByRole("button", { name: "Edit unfurl links" }));
+    expect(onEditUnfurl).toHaveBeenCalledTimes(1);
+    unmount();
+    render(withUnfurl(detail));
+    await screen.findByText(/^Content:/, {}, { timeout: 5000 });
+    expect(screen.queryByRole("button", { name: "Edit unfurl links" })).toBeNull();
+  });
+
+  // Fails when a source with no option, an option whose per-item limit is 0, or one the
+  // server cannot read reads as unfurling.
+  it("says when nothing is unfurled", async () => {
+    const { rerender } = render(withUnfurl(DETAIL));
+    await screen.findByText(/^Content:/, {}, { timeout: 5000 });
+    expect(unfurlRow()).toHaveTextContent(/^Off(Applies|$)/);
+    rerender(withUnfurl({ ...DETAIL, unfurl: { ...UNFURL, per_item: 0, active: false } }));
+    expect(screen.getByText("Off (per-item limit 0): docs.example.com, wiki.example.com")).toBeInTheDocument();
+    rerender(withUnfurl({ ...DETAIL, unfurl: { ...UNFURL, hosts: [], readable: false, active: false } }));
+    expect(screen.getByText(/^The unfurl setting cannot be read; nothing is unfurled\./)).toBeInTheDocument();
+  });
+
+  // Fails when an assigned source, whose worker writes its items one by one, shows no line
+  // where its counts are, or a source whose copies live elsewhere shows the row at all.
+  it("says an assigned source counts per document, and shows no row on a mirrored source", async () => {
+    const assigned = {
+      ...DETAIL,
+      kind: "mcp",
+      credential_mode: "worker",
+      worker_subject: "svc:reader",
+      managed_by: "user:ann",
+      unfurl: UNFURL,
+    };
+    const { rerender } = render(withUnfurl(assigned));
+    expect(screen.getByText(/^Counts are kept per document for this source/)).toBeInTheDocument();
+    rerender(withUnfurl({ ...DETAIL, credential_mode: "connected", access: "mirrored", unfurl: UNFURL }, vi.fn()));
+    await screen.findByText(/^Content:/, {}, { timeout: 5000 });
+    expect(screen.queryByText("Unfurl links")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Edit unfurl links" })).toBeNull();
+  });
+});

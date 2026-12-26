@@ -1333,7 +1333,13 @@ async def _record_waits(
     org: str, scope_type: str, scope: str | Sequence[str], row: RequestRow
 ) -> int:
     stored = str(row.get("scope_type") or scope_type)
-    return await record_held_waits(org, stored, scope, erasure_id=str(row.get("id") or ""))
+    return await record_held_waits(
+        org,
+        stored,
+        scope,
+        erasure_id=str(row.get("id") or ""),
+        reference=str(row.get("reference") or ""),
+    )
 
 
 async def _saga_namespace(

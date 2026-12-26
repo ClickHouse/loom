@@ -219,6 +219,10 @@ class Controls:
     # An assigned source's first-run backfill window: how many days before the source was
     # added an item with no stored copy is still read; None reads every item.
     backfill_days: int | None = None
+    # The source's unfurl option as stored (`server.knowledge.domain.unfurl.StoredUnfurl`),
+    # '' for off: carried as it is, never decoded here, so a value this build cannot read
+    # unfurls nothing and blocks nothing else.
+    unfurl_json: str = ""
 
     def cutoff(self, now: datetime) -> datetime | None:
         """Item times strictly before it are past retention; None without retention."""
@@ -235,15 +239,18 @@ class Controls:
         floors = [f for f in (self.cutoff(now), self.item_floor(anchor)) if f is not None]
         return max(floors, default=None)
 
-    def keeps_out(self, at: datetime, *, held: bool, anchor: datetime, now: datetime) -> bool:
-        """Whether an upload of item time `at` stores nothing: `at` is past retention, or
-        before the first-run window with no copy stored (`held` false). Backfill never
-        deletes a copy; a held copy past retention is the governance pass's."""
+    def past_retention(self, at: datetime, now: datetime) -> bool:
+        """Whether item time `at` is past retention: an upload of it stores nothing, and a
+        held copy of it is the governance pass's."""
         cut = self.cutoff(now)
-        if cut is not None and at < cut:
-            return True
+        return cut is not None and at < cut
+
+    def before_window(self, at: datetime, anchor: datetime) -> bool:
+        """Whether item time `at` is before the first-run window that counts back from
+        `anchor`: an upload of it stores nothing unless a copy is stored, since backfill
+        never deletes a copy."""
         floor = self.item_floor(anchor)
-        return floor is not None and at < floor and not held
+        return floor is not None and at < floor
 
     def in_scope(self, kind: str, item_type: str) -> bool:
         """An empty item type (a Drive file not fetched yet) is in scope only under `all`."""
@@ -339,6 +346,7 @@ def decode_controls(row: Mapping[str, Any], *, kind: str, source_id: str) -> Sto
         authors,
         bot_threads,
         backfill,
+        str(row.get("unfurl_json") or ""),
     )
     return StoredControls(controls, raw, version)
 

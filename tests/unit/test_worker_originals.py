@@ -3,8 +3,10 @@
 put with no upload asks whether the bytes are needed; with one, a document is extracted
 and stored with the file as its original, an audio file is queued as a source media job
 of kind `table`, and a transcript is converted, suppressed and relabelled as a sync's
-is. Then the job's adapter (`media_sources.TableMedia`) and the claim upload route. The
-registry, the lease table and the documents are the worker ops' in memory."""
+is. On a source with an unfurl option each copy quotes the pages its links point to,
+the passages a file hid left alone. Then the job's adapter (`media_sources.TableMedia`)
+and the claim upload route. The registry, the lease table and the documents are the
+worker ops' in memory."""
 
 from __future__ import annotations
 
@@ -49,6 +51,7 @@ from server.knowledge.app import (
     ingest_jobs,
     item_links_write,
     media_sources,
+    suppression,
     upload_routes,
     worker_originals,
     writes,
@@ -89,6 +92,8 @@ from tests.unit.test_source_worker_ops import library as library  # the fixture
 from tests.unit.test_source_worker_ops import world as world  # the fixture
 from tests.unit.test_source_worker_put_controls import _assigned, _at
 from tests.unit.test_source_worker_put_controls import controls as controls  # the fixture
+from tests.unit.test_worker_unfurl_writes import PAGE, PAGE_URL, _sections
+from tests.unit.test_worker_unfurl_writes import pages as pages  # the fixture
 
 PDF = b"%PDF-1.7 tide tables of the harbour"
 AUDIO = b"ID3 a recording of the weekly planning call"
@@ -526,6 +531,43 @@ def test_an_original_past_retention_is_unchanged_before_its_upload(
     assert ops._put(claim, _original(modified_at=_at(20))).status == "upload_required"
 
 
+def test_an_original_before_the_window_is_unchanged_unless_the_source_holds_its_copy(
+    world: ops._World,
+    library: ops._Library,
+    files: _Files,
+    controls: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an original's put skips the source's first-run window a text put
+    answers, or keeps out one whose copy the source holds: its bytes would be asked for
+    and stored before the window, or a stored copy would never be written again. Fails too
+    when a put inside the window reads whether a copy is held."""
+    src = _assigned(world)
+    claim = ops._claim().claim
+    controls["now"] = Controls(src.source_id, backfill_days=10)
+    uri = assigned_uri(src.source_id, "page-1")
+    read: list[str] = []
+    holds_copy = turns.holds_copy
+
+    async def counted(src: domain.KnowledgeSource, home: str, at: str, moved_from: str) -> bool:
+        read.append(at)
+        return await holds_copy(src, home, at, moved_from)
+
+    monkeypatch.setattr(turns, "holds_copy", counted)
+    files.upload(PDF)
+    sent: tuple[dict[str, Any], ...] = ({}, {"upload_id": UPLOAD_ID})
+    for fields in sent:
+        out = ops._put(claim, _original(modified_at=_at(100), **fields))
+        assert (out.status, out.source_uri) == ("unchanged", uri)
+    assert (library.writes, files.extracted, read) == (0, [], [uri, uri])
+    read.clear()
+    assert ops._put(claim, _original(modified_at=_at(9))).status == "upload_required"
+    assert read == []
+    library.seed(src.source_id, "page-1")
+    assert ops._put(claim, _original(modified_at=_at(100))).status == "upload_required"
+    assert read == [uri]
+
+
 @pytest.mark.parametrize("case", ["no_extractor", "too_large"])
 def test_an_original_this_deployment_cannot_read_needs_no_upload(
     world: ops._World,
@@ -668,16 +710,16 @@ def kept_out(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[str]]:
     retired, and each document the turn's record admitted."""
     seen: dict[str, list[str]] = {"retired": [], "admitted": []}
 
-    async def held(turn: Any, address: str, uri: str, title: str, text: str) -> bool:
-        if "Ana Ruiz" not in title + text:
-            return False
-        seen["retired"].append(uri)
-        return True
+    async def held(turn: Any, address: str, uri: str, title: str, text: str) -> turns.KeepOut:
+        held = "Ana Ruiz" in title + text
+        if held:
+            seen["retired"].append(uri)
+        return turns.KeepOut(held, suppression.Suppressor.of(turn.src.org, []))
 
     async def admitted(turn: Any, uri: str) -> None:
         seen["admitted"].append(uri)
 
-    monkeypatch.setattr(turns, "kept_out", held)
+    monkeypatch.setattr(turns, "keep_out", held)
     monkeypatch.setattr(turns, "admitted", admitted)
     return seen
 
@@ -852,6 +894,85 @@ def test_a_new_title_under_a_stricter_policy_keeps_a_transcript_s_turns(
     assert again is not None and len(again.turns) == len(first.turns) == 2
     said = [content[t.char_start : t.char_end] for t in again.turns]
     assert "We ship the export on Friday" in said[0] and screen.mask("cloud_key") in said[1]
+
+
+# -- quoted pages ------------------------------------------------------------------------
+
+LINKED = f"{EXTRACTED} The tables for every quay live at {PAGE_URL}."
+
+
+def test_an_original_quotes_the_page_it_links_and_never_one_its_file_hid(
+    world: ops._World, library: ops._Library, files: _Files, pages: dict[str, Any]
+) -> None:
+    """Fails when a document original's copy, on a source with an unfurl option, does not
+    quote the page its text links after the text, loses its original or takes its
+    description from the page, when a link inside a passage the file hid is requested, or
+    when the same bytes asked again fetch the page again."""
+    src = world.assign()
+    claim = ops._claim().claim
+    uri = assigned_uri(src.source_id, "page-1")
+    vanish = {"hidden_text": {"reason": "vanish", "place": "paragraph 1"}}
+    files.blocks = (
+        Block(id="b1", type="paragraph", text=f"Mail {PAGE_URL}/inbox first.", attrs=vanish),
+        Block(id="b2", type="paragraph", text=LINKED),
+    )
+    files.upload(PDF)
+    assert ops._put(claim, _original(upload_id=UPLOAD_ID)).status == "stored"
+    assert pages["asked"] == [PAGE_URL]
+    row = library.docs[uri]
+    sections = _sections(row)
+    assert [s.url for s in sections.sections] == [PAGE_URL]
+    assert sections.item_text(row["content"]).endswith(LINKED)
+    assert row["content"].endswith(f"> {PAGE}")
+    assert (row["description"], row["blob_path"]) == (LINKED, _sha(PDF))
+    writes = library.writes
+    assert ops._put(claim, _original()).status == "unchanged"
+    assert (pages["asked"], library.writes) == ([PAGE_URL], writes)
+
+
+def test_a_new_title_quotes_the_copy_s_links_again_after_its_own_text(
+    world: ops._World, library: ops._Library, files: _Files, pages: dict[str, Any]
+) -> None:
+    """Fails when an original's copy that quotes a page, written again under a new title,
+    sends the page it stored as its own text, so the page's words become the item's,
+    instead of quoting its links again after its own text, with no extraction."""
+    src = world.assign()
+    claim = ops._claim().claim
+    uri = assigned_uri(src.source_id, "page-1")
+    files.blocks = (Block(id="b1", type="paragraph", text=LINKED),)
+    files.upload(PDF)
+    assert ops._put(claim, _original(upload_id=UPLOAD_ID)).status == "stored"
+    pages["text"] = "Spring tides run higher at every quay."
+    assert ops._put(claim, _original(title="Tide tables, spring")).status == "stored"
+    row = library.docs[uri]
+    sections = _sections(row)
+    assert sections.item_text(row["content"]) == LINKED
+    assert [s.url for s in sections.sections] == [PAGE_URL] and PAGE not in row["content"]
+    assert row["content"].endswith("> Spring tides run higher at every quay.")
+    assert pages["asked"] == [PAGE_URL] * 2 and len(files.extracted) == 1
+
+
+def test_a_transcript_quotes_the_page_a_turn_links_after_its_turns(
+    world: ops._World, library: ops._Library, speakers: dict[str, Any], pages: dict[str, Any]
+) -> None:
+    """Fails when a transcript's copy, on a source with an unfurl option, does not quote
+    the page one of its turns links after the turns, or when its turn map reaches into
+    the page."""
+    src = world.assign()
+    _open(world)
+    sent = _transcript()
+    doc = json.loads(sent["payload"])
+    doc["turns"][1]["text"] = f"{DEMO}, the agenda is at {PAGE_URL}"
+    payload = json.dumps(doc)
+    sent |= {"payload": payload, "text_sha256": _sha(payload.encode())}
+    assert ops._put(ops._claim().claim, sent).status == "stored"
+    assert pages["asked"] == [PAGE_URL]
+    row = library.docs[assigned_uri(src.source_id, "page-1")]
+    own = _sections(row).item_text(row["content"])
+    assert row["content"].endswith(f"> {PAGE}")
+    [turn_map] = speakers["maps"]
+    said = [row["content"][t.char_start : t.char_end] for t in turn_map.turns]
+    assert PAGE_URL in said[1] and turn_map.turns[-1].char_end <= len(own)
 
 
 @pytest.mark.parametrize(
@@ -1433,9 +1554,10 @@ def _diarized_turns() -> list[dict[str, Any]]:
     ]
 
 
-def _diarized() -> Any:
-    """What a transcriber answers: two labelled speakers and no name."""
-    read = parse_transcript_json(json.dumps({"turns": _diarized_turns()}).encode())
+def _diarized(said: list[dict[str, Any]] | None = None) -> Any:
+    """What a transcriber answers: two labelled speakers and no name, saying `said`, by
+    default `_diarized_turns`."""
+    read = parse_transcript_json(json.dumps({"turns": said or _diarized_turns()}).encode())
 
     async def transcript() -> Any:
         return read
@@ -1493,12 +1615,14 @@ def table(
     return world.assign()
 
 
-def _write_table(src: domain.KnowledgeSource, job: dict[str, Any]) -> str:
+def _write_table(
+    src: domain.KnowledgeSource, job: dict[str, Any], said: list[dict[str, Any]] | None = None
+) -> str:
     ref = dataclasses.replace(_ref(), source_id=src.source_id, address=_address(src))
     coverage = media.coverage_of(8.0, ())
     return asyncio.run(
         media_sources._write_original(
-            src, ref, _diarized(), BY, coverage, job, contextlib.nullcontext
+            src, ref, _diarized(said), BY, coverage, job, contextlib.nullcontext
         )
     )
 
@@ -1538,6 +1662,21 @@ def test_a_recording_s_participant_on_the_opt_out_list_is_left_out_of_its_map(
     assert [p.email for p in turn_map.participants] == [BEN]
     row = library.docs[_address(table)]
     assert "Ana Ruiz" not in row["content"] and EMAIL not in row["content"]
+
+
+def test_a_recording_s_copy_quotes_the_page_a_turn_links_as_a_transcript_put_s_does(
+    table: domain.KnowledgeSource, library: ops._Library, pages: dict[str, Any]
+) -> None:
+    """Fails when the transcript a `table` job writes as a worker original's copy, on a
+    source with an unfurl option, does not quote the page one of its turns links after
+    the turns, as the copy a transcript put writes does."""
+    first, second = _diarized_turns()
+    said = [first, {**second, "text": f"{DEMO}, the agenda is at {PAGE_URL}"}]
+    assert _write_table(table, _table_job(table), said) == "written"
+    assert pages["asked"] == [PAGE_URL]
+    row = library.docs[_address(table)]
+    assert [s.url for s in _sections(row).sections] == [PAGE_URL]
+    assert row["content"].endswith(f"> {PAGE}")
 
 
 def test_a_recording_s_copy_another_writer_holds_is_refused_and_one_past_the_cap_waits(

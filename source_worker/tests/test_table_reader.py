@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import gzip
+import hashlib
 import ipaddress
 import json
 import logging
@@ -14,6 +15,7 @@ from collections.abc import Sequence
 from functools import partial
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 import pytest
@@ -23,8 +25,16 @@ from loom_source_worker.loom_client import DOCUMENT_TURNS, HttpLoom, LoomOps
 from loom_source_worker.readers import table as table_reader
 from loom_source_worker.readers.table import TableSource, kept_tags
 from loom_source_worker.service_backend import Profile, ServiceBackend, parse_profile
-from loom_source_worker.sync import PUT_BATCH, SyncLimits, TurnReport, run_turn
-from loom_source_worker.sync_types import ConfirmsAbsence, Page, ReaderError, SourceReader
+from loom_source_worker.sync import COMMIT_RESERVE_S, PUT_BATCH, SyncLimits, TurnReport, run_turn
+from loom_source_worker.sync_types import (
+    ORIGINAL_MIN_BYTES_PER_S,
+    ORIGINAL_RESERVE_S,
+    ConfirmsAbsence,
+    Page,
+    ReaderError,
+    SourceReader,
+)
+from object_fakes import KEY_ID, SECRET, Bucket, credential, objects_block
 from table_fakes import (
     BINDING,
     ORIGIN,
@@ -36,6 +46,8 @@ from table_fakes import (
     Table,
     described,
     document,
+    object_document,
+    object_profile,
     profile,
     secret,
 )
@@ -103,6 +115,10 @@ class _Held(Loom):
         self.copies: dict[str, str] = {}
         self.checkpoint = ""
         self.retired: list[str] = []
+        # What a put answers in place of the scripted answer, by document id: one that
+        # names no upload, and one that names an upload.
+        self.probe_answers: dict[str, str] = {}
+        self.upload_answers: dict[str, str] = {}
 
     async def claim(
         self, readers: list[str], digests: list[str], kinds: Sequence[str] = DOCUMENT_TURNS
@@ -124,9 +140,15 @@ class _Held(Loom):
         ]
         return {"items": items, "next": ""}
 
-    async def put(self, arguments: dict[str, Any]) -> dict[str, Any]:
-        answer = await super().put(arguments)
-        self.copies[arguments["document_id"]] = arguments["revision"]
+    async def put(
+        self, arguments: dict[str, Any], *, timeout_s: float | None = None
+    ) -> dict[str, Any]:
+        answer = await super().put(arguments, timeout_s=timeout_s)
+        answers = self.upload_answers if "upload_id" in arguments else self.probe_answers
+        if arguments["document_id"] in answers:
+            return {"status": answers[arguments["document_id"]]}
+        if answer["status"] == "stored":
+            self.copies[arguments["document_id"]] = arguments["revision"]
         return answer
 
     async def commit(self, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -138,12 +160,21 @@ class _Held(Loom):
 
 
 async def _turn(
-    loom: _Held, table: Table, held: Profile, *, http: bool = False, **limits: int
+    loom: _Held,
+    table: Table,
+    held: Profile,
+    *,
+    http: bool = False,
+    store: Bucket | None = None,
+    **limits: int,
 ) -> TurnReport:
     """One turn of the engine over the reader class the backend builds for `held`. With
     `http`, its ops reach `loom` through the worker's HTTP client, which writes each as
-    the JSON it sends the server."""
-    backend = ServiceBackend([held], {"table": table.source})
+    the JSON it sends the server. `store` holds a manifest's objects."""
+    objects: dict[str, Any] = {}
+    if store is not None:
+        objects = {"object_transport": store, "object_resolve": store.resolve}
+    backend = ServiceBackend([held], {"table": partial(table.source, **objects)})
     loom.digest = held.digest
     ops: LoomOps = loom
     if http:
@@ -639,10 +670,13 @@ async def test_a_private_row_is_listed_as_gone_unless_the_profile_allows_it(
     assert listed == ["row-4", "row-3", "row-2", "row-1"]
 
 
-async def _retired_after(password: Path, mark: str) -> None:
-    """Two turns over three rows; between them `row-2` gets `mark` and a new time."""
+async def _retired_after(password: Path, mark: str, mode: str) -> None:
+    """Two turns over three rows of a `mode` table; between them `row-2` gets `mark` and
+    a new time. Then a fresh reader's read by key and removal check of a row that gets
+    the mark after its listing."""
     rows = _rows(3)
-    table, loom, held = Table(rows), _Held(), profile(password, "deleted", "private")
+    held = profile(password, "deleted", "private", deletion_mode=mode)
+    table, loom = Table(rows), _Held()
     await _turn(loom, table, held)
     assert sorted(loom.copies) == ["row-1", "row-2", "row-3"]
 
@@ -652,6 +686,9 @@ async def _retired_after(password: Path, mark: str) -> None:
     loom.full = False
     report = await _turn(loom, table, held)
     assert (loom.retired, report.retired) == (["row-2"], 1)
+    # The copy went by its row's mark, not by its absence from a listing.
+    seen = [seen for commit in loom.sent("commit") for seen in commit["observations"]]
+    assert [(one["document_id"], one["kind"]) for one in seen] == [("row-2", "gone")]
     assert (report.counts["failed"], report.counts["uploaded"], report.error) == (0, 0, "")
     # The marked row was not read.
     assert table.of("body") == []
@@ -673,16 +710,20 @@ async def _retired_after(password: Path, mark: str) -> None:
     assert await reader.removed("row-2", deadline=_soon()) == "unknown"
 
 
-async def test_a_row_turned_private_retires_its_copy(password: Path) -> None:
+@pytest.mark.parametrize("mode", ["snapshot", "column"])
+async def test_a_row_turned_private_retires_its_copy(password: Path, mode: str) -> None:
     """Fails when the copy of a row that was marked private stays, when the row is
-    read again, or when the turn counts it as a failure."""
-    await _retired_after(password, "private")
+    read again, when the turn counts it as a failure, or when a read by key or the
+    removal check does not answer the row gone, under either deletion mode."""
+    await _retired_after(password, "private", mode)
 
 
-async def test_a_deleted_row_is_gone(password: Path) -> None:
+@pytest.mark.parametrize("mode", ["snapshot", "column"])
+async def test_a_deleted_row_is_gone(password: Path, mode: str) -> None:
     """Fails when the copy of a row that was marked deleted stays, when the row is
-    read, or when a row that is merely absent by key is reported gone."""
-    await _retired_after(password, "deleted")
+    read, or when a row that is merely absent by key is reported gone, under either
+    deletion mode."""
+    await _retired_after(password, "deleted", mode)
 
 
 async def test_the_body_read_repeats_the_container_predicate(password: Path) -> None:
@@ -1743,3 +1784,623 @@ async def test_v1_checkpoint_starts_a_walk(password: Path, checkpoint: str) -> N
     pages = await _pages(table.reader(profile(password)), checkpoint, full=False)
     assert table.kinds()[1] == "walk" and _cursors(table, "walk")[0] == _TOP
     assert _ids(pages) == ["row-3", "row-2", "row-1"] and pages[-1].complete
+
+
+_PDF = b"%PDF-1.7 the deck of the quarter"
+_AUDIO = b"ID3 two people talking about the plan"
+
+
+@pytest.fixture
+def key_file(tmp_path: Path) -> Path:
+    return credential(tmp_path / "objects.json")
+
+
+def _manifest(password: Path, key_file: Path, *optional: str, **keys: Any) -> Profile:
+    return object_profile(password, objects_block(key_file), *optional, **keys)
+
+
+def _object_row(row_id: str, at: int, key: str, data: bytes, **keys: Any) -> Row:
+    """A manifest row naming `data` at `key` in the store's bucket."""
+    return Row(
+        row_id,
+        at,
+        body=None,
+        title=keys.pop("title", f"Title of {row_id}"),
+        object_uri=keys.pop("object_uri", f"s3://team-recordings/{key}"),
+        media_type=keys.pop("media_type", "application/pdf"),
+        size_bytes=keys.pop("size_bytes", len(data)),
+        object_sha256=keys.pop("object_sha256", hashlib.sha256(data).hexdigest().upper()),
+        **keys,
+    )
+
+
+def _store(*objects: tuple[str, bytes]) -> Bucket:
+    store = Bucket()
+    for key, data in objects:
+        store.put(key, data)
+    return store
+
+
+def test_a_profile_of_objects_maps_its_object_columns_and_no_body(
+    password: Path, key_file: Path
+) -> None:
+    """Fails when a worker starts with a profile of objects that lacks its store or an
+    object column, keeps a body, a per-row format, links, facets or a field profile, or a
+    profile of text that names a store or an object column, or when the refusal names a
+    value."""
+    block = objects_block(key_file)
+    good = object_document(password, block)
+    TableSource(parse_profile(json.dumps(good).encode()))
+
+    def without(column: str) -> dict[str, Any]:
+        columns = {name: value for name, value in good["columns"].items() if name != column}
+        return {**good, "columns": columns}
+
+    wrong = [
+        {key: value for key, value in good.items() if key != "objects"},
+        *(
+            without(column)
+            for column in ("object_uri", "media_type", "size_bytes", "content_sha256")
+        ),
+        {**good, "columns": {**good["columns"], "body": "body"}},
+        {**good, "columns": {**good["columns"], "body_format": "body_format"}},
+        {**good, "columns": {**good["columns"], "links": "links"}},
+        {**good, "columns": {**good["columns"], "facets": "facets"}},
+        {**good, "fields": {"keep": ["title"]}},
+        document(password, objects=block),
+        document(password, "recording_link"),
+        {**document(password), "columns": {**document(password)["columns"], "object_uri": "uri"}},
+        {key: value for key, value in good.items() if key != "body_format"},
+        object_document(password, {**block, "credential_file": "objects.json"}),
+    ]
+    for held in wrong:
+        with pytest.raises(ValueError) as refused:
+            ServiceBackend([parse_profile(json.dumps(held).encode())])
+        assert str(key_file) not in str(refused.value) and str(password) not in str(refused.value)
+
+
+async def test_an_object_column_of_another_type_ends_a_manifest_turn_before_any_read(
+    password: Path, key_file: Path
+) -> None:
+    """Fails when a manifest whose size column the table holds as text passes the checks
+    a turn runs before its first read, instead of ending the turn `mapping_changed` with
+    `object_columns` and the column named; or when the turn lists a row or asks the
+    store for an object."""
+    held = _manifest(password, key_file)
+    table = Table([_object_row("row-1", START_MS, "calls/deck.pdf", _PDF)])
+    table.described = {**described(held), "size_bytes": "String"}
+    store, loom = _store(("calls/deck.pdf", _PDF)), _Held()
+    loom.features = ["originals"]
+
+    report = await _turn(loom, table, held, store=store)
+
+    assert (report.error, report.counts["listed"], loom.sent("put")) == ("mapping_changed", 0, [])
+    kit = loom.sent("commit")[-1]["table_contract"]["kit"]
+    assert (kit["passed"], kit["check"]) == (False, "object_columns")
+    assert kit["detail"] == (
+        "size_bytes (size_bytes) is String; admitted: UInt32, UInt64, Nullable(UInt32), "
+        "Nullable(UInt64)"
+    )
+    assert table.kinds() == ["readonly"] and store.requests == []
+
+
+async def test_an_object_row_is_read_by_one_statement_of_parameters(
+    password: Path, key_file: Path
+) -> None:
+    """Fails when a value reaches the text of the object row's statement, the statement
+    reads a body, or the listing does not read the object's SHA-256 a row without a
+    revision is revised by."""
+    table = Table([_object_row("row-1", START_MS, "calls/a.pdf", _PDF)])
+    reader = table.reader(
+        _manifest(password, key_file, "participants", "started_at", "recording_link")
+    )
+
+    await _pages(reader)
+    await reader.fetch("row-1", deadline=_soon())
+
+    assert table.kinds() == ["readonly", "walk", "listing", "count", "object"]
+    _, statement, values = table.sent[-1]
+    assert values == {"id": "row-1", "participants_bytes": "1000000"}
+    assert " AS body" not in statement and "text_bytes" not in statement
+    for read in (
+        "toString(`feed`.`documents`.`object_uri`) AS object_uri",
+        "lower(toString(`feed`.`documents`.`media_type`)) AS media_type",
+        "toString(`feed`.`documents`.`size_bytes`) AS size_bytes",
+        "lower(toString(`feed`.`documents`.`object_sha256`)) AS content_sha256",
+        "toString(`feed`.`documents`.`recording_link`) AS recording_link",
+        "length(`feed`.`documents`.`participants`) > {participants_bytes:UInt32} "
+        "AS participants_too_large",
+    ):
+        assert read in statement
+    sha256 = "lower(toString(`feed`.`documents`.`object_sha256`)) AS content_sha256"
+    for kind, listing, _ in table.sent:
+        if kind in ("walk", "listing"):
+            assert sha256 in listing
+
+
+async def test_a_row_without_a_revision_is_revised_by_its_objects_sha256(
+    password: Path, key_file: Path
+) -> None:
+    table = Table(
+        [
+            _object_row("row-1", START_MS, "calls/a.pdf", _PDF),
+            _object_row("row-2", START_MS + 1, "calls/b.pdf", _PDF, revision="r-2"),
+        ]
+    )
+    sha = hashlib.sha256(_PDF).hexdigest()
+
+    pages = await _pages(table.reader(_manifest(password, key_file)))
+    assert {item.id: item.revision for page in pages for item in page.items} == {
+        "row-1": sha,
+        "row-2": sha,
+    }
+    pages = await _pages(table.reader(_manifest(password, key_file, "revision")))
+    assert {item.id: item.revision for page in pages for item in page.items} == {
+        "row-1": sha,
+        "row-2": "r-2",
+    }
+    fetched = await table.reader(_manifest(password, key_file)).fetch("row-1", deadline=_soon())
+    assert fetched.revision == sha
+
+
+async def test_each_manifest_row_names_the_checkpoint_after_it(
+    password: Path, key_file: Path
+) -> None:
+    """Fails when a row of a profile of objects does not name the checkpoint after it,
+    which a turn that gives up the row's file resumes from, when the listing resumed
+    there names that row again or leaves out one after it, in the walk or in the listing
+    by change, or when a row of a profile of text names one."""
+    rows = [_object_row(f"row-{n}", START_MS + n, f"calls/{n}.pdf", _PDF) for n in (1, 2, 3)]
+    table = Table(rows)
+    reader = table.reader(_manifest(password, key_file))
+
+    walk, changes = await _pages(reader)
+    assert _ids([walk]) == ["row-3", "row-2", "row-1"] and changes.items == []
+    after = [json.loads(item.checkpoint) for item in walk.items]
+    top = [START_MS + 3, "cm93LTM="]
+    assert after[0] == {"v": 2, "up": top, "down": top, "walked": False}
+    assert [item["down"][0] for item in after] == [START_MS + 3, START_MS + 2, START_MS + 1]
+    assert all(item["up"] == top for item in after)
+    assert _ids(await _pages(reader, walk.items[0].checkpoint)) == ["row-2", "row-1"]
+    assert _ids(await _pages(reader, walk.items[1].checkpoint, full=False)) == ["row-1"]
+
+    table.rows += [_object_row(f"row-{n}", START_MS + n, f"calls/{n}.pdf", _PDF) for n in (4, 5)]
+    later = await _pages(reader, changes.checkpoint, full=False)
+    named = {item.id: item.checkpoint for page in later for item in page.items}
+    assert json.loads(named["row-4"])["up"] == [START_MS + 4, "cm93LTQ="]
+    assert _ids(await _pages(reader, named["row-4"], full=False)) == ["row-5"]
+
+    text = await _pages(Table(_rows(2)).reader(profile(password)))
+    assert [item.checkpoint for page in text for item in page.items] == ["", ""]
+
+
+async def test_a_manifest_row_is_a_document_of_its_object(password: Path, key_file: Path) -> None:
+    """Fails when the row's title, link, dates, file name, media type, size, SHA-256 or
+    participants do not reach the document as the row states them, a link the put would
+    refuse is kept, or the object's bytes are not those the store holds."""
+    people = [{"name": "Ana Example", "email": "ana@example.com"}, {"name": "Bo"}]
+    table = Table(
+        [
+            _object_row(
+                "row-1",
+                START_MS,
+                "calls/2026/Board Review.MP3",
+                _AUDIO,
+                media_type="Audio/MPEG",
+                link="https://media.example.com/row-1",
+                started_at=START_MS - 3_600_000,
+                recording_link="https://media.example.com/watch/1",
+                participants=json.dumps(people),
+                tags=["calls"],
+            ),
+            _object_row(
+                "row-2",
+                START_MS + 1,
+                "talks/b.pdf",
+                _PDF,
+                title=None,
+                recording_link="http://media.example.com/plain",
+                participants="",
+            ),
+        ]
+    )
+    store = _store(("calls/2026/Board Review.MP3", _AUDIO), ("talks/b.pdf", _PDF))
+    held = _manifest(password, key_file, "participants", "started_at", "recording_link", "tags")
+    reader = table.source(held, object_transport=store, object_resolve=store.resolve).reader(
+        BINDING
+    )
+
+    first = await reader.fetch("row-1", deadline=_soon())
+    second = await reader.fetch("row-2", deadline=_soon())
+
+    assert (first.title, first.link, first.text, first.tags) == (
+        "Title of row-1",
+        "https://media.example.com/row-1",
+        "",
+        ("calls",),
+    )
+    original = first.original
+    assert original is not None
+    assert (original.bucket, original.key, original.filename) == (
+        "team-recordings",
+        "calls/2026/Board Review.MP3",
+        "Board Review.MP3",
+    )
+    assert (original.media_type, original.size_bytes) == ("audio/mpeg", len(_AUDIO))
+    assert original.content_sha256 == hashlib.sha256(_AUDIO).hexdigest()
+    assert original.started_at == "2026-01-04T23:00:00+00:00"
+    assert original.recording_link == "https://media.example.com/watch/1"
+    assert original.participants == (("Ana Example", "ana@example.com"), ("Bo", ""))
+    assert second.title == "row-2" and second.original is not None
+    assert (second.original.recording_link, second.original.participants) == ("", ())
+    assert store.requests == []
+
+    async with reader.open_original(original, deadline=_soon()) as body:  # type: ignore[attr-defined]
+        assert b"".join([chunk async for chunk in body]) == _AUDIO
+    assert len(store.requests) == 1
+
+
+async def test_each_host_of_a_profiles_objects_reads_through_a_transport_of_its_own(
+    password: Path, key_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when two buckets addressed by host at one address share a transport, so a
+    connection opened for one bucket's name could serve the other's, when a host's reads
+    do not reuse its own transport, when a transport the reader class built reads proxy
+    settings or retries, or when the class leaves one open once it is closed."""
+    store = Bucket(virtual=True)
+    opened: list[_Opened] = []
+
+    class _Opened(httpx.AsyncBaseTransport):
+        def __init__(self, **options: Any) -> None:
+            self.options = options
+            self.hosts: list[str] = []
+            self.closed = False
+            opened.append(self)
+
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            self.hosts.append(request.extensions["sni_hostname"])
+            return await store.handle_async_request(request)
+
+        async def aclose(self) -> None:
+            self.closed = True
+
+    monkeypatch.setattr(httpx, "AsyncHTTPTransport", _Opened)
+    buckets = [
+        {"bucket": "team-recordings", "prefixes": ["calls/"]},
+        {"bucket": "team-talks", "prefixes": ["talks/"]},
+    ]
+    block = objects_block(key_file, addressing="virtual", buckets=buckets)
+    source = Table([]).source(object_profile(password, block), object_resolve=store.resolve)
+    call = store.put("calls/a.mp3", _AUDIO)
+    talk = store.put("talks/b.pdf", _PDF, bucket="team-talks")
+    reader = source.reader(BINDING)
+
+    for row in (call, talk, call):
+        async with reader.open_original(row, deadline=_soon()) as body:  # type: ignore[attr-defined]
+            assert b"".join([chunk async for chunk in body]) == store.objects[row.bucket, row.key]
+
+    hosts = ["team-recordings.objects.example.com", "team-talks.objects.example.com"]
+    assert [transport.hosts for transport in opened] == [[hosts[0], hosts[0]], [hosts[1]]]
+    assert all(transport.options == {"retries": 0, "trust_env": False} for transport in opened)
+    assert {request.url.host for request in store.requests} == {str(store.address)}
+    await source.aclose()
+    assert [transport.closed for transport in opened] == [True, True]
+
+
+async def test_a_row_outside_the_profiles_buckets_makes_no_request(
+    password: Path, key_file: Path
+) -> None:
+    """Fails when a row naming another bucket, or a key outside every prefix, reaches the
+    store, or is not refused as `object_outside`."""
+    rows = [
+        Row("row-1", START_MS, body=None, object_uri="s3://other-bucket/calls/a.pdf"),
+        Row("row-2", START_MS + 1, body=None, object_uri="s3://team-recordings/private/a.pdf"),
+    ]
+    for row in rows:
+        row.media_type, row.size_bytes, row.object_sha256 = "application/pdf", 5, "a" * 64
+    table, store = Table(rows), Bucket()
+    held = _manifest(password, key_file)
+    reader = table.source(held, object_transport=store, object_resolve=store.resolve).reader(
+        BINDING
+    )
+
+    for row in rows:
+        assert await _refused(reader.fetch(row.id, deadline=_soon())) == "object_outside"
+    assert store.requests == [] and store.resolved == []
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        {"object_uri": "s3://team-recordings/calls/../a.pdf"},
+        {"object_uri": None},
+        {"media_type": "pdf"},
+        {"media_type": "application/" + "x" * 250},
+        {"media_type": None},
+        {"size_bytes": 0},
+        {"size_bytes": 2**41 + 1},
+        {"size_bytes": "-5"},
+        {"size_bytes": None},
+        {"object_sha256": "a" * 63},
+        {"object_sha256": "z" * 64},
+        {"object_sha256": None},
+        {"participants": "not json"},
+        {"participants": json.dumps({"name": "Ana"})},
+        {"participants": json.dumps([{"name": ""}])},
+        {"participants": json.dumps([{"name": "Ana", "role": "host"}])},
+        {"participants": json.dumps([{"name": "Ana", "email": "a" * 321}])},
+        {"participants": json.dumps([{"name": "Ana"}] * 1001)},
+        {"participants": json.dumps([{"name": "x" * 200, "email": "a@example.com"}] * 4000)},
+    ],
+)
+async def test_an_object_value_the_contract_refuses_costs_that_row(
+    password: Path, key_file: Path, broken: dict[str, Any]
+) -> None:
+    table = Table([_object_row("row-1", START_MS, "calls/a.pdf", _PDF, **broken)])
+    reader = table.reader(_manifest(password, key_file, "participants"))
+    assert await _refused(reader.fetch("row-1", deadline=_soon())) == "protocol"
+
+
+async def test_a_recording_link_that_is_not_utf8_fails_its_row_alone(
+    password: Path, key_file: Path
+) -> None:
+    """Fails when half of a surrogate pair in a row's recording link, which ClickHouse's
+    answer carries as the bytes the table holds, ends the turn instead of failing that
+    one row: the put's JSON cannot write it."""
+    link = "https://media.example.com/\ud800"
+    table = Table(
+        [
+            _object_row("row-1", START_MS, "calls/a.pdf", _PDF, recording_link=link),
+            _object_row("row-2", START_MS + 1, "calls/b.pdf", _PDF),
+        ]
+    )
+    store = _store(("calls/a.pdf", _PDF), ("calls/b.pdf", _PDF))
+    loom = _Held()
+    loom.features = ["originals"]
+    held = _manifest(password, key_file, "recording_link")
+
+    report = await _turn(loom, table, held, http=True, store=store)
+
+    assert (report.error, report.listing) == ("", "complete")
+    assert (report.counts["failed"], report.counts["uploaded"]) == (1, 1)
+    assert {put["document_id"] for put in loom.sent("put")} == {"row-2"}
+    assert [request.url.raw_path for request in store.requests] == [b"/team-recordings/calls/b.pdf"]
+
+
+async def test_a_manifest_turn_copies_each_object_the_server_asks_for(
+    password: Path, key_file: Path
+) -> None:
+    """Fails when a turn reads an object the server did not ask for, uploads it other than
+    under the claim with its format alone in the query, puts it without the upload's id
+    or the row's description, counts it under the wrong media type, or reads an
+    unchanged object again at the next turn."""
+    # The walk lists the newest row first.
+    table = Table(
+        [
+            _object_row("row-1", START_MS + 1, "calls/deck.PDF", _PDF),
+            _object_row("row-2", START_MS, "calls/talk.mp3", _AUDIO, media_type="audio/mpeg"),
+        ]
+    )
+    store = _store(("calls/deck.PDF", _PDF), ("calls/talk.mp3", _AUDIO))
+    loom = _Held()
+    loom.features = ["originals"]
+    held = _manifest(password, key_file)
+
+    report = await _turn(loom, table, held, http=True, store=store)
+
+    assert (report.outcome, report.error) == ("done", "")
+    counts = report.counts
+    assert (counts["listed"], counts["uploaded"]) == (2, 2)
+    assert (counts["objects_document"], counts["objects_audio"], counts["objects_video"]) == (
+        1,
+        1,
+        0,
+    )
+    assert loom.uploaded == [_PDF, _AUDIO]
+    uploads = loom.sent("upload")
+    assert [upload["filename"] for upload in uploads] == ["original.pdf", "original.mp3"]
+    assert {upload["claim"] for upload in uploads} == {"w1.1.claim"}
+    probe, put, *_ = loom.sent("put")
+    assert probe["payload_kind"] == put["payload_kind"] == "original"
+    assert "upload_id" not in probe and put["upload_id"].endswith("-4000-8000-000000000000")
+    assert (put["filename"], put["media_type"], put["size_bytes"]) == (
+        "deck.PDF",
+        "application/pdf",
+        len(_PDF),
+    )
+    assert put["content_sha256"] == hashlib.sha256(_PDF).hexdigest()
+    assert put["title"] == "Title of row-1" and "payload" not in put
+    assert len(store.requests) == 2
+
+    loom.full = True
+    report = await _turn(loom, table, held, http=True, store=store)
+    assert report.counts["unchanged"] == 2 and len(store.requests) == 2
+
+
+async def test_nothing_a_manifest_turn_sends_loom_carries_the_bucket_credential(
+    password: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a request a manifest turn sends Loom (a put, the upload's query, headers
+    or bytes, a commit) or a line the turn logs carries the bucket credential's key id,
+    secret or session token, as written or encoded for a query: Loom never holds the
+    credential. Only the bucket's own requests carry the key id, in their signature, and
+    the session token; none carries the secret."""
+    token = "acme-session-token"
+    key_file = credential(tmp_path / "objects.json", session_token=token)
+    table = Table([_object_row("row-1", START_MS, "calls/deck.pdf", _PDF)])
+    store = _store(("calls/deck.pdf", _PDF))
+    loom = _Held()
+    loom.features = ["originals"]
+    caplog.set_level(logging.DEBUG)
+
+    report = await _turn(loom, table, _manifest(password, key_file), http=True, store=store)
+
+    assert (report.error, report.counts["uploaded"]) == ("", 1)
+    paths = {request.url.path for request in loom.wire}
+    assert {"/v1/knowledge.upload", "/v1/knowledge.source.worker.commit"} <= paths
+    secrets = (KEY_ID, SECRET, token)
+    forms = {form.encode() for secret in secrets for form in (secret, quote(secret, safe=""))}
+    for request in loom.wire:
+        headers = [b"%s: %s" % pair for pair in request.headers.raw]
+        sent = b"\n".join([str(request.url).encode(), *headers, request.content])
+        assert not any(form in sent for form in forms)
+    assert len(store.requests) == 1
+    for request in store.requests:
+        assert ("Credential=" + KEY_ID + "/") in request.headers["authorization"]
+        assert request.headers["x-amz-security-token"] == token
+        assert SECRET not in str(request.headers)
+    assert not any(secret in caplog.text for secret in secrets)
+
+
+async def test_a_manifest_turn_reads_nothing_the_server_does_not_need(
+    password: Path, key_file: Path
+) -> None:
+    """Fails when an object is read for a put the server answered without asking for
+    its bytes, or any row of a manifest is sent to a server that takes no originals."""
+    table = Table(
+        [_object_row("row-1", START_MS, "calls/talk.mp3", _AUDIO, media_type="audio/mp4")]
+    )
+    store = _store(("calls/talk.mp3", _AUDIO))
+    held = _manifest(password, key_file)
+    for status in ("queued", "unchanged", "no_extractor", "extraction_failed"):
+        loom = _Held()
+        loom.features, loom.probe_status = ["originals"], status
+        report = await _turn(loom, table, held, store=store)
+        assert report.counts[status] == 1 and report.counts["objects_audio"] == 1
+        assert loom.sent("upload") == [] and store.requests == []
+
+    loom = _Held()
+    report = await _turn(loom, table, held, store=store)
+    assert report.counts["withheld_n1"] == 1 and report.counts["objects_audio"] == 0
+    assert loom.sent("put") == [] and store.requests == []
+
+
+@pytest.mark.parametrize("newest", ["current", "uncopied", "given_up"])
+@pytest.mark.parametrize(
+    ("refusal", "error", "passed"),
+    [
+        ("extractor", "internal", "failed"),
+        ("signature", "reconnect_required", "object_refused"),
+        ("time", "", "too_large"),
+    ],
+)
+async def test_a_resumed_walk_passes_a_file_it_reaches_past_a_row_listed_again(
+    password: Path, key_file: Path, refusal: str, error: str, passed: str, newest: str
+) -> None:
+    """Fails when a turn that resumes a walk ends at a file it gives up after its listing
+    by change named the newest row again: that listing starts a minute before the newest
+    row it named, so every turn would reach the file past that row alone and end there,
+    and no row older than the file would ever be copied. The newest row is current, one
+    the server copies nothing of, which each turn fetches again, or a file each turn gives
+    up and passes, which must not count as the walk's pass. The file's upload finds no
+    extractor, the bucket refuses its key's signature before serving any read, or only a
+    turn's first instant leaves the time to carry it. The turn that fetched a row before
+    the file and moved its checkpoint on ends there, and the next one passes it and copies
+    the rows after it."""
+    # A row a walk page, each older than the one before by more than the lookback, and
+    # the rows whose files the turns give up.
+    keys = {n: f"calls/Week {n} review.pdf" for n in range(1, 7)}
+    given_up = [3, 6] if newest == "given_up" else [3]
+    loom, store = _Held(), _store(*((key, _PDF) for key in keys.values()))
+    loom.features = ["originals"]
+    sizes = dict.fromkeys(keys, len(_PDF))
+    if refusal == "extractor":
+        loom.upload_answers = {f"row-{n}": "extractor_unavailable" for n in given_up}
+    elif refusal == "signature":
+        refused = httpx.Response(403, content=b"<Error><Code>SignatureDoesNotMatch</Code></Error>")
+        store.instead.update({("team-recordings", keys[n]): refused for n in given_up})
+    else:
+        window = loom.turn_ends_in_s - COMMIT_RESERVE_S - ORIGINAL_RESERVE_S
+        sizes.update(dict.fromkeys(given_up, window * ORIGINAL_MIN_BYTES_PER_S))
+    rows = [
+        _object_row(f"row-{n}", START_MS + n * 100_000, key, _PDF, size_bytes=sizes[n])
+        for n, key in keys.items()
+    ]
+    # The rows the turn fetches before the file read nothing of the bucket.
+    uncopied = ["row-4", *(["row-6"] if newest == "uncopied" else [])]
+    loom.probe_answers = dict.fromkeys(uncopied, "no_extractor")
+    copied = ["row-5", *(["row-6"] if newest == "current" else [])]
+    table, held = Table(rows), _manifest(password, key_file, page_rows=2)
+    # The walk's first page is read, and its second fails.
+    table.instead[("walk", 2)] = httpx.Response(503)
+    first = await _turn(loom, table, held, store=store)
+    assert (first.error, sorted(loom.copies)) == ("upstream_unavailable", copied)
+
+    resumed = await _turn(loom, table, held, store=store)
+
+    assert (resumed.error, resumed.listing) == (error, "partial")
+    assert resumed.counts["no_extractor"] == 1 and resumed.counts[passed] == 0
+    assert json.loads(loom.checkpoint)["down"] == [START_MS + 400_000, "cm93LTQ="]
+
+    again = await _turn(loom, table, held, store=store)
+
+    assert again.error == "" and _cursors(table, "listing")[-1][1] == ""
+    # The newest row is named again, and the file is passed, as is the newest row's when
+    # it is given up too.
+    named_again = {"current": "unchanged", "uncopied": "no_extractor"}.get(newest)
+    assert named_again is None or again.counts[named_again] == 1
+    assert again.counts[passed] == len(given_up)
+    assert sorted(loom.copies) == ["row-1", "row-2", *copied]
+
+
+@pytest.mark.parametrize(
+    ("refusal", "error", "passed"),
+    [
+        ("extractor", "internal", "failed"),
+        ("signature", "reconnect_required", "object_refused"),
+        ("time", "", "too_large"),
+    ],
+)
+async def test_a_resumed_walk_passes_a_file_at_a_page_head_while_rows_are_written(
+    password: Path, key_file: Path, refusal: str, error: str, passed: str
+) -> None:
+    """Fails when a turn that resumes a walk ends at a file it gives up at the head of a
+    walk page because its listing by change fetched a row written since the last turn:
+    with a row written before every turn, every turn would end at the file, and no row
+    older than it would ever be copied. The turn that fetched a row of the file's page
+    before it ends there, and the next one, which fetches a newer row first, passes the
+    file and copies the rows after it. The refusals are those of
+    `test_a_resumed_walk_passes_a_file_it_reaches_past_a_row_listed_again`."""
+    file_key = "calls/Week 3 review.pdf"
+    loom, store, table = _Held(), _store(), Table()
+    loom.features = ["originals"]
+
+    def write(n: int) -> None:
+        """Write row `n` and its object, older than row `n + 1` by more than the lookback."""
+        store.put(f"calls/{n}.pdf", _PDF)
+        table.rows.append(_object_row(f"row-{n}", START_MS + n * 100_000, f"calls/{n}.pdf", _PDF))
+
+    size = len(_PDF)
+    if refusal == "extractor":
+        loom.upload_answers["row-3"] = "extractor_unavailable"
+    elif refusal == "signature":
+        refused = b"<Error><Code>SignatureDoesNotMatch</Code></Error>"
+        store.instead["team-recordings", file_key] = httpx.Response(403, content=refused)
+    else:
+        window = loom.turn_ends_in_s - COMMIT_RESERVE_S - ORIGINAL_RESERVE_S
+        size = window * ORIGINAL_MIN_BYTES_PER_S
+    store.put(file_key, _PDF)
+    table.rows.append(_object_row("row-3", START_MS + 300_000, file_key, _PDF, size_bytes=size))
+    for n in (1, 2, 4, 5, 6):
+        write(n)
+    # The rows the turn fetches before the file read nothing of the bucket.
+    loom.probe_answers = dict.fromkeys(["row-4", "row-7", "row-8"], "no_extractor")
+    held = _manifest(password, key_file, page_rows=2)
+    # The walk's first page is read, and its second fails.
+    table.instead[("walk", 2)] = httpx.Response(503)
+    first = await _turn(loom, table, held, store=store)
+    assert (first.error, sorted(loom.copies)) == ("upstream_unavailable", ["row-5", "row-6"])
+
+    write(7)
+    resumed = await _turn(loom, table, held, store=store)
+
+    assert (resumed.error, resumed.listing) == (error, "partial")
+    assert resumed.counts["no_extractor"] == 2 and resumed.counts[passed] == 0
+    assert json.loads(loom.checkpoint)["down"] == [START_MS + 400_000, "cm93LTQ="]
+
+    write(8)
+    again = await _turn(loom, table, held, store=store)
+
+    assert again.error == ""
+    assert (again.counts["no_extractor"], again.counts[passed]) == (2, 1)
+    assert sorted(loom.copies) == ["row-1", "row-2", "row-5", "row-6"]

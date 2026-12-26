@@ -13,22 +13,26 @@ cannot be undone.
 
 ## Status
 
-| Part                                                                      | In this build |
-| ------------------------------------------------------------------------- | ------------- |
-| Preconditions, scope fingerprint, `--precopy`, `--status`                 | yes           |
-| The copy of the memory heads and their journal floors                     | yes           |
-| The copy of `knowledge_heads`, `knowledge_datasets` and `memory_refusals` | yes           |
-| A named refusal of a memory head too long for a Postgres index            | no            |
-| `--apply`'s freeze and fence, and `--abort` before or after them          | yes           |
-| `loom ch-setup` refusing on a `migrating` record                          | yes           |
-| `--apply` as a command (the fence wait, delta, switch)                    | no            |
+| Part                                                                                                                                               | In this build |
+| -------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
+| Preconditions, scope fingerprint, `--precopy`, `--status`                                                                                          | yes           |
+| The copy of the memory heads and their journal floors                                                                                              | yes           |
+| The copy of `knowledge_heads`, `knowledge_datasets` and `memory_refusals`                                                                          | yes           |
+| A named refusal of a memory head too long for a Postgres index                                                                                     | no            |
+| `--apply`'s freeze and fence, and `--abort` before or after them                                                                                   | yes           |
+| `loom ch-setup` refusing on a `migrating` record                                                                                                   | yes           |
+| `--apply` as a command (the fence wait, delta, switch)                                                                                             | no            |
+| The offline switch of a stopped deployment (`loom authority switch`), which copies `idempotency` and `erasure_ledger` beside the pre-copy's tables | yes           |
 
 A build refuses to boot, and a CLI command that connects to the stores for the org it writes
-refuses to run, on a ClickHouse record of an authority other than the configured one. On a
-`migrating` record, every refusal says to finish with `--apply` or undo with `--abort`, the
-only commands that connect past it. Every other mismatch says to set
-`LOOM_STORAGE_AUTHORITY` to match, and a process configured for the Postgres authority also
-names this command on a `clickhouse` record.
+refuses to run, on a ClickHouse record of an authority other than the configured one. In
+this build only the offline switch writes `migrating`, since `--apply` is not a command, so
+every refusal on one says to finish with `loom authority switch --apply` or undo with
+`loom authority switch --abort`. `loom authority migrate --abort` connects past it too, and
+thaws only a freeze its copy's row records; on the switch's freeze it refuses and names the
+switch's `--abort`. Every other mismatch says to set `LOOM_STORAGE_AUTHORITY` to match,
+and a process configured for the Postgres authority names `loom deployment move --to-postgres`
+on a `clickhouse` record ([deployment moves](../operations/deployment-moves.md)).
 
 ## Command
 
@@ -178,6 +182,7 @@ Every table the Postgres migrations create has a class, and a unit test
 | `label_sets`, `label_removals`                                                           | empty by design                | the first boot under the Postgres authority, or `loom migrate` run first, copies every label set and removal entry ClickHouse holds before it serves                                                                                                                                                                                                                                     |
 | `label_item_sets`                                                                        | empty by design                | the first boot under the Postgres authority, or `loom migrate` run first, copies the item sets of the label sets it copies, in the same transaction, before it serves                                                                                                                                                                                                                    |
 | `run_reads`                                                                              | empty by design                | a run's reads are recorded in Postgres under the Postgres authority only; a run begun before the switch reads as one with no record, as a run past `run_reads_retention_days` does                                                                                                                                                                                                       |
+| `run_read_items`                                                                         | empty by design                | a run's item reads are recorded in Postgres under the Postgres authority only; an item read made before the switch attributes no write made after it, as a writer identity's read older than `labels_token_run_window_s` does not                                                                                                                                                        |
 | `document_catalog`                                                                       | empty by design                | the switch runs with every writer fenced; a one-time step of the first boot under the Postgres authority, or `loom migrate` run first, copies each original's newest ClickHouse catalog row before it serves                                                                                                                                                                             |
 | `document_uploaders`                                                                     | empty by design                | the switch runs with every writer fenced; a one-time step of the first boot under the Postgres authority, or `loom migrate` run first, copies each user's newest ClickHouse upload record of an original before it serves                                                                                                                                                                |
 | `service_accounts`, `machine_identities`                                                 | empty by design                | the switch runs with every writer fenced; a one-time step of the first boot under the Postgres authority, or `loom migrate` run first, copies every token and bot before it serves, revoked and disabled ones too                                                                                                                                                                        |
@@ -218,6 +223,7 @@ Every table the Postgres migrations create has a class, and a unit test
 | `memory_refusals`                                                                        | copied, org unit               | `loom.memory_refusals`, one row per Postgres key, only added; the org's deletion removes the org's ([refusals](#refusals-an-org-unit-only-added))                                                                                                                                                                                                                                        |
 | cell and tenancy tables                                                                  | empty by design                | a migrated deployment is a single deployment                                                                                                                                                                                                                                                                                                                                             |
 | MCP worker tables                                                                        | empty by design                | the feature is off under the ClickHouse authority                                                                                                                                                                                                                                                                                                                                        |
+| `absorb_copies`                                                                          | empty by design                | an absorb writes it under the Postgres authority only, in the transaction of its Postgres copy ([deployment moves](deployment-moves.md))                                                                                                                                                                                                                                                 |
 | `authority_mover_scopes`                                                                 | mover state                    | each unit's fingerprint at its last copy, a scope's or an org's refusals'; the switch truncates it                                                                                                                                                                                                                                                                                       |
 | `authority_mover_copy`                                                                   | mover state                    | the id of the pre-copy this Postgres holds, which the ClickHouse marker names; once `--apply` froze the deployment, the epoch it wrote `migrating` at (`frozen_epoch`); once it fenced Loom's user, that user, the host lists it could connect from, and the ClickHouse time every server had locked it (`fenced_at`)                                                                    |
 
@@ -665,23 +671,23 @@ written since the last pass.
    memory writer starts.
 2. **Fence.** Record on the copy's row, in a transaction of its own, Loom's user and the
    host lists it can connect from, read on every server and the same on each, once the mover
-   gave the user those lists again and read them back unchanged: ClickHouse lists some
-   networks in a form it does not parse back (`::ffff:0.0.0.0/96` as `::ffff:/96`), and a
-   list the lift could not give back refuses here, before the lock. A user with no host is
-   refused, as a lock already. Then, in a second transaction holding `loom.authority`
-   `FOR SHARE`, lock it (`ALTER USER … HOST NONE`) on every server; its grants stay. The
-   record commits before the lock, so a lock that lands and then fails to answer
-   (`ON CLUSTER`'s wait, the client's deadline) is given back by `--abort`, and a run again
-   locks with the lists the first run recorded. Loom's clients speak HTTP, and ClickHouse
-   authenticates every HTTP request, so from then on no new statement of the old user
-   starts, whatever is granted to it later: an admin who runs `loom ch-setup --print-sql`'s
-   grants during the move changes nothing, and `loom ch-setup` itself refuses while
-   ClickHouse records `migrating`, as it would change users and grants under the lock; a
-   pre-copy leaves ClickHouse's record at `clickhouse`, so `loom ch-setup` still runs during
-   one. The mover checks on every replica, through `system.users`, that the user has no host
-   left, then records ClickHouse's time on the copy's row (`fenced_at`). A statement that
-   was running at the lock, or a native-protocol session opened before it, is what the wait
-   and the switch's checks cover. Then:
+   gave the user those lists again and read them back unchanged: ClickHouse before 26.11
+   lists some networks in a form it does not parse back (`::ffff:0.0.0.0/96` as
+   `::ffff:/96`), and a list the lift could not give back refuses here, before the lock. A
+   user with no host is refused, as a lock already. Then, in a second transaction holding
+   `loom.authority` `FOR SHARE`, lock it (`ALTER USER … HOST NONE`) on every server; its
+   grants stay. The record commits before the lock, so a lock that lands and then fails to
+   answer (`ON CLUSTER`'s wait, the client's deadline) is given back by `--abort`, and a run
+   again locks with the lists the first run recorded. Loom's clients speak HTTP, and
+   ClickHouse authenticates every HTTP request, so from then on no new statement of the old
+   user starts, whatever is granted to it later: an admin who runs
+   `loom ch-setup --print-sql`'s grants during the move changes nothing, and `loom ch-setup`
+   itself refuses while ClickHouse records `migrating`, as it would change users and grants
+   under the lock; a pre-copy leaves ClickHouse's record at `clickhouse`, so `loom ch-setup`
+   still runs during one. The mover checks on every replica, through `system.users`, that
+   the user has no host left, then records ClickHouse's time on the copy's row
+   (`fenced_at`). A statement that was running at the lock, or a native-protocol session
+   opened before it, is what the wait and the switch's checks cover. Then:
    - wait out a write lease, then until no statement of the old user runs on any replica
      (`system.processes`, by `user` or `initial_user`); past a bound it refuses, naming the
      replica and the query id, and never kills one;
@@ -807,6 +813,91 @@ boot reads the record: after the freeze's quorum insert, such a read misses an i
 without a quorum. After a fence, the operator gives Loom's user back the host lists the
 runbook had them record. The user's host lists go back before the record, so a deployment
 that boots on `clickhouse` again finds its user able to connect.
+
+## The offline switch
+
+`loom authority switch` (`server/cli/authority_switch.py`) switches a deployment whose
+every process is stopped, so nothing writes while it copies and it needs no fence: no
+ClickHouse user of its own and no user swap. `loom deployment move --to-postgres` runs it
+([deployment moves](deployment-moves.md)); it runs under the ClickHouse authority with
+`LOOM_PG_DSN` naming the target, as `--precopy` does, and like `loom migrate` enrolls no
+provider participant, whose retirement compares the recorded authority with the configured
+one. In order:
+
+1. **Checks.** The mover's settings checks, no live process of any build, no erasure
+   that will still run (queued, in progress, or failed short of abandoned), no org of
+   the deployment's own directory (with no router) suspended or being deleted, and none
+   deleted unless `--forget-deleted-orgs` (`UNSETTLED_ORGS`, which
+   `loom deployment move` reads before it copies), no unfinished document ingestion, no
+   TTL on the memory tables; it waits out the mutations of the tables step 5 reads, as
+   each pass waits out those of the tables it reads (an erasure's on `loom.documents`).
+   Nothing reads that directory under the Postgres authority, so each such org would
+   serve again, one an absorb gave to another deployment too. A deleted org stays
+   deleted, but Loom keeps no list of the tokens it minted, so an unexpired token of one
+   would serve again: the flag is the operator's word that they are revoked
+   (`loom revoke-token --subject <name> --org <org>` takes an org the directory holds).
+   Nor is the name held back afterwards: a token minted for it after the switch (by
+   `loom mint-token`, or from an identity provider's org claim) serves as a new org.
+2. **Bind and mark**, as a first `--precopy` pass does, under its pass lock, which the
+   switch holds through step 4: another `loom authority` command that takes the lock
+   refuses meanwhile, `--abort` among them. Under the lock it reads ClickHouse's record
+   again and refuses unless it is the one the checks read, since an `--abort` may have run
+   between the two. It reads the epoch Postgres records for the run.
+3. **Freeze.** ClickHouse records `migrating` at the next epoch, so a process that starts
+   refuses.
+4. **The copy.** `--precopy`'s pass copies and verifies every unit that changed: a scope's
+   memory heads and journal floor, document heads and dataset catalog rows, and an org's
+   refusals. Passes run until one leaves none for the next.
+5. **One Postgres transaction.** It locks `loom.authority`, refuses unless it still holds
+   the epoch the run read at the bind, fills three tables that must be empty and updates
+   the rows the copy and the mover left:
+   - `idempotency`, the stored answers unexpired at the read, as `done`, each with the
+     namespaces and roles its replay checks (`handler_checks`) and the namespaces its
+     handler served from and the mirrored documents it served, which a replay records
+     under the resend's run (`served_namespaces`, `served_items`), and whether its call
+     touched a labelled row (`touched_labelled`: true, or null for one that touched none),
+     which keeps the payload out of the ledger row of a resend after the switch; plain for
+     the first boot to seal; one whose body, checks, served namespaces or documents
+     Postgres cannot store is left out, and a retry of its key runs the op again; the read
+     turns the query condition cache off, as a replay's does;
+   - `erasure_ledger`, the ended requests (completed or abandoned) in the ledger's days,
+     with what a replay after a ClickHouse restore erases by: a namespace erasure's
+     reach plan (`detail`, without its owner notices) and the person hashes a user
+     erasure pinned (`person_hashes`);
+   - `scope_generations` at each namespace's journal floor, which the copy wrote at its
+     last head's seq;
+   - each floor's `through_at` (`memory_journal_floor`) at the switch time, since the
+     journal holds no migrated revision;
+   - `loom.authority` as `postgres` two epochs above the deployment's, and the mover's
+     tables emptied.
+6. **Switch.** ClickHouse records `postgres` at that epoch.
+
+The freeze, the switch and the thaw below each write ClickHouse's record on a majority of
+the replicas (`insert_quorum`, as `--apply`'s freeze writes it), so a process that boots
+afterwards reads it with sequential consistency. The switch checks that quorum, and the
+marker's on a first pass, before it changes anything, and the abort before it moves
+Postgres's record, as `--precopy` does.
+
+A run cut off before step 5 commits runs again from the bind and copies only the scopes
+that changed; after it, it writes step 6 alone, and without `--apply` says that step 6 is
+left to write. Once step 6 is written, `loom migrate` under the Postgres authority runs
+the first boot's one-time steps (`boot.carry_moved_queues`): with the erasure ledger in
+Postgres they leave out the scopes of the erasures it holds open.
+
+`loom authority switch --abort` undoes a frozen switch while Postgres has not taken the
+authority. Under the pass lock, it locks Postgres's record, refuses `postgres` there, moves
+the record to the epoch above the freeze and commits; then ClickHouse records `clickhouse`
+at that epoch. A step 5 that waited on the record finds the epoch moved and refuses, and
+one that committed first leaves `postgres`, which the abort refuses, so ClickHouse never
+holds both records at one epoch. The copy stays bound and marked for a later switch, which
+copies only what changed: the deployment's erasures, redactions, privacy purges and org
+deletions reach it, so they need `LOOM_PG_DSN` until `loom authority migrate --abort`
+empties it and deletes the marker. That command does not thaw a switch's freeze, which the
+copy's row does not record: on a `migrating` record it refuses until the switch's own
+`--abort` has run. The abort refuses a Postgres that holds no switch of the deployment:
+when the copy's Postgres is gone, the operator deletes the marker's row and records
+`clickhouse` above the freeze by hand, as after a freeze whose copy's Postgres is gone
+([`--apply`](#--apply)).
 
 ## The window
 

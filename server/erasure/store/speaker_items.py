@@ -14,7 +14,7 @@ import asyncio
 import json
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
@@ -24,6 +24,7 @@ from server.core.ch_params import one_of
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.erasure.domain.scopes import IdentifiedHashes
+from server.memory.domain.decision_verdicts import Kept
 from server.memory.domain.lineage import MemoryKey
 
 TABLE = "loom.speaker_erasure_items"
@@ -59,6 +60,13 @@ PREVIEW_IDS = "preview_ids"
 PREVIEW_IDENTIFIED = "preview_identified"
 # The record's rows a saga copies before the namespace's marker.
 PREVIEW_ROWS = (PREVIEW_DOC, PREVIEW_RUNS, PREVIEW_DERIVED, PREVIEW_IDS)
+# The `state` of a `preview_doc` row filed under a mirror: one of the person's copies
+# behind a mirror line the preview matched, with, beside it, its `preview_runs` row of the
+# keyed runs of their words there. No marker covers the mirror and no answer, hash or
+# export reads them: the confirmation's gate reads the state, and a saga copies the run
+# rows of the mirrors its request includes, which its judgement of a row built from a
+# copy reads.
+MIRROR_STATE = "mirror"
 # Beside the namespaces: one row (namespace and key '') with the person's hashes, the
 # namespaces the preview answered and each one's part of its hash, which a later call
 # adding rows reads; and one row per row the requester added from the identifier search,
@@ -66,6 +74,24 @@ PREVIEW_ROWS = (PREVIEW_DOC, PREVIEW_RUNS, PREVIEW_DERIVED, PREVIEW_IDS)
 # before the first namespace's marker.
 PREVIEW_PERSON = "preview_person"
 PREVIEW_ADDED = "preview_added"
+# Beside the namespaces: one row (namespace and key '') whose `keys` are the sorted person
+# keys of the records the person's upstream ids name, [] when none does, written by every
+# preview: a record without it was written by an earlier build, and no confirmation takes
+# it. A confirmation stores the keys in its scope, since only the preview holds the ids
+# in clear, and no saga copies the row.
+PREVIEW_PERSON_KEYS = "preview_person_keys"
+# A person saga's decision items, each recorded before the writes it guards.
+# `decision_found`: each decision found through its sources or its stored people fields.
+# `decision_quote` (key: the decision key, a tab, a record or proposal id): a version or
+# pending proposal that quotes the person through an item the erasure removes, as a page
+# read it or by the runs recorded of the item, so the decision is judged on all at once.
+# `decision_kept`: each kept decision the erasure changes, its value the earlier versions
+# it scrubs (record id -> the memory versions holding its text), the proposals it deletes
+# and whether its people fields lose the person's keys; a later judgement adds to it and
+# never drops an entry.
+DECISION_FOUND = "decision_found"
+DECISION_QUOTE = "decision_quote"
+DECISION_KEPT = "decision_kept"
 # not a setting: rows one insert or one page read carries
 WRITE_PAGE = 1000
 # not a setting: value bytes one insert of the record carries (a document's run hashes
@@ -102,6 +128,46 @@ def decision_item(key: MemoryKey) -> Item:
 
 def outside_item(key: MemoryKey) -> Item:
     return (OUTSIDE, key[0], key_text(key), "")
+
+
+def found_item(key: MemoryKey) -> Item:
+    return (DECISION_FOUND, key[0], key_text(key), "")
+
+
+def found_items(key: MemoryKey, quoted: Collection[str]) -> list[Item]:
+    """A found decision's item, and one for each version or proposal of it that quotes the
+    person."""
+    return [
+        found_item(key),
+        *((DECISION_QUOTE, key[0], quote_key(key, i), "") for i in sorted(quoted)),
+    ]
+
+
+def quote_key(key: MemoryKey, version_id: str) -> str:
+    return f"{key_text(key)}\t{version_id}"
+
+
+def kept_value(kept: Kept) -> str:
+    """A kept decision's `decision_kept` item value."""
+    return dumps(
+        {
+            "scrub": {r: sorted(set(v)) for r, v in kept.scrub.items()},
+            "proposals": sorted(set(kept.proposals)),
+            "clear": kept.clear,
+        }
+    )
+
+
+def kept_of(key: MemoryKey, value: str | None) -> Kept:
+    """A kept decision's recorded changes, from its `decision_kept` item value (None:
+    none recorded)."""
+    v = json.loads(value or "{}")
+    return Kept(
+        key,
+        {str(r): tuple(int(n) for n in ns) for r, ns in (v.get("scrub") or {}).items()},
+        tuple(str(p) for p in v.get("proposals") or ()),
+        bool(v.get("clear")),
+    )
 
 
 def dumps(value: Mapping[str, Any]) -> str:
@@ -477,6 +543,31 @@ async def preview_holds(
     return bool(found)
 
 
+async def preview_holds_copies(
+    org: str, preview_id: str, mirrors: Sequence[str], *, ch: _CHClient | None = None
+) -> bool:
+    """Whether a preview record holds a row of one of the person's copies behind a mirror
+    line (a `preview_doc` row in state MIRROR_STATE) under one of `mirrors`: one statement
+    for every mirror, none for no mirror."""
+    if not mirrors:
+        return False
+    with sequential_reads():
+        found = await (ch or _default_client()).query_all(
+            f"SELECT 1 AS found FROM {TABLE} FINAL WHERE org = {{org:String}}"
+            " AND erasure_id = {id:UUID} AND kind = {kind:String}"
+            " AND namespace IN {mirrors:Array(String)}"
+            " AND JSONExtractString(value, 'state') = {state:String} LIMIT 1",
+            {
+                "org": org,
+                "id": preview_id,
+                "kind": PREVIEW_DOC,
+                "mirrors": sorted(set(mirrors)),
+                "state": MIRROR_STATE,
+            },
+        )
+    return bool(found)
+
+
 def _younger(marker: str, age: timedelta) -> bool:
     """Whether a marker's record was written less than `age` ago; a marker with no
     readable stamp was not."""
@@ -584,18 +675,40 @@ async def preview_person(
 
 
 async def preview_keys(
-    org: str, preview_id: str, kind: str, keys: Sequence[str], *, ch: _CHClient | None = None
+    org: str,
+    preview_id: str,
+    kind: str,
+    keys: Sequence[str],
+    *,
+    except_states: Collection[str] = (),
+    except_flag: str = "",
+    flag: str = "",
+    ch: _CHClient | None = None,
 ) -> set[str]:
-    """Of `keys`, those a preview record holds as `kind` in any namespace, read a form
-    field's worth of keys at a time."""
+    """Of `keys`, those a preview record holds as `kind` in any namespace, with
+    `except_states` in a row whose value's `state` is none of them, with `except_flag` in
+    one whose value does not set that key true, and with `flag` in one whose value sets
+    that key true, read a form field's worth of keys at a time."""
     if not keys:
         return set()
+    params: dict[str, Any] = {"org": org, "id": preview_id, "kind": kind, "keys": sorted(set(keys))}
+    other = ""
+    if except_states:
+        other = " AND JSONExtractString(value, 'state') NOT IN {states:Array(String)}"
+        params["states"] = sorted(except_states)
+    if except_flag:
+        other += " AND NOT JSONExtractBool(value, {except_flag:String})"
+        params["except_flag"] = except_flag
+    if flag:
+        other += " AND JSONExtractBool(value, {flag:String})"
+        params["flag"] = flag
     with sequential_reads():
         found = await query_all_sliced(
             ch or _default_client(),
             f"SELECT DISTINCT key FROM {TABLE} FINAL WHERE org = {{org:String}}"
-            " AND erasure_id = {id:UUID} AND kind = {kind:String} AND key IN {keys:Array(String)}",
-            {"org": org, "id": preview_id, "kind": kind, "keys": sorted(set(keys))},
+            " AND erasure_id = {id:UUID} AND kind = {kind:String}"
+            f" AND key IN {{keys:Array(String)}}{other}",
+            params,
             "keys",
         )
     return {str(r["key"]) for r in found}
@@ -669,7 +782,11 @@ async def read_preview(
 
 
 __all__ = [
+    "DECISION_FOUND",
+    "DECISION_KEPT",
+    "DECISION_QUOTE",
     "KINDS",
+    "MIRROR_STATE",
     "OUTSIDE",
     "PREVIEW_ADDED",
     "PREVIEW_CONFIRMABLE",
@@ -680,6 +797,7 @@ __all__ = [
     "PREVIEW_IDS",
     "PREVIEW_NAMESPACE",
     "PREVIEW_PERSON",
+    "PREVIEW_PERSON_KEYS",
     "PREVIEW_ROWS",
     "PREVIEW_RUNS",
     "RUNS_PAGE",
@@ -693,9 +811,13 @@ __all__ = [
     "count",
     "decision_item",
     "dumps",
+    "found_item",
+    "found_items",
     "identified_item",
     "insert_items",
     "items_page",
+    "kept_of",
+    "kept_value",
     "key_of",
     "key_text",
     "loads",
@@ -703,12 +825,14 @@ __all__ = [
     "page",
     "preview_holders",
     "preview_holds",
+    "preview_holds_copies",
     "preview_keys",
     "preview_marker",
     "preview_markers",
     "preview_page",
     "preview_person",
     "preview_values",
+    "quote_key",
     "read_identified",
     "read_preview",
     "values",

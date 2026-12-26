@@ -1307,12 +1307,12 @@ async def test_a_replica_of_the_other_authority_refuses(
         await _require_authority(
             _AuthorityCH({"authority": "postgres", "epoch": 1, "deployment_id": "d"})
         )
-    assert "authority migrate" not in str(refused.value)
+    assert "deployment move" not in str(refused.value)
     _configure(monkeypatch, "postgres")
     clickhouse = {"authority": "clickhouse", "epoch": 1, "deployment_id": "d"}
-    with pytest.raises(AuthorityMismatch, match="is `loom authority migrate`"):
+    with pytest.raises(AuthorityMismatch, match="is `loom deployment move --to-postgres`"):
         await _require_authority(_AuthorityCH(clickhouse))
-    with pytest.raises(AuthorityMismatch, match="is `loom authority migrate`"):
+    with pytest.raises(AuthorityMismatch, match="is `loom deployment move --to-postgres`"):
         await check_recorded_deployment(_AuthorityCH(clickhouse))
 
 
@@ -1327,7 +1327,7 @@ async def test_a_replica_refuses_a_move_in_progress_naming_how_to_end_it(
     from server.core.pg_profile import _require_authority
 
     _configure(monkeypatch, configured)
-    with pytest.raises(AuthorityMismatch, match="migrate --apply.*migrate --abort`$"):
+    with pytest.raises(AuthorityMismatch, match="switch --apply.*switch --abort`$"):
         await _require_authority(
             _AuthorityCH({"authority": "migrating", "epoch": 2, "deployment_id": "d"})
         )
@@ -1337,15 +1337,16 @@ async def test_a_replica_refuses_a_move_in_progress_naming_how_to_end_it(
 async def test_only_the_mover_connects_while_clickhouse_records_migrating(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a CLI command connects to a deployment whose move is under way, when
-    `loom authority migrate --abort` cannot connect to undo it, or when the mover connects
-    to a deployment already switched."""
+    """Fails when a CLI command connects to a deployment whose move is under way, or its
+    refusal does not name the switch's own way to end it, when `loom authority migrate
+    --abort` cannot connect to undo a copy, or when the mover connects to a deployment
+    already switched."""
     from server.core.pg import AuthorityMismatch
     from server.core.pg_profile import check_configured, check_migrating
 
     _configure(monkeypatch, "clickhouse")
     moving = _AuthorityCH({"authority": "migrating", "epoch": 2, "deployment_id": "d"})
-    with pytest.raises(AuthorityMismatch, match="migrate --apply.*migrate --abort"):
+    with pytest.raises(AuthorityMismatch, match="switch --apply.*switch --abort"):
         await check_configured(moving)
     await check_migrating(moving)
     await check_migrating(
@@ -1365,7 +1366,9 @@ async def test_postgres_never_takes_over_a_clickhouse_that_holds_memory(
     from server.core.pg_profile import _require_authority
 
     _configure(monkeypatch, "postgres")
-    with pytest.raises(AuthorityMismatch, match="already holds memory.*authority migrate"):
+    with pytest.raises(
+        AuthorityMismatch, match="already holds memory.*deployment move --to-postgres"
+    ):
         await _require_authority(_AuthorityCH(None, holds_memory=True))
     assert "row" not in authority
 
@@ -11012,11 +11015,15 @@ async def test_a_sets_verdict_rounds_start_the_deadline_its_commit_measures_by(
     async def _after_write(*_a: object) -> str:
         return "answered"
 
+    async def _notes(_w: object) -> Any:
+        return write.write_notes.Noted([], None)
+
     monkeypatch.setattr(settings, "storage_authority", "postgres")
     monkeypatch.setattr(settings, "pg_admission_deadline_ms", 3000)
     monkeypatch.setattr(write, "_set_prepare_value", _nothing)
     monkeypatch.setattr(write, "_set_check_if_match", _nothing)
     monkeypatch.setattr(write, "_set_build_memory_row", lambda _w: None)
+    monkeypatch.setattr(write, "_set_read_notes", _notes)
     monkeypatch.setattr(write.codes_state, "refuse_width", _nothing)
     monkeypatch.setattr(write, "get_embedder", lambda: SimpleNamespace(dim=2))
     monkeypatch.setattr(write, "_set_embed", _nothing)

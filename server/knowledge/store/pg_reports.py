@@ -3,7 +3,7 @@ one row per report, its head (schemas/pg_migrations/131_knowledge_reports.sql), 
 ClickHouse table of the same name, which no build writes there once the first boot copied
 it (`server/knowledge/app/reports_boot.py`). Each read of
 `server/knowledge/store/reports.py` answers from here under the Postgres authority, with
-the same arguments and the same rows.
+the same arguments and the same rows less their label columns (`PG_COLUMNS`).
 
 The writes and the row codec are those of every head table (`pg_heads.HeadTable`): a
 report's first version is an insert that a filing of the same report, whose id is a hash of
@@ -123,7 +123,8 @@ _OPEN = "state IN ('open', 'taken', 'needs_evidence')"
 _TARGETED = "target_kind <> ''"
 _KINDS: tuple[str, ...] = get_args(TargetKind)  # what a targeted report's target_kind holds
 _TAKEN = "kind = 'remove' AND state = 'taken'"
-# A queue row holds every column but `search`, as the ClickHouse list's does.
+# A queue row holds every column of the head but `search`: the ClickHouse list's, less the
+# label columns.
 _LIST_COLUMNS = ", ".join(c for c in PG_COLUMNS if c != "search")
 # What a fold reads of each walked row: its group, what it counts, what it filters on and
 # the walk's order.
@@ -315,10 +316,11 @@ async def list_reports(
     oldest_first: bool = False,
 ) -> ReportPage:
     """The namespace's reports, newest change first, or with `oldest_first` the oldest
-    filed first, under the queue's filters, each row every column but `search`: the
-    ClickHouse list's answer over the rows of one walk in the page's order (`_list_walk`),
-    at most `knowledge_reports_scan_cap` of them. A page short of `limit` asks whether the
-    walk stopped at the cap (`capped`) when its filters could have left matches past it."""
+    filed first, under the queue's filters, each row every column of the head but `search`:
+    the ClickHouse list's answer less its label columns, over the rows of one walk in the
+    page's order (`_list_walk`), at most `knowledge_reports_scan_cap` of them. A page short
+    of `limit` asks whether the walk stopped at the cap (`capped`) when its filters could
+    have left matches past it."""
     f = _filters(
         org,
         namespace,
@@ -465,8 +467,8 @@ async def open_counts(org: str, namespace: str) -> dict[str, Any]:
     return HEADS.out(await pg.fetchrow(_OPEN_COUNTS, org, namespace))
 
 
-# Main's `sipHash64(report_id, day)` order: any order stable for a day serves it. The ids
-# are chosen from the open index alone, the words read for those only.
+# `reports.open_missing`'s `sipHash64(report_id, day)` order: any order stable for a day
+# serves it. The ids are chosen from the open index alone, the words read for those only.
 _OPEN_MISSING = (
     f"SELECT report_id, problem, created_at FROM {TABLE} WHERE org = $1 AND namespace = $2"
     " AND report_id = ANY(ARRAY("

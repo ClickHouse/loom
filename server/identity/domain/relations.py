@@ -46,6 +46,11 @@ RELATION_REGISTRY_MIGRATION: Final = 283
 # or alias and an attribute's name, each of which NAME_RE takes
 NAME_CHARS: Final = 64
 NAME_RE: Final = re.compile(rf"[a-z][a-z0-9_]{{0,{NAME_CHARS - 1}}}")
+# An attribute family: such a name, then `.*`. A link carries any number of its members,
+# `<name>.<member>`, each of the family's type, up to the attribute cap in all; a member
+# names an upstream key, such as a declared field's id, so its case is kept.
+FAMILY_RE: Final = re.compile(rf"[a-z][a-z0-9_]{{0,{NAME_CHARS - 3}}}\.\*")
+FAMILY_MEMBER_RE: Final = re.compile(r"[A-Za-z0-9_-]{1,128}")
 # An endpoint type: item, item:<kind>, entity or entity:<kind>.
 ENDPOINT_RE: Final = re.compile(r"(item|entity)(:[a-z][a-z0-9_]{0,63})?")
 # not a setting: the wire contract of from_types and to_types, each
@@ -78,10 +83,15 @@ _INT_RE = re.compile(r"[+-]?[0-9]{1,30}")
 
 @dataclass(frozen=True, slots=True)
 class AttributeDef:
-    name: str
+    name: str  # a name (NAME_RE), or a family's (FAMILY_RE)
     type: str
     enum: tuple[str, ...] = ()
     required: bool = False
+
+    @property
+    def family(self) -> str:
+        """What every member's name starts with, `<name>.`; '' for a plain attribute."""
+        return self.name[:-1] if self.name.endswith(".*") else ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -340,20 +350,33 @@ def check_definition(
     for i, alias in enumerate(rel.aliases):
         if not NAME_RE.fullmatch(alias):
             return Refusal("relation_name", f"aliases[{i}]", alias)
-    if refused := _check_attribute_defs(rel.attributes):
+    # A family only as the seed declares it: a namespace copy of a seed relation keeps it.
+    seed = seed_entry(rel.name) if rel.origin != "seed" else None
+    families = (
+        None if rel.origin == "seed" else {a.name for a in seed.attributes} if seed else set()
+    )
+    if refused := _check_attribute_defs(rel.attributes, families=families):
         return refused
     if attributes_max is not None and len(rel.attributes) > attributes_max:
         return Refusal("relation_attributes_max", "attributes", str(len(rel.attributes)))
     return _alias_conflict(rel, others)
 
 
-def _check_attribute_defs(attributes: tuple[AttributeDef, ...]) -> Refusal | None:
+def _check_attribute_defs(
+    attributes: tuple[AttributeDef, ...], *, families: Collection[str] | None
+) -> Refusal | None:
     seen: set[str] = set()
     for i, a in enumerate(attributes):
         at = f"attributes[{i}]"
-        if not NAME_RE.fullmatch(a.name):
+        if not NAME_RE.fullmatch(a.name) and not FAMILY_RE.fullmatch(a.name):
             detail = f"is not an attribute name ({NAME_RULE}): {a.name}"
             return Refusal("relation_attribute", f"{at}.name", detail)
+        if a.family and families is not None and a.name not in families:
+            detail = f"is a family, which only the seed relation of its name declares: {a.name}"
+            return Refusal("relation_attribute", f"{at}.name", detail)
+        if a.family and a.required:
+            detail = f"is a family, which no link must carry: {a.name}"
+            return Refusal("relation_attribute", f"{at}.required", detail)
         if a.name in seen:
             return Refusal("relation_attribute", f"{at}.name", f"repeats the attribute {a.name}")
         seen.add(a.name)
@@ -648,13 +671,21 @@ def reserved_text(name: str) -> str:
     )
 
 
-def check_attributes(rel: RelationDef, attrs: Mapping[str, object]) -> Mapping[str, str] | Refusal:
+def check_attributes(
+    rel: RelationDef, attrs: Mapping[str, object], *, attributes_max: int | None = None
+) -> Mapping[str, str] | Refusal:
     """A link's attributes as canonical text by their declared types, or the first
-    refusal: `attribute_unknown`, `attribute_type` or `attribute_missing`."""
-    declared = {a.name: a for a in rel.attributes}
+    refusal: `attribute_unknown` (a name neither declared nor a member of a declared
+    family, `<family>.<member>`), `attribute_type`, `attribute_missing`, or, for a
+    relation that declares a family, `attributes_max` past `attributes_max` attributes,
+    its members counted: a family bounds no count of its own."""
+    declared = {a.name: a for a in rel.attributes if not a.family}
+    families = [a for a in rel.attributes if a.family]
+    if families and attributes_max is not None and len(attrs) > attributes_max:
+        return Refusal("attributes_max", "attributes", str(len(attrs)))
     out: dict[str, str] = {}
     for name, value in attrs.items():
-        attribute = declared.get(name)
+        attribute = declared.get(name) or _family_of(families, name)
         if attribute is None:
             return Refusal("attribute_unknown", f"attributes.{name}", name)
         text = _canonical(attribute, value)
@@ -665,6 +696,18 @@ def check_attributes(rel: RelationDef, attrs: Mapping[str, object]) -> Mapping[s
         if attribute.required and attribute.name not in out:
             return Refusal("attribute_missing", f"attributes.{attribute.name}", attribute.name)
     return out
+
+
+def _family_of(families: Sequence[AttributeDef], name: str) -> AttributeDef | None:
+    """The declared family `name` is a member of; None for none."""
+    return next(
+        (
+            f
+            for f in families
+            if name.startswith(f.family) and FAMILY_MEMBER_RE.fullmatch(name[len(f.family) :])
+        ),
+        None,
+    )
 
 
 def _canonical(attribute: AttributeDef, value: object) -> str | None:

@@ -17,9 +17,12 @@ person erasures' keep-out entries, one screen of every text to write, then the a
 another writer holds, the source's copy cap, the unchanged rule and each entry's label,
 as put decides them. The planned texts hold at most `BATCH_TEXT_BYTES_MAX` bytes,
 however far their payloads inflate: the entry past it answers `failed` with
-`BATCH_SPLIT`. The entries left are written by one chunks insert and one documents
-commit; a whole-call failure of that write (the turn's guard, a store, the provider)
-writes none of them, and its first entry answers `failed`.
+`BATCH_SPLIT`. A source with an unfurl option then quotes the pages each entry's links
+point to after its text, under one deadline for the batch, less each page the keep-out
+entries it read hold, and screens the entries that quote one again. The entries left
+are written by one chunks insert and one documents commit; a whole-call failure of that
+write (the turn's guard, a store, the provider) writes none of them, and its first
+entry answers `failed`.
 
 A copy a person erasure's keep-out holds is retired as the keep-out entries are read,
 before any entry is decided, as a put retires it before its screen. It stays retired
@@ -39,9 +42,11 @@ answers what the first call answered and writes nothing.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import contextlib
+import dataclasses
 import functools
 import hashlib
 import logging
@@ -49,6 +54,7 @@ import math
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
+from time import monotonic
 from typing import Any
 
 from server.core import document_formats
@@ -81,9 +87,11 @@ from server.knowledge.app import (
     extractors,
     screening,
     source_push_turns,
+    suppression,
     writes,
 )
 from server.knowledge.app import source_worker_turns as turns
+from server.knowledge.app import unfurl as unfurl_app
 from server.knowledge.app.mcp_worker_read import MAX_LIVE_TEXT_BYTES
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain import access_list, card_tags, convert, hidden_text
@@ -94,12 +102,14 @@ from server.knowledge.domain.document_gate import DocumentAdmission, HeldDocumen
 from server.knowledge.domain.item_links import WriteCounts
 from server.knowledge.domain.source_fields import BYTES_KEY
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, AccessRefused
+from server.knowledge.domain.unfurl import Sections, UnfurlConfig
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import sources as store
 from server.memory.app import labels as write_labels
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.labels import LabelSet
 from server.observability import audit, metrics
+from server.observability.budget_shape import note_budget_shape
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -178,6 +188,7 @@ class _Lane:
         self.latched = False
         self.results: list[Result | None] = [None] * len(entries)
         self.stop = len(entries)  # the entry that ended the batch; their count for none
+        self.deferred_at: int | None = None  # the first entry left for the worker to resend
         self.now = utc_now()
         self.held: dict[str, dict[str, Any]] = {}
         # Each access list kept from readers, by its entry and reason.
@@ -202,10 +213,11 @@ class _Lane:
         with sequential_reads():  # a replica behind a person's write would say free
             self.held = await store.documents_at(turn.src.org, turn.home, self._read)
 
-    def holds(self, i: int) -> bool:
+    async def holds(self, i: int) -> bool:
         """Whether the source holds entry `i`'s document: a copy at its address, or the
         source's own copy at the listed id a moved document names (`moved_from`), which
-        the commit retires once the moved one is stored."""
+        the commit retires once the moved one is stored. Read from the batch's held
+        copies, with no statement; async as `turns.kept_by_controls` awaits it."""
         if self.uris[i] in self.held:
             return True
         moved_from = self.entries[i].moved_from
@@ -229,6 +241,12 @@ class _Lane:
         ):
             raise failure
         self.results[i], self.stop = _failed(failure), i
+
+    def defer(self, i: int) -> None:
+        """End the batch before entry `i`: it and every entry after it answer
+        not_attempted, and the worker sends them again."""
+        self.stop = min(self.stop, i - 1)
+        self.deferred_at = i
 
     async def excluded(self, address: str) -> bool:
         if self._excluded is None:
@@ -280,14 +298,16 @@ async def handle_knowledge_source_worker_put_batch(
         metrics.record_access_withheld(reason, n)
     answer = lane.output()
     statuses = Counter(r.status for r in answer.results)
+    failed = [i for i, r in enumerate(answer.results) if r.status == "failed"]
     log.info(
         "knowledge.source.worker.put_batch: source=%s entries=%d stored=%d unchanged=%d "
-        "failed_at=%s",
+        "failed_at=%s deferred_at=%s",
         src.source_id,
         len(input.entries),
         statuses["stored"],
         statuses["unchanged"],
-        lane.stop if lane.stop < len(input.entries) else "-",
+        failed[0] if failed else "-",
+        lane.deferred_at if lane.deferred_at is not None else "-",
     )
     return answer
 
@@ -312,26 +332,36 @@ async def _put_batch(lane: _Lane) -> None:
             break
         planned.append(p)
     if planned:
-        try:
-            kept_out = await turns.kept_out_among(
-                lane.turn, [(p.address, p.uri, p.upload.title, p.text) for p in planned]
-            )
-        except Exception as failure:  # noqa: BLE001 — an unreadable keep-out list ends the batch at its first planned entry
-            lane.fail(planned[0].i, failure)
-            planned, kept_out = [], set()
-        for p in planned:
-            if p.uri in kept_out:
-                lane.results[p.i] = Result(status="unchanged", source_uri=p.uri)
-                lane.admitted.append(p.uri)
-        planned = [p for p in planned if p.uri not in kept_out]
-    if planned:
-        to_write = await _decided(lane, planned, await _screened(lane, planned))
-        if to_write:
-            await _write(lane, to_write)
+        await _write_planned(lane, planned)
     # An entry answered before the batch stopped at an earlier one answers not_attempted,
     # so the record keeps its entry.
     answered = set(lane.uris[: lane.stop + 1])
     await turns.record_batch(lane.turn, [u for u in lane.admitted if u in answered], lane.held_back)
+
+
+async def _write_planned(lane: _Lane, planned: list[Planned]) -> None:
+    """The planned entries less those the keep-out entries read for them hold, which answer
+    unchanged, decided, unfurled and written. A keep-out list that cannot be read ends the
+    batch at its first planned entry."""
+    try:
+        kept_out, erased = await turns.kept_out_among(
+            lane.turn, [(p.address, p.uri, p.upload.title, p.text) for p in planned]
+        )
+    except Exception as failure:  # noqa: BLE001 — an unreadable keep-out list ends the batch at its first planned entry
+        lane.fail(planned[0].i, failure)
+        return
+    for p in planned:
+        if p.uri in kept_out:
+            lane.results[p.i] = Result(status="unchanged", source_uri=p.uri)
+            lane.admitted.append(p.uri)
+    planned = [p for p in planned if p.uri not in kept_out]
+    if not planned:
+        return
+    to_write = await _decided(lane, planned, await _screened(lane, planned))
+    if to_write:
+        to_write = await _unfurled(lane, to_write, erased)
+    if to_write:
+        await _write(lane, to_write)
 
 
 async def _plan(lane: _Lane, i: int, entry: KnowledgeSourceWorkerBatchEntry) -> Planned:
@@ -373,7 +403,7 @@ async def _plan(lane: _Lane, i: int, entry: KnowledgeSourceWorkerBatchEntry) -> 
         lane.admitted.append(uri)
         raise Answered("unchanged", source_uri=uri)
     # As a put answers it: a copy past retention is left to the governance pass.
-    if await turns.kept_by_controls(turn, upload.date, held=lane.holds(i)):
+    if await turns.kept_by_controls(turn, upload.date, holds_copy=functools.partial(lane.holds, i)):
         lane.admitted.append(uri)
         raise Answered("unchanged", source_uri=uri)
     if textual:
@@ -486,8 +516,17 @@ async def _screened(lane: _Lane, planned: list[Planned]) -> list[screening.Scree
 @dataclass(frozen=True)
 class _ToWrite:
     p: Planned
-    seen: screening.Screened
+    seen: screening.Screened  # of the entry's own text
     label: LabelSet
+    # Of the text with the pages it quotes, and those sections over it before the screen;
+    # None when it quotes none.
+    stored: screening.Screened | None = None
+    unfurled: Sections | None = None
+
+    @property
+    def screen(self) -> screening.Screened:
+        """The screen of the text the entry stores."""
+        return self.stored if self.stored is not None else self.seen
 
 
 async def _decided(
@@ -533,6 +572,100 @@ async def _decided(
     return out
 
 
+async def _unfurled(
+    lane: _Lane, to_write: list[_ToWrite], erased: suppression.Suppressor
+) -> list[_ToWrite]:
+    """The entries to write, each with the pages its links to the source's listed hosts
+    point to quoted after its text, less each page the keep-out entries `erased`, read
+    once for the batch before any fetch (`turns.kept_out_among`), hold for its address
+    (`_with_pages`), and those that quote one screened again with them under the source's
+    policy, where `refuse` masks (`screening.masking_policy`), each original kept as the
+    entry's own screen keeps it (`screening.quoted`). One read of the controls gives both
+    the option and the policy, so the pages are fetched and screened under the same
+    controls. The source's controls unreadable end the batch at its first entry to write,
+    and the screen failing at its first entry that quotes a page. A source with no option
+    returns `to_write` as it is."""
+    turn = lane.turn
+    try:
+        controls = await turns.turn_controls(turn)
+    except Exception as failure:  # noqa: BLE001 — unreadable controls end the batch at its first entry to write
+        lane.fail(to_write[0].p.i, failure)
+        return []
+    if controls.unfurl is None:
+        return to_write
+    note_budget_shape("unfurl")
+    pages = await _with_pages(lane, controls.unfurl, to_write, erased)
+    quoting = [(w, u) for w, u in pages if u.content != w.p.text]
+    stored: dict[str, screening.Screened] = {}
+    if quoting:
+        src = turn.src
+        try:
+            # Each entry's own text passed the policy: a value in a page its author did not
+            # write is masked, never a reason to refuse the entry.
+            screens = await screening.screen_texts(
+                src.org,
+                src.namespace,
+                [(w.p.uri, u.content, w.p.upload.title, "") for w, u in quoting],
+                screening.masking_policy(controls.policy),
+            )
+            stored = {
+                w.p.uri: screening.quoted(s, w.seen)
+                for (w, _), s in zip(quoting, screens, strict=True)
+            }
+        except Exception as failure:  # noqa: BLE001 — the screen's failure ends the batch with a status for every entry
+            first = quoting[0][0].p.i
+            lane.fail(first, failure)
+            pages = [(w, u) for w, u in pages if w.p.i < first]
+    return [
+        dataclasses.replace(w, stored=stored.get(w.p.uri), unfurled=u.sections) for w, u in pages
+    ]
+
+
+async def _with_pages(
+    lane: _Lane, cfg: UnfurlConfig, to_write: list[_ToWrite], erased: suppression.Suppressor
+) -> list[tuple[_ToWrite, unfurl_app.Unfurled]]:
+    """Each entry of `to_write` with its text unfurled (`unfurl_app.apply`), less each
+    page the keep-out entries `erased` hold for its address, `BATCH_FETCHING` at once in
+    entry order under one `BATCH_UNFURL_S` deadline: the entries before the first whose
+    fetches would end past the deadline, which answers not_attempted with every later one,
+    or before the first whose unfurl fails, which ends the batch with its code. The later
+    entries' unfurls are then cancelled: the lane drops their writes, so their fetches
+    would only load the hosts and their breakers."""
+    deadline = monotonic() + unfurl_app.BATCH_UNFURL_S
+    slots = asyncio.Semaphore(unfurl_app.BATCH_FETCHING)
+    where = unfurl_app.source_key(lane.turn.src)
+
+    async def one(w: _ToWrite) -> unfurl_app.Unfurled:
+        async with slots:
+            return await unfurl_app.apply(
+                cfg,
+                w.p.text,
+                item_sha256=turns.item_digest(w.seen),
+                where=where,
+                skip=w.p.hidden.ranges() if w.p.hidden is not None else (),
+                deadline=deadline,
+                held=functools.partial(erased.held_pages, w.p.address),
+            )
+
+    tasks = [asyncio.create_task(one(w)) for w in to_write]
+    kept: list[tuple[_ToWrite, unfurl_app.Unfurled]] = []
+    try:
+        for w, task in zip(to_write, tasks, strict=True):
+            try:
+                kept.append((w, await task))
+            except unfurl_app.UnfurlDeferred:
+                lane.defer(w.p.i)
+                break
+            except Exception as failure:  # noqa: BLE001 — one entry's failure ends the batch with a status for every entry
+                lane.fail(w.p.i, failure)
+                break
+    finally:
+        for t in tasks:
+            t.cancel()  # a no-op on an entry already unfurled
+        await asyncio.gather(*tasks, return_exceptions=True)
+    return kept
+
+
 async def _write(lane: _Lane, to_write: list[_ToWrite]) -> None:
     """The entries left written by one bulk write in the turn's home, whole or absent:
     each answers `stored`, up to the first the write refuses alone, which ends the batch
@@ -545,9 +678,9 @@ async def _write(lane: _Lane, to_write: list[_ToWrite]) -> None:
     for w in to_write:
         entry = _KnowledgeBulkEntry(
             source_uri=w.p.uri,
-            content=w.seen.content,
-            title=w.seen.title,
-            description=convert.description_of(w.seen.content),
+            content=w.screen.content,
+            title=w.screen.title,
+            description=convert.description_of(w.seen.content),  # the item's own
             tags=w.p.tags,
             metadata=w.p.metadata,
             access=None,  # the list travels apart (`SourceBatch.access_json`)
@@ -574,13 +707,14 @@ async def _write(lane: _Lane, to_write: list[_ToWrite]) -> None:
                     review_route=turns.WORKER_PUT_BATCH,
                     commit_guard=functools.partial(turns.commit_guard, turn),
                     priors=priors,
-                    screens={w.p.uri: w.seen for w in to_write},
+                    screens={w.p.uri: w.screen for w in to_write},
                     access_json={
                         w.p.uri: access_list.to_json(w.p.permissions)
                         for w in to_write
                         if w.p.permissions is not None
                     },
                     hidden={w.p.uri: w.p.hidden for w in to_write if w.p.hidden is not None},
+                    unfurled={w.p.uri: w.unfurled for w in to_write if w.unfurled is not None},
                 ),
             )
     except EmbedderInputTooLarge as failure:

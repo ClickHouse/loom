@@ -438,6 +438,23 @@ async def test_an_entity_end_is_unresolved_and_a_deleted_one_gone(world: LinkWor
     assert nodes["docs/new.md"]["state"] == "revised"
 
 
+async def test_a_board_end_is_an_unresolved_board_and_another_unstored_end_dropped(
+    world: LinkWorld,
+) -> None:
+    """Fails when a board listing's member link is dropped for want of an item at the
+    board's address, or when any other address no item holds is served."""
+    board = "github://acme/projects/7"
+    world.link(SEED, SEED, board, relation="member_of")
+    world.link(SEED, SEED, "github://acme/projects/7/views/1", relation="member_of")
+    world.link(SEED, SEED, "docs/never.md")
+
+    nodes = {n["address"]: n for n in (await world.get(SEED))["nodes"][1:]}
+
+    assert list(nodes) == [board]
+    assert (nodes[board]["state"], nodes[board]["kind"]) == ("unresolved", "board")
+    assert (nodes[board]["title"], nodes[board]["namespace"]) == ("", "")
+
+
 async def test_a_revision_attribute_that_is_not_ascii_digits_names_no_revision(
     world: LinkWorld,
 ) -> None:
@@ -1244,7 +1261,7 @@ async def test_get_names_the_link_options_it_does_not_serve(
     )  # fmt: skip
     out = KnowledgeGetOutput(found=True, source_uri=SEED)
 
-    walk = await item_links_read.read_item_links(inp, [("pub", SEED)], call={})
+    walk = await item_links_read.read_item_links(inp, [("pub", SEED)], call={}, records={})
     item_links_read.note_walk(out, walk, inp)
     out.graph = item_links_read.answer_graph(walk, None)
 

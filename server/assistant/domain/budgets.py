@@ -29,10 +29,20 @@ class Budget:
     next: float
     limit: float
 
+    def left(self, share: float) -> float:
+        """What the budget holds before it passes `share` of its limit; below 0 past it."""
+        return share * self.limit - self.used
+
     def crosses(self, share: float) -> bool:
         """Whether the next step takes the budget past `share` of its limit. A zero limit
         never crosses: its hard check refuses the step."""
         return self.limit > 0 and self.used + self.next > share * self.limit
+
+
+def time_spent(ends: float, now: float, ttl: float, next: float = 0.0) -> Budget:
+    """The time budget of an answer cut at loop time `ends`, `ttl` seconds after it
+    started, read at loop time `now`; `next` is what its next step takes."""
+    return Budget(ttl - (ends - now), next, ttl)
 
 
 @dataclass(frozen=True)
@@ -71,5 +81,6 @@ __all__ = [
     "Budget",
     "Projection",
     "WrapTrigger",
+    "time_spent",
     "wrap_up_due",
 ]

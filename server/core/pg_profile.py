@@ -168,7 +168,7 @@ async def check_migrating(ch: Any) -> None:
     `migrating` and judges the record itself: that record passes too."""
     recorded = await ch_record_if_migrated(ch, warn=False)
     if recorded is not None and recorded["authority"] not in (pg.authority(), "migrating"):
-        raise _other_authority(recorded)
+        raise other_authority(recorded)
 
 
 async def check_configured(ch: Any) -> None:
@@ -293,21 +293,24 @@ async def _recorded_matching(ch: Any, *, warn: bool = True) -> dict[str, Any] | 
     authority than the configured one."""
     recorded = await ch_record_if_migrated(ch, warn=warn)
     if recorded is not None and recorded["authority"] != pg.authority():
-        raise _other_authority(recorded)
+        raise other_authority(recorded)
     return recorded
 
 
 MIGRATING = (
     "this deployment's memory authority is being moved to Postgres (`migrating`, epoch "
-    "{epoch}): finish with `loom authority migrate --apply`, or undo with "
-    "`loom authority migrate --abort`"
+    "{epoch}): finish with `loom authority switch --apply`, or undo with "
+    "`loom authority switch --abort`"
 )
 MOVE_IT = (
-    "moving it to Postgres is `loom authority migrate` (docs/architecture/authority-migration.md)"
+    "moving it to Postgres is `loom deployment move --to-postgres` "
+    "(docs/operations/deployment-moves.md)"
 )
 
 
-def _other_authority(recorded: dict[str, Any]) -> AuthorityMismatch:
+def other_authority(recorded: dict[str, Any]) -> AuthorityMismatch:
+    """The refusal of ClickHouse's record `recorded` when it names another authority than
+    this process's configuration: a boot's, and a move's of the stores it reads."""
     if recorded["authority"] == "migrating":
         return AuthorityMismatch(MIGRATING.format(epoch=recorded["epoch"]))
     fix = "set LOOM_STORAGE_AUTHORITY to match"
@@ -325,11 +328,11 @@ async def _require_authority(ch: Any) -> None:
         if recorded is None:
             await write_ch_record(ch, "clickhouse", 1, str(uuid.uuid4()))
         elif recorded["authority"] != "clickhouse":
-            raise _other_authority(recorded)
+            raise other_authority(recorded)
         return
     held = await _pg_record()
     if recorded is not None and recorded["authority"] != "postgres":
-        raise _other_authority(recorded)
+        raise other_authority(recorded)
     if recorded is None:
         if await _ch_holds_memory(ch):
             raise AuthorityMismatch(

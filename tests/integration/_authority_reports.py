@@ -101,7 +101,7 @@ def refusal(op: str, r: httpx.Response) -> str:
         # that could not read it refuses before the op runs (`session_admission.require`).
         # A content op's reply under a run records the namespaces it serves from in the
         # authority: one whose record could not be read or stored there is refused
-        # (`run_reads.recording`).
+        # (`run_reads.recording`, `run_reads.record_reply`).
         report = OPERATIONS_BY_NAME[op]
         sent_again = (
             code in RETRYABLE

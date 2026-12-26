@@ -31,7 +31,11 @@ from server.core.datetimes import as_aware_utc, iso_utc_ms
 from server.core.environment_tier import TIERS
 from server.core.field_classes import FIELD_CLASSES_MIGRATION
 from server.core.ifc import HOLD_COLUMNS_MIGRATION
-from server.core.label_scope import LABEL_MIGRATION, LABEL_READER_MIGRATION
+from server.core.label_scope import (
+    LABEL_MIGRATION,
+    LABEL_READER_MIGRATION,
+    PER_ITEM_MIGRATION,
+)
 
 Effect = Literal["restrictive", "widening"]
 FiledOn = Literal["namespace", "org", "deployment"]
@@ -572,6 +576,11 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
     ("loom.machine_identities", "declares_derivation"): _bot_flag(
         "flag_off_restrictive", default=False, since=LABEL_MIGRATION
     ),
+    # A bot that keeps contexts apart has fewer of its writes attributed to per-item reads,
+    # so more readers read them: setting the flag widens, clearing it restricts.
+    ("loom.machine_identities", "isolates_contexts"): _bot_flag(
+        "flag_off_restrictive", default=False, since=PER_ITEM_MIGRATION
+    ),
     **{
         ("loom.machine_identities", attribute): _bot_flag("set_diff")
         for attribute in ("redirect_uris", "reads_as", "audience_groups")
@@ -703,7 +712,6 @@ GOVERNED_SETTINGS: Final[Mapping[str, FieldRule]] = {
 # adds the setting. The change that defines one takes its key out, and the rule applies
 # from then on (tests/unit/test_governance_fields.py).
 PENDING_SETTINGS: Final[Mapping[str, str]] = {
-    "labels_token_run_window_s": "per-item write attribution",
     "write_label_max_items": "per-item write labels",
     "kept_label_max_items": "per-item write labels",
     "knowledge_recall_per_item_default": "per-item read defaults",
@@ -822,6 +830,12 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
         "loom.namespaces",
         "whether a read may group by a person facet; who reads which item is unchanged",
         "facet_person_grouping",
+    ),
+    **_ordinary(
+        "loom.namespaces",
+        "the namespaces an answer reads when its request names none, each within the "
+        "asker's reach; no access",
+        "assistant_default_namespaces",
     ),
     **_ordinary(
         "loom.namespaces",

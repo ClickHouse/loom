@@ -195,6 +195,48 @@ async def test_a_commit_applies_only_the_partitions_the_guard_accepts(
     assert (state.held["2"].proposed, state.partitions["2"].baseline) == (1, 10)
 
 
+@pytest.mark.parametrize(
+    ("runs", "applied", "held", "confirmed"),
+    [
+        (0, {"1"}, {"2": 1}, []),
+        (1, {"1", "2"}, {}, [("2", "auto", 1)]),
+        (2, {"1"}, {"2": 1}, []),
+    ],
+)
+async def test_a_commit_confirms_a_hold_after_the_settings_count_of_agreeing_runs(
+    monkeypatch: pytest.MonkeyPatch,
+    runs: int,
+    applied: set[str],
+    held: dict[str, int],
+    confirmed: list[tuple[str, str, int]],
+) -> None:
+    """Fails when a commit takes the count of agreeing runs that confirms a hold from
+    anywhere but `knowledge_entity_catalog_auto_confirm_runs`: the first agreeing run
+    applies the held partition at 1, and at 0 or 2 it is counted and confirms nothing."""
+    states = States(monkeypatch)
+    calls = _put(monkeypatch)
+    decl = DECL.model_copy(update={"partition_column": "tier"})
+    ref = CatalogueRef("acme", "eng", "inventory", "d1", decl)
+    key = ("acme", "eng", "inventory:services")
+    accepted = iso_utc_ms(NOW - timedelta(hours=1))
+    states.rows[key] = CatalogState(
+        state="held",
+        rows=11,
+        partitions={
+            "1": ec.PartitionState(rows=1, baseline=1, accepted_at=accepted),
+            "2": ec.PartitionState(rows=10, baseline=10, accepted_at=accepted),
+        },
+        held={"2": ec.HeldPartition(proposed=1, first_held_at=accepted)},
+    )
+    monkeypatch.setattr(settings, "knowledge_entity_catalog_partition_keep_ratio", 0.5)
+    monkeypatch.setattr(settings, "knowledge_entity_catalog_auto_confirm_runs", runs)
+    state = await app.apply_run(ref, await app.project(ref, SERVICE, COLUMNS, ROWS))
+    assert calls[-1]["partitions"] == applied
+    assert state.state == ("held" if held else "fresh")
+    assert {p: h.agreeing_runs for p, h in state.held.items()} == held
+    assert [(c.partition, c.by, c.proposed) for c in state.confirmations] == confirmed
+
+
 async def test_a_confirmation_lets_the_next_commit_apply_the_held_count(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -755,6 +797,48 @@ async def test_a_pass_marks_removals_before_runs_that_fill_it(
     await worker.run_pass()
     assert seen == ["removed"]
     assert states.rows[gone].state == "removed"
+
+
+async def test_a_catalogue_declared_again_whose_rewrite_fails_stops_no_other_work(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the rewrite of a catalogue declared again escapes the removals: a lease
+    store that does not answer, or a state row this build cannot read, would then skip
+    the other catalogues' removals, the purge and every run of the pass."""
+    mark_removed = app.mark_removed
+    world = Pass(monkeypatch, [_ref(op="lease"), _ref(op="unread"), _ref(op="back")])
+    monkeypatch.setattr(worker.entity_catalog, "mark_removed", mark_removed)
+    states = States(monkeypatch)
+    retired = _retiring(monkeypatch)
+    lease, unread, back, gone = (
+        ("acme", "eng", f"inventory:{op}") for op in ("lease", "unread", "back", "gone")
+    )
+    missed = iso_utc_ms(NOW - timedelta(seconds=3600))
+    for key in (lease, unread, back, gone):
+        states.rows[key] = CatalogState(
+            state="fresh", spec_digest="d1", entity_kind="service", missing_since=missed
+        )
+    states.unreadable.add(unread)
+    holding = app.leases.holding
+
+    def lease_store_down(name: str, **kw: Any) -> Any:
+        if name == ec.state_lease(*lease):
+            raise leases.LeaseUnavailable("the lease store did not answer")
+        return holding(name, **kw)
+
+    monkeypatch.setattr(app.leases, "holding", lease_store_down)
+    world.states = states.rows
+    monkeypatch.setattr(settings, "knowledge_entity_catalog_refresh_s", 3600)
+    await worker.run_pass()
+    assert states.rows[back].missing_since == ""
+    assert states.rows[lease].missing_since == missed
+    assert states.rows[gone].state == "removed" and len(retired) == 1
+    assert len(world.purges) == 1
+    assert world.ran == [
+        "acme/eng/inventory:lease",
+        "acme/eng/inventory:unread",
+        "acme/eng/inventory:back",
+    ]
 
 
 def test_the_run_lease_outlasts_every_step_of_a_run() -> None:

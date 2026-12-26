@@ -74,7 +74,7 @@
     "compliance": {
      "prog": "loom compliance",
      "usage": null,
-     "description": "`loom compliance export | verify`: an org's evidence pack, exported and checked offline.\n\n  loom compliance export --from 2026-01-01 --to 2026-01-31\n  loom compliance export --from 2026-01-01 --to 2026-01-31 --check\n  loom compliance verify evidence-acme-20260101-20260201.zip\n\n`export` asks `compliance.export` for the plan (the window as the pack covers it and each\nfile's size estimate), prints it, then streams the pack from POST /v1/compliance/pack into\nthe file through `<file>.partial`, renamed once the stream ended. A date --from starts at\nthat day's 00:00 UTC and a date --to covers its whole day; a time is taken as given, UTC\nwhen it names no zone. --check stops after the plan. Org admin of the org, or platform\nadmin for any org (--org). Exit 0 when written, 1 on a refusal, a server out of reach or\na file that could not be written, 2 when the stream was cut short (the partial file is\ndeleted).\n\n`verify` needs no login, no configuration and no network: it checks the manifest's\nsignature under the pack's key history (or the keys --trusted-key pins), the manifest's\ndigest and every file's digest and size. Exit 0 verified, 1 altered or signed by another\nkey, 2 incomplete or unreadable.\n\nThe operator's `loom compliance verify-chain` is a server command: it checks the audit\ncheckpoint chain with database access, and is not part of this family.\n",
+     "description": "`loom compliance export | verify | declassify`: an org's evidence pack, exported and\nchecked offline, and a person's governance decisions over labelled rows.\n\n  loom compliance export --from 2026-01-01 --to 2026-01-31\n  loom compliance export --from 2026-01-01 --to 2026-01-31 --check\n  loom compliance verify evidence-acme-20260101-20260201.zip\n  loom compliance declassify --namespace eng --run run-1 --drop legal --dry-run\n\n`export` asks `compliance.export` for the plan (the window as the pack covers it and each\nfile's size estimate), prints it, then streams the pack from POST /v1/compliance/pack into\nthe file through `<file>.partial`, renamed once the stream ended. A date --from starts at\nthat day's 00:00 UTC and a date --to covers its whole day; a time is taken as given, UTC\nwhen it names no zone. --check stops after the plan. Org admin of the org, or platform\nadmin for any org (--org). Exit 0 when written, 1 on a refusal, a server out of reach or\na file that could not be written, 2 when the stream was cut short (the partial file is\ndeleted).\n\n`verify` needs no login, no configuration and no network: it checks the manifest's\nsignature under the pack's key history (or the keys --trusted-key pins), the manifest's\ndigest and every file's digest and size. Exit 0 verified, 1 altered or signed by another\nkey, 2 incomplete or unreadable.\n\n`declassify` (`loom.cli_declassify`) removes namespaces from the labels of a target's\nlabelled rows, or marks a run's Declared complete writes reviewed, after a dry run (`loom\ncompliance declassify --help`).\n\nThe operator's `loom compliance verify-chain` is a server command: it checks the audit\ncheckpoint chain with database access, and is not part of this family.\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": true,
@@ -404,6 +404,265 @@
           }
          ]
         },
+        "declassify": {
+         "prog": "loom compliance declassify",
+         "usage": null,
+         "description": "`loom compliance declassify`: a person's governance decisions over labelled rows.\n\n  loom compliance declassify --namespace C (--item KIND:ID ... | --run RUN | --filter KEY=VALUE ...) [--drop NS ...] [--reviewed] [--reason TEXT] (--dry-run | --confirm HASH) [--json]\n\ndeclassify (governance.declassify) removes namespaces (--drop) from the labels of selected\nrows of the target C: rows named by --item with the id a dry run or\n`governance.labelled_list` shows (memory:<memory_id>, working_memory:<block id> or\ndocument:<address>; neither of the last two names the row's content), the rows one run\nwrote (--run), or the rows a filter matches (--filter tags=a,b, source_class=...,\nwriter=..., run=..., since=..., until=..., lapsed=true, lapsed_rule=...). A lapsed filter\nwith no --drop drops the lapsed namespaces whose declassify role you hold. --run RUN\n--reviewed marks that run's Declared complete writes into C reviewed as they are, which\nrewrites nothing.\n\n--dry-run prints the rows selected, the title of each row you read, the others counted by\nhow many of their label namespaces you cannot read, the namespaces dropped, the preview's\nhash and the command that applies it; --confirm HASH applies it. A selection that changed\nsince the dry run is refused: run --dry-run again. Each namespace dropped needs its\ndeclassify role.\n\n--json prints the operation's answer. Exit 0 on an answer, 1 when the server refuses, 2 on\na usage error.\n",
+         "epilog": null,
+         "formatter_class": "argparse:RawDescriptionHelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {},
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "namespace",
+            "item",
+            "run",
+            "filter",
+            "drop",
+            "reviewed",
+            "reason",
+            "dry_run",
+            "confirm",
+            "json",
+            "org",
+            "server",
+            "profile"
+           ]
+          }
+         ],
+         "mutually_exclusive": [
+          {
+           "required": true,
+           "dests": [
+            "dry_run",
+            "confirm"
+           ]
+          }
+         ],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--namespace"
+           ],
+           "dest": "namespace",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "the target the rows belong to",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--item"
+           ],
+           "dest": "item",
+           "action": "_AppendAction",
+           "default": [],
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "a row, by the id a dry run or governance.labelled_list shows: memory:<memory_id>, working_memory:<block id> or document:<address> (repeatable)",
+           "metavar": "KIND:ID"
+          },
+          {
+           "option_strings": [
+            "--run"
+           ],
+           "dest": "run",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the rows this run wrote",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--filter"
+           ],
+           "dest": "filter",
+           "action": "_AppendAction",
+           "default": [],
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the rows that match; keys: tags, source_class, writer, run, since, until, lapsed, lapsed_rule (repeatable)",
+           "metavar": "KEY=VALUE"
+          },
+          {
+           "option_strings": [
+            "--drop"
+           ],
+           "dest": "drop",
+           "action": "_AppendAction",
+           "default": [],
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "a namespace to drop",
+           "metavar": "NS"
+          },
+          {
+           "option_strings": [
+            "--reviewed"
+           ],
+           "dest": "reviewed",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "with --run: mark the run's Declared complete writes reviewed",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--reason"
+           ],
+           "dest": "reason",
+           "action": "_StoreAction",
+           "default": "",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "why, for the audit row",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--dry-run"
+           ],
+           "dest": "dry_run",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show what would change",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--confirm"
+           ],
+           "dest": "confirm",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "apply the dry run with this hash",
+           "metavar": "HASH"
+          },
+          {
+           "option_strings": [
+            "--json"
+           ],
+           "dest": "json",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "print the operation's answer",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "org",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "its org (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--server"
+           ],
+           "dest": "server",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--profile"
+           ],
+           "dest": "profile",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "credentials profile (default: LOOM_PROFILE or 'default')",
+           "metavar": null
+          }
+         ]
+        },
         "verify-chain": {
          "prog": "loom compliance verify-chain",
          "usage": null,
@@ -534,6 +793,7 @@
        "aliases_of": {
         "export": "loom compliance export",
         "verify": "loom compliance verify",
+        "declassify": "loom compliance declassify",
         "verify-chain": "loom compliance verify-chain"
        },
        "choices_help": [
@@ -546,6 +806,11 @@
          "dest": "verify",
          "help": "check a pack offline: its signature, manifest and every file",
          "metavar": "verify"
+        },
+        {
+         "dest": "declassify",
+         "help": "remove namespaces from the labels of a target's selected rows",
+         "metavar": "declassify"
         }
        ]
       }
@@ -19575,7 +19840,7 @@
         "suppressions": {
          "prog": "loom erasure suppressions",
          "usage": null,
-         "description": "`loom erasure suppressions list` and `remove`: the words speaker erasures keep out of a\nnamespace's later syncs, and letting one person's words back in.\n\n  loom erasure suppressions list --namespace eng [--email ana@acme.com] [--limit N] [--cursor C]\n  loom erasure suppressions remove sx_41a2c9e0b7d1 --namespace eng --confirm sx_41a2c9e0b7d1\n\n`list` prints two lines per entry: its full id (what `remove` and `--confirm` take), the\nday it was written and what it kept out, then the identifiers it holds as counts, the\nreference, the erasure and who asked for it. `--email` lists only that person's entry\n(Loom matches the email's hash). When more entries follow, the last line is the command\nthat lists the next page, with its `--cursor`. `remove` asks for the id at a terminal;\nelsewhere it needs `--confirm`. Documents already rewritten stay as they are. Needs admin\non the namespace.\nExit 0 on an answer, 1 when the server refuses, 2 on a usage error.\n",
+         "description": "`loom erasure suppressions list` and `remove`: the words speaker erasures keep out of a\nnamespace's later syncs, and letting one person's words, or one document, back in.\n\n  loom erasure suppressions list --namespace eng [--email ana@acme.com] [--limit N] [--cursor C]\n  loom erasure suppressions remove sx_41a2c9e0b7d1 --namespace eng --confirm sx_41a2c9e0b7d1\n  loom erasure suppressions remove sx_41a2c9e0b7d1 --namespace eng --address <link or address>\n\n`list` prints two lines per entry: its full id (what `remove` and `--confirm` take), the\nday it was written and what it kept out, with the documents it keeps out whole, then the\nidentifiers it holds as counts, the reference, the erasure and who asked for it; an entry\nthat keeps the person out only of the documents added from this namespace says so on a\nthird. `--email` lists only that person's entry (Loom matches the email's hash). When more\nentries follow, the last line is the command that lists the next page, with its\n`--cursor`. `remove` asks for the id at a terminal; elsewhere it needs `--confirm`.\nDocuments already rewritten stay as they are. With `--address`, `remove` lets only that\ndocument back in at its next sync: at a terminal it prints what that does and the other\nentries that hold the document, then asks for the address; `--confirm` takes the address,\nnever the entry id. A server a release behind cannot remove one document and removes\nnothing: resending with the entry id would remove the whole entry. Needs admin on the\nnamespace.\nExit 0 on an answer, 1 when the server refuses, 2 on a usage error.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -19822,6 +20087,7 @@
                "dests": [
                 "help",
                 "namespace",
+                "address",
                 "confirm",
                 "org",
                 "server",
@@ -19877,6 +20143,21 @@
               },
               {
                "option_strings": [
+                "--address"
+               ],
+               "dest": "address",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "let only this document back in, by its link or stored address; a server a release behind removes nothing, and resending with the entry id would remove the whole entry",
+               "metavar": "LINK"
+              },
+              {
+               "option_strings": [
                 "--confirm"
                ],
                "dest": "confirm",
@@ -19887,8 +20168,8 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "the entry id again, to remove without the prompt",
-               "metavar": "ID"
+               "help": "the entry id again, or with --address the document's address, to remove without the prompt",
+               "metavar": "VALUE"
               },
               {
                "option_strings": [
@@ -19950,7 +20231,7 @@
             },
             {
              "dest": "remove",
-             "help": "let later syncs write this person's turns again",
+             "help": "let this person's turns back into later syncs, or with --address one document",
              "metavar": "remove"
             }
            ]
@@ -24070,7 +24351,7 @@
         "query": {
          "prog": "loom live query",
          "usage": null,
-         "description": "Run one named operation of a live source (live.query) and print its rows, after its\nestimate where the source estimates or withheld the counts. Name it as\n<namespace>/<live source>/<operation>, as a catalogue hit or `loom live source list`\nshows it, with its parameters as `name=text` or `name:=json` for a typed value\n(`limit:=100`, 'services:=[\"checkout\"]'). The server checks the parameters: a refusal\nprints its status, its reason and the fix it names, and each operation the fix suggests\nas a `try:` line with the command that runs it. --estimate-only asks for the estimate\nalone, prints it and reads no rows, and --max-rows N returns at most N rows.\n--calls-json PATH (- reads standard input) sends a JSON array of calls as written, each\nwith its `op` and `params` and any other call field, in one request.\n\n  loom live query analytics/events/errors_by_service start=now-1h service=checkout\n  loom live query --calls-json calls.json --json\n\nExit 0 when every call answered rows; 1 when a call or the request was refused, the server\ndid not answer, or it did not apply --max-age-s; 2, before any request, for an address\nthat is not one, a parameter that is not a token, or flags that do not go together.\n",
+         "description": "Run one named operation of a live source (live.query) and print its rows, after its\nestimate where the source estimates or withheld the counts. Name it as\n<namespace>/<live source>/<operation>, as a catalogue hit or `loom live source list`\nshows it, with its parameters as `name=text` or `name:=json` for a typed value\n(`limit:=100`, 'services:=[\"checkout\"]'). A composite read, named\n<namespace>/composite/<name>, prints a table of its parts, then each part's result. A\ncomposite read's parameters take the same forms: name:=5 sends a number, name=5 the text\n5. The server checks the parameters: a refusal prints its status, its reason and the fix\nit names, and each operation the fix suggests as a `try:` line with the command that\nruns it. --estimate-only asks for the estimate alone, prints it and reads no rows, and\n--max-rows N returns at most N rows.\n--calls-json PATH (- reads standard input) sends a JSON array of calls as written, each\nwith its `op` and `params` and any other call field, in one request.\n\n  loom live query analytics/events/errors_by_service start=now-1h service=checkout\n  loom live query --calls-json calls.json --json\n\nExit 0 when every call answered rows; 1 when a call or the request was refused, the server\ndid not answer, or it did not apply --max-age-s; 2, before any request, for an address\nthat is not one, a parameter that is not a token, or flags that do not go together.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -26501,7 +26782,7 @@
         "import": {
          "prog": "loom memory import",
          "usage": null,
-         "description": "`loom memory import`: import a memory store another system exported as JSON lines into\none agent's memory, in batches of at most 200 that a stopped run continues.\n\n  loom memory import --namespace team --agent bot --file notes.jsonl --dry-run\n  loom memory import --namespace team --agent bot --file notes.jsonl\n  loom memory import --namespace team --agent bot --file notes.jsonl --resume\n\nEach line of the file is one JSON object: an item the other system distilled. A row\ntakes `value`, the item's text, and optionally `tags`, `valid_at` (when the source first\nknew it), `valid_to` (when it stops being true), `source_trace` (its id or path there),\n`category`, `sensitivity`, and the label fields `labels`, `derived_from`,\n`derived_from_run` and `derived_from_complete`: the fields of an entry of memory.import,\nunder its bounds.\nBoth times are ISO 8601 between 1970 and 2106, a time with no zone is read as UTC, and\n`valid_to` is after `valid_at` to the second, as the server stores them. Blank lines are\nskipped.\n\nThe whole file is checked before anything is sent. A line that is not such an object, a\nkey outside that list, a value past a bound, a source trace memory.import refuses (one\nthat starts with a marker Loom's own writes stamp), and a row with the same `value` as an\nearlier row but other fields each stop the command, which prints the line's number and\nwhat is wrong. A row that repeats an earlier row is a duplicate and is not sent; a field\ngiven as the op's default, such as empty tags, counts as left out. A row whose value,\ntags, source trace or category hold a credential (a token, a private key, a password in\na link) is held: it is counted, its line is listed, and it is never sent. No row's text\nis printed.\n\n`--dry-run` sends each batch to memory.import as a dry run, which makes every check and\nwrites nothing, then prints the rows, the duplicates (repeats in the file, and items the\nmemory already holds), the secret holds with their lines, and the rows that would be\nwritten, left as stored and refused, by reason. It writes no checkpoint.\n\nThe import sends the rows in batches of at most 200, in file order, each with an\nidempotency key drawn from the run, the file and the batch. After each batch the server\nanswered, the checkpoint (FILE.loom-import.json, or `--checkpoint`) records how far the\nimport got and the server and identity it went to: counts, never a row's text, readable\nby its owner alone. An import that stops, refused or killed, continues with `--resume`:\nthe batch in flight is sent again under its key, which the server answers as before,\nonce its first send is done, so no row is stored twice. An import of a file the\ncheckpoint says was imported to the same server and identity prints that import's\ncounts and sends nothing; with the checkpoint deleted, the file is imported again and\nstores nothing new. When a row carries `valid_to` or a label field, the first batch that\ndoes is sent as a dry run before anything is written: a server that would store the rows\nwithout it stops the command there.\n\nProgress and refusals go to standard error. The summary goes to standard output: the\ncounts, then the next step, a preview of merges of near-duplicates. `--json` prints one\nJSON document on standard output in its place, and the summary on standard error.\n\nExit 0 when the import wrote every row, found it already held or left it as stored, when\nevery batch of a dry run was answered (its holds and the rows it would refuse listed),\nand when the checkpoint says the file was imported. Exit 1 when a batch was refused or\nnot answered, when the server did not apply a field the command sent, and when the\nimport held a row for a secret or the server refused a row. Exit 2 for bad flags, a file\nthe command refuses, and a checkpoint that does not match the import.\n",
+         "description": "`loom memory import`: import a memory store another system exported as JSON lines into\none agent's memory, in batches of at most 200 that a stopped run continues.\n\n  loom memory import --namespace team --agent bot --file notes.jsonl --dry-run\n  loom memory import --namespace team --agent bot --file notes.jsonl\n  loom memory import --namespace team --agent bot --file notes.jsonl --resume\n\nEach line of the file is one JSON object: an item the other system distilled. A row\ntakes `value`, the item's text, and optionally `tags`, `valid_at` (when the source first\nknew it), `valid_to` (when it stops being true), `source_trace` (its id or path there),\n`category`, `sensitivity`, and the label fields `labels`, `derived_from`,\n`derived_from_run` and `derived_from_complete`: the fields of an entry of memory.import,\nunder its bounds.\nBoth times are ISO 8601 between 1970 and 2106, a time with no zone is read as UTC, and\n`valid_to` is after `valid_at` to the second, as the server stores them. Blank lines are\nskipped.\n\nThe whole file is checked before anything is sent. A line that is not such an object, a\nkey outside that list, a value past a bound, a source trace memory.import refuses (one\nthat starts with a marker Loom's own writes stamp or holds the marker of a moved row),\nand a row with the same `value` as an earlier row but other fields each stop the\ncommand, which prints the line's number and what is wrong. A row that repeats an\nearlier row is a duplicate and is not sent; a field given as the op's default, such as\nempty tags, counts as left out. A row whose value, tags, source trace or category hold\na credential (a token, a private key, a password in a link) is held: it is counted, its\nline is listed, and it is never sent. No row's text is printed.\n\n`--dry-run` sends each batch to memory.import as a dry run, which makes every check and\nwrites nothing, then prints the rows, the duplicates (repeats in the file, and items the\nmemory already holds), the secret holds with their lines, and the rows that would be\nwritten, left as stored and refused, by reason. It writes no checkpoint.\n\nThe import sends the rows in batches of at most 200, in file order, each with an\nidempotency key drawn from the run, the file and the batch. After each batch the server\nanswered, the checkpoint (FILE.loom-import.json, or `--checkpoint`) records how far the\nimport got and the server and identity it went to: counts, never a row's text, readable\nby its owner alone. An import that stops, refused or killed, continues with `--resume`:\nthe batch in flight is sent again under its key, which the server answers as before,\nonce its first send is done, so no row is stored twice. An import of a file the\ncheckpoint says was imported to the same server and identity prints that import's\ncounts and sends nothing; with the checkpoint deleted, the file is imported again and\nstores nothing new. When a row carries `valid_to` or a label field, the first batch that\ndoes is sent as a dry run before anything is written: a server that would store the rows\nwithout it stops the command there. A later batch a server stores without it stops the\nimport unrecorded, and the command lists the lines of that batch's rows that sent such a\nfield, and how to import the rest.\n\nProgress and refusals go to standard error. The summary goes to standard output: the\ncounts, then the next step, a preview of merges of near-duplicates. `--json` prints one\nJSON document on standard output in its place, and the summary on standard error.\n\nExit 0 when the import wrote every row, found it already held or left it as stored, when\nevery batch of a dry run was answered (its holds and the rows it would refuse listed),\nand when the checkpoint says the file was imported. Exit 1 when a batch was refused or\nnot answered, when the server did not apply a field the command sent, and when the\nimport held a row for a secret or the server refused a row. Exit 2 for bad flags, a file\nthe command refuses, and a checkpoint that does not match the import.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -34595,7 +34876,7 @@
     "lookup": {
      "prog": "loom lookup",
      "usage": null,
-     "description": "`loom lookup`: where a name is defined, what calls it and what a file declares, read\nfrom the code index and printed one `path:line` a line.\n\n  loom lookup def parse_args\n  loom lookup callers Parser.parse_args\n  loom lookup outline src/cli/parser.py --namespace code-api\n\n`def NAME` asks `code.symbol` for the definitions of NAME, at most 10 and without their\nsource, and prints each as `path:line  name(parameters)`. `callers NAME` asks\n`code.callers` for the calls one hop away and prints each call site as\n`path:line  caller`, followed by `-> definition` where the call binds to another\ndefinition than the one named (the base declaration an override stands for, a member of\na class) and where the walk started from more than one definition. NAME is a bare or\nqualified name, or the `path:line` of a line inside the definition. `outline PATH` asks\n`code.outline` for the declarations of a file that the operation lists by default\n(functions, methods, classes and structs among them), and prints each as\n`path:line  kind  name(parameters)`.\n\nIn a checkout the repository is the one its origin names, and PATH is read from the\ncurrent directory, as is the path of a `path:line` that is a file there. `--namespace`\nnames the repository by its code namespace instead, and a path is then the file's path in\nit. Outside a checkout, and in one without an origin, the server reads its default\nrepository, and refuses the request when it has none. In a checkout whose repository the\nserver does not index, or could not look up, the default answers too, a path is then the\nfile's path in it, and standard error says so.\n\nEvery line is of the commit the server indexed, the line of a `path:line` too. In a\ncheckout that holds that commit, standard error names the printed files, and the file of\na `path:line`, that have another version there and, for `callers`, the other changed\nsource files, since a call in them may be missing. Git compares them on this machine,\nafter the answer is printed, and nothing of a file is sent.\n\n`--json` prints the server's answer in place of the lines; what is said of the checkout\nis on standard error with it too. Without it, what the server did not apply or could not\nread is printed on standard error, after the lines.\n\nExit 0 for an answer. Exit 3 for an ambiguous name. `def` prints each definition and\nexits 3 when they hold more than one qualified name; overloads of one name exit 0.\n`callers` exits 3 when definitions of more than one qualified name hold the name: it\nprints the call sites of all of them, each followed by the definition it calls, or, for\na name too many hold to walk, only the qualified names to choose from on standard error.\nFor both, a class and its own constructor (`DB::Widget::Widget`) count as one name, and\nso do the methods of the one class a registered name is bound to. A constructor joined\nto its class with a dot (`mod::Widget.Widget`) is a second name: a table under a\ndatabase of its own name is spelled the same way. A `path:line` is never ambiguous: for\na line inside a nested function the walk starts from that function and the one around\nit, and each line names the one it calls. Exit 4 when the\nindex holds nothing to print, whatever the name: no definition of it, no recorded\ncaller, or none of those declarations in the file. A function with no recorded caller that\na table, an event or a list registers exits 4 too: it can be called indirectly, and\nstandard error lists where it is registered. For a name no definition holds,\n`callers` prints the server's refusal on standard error, with `--json` too, and `def`\nnames the namespaces the repository depends on that define it. Recorded callers are a\nfloor: a call bound at run time is in no index, and `callers` says on standard error\nwhen call sites that name the definition were left unbound, when files changed since\ntheir calls were read, and when calls of a constructor through a factory may be missing.\nExit 1 when the server refuses the request, an unknown branch included, and 2 for a\nusage error, a PATH outside the checkout included, and for no stored session and no\n`--org`.\n",
+     "description": "`loom lookup`: find files, definitions, callers and declarations in the code index.\n\n  loom lookup def parse_args\n  loom lookup callers Parser.parse_args\n  loom lookup outline src/cli/parser.py --namespace code-api\n  loom lookup paths \"where are command options parsed?\"\n\n`paths QUESTION` asks `code.search` for the first five distinct files among its\nfirst eight hits. It prints one repository-relative path per line in rank order.\nRun it in a checkout with an indexed origin or name a repository with `--namespace`.\nIt refuses the default namespace (`-`). No hits or an abstention means no paths\nand exit 4. Check standard error for incomplete results, uncertain matches or\na failing or stale index. Use `--json` for the search answer and its trace.\n\n`def NAME` asks `code.symbol` for the definitions of NAME, at most 10 and without their\nsource, and prints each as `path:line  name(parameters)`. `callers NAME` asks\n`code.callers` for the calls one hop away and prints each call site as\n`path:line  caller`, followed by `-> definition` where the call binds to another\ndefinition than the one named (the base declaration an override stands for, a member of\na class) and where the walk started from more than one definition. NAME is a bare or\nqualified name, or the `path:line` of a line inside the definition. `outline PATH` asks\n`code.outline` for the declarations of a file that the operation lists by default\n(functions, methods, classes and structs among them), and prints each as\n`path:line  kind  name(parameters)`.\n\nIn a checkout the repository is the one its origin names, and PATH is read from the\ncurrent directory, as is the path of a `path:line` that is a file there. `--namespace`\nnames the repository by its code namespace instead, and a path is then the file's path in\nit. Only `def`, `callers` and `outline` can use the server's default repository.\nThey use it outside a checkout or in one without an origin. If the server cannot\nfind the checkout's repository in its index, these three commands use the default\ntoo and say so on standard error. Without a default the server refuses those calls.\n\nEvery line is of the commit the server indexed, the line of a `path:line` too. In a\ncheckout that holds that commit, standard error names the printed files, and the file of\na `path:line`, that have another version there and, for `callers`, the other changed\nsource files, since a call in them may be missing. Git compares them on this machine,\nafter the answer is printed, and nothing of a file is sent.\n\n`--json` prints the server's answer in place of the lines; what is said of the checkout\nis on standard error with it too. Without it, what the server did not apply or could not\nread is printed on standard error, after the lines.\n\nExit 0 for an answer. Exit 3 for an ambiguous name. `def` prints each definition and\nexits 3 when they hold more than one qualified name; overloads of one name exit 0.\n`callers` exits 3 when definitions of more than one qualified name hold the name: it\nprints the call sites of all of them, each followed by the definition it calls, or, for\na name too many hold to walk, only the qualified names to choose from on standard error.\nFor both, a class and its own constructor (`DB::Widget::Widget`) count as one name, and\nso do the methods of the one class a registered name is bound to. A constructor joined\nto its class with a dot (`mod::Widget.Widget`) is a second name: a table under a\ndatabase of its own name is spelled the same way. A `path:line` is never ambiguous: for\na line inside a nested function the walk starts from that function and the one around\nit, and each line names the one it calls. Exit 4 when the\nindex holds nothing to print, whatever the name: no definition of it, no recorded\ncaller, or none of those declarations in the file. A function with no recorded caller that\na table, an event or a list registers exits 4 too: it can be called indirectly, and\nstandard error lists where it is registered. For a name no definition holds,\n`callers` prints the server's refusal on standard error, with `--json` too, and `def`\nnames the namespaces the repository depends on that define it. Recorded callers are a\nfloor: a call bound at run time is in no index, and `callers` says on standard error\nwhen call sites that name the definition were left unbound, when files changed since\ntheir calls were read, and when calls of a constructor through a factory may be missing.\nExit 1 when the server refuses the request, an unknown branch included, and 2 for a\nusage error, a PATH outside the checkout included, and for no stored session and no\n`--org`.\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": true,
@@ -35061,12 +35342,151 @@
            "metavar": null
           }
          ]
+        },
+        "paths": {
+         "prog": "loom lookup paths",
+         "usage": null,
+         "description": "print up to five ranked file paths",
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {},
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": [
+            "target"
+           ]
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "namespace",
+            "json",
+            "org",
+            "server",
+            "profile"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [],
+           "dest": "target",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "a question about the code",
+           "metavar": "QUESTION"
+          },
+          {
+           "option_strings": [
+            "--namespace"
+           ],
+           "dest": "namespace",
+           "action": "_StoreAction",
+           "default": "",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the repository's code namespace (default: this checkout's repository)",
+           "metavar": "NS"
+          },
+          {
+           "option_strings": [
+            "--json"
+           ],
+           "dest": "json",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "print the server's answer",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "org",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "its org (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--server"
+           ],
+           "dest": "server",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--profile"
+           ],
+           "dest": "profile",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "credentials profile (default: LOOM_PROFILE or 'default')",
+           "metavar": null
+          }
+         ]
         }
        },
        "aliases_of": {
         "def": "loom lookup def",
         "callers": "loom lookup callers",
-        "outline": "loom lookup outline"
+        "outline": "loom lookup outline",
+        "paths": "loom lookup paths"
        },
        "choices_help": [
         {
@@ -35083,6 +35503,11 @@
          "dest": "outline",
          "help": "print the file's declarations",
          "metavar": "outline"
+        },
+        {
+         "dest": "paths",
+         "help": "print up to five ranked file paths",
+         "metavar": "paths"
         }
        ]
       }
@@ -54142,11 +54567,20 @@
                 "server_url",
                 "token",
                 "profile",
-                "progress"
+                "progress",
+                "unread"
                ]
               }
              ],
-             "mutually_exclusive": [],
+             "mutually_exclusive": [
+              {
+               "required": false,
+               "dests": [
+                "progress",
+                "unread"
+               ]
+              }
+             ],
              "arguments": [
               {
                "option_strings": [
@@ -54253,6 +54687,21 @@
                "type": null,
                "required": false,
                "help": "Print a table of each source's first and last complete listing, listing progress, write rate and last good pass instead",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--unread"
+               ],
+               "dest": "unread",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Print a table of what each source's last complete full listing did not read, by reason, instead; an admin of the namespace is shown the counts",
                "metavar": null
               }
              ]
@@ -54555,6 +55004,179 @@
                "required": true,
                "help": "The source's name in the namespace",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--json"
+               ],
+               "dest": "json",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Print the answer as JSON",
+               "metavar": null
+              }
+             ]
+            },
+            "locate": {
+             "prog": "loom knowledge source locate",
+             "usage": null,
+             "description": "Print where Loom stands on links or stored addresses: each document an entry names, with its source, state, address, reason, rule and the person erasures that keep it out. Read from stored state, with no upstream call; a namespace admin may (knowledge.source.locate).",
+             "epilog": null,
+             "formatter_class": "argparse:HelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "func": "server.cli.knowledge_source_locate:_cmd_locate"
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": [
+                "entries"
+               ]
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "namespace",
+                "org",
+                "server_url",
+                "token",
+                "profile",
+                "source",
+                "json"
+               ]
+              }
+             ],
+             "mutually_exclusive": [],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--namespace"
+               ],
+               "dest": "namespace",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The namespace the source's documents live in",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": "",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Default: the token's org",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--server-url",
+                "--server"
+               ],
+               "dest": "server_url",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Server URL (default: $LOOM_BASE_URL, the server `loom login` signed in to, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": "URL"
+              },
+              {
+               "option_strings": [
+                "--token"
+               ],
+               "dest": "token",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "JWT (default: $LOOM_API_KEY, the file $LOOM_API_KEY_FILE names, the `loom login` session, ~/.loom/config.json token, ~/.loom/token; an agent, LOOM_CLIENT_ID with a workload token, takes only this flag or $LOOM_API_KEY)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
+               "metavar": "NAME"
+              },
+              {
+               "option_strings": [],
+               "dest": "entries",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": "+",
+               "type": null,
+               "required": true,
+               "help": "A link or a document's stored address; up to 20, answered in order",
+               "metavar": "ENTRY"
+              },
+              {
+               "option_strings": [
+                "--source"
+               ],
+               "dest": "source",
+               "action": "_StoreAction",
+               "default": "",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Look only at this source of the namespace",
+               "metavar": "NAME"
               },
               {
                "option_strings": [
@@ -55287,7 +55909,7 @@
             "update": {
              "prog": "loom knowledge source update",
              "usage": null,
-             "description": "Add and remove a source's items, read a Slack channel again, confirm the notice of its followed channels or change its backfill window, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential; pause or resume a source's sync; set a source's card; declare its upstream rate; set the age past which its copies are rechecked live; preview and apply a change of its link profile; or cancel and resume the backfill an apply starts (knowledge.source.update).",
+             "description": "Add and remove a source's items, read a Slack channel again, confirm the notice of its followed channels or change its backfill window, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential; pause or resume a source's sync; set a source's card; declare its upstream rate; set the age past which its copies are rechecked live; preview and apply a change of its link profile; cancel and resume the backfill an apply starts; or set the hosts whose pages its items' links are quoted from (knowledge.source.update).",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -55344,6 +55966,10 @@
                 "clear_examples",
                 "archived_on",
                 "preferred",
+                "mailbox",
+                "attest_mailbox",
+                "withdraw_attestation",
+                "acknowledge_wide_credential",
                 "kind_option",
                 "rolling_days",
                 "declared_rps",
@@ -55357,7 +55983,14 @@
                 "json",
                 "derivation",
                 "tier",
-                "tier_override_reason"
+                "tier_override_reason",
+                "unfurl_host",
+                "unfurl_per_item",
+                "unfurl_timeout_s",
+                "unfurl_max_chars",
+                "unfurl_key_pattern",
+                "no_unfurl_key_patterns",
+                "no_unfurl"
                ]
               }
              ],
@@ -55979,6 +56612,71 @@
               },
               {
                "option_strings": [
+                "--mailbox"
+               ],
+               "dest": "mailbox",
+               "action": "_AppendAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "A mailbox or list archive the mail source reads; repeatable. The mailboxes given replace the stored list, and the attestation of one they drop is withdrawn",
+               "metavar": "ADDRESS"
+              },
+              {
+               "option_strings": [
+                "--attest-mailbox"
+               ],
+               "dest": "attest_mailbox",
+               "action": "_AppendAction",
+               "default": [],
+               "const": null,
+               "choices": null,
+               "nargs": 3,
+               "type": null,
+               "required": false,
+               "help": "A person admin's attestation of a mailbox the directory reports no type for: its purpose and the team that owns it; repeatable, three values each. Adds or replaces this mailbox's attestation; others stay",
+               "metavar": [
+                "ADDRESS",
+                "PURPOSE",
+                "OWNER"
+               ]
+              },
+              {
+               "option_strings": [
+                "--withdraw-attestation"
+               ],
+               "dest": "withdraw_attestation",
+               "action": "_AppendAction",
+               "default": [],
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Withdraw this mailbox's attestation; repeatable. Others stay",
+               "metavar": "ADDRESS"
+              },
+              {
+               "option_strings": [
+                "--acknowledge-wide-credential",
+                "--no-acknowledge-wide-credential"
+               ],
+               "dest": "acknowledge_wide_credential",
+               "action": "BooleanOptionalAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "A person admin's acknowledgement that the credential's reach cannot be checked against the named mailboxes; never admits one that reaches more",
+               "metavar": null
+              },
+              {
+               "option_strings": [
                 "--kind-option"
                ],
                "dest": "kind_option",
@@ -56194,6 +56892,111 @@
                "required": false,
                "help": "A namespace admin's reason the source runs on a deployment of another tier, recorded with who gave it and when; used only when the tiers differ",
                "metavar": "TEXT"
+              },
+              {
+               "option_strings": [
+                "--unfurl-host"
+               ],
+               "dest": "unfurl_host",
+               "action": "_AppendAction",
+               "default": [],
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "A host whose pages the links in the source's items are quoted from, after each item's text; under outbound_hosts_mode=enforce, one on the outbound host allowlist. Repeatable: the flags name the whole list. The unfurl options go alone, a namespace admin's; an update keeps what it does not name",
+               "metavar": "HOST"
+              },
+              {
+               "option_strings": [
+                "--unfurl-per-item"
+               ],
+               "dest": "unfurl_per_item",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "server.cli.knowledge_source:_unfurl_limit",
+               "required": false,
+               "help": "Links quoted per item, at most the deployment's limit; setting takes that limit",
+               "metavar": "N"
+              },
+              {
+               "option_strings": [
+                "--unfurl-timeout-s"
+               ],
+               "dest": "unfurl_timeout_s",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "server.cli.knowledge_source:_unfurl_limit",
+               "required": false,
+               "help": "Seconds one item's fetches may take together, at most the deployment's limit; setting takes that limit",
+               "metavar": "N"
+              },
+              {
+               "option_strings": [
+                "--unfurl-max-chars"
+               ],
+               "dest": "unfurl_max_chars",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "server.cli.knowledge_source:_unfurl_limit",
+               "required": false,
+               "help": "Characters kept per quoted page, at most the deployment's limit; setting takes that limit",
+               "metavar": "N"
+              },
+              {
+               "option_strings": [
+                "--unfurl-key-pattern"
+               ],
+               "dest": "unfurl_key_pattern",
+               "action": "_AppendAction",
+               "default": [],
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "An RE2 pattern: a link one matches may carry a key and is never requested. Repeatable: the flags name the whole list",
+               "metavar": "RE"
+              },
+              {
+               "option_strings": [
+                "--no-unfurl-key-patterns"
+               ],
+               "dest": "no_unfurl_key_patterns",
+               "action": "_StoreConstAction",
+               "default": null,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Clear the source's unfurl key patterns",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--no-unfurl"
+               ],
+               "dest": "no_unfurl",
+               "action": "_StoreConstAction",
+               "default": null,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Turn unfurl off: no link of the source's items is quoted from its next change",
+               "metavar": null
               }
              ]
             },
@@ -56629,6 +57432,11 @@
                 "identity_kind",
                 "owner_webhook",
                 "derived",
+                "shape",
+                "mailbox",
+                "attest_mailbox",
+                "withdraw_attestation",
+                "acknowledge_wide_credential",
                 "preview_sha256",
                 "dry_run"
                ]
@@ -56991,6 +57799,88 @@
                "type": null,
                "required": false,
                "help": "Of a table or push source: true when its documents are produced from Loom reads, so each declares labels or derived_from_run. Left out, the source keeps its own",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--shape"
+               ],
+               "dest": "shape",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "email_thread"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "email_thread: a mail source, which reads the mailboxes --mailbox names, each thread as one document",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--mailbox"
+               ],
+               "dest": "mailbox",
+               "action": "_AppendAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "A mailbox or list archive the mail source reads; repeatable. The mailboxes given replace the stored list, and the attestation of one they drop is withdrawn",
+               "metavar": "ADDRESS"
+              },
+              {
+               "option_strings": [
+                "--attest-mailbox"
+               ],
+               "dest": "attest_mailbox",
+               "action": "_AppendAction",
+               "default": [],
+               "const": null,
+               "choices": null,
+               "nargs": 3,
+               "type": null,
+               "required": false,
+               "help": "A person admin's attestation of a mailbox the directory reports no type for: its purpose and the team that owns it; repeatable, three values each. Adds or replaces this mailbox's attestation; others stay",
+               "metavar": [
+                "ADDRESS",
+                "PURPOSE",
+                "OWNER"
+               ]
+              },
+              {
+               "option_strings": [
+                "--withdraw-attestation"
+               ],
+               "dest": "withdraw_attestation",
+               "action": "_AppendAction",
+               "default": [],
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Withdraw this mailbox's attestation; repeatable. Others stay",
+               "metavar": "ADDRESS"
+              },
+              {
+               "option_strings": [
+                "--acknowledge-wide-credential",
+                "--no-acknowledge-wide-credential"
+               ],
+               "dest": "acknowledge_wide_credential",
+               "action": "BooleanOptionalAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "A person admin's acknowledgement that the credential's reach cannot be checked against the named mailboxes; never admits one that reaches more",
                "metavar": null
               },
               {
@@ -61354,6 +62244,7 @@
             "list": "loom knowledge source list",
             "inspect": "loom knowledge source inspect",
             "check": "loom knowledge source check",
+            "locate": "loom knowledge source locate",
             "add": "loom knowledge source add",
             "update": "loom knowledge source update",
             "rotate": "loom knowledge source rotate",
@@ -61395,13 +62286,18 @@
              "metavar": "check"
             },
             {
+             "dest": "locate",
+             "help": "Print where Loom stands on links or stored addresses: each document an entry names, with its source, state, address, reason, rule and the person erasures that keep it out. Read from stored state, with no upstream call; a namespace admin may (knowledge.source.locate).",
+             "metavar": "locate"
+            },
+            {
              "dest": "add",
              "help": "Register a source from links or items (a recording source: meeting ids with --meeting-id, or a --config file that names people to read), probed with the credential before anything is stored; a source added with a credential file is read by every reader of the namespace; a namespace admin may declare its upstream rate (knowledge.source.add).",
              "metavar": "add"
             },
             {
              "dest": "update",
-             "help": "Add and remove a source's items, read a Slack channel again, confirm the notice of its followed channels or change its backfill window, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential; pause or resume a source's sync; set a source's card; declare its upstream rate; set the age past which its copies are rechecked live; preview and apply a change of its link profile; or cancel and resume the backfill an apply starts (knowledge.source.update).",
+             "help": "Add and remove a source's items, read a Slack channel again, confirm the notice of its followed channels or change its backfill window, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential; pause or resume a source's sync; set a source's card; declare its upstream rate; set the age past which its copies are rechecked live; preview and apply a change of its link profile; cancel and resume the backfill an apply starts; or set the hosts whose pages its items' links are quoted from (knowledge.source.update).",
              "metavar": "update"
             },
             {
@@ -65271,16 +66167,498 @@
            "metavar": null
           }
          ]
+        },
+        "status": {
+         "prog": "loom deployment status",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "func": "server.cli.deployment:_cmd_status"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "json",
+            "moves"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--json"
+           ],
+           "dest": "json",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "Print the deployment.status answer",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--moves"
+           ],
+           "dest": "moves",
+           "action": "_StoreAction",
+           "default": 20,
+           "const": null,
+           "choices": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30,
+            31,
+            32,
+            33,
+            34,
+            35,
+            36,
+            37,
+            38,
+            39,
+            40,
+            41,
+            42,
+            43,
+            44,
+            45,
+            46,
+            47,
+            48,
+            49,
+            50,
+            51,
+            52,
+            53,
+            54,
+            55,
+            56,
+            57,
+            58,
+            59,
+            60,
+            61,
+            62,
+            63,
+            64,
+            65,
+            66,
+            67,
+            68,
+            69,
+            70,
+            71,
+            72,
+            73,
+            74,
+            75,
+            76,
+            77,
+            78,
+            79,
+            80,
+            81,
+            82,
+            83,
+            84,
+            85,
+            86,
+            87,
+            88,
+            89,
+            90,
+            91,
+            92,
+            93,
+            94,
+            95,
+            96,
+            97,
+            98,
+            99,
+            100,
+            101,
+            102,
+            103,
+            104,
+            105,
+            106,
+            107,
+            108,
+            109,
+            110,
+            111,
+            112,
+            113,
+            114,
+            115,
+            116,
+            117,
+            118,
+            119,
+            120,
+            121,
+            122,
+            123,
+            124,
+            125,
+            126,
+            127,
+            128,
+            129,
+            130,
+            131,
+            132,
+            133,
+            134,
+            135,
+            136,
+            137,
+            138,
+            139,
+            140,
+            141,
+            142,
+            143,
+            144,
+            145,
+            146,
+            147,
+            148,
+            149,
+            150,
+            151,
+            152,
+            153,
+            154,
+            155,
+            156,
+            157,
+            158,
+            159,
+            160,
+            161,
+            162,
+            163,
+            164,
+            165,
+            166,
+            167,
+            168,
+            169,
+            170,
+            171,
+            172,
+            173,
+            174,
+            175,
+            176,
+            177,
+            178,
+            179,
+            180,
+            181,
+            182,
+            183,
+            184,
+            185,
+            186,
+            187,
+            188,
+            189,
+            190,
+            191,
+            192,
+            193,
+            194,
+            195,
+            196,
+            197,
+            198,
+            199,
+            200
+           ],
+           "nargs": null,
+           "type": "builtins:int",
+           "required": false,
+           "help": "The latest moves and absorbs listed, 1 to 200 (default 20)",
+           "metavar": "N"
+          }
+         ]
+        },
+        "move": {
+         "prog": "loom deployment move",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "func": "server.cli.deployment_move:_cmd_move"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "to_clickhouse",
+            "to_postgres",
+            "parallel",
+            "verify",
+            "allow_live",
+            "forget_deleted_orgs",
+            "release_source",
+            "abandon",
+            "apply"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--to-clickhouse"
+           ],
+           "dest": "to_clickhouse",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the target ClickHouse, https://user@host:8443[/database]; its password from the URL or LOOM_MOVE_CH_PASSWORD. Omitted: the deployment stays on its ClickHouse",
+           "metavar": "URL"
+          },
+          {
+           "option_strings": [
+            "--to-postgres"
+           ],
+           "dest": "to_postgres",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the target Postgres (the memory authority), or set LOOM_MOVE_PG_DSN to keep the password out of the process list",
+           "metavar": "DSN"
+          },
+          {
+           "option_strings": [
+            "--parallel"
+           ],
+           "dest": "parallel",
+           "action": "_StoreAction",
+           "default": 4,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "builtins:int",
+           "required": false,
+           "help": "tables copied at once (default 4)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--verify"
+           ],
+           "dest": "verify",
+           "action": "_StoreAction",
+           "default": "hash",
+           "const": null,
+           "choices": [
+            "hash",
+            "count"
+           ],
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "check each copied partition by its row count and a sum of row hashes (hash, the default) or by its row count alone",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--allow-live"
+           ],
+           "dest": "allow_live",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "copy while the source serves: a pre-copy pass, which records the partitions it copied; the run without it, with the source stopped, copies only what changed since and completes the move",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--forget-deleted-orgs"
+           ],
+           "dest": "forget_deleted_orgs",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "with a move to Postgres (--to-postgres or LOOM_MOVE_PG_DSN) from a ClickHouse deployment: move although this deployment deleted orgs, whose refusal the Postgres authority does not keep: an unexpired token of one serves again, so revoke those first (loom revoke-token)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--release-source"
+           ],
+           "dest": "release_source",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "let this deployment's stores serve again after they were moved away from or an absorb took every org they held; the refusal they answer says when. Written at once: it takes no --apply",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--abandon"
+           ],
+           "dest": "abandon",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "forget a move of this deployment that stopped part way, whose target is gone or wrong, so that a run may name another target; refused once the move wrote the record it moves to here. What it copied stays on its target",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--apply"
+           ],
+           "dest": "apply",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "move, or abandon; without it the plan is printed and nothing written",
+           "metavar": null
+          }
+         ]
         }
        },
        "aliases_of": {
-        "publish": "loom deployment publish"
+        "publish": "loom deployment publish",
+        "status": "loom deployment status",
+        "move": "loom deployment move"
        },
        "choices_help": [
         {
          "dest": "publish",
          "help": "Publish this env's configuration as the deployment's, replacing its root secret or LOOM_EMBEDDING_MODEL/DIM on purpose.",
          "metavar": "publish"
+        },
+        {
+         "dest": "status",
+         "help": "The deployment's shape, stores, memory authority, moves and absorbs, and the moves open to it with their commands.",
+         "metavar": "status"
+        },
+        {
+         "dest": "move",
+         "help": "Move this deployment onto another ClickHouse, add Postgres, or both, every row with it: Loom Lite to a ClickHouse server, a server to ClickHouse Cloud, ClickHouse to ClickHouse and Postgres. Dry run by default; a release writes at once.",
+         "metavar": "move"
         }
        ]
       }
@@ -67250,7 +68628,7 @@
          "defaults": {
           "dry_run": true,
           "apply_gated": false,
-          "func": "server.cli.instance:_cmd_import"
+          "func": "server.cli.instance:cmd_import"
          },
          "groups": [
           {
@@ -67373,11 +68751,452 @@
            "metavar": null
           }
          ]
+        },
+        "merge": {
+         "prog": "loom instance merge",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "dry_run": true,
+          "apply_gated": false,
+          "func": "server.cli.instance_merge:run_merge"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "from_lite",
+            "from_env",
+            "from_url",
+            "from_bundle",
+            "from_token_file",
+            "orgs",
+            "namespaces",
+            "map",
+            "work",
+            "expect_plan",
+            "dry_run",
+            "dry_run"
+           ]
+          }
+         ],
+         "mutually_exclusive": [
+          {
+           "required": true,
+           "dests": [
+            "from_lite",
+            "from_env",
+            "from_url",
+            "from_bundle"
+           ]
+          },
+          {
+           "required": false,
+           "dests": [
+            "dry_run",
+            "dry_run"
+           ]
+          }
+         ],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--from-lite"
+           ],
+           "dest": "from_lite",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "pathlib:Path",
+           "required": false,
+           "help": "A stopped Loom Lite's data directory, exported under its own settings and key, into another Loom Lite. To a server deployment, move it with `loom lite --move`",
+           "metavar": "PATH"
+          },
+          {
+           "option_strings": [
+            "--from-env"
+           ],
+           "dest": "from_env",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "pathlib:Path",
+           "required": false,
+           "help": "The settings file of a deployment whose stores this host reaches, exported under those settings",
+           "metavar": "FILE"
+          },
+          {
+           "option_strings": [
+            "--from"
+           ],
+           "dest": "from_url",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "A running deployment's address: its servers export the bundle for the token in --from-token-file",
+           "metavar": "URL"
+          },
+          {
+           "option_strings": [
+            "--from-bundle"
+           ],
+           "dest": "from_bundle",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "pathlib:Path",
+           "required": false,
+           "help": "A bundle `loom instance export` or `loom lite --export` wrote",
+           "metavar": "DIR"
+          },
+          {
+           "option_strings": [
+            "--from-token-file"
+           ],
+           "dest": "from_token_file",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "pathlib:Path",
+           "required": false,
+           "help": "With --from: a file holding a token that wields platform_admin on the source",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "orgs",
+           "action": "_AppendAction",
+           "default": [],
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "A source org to bring, and the org it lands in when that is another name (repeat; default: Lite's org with --from-lite, every org of the bundle with --from-bundle, which brings each of them, so name all of them or none)",
+           "metavar": "ORG[=TARGET]"
+          },
+          {
+           "option_strings": [
+            "--namespace"
+           ],
+           "dest": "namespaces",
+           "action": "_AppendAction",
+           "default": [],
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Bring only this namespace of the orgs (repeat; default: every one)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--map"
+           ],
+           "dest": "map",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "pathlib:Path",
+           "required": false,
+           "help": "A map file for namespaces and subjects; the --org renames are added to it",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--work"
+           ],
+           "dest": "work",
+           "action": "_StoreAction",
+           "default": "PosixPath('loom-merge')",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "pathlib:Path",
+           "required": false,
+           "help": "Where the dry run keeps the bundle and map for --apply (default: ./loom-merge)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--expect-plan"
+           ],
+           "dest": "expect_plan",
+           "action": "_StoreAction",
+           "default": "",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "The digest the dry run printed: --apply refuses a plan that changed since",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--apply"
+           ],
+           "dest": "dry_run",
+           "action": "_StoreFalseAction",
+           "default": true,
+           "const": false,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "write the plan (default: dry run)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--dry-run"
+           ],
+           "dest": "dry_run",
+           "action": "_StoreTrueAction",
+           "default": true,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "report what --apply would write, write nothing (the default)",
+           "metavar": null
+          }
+         ]
+        },
+        "absorb": {
+         "prog": "loom instance absorb",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "dry_run": true,
+          "apply_gated": true,
+          "func": "server.cli.instance_absorb:_cli"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "from_clickhouse",
+            "from_postgres",
+            "orgs",
+            "source_secret_file",
+            "live",
+            "abandon",
+            "dry_run",
+            "dry_run"
+           ]
+          }
+         ],
+         "mutually_exclusive": [
+          {
+           "required": false,
+           "dests": [
+            "dry_run",
+            "dry_run"
+           ]
+          }
+         ],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--from-clickhouse"
+           ],
+           "dest": "from_clickhouse",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "The source's ClickHouse, https://user@host:8443[/database]; its password from the URL or LOOM_ABSORB_CH_PASSWORD",
+           "metavar": "URL"
+          },
+          {
+           "option_strings": [
+            "--from-postgres"
+           ],
+           "dest": "from_postgres",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "The source's Postgres, when it runs the Postgres memory authority (as this deployment must); its password from the DSN or LOOM_ABSORB_PG_PASSWORD",
+           "metavar": "DSN"
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "orgs",
+           "action": "_AppendAction",
+           "default": [],
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "An org of the source to bring (repeat; default: every org it holds)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--source-secret-file"
+           ],
+           "dest": "source_secret_file",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "pathlib:Path",
+           "required": false,
+           "help": "A file holding the source's sealing root (its LOOM_SEALING_SECRET, or the root its key manager unwraps): the credentials it sealed are sealed again here; without it they stay behind",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--live"
+           ],
+           "dest": "live",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "Copy while the source serves, holding back its accounts, bots, grants and sign-in links; a later run without --live, with the source stopped, finishes",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--abandon"
+           ],
+           "dest": "abandon",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Abandon the absorb begun here and not landed with this id (`loom deployment status` lists each): delete what its passes copied here, and free its orgs' names; takes no other option but --apply",
+           "metavar": "ID"
+          },
+          {
+           "option_strings": [
+            "--apply"
+           ],
+           "dest": "dry_run",
+           "action": "_StoreFalseAction",
+           "default": true,
+           "const": false,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "copy, or delete with --abandon (default: dry run)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--dry-run"
+           ],
+           "dest": "dry_run",
+           "action": "_StoreTrueAction",
+           "default": true,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "report what --apply would write, write nothing (the default)",
+           "metavar": null
+          }
+         ]
         }
        },
        "aliases_of": {
         "export": "loom instance export",
-        "import": "loom instance import"
+        "import": "loom instance import",
+        "merge": "loom instance merge",
+        "absorb": "loom instance absorb"
        },
        "choices_help": [
         {
@@ -67389,6 +69208,16 @@
          "dest": "import",
          "help": "Plan a bundle's import against this deployment and print it; with --apply and the plan's digest, write it.",
          "metavar": "import"
+        },
+        {
+         "dest": "merge",
+         "help": "Bring another installation's orgs here in one command: fetch its bundle, plan the import, and with --apply and the plan's digest write it.",
+         "metavar": "merge"
+        },
+        {
+         "dest": "absorb",
+         "help": "Bring every row of another deployment's orgs here, history included: copy while it serves (--live), then a last pass with it stopped lands its accounts and fences it.",
+         "metavar": "absorb"
         }
        ]
       }
@@ -68777,7 +70606,17 @@
         "ready_file",
         "stop_on_stdin_close",
         "restore_cleanup",
+        "move",
+        "to_clickhouse",
+        "to_postgres",
+        "forget_deleted_orgs",
+        "release_source",
+        "abandon",
         "apply",
+        "export",
+        "out",
+        "orgs",
+        "namespaces",
         "local_llm"
        ]
       }
@@ -68907,6 +70746,96 @@
       },
       {
        "option_strings": [
+        "--move"
+       ],
+       "dest": "move",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "With Lite stopped: move its data directory onto a ClickHouse server (--to-clickhouse), with the Postgres memory authority beside it or not (--to-postgres), every row with it: `loom deployment move` under Lite's settings and key. A dry run unless --apply; serves nothing",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--to-clickhouse"
+       ],
+       "dest": "to_clickhouse",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "With --move: the target ClickHouse, https://user@host:8443[/database]; its password from the URL or LOOM_MOVE_CH_PASSWORD",
+       "metavar": "URL"
+      },
+      {
+       "option_strings": [
+        "--to-postgres"
+       ],
+       "dest": "to_postgres",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "With --move: the target Postgres, or set LOOM_MOVE_PG_DSN to keep the password out of the process list",
+       "metavar": "DSN"
+      },
+      {
+       "option_strings": [
+        "--forget-deleted-orgs"
+       ],
+       "dest": "forget_deleted_orgs",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "With --move to Postgres (--to-postgres or LOOM_MOVE_PG_DSN): move although this data directory deleted orgs, whose refusal the Postgres authority does not keep: an unexpired token of one serves again, so revoke those first (loom revoke-token)",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--release-source"
+       ],
+       "dest": "release_source",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "With --move, after a move: let this data directory serve again (the target thrown away, say): `loom deployment move --release-source` under Lite's settings. Written at once: it takes no --apply; serves nothing",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--abandon"
+       ],
+       "dest": "abandon",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "With --move: forget a move of this data directory that stopped part way, whose target is gone or wrong: `loom deployment move --abandon` under Lite's settings. A dry run unless --apply; serves nothing",
+       "metavar": null
+      },
+      {
+       "option_strings": [
         "--apply"
        ],
        "dest": "apply",
@@ -68917,7 +70846,67 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "With --restore-cleanup: apply the cleanup",
+       "help": "With --restore-cleanup: apply the cleanup; with --move: move, or abandon",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--export"
+       ],
+       "dest": "export",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "With Lite stopped: write its orgs into a bundle directory (--out) for `loom instance merge --from-bundle` or `loom instance import` on another Loom Lite, under Lite's settings and key; serves nothing. To reach a server, use --move",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--out"
+       ],
+       "dest": "out",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "With --export: a new or empty directory",
+       "metavar": "DIR"
+      },
+      {
+       "option_strings": [
+        "--org"
+       ],
+       "dest": "orgs",
+       "action": "_AppendAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "With --export: an org to export (repeat; default: Lite's own)",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--namespace"
+       ],
+       "dest": "namespaces",
+       "action": "_AppendAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "With --export: only this namespace (repeat; default: every one)",
        "metavar": null
       },
       {
@@ -71400,7 +73389,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "The `jti` claim: retires exactly one token. Every token from `loom mint-token` (printed with --json / --save) and the admin endpoint carries one; a gateway's token may not — use --subject.",
+       "help": "The `jti` claim: retires exactly one token. Every token from `loom mint-token` (printed with --json / --save) and the admin endpoint carries one; a gateway's token may not — use --subject. It writes the key as given: a person's subject given here names no org, so it retires every token whose sub it is, in every org (what `loom instance absorb` asks for a person the source revoked that way).",
        "metavar": null
       },
       {
@@ -72182,6 +74171,7 @@
             "dry_run",
             "companion_writer",
             "declares_derivation",
+            "isolates_contexts",
             "replace",
             "clear_flags"
            ]
@@ -72594,6 +74584,21 @@
            "type": null,
            "required": false,
            "help": "The bot declares what each of its writes derives from",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--isolates-contexts"
+           ],
+           "dest": "isolates_contexts",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "The bot's host keeps the people and audiences it reads for apart: each write is attributed to the per-item reads made for its own delegating person and audience",
            "metavar": null
           },
           {
@@ -75158,6 +77163,123 @@
        "help": null,
        "metavar": null,
        "subcommands": {
+        "switch": {
+         "prog": "loom authority switch",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "func": "server.cli.authority_switch:_cmd_switch"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "threads",
+            "apply",
+            "abort",
+            "forget_deleted_orgs"
+           ]
+          }
+         ],
+         "mutually_exclusive": [
+          {
+           "required": false,
+           "dests": [
+            "apply",
+            "abort"
+           ]
+          }
+         ],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--threads"
+           ],
+           "dest": "threads",
+           "action": "_StoreAction",
+           "default": 4,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "builtins:int",
+           "required": false,
+           "help": "ClickHouse read threads (default 4)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--apply"
+           ],
+           "dest": "apply",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "switch; without it the checks run and nothing is written",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--abort"
+           ],
+           "dest": "abort",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "undo a switch Postgres has not taken: ClickHouse records its own authority again, one epoch up, and the deployment serves on it; the copy stays marked, so its erasures, redactions and purges need LOOM_PG_DSN until `loom authority migrate --abort` empties it",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--forget-deleted-orgs"
+           ],
+           "dest": "forget_deleted_orgs",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "switch although this deployment deleted orgs, whose refusal the Postgres authority does not keep: an unexpired token of one serves again, so revoke those first (loom revoke-token)",
+           "metavar": null
+          }
+         ]
+        },
         "migrate": {
          "prog": "loom authority migrate",
          "usage": null,
@@ -75342,9 +77464,15 @@
         }
        },
        "aliases_of": {
+        "switch": "loom authority switch",
         "migrate": "loom authority migrate"
        },
        "choices_help": [
+        {
+         "dest": "switch",
+         "help": "Switch a stopped deployment's memory authority from ClickHouse to the Postgres LOOM_PG_DSN names, copying what Postgres holds; run with LOOM_STORAGE_AUTHORITY=clickhouse. `loom deployment move --to-postgres` runs it.",
+         "metavar": "switch"
+        },
         {
          "dest": "migrate",
          "help": "Move the memory authority from ClickHouse to Postgres. Run it under a ClickHouse user of its own, with the deployment's LOOM_PG_DSN; every replica runs this build with that LOOM_PG_DSN before the first --precopy.",
@@ -82189,7 +84317,7 @@
    "choices_help": [
     {
      "dest": "compliance",
-     "help": "Export an org's evidence pack and verify a pack offline (loom compliance --help); the operator's loom compliance verify-chain checks the audit chain with database access.",
+     "help": "Export an org's evidence pack and verify a pack offline; remove namespaces from the labels of a target's labelled rows, or mark a run's Declared complete writes reviewed, after a dry run (loom compliance --help); the operator's loom compliance verify-chain checks the audit chain with database access.",
      "metavar": "compliance"
     },
     {
@@ -82474,7 +84602,7 @@
     },
     {
      "dest": "deployment",
-     "help": "The configuration every replica checks itself against.",
+     "help": "The configuration every replica checks itself against, and moving the deployment onto other stores.",
      "metavar": "deployment"
     },
     {

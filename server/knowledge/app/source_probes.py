@@ -28,11 +28,12 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from server.clients import upstream_draw
 from server.clients._checked_access import CheckedAccess, Credential
-from server.core.errors import BadConfigError
+from server.core.errors import BadConfigError, cut_text
 from server.knowledge.api.models_sources import CHECK_DETAIL_MAX
 from server.knowledge.domain import failures, recording_scope
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.kinds import github
+from server.knowledge.domain.kinds.notion import reads_workspace
 from server.knowledge.domain.sources import (
     SAMPLE_ITEMS,
     include_in,
@@ -70,6 +71,10 @@ _PROBE_REPOSITORY_PAGES = 3  # not a setting: a bound on one probe's requests in
 # sample is read from the first repository that is public or attested, as a turn reads
 # them, so it shows no title of a private repository no attestation covers.
 GITHUB_ATTESTED = "attested"
+# A github probe's config key: whether the source has board rules, or boards on items the
+# probe does not read, which need the installation's organization projects read as an
+# item's `boards` do.
+GITHUB_BOARD_RULES = "board_rules"
 # The optional scopes a slack token needs to name members and match them by email.
 _PARTICIPANT_SCOPES = ("users:read", "users:read.email")
 
@@ -160,13 +165,14 @@ class Probe:
     checks: list[CheckLine] = field(default_factory=list)
     # What the dry run's transcription projection reads instead of asking again, never
     # answered: for a recording source read by scope the meetings of the newest window it
-    # listed, as the store listed them, and whether its page bound cut that listing; for
-    # an id list its listing items; and for one read by scope up to `PROJECTION_USERS` of
-    # the people it reads, in the order the probe read them, the first the one `listed` is
-    # of.
+    # listed, as the store listed them, and whether its page bound cut that listing, and
+    # up to `PROJECTION_USERS` of the people it reads, in the order the probe read them,
+    # the first the one `listed` is of; for an id list the ids of the instances it listed,
+    # the newest first.
     listed: list[dict[str, Any]] = field(default_factory=list)
     listed_cut: bool = False
     scope_users: list[str] = field(default_factory=list)
+    listed_ids: list[str] = field(default_factory=list)
     # The event-loop time the probe's bound ends (`probe`): what is left of it bounds the
     # projection. 0, already past, for a probe made another way.
     deadline: float = 0.0
@@ -209,6 +215,13 @@ class CredentialRefused(Exception):
         super().__init__(message)
         # What the refusal carries besides its message (`reason`, `scope`).
         self.detail = detail or {}
+
+
+class PermissionMissing(CredentialRefused):
+    """The credential answers but lacks a read an option of the source needs (a github
+    installation's `organization_projects`): an add, update or rotation refuses it
+    BAD_CONFIG with reason `permission_missing`, and a stored source's check and
+    scheduled probe answer it as the refused credential it is for that source."""
 
 
 def sample(items: list[dict[str, Any]], kind: str) -> list[dict[str, Any]]:
@@ -459,7 +472,7 @@ async def _probe_notion(
     more = False
     sampled = 0
     with _page_store_errors():
-        if any(i["type"] == "workspace" for i in items):
+        if reads_workspace(items):
             # One page of what is shared with the integration, the latest edit first.
             shared = await notion.search(credential, object_type="page")
             found.extend(shared.results)
@@ -562,7 +575,7 @@ async def _probe_recording(
         lost: list[str] = []
         if rs.scope == "ids":
             found, lost = await source_sync_recording.list_recordings(session, list(rs.ids))
-            listed = recording.Listing(found, cut=False)  # its items, read whole
+            listed = recording.Listing([], cut=False)  # its items are `found`, read whole
         elif rs.scope == "users":
             unknown = await _look_up(session.token, read[:PROBE_USERS])
             found, listed = await _probe_users(session.token, read, rs.backfill_days)
@@ -608,6 +621,7 @@ async def _probe_recording(
         listed=listed.meetings,
         listed_cut=listed.cut,
         scope_users=[u for _, u in read[:PROJECTION_USERS]] if scoped else [],
+        listed_ids=[] if scoped else [str(r["id"]) for r in found],
     )
 
 
@@ -678,10 +692,13 @@ async def _probe_users(
     if not read:
         return [], none
     window = recording_scope.plan_windows(datetime.now(UTC), backfill_days)[0]
-    pages = -(-PROBE_DOCUMENTS // recording.RECORDINGS_PAGE) + 1
     try:
         listing = await recording.user_recordings(
-            token, read[0][1], start=window[0], end=window[1], max_pages=pages
+            token,
+            read[0][1],
+            start=window[0],
+            end=window[1],
+            max_pages=recording.recordings_pages(PROBE_DOCUMENTS),
         )
     except recording.UserGone:
         return [], none  # unknown to the store: each sync pass counts the user
@@ -738,14 +755,16 @@ async def _probe_github(
     items: list[dict[str, Any]], config: dict[str, Any], credential: Credential
 ) -> Probe:
     """Mint the installation's token, refusing any permission beyond read, a missing read
-    of issues or metadata, and a missing `pull_requests` read when an item sets `pulls`,
-    check each item is one the installation reads, and sample the first item a
-    turn reads (`GITHUB_ATTESTED`): a page of its SAMPLE_TITLES issues and pull requests
-    changed last, the pull requests left out. The installation's list is read as far as it
-    names the items, a few pages at most; each repository it does not name is looked up:
-    one GitHub answers the token is read, and a private one is the installation's, since
-    the token reads no other. Each step adds its line to the checklist (`Probe.checks`),
-    and a refusal carries the lines reached so far in its `checks`."""
+    of issues or metadata, a missing `pull_requests` read when an item sets `pulls`, and a
+    missing `organization_projects` read when an item names `boards` or the source has
+    board rules (`GITHUB_BOARD_RULES`), check each item is one the installation reads, and
+    sample the first item a turn reads (`GITHUB_ATTESTED`): a page of its SAMPLE_TITLES
+    issues and pull requests changed last, the pull requests left out. The installation's
+    list is read as far as it names the items, a few pages at most; each repository it
+    does not name is looked up: one GitHub answers the token is read, and a private one is
+    the installation's, since the token reads no other. Each step adds its line to the
+    checklist (`Probe.checks`), and a refusal carries the lines reached so far in its
+    `checks`."""
     from server.clients import github_issues
 
     checks: list[CheckLine] = []
@@ -759,7 +778,12 @@ async def _probe_github(
             return await _github_repository(inst, key)
 
     try:
-        inst = await _github_installation(app, checks, pulls=any(map(github.takes_pulls, items)))
+        inst = await _github_installation(
+            app,
+            checks,
+            pulls=any(map(github.takes_pulls, items)),
+            boards=bool(config.get(GITHUB_BOARD_RULES)) or any(i.get("boards") for i in items),
+        )
         listed, _complete = await github_issues.installed_repositories(
             inst, keys, pages=_PROBE_REPOSITORY_PAGES
         )
@@ -823,12 +847,14 @@ def _github_app(credential: Credential, checks: list[CheckLine]) -> Application:
 
 
 async def _github_installation(
-    app: Application, checks: list[CheckLine], *, pulls: bool
+    app: Application, checks: list[CheckLine], *, pulls: bool, boards: bool = False
 ) -> Installation:
     """The installation's token, minted, with the credential's and the permissions' lines;
     a refused mint adds the line it failed at and raises as the client does. With `pulls`
     (an item sets it), an installation that does not read pull requests is refused
-    (`permission_refused`, naming that read)."""
+    (`permission_refused`, naming that read); with `boards` (an item names one, or the
+    source has board rules), one that does not read the owners' boards is refused
+    (PermissionMissing, naming that read)."""
     from server.clients import github_issues
 
     answers = f"The App key signs and installation {app.installation_id} answers"
@@ -846,16 +872,44 @@ async def _github_installation(
         raise
     checks.append(CheckLine("credential", "passed", answers))
     if pulls and not github.pulls_readable(inst.permissions):
-        names = [f"{github.PULLS_PERMISSION}:read"]
+        needed = f"{github.PULLS_PERMISSION}:read"
         checks.append(CheckLine("permissions", "refused", _PULLS_LINE))
         raise CredentialRefused(
-            "the installation must read pull requests for an item that sets pulls: "
-            + ", ".join(names),
-            detail={"reason": "permission_refused", "permissions": names, "checks": _wire(checks)},
+            f"the installation must read pull requests for an item that sets pulls: {needed}",
+            detail={
+                "reason": "permission_refused",
+                "permissions": [needed],
+                "checks": _wire(checks),
+            },
+        )
+    if boards and not github.boards_readable(inst.permissions):
+        checks.append(CheckLine("permissions", "refused", _BOARDS_LINE))
+        raise PermissionMissing(
+            f"the installation lacks {github.BOARDS_PERMISSION}:read, which boards need: grant "
+            "the application Organization projects read, or remove the boards and board rules",
+            detail={
+                "reason": "permission_missing",
+                "permissions": [f"{github.BOARDS_PERMISSION}:read"],
+                "checks": _wire(checks),
+            },
         )
     held = ", ".join(f"{k}: {v}" for k, v in sorted(inst.permissions.items()))
-    checks.append(CheckLine("permissions", "passed", _cut(held)))
+    checks.append(CheckLine("permissions", "passed", cut_text(held, CHECK_DETAIL_MAX)))
     return inst
+
+
+async def require_boards_readable(credential: Credential) -> None:
+    """Mint a github source's installation token and refuse, as its probe does, an
+    installation that does not read the owners' boards: an update that sets board rules
+    and probes no item. Inside the caller's `upstream_draw` scope."""
+    from server.clients import github_issues
+
+    checks: list[CheckLine] = []
+    app = _github_app(credential, checks)
+    try:
+        await _github_installation(app, checks, pulls=False, boards=True)
+    except github_issues.VendorError as e:
+        raise _github_refusal(e, checks) from None
 
 
 def _require_repositories(
@@ -865,7 +919,7 @@ def _require_repositories(
     that did not, with SOURCE_UNREACHABLE (reason repository_unreadable)."""
     if unreadable := [k for k in keys if k not in repos]:
         line = f"{_names(unreadable)} {_verb(unreadable, 'does', 'do')} not answer"
-        checks.append(CheckLine("repositories", "refused", _cut(line)))
+        checks.append(CheckLine("repositories", "refused", cut_text(line, CHECK_DETAIL_MAX)))
         raise SourceUnreachable(
             "repositories not readable with this installation: " + ", ".join(unreadable),
             detail={
@@ -881,6 +935,10 @@ def _require_repositories(
 
 _CREDENTIAL_FORM_LINE = "The credential is not a GitHub App's id, installation id and private key"
 _PULLS_LINE = "pull_requests: read is missing: an item that sets pulls reads pull requests"
+_BOARDS_LINE = (
+    "organization_projects: read is missing: an item's boards and the board rules read "
+    "the owners' boards"
+)
 # What a private repository's checklist line asks for, refused on an add or update that
 # reads one without the attestation.
 PRIVATE_LINE = "a person states the namespace's readers are their audience"
@@ -888,10 +946,6 @@ PRIVATE_LINE = "a person states the namespace's readers are their audience"
 
 def _wire(checks: list[CheckLine]) -> list[dict[str, str]]:
     return [c.as_dict() for c in checks]
-
-
-def _cut(text: str) -> str:
-    return text if len(text) <= CHECK_DETAIL_MAX else text[: CHECK_DETAIL_MAX - 1] + "…"
 
 
 def _verb(names: Collection[str], one: str, more: str) -> str:
@@ -919,8 +973,10 @@ def _permissions_line(names: Collection[str], missing: bool) -> str:
     shown = ", ".join(n.replace(":", ": ", 1) for n in sorted(names))
     verb = _verb(names, "is", "are")
     if missing:
-        return _cut(f"{shown} {verb} missing: Loom reads issues and metadata")
-    return _cut(f"{shown} {verb} refused: Loom reads with a read-only installation")
+        return cut_text(f"{shown} {verb} missing: Loom reads issues and metadata", CHECK_DETAIL_MAX)
+    return cut_text(
+        f"{shown} {verb} refused: Loom reads with a read-only installation", CHECK_DETAIL_MAX
+    )
 
 
 def _private_line(repos: dict[str, InstalledRepo], attested: bool | Collection[int]) -> CheckLine:
@@ -937,7 +993,9 @@ def _private_line(repos: dict[str, InstalledRepo], attested: bool | Collection[i
 
 def private_detail(names: list[str]) -> str:
     """The private repositories' line for `names`, the ones still to attest."""
-    return _cut(f"{_names(names)} {_verb(names, 'is', 'are')} private: {PRIVATE_LINE}")
+    return cut_text(
+        f"{_names(names)} {_verb(names, 'is', 'are')} private: {PRIVATE_LINE}", CHECK_DETAIL_MAX
+    )
 
 
 def _issues_line(count: int, page: IssuePage | None) -> str:
@@ -1198,10 +1256,12 @@ async def resolve(
 __all__ = [
     "PROBES",
     "CredentialRefused",
+    "PermissionMissing",
     "Probe",
     "SourceTimedOut",
     "SourceUnreachable",
     "probe",
+    "require_boards_readable",
     "resolve",
     "sample",
     "too_many_users_refusal",
