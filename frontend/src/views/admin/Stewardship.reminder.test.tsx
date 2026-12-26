@@ -11,6 +11,7 @@ import type { Inbox } from "../../api/tasks";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
+import { phoneLayout } from "../../test/phone";
 import { StewardshipPanel } from "./Stewardship";
 
 // The register below the line: an empty namespace, read once.
@@ -241,12 +242,20 @@ describe("the Stewardship tab's weekly reminder", () => {
     expect(await axeViolations(container)).toEqual([]);
   });
 
+  it("keeps focus on the reminder control across layout changes", async () => {
+    const resize = phoneLayout(false);
+    await open({ reminder_inbox: "ops" });
+    turnOff()?.focus();
+    expect(turnOff()).toHaveFocus();
+    for (const phone of [true, false]) {
+      await resize(phone);
+      expect(turnOff()).toBeVisible();
+      expect(turnOff()).toHaveFocus();
+    }
+  });
+
   it("keeps the reminder status in view and opens setup on request on a phone", async () => {
-    vi.stubGlobal("matchMedia", (query: string) => ({
-      matches: query === "(max-width: 639px)",
-      addEventListener: () => {},
-      removeEventListener: () => {},
-    }));
+    phoneLayout();
     try {
       await open({ reminder_inbox: "" }, []);
       const reminder = screen.getByText("Weekly reminder: Off");
@@ -396,11 +405,7 @@ describe("the Stewardship tab's weekly reminder", () => {
   });
 
   it("keeps a refused reminder save focused on a phone", async () => {
-    vi.stubGlobal("matchMedia", (query: string) => ({
-      matches: query === "(max-width: 639px)",
-      addEventListener: () => {},
-      removeEventListener: () => {},
-    }));
+    phoneLayout();
     await open();
     await userEvent.click(screen.getByText("Weekly reminder: Off"));
     await pick("ops");

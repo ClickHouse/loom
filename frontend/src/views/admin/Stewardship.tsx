@@ -260,6 +260,22 @@ export function StewardshipPanel() {
     moreLabel,
     showMore,
   } = useShowMore<StewardshipItem, HTMLDivElement>(items, MORE_SHOWN, ROWS);
+  // Zooming replaces the cells. Follow the control by its row key, even if the
+  // same memory key appears under another writer.
+  const lastControl = useRef<{ key: string; control: HTMLElement; phone: boolean } | null>(null);
+  useEffect(() => {
+    const last = lastControl.current;
+    if (!last || last.phone === phone || last.control.isConnected) return;
+    // The new controls can open a tooltip on focus. Let the table finish rendering first.
+    const frame = requestAnimationFrame(() => {
+      if (last !== lastControl.current || document.activeElement !== document.body) return;
+      const open = ROWS.rows(box.current).find(([key]) => key === last.key)?.[1];
+      const action = ["[data-review]", "[data-history]", '[aria-haspopup="menu"]'].find((s) => last.control.matches(s));
+      const replacement = action && open?.closest("tr")?.querySelector<HTMLElement>(action);
+      (replacement || open)?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [phone, box]);
   // The focus goes to the named item's link once, when its row is first drawn: a later
   // read of the same list leaves the focus where the person put it.
   const focused = useRef<string | null>(null);
@@ -415,7 +431,16 @@ export function StewardshipPanel() {
       ) : empty ? null : (
         <>
           <div ref={nav}>
-            <div ref={box}>
+            <div
+              ref={box}
+              onFocusCapture={({ target }) => {
+                const key = target.closest("tr")?.querySelector<HTMLElement>("[data-row-open]")?.dataset.key;
+                lastControl.current = key ? { key, control: target, phone } : null;
+              }}
+              onBlurCapture={({ relatedTarget }) => {
+                if (relatedTarget) lastControl.current = null;
+              }}
+            >
               <Table
                 aria-label="Owners & review dates"
                 aria-busy={answered !== asked || undefined}
@@ -524,7 +549,12 @@ export function StewardshipPanel() {
                           ) : (
                             <div>None yet</div>
                           )}
-                          <Link component="button" type="button" onClick={() => setHistory(targetOf(item))}>
+                          <Link
+                            component="button"
+                            type="button"
+                            data-history=""
+                            onClick={() => setHistory(targetOf(item))}
+                          >
                             Review history
                           </Link>
                         </div>
@@ -546,6 +576,7 @@ export function StewardshipPanel() {
                               <Button
                                 type="secondary"
                                 htmlType="button"
+                                data-review=""
                                 aria-label={`Review ${noun(item)} ${item.target_key}${!isDocument(item) ? ` by ${reviewWriter(item.agent ?? "-")}` : ""}`}
                                 onClick={() => setReviewing(targetOf(item))}
                               >

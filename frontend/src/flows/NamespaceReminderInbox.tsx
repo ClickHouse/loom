@@ -55,7 +55,8 @@ export function NamespaceReminderInbox({ org, namespace, phone }: { org: string;
   const [picked, setPicked] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [refused, setRefused] = useState<string | null>(null);
-  const [expanded, setExpanded] = useState(false);
+  // A resize must keep the open form and its focused field in place.
+  const [expanded, setExpanded] = useState(!phone);
   const [dropped, setDropped] = useState(false);
   // The tab is mounted per (org, namespace), so an answer never lands under another scope.
   const scope = { org, namespace };
@@ -169,7 +170,6 @@ export function NamespaceReminderInbox({ org, namespace, phone }: { org: string;
   const setup = (
     <div className="space-y-1.5 text-sm">
       <div className="flex flex-wrap items-center gap-2">
-        {!phone && status}
         {owned === null ? (
           <Loading layout="inline" label="Loading the namespace's inboxes" />
         ) : owned === "failed" ? (
@@ -239,7 +239,6 @@ export function NamespaceReminderInbox({ org, namespace, phone }: { org: string;
       )}
     </div>
   );
-  if (!phone) return setup;
   return (
     <details
       className="min-w-0 space-y-2 text-sm"

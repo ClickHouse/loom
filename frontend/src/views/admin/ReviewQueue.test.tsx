@@ -2932,6 +2932,15 @@ describe("ReviewQueue", () => {
     expect(countSuggestions).toHaveBeenCalledWith(expect.objectContaining({ namespace: "ns-a" }), false, false);
   });
 
+  it("explains scoped link decisions to a writer pinned to one user", async () => {
+    window.history.replaceState(null, "", `${QUEUE}?tab=suggestions`);
+    seed("ns-a", "writer");
+    act(() => useStore.setState({ whoami: { ...person, read_scope: "own_user", read_user_pinned: true } }));
+    render(<ReviewQueue />);
+    await waitFor(() => expect(listSuggestions).toHaveBeenCalled(), WAIT);
+    expect(screen.getByRole("tabpanel")).toHaveTextContent(/accepting a link needs access to the whole namespace/i);
+  });
+
   // Fails if Suggestions alone, where nothing else waits, does not open, or the page says
   // nothing waits.
   it("opens on Suggestions when only suggestions wait", async () => {

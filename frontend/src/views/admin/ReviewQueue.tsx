@@ -453,6 +453,8 @@ const REVIEW_TASKS: readonly [QueueTab, string][] = [
 ];
 
 const NEEDS_NAMESPACE = "Needs a token that can read the whole namespace.";
+const LINK_SCOPE =
+  "Accepting a link needs access to the whole namespace. Writers can still accept individual kinds and reject suggestions.";
 const NARROW_TASKS: Partial<Record<QueueTab, string>> = {
   reports: NEEDS_NAMESPACE,
   corrections: NEEDS_NAMESPACE,
@@ -468,6 +470,7 @@ const NARROW_TASKS: Partial<Record<QueueTab, string>> = {
   meetings_chat: NEEDS_NAMESPACE,
   learnings: NEEDS_NAMESPACE,
   other: NEEDS_NAMESPACE,
+  suggestions: LINK_SCOPE,
   proposals: "Decisions need a token that can read the whole namespace.",
   conflicts: "You can check conflicts in scope. Resolving them needs a token that can read the whole namespace.",
   duplicates: "Checking duplicate memories needs a token that can read the whole namespace.",
@@ -1204,7 +1207,7 @@ export function ReviewQueue() {
                 each time the tab opens. */}
             {readsMemory && (
               <Suspense fallback={<TableSkeleton label="Loading suggestions" />}>
-                <SuggestionsPanel key={scopeKey} />
+                <SuggestionsPanel key={scopeKey} linkReason={wholeNamespace ? null : LINK_SCOPE} />
               </Suspense>
             )}
           </Tabs.Content>

@@ -19,6 +19,7 @@ import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { useStore } from "../../lib/state";
 import { assignRefusal, PROBLEM_LABEL, STATE_LABEL, stateTone } from "../../lib/stewardship";
 import { axeViolations } from "../../test/axe";
+import { phoneLayout } from "../../test/phone";
 import { generatedOpsText } from "../../test/opNames";
 import { StewardshipPanel } from "./Stewardship";
 
@@ -281,12 +282,64 @@ describe("the Stewardship tab", () => {
     );
   });
 
+  it.each(["key", "history", "review", "menu"])(
+    "keeps focus on the same row's %s across layout changes",
+    async (action) => {
+      const resize = phoneLayout(false);
+      try {
+        seed("writer");
+        render(<StewardshipPanel />);
+        const table = await screen.findByRole("table", { name: "Owners & review dates" });
+        const row = () => within(within(table).getAllByRole("row")[2]);
+        const key = () => row().getByRole("button", { name: "on-call-rota" });
+        const control = () =>
+          action === "key"
+            ? key()
+            : row().getByRole("button", {
+                name:
+                  action === "history"
+                    ? "Review history"
+                    : action === "menu"
+                      ? /Actions for on-call-rota/
+                      : /Review memory on-call-rota/,
+              });
+        control().focus();
+        expect(control()).toHaveFocus();
+        for (const phone of [true, false]) {
+          await resize(phone);
+          expect(row().getAllByRole("cell")).toHaveLength(phone ? 2 : 7);
+          await waitFor(() => expect(control()).toHaveFocus());
+          expect(key().tabIndex).toBe(0);
+        }
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
+  it("leaves focus with the person when it moves off a row during a layout change", async () => {
+    const resize = phoneLayout(false);
+    try {
+      seed("writer");
+      render(
+        <>
+          <StewardshipPanel />
+          <button type="button">Next panel</button>
+        </>,
+      );
+      const next = screen.getByRole("button", { name: "Next panel" });
+      (await screen.findByRole("button", { name: "on-call-rota" })).focus();
+      await resize(true);
+      next.focus();
+      await new Promise<void>((done) => requestAnimationFrame(() => done()));
+      expect(next).toHaveFocus();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("keeps each owner, review action and history under the item on a phone", async () => {
-    vi.stubGlobal("matchMedia", (query: string) => ({
-      matches: query === "(max-width: 639px)",
-      addEventListener: () => {},
-      removeEventListener: () => {},
-    }));
+    phoneLayout();
     try {
       seed("writer");
       const { container } = render(<StewardshipPanel />);
