@@ -482,7 +482,11 @@ async def test_a_lift_drops_the_constraints_before_c1_serves_the_org_again(
 
 class _Router:
     """The router for a run whose org a suspension stops: active before the drain, the
-    flip refused after the last pass."""
+    flip refused after the last pass. `configured` lists the org in C1's configuration from
+    that read of C1's row on (0 for never)."""
+
+    def __init__(self, configured: int = 0) -> None:
+        self.configured, self.reads = configured, 0
 
     async def check(self, org: str, from_cell: str, to_cell: str) -> dict[str, Any]:
         move = {"move_id": MOVE.move_id, "from_cell": "eu-1", "to_cell": "eu-2", "state": "open"}
@@ -492,6 +496,12 @@ class _Router:
         if path.endswith("/flipping"):
             raise cell_move.Refused("org 'x' is suspended: only an active org flips")
         return {"org_row": {"state": "active"}}
+
+    async def cell(self, name: str) -> dict[str, Any]:
+        self.reads += 1
+        listed = 0 < self.configured <= self.reads
+        fp = {"v": 1, "fields": {"configured_orgs": ["x"] if listed else []}}
+        return {"is_first": False, "current_fp": fp, "next_fp": None}
 
 
 def _steps_to_the_flip(

@@ -17,7 +17,7 @@ import math
 import secrets
 import sys
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -47,6 +47,7 @@ from server.core import (
     pg,
     pg_instances,
     provider_process,
+    star_patterns,
 )
 from server.core.ch import ExternalCHClient
 from server.settings import Settings, settings
@@ -166,6 +167,12 @@ class Directory:
         """X's latest move, in any state."""
         found = (await self.call("GET", f"?org={quote(org, safe='')}"))["moves"]
         return max(found, key=lambda m: m["opened_at"], default=None)
+
+    async def cell(self, name: str) -> dict[str, Any]:
+        """A cell's directory row, as `loom cell` reads it."""
+        from server.cli import cell_control
+
+        return await cell_control.request(self._router, name, None, "", method="GET")
 
 
 def new_owner(kind: str) -> dict[str, str]:
@@ -446,6 +453,56 @@ async def tables(
     return pg_tables, ch_tables
 
 
+def _names(row: dict[str, Any], org: str) -> bool:
+    """Whether a cell's directory row lists `org` among the configured orgs of its current
+    or next fingerprint."""
+    return any(
+        org in ((row.get(name) or {}).get("fields") or {}).get("configured_orgs", [])
+        for name in ("current_fp", "next_fp")
+    )
+
+
+async def configured_step(directory: Directory, cells: Cells, org: str) -> str:
+    """The step a move of a configured org needs before its drain: '' when the source's
+    configuration does not name it. The first cell keeps its configured orgs (refused); a
+    later cell drops the org with `loom cell update` first, since after the flip its later
+    updates would refuse an org placed in another cell."""
+    source = str(cells.source.cell)
+    row = await directory.cell(source)
+    if not _names(row, org):
+        return ""
+    if row.get("is_first"):
+        raise Refused(f"org {org!r} is a configured org of the first cell, which keeps it")
+    return (
+        f"run `loom cell update --cell {source} --config` with a configuration that does not "
+        f"name org {org!r}, then `--finish`, before `apply`; name it in this cell's "
+        "configuration once the move flipped"
+    )
+
+
+def issuer_refusal(source: Settings, org: str) -> str:
+    """Why the org's end-user tokens would not be served here after the flip: they go by
+    their `org` claim to the org's cell, so each end-user issuer the source trusts for the
+    org must be this cell's too, with the same keys and an `orgs` entry that matches it."""
+    ours = settings.end_user_issuers()
+    for issuer, theirs in sorted(source.end_user_issuers().items()):
+        if not any(star_patterns.matches(p, org) for p in theirs.orgs):
+            continue
+        mine = ours.get(issuer)
+        if mine is None or replace(mine, orgs=theirs.orgs) != theirs:
+            return (
+                f"end-user issuer {issuer!r} signs for org {org!r} at the source with an "
+                "entry this cell's LOOM_JWT_END_USER_ISSUERS_JSON lacks: give this cell "
+                "the source's entry for it"
+            )
+        if not any(star_patterns.matches(p, org) for p in mine.orgs):
+            return (
+                f"end-user issuer {issuer!r} signs for org {org!r} at the source, and this "
+                "cell's LOOM_JWT_END_USER_ISSUERS_JSON entry for it matches no such org"
+            )
+    return ""
+
+
 @dataclass
 class Planned:
     """What `plan`'s checks found: X's move that has not ended (None before the first
@@ -456,6 +513,8 @@ class Planned:
     majors: list[int]
     pg_tables: list[cell_move_copy.PgTable]
     ch_tables: list[cell_move_copy.ChTable]
+    # The step a move of C1's configured org needs before `apply` ('' for none).
+    before_apply: str = ""
 
     def answer(self, org: str, source: str) -> dict[str, Any]:
         return {
@@ -467,6 +526,7 @@ class Planned:
             "majors": self.majors,
             "postgres_tables": len(self.pg_tables),
             "clickhouse_tables": len(self.ch_tables),
+            **({"before_apply": self.before_apply} if self.before_apply else {}),
         }
 
 
@@ -479,10 +539,15 @@ async def plan(cells: Cells, directory: Directory, org: str) -> Planned:
     versions = await check_versions(cells)
     move = found["move"]
     await _holds(cells, org, move["move_id"] if move else "")
+    if reason := issuer_refusal(cells.source, org):
+        raise Refused(reason)
+    needs = await configured_step(directory, cells, org)
     if found_rows := await blockers(cells, org):
         raise Refused("; ".join(found_rows))
     pg_tables, ch_tables = await tables(cells)
-    return Planned(move, versions["pg_format"], versions["majors"], pg_tables, ch_tables)
+    return Planned(
+        move, versions["pg_format"], versions["majors"], pg_tables, ch_tables, needs
+    )
 
 
 # --- Tenancy rows -------------------------------------------------------------------------

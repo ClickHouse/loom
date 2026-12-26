@@ -1,7 +1,9 @@
 """`loom cell move apply`: the flip of an org's move from the cell that holds it (C1) to
 this cell (C2), after `precopy` has copied it (docs/architecture/cells.md, "Moving an
 org"). C1 keeps its copy; `remove` deletes it later. The store's fence `precopy` put on
-both cells' tables is put again where a table lacks it.
+both cells' tables is put again where a table lacks it. While C1's directory row names the
+org as a configured org of its current or next configuration, the drain, the seal and the
+flip refuse: a later C1 drops it with `loom cell update` first.
 
 1. **Drain.** C1's row `held -> draining`, then a wait for every transaction that may have
    read `held`; a baseline pass copies again every Postgres unit either cell holds and every
@@ -1024,6 +1026,8 @@ async def to_the_flip(run: Run, seq_before: int) -> None:
         raise Refused(reason)
     if reason := await _switch_waits(cells.target_pg, math.inf):
         raise Refused(reason)
+    if needs := await cell_move.configured_step(run.directory, cells, org):
+        raise Refused(needs)
     last = await drain(run)
     predicted = last + LEDGER_CLOCK_MARGIN_S
     if predicted > run.limits.max_window:
@@ -1046,6 +1050,12 @@ async def to_the_flip(run: Run, seq_before: int) -> None:
         raise Blocked("; ".join(blockers))
     await final_check(run)
     await recheck(run, "before the seal")
+    try:
+        needs = await cell_move.configured_step(run.directory, cells, org)
+    except Refused as e:
+        raise Lifted(f"before the seal: {e}") from None
+    if needs:
+        raise Lifted(f"before the seal: C1's configuration names org {org!r}", needs)
     await seal(run)
     await last_pass(run)
     await recheck(run, "before the flip")

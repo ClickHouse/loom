@@ -1284,6 +1284,74 @@ async def test_later_registration_reads_bounded_reservations_and_records_its_key
 
 
 @pytest.mark.asyncio
+async def test_a_serving_later_cell_drops_and_adds_only_orgs_placed_on_it(own_dsn: str) -> None:
+    """A serving later cell may drop a configured org, whose placement stays, and add one
+    whose placement names it; an org placed nowhere or in another cell stays refused. While
+    a drop is pending, a prepare rerun is refused naming the update, and passes after it."""
+    import asyncpg
+
+    first, dep = await _attaching_first(own_dsn)
+    await directory.attach_place(first, dep, ["elsewhere"], expected=await _observed(first))
+    later = f"ls-{uuid.uuid4().hex[:8]}"
+    a, b = f"{later}-a", f"{later}-b"
+    conn = await asyncpg.connect(own_dsn)
+
+    async def update(orgs: list[str], action: str = "config") -> directory.Attaching:
+        return await directory.update_configuration(
+            later,
+            _fp(later, configured_orgs=orgs),
+            action,
+            keys_fp=f"keys-{later}",
+            refusal=_never,
+            expected=await _observed(later),
+        )
+
+    try:
+        await conn.execute("UPDATE loom_router.cells SET state = 'serving' WHERE cell = $1", first)
+        both = _fp(later, configured_orgs=[a, b])
+        assert (await directory.register(_later(later, current_fp=both)))[1]
+        await conn.execute("UPDATE loom_router.cells SET state = 'serving' WHERE cell = $1", later)
+        for org in (a, b):
+            await conn.execute(
+                "INSERT INTO loom_router.placements (org, cell) VALUES ($1, $2)", org, later
+            )
+        dropped = await update([a])
+        assert (dropped.row.current_fp, dropped.row.next_fp) == (
+            both,
+            _fp(later, configured_orgs=[a]),
+        )
+        pending = _later(later, current_fp=both, next_fp=_fp(later, configured_orgs=[a]))
+        assert "finish or revert the pending `loom cell update`" in (
+            await directory.refusal_before_probe(pending)
+        )
+        finished = await update([a], "finish")
+        assert (finished.row.current_fp, finished.row.next_fp) == (
+            _fp(later, configured_orgs=[a]),
+            None,
+        )
+        assert (
+            await directory.refusal_before_probe(
+                _later(later, current_fp=_fp(later, configured_orgs=[a]))
+            )
+            == ""
+        )
+        assert (
+            await conn.fetchval("SELECT cell FROM loom_router.placements WHERE org = $1", b)
+            == later
+        )
+        for orgs, why in (
+            ([a, "nowhere"], "org 'nowhere' is placed on no cell"),
+            ([a, "elsewhere"], f"org 'elsewhere' is placed in cell {first!r}"),
+        ):
+            with pytest.raises(directory.OperatorRefused, match=why):
+                await update(orgs)
+        added = await update([a, b])
+        assert added.row.next_fp == both
+    finally:
+        await conn.close()
+
+
+@pytest.mark.asyncio
 async def test_later_registration_refuses_an_org_placed_in_another_cell(
     own_dsn: str,
 ) -> None:
