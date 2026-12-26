@@ -1808,7 +1808,9 @@ as before, and are labelled from the same run once they read it.
   calls, and the hooks' memory reads (the SessionStart primer, prompt, subagent and error
   recall, the prompt rows, the file lookups), which send it as `X-Loom-Run-Id`. After a
   `/clear` the hooks' reads go under the cleared session's run, as the connection's tool
-  calls do, so `run.reliance` lists what they served under that run. The server records a
+  calls do, so `run.reliance` lists what they served under that run. A memory window names
+  as its `run_id` the run these reads go under, by which the server finds the memories a
+  [user correction](../memory/user-corrections.md) can name. The server records a
   read under a run only once the run began. In a session that opened its own connection, the
   SessionStart primer and the hooks' reads at its first prompt go out before the run's begin
   and label no write: a write that restates what only they served carries none of their

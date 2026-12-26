@@ -211,7 +211,9 @@ is JSON on stdin.
   primer included, go under the cleared session's run, like the connection's
   tool calls. A session cites that run only once its begin was answered, so
   these reads label the new session's writes from its start, and
-  `run.reliance` lists what they served there.
+  `run.reliance` lists what they served there. A memory window names as its
+  `run_id` the run these reads go under, by which the server finds the
+  memories a user correction can name.
   No run is cited, each for its own cause, with `LOOM_RUN_LEDGER=off`, before
   the run's begin was answered, after the server refused it, when the
   connection reads under no run of the session (its helper missed the

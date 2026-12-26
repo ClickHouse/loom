@@ -11,7 +11,7 @@
 //   {t, e: "subagent"}                  a subagent started, whether or not it got memory
 import { agentMode, envSwitch, planeEnabled, promptContextOn, redactSecrets, resolveToken } from "./loom-client.mjs";
 import { recallArm } from "./recall-labels.mjs";
-import { readRunId } from "./run-citation.mjs";
+import { runLabelHeaders } from "./run-citation.mjs";
 import { runLedgerEnabled } from "./run-hook.mjs";
 import { appendLog, readLog } from "./session-log.mjs";
 import { noRecallNow, offView } from "./session-switches.mjs";
@@ -198,18 +198,18 @@ export function recallLine({ notes, calls, errors, silent, pauses, pausedUntil }
 }
 
 /** The headers of a hook's request for memory: the run the session's hook writes cite,
- *  so what the read served labels them, else the session's own (readRunId); what started the
- *  recall (`trigger`, a word of RECALL_TRIGGERS in server/core/recall_labels.py), labels of
- *  its ledger row and never a filter; its `cause`, the end of a file's path in the
- *  checkout or a failed command's program and subcommand, when no part of it is a secret
- *  and a header can carry it; and every repository the checkout answers to (`repoIds`,
- *  checkoutRepoIds), by which a pack leaves out another repository's memories. */
+ *  so what the read served labels them, else the session's own (runLabelHeaders); what
+ *  started the recall (`trigger`, a word of RECALL_TRIGGERS in
+ *  server/core/recall_labels.py), labels of its ledger row and never a filter; its
+ *  `cause`, the end of a file's path in the checkout or a failed command's program and
+ *  subcommand, when no part of it is a secret and a header can carry it; and every
+ *  repository the checkout answers to (`repoIds`, checkoutRepoIds), by which a pack
+ *  leaves out another repository's memories. */
 export function recallHeaders(payload, { trigger, cause = "", repoIds = [] }) {
-  const runId = readRunId(payload.session_id);
   // Judged whole: a cut could leave the end of a secret that no pattern knows.
   const end = redactSecrets(cause) === cause ? cause.slice(-CAUSE_CHARS) : "";
   return {
-    ...(runId ? { "x-loom-run-id": runId } : {}),
+    ...runLabelHeaders(payload.session_id),
     "x-loom-recall-trigger": trigger,
     ...(/^[ -~]+$/.test(end) ? { "x-loom-recall-cause": end } : {}),
     ...(repoIds.length ? { "x-loom-repo-ids": repoIds.map((id) => `repo:${id}`).join(",") } : {}),
