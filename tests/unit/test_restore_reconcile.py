@@ -94,6 +94,10 @@ async def _no_purged_head(*a: Any, **k: Any) -> knowledge_reconcile.PurgedHeads:
     return knowledge_reconcile.PurgedHeads(0, (), 0)
 
 
+async def _no_head_ahead(*a: Any, **k: Any) -> knowledge_reconcile.Ahead:
+    return knowledge_reconcile.Ahead(0, 0)
+
+
 @pytest.fixture(autouse=True)
 def _restored_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     """No knowledge source held or dataset lost, no restored ClickHouse row and no write
@@ -125,7 +129,7 @@ def _restored_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     # No head past the restore horizon, behind ClickHouse, or behind a newer row.
     monkeypatch.setattr(pg_documents, "head_page", no_rows)
     monkeypatch.setattr(knowledge_reconcile, "past_horizon", no_rows)
-    monkeypatch.setattr(knowledge_reconcile, "documents_ahead", _zero_knowledge)
+    monkeypatch.setattr(knowledge_reconcile, "documents_ahead", _no_head_ahead)
     # No document index state to reset.
     monkeypatch.setattr(index_state, "request_restore_reset", none)
     monkeypatch.setattr(index_state, "build_states", no_rows)
@@ -1757,6 +1761,68 @@ def test_a_clickhouse_reconcile_publishes_the_held_documents_only_when_every_era
     assert "republish" in order
     said = "  published: no knowledge document, since an erasure did not complete\n"
     assert (said in capsys.readouterr().out) is held_back
+
+
+def test_a_clickhouse_reconcile_counts_the_heads_past_the_horizon_it_settled(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Once the erasures ran, the reconcile prints how many of the deleted heads past the
+    restore horizon it held, and how many of the live ones it moved and dropped, each
+    against the heads of its kind."""
+    from server.knowledge.store import documents
+
+    order: list[str] = []
+    _erasure_order(monkeypatch, order)
+    past = [pg_documents.Uncovered("o", "n", f"kb://{i}.md", 3, "u", i < 3) for i in range(9)]
+
+    async def listed(*a: Any, **k: Any) -> list[pg_documents.Uncovered]:
+        return past
+
+    async def hold_tombstones(org: str, namespace: str, gone: dict[str, int]) -> int:
+        return len(gone) - 1
+
+    async def follow_newest(
+        org: str, namespace: str, live: dict[str, int], ch: Any
+    ) -> tuple[set[str], set[str]]:
+        uris = sorted(live)
+        return set(uris[:4]), {uris[4]}
+
+    monkeypatch.setattr(knowledge_reconcile, "past_horizon", listed)
+    monkeypatch.setattr(pg_documents, "hold_tombstones", hold_tombstones)
+    monkeypatch.setattr(documents, "follow_newest", follow_newest)
+    steps: list[Any] = []
+    rc = asyncio.run(cli_restore.reconcile("clickhouse", _now(), apply=True, ch=_CH(), steps=steps))
+    assert rc == 0
+    said = (
+        "  past the restore horizon: 2 of 3 deleted heads published again without text; "
+        "of 6 live heads, 4 moved onto ClickHouse's row of their source and 1 deleted "
+        "where it holds none\n"
+    )
+    assert said in capsys.readouterr().out
+    assert [s.rows for s in steps if s.step == "past_horizon"] == [7]
+
+
+@pytest.mark.parametrize("apply", [False, True])
+def test_a_postgres_reconcile_prints_the_heads_it_moved_and_dropped(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], apply: bool
+) -> None:
+    """The applied run prints the heads it moved onto ClickHouse's newer row and those it
+    dropped, as ClickHouse lost the row; the dry run, the heads it would move."""
+
+    async def ahead(*a: Any, **k: Any) -> knowledge_reconcile.Ahead:
+        return knowledge_reconcile.Ahead(moved=2, dropped=1 if apply else 0)
+
+    monkeypatch.setattr(knowledge_reconcile, "documents_ahead", ahead)
+    steps: list[Any] = []
+    asyncio.run(cli_restore._documents_ahead(_now(), _CH(), steps, apply=apply))
+    said = (
+        "  document heads behind ClickHouse's row: 2 moved onto it, 1 deleted where it "
+        "no longer holds one\n"
+        if apply
+        else "  document heads behind ClickHouse's row, to move onto it: 2\n"
+    )
+    assert capsys.readouterr().out == said
+    assert [s.rows for s in steps] == [3 if apply else 2]
 
 
 def test_refusals_not_copied_back_run_no_erasure(

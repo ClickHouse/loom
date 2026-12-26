@@ -667,11 +667,62 @@ def test_after_a_postgres_restore_a_head_behind_clickhouse_follows_it(
     monkeypatch.setattr(documents, "follow_newest", follow_newest)
     monkeypatch.setattr(restore_reconcile, "purged_heads", purged_heads)
     found = asyncio.run(restore_reconcile.documents_ahead(after, ch, apply=apply))
-    assert found == (2 if apply else 1)
+    assert found == restore_reconcile.Ahead(moved=2 if apply else 1, dropped=0)
     assert moved == ([{"behind": 4, "owed": 4}] if apply else [])
     assert asked == ([] if apply else [[("o", "n", "behind"), ("o", "n", "owed")]])
     [statement] = ch.calls
     assert statement.params == {"since": 1_799_539_200_000_000_000}
+
+
+def _ahead(monkeypatch: pytest.MonkeyPatch, uris: list[str], dropped: set[str]) -> Any:
+    """ClickHouse holds a row of each of `uris` newer than its head, and has lost the rows
+    of `dropped` by the time a head follows it: the heads and follow calls, as lists of
+    sources."""
+    asked: list[list[str]] = []
+    followed: list[list[str]] = []
+
+    async def heads(org: str, namespace: str, read: Any, *, columns: Any) -> Any:
+        asked.append(list(read))
+        return {uri: pg_documents.Head({"version": 4}, owed=False) for uri in read}
+
+    async def follow_newest(
+        org: str, namespace: str, read: dict[str, int], c: Any
+    ) -> tuple[set[str], set[str]]:
+        followed.append(sorted(read))
+        return set(read) - dropped, set(read) & dropped
+
+    monkeypatch.setattr(pg_documents, "heads", heads)
+    monkeypatch.setattr(documents, "follow_newest", follow_newest)
+    rows = [{"org": "o", "namespace": "n", "source_uri": u, "v": 9} for u in uris]
+    return RecordingCH().on("FROM loom.documents WHERE version >=", rows), asked, followed
+
+
+def test_after_a_postgres_restore_the_heads_are_read_a_page_of_sources_at_a_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when every source a namespace changed past the point goes to one heads read:
+    over more sources than a page, each page is read, and followed, on its own."""
+    from server.knowledge.app import restore_reconcile
+
+    uris = [f"kb://{i}.md" for i in range(5)]
+    ch, asked, followed = _ahead(monkeypatch, uris, set())
+    after = datetime(2027, 1, 10, tzinfo=UTC)
+    found = asyncio.run(restore_reconcile.documents_ahead(after, ch, apply=True, page=2))
+    assert asked == followed == [uris[:2], uris[2:4], uris[4:]]
+    assert found == restore_reconcile.Ahead(moved=5, dropped=0)
+
+
+def test_after_a_postgres_restore_a_head_whose_row_clickhouse_lost_is_counted_as_dropped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the applied run leaves out of its counts a head it dropped: an erasure
+    deleted ClickHouse's row of its source between the scan and the whole read."""
+    from server.knowledge.app import restore_reconcile
+
+    ch, _asked, _followed = _ahead(monkeypatch, ["kb://gone.md", "kb://kept.md"], {"kb://gone.md"})
+    after = datetime(2027, 1, 10, tzinfo=UTC)
+    found = asyncio.run(restore_reconcile.documents_ahead(after, ch, apply=True))
+    assert found == restore_reconcile.Ahead(moved=1, dropped=1)
 
 
 def test_a_delivery_keeps_the_text_its_head_leaves_out() -> None:

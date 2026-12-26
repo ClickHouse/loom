@@ -2174,8 +2174,10 @@ published again without text, so the document stays deleted and `knowledge.resto
 source, or is dropped where it holds none, the run counting the two apart, and prints it
 with its writer (`to write again: ...`): ingest the file again, or sync its source in full.
 After a Postgres restore, `loom reconcile --restored postgres` moves each head ClickHouse
-holds a newer row of onto that row, whether or not a delivery is still owed for it, read in
-one scan of the rows written since the point (`documents_ahead`).
+holds a newer row of onto that row, whether or not a delivery is still owed for it: one scan
+finds the rows written since the point (`documents_ahead`), and the heads of their sources
+are read a page of sources at a time. A head whose row an erasure deleted after that scan is
+dropped, and the run counts the moved and dropped heads apart.
 
 **The horizon.** Set `LOOM_CH_BACKUP_INTERVAL_MINUTES` to how often a ClickHouse backup
 starts. The journal keeps a revision for the horizon after its commit, or after its
