@@ -104,7 +104,7 @@ def _cited_version(citation: Citation) -> str:
 
 # The section of a `search.query` result whose hits a citation of each kind names.
 _SEARCH_SECTION = {"memory": "memory", "doc": "knowledge"}
-# The reads whose results `_matching_node` walks (`_nodes`) for a memory citation's version.
+# The reads whose results `_matching_node` walks (`result_nodes`) for a memory citation's version.
 _MEMORY_WALKED = frozenset({"memory.search", "memory.get", "memory.list", "memory.inspect"})
 # Those and the reads it finds the version in directly: a `search.query` section's hit and
 # a `memory.history` row.
