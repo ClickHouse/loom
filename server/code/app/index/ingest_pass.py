@@ -1490,6 +1490,7 @@ async def _maybe_rechunk(
     if not settings.code_extractor_rechunk_enabled:
         return
     try:
+        from server.code.app.index.dependents import owed_in
         from server.code.domain.extract.extractor_stamp import (
             LANGUAGE_FAMILIES,
             STAGES,
@@ -1500,7 +1501,8 @@ async def _maybe_rechunk(
 
         current, current_stages = extractor_stamp(), stage_stamps()
         current_langs = language_stamps()
-        prev = await repo.all_state(cfg.org, cfg.namespace)
+        with own_write_reads():  # a commit's record may sit on another replica
+            prev = await repo.all_state(cfg.org, cfg.namespace)
         row = prev.get("extractor_stamp") or {}
         value = str(row.get("value") or row.get("state_value") or "")
         try:
@@ -1532,6 +1534,11 @@ async def _maybe_rechunk(
             return
         if action != "heal":
             return  # converged
+        if owed_in(prev):
+            # A dependents step waits for room in its record. Each retry lists its lookups
+            # from these rows again, so the re-chunk waits as the reconcile's heal does:
+            # rewriting them would change the lookups under the step's checkpoint.
+            return
         # Only the files whose language family's modules moved
         langs = _heal_languages(detail, recorded_langs, current_langs)
         hashes = await repo.live_file_hashes(cfg.org, cfg.namespace)

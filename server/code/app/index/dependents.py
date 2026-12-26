@@ -46,6 +46,7 @@ import hashlib
 import json
 import logging
 import time
+from collections.abc import Collection
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -272,40 +273,63 @@ def _earliest(scans: list[Scan]) -> list[Scan]:
     return list(kept.values())
 
 
+def _lookup_id(scan: Scan) -> str:
+    """A lookup as a step's checkpoint lists it: 128 bits of its kind and targets."""
+    return hashlib.sha256(json.dumps((scan.kind, scan.keys)).encode()).hexdigest()[:32]
+
+
+# What one more listed lookup adds to the record: its id, quoted, and a separator.
+_ID_COST = len(json.dumps(_lookup_id(Scan("", ())))) + 2
+
+
 def _admit_scans(
-    head: str, detail: dict[str, Any], pages: list[Page], unqueued: set[str]
-) -> tuple[list[Scan], tuple[str, int] | None]:
-    """Checkpoint a prefix when one commit needs more than a whole record.
-    A different revision or set of targets must start at the first lookup."""
+    head: str,
+    touched: Collection[str],
+    detail: dict[str, Any],
+    pages: list[Page],
+    unqueued: set[str],
+) -> tuple[list[Scan], tuple[str, list[str], int] | None, int]:
+    """Save the step's lookups as cursors while the record has room. A step that needs more
+    than a whole record checkpoints the lookups it has saved and how many it listed, and
+    returns where it stopped; one that can save none raises and leaves the record as it was.
 
-    def fingerprint() -> str:
-        digest = hashlib.sha256(head.encode())
-        for page in pages:
-            digest.update(json.dumps((page.scan.kind, page.scan.keys)).encode())
-        return digest.hexdigest()
-
+    The checkpoint names the step by the revision it runs at and the paths it covers alone.
+    Each retry lists the lookups again, from rows a drain or another build can rewrite and
+    through reads a deadline or a ceiling cuts, so a lookup can change its targets or its
+    place in the list. A retry skips each lookup the step saved before, wherever it now
+    falls, and saves a changed one as new; the checkpoint keeps only the lookups still
+    listed. Another step starts at its first lookup."""
+    digest = hashlib.sha256(head.encode())
+    for path in sorted(touched):
+        digest.update(b"\0" + path.encode())
+    step = digest.hexdigest()
     resume = detail["resume"]
-    start = resume[1] if resume and resume[0] == fingerprint() else 0
+    listed = [_lookup_id(page.scan) for page in pages]
+    saved = set(resume[1]).intersection(listed) if resume and resume[0] == step else set()
+    before = len(saved)
     cursors = {(scan.kind, scan.keys): scan for scan in detail["scans"]}
     # Reserve 64 KiB of the 2 MiB record for failed paths. Even a small
     # record needs room for the timestamp and checkpoint.
     used = max(160, _SCAN_BYTES // 32) + sum(_scan_cost(scan) for scan in cursors.values())
-    for i in range(start, len(pages)):
-        scan = pages[i].resume(unqueued)
+    used += len(saved) * _ID_COST
+    for i, (page, lookup) in enumerate(zip(pages, listed, strict=True)):
+        scan = None if lookup in saved else page.resume(unqueued)
         if scan is None:
             continue
         key = scan.kind, scan.keys
         previous = cursors.get(key)
         # A second edit can invalidate an earlier path again.
-        if previous and previous.after <= scan.after:
-            continue
-        used += _scan_cost(scan) - (_scan_cost(previous) if previous else 0)
-        if used > _SCAN_BYTES:
-            if i == start:
+        covered = previous is not None and previous.after <= scan.after
+        cost = 0 if covered else _scan_cost(scan) - (_scan_cost(previous) if previous else 0)
+        if used + cost + _ID_COST > _SCAN_BYTES:
+            if len(saved) == before:
                 raise ScanQueueFull(i, len(pages))
-            return list(cursors.values()), (fingerprint(), i)
-        cursors[key] = scan
-    return list(cursors.values()), None
+            return list(cursors.values()), (step, sorted(saved), len(pages)), i
+        if not covered:
+            cursors[key] = scan
+        saved.add(lookup)
+        used += cost + _ID_COST
+    return list(cursors.values()), None, len(pages)
 
 
 async def _write_scans(
@@ -314,7 +338,7 @@ async def _write_scans(
     ns: str,
     scans: list[Scan],
     since: int | None,
-    resume: tuple[str, int] | None,
+    resume: tuple[str, list[str], int] | None,
 ) -> None:
     # Older workers replace PENDING_KEY whole. Their drains leave this row alone.
     detail = json.dumps(
@@ -371,6 +395,20 @@ async def read_owed_record(repo: Any, org: str, ns: str) -> tuple[dict[str, Any]
 def owed_in(state: Mapping[str, Any]) -> dict[str, Any]:
     """The owed-dependents record in a namespace's state rows (`all_state`)."""
     return dict(_owed_detail(state).get("paths") or {})
+
+
+def checkpoint_progress(state: Mapping[str, Any]) -> tuple[int, int] | None:
+    """How far the step that last checkpointed the scan record has got, from the namespace's
+    state rows (`all_state`): the lookups it saved and those it listed. None without a
+    checkpoint, or for one an earlier build wrote, which counts neither."""
+    row = state.get(DEPENDENTS_SCANS_KEY) or {}
+    try:
+        resume = json.loads(str(row.get("detail") or "{}")).get("resume")
+    except ValueError:
+        return None
+    if not (isinstance(resume, list) and len(resume) == 3):
+        return None
+    return len(resume[1]), int(resume[2])
 
 
 def owed_revision(state: Mapping[str, Any]) -> str:
@@ -443,10 +481,13 @@ async def enqueue_pending(
     overflow: list[str],
     *,
     head: str,
+    touched: Collection[str],
     pending_max: int,
     pages: list[Page],
 ) -> tuple[int, int, int]:
-    """Keep earlier entries. A full queue leaves a cursor at the first unqueued path."""
+    """Keep earlier entries. A full queue leaves a cursor at the first unqueued path. The
+    step's lookups (`pages`) are saved with `_admit_scans`, for the step at `head` over the
+    `touched` paths."""
     async with _record_claim(org, ns, PENDING_KEY):
         existing, detail = await read_pending(repo, org, ns)
         extra = sorted(set(overflow) - set(existing))
@@ -466,11 +507,11 @@ async def enqueue_pending(
                 dropped_total=int(detail.get("dropped_total") or 0),
             )
         if pages and (detail["resume"] or any(page.resume(unqueued) for page in pages)):
-            scans, resume = _admit_scans(head, detail, pages, unqueued)
+            scans, resume, at = _admit_scans(head, touched, detail, pages, unqueued)
             await _write_scans(repo, org, ns, scans, detail["since"], resume)
             if resume:
                 # The owed record supplies the next batch after the drain.
-                raise ScanQueueFull(resume[1], len(pages))
+                raise ScanQueueFull(at, len(pages))
         return len(queued), len(existing) + len(queued), len(scans)
 
 
@@ -792,6 +833,7 @@ async def run_for_commit(
             ns,
             overflow,
             head=commit_sha,
+            touched=delta.touched_paths,
             pending_max=pending_max,
             pages=pages,
         )

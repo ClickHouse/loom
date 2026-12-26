@@ -684,10 +684,19 @@ The cursor record has a 2 MiB limit including room for paths and retries. When o
 a commit fits, Loom saves the batches that fit and keeps the step owed. When not even the
 first batch fits, the commit waits for the drain to free room, which is why the drain has a
 leg of its own: inside the walk, which the next pass starts at the entry the last one was
-cut in, one entry's drain could take the rest of every pass. After a drain, a retry with the
-same revision and targets resumes at the first batch that did not fit. `code.index_status`
-warns while repairs remain. The value of `dependents_scans` counts pending lookups and retry
-batches. Its `since` records when the backlog began in Unix seconds.
+cut in, one entry's drain could take the rest of every pass. The record names the step by
+the revision it runs at and the files it covers, and lists the batches the step has saved
+and how many it listed. A retry lists the step's batches again, from rows a drain can
+rewrite and through reads a deadline or a ceiling cuts, so a batch can come back with other
+targets or in another place. After a drain, the retry skips each batch it saved wherever it
+now falls and saves the others while they fit, a changed batch as a new one, and the record
+keeps only the batches still listed. A step that completes clears the list, and a retry of
+another step starts at its first batch. The extractor re-chunk waits while a step is owed,
+since it would rewrite the symbols and name table the retry reads its batches from, and
+`code.index_status` says it is paused, with how many of the step's batches are saved.
+`code.index_status` warns while repairs remain. The value of `dependents_scans` counts
+pending lookups and retry batches. Its `since` records when the backlog began in Unix
+seconds.
 
 A graph read checks the counts in `dependents_owed`, `dependents_pending` and
 `dependents_scans` together. Any outstanding work makes caller and callee lists
@@ -1709,19 +1718,19 @@ The stamp is split two ways so a change re-derives as little as possible:
 
 Each pass compares the running stamps with those in `code_index_state`. A moved stage is
 re-derived for every file of that family in every indexed namespace, in paced batches
-(`LOOM_CODE_EXTRACTOR_RECHUNK_PER_PASS`, switch `LOOM_CODE_EXTRACTOR_RECHUNK_ENABLED`).
-The walk goes in path order, and each file's edges resolve against the name table as its
-batch finds it, so when the `symbol` stage moved, a caller that sorts before a definition
-the walk adds or removes resolves against the table from before that change. A walk that
-re-derived symbols is therefore followed by a second walk of the `edge` and `guard`
-stages over the same files, which re-resolves their call sites and declined sites,
-writing no chunks and embedding nothing for a file unchanged since its last ingest (one
-whose bytes at head differ runs every stage, as in any heal). A walk with no files in its
-families completes at once. The stamp and every stage key move only when the
-second walk completes, so a stamp that moves again re-plans from the stamps the namespace
-last converged on; during the second walk `code.impact` reads the symbols as current,
-because the walk's stages no longer name `symbol`. An empty recorded stamp is recorded,
-never acted on. So:
+(`LOOM_CODE_EXTRACTOR_RECHUNK_PER_PASS`, switch `LOOM_CODE_EXTRACTOR_RECHUNK_ENABLED`). It
+waits while a dependents step is owed ([symbols and edges](#symbols-and-edges)). The walk
+goes in path order, and each file's edges resolve against the name table as its batch finds
+it, so when the `symbol` stage moved, a caller that sorts before a definition the walk adds
+or removes resolves against the table from before that change. A walk that re-derived
+symbols is therefore followed by a second walk of the `edge` and `guard` stages over the
+same files, which re-resolves their call sites and declined sites, writing no chunks and
+embedding nothing for a file unchanged since its last ingest (one whose bytes at head differ
+runs every stage, as in any heal). A walk with no files in its families completes at once.
+The stamp and every stage key move only when the second walk completes, so a stamp that
+moves again re-plans from the stamps the namespace last converged on; during the second walk
+`code.impact` reads the symbols as current, because the walk's stages no longer name
+`symbol`. An empty recorded stamp is recorded, never acted on. So:
 
 - a code change to a module in `EXTRACTOR_MODULES` re-indexes every repository in the
   affected families, which takes hours on a large deployment; comments and docstrings
