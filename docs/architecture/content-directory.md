@@ -176,7 +176,9 @@ lease rows of a namespace's old `ns_id` are deleted once its rows on the shards 
 (`forget_leases`). The in-use check of a new name does not read `content_namespaces`: a
 namespace erasure gives the name a fresh `ns_id` (`renumber`), so a later owner reads none
 of the earlier id's documents. An instance export leaves the directory behind; the target
-places each namespace the import creates.
+places each namespace the import creates. An instance absorb leaves it behind too, but
+copies the source's namespaces without directory rows, so whatever switches content shards
+on must place them or refuse the absorb.
 
 The fault gate's `content` profile runs the directory's cases: a reader whose cached row is
 a generation behind, a directory read cut mid-request, two orgs from two cells on one pooled
