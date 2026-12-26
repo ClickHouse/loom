@@ -1,9 +1,10 @@
 """`loom authority switch`'s copies, from a live ClickHouse into a Postgres database of the
 test's own (`server/cli/authority_switch.py`): each column of a stored answer lands as
-`idempotency._pg_store` leaves a done one but plain, the roles a replay checks and the
-namespaces it served from included, and once the first boot's seal ran over it the
-Postgres store's replay opens it with them (`_copy_idempotency`); each ended erasure of
-the ledger lands in the Postgres ledger's shape, completed or abandoned (`_copy_ledger`)."""
+`idempotency._pg_store` leaves a done one but plain, the roles a replay checks, the
+namespaces it served from and the documents it served included, and once the first boot's
+seal ran over it the Postgres store's replay opens it with them (`_copy_idempotency`); each
+ended erasure of the ledger lands in the Postgres ledger's shape, completed or abandoned
+(`_copy_ledger`)."""
 
 from __future__ import annotations
 

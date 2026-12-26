@@ -494,9 +494,9 @@ _IDEMPOTENCY = (
     "WHERE expires_at > now()"
 )
 # A done answer as `idempotency._pg_store` leaves it: a claim's lease and a committed
-# answer's revisions keep their defaults. Each answer's served namespaces, and its served
-# items as `_pg_store` keeps them, travel as one JSON array, since `unnest` takes no array
-# of lists of different lengths.
+# answer's revisions keep their defaults. Each answer's served namespaces travel as one
+# JSON array, since `unnest` takes no array of lists of different lengths, and its served
+# items as the JSON `_pg_store` writes.
 _IDEMPOTENCY_INSERT = (
     "INSERT INTO loom.idempotency (org, key_hash, subject, operation, request_digest, state, "
     "status_code, response_body, response_headers, created_at, expires_at, row_namespace, "
@@ -528,9 +528,9 @@ def _json_or_none(text: str) -> str | None:
 
 async def _copy_idempotency(ch: Any, conn: Any) -> int:
     """The stored answers unexpired at the read, in the columns `idempotency._pg_store`
-    writes but plain: the first boot seals them. One whose body, checks or served
-    namespaces or items Postgres cannot store is left out, and a retry of its key runs the
-    op again, as after an answer never stored. A decision read: the copy is what a retry
+    writes but plain: the first boot seals them. One whose body, checks, served namespaces
+    or items Postgres cannot store is left out, and a retry of its key runs the op again,
+    as after an answer never stored. A decision read: the copy is what a retry
     replays, behind the roles its handler checked, and records the namespaces and the
     mirrored documents it served."""
     from server.core import pg
@@ -549,7 +549,7 @@ async def _copy_idempotency(ch: Any, conn: Any) -> int:
                 items = [[_text(m), _text(u)] for m, u in r["served_items"] or ()]
                 kept = [r["org"], r["idempotency_key"], r["subject"], r["row_namespace"] or ""]
                 if (r["response_body"] and body is None) or pg.unstorable(
-                    [*kept, *checks, *checks.values(), *served, *(t for i in items for t in i)]
+                    [*kept, *checks, *checks.values(), *served, *items]
                 ):
                     continue
                 values = (

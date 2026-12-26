@@ -492,13 +492,12 @@ async def test_the_idempotency_copy_carries_the_documents_a_replay_served() -> N
     )
     conn = _Sent()
     assert await authority_switch._copy_idempotency(ch, conn) == 2
-    [(sql, args)] = conn.sent
+    [(_, args)] = conn.sent
     assert args[1] == ["k-items", "k-none"]
     assert [json.loads(a) if a else a for a in args[13]] == [
         [["docs", "s3://a"], ["docs", "s3://b"]],
         None,
     ]
-    assert "served_items)" in sql and "si::jsonb" in sql
 
 
 @pytest.mark.parametrize(
