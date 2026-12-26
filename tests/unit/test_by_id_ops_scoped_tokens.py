@@ -271,7 +271,7 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
     # protocol words, credentials.list in the view each row is shown through,
     # delegation.revoke in the function that tells who the caller revokes as,
     # memory.get_by_id in the handler its op calls for the code state, and
-    # memory.instructions_plan in the function its handler runs under the label ceiling.
+    # memory.instructions_plan in the function its handler runs under the per-item ceiling.
     from server.erasure.app import handlers as erasure_handlers
     from server.identity.app import credentials, delegation
     from server.insights.app import reads
