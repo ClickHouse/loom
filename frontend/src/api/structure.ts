@@ -1158,11 +1158,14 @@ export async function planOntology(id: Scope, r: PlanRequest, opts: RequestOpts 
 }
 
 /** POST /v1/namespace.apply_ontology with the plan's `expect`, so it writes exactly what the
- *  plan previewed; a term changed since is a 422 `plan_refused` row `changed_since_preview`. */
+ *  plan previewed; a term changed since is a 422 `plan_refused` row `changed_since_preview`.
+ *  With no `expect` it writes what the server plans now. `keepalive`: sent as the page goes,
+ *  and allowed to finish after it. */
 export async function applyOntology(
   id: Scope,
   r: PlanRequest,
-  expect: OntologyPlan["expect"],
+  expect: OntologyPlan["expect"] | undefined,
+  opts: { keepalive?: boolean } = {},
 ): Promise<OntologyApplied> {
-  return post("/v1/namespace.apply_ontology", { ...planBody(id, r), expect });
+  return post("/v1/namespace.apply_ontology", { ...planBody(id, r), expect }, undefined, opts);
 }
