@@ -1707,7 +1707,8 @@ async def _listed(
     """The erasures to run again, each named with its scope, those still open, the
     redactions to run again and how many document vector indexes to build again, printed
     with the sources to ingest again. After a Postgres restore it also prints each erasure
-    abandoned since the point, which the operator runs again."""
+    abandoned since the point, which the operator runs again; after a ClickHouse restore
+    the open ones hold those, counted on their line."""
     from server.erasure.app import replay as erasure_replay
     from server.erasure.domain.scopes import shown_scope
     from server.knowledge.app import restore_reconcile as knowledge_reconcile
@@ -1715,7 +1716,7 @@ async def _listed(
 
     with timed(steps, "list") as step:
         erasures = await erasure_replay.completed_since(store, point)
-        still_open = await erasure_replay.still_open(store)
+        still_open = await erasure_replay.still_open(store, point)
         abandoned = await erasure_replay.abandoned_since(store, point)
         redactions = await restore_reconcile.redactions_lost_by(store, after)
         indexes = await knowledge_reconcile.count_document_indexes()
@@ -1733,9 +1734,13 @@ async def _listed(
     print(f"restored: {store}, point {point.isoformat()}, counting from {after.isoformat()}")
     print(f"  erasures completed since, to run again: {len(erasures)}")
     named(erasures)
+    abandoned_open = ""
+    if store == "clickhouse":
+        count = sum(1 for e in still_open if e.get("abandoned_at"))
+        abandoned_open = f" {count} of them abandoned since the point,"
     print(
-        f"  erasures still open: {len(still_open)}, left to the recovery worker unless "
-        "the restored ledger shows them ended"
+        f"  erasures still open: {len(still_open)},{abandoned_open} left to the recovery "
+        "worker unless the restored ledger shows them ended"
     )
     if store == "postgres":
         print(

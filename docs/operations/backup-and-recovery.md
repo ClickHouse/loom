@@ -1233,12 +1233,18 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   cache in both stores, as any erasure does. An erasure with no terminal state is left
   to the recovery worker, its checkpoint written again with the steps the restore undid
   reopened; after a ClickHouse restore, one whose restored row shows it completed or
-  abandoned has its Postgres ledger row marked so instead. The resumed saga runs as any
+  abandoned has its Postgres ledger row marked so instead. After a ClickHouse restore
+  the open ones include each erasure the Postgres ledger records as abandoned since
+  the point, counted on the open line: its checkpoint is written again as theirs is,
+  with its attempts counted from one, and its Postgres ledger row reads open again.
+  The resumed saga runs as any
   does, its census included, which counts what the user wrote in its scope since; so
   does one that completed after the point while its Postgres ledger row missed the
   completion, an edge the recovery pass closes at its first pass ten minutes after the
   request, or after the completion if that is later. An abandoned one is never run
-  by the reconcile's erasure steps (`loom erasure-re-verify` owns it). A governance
+  by the reconcile's erasure steps: `loom erasure-re-verify` owns it, except one
+  abandoned since the point of a ClickHouse restore, which the recovery worker runs
+  as above. A governance
   journal the reconcile replays (after a Postgres restore, one held in a bucket) makes
   again the `erasure.request` record of one requested since its replay start
   ([replaying the governance journal](#replaying-the-governance-journal)). After a

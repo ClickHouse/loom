@@ -232,8 +232,9 @@ async def reopen(org: str, erasure_id: str) -> None:
 
 
 async def abandon(org: str, erasure_id: str, at: datetime) -> None:
-    """Mark a saga abandoned (out of attempts): a reconcile never runs it again. Its list of
-    the shared heads it removed is emptied, as a completion empties it."""
+    """Mark a saga abandoned (out of attempts): no reconcile runs it, and one of ClickHouse
+    restored to before the abandonment leaves it to the recovery worker (`still_open`).
+    Its list of the shared heads it removed is emptied, as a completion empties it."""
     await pg.execute(
         "UPDATE loom.erasure_ledger SET abandoned_at = $3, shared_erased = '{}' "
         "WHERE org = $1 AND id = $2 AND completed_at IS NULL AND abandoned_at IS NULL",
@@ -350,9 +351,16 @@ async def completed_since(point: datetime) -> list[dict[str, Any]]:
     return await _rows("completed_at >= date_trunc('second', $1::timestamptz)", point)
 
 
-async def still_open() -> list[dict[str, Any]]:
-    """The erasures with no terminal state: a saga running, or awaiting its recovery."""
-    return await _rows("completed_at IS NULL AND abandoned_at IS NULL")
+async def still_open(point: datetime) -> list[dict[str, Any]]:
+    """The erasures a reconcile of ClickHouse restored to `point` leaves to the recovery
+    worker, oldest request first: those with no terminal state (a saga running, or
+    awaiting its recovery) and those abandoned from the point's whole second on, the
+    margin `completed_since` gives a completion."""
+    return await _rows(
+        "completed_at IS NULL AND (abandoned_at IS NULL "
+        "OR abandoned_at >= date_trunc('second', $1::timestamptz))",
+        point,
+    )
 
 
 async def uncompleted_scopes() -> list[Any]:

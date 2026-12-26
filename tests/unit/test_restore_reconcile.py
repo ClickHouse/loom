@@ -97,7 +97,7 @@ async def _no_purged_head(*a: Any, **k: Any) -> knowledge_reconcile.PurgedHeads:
 def _restored_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     """No knowledge source held or dataset lost, no restored ClickHouse row and no write
     Postgres holds after an erasure it lost, unless a case says so."""
-    from server.erasure.store import ledger
+    from server.erasure.store import ledger, pg_ledger
 
     async def none(*a: Any, **k: Any) -> Any:
         return None
@@ -116,6 +116,8 @@ def _restored_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ledger, "mirror_mark", none)
     monkeypatch.setattr(ledger, "promote_mirror_mark", none)
     monkeypatch.setattr(ledger, "abandoned_since", no_rows)
+    # No Postgres ledger row for a requeue to read open again.
+    monkeypatch.setattr(pg_ledger, "reopen", none)
     monkeypatch.setattr(knowledge_reconcile, "held_sources", no_sources)
     monkeypatch.setattr(knowledge_reconcile, "dataset_sources_lost", no_lost)
     # No head past the restore horizon, behind ClickHouse, or behind a newer row.
@@ -1489,7 +1491,7 @@ def test_a_clickhouse_restore_erases_then_republishes_then_redacts(
     async def completed_since(restored: str, after: datetime) -> list[dict[str, Any]]:
         return [{"id": "e1", "org": "o", "scope_type": "user_id", "scope_value": "u"}]
 
-    async def still_open(restored: str) -> list[dict[str, Any]]:
+    async def still_open(restored: str, point: datetime) -> list[dict[str, Any]]:
         return [{"id": "e2", "scope_type": "user_id"}]
 
     async def requeue(entry: Any, restored: str, point: datetime) -> None:
@@ -2119,6 +2121,44 @@ def test_a_clickhouse_reconcile_reads_no_erasure_abandoned_since_the_point(
     assert rc == 0
     out = capsys.readouterr().out
     assert "erasures still open: 1" in out and "erasures abandoned since" not in out
+
+
+@pytest.mark.parametrize("apply", [False, True])
+def test_a_clickhouse_reconcile_counts_the_erasures_abandoned_since_the_point_with_the_open_ones(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], apply: bool
+) -> None:
+    """After a ClickHouse restore the open erasures are read with the point, and the open
+    line counts those of them the ledger records as abandoned since it. An applied run
+    leaves each to the recovery worker and counts them in its `open_erasures` step; a dry
+    run requeues none."""
+    point = _now()
+    _timed_steps(monkeypatch, ManualClock(t=100.0))
+    asked: list[tuple[Any, ...]] = []
+    requeued: list[str] = []
+
+    async def still_open(*a: Any) -> list[dict[str, Any]]:
+        asked.append(a)
+        user = {"id": "e2", "org": "org-a", "scope_type": "user_id", "scope_value": "u1"}
+        namespace = {"id": "e3", "org": "org-b", "scope_type": "namespace", "scope_value": "a"}
+        return [{**user, "abandoned_at": point}, {**namespace, "abandoned_at": None}]
+
+    async def requeue(entry: Any, restored: str, at: datetime) -> None:
+        requeued.append(entry["id"])
+
+    monkeypatch.setattr(replay, "still_open", still_open)
+    monkeypatch.setattr(replay, "requeue", requeue)
+    steps: list[cli_restore.StepTime] = []
+    rc = asyncio.run(cli_restore.reconcile("clickhouse", point, apply=apply, ch=_CH(), steps=steps))
+    assert rc == 0
+    assert (
+        "  erasures still open: 2, 1 of them abandoned since the point, left to the recovery "
+        "worker unless the restored ledger shows them ended\n"
+    ) in capsys.readouterr().out
+    assert asked == [("clickhouse", point)]
+    assert requeued == (["e2", "e3"] if apply else [])
+    if apply:
+        (open_step,) = [step for step in steps if step.step == "open_erasures"]
+        assert open_step.rows == 2
 
 
 def test_a_dry_run_says_when_every_head_is_republished(
@@ -5463,6 +5503,100 @@ def test_a_requeue_keeps_the_postgres_steps_the_authority_records(
         assert ck["steps_completed"] == ["pg_knowledge.delete", "pg_memory.delete"]
 
 
+def test_the_open_erasures_of_the_postgres_ledger_include_those_abandoned_since_the_point(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The open erasures of a ClickHouse restored to `point` are those with no terminal
+    state and those abandoned from the point's whole second on: one statement, bound to
+    the point."""
+    from server.erasure.store import pg_ledger
+
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[Any]:
+        sent.append((sql, args))
+        return []
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    point = _now()
+    assert asyncio.run(pg_ledger.still_open(point)) == []
+    ((sql, args),) = sent
+    assert (
+        "FROM loom.erasure_ledger WHERE completed_at IS NULL AND (abandoned_at IS NULL "
+        "OR abandoned_at >= date_trunc('second', $1::timestamptz)) "
+        "ORDER BY requested_at, org, id"
+    ) in sql
+    assert args == (point,)
+
+
+def test_the_open_erasures_after_a_clickhouse_restore_are_read_with_the_point(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After a ClickHouse restore the open erasures are the Postgres ledger's, read with
+    the point; after a Postgres restore they are ClickHouse's, and the Postgres ledger is
+    not read."""
+    from server.erasure.store import ledger, pg_ledger
+
+    asked: list[tuple[Any, ...]] = []
+
+    async def of_postgres(point: datetime) -> list[dict[str, Any]]:
+        asked.append(("postgres ledger", point))
+        return [{"id": "e1"}]
+
+    async def of_clickhouse() -> list[dict[str, Any]]:
+        asked.append(("clickhouse ledger",))
+        return [{"id": "e2"}]
+
+    monkeypatch.setattr(pg_ledger, "still_open", of_postgres)
+    monkeypatch.setattr(ledger, "still_open", of_clickhouse)
+    point = _now()
+    assert asyncio.run(replay.still_open("clickhouse", point)) == [{"id": "e1"}]
+    assert asyncio.run(replay.still_open("postgres", point)) == [{"id": "e2"}]
+    assert asked == [("postgres ledger", point), ("clickhouse ledger",)]
+
+
+@pytest.mark.parametrize(
+    ("restored", "authority"), [("clickhouse", True), ("postgres", True), ("clickhouse", False)]
+)
+def test_a_requeue_clears_the_abandonment_of_the_ledger_row_after_its_checkpoint(
+    monkeypatch: pytest.MonkeyPatch, restored: str, authority: bool
+) -> None:
+    """Under the Postgres authority a requeue clears an abandonment of the erasure's
+    ledger row after its `in_progress` checkpoint, after a restore of either store: the
+    row of an erasure left to the recovery worker reads open. After a ClickHouse restore
+    the checkpoint names the Postgres steps the ledger row records, with its attempts
+    counted from one. An entry from the governance journal, with no Postgres authority,
+    has no ledger row."""
+    from server.erasure.store import pg_ledger
+
+    calls: list[tuple[Any, ...]] = []
+
+    async def checkpoint(**kw: Any) -> None:
+        calls.append(("checkpoint", kw["status"], kw["steps_completed"], kw["row"]["attempts"]))
+
+    async def reopen(org: str, erasure_id: str) -> None:
+        calls.append(("reopen", org, erasure_id))
+
+    async def record(row: Any) -> None:
+        calls.append(("record",))
+
+    async def marked(org: str, erasure_id: str) -> set[str]:
+        return {"pg_memory.delete"}
+
+    monkeypatch.setattr(pg, "enabled", lambda: authority)
+    monkeypatch.setattr(replay, "checkpoint", checkpoint)
+    monkeypatch.setattr(pg_ledger, "reopen", reopen)
+    monkeypatch.setattr(pg_ledger, "record", record)
+    monkeypatch.setattr(pg_ledger, "pg_steps", marked)
+    entry = {**_open([]), "abandoned_at": _now(), "pg_steps": ["pg_memory.delete"]}
+    asyncio.run(replay.requeue(entry, restored, _now()))  # type: ignore[arg-type]
+    attempts = 1 if restored == "clickhouse" else entry["attempts"]
+    running = ("checkpoint", "in_progress", ["pg_memory.delete"], attempts)
+    ended = [running, ("reopen", "o", entry["id"])] if authority else [running]
+    assert calls[-len(ended) :] == ended
+    assert [c for c in calls if c[0] == "reopen"] == ended[1:]
+
+
 def _ledger_around_a_point() -> tuple[list[str], datetime]:
     """`loom.erasure_requests` with six rows of org `o`, each scope named for its state
     and whether its last checkpoint is an hour before or after the point; and the point."""
@@ -5699,9 +5833,13 @@ def test_a_requeue_marks_the_ledger_row_of_an_erasure_the_restored_row_ended(
     async def no_checkpoint(**kw: Any) -> None:
         raise AssertionError("requeued an erasure that ended")
 
+    async def no_reopen(org: str, erasure_id: str) -> None:
+        raise AssertionError("read the ledger row of an erasure that ended open")
+
     monkeypatch.setattr(ledger, "trusted_row", restored)
     monkeypatch.setattr(pg_ledger, "complete", mark("completed"))
     monkeypatch.setattr(pg_ledger, "abandon", mark("abandoned"))
+    monkeypatch.setattr(pg_ledger, "reopen", no_reopen)
     monkeypatch.setattr(replay, "checkpoint", no_checkpoint)
     monkeypatch.setattr(pg, "enabled", lambda: False)
     asyncio.run(replay.requeue(_open([]), "clickhouse", _now()))  # type: ignore[arg-type]
@@ -5988,7 +6126,8 @@ def test_the_recovery_pass_keeps_the_postgres_ledger_and_marks_an_abandonment(
 ) -> None:
     """Each pass copies ClickHouse's ledger in and sweeps old rows, counting both, and a
     failure there is noted without stopping the pass; an abandoned saga's row is marked
-    abandoned, so a reconcile never runs it again."""
+    abandoned, so no reconcile runs it, and one of ClickHouse restored to before the
+    abandonment leaves it to the recovery worker."""
     from server.core import pg
     from server.erasure.app import saga
     from server.erasure.store import pg_ledger
