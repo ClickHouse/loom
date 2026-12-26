@@ -40085,6 +40085,7 @@ class MemoryRecordHistoryOutput(TypedDict, total=False):
 
 class MemoryRecordRow(TypedDict, total=False):
     record_id: Required[str]
+    schema_name: NotRequired[str]
     memory_key: NotRequired[str]
     memory_id: NotRequired[str]
     record: NotRequired[dict[str, Any]]

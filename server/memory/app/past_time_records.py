@@ -67,8 +67,9 @@ def _withheld(row: dict[str, Any], fence: Fence, heads: dict[str, bool]) -> bool
 
 
 def _item(row: dict[str, Any], states: dict[str, dict[str, str]], schema: str) -> MemoryRecordRow:
-    """The version row as the read serves it: a decision's maker as every decision read
-    serves it (`served_record`), whatever the version stored."""
+    """The version row as the read serves it, named by `schema`, the schema it was read by:
+    a decision's maker as every decision read serves it (`served_record`), whatever the
+    version stored."""
     try:
         record = json.loads(str(row.get("record_json") or "{}"))
     except json.JSONDecodeError:
@@ -77,6 +78,7 @@ def _item(row: dict[str, Any], states: dict[str, dict[str, str]], schema: str) -
     record, held = served_record(schema, record, states.get(rid, {}))
     return MemoryRecordRow(
         record_id=rid,
+        schema_name=schema,
         memory_key=str(row.get("memory_key") or ""),
         memory_id=str(row.get("mid") or ""),
         record=record,

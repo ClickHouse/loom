@@ -22970,6 +22970,7 @@ export interface MemoryRecordHistoryInput {
 
 export interface MemoryRecordRow {
   record_id: string;
+  schema_name?: string;
   memory_key?: string;
   memory_id?: string;
   record?: Record<string, unknown>;

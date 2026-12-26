@@ -22391,6 +22391,17 @@ in ClickHouse as before.
      both builds until N writes the key's value again. A rollback needs no step.
      `tests/unit/test_nesting.py` and `tests/integration/test_structured_value_strings.py`
      check N; the mixed-version gate does not check this rule.
+920. **A record row names its schema, and over MCP a person with no basis is fenced on a
+     decision's record alone** (no migration, nothing stored): nothing is gated. N's
+     `memory.record.query` and `memory.record.history` serve `schema_name` on each row,
+     and N fences a record's `decision_maker` or `owner` that names no basis only when
+     its row names the decision schema. N-1 serves rows without `schema_name`, which a
+     client reads as `""`, and over MCP fences such a field on a record of any schema that
+     holds a `scenario`, so the same record of another schema can come back fenced from
+     N-1 and as written from N; HTTP and the SDKs serve its text the same on both. A
+     rollback needs no step. `tests/unit/test_untrusted_fence.py` and
+     `tests/unit/test_memory_record_versions.py` check N; the mixed-version gate does not
+     check this rule.
 
 ## What checks them
 

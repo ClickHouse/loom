@@ -534,8 +534,14 @@ WRITER_BASES: Final = frozenset({"asserted", "reviewed", "self"})
 # The field that marks a record as a decision's (`DecisionRow`, `QueueRow`,
 # `QuestionPrecedent`, the decision schema's record), so a person it names with no basis
 # is read as a source's: not `origin`, which a table's row or a dataset's sample row can
-# hold beside an `owner` column, as `rows` holds them.
+# hold beside an `owner` column, as `rows` holds them. A record a record row holds marks a
+# decision only when the row names the decision schema (`_schema_of`): a namespace's own
+# schema can hold a `scenario` beside an `owner` its writer chose.
 DECISION_MARK: Final = "scenario"
+# The field of a record row (`MemoryRecordRow`) that holds its record, and the one beside
+# it that names the record's schema.
+RECORD_FIELD: Final = "record"
+SCHEMA_FIELD: Final = "schema_name"
 # The keys whose records' people fields are left as they are whatever their basis: the
 # people `decision.record` answers its caller with (`DecisionRecordOutput.people`), which
 # are the names its request sent, or the caller itself.
@@ -629,13 +635,21 @@ def may_fence_rows(names: Collection[str], rows: Iterable[Sequence[Any]]) -> boo
 
 
 def _fence(
-    value: Any, nonce: str, untrusted: bool, under: str, *, own: bool = False
+    value: Any,
+    nonce: str,
+    untrusted: bool,
+    under: str,
+    *,
+    own: bool = False,
+    schema: str | None = None,
 ) -> tuple[Any, int]:
     """`fence_untrusted` of `value`, held under the key `under` ('' at the top, and a
     list's items under the list's key). `own`: `value` sits in a field of
     `UNTRUSTED_KEYED_FIELDS` of a trusted record, JSON its writer shaped, whose keys name
     nothing Loom serves, so no field is fenced on any class there
-    (`UNTRUSTED_ANY_CLASS_FIELDS`, `UNTRUSTED_ANY_CLASS_FIELDS_UNDER`) nor read as a table."""
+    (`UNTRUSTED_ANY_CLASS_FIELDS`, `UNTRUSTED_ANY_CLASS_FIELDS_UNDER`) nor read as a table.
+    `schema`: the schema of the record that holds `value` (`_schema_of`), None where no
+    record row names one."""
     if isinstance(value, Mapping):
         untrusted = _untrusted_class(value.get("source_class"), untrusted)
         scoped = UNTRUSTED_FIELDS_UNDER.get(under, frozenset())
@@ -652,14 +666,15 @@ def _fence(
             if key in unfenced or (columns is not None and key in _TABLE_CELLS):
                 continue
             if untrusted and key in RECORD_LIST_FIELDS and _records(item):
-                new, n = _fence(item, nonce, untrusted, str(key), own=own)
+                new, n = _fence(item, nonce, untrusted, str(key), own=own, schema=schema)
             elif untrusted and (key in UNTRUSTED_TEXT_FIELDS or key in scoped):
                 new, n = _fenced_text(item, str(key), nonce)
-            elif key in any_class or (not own and _sourced(value, key, under, scoped)):
+            elif key in any_class or (not own and _sourced(value, key, under, schema)):
                 new, n = _fenced_text(item, str(key), nonce)
             elif isinstance(item, Mapping | list | tuple):
                 held = own or (not untrusted and key in UNTRUSTED_KEYED_FIELDS)
-                new, n = _fence(item, nonce, untrusted, str(key), own=held)
+                named = _schema_of(value, key, schema)
+                new, n = _fence(item, nonce, untrusted, str(key), own=held, schema=named)
             else:
                 continue
             if n:
@@ -670,7 +685,7 @@ def _fence(
         out: list[Any] | None = None
         count = 0
         for i, item in enumerate(value):
-            new, n = _fence(item, nonce, untrusted, under, own=own)
+            new, n = _fence(item, nonce, untrusted, under, own=own, schema=schema)
             if n:
                 out = out if out is not None else list(value)
                 out[i] = new
@@ -679,12 +694,14 @@ def _fence(
     return value, 0
 
 
-def _sourced(record: Mapping[Any, Any], key: Any, under: str, scoped: Collection[str]) -> bool:
-    """Whether `key` of `record`, held under `under`, holds a decision's people field a
-    source may have given (`WRITER_BASES`): one whose basis beside it is no writer's, one
-    with no basis on a decision's record (`DECISION_MARK`) or on the answer itself where
-    `scoped` names it, or either value of a decision record's conflict over one
-    (`CONFLICT_VALUE_FIELDS`). None under `PEOPLE_ECHO_UNDER`."""
+def _sourced(record: Mapping[Any, Any], key: Any, under: str, schema: str | None) -> bool:
+    """Whether `key` of `record`, held under `under` in a record of `schema`
+    (`_schema_of`), holds a decision's people field a source may have given
+    (`WRITER_BASES`): one whose basis beside it is no writer's, one with no basis on a
+    decision's record (`DECISION_MARK`, of the decision schema or of none named) or on the
+    answer itself where its entry of `UNTRUSTED_FIELDS_UNDER` names it, or either value of
+    a decision record's conflict over one (`CONFLICT_VALUE_FIELDS`). None under
+    `PEOPLE_ECHO_UNDER`."""
     if under in PEOPLE_ECHO_UNDER:
         return False
     if key in CONFLICT_VALUE_FIELDS:
@@ -700,7 +717,16 @@ def _sourced(record: Mapping[Any, Any], key: Any, under: str, scoped: Collection
     if basis in record:
         named = record[basis]
         return not isinstance(named, str) or named not in WRITER_BASES
-    return DECISION_MARK in record or (not under and key in scoped)
+    decision = DECISION_MARK in record and schema in (None, decision_schema.SCHEMA_NAME)
+    return decision or (not under and key in UNTRUSTED_FIELDS_UNDER.get("", frozenset()))
+
+
+def _schema_of(holder: Mapping[Any, Any], key: Any, schema: str | None) -> str | None:
+    """The schema of the record `holder` holds under `key`: the one a record row names
+    beside its record (`RECORD_FIELD`, `SCHEMA_FIELD`), else `schema`, that of the record
+    that holds `holder`, so every mapping inside a record is read as of its schema."""
+    named = holder.get(SCHEMA_FIELD) if key == RECORD_FIELD else None
+    return named if isinstance(named, str) and named else schema
 
 
 def _any_class_under(under: str) -> frozenset[str]:

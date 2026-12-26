@@ -300,8 +300,10 @@ def contract_fields(op: Operation) -> tuple[str, ...]:
 def applied_fields() -> dict[str, dict[str, str]]:
     """`server.operations.applied_fields.APPLIED_FIELDS`, checked against the registry:
     each op is served, each field is one of its input's (`entries[].f` one of each
-    entry's), each proof is one of its output's, and a field of each entry names a proof,
-    since a server that does not know it drops it without naming it. ValueError names the
+    entry's) and, for an op with a contract, not deprecated (a server may name a
+    deprecated field while it goes, and every SDK checks a field of the row), each proof
+    is one of its output's, and a field of each entry names a proof, since a server that
+    does not know it drops it without naming it. ValueError names the
     first entry that is not so, and the first field of `UNCHECKED_CONTRACT_FIELDS` that is
     not one of the `contract_fields` of an op with a contract, that its row checks, or that
     gives no reason. After the table's rows, every op whose input takes `ReplyResume` gets
@@ -329,6 +331,10 @@ def applied_fields() -> dict[str, dict[str, str]]:
                 model, key = _entry_model(op), field.removeprefix(_EACH_ENTRY)
             if key not in model.model_fields:
                 raise ValueError(f"APPLIED_FIELDS: {name} takes no request field {field}")
+            if op.contract and model.model_fields[key].deprecated:
+                raise ValueError(
+                    f"APPLIED_FIELDS: {name} {field} is deprecated: take it out of the row"
+                )
             if proof and proof not in op.output_model.model_fields:
                 raise ValueError(f"APPLIED_FIELDS: {name} answers no field {proof}")
     for name, fields in UNCHECKED_CONTRACT_FIELDS.items():
