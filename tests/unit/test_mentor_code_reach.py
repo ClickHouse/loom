@@ -762,7 +762,7 @@ def test_a_tokens_entry_ends_when_the_agents_read_is_dropped_so_a_hint_is_said_o
     codes = [h.code for h in mine.hints]
     assert len(codes) == 2
     # The cap drops the agent's read while the token's entry is kept.
-    assert m._reads.pop((ORG, NS, AGENT, m.WINDOW_SECONDS_DEFAULT)) is not None
+    assert m._reads.pop((ORG, NS, AGENT, m.WINDOW_SECONDS_DEFAULT, ())) is not None
     assert m.cached_profile(ORG, NS, AGENT, auth=TOKEN_A) is None
     assert _call(TOKEN_A, "s0") is None
     # Another token's read is a new read of the agent; the first token's entry is then

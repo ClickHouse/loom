@@ -1709,6 +1709,18 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.keyring_readers": "each process's host, pid and keyring refresh interval; 1-day TTL.",
     "loom.carry_acks": "each process's host, pid and column-list fingerprints; 1-day TTL.",
     "loom.storage_authority": "the deployment's memory authority, epoch and id; no tenant data.",
+    "loom.deployment_moves": (
+        "each `loom deployment move` and `loom instance absorb` this store took part in: its "
+        "id (an absorb's names its orgs, or `*` for all of them), role, the two stores' "
+        "addresses without credentials, their shapes, its state and who ran it (the "
+        "operator's process, or the platform admin who asked for an absorb through "
+        "`instance.absorb`); no tenant data."
+    ),
+    "loom.move_partitions": (
+        "the partitions a `loom deployment move` or `loom instance absorb` copied: table "
+        "name, partition id (a hash for a tenant key), the source part set's hash, row count "
+        "and checksum, and the org names an absorb copied; no tenant data."
+    ),
     "loom.authority_copy": (
         "whether a `loom authority migrate` pre-copy exists, its deployment id and copy id; "
         "no tenant data."
@@ -1779,6 +1791,15 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "purpose: a user erasure writes the user's addresses `erased` "
         "(`org_identity_members.rewrite`), which keeps them out of every later directory "
         "turn; deleted with the org."
+    ),
+    "loom.person_address_history": (
+        "org-scoped: each address a provisioning write dropped from a user row, and the "
+        "address of each alias row a user erasure deleted (its alias step, "
+        "`pg_person_aliases.delete` or `person_aliases.delete`), only as its org-salted "
+        "hash, with when it was first and last seen. A refusal record that outlives the "
+        "person on purpose: a user erasure leaves it, as it leaves the keep-out entries, so "
+        "a mail source's personal-mailbox guard still refuses a mailbox at an address that "
+        "was the person's; deleted with the org."
     ),
     "loom.org_identity_groups": (
         "org-scoped: the org identity source's directory groups, their ids, display names, "

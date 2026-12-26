@@ -316,6 +316,7 @@ markers = [
   "revision_marks: a unit test that runs a compiler-tier build's check of the fast tier's rows against its commit (off by default in unit)",
   "file_rows_fence: a unit test that takes the file-rows fence of a code_files insert or a watermark move (off by default in unit)",
   "rows_lease: a unit test that takes a compiler tier's rows lease of an entry in the lease store (in process memory by default in unit)",
+  "address_history: a unit test that runs the record and the read of the person address history (off by default in unit)",
 ]
 
 [tool.mypy]

@@ -612,7 +612,13 @@ version of a row matches alike; once it reads a label column (`LabelScope.reads_
 merges versions first. A cache of a read's answer keys on the scope beside the read's
 arguments (`LabelScope.cache_key`): a grant change moves the scope and leaves the rows and
 their namespace version as they were, so one reader's `memory.list` counts, query spellings
-or code search directories are never served to another. A stored `memory.ask` answer (a
+or code search directories are never served to another. The mentor's read of an agent
+(`mentor._agent_read`) runs bound to no caller, so the scope of its caller, for the
+token's audience claim or, without one, the audience its request reads for, is
+resolved first and handed to its statements. The read keys on that scope's
+`cache_key`, every plain scope as one key, and a scope that cannot be resolved, or
+rests on removals, label sets or a grant that could not be read, counts no labelled
+row rather than reading the plain filter. A stored `memory.ask` answer (a
 precedent) keys on what the ask's search may read of each namespace it reads, that
 namespace's scope read alone as the search legs read it: the namespaces it reads beside the
 addressed one while every reader of each reads the same rows (`LabelScope.plain`), else
@@ -1231,13 +1237,14 @@ carry its head's label:
   `conversation_threads` (and its Postgres twin), is written with `label_set_id = 0` and
   the sorted union of its sources' removals (`labels.removals_of`). The conversation
   titler titles a thread from its plain turns and stores their removals on the thread. An
-  item's links, facets and derivation record (`item_links`, `document_facets`,
-  `item_derivations`) copy the owner document head's label columns, its set id included,
-  tombstones too, so a shadow owner's rows carry its set id; `item_link_ends` takes them
-  through its view, and a source removal's facet tombstone takes them from the item's
-  record, since the item-keyed facet copy holds none. An owner whose head took other label
-  columns since its record was written writes its links and facet values again. These
-  seven tables are the `carries_removals` tables.
+  item's links, a board listing's among them, facets and derivation record (`item_links`,
+  `document_facets`, `item_derivations`) copy the owner document head's label columns, its
+  set id included, tombstones too, so a shadow owner's rows carry its set id;
+  `item_link_ends` takes them through its view, and a source removal's facet tombstone
+  takes them from the item's record, since the item-keyed facet copy holds none. An owner
+  whose head took other label columns since its record was written writes its links and
+  facet values again, and a board listing writes again a member link whose owner's label
+  columns changed. These seven tables are the `carries_removals` tables.
 - Until every live build runs `label_scope.DERIVED_LABEL_MIGRATION`, an owner document that
   is a shadow row or carries a label set or removals derives no link, facet or record: the
   rows its source wrote are tombstoned and its record reads `pending`, so the sync's

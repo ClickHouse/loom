@@ -14,9 +14,11 @@ import type { AppState } from "./state";
 import type { CascadeCounts } from "../api/assistant";
 import { INHERIT, sentTier, type TierCheck, tierLine } from "./environmentTiers";
 import type { ContractView, SourceCardSummary } from "../api/catalog";
+import type { MailboxVerdict } from "../api/knowledgeSources";
 import type { SourceProfile } from "./sourceProfile";
 import type { SourceDerivation } from "./sourceDerivation";
 import type { KnowledgeSourceArchiveImport } from "./archiveImport";
+import type { KnowledgeSourceBoard, KnowledgeSourceProposedBoard } from "./sourceBoards";
 import type { KnowledgeSourceUnread } from "./sourceUnread";
 
 /** A file whose write a required regression suite holds, as a source's status lists it. */
@@ -852,6 +854,10 @@ export interface KnowledgeSource {
   access_stale?: number | null;
   access_missing?: number | null;
   withheld_n1?: number | null;
+  /** Of a mail source, to a namespace admin alone: each mailbox it names with the guard's
+   *  verdict, decided on the worker's last report. Absent to anyone else and for any other
+   *  source. */
+  mailboxes?: MailboxVerdict[];
   /** The ids and filters the source reads, in the form that names ids per kind; {} when
    *  an item has no place in it. Never a credential. */
   config: Record<string, unknown>;
@@ -1054,6 +1060,9 @@ export interface KnowledgeSourceKindOptions {
   /** linear: a person attested that every reader of the namespace may read the private
    *  teams' issues (`PRIVATE_TEAMS_ATTESTATION`); an entry answers it `true` once stored. */
   private_teams_attested?: boolean | null;
+  /** github: title patterns whose open boards of the repositories' owners are proposed for
+   *  approval, at most BOARD_RULES_MAX; absent from an older server. */
+  board_rules?: string[] | null;
 }
 
 /** Who reads a private slack source's copies: each channel's current members, or every
@@ -1473,6 +1482,15 @@ export interface KnowledgeSourceDetail extends KnowledgeSource {
    *  preview waiting for its confirm and those that changed last. Answered to a namespace
    *  admin; [] for anyone else and for another kind; absent from an older server. */
   archive_imports?: KnowledgeSourceArchiveImport[];
+  /** A github source, to a caller shown its details: each board its repository items
+   *  select, in board order; [] otherwise, and absent from an older server. */
+  boards?: KnowledgeSourceBoard[];
+  /** With board rules: the boards they propose, as the last listing of the owners' boards
+   *  found them. */
+  proposed_boards?: KnowledgeSourceProposedBoard[];
+  /** The matching boards left out of `proposed_boards`, past the room the source's board
+   *  cap leaves. */
+  proposals_capped?: number;
   /** Its unfurl option as its writes apply it now, on a source that takes one
    *  (`takesUnfurl`); absent with none stored and from an older server. */
   unfurl?: UnfurlView | null;
@@ -6402,6 +6420,7 @@ export const ASSIGNED_ROWS = {
   prefix: "Address prefix",
   derived: "Derived",
   ownerWebhook: "Erasure notice",
+  mailboxes: "Mailboxes",
 } as const;
 /** What the Derived row says of a source whose card says its documents are derived. */
 export const DERIVED_LINE = "Rows are produced from Loom reads; each declares what it came from.";

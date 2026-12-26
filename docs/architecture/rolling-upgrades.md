@@ -21212,7 +21212,119 @@ in ClickHouse as before.
      `tests/unit/test_bot_flags.py` and `tests/unit/test_doctor_rollback.py` check N's
      side; the mixed-version gate does not check this rule.
 
-874. **A Go module the tier moved past without building** (no migration): N's
+874. **Deployment moves and absorbs** (`loom.deployment_moves`, `loom.move_partitions` and
+     the columns `source` and `sealed` on `loom.instance_transfers`, migration
+     `436_deployment_moves.sql`; under the Postgres authority `loom.absorb_copies`,
+     Postgres migration `172_absorb_copies.sql`; the transfer kind `absorb`; the op
+     `deployment.status`): N-1 neither reads nor writes the three tables, and its ledger
+     rows name their columns, so the two new columns take their empty defaults. N-1's
+     `instance.transfer.get` and `instance.transfer.list` validate a row's kind against a
+     `Literal` without `absorb` and would answer 500 on one (rule 3). So while any live
+     replica, in every deployment sharing the database, has a schema version below 436, or
+     no heartbeat has been read, `instance.absorb` answers 503 (`absorb_ready`), and no
+     absorb row exists while N-1 serves. N-1 answers `deployment.status` as an op it does
+     not serve. `loom deployment move` and `loom instance absorb` are N's commands: each
+     refuses stores whose migration ledgers differ from its own, a move copies with the
+     source stopped, and an absorb runs its last pass so. `loom instance absorb`'s last
+     pass refuses while a replica runs below 436 or no heartbeat is read, and is run again
+     after the rollout: it lands the orgs' bots with their flags (rule 598), which a build
+     before them leaves out of a bot's tokens. A `--live` pass runs while N-1 serves, and
+     N-1's `org.create`, sign-up and import worker do not read an absorb's claim of the
+     orgs it brings (`server/core/absorbs_here.py`): they take such an org, and the
+     absorb's next pass deletes what they wrote, so no import, merge, org create or
+     sign-up names the orgs of an absorb under way while a rollout runs. N's boot refuses
+     stores a move recorded as moved (`server/core/moved_away.py`); a build before N does
+     not read that record, so a moved deployment's old stores stay stopped. A source an
+     absorb fenced whole stays fenced only while it runs N or later: a build before N does
+     not read the record that fences it. The orgs an absorb suspended in a source that
+     keeps others stay refused by N-1 too, whose gate and workers refuse an org its org
+     directory holds suspended. N-1 reads an absorb's transfer as it reads its own: its
+     list and get answer 500 on the kind, and its worker runs a queued one as an upload.
+     So before a rollback, wait for every absorb to end and delete its record, which
+     `instance.transfer.delete` keeps (as `deleted`, or as a `cancelled` job) until its
+     TTL: under the ClickHouse authority
+     `DELETE FROM loom.instance_transfers WHERE kind = 'absorb'`, and under the Postgres
+     authority, where a transfer is a job (rule 304),
+     `DELETE FROM loom.jobs WHERE kind = 'instance_transfer' AND payload->>'kind' = 'absorb'`.
+     `tests/unit/test_instance_absorb_op.py` checks the op's refusal and
+     `tests/unit/test_absorb_tables.py` the command's; the mixed-version gate does not
+     check this rule.
+
+875. **Mail sources and the personal-mailbox guard** (`437_person_address_history.sql`: the
+     table `loom.person_address_history`, the column `mail` of
+     `loom.knowledge_source_cards` and the index `addresses_bloom_idx` of
+     `loom.scim_users`, which N-1's reads ignore; `mail_guard.MAIL_SOURCES_MIGRATION`;
+     `shape` on `knowledge.source.worker_assign` and its preview, `mailboxes`,
+     `mailbox_attestations` and `mailbox_credential_ack` on those and on
+     `knowledge.source.update`, and `mailboxes` in their answers and in those of
+     `knowledge.source.list` and `knowledge.source.inspect`; `mailboxes` on a claimed turn,
+     `mailbox_evidence` on a commit and the `server_features` word `mail_sources`). N-1
+     knows no mail source: it reads the card without the column and would claim such a
+     source's turns naming no mailbox. So every mail field is refused with 503 `OVERLOADED`
+     and reason `rollout_incomplete` (`retry_after_s` 30) until `machines.fleet_at` says
+     every live replica runs migration 437, and a claim lists `mail_sources`, and reads a
+     source's card for its mailboxes, only then: while N-1 serves, no source holds a
+     mailbox. N-1 names the new fields in `ignored_args`, so the dashboard saves no mail
+     source an answer without `mailboxes` describes, and a worker sends `mailbox_evidence`
+     only to a server that lists the word. A provisioning write on N-1 records no address
+     history, and a deletion there clears the user's entries, which N records first; the
+     guard reads the provisioning store's users in any state on every decision, so only an
+     address such a write dropped from a user row goes unrecorded, and a later write on N,
+     which records only the addresses it drops itself, does not record it either. A user
+     erasure on N-1 records no address of the alias rows it deletes, so an address that was
+     only an alias of a person erased there passes the guard once its row is gone; one on N
+     records them first. A rollback leaves the column, which N-1 never reads, so a mail source's
+     turns are then claimed with no mailbox withheld: pause every mail source before
+     rolling back. A mail column a later build wrote, which N cannot read, blocks its
+     source alone: a claim names it in `attention` (`blocked`, reason `mail_unreadable`)
+     and goes on to the worker's other sources, and a turn's last commit that sends
+     `mailbox_evidence` for it is refused 503 `OVERLOADED` (`rollout_incomplete`) before
+     it writes anything, unless it reports revoked access: that one lands and stores no
+     evidence, so its copies go. `tests/unit/test_mail_guard.py` and
+     `tests/unit/test_mail_guard_claim.py` check N's side; the mixed-version gate does not
+     check this rule.
+
+876. **An entity address reads its entity record** (no migration; no stored form
+     changes). N answers `knowledge.get` of an `entity:<kind>/<key>` address, alone or
+     as an item, with the entity record the reader may read there in `entity_record`
+     and the items that mention it in `graph`, and as `found: false` where no record
+     the reader may read answers; N-1 looks the address up as a document and answers
+     `found: false`, which confirms nothing, and a client reads the record once N
+     serves the call. N refuses a writer's new document at an `entity:` address (422
+     `entity_address`) and writes over a live one there; N-1 stores either, and N lists,
+     searches, writes and deletes such a document as it does one any earlier build
+     stored there, but reads its address as the record's (`knowledge.list` with
+     `uri_prefix` `entity:` finds them, and `knowledge.delete` removes them). Nothing is
+     stored, so a rollback needs no step: N-1 then answers every entity address as a
+     missing document again. `tests/unit/test_entity_fetch.py` and
+     `tests/unit/test_catalog_uri.py` check N's side, and the mixed-version gate checks
+     that each build answers an entity address no record answers as `found: false`
+     (`entity_address_across`).
+
+877. **A github source reads boards once every process runs the build that does**
+     (`438_github_boards_gate.sql`, no statement; `sources.GITHUB_BOARDS_MIGRATION`). N
+     reads a repository item's `boards` and the kind option `board_rules`, lists the
+     selected boards in the source's sync turn, writes `member_of` links as the source's
+     asserter of each board, `board:<source>/<owner>/<number>`, and keeps the boards'
+     state in a `knowledge_source_boards:<name>` row of `loom.code_index_state`. N-1
+     refuses `boards` on an item as a field it does not know and keeps no board state.
+     An add or update that leaves an item with `boards`, or that sends `board_rules`,
+     answers 503 `OVERLOADED` (`retry_after_s` 30, reason `rollout_incomplete`) until
+     `machines.fleet_at` says every live process runs the gate migration, so no N-1
+     process is live when a source first stores either; a dry run is answered at once.
+     The links are written only once the link write gate is open as well. N's
+     `member_of` seed relation declares the attributes `status` and `field.*`; N-1's
+     declares none, and reads N's stored rows as rows with attributes it does not check.
+     The `boards_added` and `boards_removed` of `knowledge.source.update` and the
+     `proposed_boards`, `boards` and `proposals_capped` of `knowledge.source.inspect` are
+     additive: N-1 serves none, and an older SDK ignores them. Rolled back to N-1, a
+     stored item keeps `boards` and the kind options keep `board_rules`, which N-1 reads
+     nothing from; the board links stay as written until their item's deletion, since
+     N-1's source removal retracts only its rules' rows, and N-1 never reads the board
+     state row. `tests/unit/test_knowledge_source_boards_wire.py` checks the gate; the
+     mixed-version gate does not check this rule.
+
+878. **A Go module the tier moved past without building** (no migration): N's
      `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
      every such file of it when the window changed its own `go.mod` or `go.sum`, a
      `go.work` or `go.work.sum` in its directory or above it, or, below a `go.work` the
@@ -21220,7 +21332,7 @@ in ClickHouse as before.
      value `unbuilt:` and the run's base), before it moves `scip_commit_go`, and a later
      run from that base that builds the module ends the mark, also for a file whose change
      was reverted, which no apply names, unless the file's fast-tier row holds bytes the
-     run's target lacks: the mark then becomes the target's revision mark (rule 875), one
+     run's target lacks: the mark then becomes the target's revision mark (rule 879), one
      an unbuilt mark may have replaced. N-1 reads
      the mark as in force, as it reads any non-empty one, and empties it when it applies
      the file. A base build older than rule 150 neither reads nor empties any mark, and
@@ -21251,7 +21363,7 @@ in ClickHouse as before.
      lacks or the batch's read of the builds' manifests passed 100,000 names before that
      build's. It takes and
      gives up the namespace's
-     file-rows fence (rule 875) before its first read, then inside the fence reads the rows
+     file-rows fence (rule 879) before its first read, then inside the fence reads the rows
      stamped since and writes the
      watermark, stamped two seconds before the second it took the fence in again. N-1's
      apply worker writes no mark, takes no fence and stamps the watermark when it writes
@@ -21290,7 +21402,7 @@ in ClickHouse as before.
      module it would run from a commit, or does not run: unless a run of the pass builds
      the module in full, the pass marks each file of the module with compiler rows
      (`scip_stale:go:<path>`, value `unbuilt:` and an empty base) before its move, keeps
-     a mark that stands there other than a revision mark (rule 875), which the move can
+     a mark that stands there other than a revision mark (rule 879), which the move can
      end, ends none of the module's marks after the move, and leaves the module owed in
      full past it. N also keeps each other entry another pass wrote there after its read:
      a module it does not name stays owed from that entry's base past its move unless a
@@ -21396,7 +21508,7 @@ in ClickHouse as before.
      N-1 alone, until a window N runs that changes the file or that config, or N's next
      full run. The mixed-version gate does not check this rule.
 
-875. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
+879. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
      compiler delta of any tier but the JVM's marks each file it applied whose fast-tier
      row, no newer than the tier's watermark, was indexed at a commit the delta's commit
      does not contain, with a blob other than the file's there, by the entry's mirror
@@ -21411,7 +21523,7 @@ in ClickHouse as before.
      commit, where N-1 reads the rows by their age. An apply that finds the row covered ends
      the mark, and so does a later N move that finds the row holding the bytes of the mark's
      commit; a Go module that does not build replaces the mark with its unbuilt one (rule
-     874), and so does an uploaded Go batch for a file of a module whose `go.mod` or
+     878), and so does an uploaded Go batch for a file of a module whose `go.mod` or
      `go.sum` changed, or in the directory of a `go.work` or `go.work.sum` that did or below
      it, or in that of any `go.work` of the batch's commit where any `go.mod` or `go.sum`
      changed, and a batch past an unbuilt window for a file it marks. N's fast tier stamps every live file row, and inserts it, inside the namespace's
@@ -21661,6 +21773,9 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - this build answers `search.query` with a `catalog` section and a base build without
   the section answers it without one, and each answers the `catalog://` address of a
   card the namespace does not hold as `found: false` (`catalog_section_across`, rule 612);
+- each build answers `knowledge.get` of an `entity:` address no record answers as
+  `found: false`: this build as an unreadable record, a base build without entity
+  addresses as a missing document (`entity_address_across`, rule 876);
 - this build answers a `knowledge.get` whose `items` name two documents with both, in
   the order named, and a base build without `items` refuses it with 422 because it
   needs `source_uri` (`fetch_items_across`, rule 650; a base build with `items` answers

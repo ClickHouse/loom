@@ -378,7 +378,7 @@ with `origin: namespace`; its `origin` input lists one of the two.
 | `backport_of`  | `backported_as` | item       | item           | alias `backports`                     |
 | `caused_by`    | `causes`        | any        | any            |                                       |
 | `mentions`     | `mentioned_by`  | item       | item or entity | authority `lead`: a mention is a lead |
-| `member_of`    | `has_member`    | any        | any            |                                       |
+| `member_of`    | `has_member`    | any        | any            | attributes `status`, family `field.*` |
 | `moved_to`     | `moved_from`    | item       | item           |                                       |
 | `decided_in`   | `decided_from`  | item       | decision       | reserved; direction item to decision  |
 | `supersedes`   | `superseded_by` | decision   | decision       | reserved                              |
@@ -387,7 +387,15 @@ with `origin: namespace`; its `origin` input lists one of the two.
 
 A decision end is `item:decision`, a decision address
 ([decision addresses](#decision-addresses-and-lineage-links)). Only `decided_in` states a
-direction, and no seed relation states an attribute or a cardinality.
+direction, and no seed relation states a cardinality. `member_of` alone states
+attributes: `status` and the family `field.*`, whose members `field.<id>` a link carries
+any number of, each a `keyword`, up to `knowledge_relation_attributes_max` attributes in
+all (`attributes_max`). A board listing writes them (`github` sources' boards, in
+[knowledge](../features/knowledge.md#boards)). A family is the seed's alone: a namespace
+entry of `member_of` with every relation field at its default inherits the seed's
+attributes, one that declares attributes of its own is served as registered and may list
+`field.*` among them, and any other registration of a name ending `.*` is refused
+`relation_attribute`.
 
 The last four are the decision relations, of authority class `strong`. Only decision
 lineage writes links under them, and a namespace cannot take their names over:
@@ -473,12 +481,13 @@ type tree resolves a spelling, so `entity:sales_order` names a type `Sales Order
 of the listed type itself passes only as listed, whether or not that type has a subtype.
 
 `check_attributes` reads a link's attributes as canonical text by their declared types
-(`attribute_unknown`, `attribute_type`, `attribute_missing`): a number without a
-fractional part as an integer, a datetime as UTC to the millisecond
-(`2026-01-02T03:04:05.000Z`), a boolean as `true` or `false`. `settle_authority` gives a
-link's authority: a lead under a `lead` ceiling or a `lead` relation; strong when the
-source's trust policy matched, or for a declared link of a `strong` relation; a lead
-otherwise.
+(`attribute_unknown`, `attribute_type`, `attribute_missing`, and `attributes_max` for a
+relation that declares a family, past `knowledge_relation_attributes_max` attributes,
+its members counted): a number without a fractional part as an integer, a datetime as
+UTC to the millisecond (`2026-01-02T03:04:05.000Z`), a boolean as `true` or `false`.
+`settle_authority` gives a link's authority: a lead under a `lead` ceiling or a `lead`
+relation; strong when the source's trust policy matched, or for a declared link of a
+`strong` relation; a lead otherwise.
 
 The tracker reads its `edges` rows through the same index. A reader asks for relation
 names and matches each one's name and aliases, a retired relation's included, so its
@@ -539,11 +548,12 @@ the facet rows.
 A link is `(relation, from, to, basis, authority, asserter)`. The asserter names who
 states it: a declared field (`field:<name>`), the item's text (`stated:text`), a source's
 reference extractor (`extractor:<source key>/<id>@<version>`) or machine block
-(`block:<source key>/<id>@<version>`), a board (`board:<id>`), a person
-(`person:<folded principal>`) or an agent (`agent:<actor>`). The source key is the
-source's name for a namespace source and its id for a mirrored one. A writer owns a
-class of asserters: an entry ending in `:`, `/` or `@` owns every asserter it starts, any
-other entry exactly one, so `board:o/7` never owns `board:o/70` (`owns`).
+(`block:<source key>/<id>@<version>`), a source's listing of a board
+(`board:<source>/<owner>/<number>`), a person (`person:<folded principal>`) or an agent
+(`agent:<actor>`). The source key is the source's name for a namespace source and its id
+for a mirrored one. A writer owns a class of asserters: an entry ending in `:`, `/` or
+`@` owns every asserter it starts, any other entry exactly one, so `board:o/7` never
+owns `board:o/70` (`owns`).
 
 A version is nanoseconds and a removal is a tombstone row (`removed = 1`) of the same
 key, so every version of a key shares the key's columns. Each table is a
@@ -638,12 +648,13 @@ counted, never stored. An item holds at most `LOOM_KNOWLEDGE_LINKS_PER_ITEM_MAX`
 links over all its asserters: a write gets the room the other classes leave, keeps its
 strong links first, and counts the rest as capped.
 
-| Writer     | Owns                                                                   | Runs                                                                |
-| ---------- | ---------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| derive     | the source classes its contributors write, and the item's lookup alias | after each wave of document writes, inside the claim the wave holds |
-| unsourced  | every source class (`field:`, `stated:`, `extractor:`, `block:`)       | for a written document no source sync wrote: it loses them all      |
-| retraction | every class and every alias                                            | when a document is deleted or retired                               |
-| a declarer | its own class (`board:`, `person:`, `agent:`)                          | `assert_links`, `assert_exact`, `assert_aliases`; agent findings    |
+| Writer          | Owns                                                                   | Runs                                                                |
+| --------------- | ---------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| derive          | the source classes its contributors write, and the item's lookup alias | after each wave of document writes, inside the claim the wave holds |
+| unsourced       | every source class (`field:`, `stated:`, `extractor:`, `block:`)       | for a written document no source sync wrote: it loses them all      |
+| retraction      | every class and every alias                                            | when a document is deleted or retired                               |
+| a board listing | its own board's rows (`board:<source>/<owner>/<number>`)               | a `github` source's sync turn, with `assert_batch`                  |
+| a declarer      | its own class (`person:`, `agent:`)                                    | `assert_links`, `assert_exact`, `assert_aliases`; agent findings    |
 
 `assert_exact` is the single-key form beside `assert_links`: it writes the assertions it
 is given and tombstones the owned keys it names, touching no other row of the owner, so
@@ -711,40 +722,41 @@ A source's removal retracts what the source's items own before the removal is re
 (`retract_source`), over the items whose derivation record the source wrote and that is
 `pending` or `current`. One `INSERT … SELECT` marks their `current` records `pending`.
 Then, a page of items at a time in address order, four more tombstone each live link of
-the source classes, then each alias, then each facet value, then mark the page's records
-still `pending` `retracted`. Each statement of a page reads only the page's range of
-addresses and its items' rows. A page holds as many items as three million rows of one
-statement allow (`RETRACT_PAGE_ROWS`): a link's tombstone and its two end rows, a facet
-value's tombstone and its item-keyed copy. The first page of an attempt counts each item
-at the per-item cap's upper bound, 20,000 links, since lowering the cap keeps the links
-an unchanged item holds (`first_page`), so it fits the tightest bound a statement of it
-runs under: the per-statement bound of the turn lease or claim it runs in
-(`leases.statement_bound`: 9 s under a 60 s document claim or sources lease, 18 s under
-the two-minute turn lease), or the statement deadline (`LOOM_CH_TIMEOUT_WRITE_S`) on a
-removal's own retraction. Each next page counts each item at the rows per item of the
-page before's largest statement, with at most four times its items and at most 50,000
-(`next_page`), so items with many facet values and few links do not grow a page past
-the bound. A dense run of items after a sparse one can still meet a page too large and
-be cut. A failed statement leaves the records of its page and of the pages after it
-`pending`. The retry starts at that page with a first page again and keeps what the
-failed attempt finished, so retries converge, and a removal that already ran writes no
-row. While the source stays, its syncs derive the items left again
-as they do a failed wave's. A record a wave wrote `current` while a page's statements
-ran stays `current`, since the wave's rows may have landed after the tombstones read, so
-the next pass selects it. The statements go with no deduplication token, and each
-selects again what is left. The link statement also writes again every tombstone at or
-past its item's `pending` record. A cut attempt on the same page wrote such a tombstone,
-or a wave since the record was marked, such as a derive that failed after its link
-statement. Writing it again writes the end rows of one whose view block was lost, and
-only the cut page's tombstones go again. The alias statement reads the view's target,
-where such a tombstone still reads live. These statements and a deletion's reads of the
-rows it tombstones are decision statements: they run with the query condition cache off,
-and each forms its parts at about 100,000 rows rather than the server's million, which
-bounds its memory. When a statement fails in a way a retry may pass (the store down or
-giving no answer, busy or past the deadline, or in a state of ClickHouse's own that
-clears by itself), the removal is refused (`BACKEND_UNAVAILABLE`, 503, retryable) and
-the source stays. Any other error, such as a statement ClickHouse refuses, raises as it
-is.
+the source classes and of the source's own board listings (`board:<source>/`, which a
+source name, holding no `/`, keeps apart from another source's), then each alias, then
+each facet value, then mark the page's records still `pending` `retracted`. Each
+statement of a page reads only the page's range of addresses and its items' rows. A page
+holds as many items as three million rows of one statement allow (`RETRACT_PAGE_ROWS`):
+a link's tombstone and its two end rows, a facet value's tombstone and its item-keyed
+copy. The first page of an attempt counts each item at the per-item cap's upper bound,
+20,000 links, since lowering the cap keeps the links an unchanged item holds
+(`first_page`), so it fits the tightest bound a statement of it runs under: the
+per-statement bound of the turn lease or claim it runs in (`leases.statement_bound`: 9 s
+under a 60 s document claim or sources lease, 18 s under the two-minute turn lease), or
+the statement deadline (`LOOM_CH_TIMEOUT_WRITE_S`) on a removal's own retraction. Each
+next page counts each item at the rows per item of the page before's largest statement,
+with at most four times its items and at most 50,000 (`next_page`), so items with many
+facet values and few links do not grow a page past the bound. A dense run of items after
+a sparse one can still meet a page too large and be cut. A failed statement leaves the
+records of its page and of the pages after it `pending`. The retry starts at that page
+with a first page again and keeps what the failed attempt finished, so retries converge,
+and a removal that already ran writes no row. While the source stays, its syncs derive
+the items left again as they do a failed wave's. A record a wave wrote `current` while a
+page's statements ran stays `current`, since the wave's rows may have landed after the
+tombstones read, so the next pass selects it. The statements go with no deduplication
+token, and each selects again what is left. The link statement also writes again every
+tombstone at or past its item's `pending` record. A cut attempt on the same page wrote
+such a tombstone, or a wave since the record was marked, such as a derive that failed
+after its link statement. Writing it again writes the end rows of one whose view block
+was lost, and only the cut page's tombstones go again. The alias statement reads the
+view's target, where such a tombstone still reads live. These statements and a
+deletion's reads of the rows it tombstones are decision statements: they run with the
+query condition cache off, and each forms its parts at about 100,000 rows rather than
+the server's million, which bounds its memory. When a statement fails in a way a retry
+may pass (the store down or giving no answer, busy or past the deadline, or in a state
+of ClickHouse's own that clears by itself), the removal is refused
+(`BACKEND_UNAVAILABLE`, 503, retryable) and the source stays. Any other error, such as a
+statement ClickHouse refuses, raises as it is.
 
 The retraction runs before the removal takes the namespace's sources lease, whose bound
 on one write a large source's retraction outlasts. A removal refused or failed after it,
@@ -1474,6 +1486,8 @@ The other end of each row resolves at read, so an item stored after the link tha
 it resolves on the next read, with no job:
 
 - an entity address is a node of state `unresolved`, with the entity's kind;
+- a board address, `github://<owner>/projects/<n>`, is a node of state `unresolved` and
+  kind `board`, since no item is stored at it (`github_boards.board_at`);
 - otherwise one alias read by key over the owner namespaces picks the alias of each key:
   a move before a lookup form before an external key, then the newest, then the first by
   namespace, address and asserting item. An alias counts only when the reader may read
@@ -2886,8 +2900,9 @@ build writes is erased by this one.
   holds a contact in clear.
 - Each pair's owner-keyed table is deleted after its other table, by whole key.
 - A held owner keeps its links, aliases and facet values.
-- A write replaces only the rows its own asserter classes hold; a source's removal never
-  tombstones a declarer's link.
+- A write replaces only the rows its own asserter classes hold; a source's removal
+  tombstones its rules' links and its own board listings' rows, never another source's
+  board rows nor a declarer's link.
 - A link is stored only after the namespace's registry accepts it.
 - A link is read only when the reader reads its owner and both its ends, and nothing
   counts a link the reader cannot read.

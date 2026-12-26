@@ -530,10 +530,11 @@ operation.
   duplicate to the item kept (`duplicate_of`), and an item to each commit it names by
   its full hash, which reaches the pull request holding that commit, since each pull
   request's commits, up to `LOOM_KNOWLEDGE_CHANGE_ALIAS_COMMITS_MAX` (50), are aliases
-  of it. Backport rules in its profile link a pull request to the original it carries
-  (`backport_of`): Library → Sources → the source's details → **Content** → **Link
-  profile** → **Backport rules**. An issue's links follow its facts at its next change
-  ([a GitHub source's links](../guides/source-profiles.md#a-github-sources-links)).
+  of it, and an item on a board the source selects to that board, under `member_of`
+  ([boards](#boards)). Backport rules in its profile link a pull request to the original
+  it carries (`backport_of`): Library → Sources → the source's details → **Content** →
+  **Link profile** → **Backport rules**. An issue's links follow its facts at its next
+  change ([a GitHub source's links](../guides/source-profiles.md#a-github-sources-links)).
 - A tracker source of teams:
   `loom knowledge source add --kind linear --item team:<key> --include issues,projects`
   with `--credential-file <file>`, or `--item workspace` for every team the key sees;
@@ -6004,6 +6005,106 @@ The follow item's patterns and the follow block's channel names go to the admins
 public source shows every channel to every reader, with `documents` counted over every
 copy.
 
+### Boards
+
+A `github` source reads the boards an admin selects on its repository items: `boards`
+lists the numbers of boards of the repository's owner, so
+`{"type":"repository","owner":"acme","name":"widgets","boards":[7]}` selects board 7 of
+`acme`, and two repositories of one owner that both name 7 select one board. A source
+selects at most `LOOM_KNOWLEDGE_BOARDS_PER_SOURCE_MAX` (50) boards over all its items; an
+add or update past it is refused with 422 `BOARDS_MAX`, naming `selected` and `limit`. An
+added item replaces the held item of its repository, so a board is added with the whole
+held item as `loom knowledge source list` shows it:
+
+```bash
+loom knowledge source update --namespace docs --name widgets \
+  --item-json '{"type":"repository","owner":"acme","name":"widgets","pulls":true,"boards":[7]}'
+```
+
+The same item without `"pulls":true` would turn its pull requests off and retire their
+documents. The update answers `boards_added` and `boards_removed`, each
+`<owner>/<number>`, and its audit row names them.
+
+The kind option `board_rules` holds up to 20 name patterns of up to 100 characters
+(`*` any run, `?` one character, `[...]` one of a set, matched against the whole title
+without case): `--kind-option 'board_rules:=["Roadmap *"]'`. Each open board of the
+repositories' owners whose title a rule matches, and that no item selects, is proposed:
+`knowledge.source.inspect` lists it in `proposed_boards` with its title, the rule and
+when it was first proposed. A proposal is read from the owners' board lists, titles
+only; its items are never read. Approving one is an update that adds its number to an
+item of its owner. A proposal stays while its board is open and its title matches a
+rule; to drop one, narrow the rule, and the next sync turn lists the owners' boards
+again. Proposals take only the room selection leaves under the limit; the rest are
+counted in `proposals_capped`, and an owner whose board list a turn could not read keeps
+its share of that count.
+
+Boards and board rules need the App's `organization_projects: read`. An add or update
+that sets either without it is refused with 422 `BAD_CONFIG`, reason
+`permission_missing`, naming `organization_projects:read`, and stores nothing; a
+projects write permission is refused as any permission beyond read is. A rotate, and an
+update that probes the installation, are refused the same way while the source has
+either. For a stored source whose installation lost it, `knowledge.source.check` answers
+`reachable: false` with the refused `permissions` line, a scheduled probe records
+`failed` with reason `credential_refused`, and a sync turn reads no board and shows each
+board `no_permission`; it removes nothing but the links of a board no item selects any
+more.
+
+A sync turn lists each selected board whole every 15 minutes at most, whether or not its
+last listing ended, the board whose last listing started longest ago first, and the
+owners' boards for proposals every hour at most and at the first turn after the rules
+change; an owner whose board list fails keeps the boards it proposed. Each board item the
+source stores as a document gets one strong `member_of` link from the item to the board,
+`github://<owner>/projects/<n>`, whose attributes are the board's status (`status`, the
+value of its Status field) and each other set value of a single select, number, date or
+iteration field, keyed by the field's id (`field.<id>`), so a renamed field keeps its
+key; a text field is never carried. A board's fields beyond
+`LOOM_KNOWLEDGE_RELATION_ATTRIBUTES_MAX` attributes are left off. A move rewrites the
+link's attributes, and an item gone from the board has its link removed, but only after
+a complete listing: a listing that fails, stops at a rate limit, runs past 10,000 items
+or the pass's time writes nothing and removes nothing, and an item listed but not stored
+yet keeps its link. A board whose item count is past 10,000 is not read past its first
+page. A board no item selects any more has its links removed at the next turn, and a
+source's removal removes every board link it wrote and its boards' state. A source writes
+and removes only its own links: two sources of a namespace that select one board each link
+their own items, and neither's listing, deselection or removal removes the other's.
+
+A read of a board item serves its link with the board as a node of kind `board` and state
+`unresolved`, since no item is stored at the board's address. The link carries its item's
+labels ([derived rows](../architecture/labels.md#derived-rows)): a relabelled item's link
+is written again at the board's next listing, and an item that is a shadow or carries a
+label or removals gets no link until every process runs the build that copies them. A
+board selected since the last turn is listed only once the turn has stored its state, so
+its deselection always finds the links to remove. A board pass that fails keeps what the
+turn read of the repositories, and the turn's error names it, `boards: <error type>`.
+
+An item the installation may not see, or one of a repository outside it, is counted
+`withheld` and never fetched another way. A repository of the source counts as inside it
+until its status is `withdrawn_pending`, so a turn whose read of the repository failed
+keeps its items' links. A turn reads the installation's list of repositories whole once
+a full interval and otherwise only until it names the source's own, so for an
+installation of more than 100 repositories a turn may not know whether another is inside
+it: it counts such a repository as the board's last listing did, `withheld` if that
+listing counted it so and `not_indexed` otherwise. A draft is counted in `drafts`, an
+issue of a repository the source does not hold, or a pull request of one whose item does
+not set `pulls`, in `not_indexed`, and one listed before the source stored it in
+`pending`; an archived item is not counted.
+`knowledge.source.inspect` answers each selected board in `boards`, to a caller shown the
+source's details: its title, status (`ok`, `pending`, `no_permission`, `no_access`,
+`too_large` or `failed`), when its last complete listing started, its carried fields'
+names by id, the counts, and the withheld items by repository. A board approved since
+the last turn is no longer proposed. A board whose links the link writer refuses reads
+`failed`, its error naming the reasons: a namespace's own `member_of` that declares
+attributes of its own is served as registered, so it must declare `status` and
+`field.*` as well for board links to be written under it.
+
+In the dashboard, Edit items shows a **Boards** field on each repository: its selected
+boards with their titles and statuses, the boards proposed for its owner, and **Another
+board number** for a board neither lists. It also takes the **Board rules**, and lists
+the **Proposed boards** with their owner, number and rule, each with **Approve**, which
+adds the board to the first repository of its owner. A board of an owner with no
+repository in the source cannot be approved until one is added. The source's details
+show each selected board's status and counts under Coverage.
+
 ### Syncing a project's documents
 
 A `linear` source's turn follows the rules above, with three differences. Every turn
@@ -8034,11 +8135,16 @@ read with `memory.record.query`: [findings as links](memory/writing.md#findings-
 `namespace`, `source_class` (where its text came from, as a document read names it; left
 out for an entity) and `state`: `live`; `revised` when a link that found it names an
 older revision of it; `gone` when it is deleted; or `unresolved` for an entity that
-resolves to no record, or only to leads. A node whose item moved names the address the
-link holds in `moved_from`. An address is one node: when the links to one address find
-items in different namespaces, all of them name the first live item a link finds in key
-order (below), else the first deleted one. When the finding records cannot be read, the
-answer leaves out every link that has a finding at an end or is owned by one, and
+resolves to no record, or only to leads. An entity node that one record answers strongly,
+whose kind binds a live operation, also names `live`, the call that reads the record's
+current state, which no read runs ([reading an entity](#reading-an-entity)). The node
+names no namespace: `live.query` addresses the operation as
+`<namespace>/<registration>/<operation>`, with the `entity_record.namespace` that
+`knowledge.get` of the node's address answers. A node whose item moved names the address
+the link holds in `moved_from`. An address is one node: when the links to one address
+find items in different namespaces, all of them name the first live item a link finds in
+key order (below), else the first deleted one. When the finding records cannot be read,
+the answer leaves out every link that has a finding at an end or is owned by one, and
 `degraded` names `knowledge: finding_records_unread`.
 
 A link is served only when you read the item that asserts it and the item at its other
@@ -8167,6 +8273,71 @@ path is longer than the limit allows now). The dashboard's document view lists t
 derived links and these warnings under **Include derived** in its **Links** section
 ([the Documents page](dashboard.md#documents)). How rules are checked and walked:
 [derived rules](../architecture/links.md#derived-rules).
+
+### Reading an entity
+
+`knowledge.get` of an entity address, `entity:<kind>/<key>`, answers the
+[entity record](../architecture/entity-identity.md#entity-kinds-and-records) you may read
+there and the items that mention it. `loom_fetch` takes the address as its `source_uri`.
+
+```bash
+loom call knowledge.get source_uri=entity:service/billing
+loom call knowledge.get source_uri=entity:service/billing links.relations=member_of links.direction=out
+```
+
+- `entity_record` holds the record's identity alone: `address`, `kind`, `key`, the
+  `namespace` that holds it, its display `names`, its identity `attributes`, `state`
+  (`live` or `retired`, with `retired_at`), `first_seen` and `last_seen`, the `origin`
+  that writes it (`catalog:<source>/<operation>` or `stream:<source>`), the records
+  `joined` to it by a verified key or a decision, and `live`. Of the address's records in
+  the namespaces of its kind you read, the one last changed is served. When its namespace is another than
+  the call's, it is checked as a namespace a call names is: a restricted one leaves its
+  audit row, its rules judge the call, and one your request may not read answers as a
+  missing address. The namespace counts as one the answer was read from. A name or
+  attribute of a [field class](../architecture/sharing.md#field-classes) your access to
+  that namespace does not include reads `masked`, as does `joined` when the record's key
+  is of such a class, since each joined address holds a key. Over MCP the names and
+  attributes are fenced as data, as a catalogue read them from an upstream.
+- `live`, when the record's kind binds a live operation
+  ([a live binding](#a-live-binding)), is the call that reads the record's current state:
+  `registration`, `operation` and `params`, which hold the record's key under the
+  binding's parameter and nothing else. The read never runs it: run it with `live.query`
+  (`loom_query` over MCP), which reads under your own access, as the operation
+  `<namespace>/<registration>/<operation>` with the record's `namespace`.
+- `graph` holds the items that mention the record, read as
+  [an item's links](#reading-an-items-links) are, with the record as the node at `hop` 0.
+  The default is `relations: ["mentions"]`, `direction: "in"` and `authority: "all"`:
+  every mention is stored as a lead, so a strong-only walk finds none. A `links` you send
+  replaces the default whole, strong links alone unless it sends `authority: "all"`.
+  Every rule of a links read holds: an item you cannot read is absent and counted
+  nowhere, and the caps, cuts, cursors and reply budget apply. No derived link is
+  computed for a record: a `links.derived` you send is named in `ignored_args`.
+- An address no record you may read answers, one of a kind no namespace registers and a
+  key no entity address holds (a contact address) answer `found: false`, exactly as a
+  missing document does, so no answer tells a record you cannot read from none.
+- `lines`, `chars`, `revision`, `known_as_of`, `include_superseded`, `include_turns`,
+  `turns_cursor`, `draft`, `draft_id`, `include_hidden` and `explain` are refused with 422
+  `entity_option`, the fields sent named in `fields`, before anything is read: a record has
+  no text or revisions.
+- With `fresh`, the answer is the stored record with `fresh_unavailable: "unavailable"`.
+- The read stores nothing of the record: no row, and no read receipt, since a record is
+  no document. A record held in a restricted namespace leaves that namespace's audit row,
+  as a read that names the namespace does.
+
+With `items`, an entity address is one item: it answers its record in `entity_record`,
+its `namespace` the one that holds the record, and with `links` the call's one graph walks
+from it as from a document. The records of every entity item are found, and their
+namespaces checked, before any item is read, so a rule that refuses the call refuses it
+whether the reply budget serves the entity item or defers it. An entity item's own
+`lines` and `chars` are refused with 422 `entity_option` before any item is read; the
+call's `include_superseded`, `include_hidden` and `explain` apply to its documents alone.
+A server a release behind answers an entity address as a missing document.
+
+`knowledge.add`, `.upsert`, `.bulk_add` and `.ingest` store no new document at an
+`entity:<kind>/<key>` address: where no live document is, they answer 422
+`VALIDATION_FAILED` with `detail.reason` `entity_address`. A document an earlier release
+stored at such an address is still listed, searched, written and deleted, and
+`knowledge.get` reads its address as the entity's.
 
 ### Expanding hits with links
 

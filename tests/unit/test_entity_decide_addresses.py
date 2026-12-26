@@ -786,8 +786,8 @@ async def test_a_same_partner_the_record_read_no_longer_serves_is_not_joined(des
     # Retired past the window, or removed: the record read serves it no more.
     desk.world.records = [r for r in desk.world.records if r.key != "bb"]
     assert (await entity_read.joined(ORG, [A]))[A] == []
-    view = await entity_read.describe(ORG, A)
-    assert view is not None and list(view.joined) == []
+    [served] = (await entity_read.served_records(ORG, [A])).values()
+    assert (await entity_read.describe_served(ORG, served)).joined == ()
 
 
 async def test_a_different_keeps_apart_two_records_a_verified_key_joins(desk: Desk) -> None:

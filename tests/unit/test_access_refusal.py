@@ -686,6 +686,41 @@ def test_an_end_user_tokens_read_tells_nothing_of_the_audience_it_names(
     assert looked_up == []
 
 
+def test_a_read_of_one_users_rows_under_an_audience_says_why_on_both_transports(
+    callers: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a transport drops the reason of the read scope's refusal: a read that
+    names an audience and a `user_id` is refused 403 `audience_user_rows`
+    (`gates.read_scope`)."""
+    import server.code.app.member_writes as member_writes
+    from server.auth import reach, sharing
+
+    async def _admitted(*_a: Any, **_k: Any) -> None:
+        return None
+
+    async def _groups(org: str) -> frozenset[str]:
+        return frozenset({"group:g1"})
+
+    # The role gate admits the bot, so the call reaches the read scope.
+    monkeypatch.setattr(member_writes, "authorize_op", _admitted)
+    monkeypatch.setattr(sharing, "groups_with_members", _groups)
+    monkeypatch.setattr(reach, "state", AsyncMock(return_value="enforced"))
+    monkeypatch.setattr(mcp_auth, "_may_read", AsyncMock(return_value=(True, False)))
+    body = {
+        "org": "clickhouse",
+        "namespace": "code-loom",
+        "query": "q",
+        "audience": "group:g1",
+        "user_id": "u1",
+    }
+    http = callers["http"]("plain", "code.search", body)
+    mcp = callers["mcp"]("plain", "loom_code_search", body)["structuredContent"]
+    said = http.json()["detail"]
+    assert (http.status_code, said["reason"]) == (403, "audience_user_rows"), http.text
+    assert (mcp["code"], mcp.get("reason")) == (said["code"], "audience_user_rows"), mcp
+    assert said["message"] == mcp["message"]
+
+
 def test_a_grants_only_bots_other_op_is_refused_with_its_reason(callers: dict[str, Any]) -> None:
     r = callers["http"]("granter", "ops.capabilities", {})
     assert r.status_code == 403

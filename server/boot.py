@@ -504,6 +504,25 @@ def operator_orgs() -> set[str]:
     return repos.operator_orgs() | sources.operator_orgs()
 
 
+async def refuse_moved_away(ch: Any) -> None:
+    """Refuse to serve stores `loom deployment move` moved the deployment away from, or whose
+    every org an absorb into another deployment took (`server.core.moved_away`), before any
+    migration writes to them."""
+    from server.core import moved_away
+
+    refusal = await moved_away.moved_refusal(ch)
+    if refusal is not None:
+        logging.getLogger(__name__).error("%s", refusal)
+        raise RuntimeError(refusal)
+
+
+async def after_connect(ch: Any) -> None:
+    """Once ClickHouse answers: register what `/v1/health/ready` checks, each answering
+    not-ready until its state loads, then refuse stores the deployment moved away from."""
+    register_readiness_checks(ch)
+    await refuse_moved_away(ch)
+
+
 async def require_storage_authority(ch: Any) -> None:
     """The memory authority this replica is configured for, checked against the
     deployment's record (`server.core.pg_profile`), once `start_postgres` and the

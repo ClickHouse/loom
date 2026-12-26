@@ -80,7 +80,9 @@ class _Saved:
         row = self.bots.get(name)
         return None if row is None or (active_only and not row.get("active", True)) else row
 
-    async def save(self, m: Any, *, by: str, active: bool = True) -> None:
+    async def save(
+        self, m: Any, *, by: str, active: bool = True, replaces: str | None = None
+    ) -> None:
         self.writes.append(m)
         self.bots[m["name"]] = dict(m)
 
@@ -170,7 +172,9 @@ def test_a_replace_whose_cutoff_waits_on_another_revocation_keeps_its_key(
     async def get(name: str, *, active_only: bool = True) -> Any:
         return saved.get(name)
 
-    async def save(m: machines.Machine, *, by: str, active: bool = True) -> None:
+    async def save(
+        m: machines.Machine, *, by: str, active: bool = True, replaces: str | None = None
+    ) -> None:
         saved[m["name"]] = dict(m)
 
     async def busy(subject: str, **kw: Any) -> None:

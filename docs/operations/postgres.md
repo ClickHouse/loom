@@ -45,6 +45,10 @@ ClickHouse.
   ([the journal](../architecture/storage-authority.md#the-journal-and-the-vector-stage)).
   Postgres sizes the table as `max_locks_per_transaction` times `max_connections`, so
   `max_locks_per_transaction = 1024` covers any connection count with the default settings.
+  An absorb's copy (`loom instance absorb`) holds more on its one connection, about 1,200 by
+  default: its one transaction reads the journal, the published document copies (three
+  locks a partition) and every other table it carries whole. The table is shared by every
+  connection, so that fits while the others stay within their own.
 
 ## Settings
 
