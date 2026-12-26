@@ -211,6 +211,25 @@ describe("stored conversations", () => {
     expect(back.at(-1)?.charts?.[0]).toEqual(charted.at(-1)?.charts?.[0]);
   });
 
+  it("measures each answer's charts once, serialising the conversation at most three times", () => {
+    // Twenty answers of about 20 KB of charts each: eight answers' charts must go.
+    const charted: Turn[] = Array.from({ length: 20 }, (_, i) => ({ ...turn(i), charts: [chartOf(`c${i}`, 20)] }));
+    const serialised = vi.spyOn(JSON, "stringify");
+    try {
+      saveConversation(conv("long", charted));
+      const whole = serialised.mock.calls.filter(([v]) => typeof v === "object" && v !== null && "turns" in v);
+      expect(whole.length).toBeLessThanOrEqual(3);
+    } finally {
+      serialised.mockRestore();
+    }
+    const back = readConversation("long", alice)?.turns ?? [];
+    expect(back).toHaveLength(20);
+    const kept = back.findIndex((t) => t.charts);
+    expect(kept).toBeGreaterThan(0);
+    expect(back.slice(0, kept).every((t) => t.chartsNotKept === 1 && !t.charts)).toBe(true);
+    expect(back.slice(kept).every((t) => t.charts?.length === 1 && !t.chartsNotKept)).toBe(true);
+  });
+
   it("drops the charts of a conversation's one answer when they alone are over its size", () => {
     saveConversation(conv("one", [{ ...turn(0), charts: [chartOf("big", 300)] }]));
     const back = readConversation("one", alice)?.turns ?? [];

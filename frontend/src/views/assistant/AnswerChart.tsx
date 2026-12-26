@@ -7,7 +7,7 @@ import { type ReactNode, memo, useId, useLayoutEffect, useMemo, useState } from 
 import { Button } from "@clickhouse/click-ui/Button";
 import { type Chart, type ChartDropped, type ChartMark, isChartMark } from "../../api/assistantChat";
 import { parseChTime } from "../../lib/chTime";
-import { monthYear, utcDate } from "../../lib/format";
+import { monthYear, utcDate, utcTime } from "../../lib/format";
 import { isRecord } from "../../lib/guards";
 
 export const VEGA_LITE_V5 = "https://vega.github.io/schema/vega-lite/v5.json";
@@ -54,9 +54,16 @@ function only(v: unknown, keys: readonly string[]): Plain | null {
 const isScalar = (v: unknown): v is Scalar =>
   v === null || typeof v === "string" || typeof v === "boolean" || (typeof v === "number" && Number.isFinite(v));
 
-const isTitle = (v: unknown): v is string => typeof v === "string" && v.length <= MAX_TITLE;
+// Counted in code points, as the server bounds a title: a string of more than twice as many
+// code units holds more.
+const isTitle = (v: unknown): v is string =>
+  typeof v === "string" && v.length <= 2 * MAX_TITLE && [...v].length <= MAX_TITLE;
 
 const text = (v: Scalar) => (v === null ? "" : String(v));
+
+/** An x or colour value as it is drawn: a scalar as it is, a list or an object (an array,
+ *  map or tuple column's value) as its JSON text. */
+const labelOf = (v: unknown): Scalar => (isScalar(v) ? v : JSON.stringify(v));
 
 const oneOf = <T extends string>(v: unknown, options: readonly T[]): v is T =>
   (options as readonly unknown[]).includes(v);
@@ -110,7 +117,7 @@ function yOf(v: Scalar, parse: boolean): number | null | undefined {
 
 /** What `spec` draws, or null when it holds anything outside the shape the server writes: a
  *  key it does not write, a data URL, a named dataset or a transform, another schema, more
- *  values than one chart may hold, a value that is not a scalar, or a y that is no number. */
+ *  values than one chart may hold, or a y that is no number. */
 export function chartModel(spec: unknown): ChartModel | null {
   const s = only(spec, ["$schema", "title", "data", "mark", "encoding"]);
   if (!s || s.$schema !== VEGA_LITE_V5 || !isTitle(s.title)) return null;
@@ -129,13 +136,13 @@ export function chartModel(spec: unknown): ChartModel | null {
     const v = only(value, ["x", "y", "color"]);
     if (!v) return null;
     const { x = null, y: written = null, color = null } = v;
-    if (!isScalar(x) || !isScalar(written) || !isScalar(color)) return null;
+    if (!isScalar(written)) return null;
     const y = yOf(written, parse);
     // A slice below zero cannot be drawn.
     if (y === undefined || (mark === "arc" && y !== null && y < 0)) return null;
-    const name = axes.colorTitle === null ? "" : text(color);
+    const name = axes.colorTitle === null ? "" : text(labelOf(color));
     series.add(name);
-    rows.push({ x, y, yText: text(written), series: name });
+    rows.push({ x: labelOf(x), y, yText: text(written), series: name });
   }
   return { title: s.title, mark, ...axes, rows, series: series.size > 0 ? [...series] : [""] };
 }
@@ -144,7 +151,7 @@ const MARK_WORDS: Record<ChartMark, string> = { bar: "Bar", line: "Line", point:
 
 /** The chart's accessible name: "Bar chart of escalations by month, by region, 6 points.",
  *  counting the rows when `points` is 0. */
-export function chartLabel(model: ChartModel, points: number): string {
+function chartLabel(model: ChartModel, points: number): string {
   const n = points > 0 ? points : model.rows.length;
   const by = model.colorTitle === null ? "" : `, by ${model.colorTitle}`;
   return `${MARK_WORDS[model.mark]} chart of ${model.yTitle} by ${model.xTitle}${by}, ${n} ${n === 1 ? "point" : "points"}.`;
@@ -189,7 +196,7 @@ const MUTED = "var(--color-text-muted)";
 type Shape = "circle" | "square" | "triangle" | "diamond" | "cross" | "ring";
 // A line's or point's markers: circles for the first three series, then these shapes in
 // turn, so a series never differs from another by colour alone.
-export const MARKERS: readonly Shape[] = ["square", "triangle", "diamond", "cross", "ring"];
+const MARKERS: readonly Shape[] = ["square", "triangle", "diamond", "cross", "ring"];
 
 const shapeOf = (k: number): Shape => (k < 3 ? "circle" : MARKERS[(k - 3) % MARKERS.length]);
 const seriesColor = (k: number) => SERIES_COLORS[k % SERIES_COLORS.length];
@@ -293,14 +300,41 @@ interface XAxis {
   labels: Label[];
   /** An ordinal band's width; 0 on a time or number scale. */
   band: number;
+  /** The axis title as drawn: the model's, and "(UTC)" after it when the labels are clock
+   *  times. */
+  title: string;
+}
+
+/** The k for which every k-th of `count` labels about `chars` long shows: at most
+ *  MAX_X_LABELS, and only as many as fit side by side in `plotW`. */
+function labelStep(count: number, chars: number, plotW: number): number {
+  const fit = Math.max(1, Math.floor(plotW / (Math.min(chars, LABEL_CHARS) * CHAR_W + 8)));
+  return Math.ceil(count / Math.min(MAX_X_LABELS, fit));
 }
 
 /** Every k-th label, so at most MAX_X_LABELS show and they fit side by side in `plotW`. */
 function thinned(labels: Label[], plotW: number): Label[] {
-  const longest = labels.reduce((n, l) => Math.max(n, Math.min(l.text.length, LABEL_CHARS)), 1);
-  const fit = Math.max(1, Math.floor(plotW / (longest * CHAR_W + 8)));
-  const k = Math.ceil(labels.length / Math.min(MAX_X_LABELS, fit));
+  const k = labelStep(
+    labels.length,
+    labels.reduce((n, l) => Math.max(n, l.text.length), 1),
+    plotW,
+  );
   return labels.filter((_, i) => i % k === 0);
+}
+
+/** How a time axis writes its labels, all in UTC as the dashboard writes a server's time:
+ *  the month when each of `times` is the first of one, the day when each is a midnight,
+ *  else the time of day (to the second when one falls between minutes), after its day when
+ *  the times span more than one. */
+function timeWords(times: number[]): { written: (t: number) => string; clock: boolean } {
+  const iso = (t: number) => new Date(t).toISOString();
+  if (times.every((t) => t % DAY_MS === 0)) {
+    const write = times.every((t) => new Date(t).getUTCDate() === 1) ? monthYear : utcDate;
+    return { written: (t) => write(iso(t)), clock: false };
+  }
+  const day = Math.floor(times[0] / DAY_MS) !== Math.floor(times[times.length - 1] / DAY_MS);
+  const seconds = times.some((t) => t % 60_000 !== 0);
+  return { written: (t) => utcTime(iso(t), { day, seconds }), clock: true };
 }
 
 /** A time as the dashboard reads a server's (UTC unless it names a zone), in ms. */
@@ -331,6 +365,7 @@ function xAxis(model: ChartModel, plotW: number): XAxis {
         plotW,
       ),
       band,
+      title: model.xTitle,
     };
   }
   // A number or a time scale, each row's value read once.
@@ -354,23 +389,21 @@ function xAxis(model: ChartModel, plotW: number): XAxis {
         plotW,
       ),
       band: 0,
+      title: model.xTitle,
     };
   }
-  // Labelled at the times the data holds, as the dashboard writes a UTC date: by month when
-  // each is the first of one, else by day.
+  // Labelled at the times the data holds.
+  if (values.length === 0) return { at: () => null, labels: [], band: 0, title: model.xTitle };
   const lo = values[0];
   const hi = values[values.length - 1];
   const scale = (t: number) => (lo === hi ? LEFT + plotW / 2 : LEFT + ((t - lo) / (hi - lo)) * plotW);
-  const byMonth = values.every((t) => t % DAY_MS === 0 && new Date(t).getUTCDate() === 1);
-  const written = byMonth ? monthYear : utcDate;
-  return {
-    at: placed(scale),
-    labels: thinned(
-      values.map((t) => ({ at: scale(t), text: written(new Date(t).toISOString()) })),
-      plotW,
-    ),
-    band: 0,
-  };
+  const { written, clock } = timeWords(values);
+  // Labels of one form are about as long, so one of them sets the step, and only the times
+  // labelled are written.
+  const k = labelStep(values.length, written(lo).length, plotW);
+  const labels: Label[] = [];
+  for (let i = 0; i < values.length; i += k) labels.push({ at: scale(values[i]), text: written(values[i]) });
+  return { at: placed(scale), labels, band: 0, title: clock ? `${model.xTitle} (UTC)` : model.xTitle };
 }
 
 /** The y scale: a domain from the lowest value or 0 to the highest or 0, on nice ticks. */
@@ -508,13 +541,14 @@ function Marks({ model, x, y }: { model: ChartModel; x: XAxis; y: (v: number) =>
       const k = seriesOf.get(r.series) ?? 0;
       return <Marker key={i} shape={shapeOf(k)} x={round(at)} y={round(y(r.y))} r={3.5} color={colorOf(k, count)} />;
     });
-  // A line per series, in x order on a time or number scale and in data order otherwise; a
-  // gap breaks it.
+  // A line per series, from left to right: in x order on a time or number scale, and in the
+  // bands' order (the query's) over categories, a series listing them in another order
+  // included. The sort is stable, so points at one x keep their data order. A gap breaks it.
   const runs = new Map(model.series.map((name) => [name, [] as typeof placed]));
   for (const p of placed) runs.get(p.r.series)?.push(p);
   return model.series.map((name, k) => {
     const points = runs.get(name) ?? [];
-    if (model.xType !== "ordinal") points.sort((a, b) => a.at - b.at);
+    points.sort((a, b) => a.at - b.at);
     let d = "";
     let pen = false;
     for (const { r, at } of points) {
@@ -579,7 +613,7 @@ const XYPlot = memo(function XYPlot({ model, label, width }: PlotProps) {
           {model.yTitle}
         </text>
         <text x={LEFT + plotW / 2} y={H - 6} textAnchor="middle">
-          {model.xTitle}
+          {x.title}
         </text>
       </g>
       <Marks model={model} x={x} y={y.at} />
@@ -699,8 +733,9 @@ function DataTable({ model }: { model: ChartModel }) {
 
 /** One chart of an answer: its title, the drawing, its legend, and its data in a table a
  *  person opens (the drawing is for the eye, the table is what is read). A spec outside the
- *  shape the server writes shows one line and draws nothing. */
-export function AnswerChart({ chart }: { chart: Chart }) {
+ *  shape the server writes shows one line and draws nothing. Memoized: a chart keeps its
+ *  identity while later answers stream, so an open table is not drawn again per token. */
+export const AnswerChart = memo(function AnswerChart({ chart }: { chart: Chart }) {
   const model = useMemo(() => chartModel(chart.spec), [chart.spec]);
   const [table, setTable] = useState(false);
   const [figure, setFigure] = useState<HTMLElement | null>(null);
@@ -730,7 +765,7 @@ export function AnswerChart({ chart }: { chart: Chart }) {
       </div>
     </figure>
   );
-}
+});
 
 /** Why the server left a chart out, in words (server/assistant/app/charts.py's reasons). */
 export const REASON_WORDS: Readonly<Record<string, string>> = {

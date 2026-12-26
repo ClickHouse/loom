@@ -356,10 +356,13 @@ function storedCopy(c: Conversation): { text: string; copy: Conversation } {
       });
       continue;
     }
-    const charted = turns.findIndex((t) => t.charts?.length);
-    if (charted >= 0) {
-      turns = turns.map((t, i) => {
-        if (i !== charted || !t.charts) return t;
+    if (turns.some((t) => t.charts?.length)) {
+      // Each answer's charts are measured once, and the oldest go until those gone hold the
+      // excess: one more serialisation checks the count each turn gains for them.
+      let over = text.length - MAX_CONVERSATION;
+      turns = turns.map((t) => {
+        if (over <= 0 || !t.charts?.length) return t;
+        over -= JSON.stringify(t.charts).length;
         const { charts, ...rest } = t;
         return { ...rest, chartsNotKept: (t.chartsNotKept ?? 0) + charts.length };
       });

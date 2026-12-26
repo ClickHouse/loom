@@ -763,18 +763,20 @@ Ask AI draws each chart under the answer's text as SVG, with no chart library
 (`frontend/src/views/assistant/AnswerChart.tsx`). It checks the spec where it draws it, a
 chart kept in the browser's copy of a conversation included: a spec holding anything
 outside the shape above (a key the host does not write, a data URL, a named dataset, a
-transform, another schema, more than 10,000 values, a value that is no scalar, or a `y`
-that is no number) reads "This chart could not be shown." and draws nothing, and a value
-is only ever drawn as text. Bars keep the result's order, a line over dates or numbers
-runs in `x` order, and a pie starts at 12 o'clock. The chart is drawn in CSS pixels at the
-panel's width, so its labels keep the dashboard's type size. One series takes the accent;
-several take the dashboard's chart colours, and from the fourth series a line's or point's
-markers change shape, and from the eighth a bar or slice is drawn pale inside an outline,
-so colour is never the only cue. A chart is named for a screen
-reader as "Bar chart of escalations by month, by region, 6 points.", and **Show data**
-opens its values as a table. Each `charts_dropped` entry reads "A chart was left out:"
-and its reason in words. When a stored conversation is over its size, the oldest
-answers' charts go before any turn, and the answer says how many were not kept.
+transform, another schema, more than 10,000 values, or a `y` that is no number) reads
+"This chart could not be shown." and draws nothing, and a value is only ever drawn as
+text, a list or an object (an array, map or tuple column's value) as its JSON text.
+Categories keep the result's order, every line runs from left to right, and a pie starts
+at 12 o'clock. A time axis is labelled in UTC: by month or by day, or by the time of day
+when the times fall inside days, with the day as well when they span more than one. The
+chart is drawn in CSS pixels at the panel's width, so its labels keep the dashboard's type
+size. One series takes the accent; several take the dashboard's chart colours, and from
+the fourth series a line's or point's markers change shape, and from the eighth a bar or
+slice is drawn pale inside an outline, so colour is never the only cue. A chart is named
+for a screen reader as "Bar chart of escalations by month, by region, 6 points.", and
+**Show data** opens its values as a table. Each `charts_dropped` entry reads "A chart was
+left out:" and its reason in words. When a stored conversation is over its size, the
+oldest answers' charts go before any turn, and the answer says how many were not kept.
 
 ### Steps
 

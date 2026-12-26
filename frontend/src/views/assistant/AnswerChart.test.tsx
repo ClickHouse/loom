@@ -63,6 +63,15 @@ const MONTHS: Value[] = [
 const byRegion = (n: number, months = ["2026-01", "2026-02"]): Value[] =>
   months.flatMap((x, i) => Array.from({ length: n }, (_, k) => ({ x, y: i + k + 1, color: `r${k + 1}` })));
 
+const HOUR = 3_600_000;
+/** A line over `n` times `step` ms apart from `from`, its x axis titled "bucket". */
+const specOfTimes = (from: string, n: number, step: number) =>
+  specOf(
+    "line",
+    Array.from({ length: n }, (_, i) => ({ x: new Date(Date.parse(from) + i * step).toISOString(), y: i })),
+    { xType: "temporal", x: "bucket" },
+  );
+
 const draw = (spec: unknown, points = 0) => render(<AnswerChart chart={chart(spec, points)} />);
 const plot = () => screen.getByRole("img");
 const marks = (selector: string) => plot().querySelectorAll(selector);
@@ -112,12 +121,36 @@ describe("each mark", () => {
         [
           { x: "2026-01-03", y: 1 },
           { x: "2026-01-10 00:00:00", y: 2 },
-          { x: "2026-01-17T12:00:00Z", y: 3 },
+          { x: "2026-01-17T00:00:00Z", y: 3 },
         ],
         { xType: "temporal" },
       ),
     );
     expect(tickTexts("x")).toEqual(["Jan 3, 2026", "Jan 10, 2026", "Jan 17, 2026"]);
+  });
+
+  it("labels a line over hours inside one day by the UTC time of day, and says the zone", () => {
+    draw(specOfTimes("2026-12-03T09:00:00Z", 4, HOUR));
+    expect(tickTexts("x")).toEqual(["09:00", "10:00", "11:00", "12:00"]);
+    expect(within(plot()).getByText("bucket (UTC)")).toBeInTheDocument();
+  });
+
+  it("writes each label's day as well when the hours span more than one, and seconds between minutes", () => {
+    draw(specOfTimes("2026-12-03T22:00:00Z", 3, HOUR));
+    expect(tickTexts("x")).toEqual(["Dec 3, 22:00", "Dec 3, 23:00", "Dec 4, 00:00"]);
+    cleanup();
+    draw(specOfTimes("2026-12-03T09:00:00Z", 3, 30_000));
+    expect(tickTexts("x")).toEqual(["09:00:00", "09:00:30", "09:01:00"]);
+  });
+
+  it("writes only the times it labels", () => {
+    const spec = specOfTimes("2026-01-01T00:00:00Z", 10_000, 5 * 60_000);
+    const written = vi.spyOn(Date.prototype, "toISOString");
+    draw(spec);
+    const labels = tickTexts("x");
+    expect(labels.length).toBeGreaterThan(1);
+    expect(labels.length).toBeLessThanOrEqual(12);
+    expect(written.mock.calls.length).toBeLessThan(10 * labels.length);
   });
 
   it("steps a line over years by whole years, written as years", () => {
@@ -126,7 +159,7 @@ describe("each mark", () => {
     expect(tickTexts("x")).toEqual(["2020", "2021", "2022", "2023"]);
   });
 
-  it("keeps the data order of an ordinal line and breaks it at a gap", () => {
+  it("runs a line over categories in the query's order and breaks it at a gap", () => {
     draw(
       specOf("line", [
         { x: "c", y: 1 },
@@ -140,6 +173,27 @@ describe("each mark", () => {
     expect(d.match(/M/g)).toHaveLength(2);
     expect(pathXs(d)).toEqual([...pathXs(d)].sort((a, b) => a - b));
     expect(marks("[data-marker]")).toHaveLength(3);
+  });
+
+  it("runs every series over categories from left to right, one listing them in another order included", () => {
+    draw(
+      specOf(
+        "line",
+        [
+          { x: "open", y: 1, color: "eu" },
+          { x: "pending", y: 2, color: "eu" },
+          { x: "closed", y: 3, color: "eu" },
+          { x: "closed", y: 4, color: "us" },
+          { x: "open", y: 5, color: "us" },
+          { x: "pending", y: 6, color: "us" },
+        ],
+        { x: "status", color: "region" },
+      ),
+    );
+    expect(tickTexts("x")).toEqual(["open", "pending", "closed"]);
+    const [eu, us] = [...marks('[data-mark="line"]')].map((l) => pathXs(l.getAttribute("d") ?? ""));
+    expect(us).toEqual(eu);
+    expect(us).toEqual([...us].sort((a, b) => a - b));
   });
 
   it("draws one marker per point: circles for three series, then squares and triangles", () => {
@@ -300,6 +354,35 @@ describe("its name and data", () => {
     expect(within(screen.getByRole("table")).getByText("https://example.invalid/a")).toBeInTheDocument();
     expect(container.querySelector("a, image, img, [href], [xlink\\:href], foreignObject")).toBeNull();
   });
+
+  it("draws a list or an object on x and as a series as its JSON text", async () => {
+    draw(
+      specOf(
+        "bar",
+        [
+          { x: ["eu", "west"], y: 1, color: { tier: 1 } },
+          { x: ["us"], y: 2, color: { tier: 2 } },
+        ],
+        { x: "zones", color: "plan" },
+      ),
+    );
+    expect(tickTexts("x")).toEqual(['["eu","west"]', '["us"]']);
+    const legend = screen.getByRole("list", { name: "plan" });
+    expect(
+      within(legend)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual(['{"tier":1}', '{"tier":2}']);
+    await userEvent.click(screen.getByRole("button", { name: SHOW_DATA }));
+    expect(within(screen.getByRole("table")).getByText('["eu","west"]')).toBeInTheDocument();
+  });
+
+  it("bounds its title in characters, as the server does, not in UTF-16 units", () => {
+    const titled = (title: string) => ({ ...specOf("bar", MONTHS), title });
+    expect(chartModel(titled("📈".repeat(200)))?.title).toBe("📈".repeat(200));
+    expect(chartModel(titled("📈".repeat(201)))).toBeNull();
+    expect(chartModel(titled("a".repeat(201)))).toBeNull();
+  });
 });
 
 describe("a spec outside the server's shape", () => {
@@ -318,7 +401,7 @@ describe("a spec outside the server's shape", () => {
     ],
     ["an image mark", () => ({ ...base(), mark: { type: "image" } })],
     ["another schema", () => ({ ...base(), $schema: "https://vega.github.io/schema/vega/v5.json" })],
-    ["an object inside its values", () => ({ ...base(), data: { values: [{ x: { url: "a" }, y: 1 }] } })],
+    ["an object as a y", () => ({ ...base(), data: { values: [{ x: "a", y: { url: "a" } }] } })],
     [
       "10,001 values",
       () => ({ ...base(), data: { values: Array.from({ length: 10_001 }, (_, i) => ({ x: i, y: i })) } }),
