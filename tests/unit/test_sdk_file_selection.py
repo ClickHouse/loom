@@ -449,9 +449,32 @@ async def test_unverified_declaration_cannot_win_a_topic(change: dict[str, Any])
     assert not result.shortlist
 
 
-async def test_two_matching_declarations_leave_the_choice_open() -> None:
-    preview = _python_preview(
+@pytest.mark.parametrize(
+    ("path", "symbol", "opening"),
+    [
         ("pkg/io.py", "pkg.io::frameparser", "def frameparser(data):"),
+        (
+            "plugins/foo-bar/src/io.py",
+            "plugins.foo-bar.src.io::frameparser",
+            "def frameparser(data):",
+        ),
+        (
+            "pkg/io.py",
+            "pkg.io::frameparser",
+            'def frameparser(data):\n    """Decode a frame: pass a buffer of bytes."""\n    return parse(data)',
+        ),
+        (
+            "pkg/io.py",
+            "pkg.io::frameparser",
+            "def frameparser(data):\n    if data is None: pass\n    return parse(data)",
+        ),
+    ],
+)
+async def test_two_matching_declarations_leave_the_choice_open(
+    path: str, symbol: str, opening: str
+) -> None:
+    preview = _python_preview(
+        (path, symbol, opening),
         ("pkg/api.py", "pkg.api::frameparser", "def frameparser(*args):"),
     )
     result = await CodeClient(_agent(preview)).file_selection("frame parsers", namespace="code-lib")
@@ -639,14 +662,6 @@ async def test_topic_needs_two_distinct_words_in_the_function_name() -> None:
         assert not result.shortlist
 
 
-async def test_a_mixed_preview_keeps_the_python_suggestion() -> None:
-    preview = _preview(("io.py", "io::readFrame"), ("io.ts", "io::readFrame"))
-    preview["results"][0].update(kind="function", body="1\tdef readFrame():\n")
-    preview["results"][1].update(kind="function", body="1\texport function readFrame() {\n")
-    result = await CodeClient(_agent(preview)).file_selection("read frame", namespace="code-lib")
-    assert result.shortlist == ("io.py",)
-
-
 def _preview_with_tests(path: str = "pkg/io.go") -> dict[str, Any]:
     if path.endswith(".py"):
         return _python_preview(
@@ -679,15 +694,40 @@ def _preview_with_tests(path: str = "pkg/io.go") -> dict[str, Any]:
     return preview
 
 
-async def test_a_function_and_a_test_support_the_same_topic() -> None:
+@pytest.mark.parametrize(
+    "query", ["Where are partial records skipped?", "Where can I skip partial records?"]
+)
+async def test_a_function_and_a_test_support_the_same_topic(query: str) -> None:
     preview = _preview_with_tests()
     agent = _agent(preview)
-    result = await CodeClient(agent).file_selection(
-        "Where are partial records skipped?", namespace="code-lib"
-    )
+    result = await CodeClient(agent).file_selection(query, namespace="code-lib")
     assert result.shortlist == ("pkg/io.go",)
     assert result.path is None and result.preview is preview
     agent.transport.post.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Where are partial records skipped?",
+        "When are partial records skipped?",
+        "Which rows contain partial records?",
+        "What skips partial records?",
+    ],
+)
+async def test_a_question_word_cannot_identify_the_implementation(query: str) -> None:
+    name = query.split()[0].lower()
+    preview = _python_preview(
+        ("lib/tasks.py", f"lib.tasks::{name}", f"def {name}(field):\n    return Filter(field)"),
+        (f"tests/test_{name}.py", f"tests.test_{name}::test_{name}", f"def test_{name}():"),
+        (
+            "tests/test_skipping.py",
+            "tests.test_skipping::test_skipping_records",
+            "def test_skipping_records():",
+        ),
+    )
+    result = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
+    assert not result.shortlist and result.preview is preview
 
 
 async def test_a_test_filename_can_back_a_typescript_function() -> None:
@@ -790,6 +830,12 @@ async def test_a_test_name_cannot_replace_a_function_opening(
         ("pkg/io.py", "pkg.io::read_record", "def read_record(stream):"),
         ("pkg/io.py", "pkg.io::read_record", "def read_record(items: tuple[int, ...]):"),
         ("pkg/io.py", "pkg.io::Reader::record", "    def record(self):"),
+        ("pkg/io.py", "pkg.io::Reader::record", "    @property\n    def record(self):"),
+        (
+            "pkg/io.py",
+            "pkg.io::Reader::record",
+            "    @classmethod\n    @override\n    def record(cls):",
+        ),
         ("pkg/io.go", "pkg.codec::Reader::Record", "func (r *Reader) Record() ([]byte, error) {"),
     ],
 )
@@ -797,7 +843,8 @@ async def test_a_test_name_can_back_a_function_or_method(
     path: str, symbol: str, opening: str
 ) -> None:
     preview = _preview_with_tests(path)
-    preview["results"][1].update(path=path, symbol=symbol, body=f"1\t{opening}\n")
+    body = "".join(f"{i}\t{line}\n" for i, line in enumerate(opening.splitlines(), 1))
+    preview["results"][1].update(path=path, symbol=symbol, body=body)
     result = await CodeClient(_agent(preview)).file_selection(
         "Where are partial records skipped?", namespace="code-lib"
     )
@@ -815,8 +862,11 @@ async def test_a_test_name_can_back_a_function_or_method(
         ("pkg.io::read_record", "2\tdef read_record(self):"),
         ("pkg.io::read_record", "1\tdef read_record(self): ..."),
         ("pkg.io::read_record", "1\tdef read_record(self):\n2\t    ..."),
+        ("pkg.io::read_record", "1\tdef read_record(self):\n2\t    pass"),
+        ("pkg.io::read_record", '1\tdef read_record(self):\n2\t    """Read it."""\n3\t    ...'),
         ("pkg.io::read_record", "1\t@overload\n2\tdef read_record(self):"),
         ("pkg.io::read_record", "1\t@typing.overload\n2\tdef read_record(self):"),
+        ("pkg.io::read_record", "1\t@cached\n2\tdef read_record(self) {"),
         ("pkg.io::read_record", "1\tfunction read_record(self) {"),
         ("pkg.io::read_record", "1\tdef read_record(self) {"),
     ],
@@ -828,3 +878,11 @@ async def test_a_test_cannot_back_an_unverified_python_opening(symbol: str, open
         "Where are partial records skipped?", namespace="code-lib"
     )
     assert not result.shortlist and result.preview is preview
+
+
+async def test_a_mixed_preview_keeps_the_python_suggestion() -> None:
+    preview = _preview(("io.py", "io::readFrame"), ("io.ts", "io::readFrame"))
+    preview["results"][0].update(kind="function", body="1\tdef readFrame():\n")
+    preview["results"][1].update(kind="function", body="1\texport function readFrame() {\n")
+    result = await CodeClient(_agent(preview)).file_selection("read frame", namespace="code-lib")
+    assert result.shortlist == ("io.py",)

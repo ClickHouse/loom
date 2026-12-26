@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import ast
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from keyword import iskeyword
 from pathlib import PurePosixPath
+from textwrap import dedent
 from typing import Any
 
 from loom.pointers import _TEST_PATH, DOC_WORDS, TEST_WORDS, implementation_path
@@ -300,7 +302,31 @@ def _root(word: str) -> str:
     return word.removesuffix("e") if len(word) > 4 else word
 
 
-def _python_names(row: Mapping[str, Any]) -> tuple[str, str] | None:
+def _python_stub(lines: list[str]) -> bool:
+    """Only a pass or ellipsis alone after an optional docstring marks a stub."""
+    source = "\n".join(lines)
+    if "pass" not in source and "..." not in source:
+        return False
+    try:
+        nodes = ast.parse(dedent(source)).body
+    except (SyntaxError, ValueError, RecursionError):
+        # A three-line preview can end inside a signature or expression.
+        return False
+    if not nodes or not isinstance(nodes[0], (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return False
+    function = nodes[0]
+    body = function.body[1:] if ast.get_docstring(function) is not None else function.body
+    if len(body) != 1:
+        return False
+    stmt = body[0]
+    return isinstance(stmt, ast.Pass) or (
+        isinstance(stmt, ast.Expr)
+        and isinstance(stmt.value, ast.Constant)
+        and stmt.value.value is Ellipsis
+    )
+
+
+def _python_names(row: Mapping[str, Any], *, require_colon: bool = False) -> tuple[str, str] | None:
     if not row["path"].endswith(".py") or row.get("kind") not in (
         "function",
         "method",
@@ -314,27 +340,27 @@ def _python_names(row: Mapping[str, Any]) -> tuple[str, str] | None:
         len(parts) < 2
         or parts[0] != row["path"][:-3].replace("/", ".")
         or not leaf.isascii()
-        or any(
-            not name.isidentifier() or iskeyword(name) for name in parts[0].split(".") + parts[1:]
-        )
+        or any(not name.isidentifier() or iskeyword(name) for name in parts[1:])
         or not row["body"].startswith(f"{row['start_line']}\t")
     ):
         return None
-    # An ellipsis in a type annotation is not an empty function body.
-    if row["kind"] in ("function", "method") and re.search(
-        r"^\d+\t[ \t]*@(?:\w+\.)*overload\b|(?:^\d+\t|:)[ \t]*(?:\.\.\.|pass\b)",
-        row["body"],
-        re.MULTILINE,
-    ):
+    lines = [line.partition("\t")[2] for line in row["body"].split("\n")]
+    while lines and lines[0].lstrip().startswith("@"):
+        if re.match(r"@(?:\w+\.)*overload\b", lines.pop(0).lstrip()):
+            return None
+    if not lines:
         return None
-    lines = (line.partition("\t")[2] for line in row["body"].split("\n"))
-    source = next((line for line in lines if not line.lstrip().startswith("@")), "")
+    source = lines[0]
+    if require_colon and not source.rstrip().endswith(":"):
+        return None
     owner = parts[-2] if len(parts) > 2 else ""
     if len(leaf) > len(source) or bool(owner) != source.startswith((" ", "\t")):
         return None
     if row["kind"].startswith("class"):
         pattern = rf"class {leaf}[ \t]*[(:]"
     else:
+        if _python_stub(lines):
+            return None
         pattern = rf"(?:async )?def {leaf}[ \t]*\("
     return (owner, leaf) if re.match(pattern, source.lstrip()) else None
 
@@ -363,12 +389,12 @@ def _function_names(row: Mapping[str, Any]) -> tuple[str, str] | None:
     if row.get("kind") not in ("function", "method"):
         return None
     path = row["path"]
+    if path.endswith(".py"):
+        return _python_names(row, require_colon=True)
     scope, _, leaf = row["symbol"].partition("::")
     number, _, source = row["body"].partition("\n")[0].partition("\t")
     if number != str(row["start_line"]):
         return None  # The preview can omit a long first line.
-    if path.endswith(".py"):
-        return _python_names(row) if source.rstrip().endswith(":") else None
     if path.endswith(".go"):
         directory, _, package = scope.rpartition(".")
         if (
@@ -484,12 +510,15 @@ def _specific_module(query: str, rows: list[Any], files: dict[str, str]) -> tupl
     return ()
 
 
+_QUESTION_WORDS = frozenset("where when what which who whom whose why how from with into".split())
+
+
 def _tested_function(query: str, rows: list[Any], files: dict[str, str]) -> tuple[str, ...]:
     """A test can corroborate a topic when it crowds out other implementations."""
     if len(files) != 1 or len(rows) != 3 or _anchors(query):
         return ()
     tokens = re.findall("[a-zA-Z]+", query)
-    if any(c in query for c in "`()") or any(word.istitle() for word in tokens[1:]):
+    if any(c in query for c in "`()") or any(word != "I" and word.istitle() for word in tokens[1:]):
         return ()
     words = {word.lower() for word in tokens}
     if words & (TEST_WORDS | DOC_WORDS) or {"from", "to"} <= words or "?" in query[:-1]:
@@ -517,8 +546,8 @@ def _tested_function(query: str, rows: list[Any], files: dict[str, str]) -> tupl
     names = _function_names(source)
     if not names:
         return ()
-    terms = _parts(query) & _parts(" ".join(names)) & _parts(source["body"])
-    topics = {t for t in terms if len(t) >= 4 and t not in ("from", "with", "into")}
+    terms = {_root(word) for word in words - _QUESTION_WORDS}
+    topics = {t for t in terms if len(t) >= 4} & _parts(" ".join(names)) & _parts(source["body"])
     for test in tests:
         caption = _parts(test["symbol"].split("::")[-1]) & _parts(test["body"])
         filename = _parts(PurePosixPath(test["path"]).stem)
