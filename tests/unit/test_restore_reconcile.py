@@ -1324,7 +1324,8 @@ def test_pg_written_after_counts_the_conversation_heads_written_since(
 ) -> None:
     """A message head counts by its version, the commit's clock in microseconds, and in a
     user's scope by its saver or its releaser, whom a release names alone; a thread head
-    counts by its last write. A session counts its own heads the same way."""
+    counts by its last write. A session counts its own heads the same way, its run reads by
+    their first read and their item entries by their newest."""
     import contextlib
 
     from server.core import pg
@@ -1373,11 +1374,12 @@ def test_pg_written_after_counts_the_conversation_heads_written_since(
     )
     assert asyncio.run(count("o", "n", "s", after, set(PG_ONLY_STEPS))) == 2
     sql, _ = asked.pop()
-    assert sql.count("SELECT count(*)") == 4 and "loom.conversation_threads" in sql
-    assert (
-        "loom.run_reads WHERE org = $1 AND session_namespace = $2 AND session_id = $3 "
-        "AND first_read_at > $4"
-    ) in sql
+    assert sql.count("SELECT count(*)") == 5 and "loom.conversation_threads" in sql
+    for table in ("loom.run_reads", "loom.run_read_items"):
+        assert (
+            f"{table} WHERE org = $1 AND session_namespace = $2 AND session_id = $3 "
+            "AND first_read_at > $4"
+        ) in sql
     assert asyncio.run(count("o", "n", "s", after, {"pg_memory.delete"})) == 0 and not asked
 
 
