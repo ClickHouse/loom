@@ -918,9 +918,9 @@ def _pg_read_sql() -> str:
     """`_read_in_postgres`'s statement: the person's rows of the registry's head, read only
     when `$3` (the subject has aliases) is true, the held and capping spellings folded from
     them as `_read` describes, the verified aliases of the held accounts' persons that tie
-    them (`GrantMap`: at most `$5`, read on the aliases' primary key; the org's registry
-    rows are read once for the accounts that hold one of their addresses, `holders`, and
-    only when there is one), and the grants of those spellings, one
+    them (`GrantMap`: at most `$5`, read on the aliases' primary key, each address then
+    probed for another account that holds it, one probe of the org's handles and one of its
+    emails, on the indexes of their address forms), and the grants of those spellings, one
     `namespace_grants_by_subject` descent each, with the field classes their live rows of
     held spellings list, joined by commas. `released_aliases <> '{}'` is the predicate of
     the index that holds the released spellings' keys; `$4` is the public principal, whose
@@ -931,7 +931,11 @@ def _pg_read_sql() -> str:
     from server.core.pg_registry import equals, folded, index_key, index_keys
 
     owner, contact = folded("n.owner_email"), folded("n.contact_email")
-    # Each address folded as `GrantMap` compares it with an ASCII address.
+    # Each address folded as `GrantMap` compares it with an ASCII address, the expressions
+    # of the `namespaces_owner_address` and `namespaces_contact_address` indexes. `aliased`
+    # probes them by each alias: `OFFSET 0` keeps each NOT EXISTS a probe, never a join the
+    # generic plan would make over the org's rows, and materialized it runs once, where
+    # `tied`'s arrays are copied into every use of `t.held`.
     as_owner = folded("replace(n.owner_email, U&'\\212A', 'k')")
     as_contact = folded("replace(n.contact_email, U&'\\212A', 'k')")
 
@@ -969,19 +973,17 @@ def _pg_read_sql() -> str:
         AND a.person = ANY(ARRAY(SELECT owner FROM ties WHERE own AND holds))
         AND octet_length(a.address) = length(a.address)
     ORDER BY a.person, a.address LIMIT $5
-), holders AS MATERIALIZED (
-    SELECT {owner} AS holder, {as_owner} AS owned,
-        CASE WHEN n.contact_email <> '' AND {pg_grants.VERIFIED_EMAIL}
-            THEN {as_contact} END AS verified
-    FROM loom.namespaces AS n
-    WHERE EXISTS (SELECT 1 FROM proved) AND n.org = $1
-        AND ({as_owner} = ANY(ARRAY(SELECT address FROM proved))
-            OR {as_contact} = ANY(ARRAY(SELECT address FROM proved)))
-), aliased AS (
+), aliased AS MATERIALIZED (
     SELECT p.person, p.address FROM proved AS p
     WHERE NOT EXISTS (
-        SELECT 1 FROM holders AS h
-        WHERE h.holder <> p.person AND p.address IN (h.owned, h.verified)
+        SELECT 1 FROM loom.namespaces AS n
+        WHERE n.org = $1 AND {equals(as_owner, "p.address")} AND {owner} <> p.person
+        OFFSET 0
+    ) AND NOT EXISTS (
+        SELECT 1 FROM loom.namespaces AS n
+        WHERE n.org = $1 AND {equals(as_contact, "p.address")} AND {owner} <> p.person
+            AND n.contact_email <> '' AND {pg_grants.VERIFIED_EMAIL}
+        OFFSET 0
     )
 ), tied AS (
     SELECT ARRAY[$2::text]
