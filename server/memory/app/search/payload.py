@@ -19,7 +19,11 @@ from server.core.naming import SENTINEL, target_of
 from server.core.read_envelope import current_budget
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import scope_and
-from server.memory.api.models_search import SEARCH_BODY_BUDGET_MAX
+from server.memory.api.models_search import (
+    SEARCH_BODY_BUDGET_MAX,
+    MemorySearchInput,
+    _MemorySearchHit,
+)
 from server.memory.app.read_receipts import note_memory, note_row
 from server.memory.app.search.named_memories import (
     MemoryTerm,
@@ -35,12 +39,14 @@ from server.memory.app.search_tag_filter import RowTags, stamp_row_tags, tags_of
 from server.memory.app.search_tag_filter import read_row_tags as _read_row_tags
 from server.memory.domain.cut_mark import LARGER_BUDGET_NEXT
 from server.memory.domain.decision_schema import is_whole_row
-from server.memory.domain.excerpt import EXCERPT_LIMIT, build_excerpt
+from server.memory.domain.excerpt import EXCERPT_LIMIT, build_excerpt, query_snippet
 from server.memory.domain.memory_kinds import served_by_its_head
-from server.memory.domain.search_types import is_shared_row
+from server.memory.domain.recall import query_tokens
+from server.memory.domain.search_types import hit_row, is_shared_row
 from server.memory.domain.sensitivity import reads_high, value_reads_high
 from server.memory.domain.trust import live_sha256, row_content_sha256
 from server.memory.store import pg_memory
+from server.memory.store.rows import identity_key
 from server.memory.store.usage import LABEL_KEPT, USAGE_WINDOW, usage_window_params
 from server.observability import degradations
 
@@ -422,10 +428,18 @@ async def _expand_unit_bodies(
         or getattr(input, "_merged_into_parent", False)
     ):
         return (0, 0, 0)
+    budget = int(getattr(input, "body_budget_tokens", 4000) or 4000)
+    bodied = await _read_bodies(hits, input, prefer_entities)
+    return await _spend_bodies(bodied, budget, input)
+
+
+async def _read_bodies(
+    hits: list[Any], input: Any, prefer_entities: list[str] | None = None
+) -> _Bodied:
+    """Read each fact's value under its writer's identity, or its own shared copy."""
     from server.memory.store import Identity, get_many_by_keys
     from server.memory.store import shared as shared_repo
 
-    budget = int(getattr(input, "body_budget_tokens", 4000) or 4000)
     read_sid = str(getattr(input, "session_id", None) or "-")
 
     def _ns(h: Any) -> str:
@@ -535,7 +549,44 @@ async def _expand_unit_bodies(
         if id(h) in row_ids:
             text, read = _whole(h)
             bodied.append((h, text, 0 if text is None else max(1, len(text) // 4), read))
-    return await _spend_bodies(bodied, budget, input)
+    return bodied
+
+
+async def _apply_snippets(hits: list[_MemorySearchHit], input: MemorySearchInput) -> None:
+    """Look past a write-time clip only for the exact revision the search served."""
+    chars = input.snippet_chars
+    if chars is None or input.bodies not in ("full", "excerpt") or input._merged_into_parent:
+        return
+    terms = query_tokens(input.query)
+    clipped = [
+        h
+        for h in hits
+        if len(h.content_excerpt) >= EXCERPT_LIMIT
+        and h._row_identity is not None
+        and not h._row_chunk
+        and not h.governed
+        and (h.version or h._row_version)
+    ]
+    values: dict[int, str] = {}
+    if terms and clipped:
+        # Bound the work on stored text, including the sensitivity scan of shared copies.
+        left = SEARCH_BODY_BUDGET_MAX * 4
+        for h, text, _, row in await _read_bodies(clipped, input):
+            if text is None or len(text) > left or row.version != (h._row_version or h.version):
+                continue
+            if not isinstance(row, _Copy):
+                ns, key = hit_row(h, input.namespace)
+                if identity_key(row) != (input.org, ns, *h._row_identity, key):
+                    continue
+            if h._guidance_content_sha256 and not _guidance_read(h, row):
+                continue
+            left -= len(text)
+            if not await _copy_reads_high(h, text):
+                values[id(h)] = text
+    for hit in hits:
+        hit.content_excerpt = query_snippet(
+            hit.content_excerpt, terms, chars, value=values.get(id(hit)), key=hit.memory_key
+        )
 
 
 def _fills(bodied: _Bodied, cap: int) -> set[int]:
@@ -885,7 +936,11 @@ def _apply_bodies(hits: list[Any], input: Any) -> int:
         elif is_whole_row(str(getattr(h, "memory_type", "") or ""), tags):
             new = body
         elif bodies == "excerpt" or summary:
-            new = body if len(body) <= limit else body[: limit - 1] + "…"
+            # The excerpt limit can be smaller than the window the caller requested.
+            if getattr(input, "snippet_chars", None) is not None:
+                new = query_snippet(body, query_tokens(input.query), limit)
+            else:
+                new = body if len(body) <= limit else body[: limit - 1] + "…"
         else:
             new = body
         if new != body:

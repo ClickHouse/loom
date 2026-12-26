@@ -7,9 +7,35 @@ from __future__ import annotations
 import pytest
 
 from server.knowledge.domain.snippet import Window, window
+from server.memory.domain.excerpt import query_snippet
+from server.memory.domain.recall import query_tokens
 from tests.fixtures.read_surface import WHOLE_ID_NEEDLE
 
 _WORDS = "lorem ipsum dolor sit amet "
+
+
+def test_memory_snippet_keeps_the_code_lines_with_the_most_distinct_terms():
+    terms = query_tokens("how does src/net.py set retry_delay?")
+    code = "# set src/net.py\r\n    retry_delay = backoff(attempt)"
+    text = "set " * 90 + "\r\n" + code + "\r\n" + "details " * 40
+    assert query_snippet(text, terms, 76) == f"…{code}…"
+
+
+def test_memory_snippet_falls_back_to_the_hit_prefix_and_leaves_short_text_alone():
+    terms = query_tokens("queue_timeout")
+    clip = _WORDS * 10 + " (#queue_timeout)"
+    assert query_snippet(clip, terms, 50, key="queue_timeout") == clip[:49] + "…"
+    assert query_snippet(clip, terms, 50, value="Different words. " * 60) == clip[:49] + "…"
+    assert query_snippet("short note", terms, 40) == "short note"
+
+
+@pytest.mark.parametrize("size", [40, 41, 100, 399, 4000])
+def test_memory_snippet_counts_cut_marks_and_keeps_a_single_long_line_bounded(size):
+    text = "界" * size + " retry_delay " + "界" * size
+    excerpt = query_snippet(text, query_tokens("retry_delay"), size)
+    assert "retry_delay" in excerpt
+    assert excerpt.startswith("…") and excerpt.endswith("…")
+    assert len(excerpt) <= size
 
 
 def _filler(length: int) -> str:

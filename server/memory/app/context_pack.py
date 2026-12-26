@@ -78,7 +78,7 @@ from server.memory.app.scope_ended import scoped_ended
 from server.memory.app.scratchpad import carried, note_served_blocks
 from server.memory.app.search import taken_up
 from server.memory.app.search.guidance import hit_trust_row
-from server.memory.app.search.payload import _get_call
+from server.memory.app.search.payload import _apply_snippets, _get_call
 from server.memory.app.serve_line import (
     OUT_OF_LINE_SLACK,
     UNSETTLED_SLACK,
@@ -2307,7 +2307,6 @@ def _standing_only(hits: list[Any]) -> list[Any]:
 
 async def _pack_memories(st: _PackState) -> None:
     input = st.input
-    default_section_tokens = st.default_section_tokens
     memories = _runs(st.wanted, input, "memories")
     notes = _wants_private_notes(st)
     if not memories and not (notes and input.query):
@@ -2326,9 +2325,7 @@ async def _pack_memories(st: _PackState) -> None:
     # The block assembler runs inside memory.search, so thread pack's
     # per-section budget down in TOKENS to match it. _section_budget
     # returns chars (tokens*4); convert back.
-    _memories_token_budget = (
-        _section_budget(input, "memories", default_section_tokens.get("memories", 300)) // 4
-    )
+    room = _section_budget(input, "memories", st.default_section_tokens.get("memories", 300))
     others = await _taken_up_scope(st)
     st.asked_taken_up = bool(others)
     # The user SENTINEL ("-") means unset; memory.search reads None as "no filter", so
@@ -2349,8 +2346,7 @@ async def _pack_memories(st: _PackState) -> None:
         exclude_keys=input.exclude_keys,
         auto_touch=False,
         quality_filter=True,  # facts, not junk
-        # The write-time clip whatever the namespace's retrieval defaults set; the pack
-        # budgets tokens itself.
+        # The pack budgets the excerpts itself, independent of namespace defaults.
         bodies="full",
         short_summaries=True,  # a summary's head, so it leaves the budget to the rest
         recipe=(
@@ -2367,7 +2363,7 @@ async def _pack_memories(st: _PackState) -> None:
         # Unset, the search follows the deployment's default scope.
         namespace_scope="taken_up" if others else None,
     )
-    search_input._context_pack_block_tokens = int(_memories_token_budget)
+    search_input._context_pack_block_tokens = room // 4
     search_input._reader_session_id = named(input.session_id)
     # A pack runs on every chat turn: its read costs embeddings and ClickHouse reads,
     # and no LLM call in any mode, while the recipe keeps its recall width, less the
@@ -2434,6 +2430,12 @@ async def _pack_memories(st: _PackState) -> None:
             dec_ids = {id(h) for h in decision_hits}
             hits = [h for h in hits if id(h) not in dec_ids]
             await _pack_decisions_from_hits(st, decision_hits, actors, out)
+    # Read past the clip only for the rows the section kept. Decisions need their
+    # stored statement intact until the pack has matched it to its record.
+    if input.snippet_chars is not None:
+        await _apply_snippets(
+            hits, search_input.model_copy(update={"snippet_chars": input.snippet_chars})
+        )
     # Put whatever the home search found: a taken-up row is the answer exactly when
     # the pack's own namespace has none. No await from here to the `memories` put, so
     # a deadline that stops this section leaves the taken-up one out with it.
@@ -2486,11 +2488,22 @@ def _put_memories(
             changed_in=session_change.changed_in(tags_of[id(h)]),
         )
         section.add(item, h)
-    lines = section.with_other_claims()
     room = _section_budget(input, "memories", st.default_section_tokens.get("memories", 300))
-    room -= _fence_reserve("memories", lines)
+    if input.snippet_chars is not None:
+        overhead = len(DATA_NOTE) + len("\n\n<memories>\n\n</memories>")
+        room = min(room, input.token_budget * 4 - overhead)
     if hidden:
         room -= len(hidden) + 1  # the lines and their newline lead the section
+    if input.snippet_chars is not None:
+        # Fit before attaching dispute labels and recording receipts by item identity.
+        section.items = cut_to_fit(
+            section.items,
+            [""] * len(hits),
+            char_budget=room - _fence_reserve("memories", section.items),
+            query=input.query,
+        )
+    lines = section.with_other_claims()
+    room -= _fence_reserve("memories", lines)
     packed = pack_evidence(
         lines,
         char_budget=room,

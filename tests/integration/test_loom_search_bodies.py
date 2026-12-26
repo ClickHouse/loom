@@ -104,6 +104,24 @@ async def _definition(c: httpx.AsyncClient, at: dict[str, str], body: str) -> No
     await _call(c, "memory.promote", {**row, "approved_sha256": got["content_sha256"]})
 
 
+async def test_memory_snippet_finds_a_rule_beyond_the_search_clip(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    at, token = _identity(mint_test_token, "memory-snippet")
+    rule = "The harbour rota requires a night watch."
+    value = _text(_ROTA, EXCERPT_LIMIT + 100) + "\n" + rule
+    asked = {**at, "query": "harbour rota night watch", "search_mode": "lexical"}
+    async with _client(control_plane_url, token) as c:
+        row = {**at, "agent": "a", "memory_key": "rota", "memory_type": "semantic"}
+        await _call(c, "memory.set", {**row, "value": value})
+        _, plain = await _hit(partial(_call, c, "memory.search", asked), "rota")
+        assert rule not in plain["content_excerpt"]
+        read = partial(_call, c, "memory.search", {**asked, "snippet_chars": 100})
+        _, focused = await _hit(read, "rota")
+        assert rule in focused["content_excerpt"]
+        assert len(focused["content_excerpt"]) <= 100
+
+
 async def test_an_unset_bodies_serves_the_write_time_clip_memory_search_serves(
     control_plane_url: str, mint_test_token: Callable[..., str]
 ) -> None:

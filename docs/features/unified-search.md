@@ -1159,6 +1159,11 @@ documents, line by line, is `knowledge.grep`, which an agent also calls through 
 `context.pack` (viewer) builds the context an agent loads near the start of a task, within a token budget. The coding
 plugins' session primer and per-prompt recall call it.
 
+For a short recall, send `{"query": "retry_delay", "only_sections": ["memories"], "top_k": 5, "token_budget": 600, "snippet_chars": 320}`.
+With a query, `snippet_chars` (40–4,000) asks for [query snippets](./memory/search-and-ask.md#query-snippets).
+The memories share the section budget, including their citations. A short line leaves
+more room for longer ones. Omit the field to keep the usual prefixes.
+
 | Field                                                                          | Default     | Meaning                                                                                                                                                                                                                                                                                                                  |
 | ------------------------------------------------------------------------------ | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `query`                                                                        | `""`        | Selects memories, decisions, knowledge and conversations.                                                                                                                                                                                                                                                                |

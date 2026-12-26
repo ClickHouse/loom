@@ -51,6 +51,27 @@ def window(
     return _snapped(text, _centred(keep, chars, len(text)), chars, keep)
 
 
+_BREAK = re.compile(r"\r\n?|\n|(?<=[.!?])[ \t]+")
+
+
+def sentence_window(text: str, *, chars: int, terms: Collection[str]) -> Window | None:
+    """The densest query span, expanded to lines or sentences, or None for no match."""
+    keep = _densest(text, terms, chars, compact=True)
+    if keep is None:
+        return None
+    span = _centred(keep, min(chars, len(text)), len(text))
+    start, end = _snapped(text, span, chars, keep)
+    # Leave the matching words intact even on a single line longer than the budget.
+    if start:
+        first = _BREAK.search(text, span.start, keep.start)
+        if first:
+            start = first.end()
+    if end < len(text):
+        for last in _BREAK.finditer(text, keep.end, span.end):
+            end = last.start()
+    return Window(start, end)
+
+
 def _first_match(text: str, needles: Sequence[str], whole: bool) -> Window | None:
     """Where the earliest match of any of `needles` lies in `text`, in any case; None
     when none matches."""
@@ -68,7 +89,9 @@ def _pattern(needle: str, whole: bool) -> re.Pattern[str]:
     return re.compile(f"{left}(?P<n>{re.escape(needle)}){right}", re.IGNORECASE)
 
 
-def _densest(text: str, terms: Collection[str], chars: int) -> Window | None:
+def _densest(
+    text: str, terms: Collection[str], chars: int, *, compact: bool = False
+) -> Window | None:
     """The span of `text`'s words that holds the most distinct `terms` and fits in `chars`,
     the earliest on a tie; None when no word is a term. Two pointers over the words that
     are terms, in one pass."""
@@ -86,7 +109,8 @@ def _densest(text: str, terms: Collection[str], chars: int) -> Window | None:
     for i, (_, end, word) in enumerate(hits):
         held[word] += 1
         # A word longer than `chars` on its own leaves the span empty.
-        while left <= i and end - hits[left][0] > chars:
+        # A repeated word in a preamble need not pull a matching code line out of view.
+        while left <= i and (end - hits[left][0] > chars or (compact and held[hits[left][2]] > 1)):
             gone = hits[left][2]
             held[gone] -= 1
             if not held[gone]:
@@ -133,4 +157,4 @@ def _unsplit(text: str, span: Window, keep: Window) -> Window:
     return Window(start, end)
 
 
-__all__ = ["SNIPPET_MAX", "SNIPPET_MIN", "Window", "window"]
+__all__ = ["SNIPPET_MAX", "SNIPPET_MIN", "Window", "sentence_window", "window"]

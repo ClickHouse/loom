@@ -62,15 +62,16 @@ from server.memory.app.past_time import (
 from server.memory.app.retrieval.fusion import _rrf_lexical_weight
 from server.memory.app.retrieval.lexical import _lexical_score_expr
 from server.memory.app.search import pg_validation
-from server.memory.app.search.payload import _apply_bodies
+from server.memory.app.search.payload import _apply_bodies, _value_text
 from server.memory.app.search.request import _apply_top_k_ceiling
 from server.memory.app.search.scoring import rows_per_key
 from server.memory.app.search.telemetry import _schedule_exposure
 from server.memory.domain.context_block import cap_rows_per_key
-from server.memory.domain.excerpt import build_excerpt
+from server.memory.domain.excerpt import build_excerpt, query_snippet
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
 from server.memory.domain.provenance import fenced_class
 from server.memory.domain.query_intent import parse_query_intent
+from server.memory.domain.recall import query_tokens
 from server.memory.domain.search_sql import agent_filter_note, hard_tag_filter
 from server.memory.domain.search_types import SearchQuery
 from server.memory.domain.temporal_sql import served_statuses
@@ -810,6 +811,15 @@ async def search_at(
     for _, row in served:
         if row is not None:
             note_row(row)  # the revision this search served with its text
+    if input.snippet_chars is not None and input.bodies != "none":
+        terms = query_tokens(input.query)
+        for hit, row in served:
+            hit.content_excerpt = query_snippet(
+                hit.content_excerpt,
+                terms,
+                input.snippet_chars,
+                value=_value_text(row.value) if row is not None else None,
+            )
     _apply_bodies(hits, input)
     # A namespace with no shared copy to rank, or one the fence hides, misses none.
     cut, shared_cut = _cuts(ranked, hits, int(input.top_k), embed_failed)
