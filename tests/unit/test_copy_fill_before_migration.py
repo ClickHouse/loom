@@ -1,14 +1,14 @@
 """The fill of the migration from which a document chunk's vector is stored once, in its
 copy (`prechecks.copy_backfill_complete`). A namespace that holds chunk vectors of a model
 the copies are for, and has no `ready` copy of that model, has the copy rows its chunks
-lack copied inside ClickHouse, an access mirror's too and no derived shadow's, under the
-decision settings and with lines of progress; a dry run copies nothing and reports, against
-a store from before the copy too. The runner calls it before the file, in a dry run too.
-On clickhouse-local against the real tables, the copy holds one row per chunk row no
-erasure stamped that carries a vector, a retired version's too, in the fresh tier, with
-the chunk's columns and vector, and a second run copies nothing more. Under the Postgres authority it reads the
-`ready` rows there, on a connection and a loop of its own, since boot runs it on its
-event loop's thread."""
+lack copied inside ClickHouse, an access mirror's too and no derived shadow's, of the
+coded copy's width alone, under the decision settings and with lines of progress; a dry
+run copies nothing and reports, against a store from before the copy too. The runner
+calls it before the file, in a dry run too. On clickhouse-local against the real tables,
+the copy holds one row per chunk row no erasure stamped that carries a vector, a retired
+version's too, in the fresh tier, with the chunk's columns and vector, and a second run
+copies nothing more. Under the Postgres authority it reads the `ready` rows there, on a
+connection and a loop of its own, since boot runs it on its event loop's thread."""
 
 from __future__ import annotations
 
@@ -47,7 +47,7 @@ class _CH:
     """The statements the fill sends: the tables present, the `ready` copy rows, the
     models of the chunk vectors, for each model the namespaces whose live chunks hold one
     (`COPY_NAMESPACES`, which leaves out a derived shadow), the copy's codec, the chunk
-    vectors of another width than the codec's (`other`), and the fill's walk, whose
+    vectors of another width than the codec's, by namespace (`other`), and the fill's walk, whose
     namespaces hold one address each, whose statement copies `written` rows. Every read
     of the chunks and every statement of the walk sends `READS`."""
 
@@ -59,7 +59,7 @@ class _CH:
         tables: tuple[str, ...] = ("chunks", "chunk_ivf"),
         written: int = 2,
         codec: str = CODED,
-        other: tuple[tuple[str, int, int], ...] = (),
+        other: tuple[tuple[str, str, str, int, int], ...] = (),
     ) -> None:
         self.held = held
         self.ready = ready
@@ -81,6 +81,7 @@ class _CH:
         if "FROM system.tables" in sql:
             rows: list[tuple[Any, ...]] = [(t,) for t in self.tables if t in params["names"]]
         elif "JSONExtractString(detail, 'model')" in sql:
+            assert settings == READS
             rows = list(self.ready)
         elif sql == prechecks._COPY_CODEC:
             rows = [(self.codec,)]
@@ -187,7 +188,7 @@ def test_a_dry_run_before_the_copy_counts_every_model_of_the_chunks(
     run creates: no copy is `ready`, so it counts the namespaces of every model the chunks
     hold, and reads no `ready` row."""
     held = {"m-1": [("acme", "docs")], "m-2": [("beta", "notes")]}
-    ch = _CH(held, [], tables=("chunks",), other=(("m-1", 1536, 3),))
+    ch = _CH(held, [], tables=("chunks",), other=(("acme", "docs", "m-1", 1536, 3),))
     _fill(ch, dry=True, new_width=WIDTH)
     assert ch.models_asked == ["m-1", "m-2"] and ch.filled == []
     assert not any("JSONExtractString(detail, 'model')" in s for s in ch.sent)
@@ -204,14 +205,21 @@ def test_a_coded_copy_takes_vectors_of_its_width_and_counts_the_others(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """The codec refuses a vector of another width, which would fail the statement and
-    the boot: the walk takes the codec's width alone, and the run says how many of the
-    models it fills are left out, of each model and width."""
-    ch = _CH({"m-1": [("acme", "docs")], "m-2": [("acme", "notes")]}, [], other=(("m-1", 1536, 7),))
+    the boot: the walk takes the codec's width alone, and the run says how many vectors of
+    the namespaces it copies are left out, of each model and width."""
+    held = {"m-1": [("acme", "docs"), ("acme", "held")], "m-2": [("acme", "notes")]}
+    other = (
+        ("acme", "docs", "m-1", 1536, 4),
+        ("acme", "notes", "m-1", 1536, 3),  # no chunk of m-1 here is copied: not counted
+        ("acme", "held", "m-1", 1536, 5),  # a `ready` copy, which the run leaves as it is
+    )
+    ch = _CH(held, [("acme", "held", "m-1")], other=other)
     _fill(ch)
-    assert ch.widths == {WIDTH} and len(ch.filled) == 2
-    assert ch.other_asked == [{"models": ["m-1", "m-2"], "width": WIDTH}]
+    assert ch.widths == {WIDTH} and ch.filled == [("acme", "docs", "m-1")]
+    assert ch.other_asked == [{"models": ["m-1"], "width": WIDTH}]
     out = capsys.readouterr().out
-    assert "leaves out 7 chunk vectors of m-1, 1,536 wide: the copy's are 3,072 wide" in out
+    assert "leaves out 4 chunk vectors of m-1, 1,536 wide: the copy's are 3,072 wide" in out
+    assert out.count("leaves out") == 1
 
 
 def test_a_plain_copy_takes_every_width() -> None:
@@ -260,8 +268,9 @@ class _Runner:
 
 @pytest.mark.parametrize("dry", [True, False])
 @pytest.mark.parametrize("refuses", [True, False])
+@pytest.mark.parametrize("width", [None, 1024])
 def test_the_runner_fills_before_it_dry_runs_or_applies_the_file(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, dry: bool, refuses: bool
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, dry: bool, refuses: bool, width: int | None
 ) -> None:
     """The fill gets the run's dry flag and the width the run creates a vector table at,
     and runs before the file's statements; a fill that raises stops the run with the file
@@ -279,11 +288,12 @@ def test_the_runner_fills_before_it_dry_runs_or_applies_the_file(
     monkeypatch.setattr(migrate, "_codec_settings", lambda ch: vector_codec_ddl.NO_CODEC)
     monkeypatch.setattr(migrate, "_sync_settings_accepted", lambda ch: frozenset())
     monkeypatch.setattr(migrate, "_sync_level", lambda ch: 2)
+    monkeypatch.setattr(migrate, "_new_table_layout", lambda ch, codec: (width, "the layout"))
     f = tmp_path / "1999_filled.sql"
     f.write_text("CREATE TABLE IF NOT EXISTS loom.t (x UInt8) ENGINE = Memory;\n")
     rc = migrate._apply_pending(cast(Any, ch), [f], dry=dry, lease=None)
-    # The width the run creates a vector table at: plain, with no codec here.
-    assert called == [(dry, None, 0)] and rc == (1 if refuses else 0)
+    # The width the run creates a vector table at, None for plain.
+    assert called == [(dry, width, 0)] and rc == (1 if refuses else 0)
     assert bool(ch.commands) is (not refuses and not dry)
 
 
@@ -497,12 +507,12 @@ class _Counted(KeptClient):
 
 
 @local
-@pytest.mark.parametrize("addresses", [prechecks.FILL_ADDRESSES, 1])
+@pytest.mark.parametrize("rows", [prechecks.FILL_ROWS, 1])
 async def test_the_fill_copies_each_live_chunk_vector_the_copy_lacks_once(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
-    addresses: int,
+    rows: int,
 ) -> None:
     """Every chunk row no erasure stamped that carries a vector and has no copy row gets
     one, in the fresh tier with the chunk's key, identity, labels, hidden flag, stamps and
@@ -510,7 +520,7 @@ async def test_the_fill_copies_each_live_chunk_vector_the_copy_lacks_once(
     whose copy is `ready` get none, and a key held twice gets one. The run says how many
     it copied. A second run copies nothing more, and a walk of one address a statement
     copies the same rows."""
-    monkeypatch.setattr(prechecks, "FILL_ADDRESSES", addresses)
+    monkeypatch.setattr(prechecks, "FILL_ROWS", rows)
     ch = await _store(tmp_path, ready=True)
     runner = cast(Any, _Counted(tmp_path))
     _fill(runner)

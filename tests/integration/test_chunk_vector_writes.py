@@ -21,8 +21,8 @@ A defect these fail on: a clear of a mirror's or a shadow's vector, of a width, 
 partition twice or of two at once, a mutation sent with nothing left, a cleared column
 that still stores the vectors' bytes, a fill that reads ClickHouse's state under the
 Postgres authority, that cannot run beside a running loop, that leaves a pool of its
-short-lived loop behind, that copies a row twice, or that copies a `ready` namespace. In-process; skips
-without LOOM_CH_HOST.
+short-lived loop behind, that copies a row twice, or that copies a `ready` namespace.
+In-process; skips without LOOM_CH_HOST.
 """
 
 from __future__ import annotations

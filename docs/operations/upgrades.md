@@ -1273,15 +1273,15 @@ shadow's chunks alone. Every other document chunk's vector is in its coded copy,
 and the index and cluster builds read it.
 
 - **The upgrade.** Before it applies migration 441 (`441_chunk_vectors_in_copy.sql`),
-  the runner copies into `loom.chunk_ivf`, inside ClickHouse, ten thousand documents a
-  statement, the vectors of every namespace whose copy is not complete. From 1.4, whose
+  the runner copies into `loom.chunk_ivf`, inside ClickHouse, about twenty thousand chunk
+  rows a statement, the vectors of every namespace whose copy is not complete. From 1.4, whose
   releases keep no copy, that is every chunk vector no erasure stamped, a retired
   version's too. A coded copy takes vectors of its codec's width alone: the run leaves
   out a chunk vector of another width, an earlier model's that no search reads, and
   says how many. The first boot lasts about as long as ClickHouse takes to read
   `chunks.embedding` once and write it again: on a 32-core server shared with other
-  work, about 40 seconds per GiB this query reports, with the database
-  `LOOM_CH_DATABASE` sets in place of `<LOOM_CH_DATABASE>`:
+  work, at most about 40 seconds per GiB of 3,072-dimension vectors this query reports,
+  with the database `LOOM_CH_DATABASE` sets in place of `<LOOM_CH_DATABASE>`:
 
   ```sql
   SELECT formatReadableSize(sum(data_compressed_bytes)) FROM system.parts_columns
