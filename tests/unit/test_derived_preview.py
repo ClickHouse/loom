@@ -888,48 +888,49 @@ async def _finish_mirrored(
     return rows[NS]
 
 
-async def test_a_row_built_only_from_a_copy_is_recorded_mirrored_in_no_figure(
+async def test_a_row_built_only_from_a_copy_is_judged_on_the_copy_and_hidden_on_its_line(
     fake: Fake,
 ) -> None:
     """A shadow row whose label carries the copy, a document whose link names it and a
     shadow row an older version of which carried it, while its head's label carries no
-    item: each quotes the person's words there, but the confirmation judges a row against
-    its listed items alone, so each is recorded `mirrored`, per-item by the copy for the
-    export, and is listed and counted nowhere, whoever the copy's list admits. No per-item
-    check runs for them."""
+    item: each quotes the person's words there, which a confirmation that includes the
+    line erases, so each is judged on the copy as on a listed item. Per-item by the copy,
+    each is hidden and counted on the line for a requester the copy's list does not
+    admit, and listed for one it admits."""
     _carrying(fake, "notes/ship", 9, COPY)
     fake.page("wiki://acme/notes", f"Summary: {SAID}", COPY.source_uri, item_ns=MIRROR)
     older = fake.memo("notes/older", f"Decided: {SAID}", ns=SHADOW, label=5)
     fake.sets[SHADOW] = (*fake.sets[SHADOW], ShadowSet(5, ("eng#0",)))
     fake.older.append((older.key, 9))
-    for admitted in (set(), {COPY}):
-        fake.admitted = admitted
-        rows = await _finish_mirrored(fake, {COPY.source_uri: _hashes(SAID)})
-        assert _shown(rows) == ([], 0, 0) and rows.lines == {}
-        recorded = _recorded(rows)
-        assert len(recorded) == 3
-        for value in recorded.values():
-            assert (value["state"], value["basis"], value["path"]) == (
-                "mirrored",
-                "quotes",
-                "derived_from",
-            )
-            assert (value["per_item"], value["line"]) == (True, MIRROR)
-            assert value["sources"] == [[MIRROR, COPY.source_uri]]
-    assert fake.checks == []
+    hidden = await _finish_mirrored(fake, {COPY.source_uri: _hashes(SAID)})
+    assert _shown(hidden) == ([], 0, 0) and hidden.lines == {MIRROR: 3}
+    recorded = _recorded(hidden)
+    assert len(recorded) == 3
+    for value in recorded.values():
+        assert (value["state"], value["basis"], value["path"]) == (
+            "per_item",
+            "quotes",
+            "derived_from",
+        )
+        assert (value["per_item"], value["line"]) == (True, MIRROR)
+        assert value["sources"] == [[MIRROR, COPY.source_uri]]
+    assert fake.checks == [[COPY]]
+    fake.admitted = {COPY}
+    listed = await _finish_mirrored(fake, {COPY.source_uri: _hashes(SAID)})
+    assert len(listed.listed) == 3 and listed.lines == {}
+    assert {v["state"] for v in _recorded(listed).values()} == {"listed"}
 
 
 async def test_a_row_is_judged_against_the_copies_its_label_carries_alone(fake: Fake) -> None:
     """The page's other copy holds the words the row quotes, but its label carries only
-    the copy that does not: it holds nothing of the person, and is recorded `mirrored`
-    as a row built only from copies."""
+    the copy that does not: it holds nothing of the person, and is recorded `kept`."""
     _carrying(fake, "notes/ship", 9, OTHER_COPY)
     page = {COPY.source_uri: _hashes(SAID), OTHER_COPY.source_uri: _hashes(OTHER)}
     rows = await _finish_mirrored(fake, page)
     assert rows.listed == [] and rows.lines == {}
     [value] = _recorded(rows).values()
     assert (value["state"], value["basis"], value["sources"]) == (
-        speaker_derived.MIRRORED,
+        "kept",
         "",
         [[MIRROR, OTHER_COPY.source_uri]],
     )
@@ -961,27 +962,30 @@ async def test_a_row_built_from_a_listed_item_and_a_copy_is_per_item_by_the_copy
     ]
 
 
-async def test_a_row_quoting_only_a_copy_beside_a_listed_item_is_not_listed_as_quoting(
+async def test_a_row_quoting_only_a_copy_beside_a_listed_item_quotes_the_person(
     fake: Fake,
 ) -> None:
     """Built from a listed item whose words it does not quote and from a copy whose words
-    it does: the confirmation judges it on the listed item alone, so the preview records
-    it `kept`, with the copy's basis for the export, and lists it nowhere, even to a
-    requester the copy's list admits."""
+    it does: its basis counts the copy, so it is hidden and counted on the copy's line for
+    a requester the copy's list does not admit, and listed as quoting for one it admits."""
     fake.page("wiki://acme/notes", f"Summary: {SAID}", RETRO)
     fake.links.append(derived_rows.DocumentLink(WIKI, "wiki://acme/notes", MIRROR, COPY.source_uri))
+    rows = await _finish_mirrored(fake, {COPY.source_uri: _hashes(SAID)}, listed=[RETRO])
+    assert _shown(rows) == ([], 0, 0) and rows.lines == {MIRROR: 1}
+    [value] = _recorded(rows).values()
+    assert (value["state"], value["basis"]) == ("per_item", "quotes")
+    assert value["sources"] == [[MIRROR, COPY.source_uri], [NS, RETRO]]
     fake.admitted = {COPY}
     rows = await _finish_mirrored(fake, {COPY.source_uri: _hashes(SAID)}, listed=[RETRO])
-    assert _shown(rows) == ([], 0, 0) and rows.lines == {}
+    assert [(r.key, r.basis) for r in rows.listed] == [("wiki://acme/notes", "quotes")]
     [value] = _recorded(rows).values()
-    assert (value["state"], value["basis"]) == ("kept", "quotes")
-    assert value["sources"] == [[MIRROR, COPY.source_uri], [NS, RETRO]]
+    assert (value["state"], value["basis"]) == ("listed", "quotes")
 
 
 async def test_a_listed_row_is_recorded_with_the_basis_it_is_listed_with(fake: Fake) -> None:
-    """Naming the person beside a listed item whose words it does not quote, and quoting
-    a copy's: listed as naming, and recorded so, for the export to serve as listed."""
-    fake.page("wiki://acme/notes", f"Ana Ruiz: {SAID}", RETRO)
+    """Naming the person, and quoting neither a listed item's words nor a copy's: listed
+    as naming, and recorded so, for the export to serve as listed."""
+    fake.page("wiki://acme/notes", "Ana Ruiz owns the follow-up", RETRO)
     fake.links.append(derived_rows.DocumentLink(WIKI, "wiki://acme/notes", MIRROR, COPY.source_uri))
     fake.admitted = {COPY}
     rows = await _finish_mirrored(fake, {COPY.source_uri: _hashes(SAID)}, listed=[RETRO])
@@ -1059,7 +1063,7 @@ async def test_a_label_set_carrying_copies_on_two_pages_is_read_once_a_block(
         ORG, [finder], set(), in_reach=_org_reach, may_admin=_admin, lines=(MIRROR,)
     )
     [value] = _recorded(rows[NS]).values()
-    assert (value["state"], value["basis"]) == ("mirrored", "quotes")
+    assert (value["state"], value["basis"]) == ("per_item", "quotes")
     assert fake.labelled_asks == [[(SHADOW, 9)]]
 
 

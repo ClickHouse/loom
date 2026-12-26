@@ -59,6 +59,12 @@ PREVIEW_IDS = "preview_ids"
 PREVIEW_IDENTIFIED = "preview_identified"
 # The record's rows a saga copies before the namespace's marker.
 PREVIEW_ROWS = (PREVIEW_DOC, PREVIEW_RUNS, PREVIEW_DERIVED, PREVIEW_IDS)
+# The `state` of a `preview_doc` row filed under a mirror: one of the person's copies
+# behind a mirror line the preview matched, with its revision and, beside it, its
+# `preview_runs` row of the keyed runs of their words there. No marker covers the mirror
+# and no answer, hash or export reads them; a saga copies the run rows of the mirrors its
+# request includes, which its judgement of a row built from a copy reads.
+MIRROR_STATE = "mirror"
 # Beside the namespaces: one row (namespace and key '') with the person's hashes, the
 # namespaces the preview answered and each one's part of its hash, which a later call
 # adding rows reads; and one row per row the requester added from the identifier search,
@@ -477,6 +483,19 @@ async def preview_holds(
     return bool(found)
 
 
+async def preview_holds_copies(org: str, preview_id: str, *, ch: _CHClient | None = None) -> bool:
+    """Whether a preview record holds a row of one of the person's copies behind a mirror
+    line (a `preview_doc` row in state MIRROR_STATE), in any namespace: one statement."""
+    with sequential_reads():
+        found = await (ch or _default_client()).query_all(
+            f"SELECT 1 AS found FROM {TABLE} FINAL WHERE org = {{org:String}}"
+            " AND erasure_id = {id:UUID} AND kind = {kind:String}"
+            " AND JSONExtractString(value, 'state') = {state:String} LIMIT 1",
+            {"org": org, "id": preview_id, "kind": PREVIEW_DOC, "state": MIRROR_STATE},
+        )
+    return bool(found)
+
+
 def _younger(marker: str, age: timedelta) -> bool:
     """Whether a marker's record was written less than `age` ago; a marker with no
     readable stamp was not."""
@@ -590,11 +609,12 @@ async def preview_keys(
     keys: Sequence[str],
     *,
     except_states: Collection[str] = (),
+    flag: str = "",
     ch: _CHClient | None = None,
 ) -> set[str]:
     """Of `keys`, those a preview record holds as `kind` in any namespace, with
-    `except_states` in a row whose value's `state` is none of them, read a form field's
-    worth of keys at a time."""
+    `except_states` in a row whose value's `state` is none of them and with `flag` in one
+    whose value sets that key true, read a form field's worth of keys at a time."""
     if not keys:
         return set()
     params: dict[str, Any] = {"org": org, "id": preview_id, "kind": kind, "keys": sorted(set(keys))}
@@ -602,6 +622,9 @@ async def preview_keys(
     if except_states:
         other = " AND JSONExtractString(value, 'state') NOT IN {states:Array(String)}"
         params["states"] = sorted(except_states)
+    if flag:
+        other += " AND JSONExtractBool(value, {flag:String})"
+        params["flag"] = flag
     with sequential_reads():
         found = await query_all_sliced(
             ch or _default_client(),
@@ -683,6 +706,7 @@ async def read_preview(
 
 __all__ = [
     "KINDS",
+    "MIRROR_STATE",
     "OUTSIDE",
     "PREVIEW_ADDED",
     "PREVIEW_CONFIRMABLE",
@@ -716,6 +740,7 @@ __all__ = [
     "page",
     "preview_holders",
     "preview_holds",
+    "preview_holds_copies",
     "preview_keys",
     "preview_marker",
     "preview_markers",

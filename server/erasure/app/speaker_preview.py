@@ -24,8 +24,9 @@ decision keys, never text, and the hash of each upstream id S10 found. A confirm
 reads the record, so its request carries only the admin's edits. Once every block has
 ended, each also lists the documents, memories and shadow rows built from its listed
 documents that quote or name the person (`speaker_derived`), and the record holds every
-one found, with the rows built from the person's copies behind its mirror lines
-(`_mirrored`). The audit row holds hashed identifiers. One deadline bounds the whole
+one found, with the rows built from the person's copies behind its mirror lines and
+those copies themselves, under their mirrors (`_mirrored`). The audit row holds hashed
+identifiers. One deadline bounds the whole
 call: the upstream lookups take at most LOOKUP_S of it, no namespace block starts after
 it, and a namespace not searched is answered in `unchecked_namespaces`, never dropped.
 Blocks run PREVIEW_CONCURRENCY at a time, each over pages of PAGE documents. A block holds
@@ -1909,35 +1910,50 @@ async def _mirrored(
 ) -> None:
     """The rows built from the person's copies behind a block's mirror `lines`: the live
     copies there whose turn map names them (S1, at most MAX_PREVIEW_DOCUMENTS a mirror),
-    searched only once every live process checks such a row by its copies
-    (`PERSON_PER_ITEM_MIGRATION`), since an export on a build before it would serve the
-    row to any admin of its namespace. A page at a time, each matching copy goes to the
-    block's `finder` with the run hashes of their words there, which judges the documents
-    built from it; then the shadow rows whose label carries a matching copy are found once
-    (`mirrored_items`), and the copies they carry are read again, a page at a time, to judge
-    them. Nothing of a copy is answered, and no record row is filed under a mirror's name:
-    a copy's address is recorded only among a derived row's sources, which no answer or
-    export serves. A line reads the same whatever its mirror holds, and only a requester
-    who sees its count is told the copies were cut. A copy this search does not match goes
+    searched only once every live process records and erases such copies
+    (`PERSON_PER_ITEM_MIGRATION`), since a build before it would keep, or export to any
+    admin of its namespace, a row built from them. A page at a time, each matching copy is
+    recorded under its mirror (`_copy_record`), so the confirmation judges a row built
+    from it against the words read here, and goes to the block's `finder` with the run
+    hashes of their words there, which judges the documents built from it; then the shadow
+    rows whose label carries a matching copy are found once (`mirrored_items`), and the
+    copies they carry are read again, a page at a time, to judge them. Nothing of a copy is
+    answered: a line reads the same whatever its mirror holds, and only a requester who
+    sees its count is told the copies were cut. A copy this search does not match goes
     with its line all the same (`_copies_found`), and a document linked to a mirror whose
     copies it cut is hidden (`speaker_derived.finish_blocks`)."""
     if not lines or not await machines.fleet_at_cached(PERSON_PER_ITEM_MIGRATION):
         return
-    keys = person.speaker_keys()
+    org, keys = ctx.input.org, person.speaker_keys()
     matched: list[tuple[str, str]] = []
     for line in lines:
-        uris = await docs.candidate_uris(
-            ctx.input.org, line.code, keys, limit=MAX_PREVIEW_DOCUMENTS + 1
-        )
+        uris = await docs.candidate_uris(org, line.code, keys, limit=MAX_PREVIEW_DOCUMENTS + 1)
         if len(uris) > MAX_PREVIEW_DOCUMENTS:
             finder.cut.add(line.code)
-        async for hashes in _copy_runs(ctx, person, line.code, uris[:MAX_PREVIEW_DOCUMENTS]):
+        async for page in _copies_naming(ctx, person, line.code, uris[:MAX_PREVIEW_DOCUMENTS]):
+            hashes = {uri: _said_runs(org, d, m) for uri, d, m in page}
+            await ctx.record.add(
+                [row for uri, d, _m in page for row in _copy_record(line.code, d, hashes[uri])]
+            )
             await finder.mirrored_documents(line.code, hashes)
             matched += [(line.code, uri) for uri in hashes]
     carried = await finder.mirrored_items(matched)
     for code, of_mirror in groupby(carried, key=lambda item: item[0]):
-        async for hashes in _copy_runs(ctx, person, code, [uri for _c, uri in of_mirror]):
-            await finder.mirrored_shadows(code, hashes)
+        async for page in _copies_naming(ctx, person, code, [uri for _c, uri in of_mirror]):
+            await finder.mirrored_shadows(code, {uri: _said_runs(org, d, m) for uri, d, m in page})
+
+
+def _copy_record(mirror: str, d: docs.LoadedDoc, runs: frozenset[str]) -> list[Item]:
+    """The record's rows of one of the person's copies the search matched, under its
+    mirror: a `preview_doc` row in state MIRROR_STATE with its revision, and a
+    `preview_runs` row with the keyed runs of their words there when it holds any."""
+    value = {"state": speaker_items.MIRROR_STATE, "rev": d.row.revision}
+    rows: list[Item] = [(speaker_items.PREVIEW_DOC, mirror, d.source_uri, dumps(value))]
+    if runs:
+        rows.append(
+            (speaker_items.PREVIEW_RUNS, mirror, d.source_uri, dumps({"runs": sorted(runs)}))
+        )
+    return rows
 
 
 async def _copies_naming(
@@ -1954,19 +1970,12 @@ async def _copies_naming(
         ]
 
 
-async def _copy_runs(
-    ctx: _Ctx, person: sm.ClearPerson, mirror: str, uris: Sequence[str]
-) -> AsyncIterator[dict[str, frozenset[str]]]:
-    """A page (PAGE) of `uris` in `mirror` at a time: each live copy whose turn map names
-    the person (`_copies_naming`), with the keyed run hashes of their words there."""
-    org = ctx.input.org
-    async for page in _copies_naming(ctx, person, mirror, uris):
-        hashes: dict[str, frozenset[str]] = {}
-        for uri, d, m in page:
-            mine = set(m.turn_ids)
-            said = [sm.turn_body(d.text, t) for t in d.turn_map.turns if t.turn_id in mine]
-            hashes[uri] = sm.text_run_hashes(org, said)
-        yield hashes
+def _said_runs(org: str, d: docs.LoadedDoc, m: sm.DocMatch) -> frozenset[str]:
+    """The keyed run hashes of the person's words in a copy (`m`, their match there)."""
+    mine = set(m.turn_ids)
+    return sm.text_run_hashes(
+        org, [sm.turn_body(d.text, t) for t in d.turn_map.turns if t.turn_id in mine]
+    )
 
 
 # ============================================================

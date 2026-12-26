@@ -264,10 +264,11 @@ async def require_derived_rollout(input: ErasureRequestInput) -> None:
 
 async def require_per_item_rollout(input: ErasureRequestInput) -> None:
     """A preview record holding a per-item derived row (one stored in a mirror, whose label
-    carries items, or built from a copy behind a mirror line) waits until every replica
-    tells such rows apart (`PERSON_PER_ITEM_MIGRATION`): a build before it would count the
-    row in the receipt's derived figures and record it outside its reach for any admin to
-    list."""
+    carries items, or built from a copy behind a mirror line), or one of the person's
+    copies behind a mirror line (a `mirror` row), waits until every replica tells such
+    rows apart and erases those copies as sources (`PERSON_PER_ITEM_MIGRATION`): a build
+    before it would count the row in the receipt's derived figures, record it outside its
+    reach for any admin to list, and keep a row built from a copy its request includes."""
     await _require_preview_rollout(input, PERSON_PER_ITEM_MIGRATION, speaker_derived.holds_per_item)
 
 

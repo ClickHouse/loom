@@ -1,9 +1,11 @@
-"""The preview record's key read (`speaker_items.preview_keys`), run as real SQL on
-clickhouse-local: the keys a record holds as a kind in any namespace, and with states
-left out, none recorded in one of them.
+"""The preview record's key read (`speaker_items.preview_keys`) and its read of the
+person's copies (`preview_holds_copies`), run as real SQL on clickhouse-local: the keys a
+record holds as a kind in any namespace, with states left out none recorded in one of
+them, and with a flag only those whose value sets it; and whether a record holds a copy.
 
-A defect these fail on: a key of another kind or another record answered, or a key
-recorded in a state left out answered."""
+A defect these fail on: a key of another kind or another record answered, a key recorded
+in a state left out or without the flag answered, or a copy of another record, or a row
+of another kind in the copies' state, found."""
 
 from __future__ import annotations
 
@@ -21,28 +23,31 @@ PREVIEW = "6b0b2f4e-8a51-4f0e-9c3d-2e7a1b5c9d40"
 OTHER = "0d4e9a77-35c2-4b1f-8e60-7f2c1a9b3e58"
 
 
-def _row(preview: str, kind: str, ns: str, key: str, state: str) -> str:
-    value = speaker_items.dumps({"kind": "document", "state": state})
+def _row(preview: str, kind: str, ns: str, key: str, state: str, **extra: object) -> str:
+    value = speaker_items.dumps({"kind": "document", "state": state, **extra})
     return f"('{ORG}', '{preview}', '{kind}', '{ns}', '{key}', '{value}', now(), 1)"
 
 
-async def test_the_keys_a_record_holds_leave_out_the_states_asked(tmp_path: Path) -> None:
-    derived = speaker_items.PREVIEW_DERIVED
-    ch = KeptCH(
+def _record(tmp_path: Path, *rows: str) -> KeptCH:
+    return KeptCH(
         tmp_path,
         ddl("speaker_erasure_items"),
         "INSERT INTO loom.speaker_erasure_items"
         " (org, erasure_id, kind, namespace, key, value, requested_at, version) VALUES "
-        + ", ".join(
-            [
-                _row(PREVIEW, derived, "eng", "kept", "kept"),
-                _row(PREVIEW, derived, "eng", "copies", "mirrored"),
-                _row(PREVIEW, derived, "eng", "hidden", "per_item"),
-                _row(PREVIEW, derived, "ops", "listed", "listed"),
-                _row(PREVIEW, speaker_items.PREVIEW_DOC, "eng", "item", "listed"),
-                _row(OTHER, derived, "eng", "elsewhere", "kept"),
-            ]
-        ),
+        + ", ".join(rows),
+    )
+
+
+async def test_the_keys_a_record_holds_leave_out_the_states_asked(tmp_path: Path) -> None:
+    derived = speaker_items.PREVIEW_DERIVED
+    ch = _record(
+        tmp_path,
+        _row(PREVIEW, derived, "eng", "kept", "kept"),
+        _row(PREVIEW, derived, "eng", "copies", "mirrored"),
+        _row(PREVIEW, derived, "eng", "hidden", "per_item"),
+        _row(PREVIEW, derived, "ops", "listed", "listed"),
+        _row(PREVIEW, speaker_items.PREVIEW_DOC, "eng", "item", "listed"),
+        _row(OTHER, derived, "eng", "elsewhere", "kept"),
     )
     keys = ["kept", "copies", "hidden", "listed", "item", "elsewhere", "absent"]
     found = await speaker_items.preview_keys(ORG, PREVIEW, derived, keys, ch=ch)  # type: ignore[arg-type]
@@ -65,3 +70,31 @@ async def test_the_keys_a_record_holds_leave_out_the_states_asked(tmp_path: Path
         ch=ch,  # type: ignore[arg-type]
     )
     assert one == {"kept", "hidden", "listed"}
+
+
+async def test_the_keys_a_record_holds_with_a_flag_set(tmp_path: Path) -> None:
+    derived = speaker_items.PREVIEW_DERIVED
+    ch = _record(
+        tmp_path,
+        _row(PREVIEW, derived, "eng", "hidden", "per_item", per_item=True),
+        _row(PREVIEW, derived, "eng", "shown", "listed", per_item=True),
+        _row(PREVIEW, derived, "eng", "plain", "listed"),
+        _row(PREVIEW, derived, "eng", "unset", "listed", per_item=False),
+        _row(OTHER, derived, "eng", "elsewhere", "listed", per_item=True),
+    )
+    keys = ["hidden", "shown", "plain", "unset", "elsewhere"]
+    found = await speaker_items.preview_keys(ORG, PREVIEW, derived, keys, flag="per_item", ch=ch)  # type: ignore[arg-type]
+    assert found == {"hidden", "shown"}
+
+
+async def test_a_record_holds_a_copy_by_its_state_on_a_document_row(tmp_path: Path) -> None:
+    mirror = "acl-0123456789abcdef01234567"
+    state = speaker_items.MIRROR_STATE
+    ch = _record(
+        tmp_path,
+        _row(PREVIEW, speaker_items.PREVIEW_DOC, "eng", "item", "listed"),
+        _row(PREVIEW, speaker_items.PREVIEW_DERIVED, "eng", "row", state),
+        _row(OTHER, speaker_items.PREVIEW_DOC, mirror, "drive://acme/copy", state),
+    )
+    assert not await speaker_items.preview_holds_copies(ORG, PREVIEW, ch=ch)  # type: ignore[arg-type]
+    assert await speaker_items.preview_holds_copies(ORG, OTHER, ch=ch)  # type: ignore[arg-type]

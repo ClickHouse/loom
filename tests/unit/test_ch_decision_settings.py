@@ -933,6 +933,13 @@ async def _speaker_derived_gate(client: _SettingsRecorder) -> None:
     assert not await speaker_derived.holds_derived("acme", sw.PREVIEW_ID, ["docs"])
 
 
+async def _speaker_per_item_gate(client: _SettingsRecorder) -> None:
+    """The confirmation gate's reads of whether a preview record holds a per-item derived
+    row or a copy of the person's behind a mirror line: a short answer lets a replica that
+    keeps a row built from a copy run the saga."""
+    assert not await speaker_derived.holds_per_item("acme", sw.PREVIEW_ID, ["docs"])
+
+
 async def _speaker_added_step(client: _SettingsRecorder) -> None:
     """`speaker.added` over a kept memory and document its requester added from the
     identifier search: the saga's copy of the record and the outcomes recorded, the
@@ -2005,6 +2012,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "speaker derived step": _speaker_derived_step,
     "speaker outside judgement": _speaker_outside_judgement,
     "speaker derived gate": _speaker_derived_gate,
+    "speaker per-item gate": _speaker_per_item_gate,
     "speaker derived release runners": _speaker_derived_release,
     "speaker added step": _speaker_added_step,
     "hold release residue": _hold_release_residue,

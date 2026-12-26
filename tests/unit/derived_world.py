@@ -396,6 +396,14 @@ class DerivedWorld:
                 for (the_id, k, n, _key), raw in d.world.item_store.items()
             )
 
+        async def preview_holds_copies(org: str, preview_id: str, **kw: Any) -> bool:
+            d.calls.append("preview_holds_copies")
+            return any(
+                (the_id, k) == (preview_id, speaker_items.PREVIEW_DOC)
+                and value(raw).get("state") == speaker_items.MIRROR_STATE
+                for (the_id, k, _n, _key), raw in d.world.item_store.items()
+            )
+
         async def drop_caches(org: str, namespaces: Any) -> None:
             d.calls.append("drop_caches")
             d.dropped.append(set(namespaces))
@@ -420,6 +428,7 @@ class DerivedWorld:
         monkeypatch.setattr(derived_rows, "erased_left", erased_left)
         monkeypatch.setattr(derived_rows, "versions_left", versions_left)
         monkeypatch.setattr(speaker_items, "preview_holds", preview_holds)
+        monkeypatch.setattr(speaker_items, "preview_holds_copies", preview_holds_copies)
         monkeypatch.setattr(derived_erasure, "tombstone", tombstone)
         monkeypatch.setattr(derived_erasure, "redact", redact)
         monkeypatch.setattr(legal_holds, "held_documents", held_documents)

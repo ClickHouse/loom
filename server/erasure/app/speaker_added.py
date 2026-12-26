@@ -529,9 +529,10 @@ class Resolver:
 async def _covering(org: str, preview_id: str, keys: Sequence[str]) -> set[str]:
     """Of `keys`, those the preview recorded as a derived row or a decision, except in a
     state of `speaker_derived.NOT_COVERING`: a row the per-item check hides, whose cover
-    would tell the requester it was recorded, or one built only from the person's copies
-    behind a mirror line, which every confirmation keeps. An added row of such a key reads
-    as one the preview never recorded."""
+    would tell the requester it was recorded, or one an earlier build recorded `mirrored`
+    with no such check. An added row of such a key reads as one the preview never
+    recorded. A row built from the person's copies behind a mirror line covers one as any
+    other: the confirmation judges it with its copies when it includes their line."""
     return await speaker_items.preview_keys(
         org,
         preview_id,
@@ -874,6 +875,29 @@ async def exported(
         out.append(row)
     order = {(ns, key): i for i, (ns, key, _v) in enumerate(shown)}
     return sorted(out, key=lambda r: order[(r["namespace"], r["key"])])
+
+
+async def per_item_rows(org: str, preview_id: str, rows: Sequence[Row]) -> set[tuple[str, str]]:
+    """(namespace, key) of those of the recorded added rows `rows` the preview recorded as a
+    per-item derived row (`speaker_derived.PER_ITEM_MARK`), in any state: one built from
+    the person's copies behind a mirror line, which an export that admits no per-item row
+    leaves out. An added row is never stored in a mirror or a shadow (`_reads`). One read
+    of the record a form field's worth of keys."""
+    keys: dict[str, tuple[str, str]] = {}
+    for ns, key, v in rows:
+        if v.get("kind") == "document":
+            keys[derived_rows.document_key(ns, key)] = (ns, key)
+        elif len(mkey := v.get("mkey") or ()) == 4:
+            at = cast(MemoryKey, (ns, *(str(part) for part in mkey)))
+            keys.update((k, (ns, key)) for k in _derived_keys(at))
+    found = await speaker_items.preview_keys(
+        org,
+        preview_id,
+        speaker_items.PREVIEW_DERIVED,
+        list(keys),
+        flag=speaker_derived.PER_ITEM_MARK,
+    )
+    return {keys[k] for k in found}
 
 
 def _exported_row(
@@ -1710,6 +1734,7 @@ __all__ = [
     "may_erase_outside",
     "next_call",
     "note_unchecked",
+    "per_item_rows",
     "person_record",
     "plan",
     "release_below",

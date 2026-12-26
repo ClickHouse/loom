@@ -984,16 +984,16 @@ async def test_a_first_call_labels_its_added_rows_after_its_own_rows_are_written
         (speaker_derived.MIRRORED, "erased_whole"),
     ],
 )
-async def test_a_row_hidden_or_built_only_from_copies_covers_no_added_row(
+async def test_a_row_the_per_item_check_hides_covers_no_added_row(
     world: World, state: str, label: str
 ) -> None:
     """A document of a namespace the requester reads, which the preview recorded as a
-    derived row the per-item check hides (per-item only through a copy among its sources)
-    or as one built only from the person's copies behind a mirror line, covers no added
-    row of its key: the key is labelled as one the preview never recorded, so the label
-    tells nothing of the hidden row, and `speaker.added` erases it whole. A recorded row
-    the requester is shown or the confirmation keeps on its listed sources still covers
-    it."""
+    derived row the per-item check hides (per-item only through a copy among its sources),
+    or which an earlier build recorded `mirrored` with no such check, covers no added row
+    of its key: the key is labelled as one the preview never recorded, so the label tells
+    nothing of the hidden row, and `speaker.added` erases it whole. A recorded row the
+    requester is shown, one built from copies included, or one the confirmation keeps
+    still covers it."""
     sheet = "drive://eng/sheet"
     unrecorded = await speaker_preview.speaker_preview(
         _input(added_rows=[AddedRowsPage(namespace=NS, documents=[sheet])]), caller=None

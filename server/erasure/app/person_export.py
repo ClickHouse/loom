@@ -24,6 +24,13 @@ exported, as the requester reads it now:
   `speaker_added.exported` reads them; a row the preview's selection covers is an item
   already.
 
+A request's `include_per_item` (`per_item_scope`, as any read takes it) decides the
+per-item rows of the last three sections: true, or none sent, serves those the checks
+above admit; false or "own" serves none, the requester's own writes included (the export
+reads no row's writer), as if the record held none: the sections read under a `none`
+ceiling (`label_scope.per_item_ceiling`), and an added row the preview recorded as a
+per-item derived row is left out too.
+
 Each section walks the record in (namespace, key) order (`_walk`). A page holds
 `section_limit` served rows, or ends at the row whose text passes the export's byte
 budget (`erasure_export_conversation_max_bytes`); a recorded row that serves nothing (left
@@ -43,7 +50,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
-from contextlib import aclosing
+from contextlib import aclosing, nullcontext
 from dataclasses import dataclass, replace
 from functools import partial
 from itertools import groupby
@@ -51,10 +58,11 @@ from typing import Any, Final, cast
 
 from server.auth import aliases, authz, namespace_labels
 from server.auth.jwt import AuthInfo
-from server.core import label_scope, pg
+from server.core import label_scope, per_item_scope, pg
 from server.core.errors import PreconditionFailedError, ValidationError
 from server.core.label_scope import ItemRef
 from server.core.naming import is_mirror_name, is_shadow, shadow_of, target_of
+from server.core.per_item_scope import Rows
 from server.erasure.api.erasure import ExportMatchedId, ExportPersonScope
 from server.erasure.app import speaker_added, speaker_preview
 from server.erasure.domain import per_item_rows
@@ -249,18 +257,19 @@ async def page(p: Person, section: str, after: Mapping[str, Any] | None, limit: 
     """One page of a person section from `after` (None: its first): its rows, and the
     position of the next page (None on the last)."""
     position = None if after is None else (str(after["ns"]), str(after["key"]))
-    read: Callable[[Position, int], Awaitable[Sequence[Recorded]]]
-    serve: Callable[[Sequence[Recorded]], Served]
     if section == "items":
-        read, serve = partial(_record_rows, p, speaker_items.PREVIEW_DOC), partial(_items, p)
-    elif section == "added_rows":
-        read = partial(speaker_added.recorded_page, p.org, p.preview_id)
-        serve = partial(_added, p)
-    else:
+        read = partial(_record_rows, p, speaker_items.PREVIEW_DOC)
+        return await _walk(read, partial(_items, p), position, limit)
+    # A request whose `include_per_item` admits no per-item row (false, or "own": the
+    # export reads no row's writer) reads every other section under a `none` ceiling.
+    per_item = per_item_scope.current().rows is Rows.ADMITTED
+    with nullcontext() if per_item else label_scope.per_item_ceiling(Rows.NONE):
+        if section == "added_rows":
+            read = partial(speaker_added.recorded_page, p.org, p.preview_id)
+            return await _walk(read, partial(_added, p), position, limit)
         read = partial(_record_rows, p, speaker_items.PREVIEW_DERIVED)
         serve = partial(_derived, p, section, _admin_check(p), _Shadows(p.org))
         return await _walk(read, serve, position, limit, look_ahead=True)
-    return await _walk(read, serve, position, limit)
 
 
 async def _walk(
@@ -584,13 +593,17 @@ class _Shadows:
 
 async def _added(p: Person, batch: Sequence[Recorded]) -> Served:
     """The batch's added rows the request keeps, as `speaker_added.exported` reads them
-    `speaker_added.PAGE` at a time."""
+    `speaker_added.PAGE` at a time. Under a `none` ceiling, also none the preview recorded
+    as a per-item derived row (`speaker_added.per_item_rows`)."""
     left = set(p.scope.added_left_out)
     kept = [
         (i, r)
         for i, r in enumerate(batch)
         if f"{r[0]}/{r[1]}" not in left and r[2].get("label") != _COVERED
     ]
+    if kept and not label_scope.lets_in_per_item():
+        per_item = await speaker_added.per_item_rows(p.org, p.preview_id, [r for _i, r in kept])
+        kept = [(i, r) for i, r in kept if (r[0], r[1]) not in per_item]
     for start in range(0, len(kept), speaker_added.PAGE):
         chunk = kept[start : start + speaker_added.PAGE]
         at = {(ns, key): i for i, (ns, key, _v) in chunk}
