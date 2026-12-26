@@ -2621,9 +2621,10 @@ the hooks redact before sending are in [data handling](#data-handling).
 
 Where a prompt gets code pointers ([`prompt_pack`](#what-a-prompt-gets)), one that reads
 as a bug report (twelve words or more, or the vocabulary of a failure) is searched with
-`rerank: "builtin:pick"`: on a server that names a pick model, one call of it reads the
-prompt against one line for each of the first 100 ranked units, puts the definitions it
-would change first and says one word for how sure it is
+`rerank: "builtin:pick"`, except under `LOOM_PROMPT_PLAN=compact`: on a server that
+names a pick model, one call of it reads the prompt against one line for each of the
+first 100 ranked units, puts the definitions it would change first and says one word for
+how sure it is
 ([how the pick ranks](../../architecture/code-index-architecture.md#query-patterns)).
 The hook reads that word, `pick_confidence`:
 
@@ -2677,25 +2678,23 @@ sentence of at most 600 characters, the most the server serves, and drops a long
   `LOOM_CODE_SEARCH_PICK_MODEL` to the provider's smallest model. A server without it
   makes no pick and says no word, and a bug report gets the pointers any other prompt
   would, in the search's own time. The plugin has no option for the pick.
-- **A bug report's bound is 6 s.** It is `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` on
-  every server, where other prompts have 2.5 s. A bug report here is a prompt the hook
+- **A bug report's bound is 6 s.** It is `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` on every
+  server, where other prompts have 2.5 s. A bug report here is a prompt the hook
   searches for: a named question asks for no pick and keeps
   `LOOM_PROMPT_PACK_TIMEOUT_MS`, whatever it reads as, and so does every prompt under
-  `LOOM_PROMPT_PLAN=compact`. With a pick model the prompt waits two
-  to three seconds more for the model call, and the server pays for about 7,000 input
-  tokens. The cause sentence after a `high` pick is a second call inside the same
-  bound: the prompt waits for that call too, which reads at most 6,000 characters of
-  the request and 9,000 of code and answers in at most 150 tokens. The server starts
-  it only with 2.6 s of its deadline left after the
-  pick, which with this bound is a repository lookup, a search and a pick that ended
-  within about 3.1 s;
-  otherwise the pointers come without the sentence. An install that wants it more
-  often raises this variable. `LOOM_PROMPT_PACK_TIMEOUT_MS` does not bound a bug
-  report: an install that
-  set it lower to keep prompts quick, or higher for a slow link, sets this variable
-  too. Set under about 2.9 s plus what the repository lookup and the search take, it
-  leaves no time for a pick: the server starts one only with 2.6 s of its deadline
-  left, and the bug report then gets the ranking with no word.
+  `LOOM_PROMPT_PLAN=compact`. With a pick model the prompt waits two to three seconds
+  more for the model call, and the server pays for about 7,000 input tokens. The cause
+  sentence after a `high` pick is a second call inside the same bound: the prompt
+  waits for that call too, which reads at most 6,000 characters of the request and
+  9,000 of code and answers in at most 150 tokens. The server starts it only with
+  2.6 s of its deadline left after the pick, which with this bound is a repository
+  lookup, a search and a pick that ended within about 3.1 s; otherwise the pointers
+  come without the sentence. An install that wants it more often raises this variable.
+  `LOOM_PROMPT_PACK_TIMEOUT_MS` does not bound a bug report: an install that set it
+  lower to keep prompts quick, or higher for a slow link, sets this variable too. Set
+  under about 2.9 s plus what the repository lookup and the search take, it leaves no
+  time for a pick: the server starts one only with 2.6 s of its deadline left, and the
+  bug report then gets the ranking with no word.
 - **A slow repository lookup can pass the bound.** The prompt waits no longer than its
   bound where the repository lookup is cached. A lookup that is asked gives each of its
   requests 500 ms at least, whatever is left of the bound, so on a slow server the hook

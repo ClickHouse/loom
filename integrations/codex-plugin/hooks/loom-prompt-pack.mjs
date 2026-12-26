@@ -50,8 +50,8 @@
 // is said about tests, and nothing where LOOM_TEST_GATE says off or block:
 // the line is the test gate's.
 //
-// A search whose query reads as a bug report (twelve words or more, or a word
-// such as `error` or `crash`) asks the server's pick model
+// Outside compact mode a search whose query reads as a bug report (twelve words
+// or more, or a word such as `error` or `crash`) asks the server's pick model
 // (LOOM_CODE_SEARCH_PICK_MODEL) to choose the pointers. It carries what is left
 // of the prompt's bound, less 300 ms and 60,000 ms at most, as the server's
 // deadline, so a pick that would run late is skipped or cut and the ranking
