@@ -356,7 +356,7 @@ export function StewardshipPanel() {
   const narrowed = mine || problemsOnly || states.length > 0;
   const filtered = narrowed || owner !== null;
   const refreshing = answered !== asked;
-  const groups = narrowed || list.truncated || refreshing ? undefined : reviewGroups(available);
+  const groups = { known: reviewGroups(available), complete: !narrowed && !list.truncated && !refreshing };
   const owners = new Set(available.map((item) => item.steward ?? ""));
   if (owner !== null) owners.add(owner);
   // A filter or a cut list may hide the item: only the whole list says that it is gone.

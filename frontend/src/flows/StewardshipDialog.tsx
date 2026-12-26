@@ -25,6 +25,7 @@ import {
   stateLabel,
   stewardName,
   reviewWriter,
+  type ReviewGroups,
   targetName,
 } from "../lib/stewardship";
 import { useOpReason } from "../lib/useOpReason";
@@ -55,7 +56,7 @@ export function StewardshipDialog({
 }: {
   org: string;
   namespace: string;
-  groups?: ReadonlyMap<string, boolean>;
+  groups?: ReviewGroups;
   target: StewardTarget;
   onClose: () => void;
   onChanged?: () => void;

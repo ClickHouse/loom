@@ -2,7 +2,7 @@ import { useId, useLayoutEffect, useState, type KeyboardEvent } from "react";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import { Icon } from "@clickhouse/click-ui/Icon";
 import { listStewardship } from "../api/stewardship";
-import { reviewGroups, STEWARDSHIP_LIMIT } from "../lib/stewardship";
+import { reviewGroups, type ReviewGroups, STEWARDSHIP_LIMIT } from "../lib/stewardship";
 import { queueReadSignal } from "../views/admin/queueReadSignal";
 import { fieldError } from "../components/ui/fieldError";
 import { allGrants } from "../lib/grantPages";
@@ -29,7 +29,7 @@ export function OwnerPicker({
   org: string;
   namespace: string;
   allowGroup: boolean;
-  groups?: ReadonlyMap<string, boolean>;
+  groups?: ReviewGroups;
   inactiveGroup?: string;
   value: string;
   error: string | null;
@@ -75,10 +75,11 @@ export function OwnerPicker({
     },
     [org, namespace, me],
   );
-  // The item dialog also opens outside the queue. Ask only once the field opens.
+  // A filtered register can already name some groups. Look for the rest on focus.
+  const complete = groups?.complete === true;
   useAbortableEffect(
     async (signal, live) => {
-      if (!allowGroup || !requested || groups || assigned) return;
+      if (!allowGroup || !requested || complete || assigned) return;
       try {
         const list = await listStewardship(
           { org, namespace },
@@ -96,12 +97,16 @@ export function OwnerPicker({
         if (live()) setAssigned(new Map());
       }
     },
-    [allowGroup, requested, !!groups, assigned, org, namespace],
+    [allowGroup, requested, complete, assigned, org, namespace],
   );
   const choices = [...people];
   if (allowGroup) {
     const known = new Map(granted.map((id) => [id, true]));
-    for (const [id, active] of groups ?? assigned ?? []) known.set(id, active);
+    for (const [id, active] of groups?.known ?? []) known.set(id, active);
+    if (!complete && assigned) {
+      // A grant alone does not mean a synced group still has members.
+      for (const [id, active] of assigned) known.set(id, active && known.get(id) !== false);
+    }
     // The item read can find an inactive team still present in the list or grants.
     if (inactiveGroup) known.delete(inactiveGroup);
     for (const subject of [...known.keys()].sort()) {

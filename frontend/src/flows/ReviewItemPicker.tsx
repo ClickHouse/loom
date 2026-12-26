@@ -15,7 +15,7 @@ import { Modal, ModalFooter } from "../components/ui/Modal";
 import { parseChTime } from "../lib/chTime";
 import { errorLine } from "../lib/errorWords";
 import { previewValue } from "../lib/format";
-import { memoryReviewIssue, targetName } from "../lib/stewardship";
+import { memoryReviewIssue, type ReviewGroups, targetName } from "../lib/stewardship";
 import { useLastPageFocus } from "../lib/useLastPageFocus";
 import { openButtonRows, useRowNav } from "../lib/useRowNav";
 import { queueReadSignal } from "../views/admin/queueReadSignal";
@@ -154,7 +154,7 @@ export function ReviewItemPicker({
   onSaved,
 }: {
   identity: Identity;
-  groups?: ReadonlyMap<string, boolean>;
+  groups?: ReviewGroups;
   onClose: () => void;
   onSaved: (target: ItemTarget, changed: boolean) => void;
 }) {

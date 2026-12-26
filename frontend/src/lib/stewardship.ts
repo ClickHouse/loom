@@ -10,6 +10,8 @@ import { isOpAbsent } from "./opAbsent";
 /** A namespace holds at most this many schedules. */
 export const STEWARDSHIP_LIMIT = 500;
 
+export type ReviewGroups = { known: ReadonlyMap<string, boolean>; complete: boolean };
+
 /** List groups already named in this namespace, including any we should no longer offer. */
 export function reviewGroups(items: readonly StewardshipItem[]): ReadonlyMap<string, boolean> {
   const groups = new Map<string, boolean>();

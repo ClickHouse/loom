@@ -386,6 +386,60 @@ describe("the Stewardship tab", () => {
     expect(screen.getByRole("button", { name: "on-call-rota" })).toBeVisible();
   });
 
+  it.each(["filtered", "truncated"])("keeps known group status while supplementing a %s register", async (kind) => {
+    seed("admin");
+    const target = item("team-limit", { state: "overdue" });
+    const partial = {
+      ...LIST,
+      truncated: kind === "truncated",
+      items: [
+        target,
+        item("runbook", { steward: "group:ops", state: "overdue" }),
+        item("retired", { steward: "group:closed", state: "overdue", problem: "group_inactive" }),
+      ],
+    };
+    vi.mocked(getStewardship).mockResolvedValue({ found: true, item: target });
+    vi.mocked(listGrants).mockResolvedValueOnce({
+      rows: ["group:closed", "group:network"].map((subject) => ({
+        subject,
+        role: "writer" as const,
+        status: "active" as const,
+        granted_at: "",
+        granted_by: "",
+      })),
+    });
+    if (kind === "filtered") vi.mocked(listStewardship).mockResolvedValueOnce(LIST);
+    vi.mocked(listStewardship).mockResolvedValueOnce(partial);
+    let finish!: () => void;
+    vi.mocked(listStewardship).mockImplementationOnce(
+      () =>
+        new Promise((resolve, reject) => {
+          finish = () => {
+            if (kind === "filtered") reject(new Error("Read timed out"));
+            else resolve({ ...LIST, items: [item("extra", { steward: "group:billing" })] });
+          };
+        }),
+    );
+    render(<StewardshipPanel />);
+    if (kind === "filtered") {
+      const group = await screen.findByRole("group", { name: "State" });
+      await userEvent.click(within(group).getByRole("button", { name: "Overdue" }));
+    }
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for team-limit" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Change owner…" }));
+    await userEvent.click(await screen.findByRole("combobox", { name: "Review owner" }));
+    expect(await screen.findByRole("option", { name: /group:network/ })).toBeVisible();
+    const checkKnown = () => {
+      expect.soft(screen.queryByRole("option", { name: /group:ops/ })).not.toBeNull();
+      expect.soft(screen.queryByRole("option", { name: /group:closed/ })).toBeNull();
+    };
+    checkKnown();
+    expect(listStewardship).toHaveBeenCalledTimes(kind === "filtered" ? 3 : 2);
+    await act(async () => finish());
+    if (kind === "truncated") expect(await screen.findByRole("option", { name: /group:billing/ })).toBeVisible();
+    checkKnown();
+  });
+
   it("reuses the visible groups in the queue when changing an owner", async () => {
     seed("admin");
     vi.mocked(getStewardship).mockResolvedValue({
