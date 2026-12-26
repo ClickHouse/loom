@@ -4,10 +4,11 @@
 An admin of the namespace by the gate reads every class: a platform or org admin, the owner
 of a personal collection, a namespace admin whose token's claim does not cap it. Anyone
 else reads the classes its grants list there. A read that answers for several parties (the
-bot a person's read runs through, a narrowed audience) shows only the classes every one of
-them reads, an admin's read too. A delegated token reads its creator's classes, as the gate
-reads its creator's role. A token's claim never adds a class. A grant read that fails
-raises, so the read refuses rather than serve a classed value.
+bot a person's read runs through, the trusted caller that carries a call for another
+subject, a narrowed audience) shows only the classes every one of them reads, an admin's
+read too. A delegated token reads its creator's classes, as the gate reads its creator's
+role. A token's claim never adds a class. A grant read that fails raises, so the read
+refuses rather than serve a classed value.
 """
 
 from __future__ import annotations
@@ -16,8 +17,9 @@ from typing import TYPE_CHECKING
 
 from server.auth import authz, machines, reach, sharing
 from server.auth.context import current_auth
+from server.auth.gateway import is_end_user
 from server.auth.service_accounts import inheriting_creator
-from server.core import grant_cache
+from server.core import grant_cache, principals
 from server.core.ch import get_client
 from server.core.field_classes import EVERY, FIELD_CLASSES_MIGRATION, Held
 from server.core.principals import SERVICE_ACCOUNT
@@ -38,15 +40,25 @@ async def held(org: str, namespace: str) -> Held:
     else:
         out = Held(False, await _listed(auth, org, namespace))
     bound = reach.current()
-    if bound is None:
-        return out
-    # The reach names the bot (`agents.bot_of`); its grants are its subject's.
-    bot = machines.subject(bound.bot) if bound.bot else ""
-    if bot and bot not in (auth.subject, auth.creator):
-        out = out.meet(await _party(org, namespace, bot))
-    if bound.narrowed:
+    # The trusted caller is read from the token, so it is a party with no reach bound too.
+    for party in _through(auth, bound.bot if bound else ""):
+        out = out.meet(await _party(org, namespace, party))
+    if bound is not None and bound.narrowed:
         out = out.meet(await _audience(org, namespace, bound.audience))
     return out
+
+
+def _through(auth: AuthInfo, bot: str) -> list[str]:
+    """The other parties the request runs through, each as the subject its grants are
+    read under: the bot the reach names (`agents.bot_of`), and the trusted caller acting
+    for the subject (`gateway.effective_auth`) by its own subject, whatever its form and
+    that of the one it acts for, and by its bot's when it is an agent of one. Never the
+    token's own subject or creator. An end user's issuer signs the token, holds no
+    grant and is no party."""
+    caller = "" if is_end_user(auth) else auth.impersonated_by
+    bots = (bot, principals.bot_of(caller))
+    found = [*(machines.subject(b) for b in bots if b), caller]
+    return [p for p in dict.fromkeys(found) if p and p not in (auth.subject, auth.creator)]
 
 
 async def require_rollout(*, cached: bool = False) -> None:

@@ -897,7 +897,7 @@ _MASKING_READS: Final = (
 # only where each of its parties does, and the refusal does not say which one lacks it.
 _GRANT_STEP: Final = (
     "ask an admin of the namespace to add the class to the grant that lacks it: yours, that "
-    "of a bot the request runs through, or that of the audience it reads for"
+    "of a bot or trusted caller the request runs through, or that of the audience it reads for"
 )
 
 

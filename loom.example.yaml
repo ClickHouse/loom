@@ -1280,9 +1280,10 @@ settings:
   # (Loom behind an aggregator). Deployment-specific; never hardcode. [restart]
   # dashboard_redirect_url: ""
 
-  # Comma-separated subjects allowed to send `X-Loom-On-Behalf-Of` (a trusted aggregator
-  # passing each end-user's identity under one service token). Empty disables the
-  # header. [restart]
+  # Comma-separated subjects allowed to send `X-Loom-On-Behalf-Of`: any subject a Loom
+  # token carries, a bot's or not. An op call or a download a caller carries for another
+  # subject shows a field class only where the caller's own grants list it too. Empty
+  # disables the header. [restart]
   # trusted_callers: ""
 
   # Comma-separated custom field classes, beside the built-in contact, customer_id and
