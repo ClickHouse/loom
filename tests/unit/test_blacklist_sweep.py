@@ -47,7 +47,10 @@ async def test_sweep_tombstones_matches_through_the_cascade_and_records_drops(mo
         memory_id="m1",
     )
 
-    async def fake_cascade(org, ids, *, when, namespace, update=None, ch=None, skip=None):
+    async def fake_cascade(
+        org, ids, *, when, namespace, update=None, ch=None, skip=None, strong=False
+    ):
+        assert strong, "a pass after a refused commit reads what that commit judged"
         # One call per namespace: a restored namespace keeps the memory ids.
         calls.setdefault("ids", []).extend((namespace, mid) for mid in ids)
         calls["override"] = update(row) if update else {}
@@ -105,7 +108,9 @@ async def test_a_match_the_caller_cannot_read_goes_unannounced(monkeypatch) -> N
     recorded."""
     tombstoned: list[tuple[str, str]] = []
 
-    async def fake_cascade(org, ids, *, when, namespace, update=None, ch=None, skip=None):
+    async def fake_cascade(
+        org, ids, *, when, namespace, update=None, ch=None, skip=None, strong=False
+    ):
         tombstoned.extend((namespace, mid) for mid in ids)
         return [{"memory_id": mid, "version": 7} for mid in ids]
 
@@ -150,7 +155,9 @@ async def test_matches_the_caller_cannot_read_neither_truncate_nor_crowd_out_its
     leave `truncated` false and take no read match's place."""
     tombstoned: list[str] = []
 
-    async def fake_cascade(org, ids, *, when, namespace, update=None, ch=None, skip=None):
+    async def fake_cascade(
+        org, ids, *, when, namespace, update=None, ch=None, skip=None, strong=False
+    ):
         tombstoned.extend(ids)
         return [{"memory_id": mid, "version": 7} for mid in ids]
 
@@ -209,7 +216,7 @@ async def test_a_failure_over_matches_the_caller_cannot_read_answers_as_no_match
     async def no_record(*_a: Any, **_kw: Any) -> list[str]:
         raise GovernanceOutboxUnavailable()
 
-    async def cascade(org, ids, *, when, namespace, update=None, ch=None, skip=None):
+    async def cascade(org, ids, *, when, namespace, update=None, ch=None, skip=None, strong=False):
         if namespace == "a~derived":
             raise RuntimeError("the store is down")
         return [{"memory_id": mid, "version": 7} for mid in ids]
@@ -228,7 +235,9 @@ async def test_a_failure_over_matches_the_caller_cannot_read_answers_as_no_match
 
 
 async def test_sweep_reports_truncation_and_a_failed_regex(monkeypatch) -> None:
-    async def fake_cascade(org, ids, *, when, namespace, update=None, ch=None, skip=None):
+    async def fake_cascade(
+        org, ids, *, when, namespace, update=None, ch=None, skip=None, strong=False
+    ):
         return [{"memory_id": mid} for mid in ids]
 
     monkeypatch.setattr("server.memory.store.tombstone_cascade_by_ids", fake_cascade)
@@ -293,7 +302,9 @@ async def test_the_sweep_records_its_pattern_within_the_body_bound(
     from server.core.store import governance_outbox
     from server.settings import settings
 
-    async def fake_cascade(org, ids, *, when, namespace, update=None, ch=None, skip=None):
+    async def fake_cascade(
+        org, ids, *, when, namespace, update=None, ch=None, skip=None, strong=False
+    ):
         return [{"memory_id": mid, "version": 7} for mid in ids]
 
     written: list[dict[str, Any]] = []

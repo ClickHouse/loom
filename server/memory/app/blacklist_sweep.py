@@ -174,6 +174,8 @@ class _Tombstoner:
             ch=self.ch,
             namespace=ns,
             skip=stays,
+            # After a refused commit, the next pass judges the version that commit judged.
+            strong=True,
         )
 
 
