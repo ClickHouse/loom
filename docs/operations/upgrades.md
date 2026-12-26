@@ -3338,8 +3338,8 @@ serves again clear each with
 `loom knowledge vector-search set default --namespace <ns> --apply` (`--class memory`
 for a row of `loom.memory_vector_state`).
 
-Run the ClickHouse statements on `loom.memory_vector_state`, which is in ClickHouse
-under either authority, and on `loom.chunk_vector_state`:
+Run the ClickHouse statements on `loom.chunk_vector_state`, then again with
+`loom.memory_vector_state` in its place, which is in ClickHouse under either authority:
 
 ```sql
 SELECT org, namespace, anyIf(value, slot = 'method') AS method
