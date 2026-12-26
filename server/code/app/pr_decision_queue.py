@@ -17,7 +17,6 @@ from typing import TYPE_CHECKING, Any
 from server.code.app import pr_decisions_state
 from server.code.app.repo_scope import trunk_namespace_of
 from server.code.app.run_links import repo_id_of_entry
-from server.code.domain.index.repos import reads_prs_of_another
 from server.code.domain.pr_decisions import READ_BACK_FORGES
 from server.code.domain.pr_lexemes import strip_for_read_back
 from server.code.store.index import pr_decision_reads
@@ -49,9 +48,8 @@ async def enqueue_reads(cfg: Any, prs: Sequence[MergedPR]) -> Queued:
     repo_id = repo_id_of_entry(cfg)
     if not repo_id:
         return Queued()
-    # A release branch's PRs are its backports, not the trunk's decisions, and a fork's
-    # entry under its original's name is answered the original's PRs.
-    if ns != trunk_namespace_of(org, ns) or reads_prs_of_another(cfg):
+    # A release branch's PRs are its backports, not the trunk's decisions.
+    if ns != trunk_namespace_of(org, ns):
         return Queued()
     switch = await pr_decisions_state.read_state(org, ns)
     since = switch.read_back_since

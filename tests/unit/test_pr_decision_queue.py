@@ -102,47 +102,34 @@ async def test_branch_entry_queues_nothing(world: dict[str, Any]) -> None:
 
 
 @pytest.mark.parametrize("fork_ns", ["code-a-fork", "code-z-fork"])
-@pytest.mark.parametrize("host", ["github.com", "git.example.com"])
-async def test_a_fork_beside_its_original_queues_no_description_of_the_original(
-    monkeypatch: pytest.MonkeyPatch, fork_ns: str, host: str
+async def test_a_fork_and_its_original_each_queue_their_own_description(
+    monkeypatch: pytest.MonkeyPatch, fork_ns: str
 ) -> None:
-    """Each remote has a PR 7 with a description of its own. Fails when the original's,
-    which GitHub answers for the name both entries have, is queued as the fork's decision,
-    or when a fork read by its own remote (Forgejo) queues nothing."""
-    from server.clients import forgejo, github
+    """Both entries have the original's name, and each remote has a PR 7 with a description
+    of its own. Fails when one entry queues the other's, or the fork's queues nothing."""
+    from server.clients import github
 
-    def client(owner_of: dict[str, str]) -> Any:
-        async def merged_prs_since(repo: str, *_: Any, **__: Any) -> list[MergedPR]:
-            return [_pr(7, f"The pool of {owner_of[repo]} has 8 workers.")]
-
-        return merged_prs_since
+    async def merged_prs_since(repo: str, *_: Any, **__: Any) -> list[MergedPR]:
+        return [_pr(7, f"The pool of {repo} has 8 workers.")]
 
     async def read_state(org: str, trunk: str) -> pd.PrDecisionsState:
         return ON
 
-    fork = replace(
-        CFG,
-        namespace=fork_ns,
-        git_remote=f"https://{host}/fork/shop.git",
-        forge="" if host == "github.com" else "forgejo",
-    )
+    fork = replace(CFG, namespace=fork_ns, git_remote="https://github.com/fork/shop.git")
     code_registry_fake.configure(monkeypatch, CFG, fork)
-    monkeypatch.setattr(github, "merged_prs_since", client({"acme/shop": "acme"}))
-    of_host = client({pr_history._forge_repo(fork)[1]: "fork"})
-    monkeypatch.setattr(forgejo, "merged_prs_since", of_host)
+    monkeypatch.setattr(github, "merged_prs_since", merged_prs_since)
     monkeypatch.setattr(q.pr_decisions_state, "read_state", read_state)
     ch = RecordingCH().on(f"FROM {store.TABLE} FINAL", [])
     ch.install(monkeypatch, "server.code.app.pr_decision_queue")
     for cfg in (CFG, fork):
         await q.enqueue_reads(cfg, await pr_history._merged_prs(cfg, SINCE))
-    want = [(CFG, "acme")] + ([(fork, "fork")] if fork.forge else [])
     assert [(r["namespace"], r["repo_id"], r["body"]) for r in ch.inserted(store.TABLE)] == [
         (
             c.namespace,
             entry_tag(c.git_remote, c.repo).removeprefix("repo:"),
-            strip_for_read_back("PR 7", f"The pool of {owner} has 8 workers."),
+            strip_for_read_back("PR 7", f"The pool of {repo} has 8 workers."),
         )
-        for c, owner in want
+        for c, repo in ((CFG, "acme/shop"), (fork, "fork/shop"))
     ]
 
 

@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import json
 import logging
-from dataclasses import replace
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -16,18 +15,17 @@ from server.code.app import run_links
 from server.code.store import run_links as store
 from server.tasks.store.runs import RunSession
 from server.workers.pass_context import PassStopped
-from tests.unit import code_registry_fake
 from tests.unit.ch_fake import RecordingCH
-from tests.unit.code_fixtures import repo_config
 
 T0 = datetime(2030, 3, 1, 12, 0, 0)
 A, B, C, M, TIP = "a" * 40, "b" * 40, "c" * 40, "e" * 40, "f" * 40
-CFG = repo_config(
+CFG = SimpleNamespace(
     org="o",
     namespace="code-acme",
     repo="acme/widgets",
     git_remote="https://github.com/acme/widgets",
     git_branch="main",
+    label="acme/widgets",
 )
 
 
@@ -463,29 +461,3 @@ async def test_only_the_trunk_entry_resolves(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(run_links, "trunk_namespace_of", lambda org, ns: "code-acme-trunk")
     await run_links.resolve_pending(CFG, FakeRepo(), _result())
     assert ch.calls == []
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("fork_ns", ["code-a-fork", "code-z-fork"])
-async def test_a_forks_commit_is_not_linked_to_a_pr_of_its_original(
-    monkeypatch: pytest.MonkeyPatch, fork_ns: str
-) -> None:
-    """The PR history of a fork's entry under its original's name on GitHub holds the
-    original's PRs. Fails when a commit of the fork is linked to one of them, or when the
-    original no longer resolves beside the fork."""
-    from server.code.app import repo_scope
-
-    fork = replace(CFG, namespace=fork_ns, git_remote="https://github.com/fork/widgets")
-    code_registry_fake.configure(monkeypatch, CFG, fork)
-    host_of = repo_scope.trunk_namespace_of
-    merged = T0 + timedelta(hours=3)
-    repo = FakeRepo(
-        by_branch=[{"pr_number": 8, "branch_key": "feat/x", "merged_at": merged}],
-        merges=[_merged(8, "feat/x", merged, M)],
-    )
-    for cfg, links in ((fork, 0), (CFG, 1)):
-        ch, result = _ch(monkeypatch, [[_pending(A)]]), _result()
-        monkeypatch.setattr(run_links, "trunk_namespace_of", host_of)
-        await run_links.resolve_pending(cfg, repo, result)
-        assert (result.links_resolved, result.errors) == (links, [])
-        assert len(ch.inserted("code_run_links")) == 2 * links

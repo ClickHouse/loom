@@ -197,7 +197,7 @@ def _cmd_extract_pr(args: argparse.Namespace) -> int:
     from server.code.app.repo_scope import trunk_namespace_of
     from server.code.app.run_links import repo_id_of_entry
     from server.code.domain.event_coverage import display_repo
-    from server.code.domain.index.repos import reads_prs_of_another, repo_for_namespace
+    from server.code.domain.index.repos import repo_for_namespace
     from server.code.domain.pr_decisions import READ_BACK_FORGES
     from server.code.domain.pr_lexemes import strip_for_read_back
     from server.code.store.index import pr_decision_reads
@@ -211,11 +211,7 @@ def _cmd_extract_pr(args: argparse.Namespace) -> int:
     async def _run(ch: Any) -> int:
         await refresh_db_repos(force=True)
         cfg = repo_for_namespace(args.org, args.namespace)
-        if (
-            cfg is None
-            or trunk_namespace_of(args.org, args.namespace) != args.namespace
-            or reads_prs_of_another(cfg)
-        ):
+        if cfg is None or trunk_namespace_of(args.org, args.namespace) != args.namespace:
             print(
                 f"error: {args.namespace} is not a repository's trunk code namespace",
                 file=sys.stderr,

@@ -61,7 +61,6 @@ from typing import Any, Final
 
 from server.code.domain.audience import AudienceGrantsError, parse_audience_grants
 from server.code.domain.index.remote import (
-    PUBLIC_HOST,
     AmbiguousHost,
     CredentialInUrl,
     entry_tag,
@@ -1393,21 +1392,3 @@ def repo_host(cfg: RepoConfig, entries: Iterable[RepoConfig] | None = None) -> R
     tag = entry_tag(cfg.git_remote, cfg.repo)
     members = repo_members(cfg.org, cfg.repo, entries)
     return next((c for c in members if entry_tag(c.git_remote, c.repo) == tag), None)
-
-
-def reads_prs_of_another(cfg: RepoConfig) -> bool:
-    """Whether the pull requests read for `cfg` are another repository's: GitHub is asked by
-    the entry's `owner/name`, which names another repository than the entry's remote (a fork
-    under its original's name), and the entry stands beside the one whose remote it names or
-    is not the first of the name. Nothing is then concluded for `cfg`'s repository from
-    them. An entry alone under its name is read by it as it stands, and one whose name
-    carries its host names no GitHub repository."""
-    asked = f"{PUBLIC_HOST}/{cfg.repo}".lower()
-    if cfg.pr_source != "github" or repo_key(cfg.repo, "") != asked:
-        return False
-    if repo_key(cfg.repo, cfg.git_remote) == asked:
-        return False
-    members = repo_members(cfg.org, cfg.repo)
-    return members[0].namespace != cfg.namespace or any(
-        repo_key(c.repo, c.git_remote) == asked for c in members
-    )
