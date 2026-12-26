@@ -267,7 +267,7 @@ async def test_a_type_that_names_no_accepted_one_is_refused(
 @pytest.mark.parametrize(
     ("field", "message"),
     [
-        ({"scope": "shared"}, "entity_type filters private memories"),
+        ({"scope": "shared"}, "entity_type filters the namespace's own memories"),
         ({"recent_first": 3}, "^entity_type cannot be combined with recent_first$"),
         ({"anchor_first": 2}, "^entity_type cannot be combined with anchor_first$"),
     ],

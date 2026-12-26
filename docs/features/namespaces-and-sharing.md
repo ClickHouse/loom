@@ -69,15 +69,16 @@ right. For
 `proposal_policy`, `coverage_sweep`, `curator_mode`, `writer_proposals` and `review_policy` too.
 
 `classification: "restricted"` turns a registered namespace restricted, for good: a read
-or write then needs a token that names it and a live direct grant of the caller's own
+or write then needs a live direct grant of the caller's own, and a token that names it or
+the caller's own sign-in
 ([restricted namespaces](../guides/tokens-and-grants.md#restrict-a-namespace)). The
 server process that stores it enforces it at once, and the others within 30 s, or, where
 a read of the classifications takes longer than 5 s, once a read begun after the change
 has answered. A process that cannot read the classifications refuses, once its last read
 began more than `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` (600 s) ago, every call on a
 namespace of the org that the restricted check decides (any but a collection), a direct
-grant's holder included. Only a person whose token names the namespace and who holds a
-direct admin grant there sends it, over HTTP or with
+grant's holder included. Only a person who holds a direct admin grant there, through
+their own sign-in or a token that names the namespace, sends it, over HTTP or with
 `loom namespace set <namespace> classification=restricted --apply`, which shows what
 changes and asks the person to type the namespace's name. MCP refuses the field, and a
 repository's or tracker's namespace is restricted by its own writer. The answer's
