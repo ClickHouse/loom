@@ -881,8 +881,10 @@ def _init_catalog_instruments(meter: Any) -> None:
         description="Records of document source passes, by result (written, waiting while "
         "a replica runs an older build, or failed; up to two per pass of a mirrored "
         "source), and unfolded: one per failed fold of a lapsed worker turn into the "
-        "listing, whatever the source's record count; a later claim can fold that turn "
-        "again, and its counts are lost once the new turn commits",
+        "listing, whatever the source's record count; a fold whose write was not answered "
+        "may have landed, keeping the turn's counts in the listing with no pass recorded, "
+        "else a later claim can fold that turn again, and its counts are lost once the new "
+        "turn commits",
         unit="1",
     )
     _source_hint_events = meter.create_counter(
@@ -3619,9 +3621,11 @@ def record_catalog_request(result: str) -> None:
 @public_only
 def record_source_pass_records(result: str, count: int) -> None:
     """Add `count` records of document source passes. `result`: written, waiting or
-    failed, one per record; or unfolded, one per failed fold of a lapsed worker turn,
-    which a later claim can fold again, and whose counts are lost and record never
-    written once the new turn commits. No org, namespace or source. Never raises."""
+    failed, one per record; or unfolded, one per failed fold of a lapsed worker turn. A
+    fold whose write was not answered may have landed, keeping the turn's counts in the
+    listing with no record; otherwise a later claim can fold the turn again, and its counts
+    are lost and record never written once the new turn commits. No org, namespace or
+    source. Never raises."""
     try:
         if _source_pass_records is not None and count > 0:
             _source_pass_records.add(count, attributes={"result": result})

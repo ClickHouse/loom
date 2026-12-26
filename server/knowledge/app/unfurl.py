@@ -531,7 +531,7 @@ async def _quoted(page: Page, cfg: UnfurlConfig, until: float) -> Fetched | Unus
             text = hidden_text.without_hidden(rendered.content, rendered.spans)[0]
         else:
             text = page.body.decode(page.charset, errors="replace")
-    except Exception as e:  # noqa: BLE001 — one page the extractor cannot read in time must not fail the item write
+    except Exception as e:  # noqa: BLE001 — a page the extractor cannot read, in time or at all, must not fail the item write
         return Unusable(f"extract: {type(e).__name__}")
     text = clean_text(text, cfg.max_chars)
     return Fetched(page.at, text) if text else Unusable("empty")

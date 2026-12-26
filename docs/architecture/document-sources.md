@@ -244,19 +244,19 @@ wrote its state, a worker subject's turn at its last commit, and a worker turn t
 past its bound without one, which the source's next claim folds in under the sources
 lease and records as `failed`. A fold that fails is logged and counted
 (`loom.source.pass_records`, `result` `unfolded`) and never fails the claim. The count is
-of failed folds, not of lost turns. A fold whose write was not answered may have landed;
-otherwise the state still names the lapsed turn. A later claim then folds it again if the
-new turn's worker dies before its first commit, and a claim retried after a failure past
-its fold, such as its budget lease, can count the same turn again. Once the new turn
-commits, the lapsed turn's counts are lost: it records no pass, and the listing's
-progress drops its pages and documents. A source whose
-copies live in its namespace's mirror, native or assigned, records its counts in a row
-under the mirror and only its codes and times in a row under its own namespace, so no
-count read off a mirror's copies leaves it. The rows are inserted after the turn's leases
-are released, and only once every live replica runs the migration that adds the table,
-since an older build's namespace erasure has no step for it; an insert that fails is
-logged and counted (`loom.source.pass_records`) and never fails the turn. The namespace
-erasure deletes the rows under the namespace and those under its mirrors
+of failed folds, not of lost turns. A fold whose write was not answered may have landed,
+keeping its counts in the listing with no pass recorded; otherwise the state still names
+the lapsed turn. A later claim then folds it again if the new turn's worker dies before
+its first commit, and a claim retried after a failure past its fold, such as its budget
+lease, can count the same turn again. Once the new turn commits, the lapsed turn's counts
+are lost: it records no pass, and the listing's progress drops its pages and documents.
+A source whose copies live in its namespace's mirror, native or assigned, records its
+counts in a row under the mirror and only its codes and times in a row under its own
+namespace, so no count read off a mirror's copies leaves it. The rows are inserted after
+the turn's leases are released, and only once every live replica runs the migration that
+adds the table, since an older build's namespace erasure has no step for it; an insert
+that fails is logged and counted (`loom.source.pass_records`) and never fails the turn.
+The namespace erasure deletes the rows under the namespace and those under its mirrors
 (`knowledge_source_passes.delete`).
 
 The source's current listing lives in its sync state beside the full-listing time

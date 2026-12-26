@@ -1505,6 +1505,189 @@ def test_a_brief_names_keys_under_the_reach_its_profile_is_counted_under(
     assert reads.scope == LabelScope(targets=("ns",), unheld={"ns": (_ENTRY,)})
 
 
+def test_a_claim_bound_tokens_profile_built_first_for_the_caller_alone_counts_for_its_claim(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the profile of a token whose claim names a group, built first in a
+    request of the token that reads for the caller alone, counts the rows or repositories
+    of the token alone: every content read of the token is cut to its claim."""
+    monkeypatch.setattr(
+        sharing, "groups_with_members", AsyncMock(return_value=frozenset({"group:x"}))
+    )
+    monkeypatch.setattr(reach, "state", AsyncMock(return_value="pending"))
+    _labels(monkeypatch, hides=lambda: _audience() == "group:x")
+    listed = _code_by_audience(monkeypatch)
+    ch = _labelled_store(monkeypatch)
+
+    told = _profile_as(CLAIMED, reach.for_token(CLAIMED, "o"))
+    assert told.facts["repos"] == 1 and listed == ["group:x"]
+    assert _documents(told) is False
+    assert _profile_as(CLAIMED) is told and _profile_as(CLAIMED, _for(CLAIMED, "group:x")) is told
+    assert ch.labelled_reads() == 1
+
+
+def test_an_unresolved_claim_is_read_again_once_the_failure_ttl_lapses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the profile of a token whose claim did not resolve is kept past
+    `FAILURE_TTL_SECONDS`, so a group that gains a member stays counted for nothing for
+    the whole TTL, or is read again before then."""
+    clock = [1000.0]
+    monkeypatch.setattr(ttl_cache, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(m, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    members = AsyncMock(return_value=frozenset())
+    monkeypatch.setattr(sharing, "groups_with_members", members)
+    monkeypatch.setattr(reach, "state", AsyncMock(return_value="pending"))
+    _labels(monkeypatch)
+    listed = _code_by_audience(monkeypatch)
+    ch = _labelled_store(monkeypatch)
+    token = _claim_token("group:x")
+
+    told = _profile_as(token)
+    assert _documents(told) is None and "repos" not in told.facts
+    members.return_value = frozenset({"group:x"})
+    clock[0] += m.FAILURE_TTL_SECONDS - 1
+    assert _profile_as(token) is told
+    clock[0] += 2
+    again = _profile_as(token)
+    assert _documents(again) is True and again.facts["repos"] == 1
+    assert listed == ["group:x"] and ch.labelled_reads() == 1
+
+
+def test_a_profile_for_another_principal_than_the_requests_counts_no_labelled_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a profile asked for a token with no claim in a request bound to another
+    principal is counted under that request's reach, whose audience is not the token's,
+    or is kept past `FAILURE_TTL_SECONDS`."""
+    clock = [1000.0]
+    monkeypatch.setattr(ttl_cache, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(m, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    _labels(monkeypatch)
+    listed = _code_by_audience(monkeypatch)
+    ch = _labelled_store(monkeypatch)
+
+    def told() -> mentor_rules.MentorProfile | None:
+        with acting_as(PLAIN), reach.bound(_for(PLAIN, "group:x")):
+            return asyncio.run(m.mentor_profile("o", "ns", "a", auth=HIDDEN_A))
+
+    profile = told()
+    assert profile is not None and _documents(profile) is None
+    assert not any(marker in sql for sql in ch.sqls for marker in _LABELLED_READS)
+    assert f"{m.REPOS_FACT}: {m.ReachUnresolved.__name__}" in profile.skipped and listed == []
+    clock[0] += m.FAILURE_TTL_SECONDS + 1
+    assert told() is not profile
+
+
+def test_a_brief_whose_claim_does_not_resolve_names_no_key_and_counts_no_labelled_rung(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a brief whose caller's claim does not resolve names a key or a prefix,
+    or counts a rung over labelled rows, under any scope, or when it does not note them
+    unread."""
+    monkeypatch.setattr(sharing, "groups_with_members", AsyncMock(return_value=frozenset()))
+    monkeypatch.setattr(reach, "state", AsyncMock(return_value="pending"))
+    _labels(monkeypatch)
+    ch = _CH({**_EVIDENCE_ROWS, M_RETENTION: [{"retention_days": 0}]})
+    monkeypatch.setattr(handler, "get_client", lambda: ch)
+    profile = _fake_profile(_h("coordination_loop"), _h("records_for_identities"))
+
+    async def brief() -> tuple[dict[str, dict[str, str]], Any]:
+        named = await handler._named_keys(profile)
+        return named, await handler._usage_evidence("o", "ns", "a", 604800)
+
+    degradations.begin()
+    with acting_as(_claim_token("group:x")):
+        named, ladder = asyncio.run(brief())
+    assert named == {}
+    counts = {e.rung: e.count for e in ladder.rungs}
+    assert counts["indexed_write"] is None and counts["client_acknowledged"] is None
+    assert counts["attempt"] == 1
+    assert ladder.skipped == ["indexed_writes: ValidationError", "reported_keys: ValidationError"]
+    assert sorted(note.partition(" (")[0] for note in degradations.current()) == [
+        "mentor.brief: indexed_writes_unread",
+        "mentor.brief: keys_unread",
+        "mentor.brief: reported_keys_unread",
+    ]
+    assert not [sql for sql in ch.sqls if M_INDEXED in sql or M_REPORTED in sql]
+
+
+def test_a_briefs_labelled_rungs_count_under_the_reach_its_profile_is_counted_under(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the rungs over labelled rows (`indexed_write`, `client_acknowledged`)
+    count under the brief's own request scope: a claim-bound token's brief reads for the
+    caller alone, and its profile is counted for its claim."""
+    monkeypatch.setattr(
+        sharing, "groups_with_members", AsyncMock(return_value=frozenset({"group:x"}))
+    )
+    monkeypatch.setattr(reach, "state", AsyncMock(return_value="pending"))
+    seen = _labels(monkeypatch, hides=lambda: _audience() == "group:x")
+    ch = _CH({**_EVIDENCE_ROWS, M_RETENTION: [{"retention_days": 0}]})
+    monkeypatch.setattr(handler, "get_client", lambda: ch)
+
+    async def ladder() -> Any:
+        with reach.bound(reach.for_token(CLAIMED, "o")):
+            return await handler._usage_evidence("o", "ns", "a", 604800)
+
+    with acting_as(CLAIMED):
+        out = asyncio.run(ladder())
+    assert out.skipped == [] and seen == [CLAIMED]
+    labelled = [
+        params
+        for sql, params in zip(ch.sqls, ch.params, strict=True)
+        if M_INDEXED in sql or M_REPORTED in sql
+    ]
+    assert len(labelled) == 2
+    for params in labelled:
+        assert any(k.startswith("ls_u") and _ENTRY in v for k, v in params.items())
+
+
+def test_named_keys_resolves_the_callers_scope_once_when_both_hints_fire(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a brief whose two key hints both fired resolves its caller's reach and
+    label scope once per hint."""
+    seen = _labels(monkeypatch)
+    _wire(monkeypatch, _store(*_OWN))
+    profile = _fake_profile(_h("coordination_loop"), _h("records_for_identities"))
+    with acting_as(PLAIN):
+        assert asyncio.run(m.named_keys(profile)) == {}
+    assert seen == [PLAIN]
+
+
+def test_the_mentors_own_reach_ticks_no_audience_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the mentor's resolve of a token's claim, or its read under the claim's
+    reach, ticks `loom.read.audience`, which counts content reads that named an audience:
+    no content is read for the mentor. A request's resolve of the same claim still does."""
+    from server.core.errors import ValidationError
+    from server.observability import metrics
+
+    ticks: list[str] = []
+    monkeypatch.setattr(metrics, "record_read_audience", ticks.append)
+    monkeypatch.setattr(
+        sharing, "groups_with_members", AsyncMock(return_value=frozenset({"group:x"}))
+    )
+    monkeypatch.setattr(reach, "state", AsyncMock(return_value="pending"))
+    _labels(monkeypatch)
+    _labelled_store(monkeypatch)
+
+    async def cut(auth: Any, org: str) -> tuple[list[str], int]:
+        reach.note_withheld("code-b")  # the listing cut a repository the token reads
+        return ["code-a"], 1
+
+    monkeypatch.setattr(m, "_readable_code", cut)
+    assert _profile_as(CLAIMED).facts["repos"] == 1
+    unresolved = _claim_token("group:y")
+    assert _documents(_profile_as(unresolved)) is None
+    assert ticks == []
+    with pytest.raises(ValidationError):
+        asyncio.run(
+            reach.resolve(unresolved, "o", field=None, header=None, content=True, pinned=False)
+        )
+    assert ticks == ["refused"]
+
+
 # --- warm-ups in flight ---------------------------------------------------------
 
 # Namespaces that make their first call at once.
@@ -2714,7 +2897,10 @@ def test_indexed_writes_count_memories_first_created_in_the_window() -> None:
             for row in (memory(user, "pref/lang", 0, 1), embedding(user, "pref/lang", 3072, 1))
         ),
     ]
-    n = asyncio.run(store.indexed_writes("o", "ns", "a", 7 * 86400, model="m", ch=_Local()))
+    plain = LabelScope(targets=("ns",))
+    n = asyncio.run(
+        store.indexed_writes("o", "ns", "a", 7 * 86400, model="m", scope=plain, ch=_Local())
+    )
     assert n == 3
 
 

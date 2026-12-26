@@ -222,19 +222,27 @@ async def _usage_evidence(org: str, namespace: str, agent: str, window_seconds: 
     """The evidence ladder, the oldest ledger row in the window, how long the ledger keeps
     this namespace's rows, and the reads that failed ("step: reason"). Read at each brief,
     not from the cached profile; the five reads run at once and stand alone: a failed one
-    leaves its rungs without a count and is noted (`mentor.brief: <step>_unread`)."""
+    leaves its rungs without a count and is noted (`mentor.brief: <step>_unread`). The two
+    over labelled rows count those the caller's label scope reads under the reach its
+    profile is counted under (`svc.brief_scope`), resolved once for both; a reach that does
+    not resolve leaves both uncounted."""
     if agent in ANONYMOUS_AGENTS:
         # No agent in particular: the ledger's `-` and `*` rows are everyone's unattributed
         # calls, not one agent's.
         return _Ladder([], None, None, [])
     ch = get_client()
     who = (org, namespace, agent, window_seconds)
+    # Awaited by both reads over labelled rows, which gather cancels together.
+    scope = asyncio.ensure_future(svc.brief_scope(org, namespace))
 
     async def indexed() -> int:
         # The served model's label, read here without building its embedder, so a failure
         # is this rung's alone.
         model = served_model_label(settings.embedding_model)
-        return await mentor_store.indexed_writes(*who, model=model, ch=ch)
+        return await mentor_store.indexed_writes(*who, model=model, scope=await scope, ch=ch)
+
+    async def acknowledged() -> int:
+        return await mentor_store.reported_keys(*who, scope=await scope, ch=ch)
 
     # Each read with the step name `skipped` reports it under, in the order they are listed.
     reads: list[tuple[str, Awaitable[Any]]] = [
@@ -245,7 +253,7 @@ async def _usage_evidence(org: str, namespace: str, agent: str, window_seconds: 
             ),
         ),
         ("indexed_writes", indexed()),
-        ("reported_keys", mentor_store.reported_keys(*who, ch=ch)),
+        ("reported_keys", acknowledged()),
         ("graded_runs", mentor_store.graded_runs(*who, ch=ch)),
         ("retention", namespace_retention_days(org, namespace, ch=ch)),
     ]
