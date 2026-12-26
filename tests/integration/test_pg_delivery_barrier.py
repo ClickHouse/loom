@@ -201,10 +201,10 @@ async def test_the_search_backlog_reads_the_owed_deliveries_through_their_index(
 async def test_no_wait_waits_for_a_document_whose_vectors_follow(
     seeded: tuple[Any, dict[tuple[str, str], int]], sent: list[str]
 ) -> None:
-    """Namespace "c" owes only a search document with no vectors staged. Committed so, as a
-    memory.set that answers before its embed is (`vectors_follow`), the admission's
-    watermark, the barrier and a wait pass it; with its stage lost after the commit, each
-    waits for it."""
+    """Namespace "c" owes only a search document with no vectors staged. Marked
+    `vectors_follow`, as the commit of a memory.set that answers before its embed marks it,
+    it is passed by the admission's watermark, the barrier and a wait; unmarked, as when a
+    crash lost its stage after the commit, each waits for it."""
     conn, generations = seeded
     settled, parked, _ = _DELIVERIES[ORG]["c"]
     through = generations[ORG, "c"]
@@ -681,8 +681,8 @@ async def test_a_search_reads_its_namespaces_gap_through_the_two_partial_indexes
     # markers other than through their primary key, overlays a namespace that holds a
     # direct write's marker without confirming it, or probes a revision's search-document
     # marker other than through memory_unconfirmed_documents. Under any ClickHouse, fails
-    # when it reads an owed delivery whose vectors follow its answer, which the overlay has
-    # no vector to score by.
+    # when it reads an owed or a parked delivery whose vectors follow its answer, which the
+    # overlay has no vector to score by.
     import asyncpg
 
     from server.core import hourly_partitions
@@ -788,11 +788,13 @@ async def test_a_search_reads_its_namespaces_gap_through_the_two_partial_indexes
             await owe(ORG, "n1", 25, row, leased)
             await owe(ORG, "n1", 26, doc, parked)
             await owe(ORG, "n1", 27, doc, leased)
-            # Its vectors follow its answer: the overlay has none to score it by.
+            # Their vectors follow their answers, one owed and one parked: the overlay has
+            # none to score them by.
             await owe(ORG, "n1", 29, doc, leased)
+            await owe(ORG, "n1", 32, doc, parked)
             await conn.execute(
                 "UPDATE loom.memory_deliveries SET vectors_follow = true "
-                "WHERE (org, namespace, seq) = ($1, 'n1', 29)",
+                "WHERE org = $1 AND namespace = 'n1' AND seq IN (29, 32)",
                 ORG,
             )
             await owe(ORG, "n1", 40, doc, leased)  # past the generation

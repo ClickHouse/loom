@@ -279,9 +279,10 @@ _POINTED = (
     "(j.org, j.namespace, j.seq, j.committed_at) = (d.org, d.namespace, d.seq, d.committed_at)"
 )
 # A delivery, on alias `d`, owing only its search document, which its commit owed with no
-# vectors staged: a memory.set that answered before its embed inserts that document itself
-# (`set_after_answer`). Until then ClickHouse holds at most a stub of it, which no search
-# ranks, and a peer check measures its row out of reach, so no wait waits for it.
+# vectors staged and left to the lanes: a memory.set that answered before its embed inserts
+# that document itself (`set_after_answer`). Until then ClickHouse holds at most a stub of
+# it, which no search ranks, and a peer check measures its row out of reach, so no wait
+# waits for it.
 _VECTORS_FOLLOW = f"(d.vectors_follow AND d.targets & {SEARCHED} = {SEARCH_DOC})"
 # An owed delivery a check reading ClickHouse waits for.
 _OWED_SEARCHABLE = f"{_OWED_DELIVERY} AND NOT {_VECTORS_FOLLOW}"
@@ -1156,8 +1157,8 @@ class _WriteArgs(NamedTuple):
     source_classes: list[str]
     request_ids: list[str]
     audits: list[Any]
-    # $27-$28, `deliveries`: each row's targets, with $16-$18, and the seconds after the
-    # commit it is due.
+    # $27-$28, `deliveries`: each row's targets, with $16-$18, $37 and $41, and the seconds
+    # after the commit it is due.
     targets: list[int]
     due_s: float
     # $29-$32, `idempotency`: the key, its lease token and the revisions it commits.
@@ -1172,7 +1173,8 @@ class _WriteArgs(NamedTuple):
     memory_keys: list[str]
     journal_rows: list[dict[str, Any]]
     # $37-$40, `stage`: each row's search document vectors, with $16-$22, $33 and $34; NULL
-    # in $37 for a row with no document.
+    # in $37 for a row with no document, which marks a delivery `vectors_follow` when it
+    # owes a search document and $41 leaves it to the lanes.
     stage_models: list[str | None]
     stage_embeddings: list[bytes | None]
     stage_key_embeddings: list[bytes | None]
@@ -1186,8 +1188,9 @@ class _WriteArgs(NamedTuple):
 # is waited for and compared again at its newest version); then, only if every one does
 # (`held`), each advanced past the commit's revisions, the heads upserted, the revisions'
 # journal rows, their search documents' vectors (the stage), their deliveries (unsent, due
-# `due_s` later, stamped with the commit's time, which names the journal row's partition),
-# the idempotency key's committed state and the usage deltas written. Otherwise it writes
+# `due_s` later, stamped with the commit's time, which names the journal row's partition,
+# and marked `vectors_follow` when left to the lanes owing a document with no vectors), the
+# idempotency key's committed state and the usage deltas written. Otherwise it writes
 # nothing, but keeps the rows it locked, a row found moved after a wait among them; the loop
 # in `commit_versions` says when it lets go of them. Its parameters are `_WriteArgs`, then
 # `usage_counts.apply_args`. It answers a row for each org whose live heads it changes
@@ -1247,7 +1250,7 @@ WITH judged AS (
     INSERT INTO loom.memory_deliveries
         (org, namespace, seq, committed_at, targets, lease_token, lease_until, vectors_follow)
     SELECT org, namespace, seq, now(), targets, $41::bigint, now() + make_interval(secs => $28),
-           targets & {SEARCH_DOC} <> 0 AND model IS NULL
+           targets & {SEARCH_DOC} <> 0 AND model IS NULL AND $41::bigint = {UNSENT_TOKEN}
     FROM unnest($16::text[], $17::text[], $18::bigint[], $27::smallint[], $37::text[])
       AS d(org, namespace, seq, targets, model)
     WHERE (SELECT ok FROM held)
@@ -2385,8 +2388,8 @@ class Gap:
 
 def _gap_leg(which: str) -> str:
     """The deliveries of namespace `g` through its generation owing a target of $3, oldest
-    first, at most $4, of one kind (`which`: `_OWED_SEARCHABLE` or `_PARKED_DELIVERY`), so
-    the planner reads them through that kind's partial index."""
+    first, at most $4, of one kind (`which`: owed or parked, a document whose vectors follow
+    left out), so the planner reads them through that kind's partial index."""
     return (
         "SELECT d.seq, d.committed_at, d.targets, d.lease_until = 'infinity' AS parked "
         "FROM loom.memory_deliveries d "
@@ -2414,7 +2417,8 @@ FROM unnest($2::text[]) AS n(namespace)
 LEFT JOIN loom.scope_generations g ON g.org = $1 AND g.scope = n.namespace
 LEFT JOIN LATERAL (
     SELECT u.seq, u.committed_at, u.targets, u.parked, bool_or(NOT u.parked) OVER () AS owing
-    FROM (({_gap_leg(_OWED_SEARCHABLE)}) UNION ALL ({_gap_leg(_PARKED_DELIVERY)})) u
+    FROM (({_gap_leg(_OWED_SEARCHABLE)})
+        UNION ALL ({_gap_leg(f"{_PARKED_DELIVERY} AND NOT {_VECTORS_FOLLOW}")})) u
     ORDER BY u.seq LIMIT $4
 ) due ON true
 {{markers}}ORDER BY namespace, seq

@@ -22602,6 +22602,7 @@ in ClickHouse as before.
      ([assistant](assistant.md#rolling-upgrades)).
      `tests/unit/test_assistant_correction.py`, `tests/unit/test_assistant_contract.py`,
      `tests/unit/test_sdk_assistant_client.py` and `sdk/typescript/src/assistant.test.ts`
+     check N's side; the mixed-version gate does not check this rule.
 
 927. **Under Postgres, a new key's `memory.set` answers at its commit, before its verdict**
      (Postgres migration `179_memory_deliveries_vectors_follow.sql` adds a column; no wire

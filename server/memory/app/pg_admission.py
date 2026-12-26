@@ -323,12 +323,7 @@ async def _measure(
         keys = {key_in_namespace(r) for r in unstaged}
         seqs = [int(g["seq"]) for g in gap if key_in_namespace(g) in keys]
         await wait_searchable(
-            org,
-            namespace,
-            through,
-            owed=pg_memory.SEARCH_DOC,
-            seqs=seqs,
-            deadline=deadline,
+            org, namespace, through, owed=pg_memory.SEARCH_DOC, seqs=seqs, deadline=deadline
         )
         published = iter(await embeddings.published_vectors(org, namespace, unstaged, model=model))
         vectors = [next(published) if v is None else v for v in vectors]
