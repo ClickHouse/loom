@@ -21463,10 +21463,10 @@ in ClickHouse as before.
      its chunks without the copied vectors; the mixed-version gate checks that N stores
      the vector in both tables while N-1 serves and in the copy alone once it stops.
 
-881. **An assistant answer's record and its labels** (`loom.answer_feedback`, migration
-     `441_answer_feedback.sql`; `feedback_store.ANSWER_FEEDBACK_MIGRATION`): N-1's erasure
+882. **An assistant answer's record and its labels** (`loom.answer_feedback`, migration
+     `442_answer_feedback.sql`; `feedback_store.ANSWER_FEEDBACK_MIGRATION`): N-1's erasure
      saga has no step for the table, so N writes no row while any live replica has a
-     schema version below 441, or no heartbeat has been read. Until then an answer streams
+     schema version below 442, or no heartbeat has been read. Until then an answer streams
      with no record (its completion's `feedback_recorded` false, counted in
      `loom.answer.record_failures`), and `assistant.feedback.submit` answers 503 `OVERLOADED`
      (`reason: "rollout_incomplete"`, `retry_after_s` 30) before it reads the run. N-1
@@ -21596,7 +21596,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   stopped, this build records its next answer and takes its asker's label, and answers a
   label on the run it left unrecorded as 404 `RESOURCE_NOT_FOUND`; beside a base build
   with the table, it records an answer at once (`answer_feedback_waits_for_the_fleet`,
-  rule 881);
+  rule 882);
 - while a base build without the access lists gate serves, this build answers
   `ops.capabilities` with `access_lists: pending`, refuses
   `knowledge.source.worker_assign` and its preview with `access: mirrored` with a 503

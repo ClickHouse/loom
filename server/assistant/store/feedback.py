@@ -22,7 +22,7 @@ TABLE: Final = "loom.answer_feedback"
 # tests/unit/test_answer_feedback_schema.py ties to this number): nothing writes the
 # table until every live process runs it, since an older process's erasure has no step
 # for it.
-ANSWER_FEEDBACK_MIGRATION: Final = 441
+ANSWER_FEEDBACK_MIGRATION: Final = 442
 # What every read keeps: within the live setting and the row's own stamp.
 LIVE_ROWS_SQL: Final = (
     "answered_at >= now64(3) - toIntervalDay({retention:UInt16})"

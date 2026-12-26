@@ -1250,7 +1250,7 @@ def test_a_confirm_reaching_a_base_build_without_it_starts_nothing(
         assert sent[0]["confirm"] == "gate-chat" and sent[0]["preview_sha256"] == "0" * 64
 
 
-_FEEDBACK_TABLE = "441_answer_feedback.sql"
+_FEEDBACK_TABLE = "442_answer_feedback.sql"
 _MISSING = (404, {"code": "RESOURCE_NOT_FOUND"})
 # What a base build without the op answers it with.
 _NOT_SERVED: tuple[int, dict[str, object]] = (404, {})
