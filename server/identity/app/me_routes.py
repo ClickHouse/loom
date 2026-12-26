@@ -278,10 +278,16 @@ def _with_served(rows: list[dict[str, Any]], served: dict[str, int] | None) -> l
     ]
 
 
+# The caller's live grants, one probe per spelling (`pg_registry.each_spelling`).
 _PG_MY_GRANTS = f"""
-    SELECT namespace, role, granted_at FROM loom.namespace_grants
-    WHERE org = $1 AND lower(subject) = ANY($2) AND {LIVE_GRANT}
-    ORDER BY granted_at DESC
+    SELECT g.namespace, g.role, g.granted_at
+    FROM {pg_registry.each_spelling("$2::text[]")} AS s
+    CROSS JOIN LATERAL (
+        SELECT namespace, role, granted_at FROM loom.namespace_grants
+        WHERE org = $1 AND lower(subject) = s.spelling AND {LIVE_GRANT}
+        OFFSET 0
+    ) AS g
+    ORDER BY g.granted_at DESC
 """
 
 

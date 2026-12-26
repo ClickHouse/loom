@@ -2249,6 +2249,17 @@ async def delete_namespace(
 
 
 _Standing = Literal["none", "pending", "member"]
+# `_my_standing`'s rows on the grants' head, one probe per spelling
+# (`pg_registry.each_spelling`).
+_PG_STANDING = f"""
+    SELECT g.namespace, g.role, g.status
+    FROM {pg_registry.each_spelling("$2::text[]")} AS s
+    CROSS JOIN LATERAL (
+        SELECT namespace, role, status FROM loom.namespace_grants
+        WHERE org = $1 AND lower(subject) = s.spelling AND {UNENDED_GRANT}
+        OFFSET 0
+    ) AS g
+"""
 
 
 async def _my_standing(org: str, subject: str) -> dict[str, tuple[_Standing, str]]:
@@ -2258,12 +2269,7 @@ async def _my_standing(org: str, subject: str) -> dict[str, tuple[_Standing, str
     `member` with the highest role for an active grant, `pending` for a request alone."""
     subjects = lowered(await subject_aliases(org, subject))
     if pg.enabled():
-        rows = await pg.fetch_rows(
-            "SELECT namespace, role, status FROM loom.namespace_grants"
-            f" WHERE org = $1 AND lower(subject) = ANY($2) AND {UNENDED_GRANT}",
-            org,
-            subjects,
-        )
+        rows = await pg.fetch_rows(_PG_STANDING, org, subjects)
     else:
         rows = await get_client().query_all(
             """

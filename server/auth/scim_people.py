@@ -197,12 +197,11 @@ WHERE n.org = $1 AND n.active
   AND ({pg_registry.equals(_OWNER, "$2")}
        OR ({pg_registry.equals(_CONTACT, "$2")} AND {pg_grants.VERIFIED_EMAIL}))
 LIMIT 2"""
-# One probe per address (`pg_registry.each_spelling`); `OFFSET 0` keeps the probes from
-# being joined to the org's accounts.
+# One probe per address (`pg_registry.each_spelling`).
 _PG_HOLDER = f"""SELECT DISTINCT
     CASE WHEN octet_length({_OWNER}) <= $3::bigint THEN {_OWNER} ELSE '' END AS owner,
     octet_length({_OWNER}) > $3::bigint AS oversized
-FROM {pg_registry.each_spelling("$2::text[]")}
+FROM {pg_registry.each_spelling("$2::text[]")} AS s
 CROSS JOIN LATERAL (
     SELECT n.owner_email FROM loom.namespaces AS n
     WHERE n.org = $1 AND n.active

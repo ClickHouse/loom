@@ -73,10 +73,15 @@ async def plan_nodes(conn: Any, statement: Statement, plan: str) -> list[dict[st
     )
     await conn.execute("DEALLOCATE q")
     # A generic plan keeps the parameters; a custom one has the values folded in. Postgres
-    # 16 also numbers an InitPlan's outputs ("(returns $1)", read as $10 and the like),
-    # which are not parameters.
-    text = re.sub(r"\(returns [^)]*\)", "", json.dumps(plan_json))
-    assert bool(re.search(r"\$1(?!\d)", text)) == (plan == "force_generic_plan")
+    # 16 also prints an InitPlan's outputs as $N ("(returns $1)", then `namespaces && $1`),
+    # numbered apart from the parameters, so a custom plan may name those.
+    text = json.dumps(plan_json)
+    outputs = set(re.findall(r"\$\d+", " ".join(re.findall(r"\(returns [^)]*\)", text))))
+    named = set(re.findall(r"\$\d+", re.sub(r"\(returns [^)]*\)", "", text)))
+    if plan == "force_generic_plan":
+        assert "$1" in named
+    else:
+        assert "$1" not in named - outputs
     nodes, stack = [], [plan_json["Plan"]]
     while stack:
         node = stack.pop()

@@ -2398,7 +2398,7 @@ refresh, the alias and grant-map reads and SCIM's owner checks read that person'
 `org = $1` for the average org's few rows, so beside many small orgs a read led by `org` can
 still read the whole of a large one. So a read of one person's rows in one org probes each
 person index with the org and one spelling in its condition: one probe per index, joined by
-`UNION`, where several indexes match, and one per spelling where it takes a list
+`UNION ALL`, where several indexes match, and one per spelling where it takes a list
 (`each_spelling` in `server/core/pg_registry.py`), each in a subquery the planner cannot
 join to the org's rows. The released spellings' index has no org, so the grant map reads
 those rows in every org, then keeps the org's; its check of who else holds a person's

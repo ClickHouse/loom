@@ -29,7 +29,7 @@ from server.core.grant_sql import (
     refuse_undecided,
     unended_grant,
 )
-from server.core.pg_registry import folded_or_wide
+from server.core.pg_registry import each_spelling, folded_or_wide
 from server.core.principals import AGENT, EVERYONE, GROUP, PUBLIC, SERVICE_ACCOUNT, has_aliases
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.grants import GrantCover, GrantPerson, GrantState, PendingGrant
@@ -1227,6 +1227,19 @@ def _excluded(subjects: Sequence[str]) -> list[str]:
     return [s.lower() for s in pg.storable(subjects)]
 
 
+# `ranked_live_grants` on the grants' head, one probe per spelling (`each_spelling`).
+_PG_RANKED = f"""
+    SELECT g.namespace, g.role
+    FROM {each_spelling("$2::text[]")} AS s
+    CROSS JOIN LATERAL (
+        SELECT namespace, role, granted_at FROM loom.namespace_grants
+        WHERE org = $1 AND lower(subject) = s.spelling AND {LIVE_GRANT}
+        OFFSET 0
+    ) AS g
+    ORDER BY {pg_grants.RANK} DESC, g.granted_at DESC LIMIT $3
+"""
+
+
 async def ranked_live_grants(
     org: str, subjects: list[str], *, limit: int = 200, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
@@ -1234,14 +1247,7 @@ async def ranked_live_grants(
     first, then the most recent. A subject matches whatever its case, as
     at the gate (`authz.grant_role_for`)."""
     if pg.enabled():
-        return await pg.fetch_rows(
-            "SELECT namespace, role FROM loom.namespace_grants"
-            f" WHERE org = $1 AND lower(subject) = ANY($2::text[]) AND {LIVE_GRANT}"
-            f" ORDER BY {pg_grants.RANK} DESC, granted_at DESC LIMIT $3",
-            org,
-            [s.lower() for s in subjects],
-            int(limit),
-        )
+        return await pg.fetch_rows(_PG_RANKED, org, [s.lower() for s in subjects], int(limit))
     ch = ch or _default_client()
     rows = await ch.query_all(
         """

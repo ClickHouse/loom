@@ -919,14 +919,8 @@ def _pg_read_sql() -> str:
     held spellings list, joined by commas. `released_aliases <> '{}'` is the predicate of
     the index that holds the released spellings' keys; `$4` is the public principal, whose
     tied row ranks 0 for any other subject. The helpers are imported here: their modules
-    import this one.
-
-    Each person index is probed apart, with `org` and the spelling in one condition: the
-    registry's rows by one probe per index, joined by `UNION ALL`, the grants by one probe
-    per spelling (`OFFSET 0` keeps the probes from being joined to the org's grants). The
-    released spellings' index has no `org`, so its rows are read in every org first, then
-    kept for `$1`. Led by `org = $1` alone, a cached generic plan may read the whole org
-    (docs/architecture/storage-layout.md)."""
+    import this one. Each person index that holds `org` is probed with the org and one
+    spelling (`each_spelling`, docs/architecture/storage-layout.md)."""
     from server.core import pg_grants
     from server.core.pg_registry import each_spelling, equals, folded, index_key, index_keys
 
@@ -998,7 +992,7 @@ FROM tied AS t, LATERAL (
             coalesce(string_agg(array_to_string(field_classes, ','), ',')
                 FILTER (WHERE {held} AND cardinality(field_classes) > 0), '') AS classes,
             min(expires_at) FILTER (WHERE {held}) AS ends
-        FROM {each_spelling("t.held || t.capping")}
+        FROM {each_spelling("t.held || t.capping")} AS s
         CROSS JOIN LATERAL (
             SELECT namespace, subject, role, status, revoked_at, expires_at, field_classes
             FROM loom.namespace_grants

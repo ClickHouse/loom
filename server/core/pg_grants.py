@@ -31,6 +31,7 @@ from server.core import grant_cache, mode_steps, pg
 from server.core.errors import ValidationError, caller_text
 from server.core.grant_sql import refuse_undecided
 from server.core.logging_config import log_value
+from server.core.pg_registry import each_spelling, folded
 
 log = logging.getLogger(__name__)
 
@@ -158,16 +159,23 @@ async def count(where: str, *args: Any) -> int:
     return int(await pg.fetchval(sql, *args))
 
 
+# `granted_namespaces`' statement, one probe per spelling (`pg_registry.each_spelling`).
+_GRANTED_NAMESPACES = f"""
+    SELECT DISTINCT g.namespace
+    FROM {each_spelling("$2::text[]")} AS s
+    CROSS JOIN LATERAL (
+        SELECT namespace FROM loom.namespace_grants
+        WHERE org = $1 AND lower(subject) = {folded("s.spelling")}
+        OFFSET 0
+    ) AS g
+    ORDER BY g.namespace
+"""
+
+
 async def granted_namespaces(org: str, subjects: Sequence[str]) -> list[str]:
     """The namespaces of `org` where one of `subjects`, in any case, holds a row, in name
     order. Both sides fold ASCII letters alone, as ClickHouse's lower() does."""
-    found = await pg.fetch_rows(
-        "SELECT DISTINCT namespace FROM loom.namespace_grants WHERE org = $1"
-        ' AND lower(subject) = ANY(SELECT lower(s COLLATE "C") FROM unnest($2::text[]) AS s)'
-        " ORDER BY namespace",
-        org,
-        list(subjects),
-    )
+    found = await pg.fetch_rows(_GRANTED_NAMESPACES, org, list(subjects))
     return [str(r["namespace"]) for r in found]
 
 

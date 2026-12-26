@@ -453,13 +453,14 @@ def equals_any(expr: str, values: str) -> str:
 
 
 def each_spelling(spellings: str) -> str:
-    """A FROM item of one row per distinct element of `spellings`, a text array, as
-    `s.spelling`: a read of one org joins it to a LATERAL subquery that probes a person
-    index with `org = $1` and the spelling in one condition. Beside `org = $1`, a
-    `col = ANY(spellings)` lets a cached generic plan, which takes `org = $1` for an
-    average org's few rows, read the whole org on an index led by `org`
-    (docs/architecture/storage-layout.md)."""
-    return f"(SELECT DISTINCT unnest({spellings}) AS spelling) AS s"
+    """A subquery of one row per distinct element of `spellings`, a text array, as
+    `spelling`. A read of one person's rows in one org names it and joins it to a LATERAL
+    subquery that probes a person index with `org = $1` and the spelling in one condition,
+    with `OFFSET 0` where nothing else keeps the planner from joining the org's rows to the
+    spellings instead. Beside `org = $1`, a `col = ANY(spellings)` lets a cached generic
+    plan, which takes `org = $1` for an average org's few rows, read the whole org on an
+    index led by `org` (docs/architecture/storage-layout.md)."""
+    return f"(SELECT DISTINCT unnest({spellings}) AS spelling)"
 
 
 def exactly(column: str, param: str) -> str:

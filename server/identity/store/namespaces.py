@@ -349,12 +349,12 @@ async def login_emails(org: str, subjects: list[str], *, ch: _CHClient | None = 
 # probe of each folded index.
 _PG_LOGIN_EMAILS = f"""
 SELECT min(n.contact_email) AS email
-FROM {each_spelling("$2::text[]")}
+FROM {each_spelling("$2::text[]")} AS s
 CROSS JOIN LATERAL (
     SELECT n.contact_email FROM loom.namespaces AS n
     WHERE n.org = $1 AND n.active AND n.contact_email <> ''
         AND {equals(folded("n.owner_email"), "s.spelling")}
-    UNION
+    UNION ALL
     SELECT n.contact_email FROM loom.namespaces AS n
     WHERE n.org = $1 AND n.active AND n.contact_email <> ''
         AND {equals(folded("n.contact_email"), "s.spelling")} AND {pg_grants.VERIFIED_EMAIL}

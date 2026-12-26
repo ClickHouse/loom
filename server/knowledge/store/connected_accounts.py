@@ -149,7 +149,7 @@ _PG_STANDING = f"""
            coalesce(sum(o.owned_live), 0)::bigint AS owned_live,
            coalesce(sum(g.granted), 0)::bigint AS granted,
            coalesce(sum(g.granted_live), 0)::bigint AS granted_live
-    FROM {each_spelling("$2::text[]")}
+    FROM {each_spelling("$2::text[]")} AS s
     CROSS JOIN LATERAL (
         SELECT count(*) AS owned, count(*) FILTER (WHERE active) AS owned_live
         FROM loom.namespaces

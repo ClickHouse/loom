@@ -22,8 +22,9 @@ from typing import Any, Final
 from server.auth.directory import directory
 from server.auth.grant_claims import account_change
 from server.auth.sharing import is_personal
-from server.core import pg, pg_grants, pg_registry
+from server.core import pg, pg_registry
 from server.core.errors import GrantBusyError
+from server.core.grant_sql import LIVE_GRANT
 from server.core.naming import SSO_NAMESPACE_PREFIX, is_sso_namespace_name, slugify
 from server.core.principals import PERSONAL_PREFIX
 from server.core.ttl_cache import TtlCache
@@ -36,6 +37,17 @@ _seen: Final[TtlCache[tuple[str, str], bool]] = TtlCache(
 )
 # The claim outlives the read and the two inserts; a dead holder's is taken over.
 CLAIM_TTL_S = 30
+# Whether one of a person's spellings holds a live grant, one probe per spelling
+# (`pg_registry.each_spelling`).
+_PG_OWNED = f"""
+    SELECT 1 FROM {pg_registry.each_spelling("$2::text[]")} AS s
+    CROSS JOIN LATERAL (
+        SELECT 1 FROM loom.namespace_grants
+        WHERE org = $1 AND lower(subject) = s.spelling AND {LIVE_GRANT}
+        LIMIT 1
+    ) AS g
+    LIMIT 1
+"""
 
 
 # The prefix of the namespace Loom provisions for a person.
@@ -206,16 +218,13 @@ async def ensure_personal_namespace_cached(
     try:
         from server.auth.aliases import subject_aliases
         from server.core.ch import get_client
-        from server.core.grant_sql import LIVE_GRANT
 
         ch = get_client()
         # Any spelling of the person, in any case, counts, as it does at the
         # gate: a person granted under their verified email already has a namespace.
         subjects = [s.lower() for s in await subject_aliases(org, subject, ch=ch)]
         if pg.enabled():
-            owned = await pg_grants.exists(
-                f"org = $1 AND lower(subject) = ANY($2::text[]) AND {LIVE_GRANT}", org, subjects
-            )
+            owned = bool(await pg.fetch_rows(_PG_OWNED, org, subjects))
         else:
             owned = (
                 await ch.query_one(
