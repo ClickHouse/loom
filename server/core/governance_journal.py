@@ -743,8 +743,8 @@ _PATHS: dict[str, PathRule] = {
     "knowledge.document_purge": PathRule(
         "housekeeping",
         # A whole purge also takes the rest of `document_purge.WHOLE_ONLY`: the address's
-        # ingestions, drafts, marks, links, derivation records and per-item labels'
-        # references, and the decision proposals that quote it.
+        # ingestions, drafts, marks, links, derivation records, per-item labels' references
+        # and item reads, and the decision proposals that quote it.
         _DOCUMENT_PURGE
         | {
             "loom.knowledge_ingestions",
@@ -757,6 +757,8 @@ _PATHS: dict[str, PathRule] = {
             "loom.item_derivations",
             "loom.label_item_sets",
             "pg:loom.label_item_sets",
+            "loom.run_reads",
+            "pg:loom.run_read_items",
             "loom.decision_proposals",
         },
         # The purge workers, and `loom reconcile` after a Postgres restore, which deletes
@@ -997,15 +999,17 @@ _PATHS: dict[str, PathRule] = {
                 "pg:loom.jobs",
                 "pg:loom.tasks",
                 "pg:loom.run_reads",
+                "pg:loom.run_read_items",
             }
         ),
         "worker",
         reason=(
             "drops Postgres rows past their keep window: copies ClickHouse holds, settled "
             "deliveries, published texts past the restore horizon, finished jobs, expired "
-            "replay keys, uploads and offload heads, run-read records past their expiry, "
-            "which a reply writing their run key drops too, and conversation heads and "
-            "ended tasks past their retention, which a restore brings back past it again"
+            "replay keys, uploads and offload heads, run-read records and their item entries "
+            "past their expiry (a reply writing a record's run key drops its expired records "
+            "too), and conversation heads and ended tasks past their retention, which a "
+            "restore brings back past it again"
         ),
     ),
     "entity.suggestion_expiry": PathRule(

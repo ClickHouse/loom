@@ -55,11 +55,13 @@ async def meeting(
     at: datetime = START,
     meeting_id: str = "",
     modified: datetime | None = None,
+    permissions: AccessList = UNREAD,
 ) -> str:
     """Write a Zoom transcript of `lines` (speaker, words), one every 12 seconds, as a
     recording source's sync pass writes it, with the participants its store listed; its
     address. Speakers take turns, so line n is turn n + 1. `meeting_id` syncs that meeting
-    again (the last part of its address), changed at `modified`."""
+    again (the last part of its address), changed at `modified`. `permissions`: the list
+    a mirrored source's turn read for it."""
     meeting_id = meeting_id or uuid.uuid4().hex[:10]
     f = {
         "id": f"rec-{meeting_id}",
@@ -75,7 +77,9 @@ async def meeting(
     )
     item = DiscussionItem(listing_meta(f), title, text, tm, {})
     with pipeline_actor(SYNC_WORKER_ACTOR):
-        assert await discussion_writes.write_item(src, f, item, ingested_format="transcript")
+        assert await discussion_writes.write_item(
+            src, f, item, ingested_format="transcript", permissions=permissions
+        )
     return str(f["uri"])
 
 

@@ -7330,6 +7330,11 @@ fn knowledge_source_inspect() {
         "knowledge.source.inspect:last_good_pass"
     );
     assert_eq!(
+        encoded["unread"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:unread"
+    );
+    assert_eq!(
         encoded["archive_imports"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.source.inspect:archive_imports"

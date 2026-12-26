@@ -639,7 +639,7 @@ Writes need a nonempty namespace, and a ranked search asks for at most `searchTo
 
 `loomTools(agent, scope)` from `@clickhouse/loom/integrations/mastra` returns `AgentTools`
 as Mastra tools keyed by name, built with `createTool` from `@mastra/core`, an optional peer
-dependency (`@mastra/core` 1.83.x, whose dependencies need Node 22.22 or later).
+dependency (`@mastra/core` 1.83.x or 1.91.x, whose dependencies need Node 22.22 or later).
 `loomTools(agent, {}, { tools })` serves a loaded `ToolsetTools` in their place, and
 throws beside a scope or the verbs' options.
 `LoomMemoryStorage(agent, { resourceId, storeId? })` from the same entry point implements
@@ -765,6 +765,13 @@ own class answers (`detail` stays what the server sent):
   `dependency` (`PUBLICATION_PENDING`: the write is committed and its rows follow;
   `RETRY_BUDGET_EXHAUSTED`: the server's retries to a model provider are past their share,
   and a resend adds to that load), not retryable;
+- a push turn that cannot go on (`PushError`, `PushNotDue` or `PushTurnExpired`, from
+  [`PushSession`](../guides/document-worker-as-a-service.md#documents-an-owners-service-pushes)
+  is `dependency` and retryable when it carries a wait (`retryAfterS` above 0): run the
+  session again after it. With no wait it is not retryable, and has the category the item
+  above gives its code, or `internal` for any other code: the SDK reads its own list, so a
+  code only the server's body classes `configuration`, such as `PROVIDER_REFUSED`, is
+  `internal` here;
 - a 5xx on an op that is not idempotent is not retryable, since the call may have written,
   unless its code proves the handler never ran (`AUTH_UNAVAILABLE`). This is stricter than
   the server, which also keeps a refusal it makes before dispatch retryable
