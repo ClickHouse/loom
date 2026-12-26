@@ -3600,17 +3600,24 @@ through `guidance_heads`, which reads Postgres heads there.
   line is left alone. The read by key holds no label condition, so the plan judges each head
   by the request's label scope (`label_scope.admits`). The locate judges a key's newest
   tagged version, and under a scope that reads a label column its head can be a later one the
-  scope leaves out: there the plan reads the head of every located key, and of every memory a
-  marker names, before it resolves a name, counts or ranks, and forgets the ones left out.
+  scope leaves out: there the plan first reads the label columns alone of every located key,
+  and of every memory a marker names (`label_heads_by_identity_keys`, one form field of keys
+  a statement), and forgets the ones left out before it resolves a name, counts or ranks.
   Such a memory answers as one the locate did not return: it is not found by name, counts
-  nowhere, becomes no rule, and its line is left alone too. The text match that marks a
-  stated rule is one way and admits only a few filler words around the rule's words; an
-  embedding match lists the pair as close and never adds or marks, since a cosine cannot tell
-  a paraphrase from a contradiction. A block `loom instructions sync` generated is read and
-  never edited: its lines state rules and its markers count, and the learned section ends at
-  its header or is added above it, so a plan leaves the copy current and below the lesson
-  lines. The pure line logic (parse, restatement, edits, diff) is
-  `server/memory/domain/instruction_lines.py`; file text is never logged or stored.
+  nowhere, becomes no rule, and its line is left alone too. A head read in full that the
+  scope leaves out changed after it was judged: the plan starts over from the locate once,
+  and when the second pass reads such a head too it answers 503 `BACKEND_UNAVAILABLE`, for
+  the call to be sent again. The equivalence ends at the locate's cap of 20,000 keys, which
+  is cut before the plan forgets: a forgotten key still took a place among them, so the key
+  just past the cap is not scanned, `scanned.repo_tagged` is lower by one, and
+  `scanned.truncated` is set. The text match that marks a stated rule is one way and admits
+  only a few filler words around the rule's words; an embedding match lists the pair as close
+  and never adds or marks, since a cosine cannot tell a paraphrase from a contradiction. A
+  block `loom instructions sync` generated is read and never edited: its lines state rules
+  and its markers count, and the learned section ends at its header or is added above it, so
+  a plan leaves the copy current and below the lesson lines. The pure line logic (parse,
+  restatement, edits, diff) is `server/memory/domain/instruction_lines.py`; file text is
+  never logged or stored.
 - **Rolling upgrade.** The migration is additive. N-1 answers the op with the unknown-op
   error and serves `memory.get` without `instruction_refs`. N-1 ignores `X-Loom-Repo` and
   `X-Loom-Client`, so a session it serves receives a memory beside the file's line that

@@ -26,7 +26,7 @@ import posixpath
 import re
 import shlex
 from collections import defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 from uuid import UUID
@@ -36,8 +36,9 @@ import numpy as np
 from server.code.app.index.instructions_lint import is_instruction_file
 from server.core import label_scope
 from server.core.ch import get_client
+from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now, to_naive_utc
-from server.core.errors import ValidationError
+from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.ifc import copied_class
 from server.core.naming import target_of
 from server.core.per_item_scope import Rows
@@ -93,7 +94,11 @@ from server.memory.domain.trust import hash_is_set, row_content_sha256
 from server.memory.store import instructions as store
 from server.memory.store.curator import served_days_of
 from server.memory.store.instructions import Located, LocateTooBroad, RefRow
-from server.memory.store.reads import heads_by_ids, memory_rows_by_identity_keys
+from server.memory.store.reads import (
+    heads_by_ids,
+    label_heads_by_identity_keys,
+    memory_rows_by_identity_keys,
+)
 from server.memory.store.rows import IdentityKey, MemoryRow
 from server.observability import degradations
 from server.observability.metrics import record_instruction_plan
@@ -116,6 +121,9 @@ CODEX_MAX_BYTES = 32_768  # not a setting: Codex's own read limit
 LONG_FILE_LINES = 200
 # Candidates past `limit` the selection looks at, so `more_ready` can say more are ready.
 _LOOKAHEAD = 10
+# The passes a plan takes: a pass that read in full a head the label scope leaves out is
+# void, and the plan reads once more from the locate (`_plan`).
+_PASSES = 2
 
 _ID12 = re.compile(r"^[0-9a-f]{12}$")
 _CHANGED = "that memory changed since it was added"
@@ -407,7 +415,7 @@ def _copied_class(head: MemoryRow) -> str:
 
 
 class _Planner:
-    """One plan, step by step. `_plan` calls the steps in order; each
+    """One pass of a plan, step by step. `_pass` calls the steps in order; each
     fills the answer `out` and the state the later steps read."""
 
     def __init__(
@@ -500,13 +508,15 @@ class _Planner:
         """Forget each located key, and each ref a marker of a startup file names, whose
         head the request's label scope leaves out (`label_scope.admits`, inside the plan's
         per-item ceiling), before any step reads either. Such a memory answers as one the
-        locate did not return: by name, in every count and as a cited line. The locate
-        judges a key's newest tagged version, whose head can be a later one, and the
-        memory of no ref.
+        locate did not return: by name, in every count and as a cited line.
 
-        A scope that reads no label column holds of every version of a key alike, so it
-        leaves out no head and nothing is read. Under any other the heads read here are
-        the ones the plan serves, so none of them is read again as another version."""
+        The locate judges a key's newest tagged version, and the key's head can be a later
+        one. It judges no memory that only a ref names.
+
+        A head is judged by its label columns, read with no value and a deleted head
+        included (`label_heads_by_identity_keys`): the plan reads in full only the heads
+        it serves (`read_heads`). A scope that reads no label column holds of every
+        version of a key alike, so it leaves out no head and nothing is read."""
         label = await label_scope.scope(self.org, self.namespaces)
         if not label.reads_labels:
             return
@@ -515,12 +525,13 @@ class _Planner:
         keys += [
             _identity(self.org, ref) for ref in self.refs.values() if id12(ref.memory_id) in marked
         ]
-        with traced("instructions.heads"):
-            found = await memory_rows_by_identity_keys(
-                list(dict.fromkeys(keys)), include_tombstoned=True
-            )
-        hidden = {key for key, head in found.items() if not label_scope.admits(head, label)}
-        self.heads |= {key: head for key, head in found.items() if key not in hidden}
+        hidden: set[IdentityKey] = set()
+        with traced("instructions.labels"):
+            # A call takes one form field of keys: under Postgres it binds them all in one
+            # statement, which would grow with the keys the locate returned.
+            for part in chunks(list(dict.fromkeys(keys))):
+                found = await label_heads_by_identity_keys(part, include_tombstoned=True)
+                hidden |= {k for k, head in found.items() if not label_scope.admits(head, label)}
         self.located = [r for r in self.located if _identity(self.org, r) not in hidden]
         self.refs = {
             key: ref for key, ref in self.refs.items() if _identity(self.org, ref) not in hidden
@@ -554,8 +565,8 @@ class _Planner:
             await self._name_by_head(unlocated)
 
     def _first(self, rows: Sequence[Located]) -> Located:
-        """The row of the earliest namespace in the plan's order, a derived shadow's row
-        by its target: the plan names targets alone."""
+        """The row of the earliest namespace in the plan's order, where a derived shadow's
+        row takes its target's place: the plan names targets alone."""
         return min(rows, key=lambda r: self.namespaces.index(target_of(r.namespace)))
 
     def _name_by_prefix(self, as_named: str, prefix: str) -> None:
@@ -673,20 +684,26 @@ class _Planner:
             found.setdefault(ref.key, _Memory.of_ref(self.org, ref))
         return [m for m in found.values() if m.user_id in ("-", "", self.input.user_id)]
 
-    async def read_heads(self) -> None:
-        """The current version of each candidate and cited memory not read yet, deleted
+    async def read_heads(self) -> bool:
+        """The current version of each named, ranked and cited memory not read yet, deleted
         ones included; Postgres heads when that authority is on. The read is by key and
         holds no label condition, so each head is judged by the request's label scope
-        (`label_scope.admits`, inside the plan's per-item ceiling). Under a scope that
-        reads a label column `forget_unreadable` read every key that had a row, so a key
-        read here had none: a head it has since that the scope leaves out is not served,
-        and the key still reads as one with no row."""
+        (`label_scope.admits`, inside the plan's per-item ceiling).
+
+        False when the scope leaves one out, which makes the pass void. Only a scope that
+        reads a label column leaves a head out, and under one `forget_unreadable` judged
+        the key readable, or found no row of it: the head changed since. The pass
+        resolved, counted and ranked a memory the request may not read, so no answer
+        built on it is the one a plan gives without that memory."""
         wanted = [m for _, m in self.named] + self.pool + [c.memory for c in self.cited]
         keys = list(dict.fromkeys(m.identity for m in wanted if m.identity not in self.heads))
         with traced("instructions.heads"):
             found = await memory_rows_by_identity_keys(keys, include_tombstoned=True)
         label = await label_scope.scope(self.org, self.namespaces)
-        self.heads |= {k: head for k, head in found.items() if label_scope.admits(head, label)}
+        if not all(label_scope.admits(head, label) for head in found.values()):
+            return False
+        self.heads |= found
+        return True
 
     async def read_out_of_date(self) -> None:
         """Which named, pool and cited memories are out of date: one read per namespace
@@ -1098,8 +1115,8 @@ class _Planner:
         cluster's), which is derived from rule lines. Without one (calibration off or not
         ready, or published by a build before the cut) the namespace's conflict gate for
         the rule's type. A namespace's own `conflict_threshold` is a write-time gate and
-        does not move the cut. The namespace of a derived shadow's row is its target: a
-        shadow has no calibration, type or namespace row."""
+        does not move the cut. The cut of a derived shadow's row is resolved by the
+        shadow's target: a shadow has no calibration, type or namespace row."""
         namespace = target_of(rule.memory.namespace)
         key = (namespace, self.heads[rule.memory.identity].memory_type)
         if key not in self.thresholds:
@@ -1310,14 +1327,33 @@ async def _instructions_plan(input: InstructionsPlanInput) -> InstructionsPlanOu
         out.reason = "no_namespace"
     else:
         out.scanned.namespaces = namespaces
-        out = await _plan(_Planner(input, tag, namespaces, files, named_ids, out))
+        empty = out  # the answer before any pass: each pass fills a copy of its own
+        out = await _plan(
+            lambda: _Planner(input, tag, namespaces, files, named_ids, empty.model_copy(deep=True))
+        )
     # A refused count_only call shows under its reason, as any refused plan does.
     counted = input.count_only and out.reason not in ("not_readable", "no_namespace")
     record_instruction_plan(outcome="counted" if counted else _outcome(out))
     return out
 
 
-async def _plan(p: _Planner) -> InstructionsPlanOutput:
+async def _plan(new: Callable[[], _Planner]) -> InstructionsPlanOutput:
+    """The answer of the first pass of the plan that is not void (`_pass`), each pass on a
+    planner of its own (`new`), so a void one leaves nothing behind. The next pass locates
+    again, and its judgement of the label columns forgets the key whose head changed.
+    When every pass is void the call is refused, to be sent again."""
+    for _ in range(_PASSES):
+        answer = await _pass(new())
+        if answer is not None:
+            return answer
+    raise BackendUnavailableError(
+        "each pass of the plan read a memory that changed between its two reads; resend the call",
+        operation=_PLAN,
+    )
+
+
+async def _pass(p: _Planner) -> InstructionsPlanOutput | None:
+    """One pass of the plan's steps in order; None for a void pass (`read_heads`)."""
     await p.locate()
     await p.read_refs()
     await p.forget_unreadable()
@@ -1326,7 +1362,8 @@ async def _plan(p: _Planner) -> InstructionsPlanOutput:
     p.classify()
     await p.rank()
     p.find_cited()
-    await p.read_heads()
+    if not await p.read_heads():
+        return None
     await p.read_out_of_date()
     p.judge_all()
     p.plan_cited()

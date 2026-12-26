@@ -2494,6 +2494,8 @@ class BackendUnavailableError(LoomServerError):
     moved again after the read had read the directory a second time, and a namespace's
     writer with `reason: "namespace_restoring"` and a 30 s wait while its namespace is being
     restored: resend the call.
+    `memory.instructions_plan` answers it when each of its two passes read a memory
+    that changed between the pass's two reads of it: resend the call.
     `code.draft_doc` answers it with `reason: "index_unread"` when the repository's index
     could not be read before anything was drafted: resend the call.
     `facts.list`, `facts.related` and `facts.traverse` with a type filter, and
