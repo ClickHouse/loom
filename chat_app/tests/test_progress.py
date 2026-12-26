@@ -38,16 +38,13 @@ from loom_chat_app.store.base import Store
 ROWS: list[dict[str, Any]] = json.loads(
     (Path(__file__).parent / "fixtures" / "outcomes.json").read_text(encoding="utf-8")
 )
-# The rows the app settles from at once: the others wait, or are asked again.
+# The rows the app settles from at once: no room in Loom waits, and an answer another
+# request is running is asked again.
 ENDING = [
     r
     for r in ROWS
-    if (r["code"], r["reason"])
-    not in {
-        ("ANSWER_ALREADY_STARTED", "running"),
-        ("OVERLOADED", ""),
-        ("OVERLOADED", "answer_slots"),
-    }
+    if r["code"] != "OVERLOADED"
+    and (r["code"], r["reason"]) != ("ANSWER_ALREADY_STARTED", "running")
 ]
 WORKING = "Working on your question…"
 QUEUED = "Queued; I'll start as soon as I can."

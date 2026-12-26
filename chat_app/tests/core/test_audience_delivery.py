@@ -28,15 +28,13 @@ from loom_chat_app.lifecycle import Runner
 from loom_chat_app.readiness import Failure, State
 from loom_chat_app.store.base import Store, turn_id
 
-from core.turns import TTL, both_passes, in_channel, mention, placed, put, turn
+from core.turns import DM, TTL, both_passes, in_channel, mention, placed, put, turn
 
 pytestmark = pytest.mark.parametrize("backend", ["embedded"], indirect=True)
 
 MAPPED = {"map": {"channel-1": "group:eng"}}
 OWNER = {"email_domains": ["example.com"], "owner_contact": "owner-1"}
 THREAD = Target("channel-1", "m1")
-# The asker's direct conversation, as the progress message posted there first recorded it.
-DM = Target(dm_conversation("member-1"), "")
 
 NOT_READY = State(0.0, (Failure("loom_not_ready"),), (), ("handbook",))
 

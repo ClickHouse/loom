@@ -289,7 +289,7 @@ class Runner:
                 await self._note(turn, "unavailable", vars, kind=kind)
                 await self.finish(turn, "failed", "error", "audience_changed")
                 return None
-            await self._record_delivery(turn, res.delivery)
+            await self.record_delivery(turn, res.delivery)
             turn = dataclasses.replace(turn, delivery=res.delivery)
         if isinstance(decision, identity.Mapped):
             confirmed = await identity.confirm_grant(
@@ -514,7 +514,7 @@ class Runner:
         )
         noted = False
         if posted is not None:
-            await self._record_delivery(
+            await self.record_delivery(
                 turn, "asker", dm_conversation=posted.conversation, dm_message_key=posted.key
             )
             if withheld:
@@ -536,7 +536,7 @@ class Runner:
         entry, failed = "withheld_for_audience", "withheld_note_failed"
         return await self._aside(turn, target, entry, "note", failed, kind=kind, place=place)
 
-    async def _record_delivery(
+    async def record_delivery(
         self, turn: Turn, delivery: Delivery, *, dm_conversation: str = "", dm_message_key: str = ""
     ) -> None:
         """Record where the turn's answer goes, under the turn's lease."""
