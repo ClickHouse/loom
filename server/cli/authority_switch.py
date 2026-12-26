@@ -302,6 +302,34 @@ async def abort(ch: Any) -> int:
 # ---- the switch --------------------------------------------------------------------------
 
 
+async def _already_switched(ch: Any, authority: str, deployment: str, *, apply: bool) -> bool:
+    """If Postgres already holds the authority, finish only the ClickHouse record."""
+    from server.core import pg_profile
+
+    held = await _pg_record()
+    if authority == "postgres":
+        if held and held["authority"] == "postgres" and held["deployment_id"] == deployment:
+            print("✓ the memory authority is already Postgres")
+            return True
+        raise Refused("ClickHouse records the Postgres authority, and this Postgres does not")
+    if authority == "migrating" and held and held["authority"] == "postgres":
+        # Cut off after step 5: ClickHouse's record alone is left.
+        if held["deployment_id"] != deployment:
+            raise Refused(f"this Postgres records deployment {held['deployment_id']}")
+        if not apply:
+            print(
+                f"✓ Postgres holds the authority (epoch {held['epoch']}) and ClickHouse still "
+                "records `migrating`; run again with --apply to finish the switch"
+            )
+            return True
+        await pg_profile.write_ch_record(
+            ch, "postgres", int(held["epoch"]), deployment, quorum=True
+        )
+        print(f"✓ the memory authority is Postgres (epoch {held['epoch']})")
+        return True
+    return False
+
+
 async def switch(ch: Any, threads: int, *, apply: bool, forget_deleted: bool) -> int:
     from server.cli import authority_mover as mover
     from server.core import authority_copy, pg_profile
@@ -314,26 +342,7 @@ async def switch(ch: Any, threads: int, *, apply: bool, forget_deleted: bool) ->
             "LOOM_BOOT_MIGRATE on before switching it"
         )
     deployment = str(recorded["deployment_id"])
-    held = await _pg_record()
-    if recorded["authority"] == "postgres":
-        if held and held["authority"] == "postgres" and held["deployment_id"] == deployment:
-            print("✓ the memory authority is already Postgres")
-            return 0
-        raise Refused("ClickHouse records the Postgres authority, and this Postgres does not")
-    if recorded["authority"] == "migrating" and held and held["authority"] == "postgres":
-        # Cut off after step 5: ClickHouse's record alone is left.
-        if held["deployment_id"] != deployment:
-            raise Refused(f"this Postgres records deployment {held['deployment_id']}")
-        if not apply:
-            print(
-                f"✓ Postgres holds the authority (epoch {held['epoch']}) and ClickHouse still "
-                "records `migrating`; run again with --apply to finish the switch"
-            )
-            return 0
-        await pg_profile.write_ch_record(
-            ch, "postgres", int(held["epoch"]), deployment, quorum=True
-        )
-        print(f"✓ the memory authority is Postgres (epoch {held['epoch']})")
+    if await _already_switched(ch, str(recorded["authority"]), deployment, apply=apply):
         return 0
     if recorded["authority"] not in ("clickhouse", "migrating"):
         raise Refused(f"this ClickHouse records the authority {recorded['authority']}")
@@ -596,10 +605,6 @@ _LEDGER_INSERT = (
 )
 
 
-def _json_list(items: Sequence[str] | None) -> str | None:
-    return None if items is None else json.dumps(list(items))
-
-
 async def _copy_ledger(ch: Any, conn: Any) -> int:
     """The erasure ledger's ended requests (completed or abandoned) the Postgres ledger
     keeps, in its shape (`pg_ledger._CH_ROWS`), with what a replay after a ClickHouse
@@ -609,10 +614,9 @@ async def _copy_ledger(ch: Any, conn: Any) -> int:
     from uuid import UUID
 
     from server.core.datetimes import as_aware_utc
-    from server.erasure.app.saga_steps import pinned_person_hashes
     from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX
     from server.erasure.store.ledger import LIVE_LEDGER
-    from server.erasure.store.pg_ledger import _CH_ROWS, _kept_detail
+    from server.erasure.store.pg_ledger import _CH_ROWS, _kept_detail, _pin_json
     from server.settings import settings
 
     select = (
@@ -638,7 +642,7 @@ async def _copy_ledger(ch: Any, conn: Any) -> int:
             [as_aware_utc(r["abandoned_at"]) for r in rows],
             [bool(r["mirror_marked"]) for r in rows],
             [_kept_detail(r) for r in rows],
-            [_json_list(pinned_person_hashes(r)) for r in rows],
+            [_pin_json(r) for r in rows],
         )
         n += len(rows)
     return n

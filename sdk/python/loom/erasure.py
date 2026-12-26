@@ -391,9 +391,11 @@ class ErasureClient:
         preview_sha256: str = "",
     ) -> dict[str, Any]:
         """Submit an erasure request. Returns the request payload with steps. `reference`
-        is the request's ticket id, which status and list show; never the person's name
-        or email. `preview_sha256`, for scope_type speaker only, is the hash the speaker
-        preview answered (`request_speaker_from_preview` sends it from a saved preview)."""
+        is the request's ticket id, which status and list show and which the admins of a
+        legal hold's namespace read while the hold keeps a document the erasure reaches;
+        never the person's name or email. `preview_sha256`, for scope_type speaker only, is
+        the hash the speaker preview answered (`request_speaker_from_preview` sends it from
+        a saved preview)."""
         payload = {
             "org": self._agent.org,
             "scope_type": scope_type,
@@ -422,8 +424,9 @@ class ErasureClient:
         """Erase the words a speaker preview answered: posts
         `speaker_request_from_preview(...)`. The answer is `in_progress`; follow it with
         `status`. PRECONDITION_FAILED `preview_stale` when the person's words in a
-        selected document or an added row changed since the preview, or the preview holds
-        an added row the caller may not read: preview again. OVERLOADED
+        selected document or an added row changed since the preview, the preview holds
+        an added row the caller may not read, or the preview expired or was made before an
+        upgrade: preview again. OVERLOADED
         `rollout_incomplete` until every server runs a version that erases a person the
         way this one does: try again in a minute."""
         body = speaker_request_from_preview(

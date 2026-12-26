@@ -70,6 +70,7 @@ from server.memory.domain.graph_quality import (
 )
 from server.memory.domain.labels import LabelSet
 from server.memory.domain.memory_stage import MemoryStage, SaidBy
+from server.memory.domain.redaction_lineage import caller_redaction_reason
 from server.memory.domain.review_state import CallerReview
 from server.memory.domain.search_text import canonicalize_verb
 from server.memory.domain.sensitivity import Sensitivity
@@ -279,8 +280,8 @@ class MemoryGetOutput(
         # The verdict and its item fields only on an answer for another time; the
         # coverage on the answer itself, not on an entry of a bulk read.
         if self.verdict is None:
-            without_past_time_fields(data, "coverage")
-        elif self.coverage is None:
+            without_past_time_fields(data)
+        if self.coverage is None:
             data.pop("coverage", None)
         without_unset_trust(data, self)
         if self.use_guidance is None:
@@ -310,8 +311,9 @@ class MemoryGetOutput(
     # The caller's own namespace, on a private note of theirs that answers for a key the
     # namespace asked holds no row of; left out of any other answer.
     namespace: str = Field(default="", exclude_if=operator.not_)
-    # What an answer for another time covers and what it may leave out; only on an
-    # answer to a request that sent a time field.
+    # What the answer covers and what it may leave out: the past-time block on an answer
+    # to a request that sent a time field, else the memory read and what the request's
+    # audience withheld. Absent from an entry of a bulk read.
     coverage: Coverage | None = None
     # True when `if_version` matched the live row: id, version, type, class, `updated_at`
     # and `pinned` below, no body.
@@ -1580,10 +1582,11 @@ class _MemoryListEntry(
 class MemoryListOutput(AudienceEcho, HoldsPrivateNotes):
     @model_serializer(mode="wrap")
     def _omit_past_time_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        # `coverage` and `next_cursor` only on a list at another time.
+        # `next_cursor` only on a list at another time.
         data: dict[str, Any] = handler(self)
         if self.coverage is None:
             data.pop("coverage", None)
+        if self.coverage is None or self.coverage.clock is None:
             data.pop("next_cursor", None)
         return data
 
@@ -1621,9 +1624,10 @@ class MemoryListOutput(AudienceEcho, HoldsPrivateNotes):
     hidden: int = 0
     # A sentence naming those hidden rows and the flag that lists them; '' otherwise.
     hidden_hint: str = ""
-    # What a list at another time covers and what it may leave out; only on an answer
-    # to a request that sent a time field. Such an answer is in key order and carries
-    # no counts: `total`, `today` and `hidden` are 0.
+    # What the list covers and what it may leave out: the memory read and what the
+    # request's audience withheld, or the past-time block on an answer to a request that
+    # sent a time field. Such an answer is in key order and carries no counts: `total`,
+    # `today` and `hidden` are 0.
     coverage: Coverage | None = None
     # On a list at another time, the position after this page: send it as `cursor` with
     # the same time fields and filters. Set exactly when `truncated` is true.
@@ -1708,7 +1712,9 @@ class MemoryGetByIdOutput(
     def _omit_past_time_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data: dict[str, Any] = handler(self)
         if self.verdict is None:
-            without_past_time_fields(data, "coverage", "status")
+            without_past_time_fields(data, "status")
+        if self.coverage is None:
+            data.pop("coverage", None)
         if not self.instruction_refs:
             data.pop("instruction_refs", None)
         if not self.upstream_changes:
@@ -1725,7 +1731,8 @@ class MemoryGetByIdOutput(
     # restored namespace keeps the ids; use memory.get by key). With a time field: true
     # when a version of the id's key answers (`verdict` is `value` or `redacted`).
     found: bool
-    # What an answer for another time covers; only with a time field.
+    # What the answer covers: the past-time block with a time field, else the memory read
+    # and what the request's audience withheld.
     coverage: Coverage | None = None
     # The lifecycle status of the version served; only with a time field.
     status: str | None = None
@@ -2157,13 +2164,20 @@ class MemoryRedactInput(BaseModel):
     # The target row's version, from memory.set or memory.history. A decimal string is
     # accepted: a nanosecond version is above 2^53, which a JavaScript number rounds.
     version: int | str
-    reason: str = ""  # short justification; the audit row keeps its length alone
+    # Short justification; the audit row keeps its length alone. "person erasure" is
+    # refused: a person erasure's own scrub stores it.
+    reason: str = ""
     redacted_by: str = ""  # actor for the audit row (caller-supplied)
 
     @field_validator("version")
     @classmethod
     def _decimal(cls, v: int | str) -> int:
         return version_number(v)
+
+    @field_validator("reason")
+    @classmethod
+    def _not_reserved(cls, v: str) -> str:
+        return caller_redaction_reason(v)
 
 
 class MemoryRedactOutput(BaseModel):

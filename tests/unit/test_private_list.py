@@ -20,6 +20,7 @@ from server.memory.api.models_crud import (
     _MemoryListEntry,
 )
 from server.memory.app import handlers, private_notes, query
+from server.memory.app.read_coverage import present_read_coverage
 from server.observability import degradations
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
 from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
@@ -81,9 +82,10 @@ async def test_a_stalled_home_gives_the_page_inside_its_budget_with_its_note(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     out = await _Lists(monkeypatch).read()
-    assert (
-        out.model_dump() == MemoryListOutput(entries=[RULE], total=7, truncated=True).model_dump()
+    team = MemoryListOutput(
+        entries=[RULE], total=7, truncated=True, coverage=present_read_coverage(1)
     )
+    assert out.model_dump() == team.model_dump()
     assert degradations.current() == ["memory.list: private_notes_unread (TimeoutError)"]
     assert current_budget_shape() == "private"
     budget_ms = OP_SHAPE_BUDGETS_P99_MS["memory.list"]["private"]
@@ -100,6 +102,8 @@ async def test_the_notes_of_every_agent_stand_apart_from_the_page(
     assert (out.private_entries, out.private_total) == ([NOTE], 61)
     assert out.private_namespace == HOME
     team = private_notes.team_part(out)
+    # Each part's coverage counts the entries it holds.
+    assert (out.coverage, team.coverage) == (present_read_coverage(2), present_read_coverage(1))
     assert not {"private_entries", "private_total", "private_namespace"} & team.model_dump().keys()
     (asked,) = [i for i in lists.asked if i.namespace == HOME]
     assert (asked.private_to, asked.agent, asked.limit) == (TEAM, "*", query.PRIVATE_ENTRIES)

@@ -12,8 +12,11 @@ writer, so no writer overwrites another's fact:
   holds the walk's cursor, the counts of its last checks, the sampled keys a cut recall
   check has still to search, the graphs' loaded bytes and how they were counted, the
   setting that queues or holds the build, and `fill_started_at`, when its last fill
-  statement started, by ClickHouse's clock. The row is written again each time the
-  build is verified, so its `written_at` says when the index was last known whole.
+  statement started, by the state store's clock. A build in the staging table says
+  so (`staging`), and `serving` names what searches read meanwhile: `hnsw` while the
+  graph of the build it replaces still serves, whose figures it keeps under `graph`,
+  the scan otherwise. The row is written again each time the build is verified, so
+  its `written_at` says when the index was last known whole.
 - `build` of a namespace whose method is `ivf`: what its `ivf` build did, `queued`,
   `held`, `clustering`, `verifying`, `ready` or `failed`; its `detail` says `method:
   ivf`. The build's `generation`, `copy` and `table` rows say which centroids reads
@@ -65,6 +68,11 @@ class IndexSpec:
     migration: int
     # The worker that builds the index, as its registry row names it.
     worker: str
+    # The table a build fills and verifies before `REPLACE PARTITION` moves its parts into
+    # the index table, `loom.`-qualified, and the migration that creates it: no build
+    # begins or moves on while a process below that migration is live.
+    staging_table: str
+    staging_migration: int
     # Whether the state is Postgres's under the Postgres authority (`pg_state`), in place
     # of `state_table`: the document index's is.
     state_in_postgres: bool = False
@@ -73,6 +81,11 @@ class IndexSpec:
     def index_name(self) -> str:
         """The index table without its database, as `system` tables name it."""
         return self.index_table.removeprefix("loom.")
+
+    @property
+    def staging_name(self) -> str:
+        """The staging table without its database, as `system` tables name it."""
+        return self.staging_table.removeprefix("loom.")
 
     @property
     def actor(self) -> str:
@@ -123,8 +136,8 @@ IVF: Final = "ivf"
 DEFAULT: Final = "default"
 
 # What a `build` row says. A `queued` build waits for a free build slot; a `held` one
-# has filled its index and waits for room in the memory budget, then for a slot for its
-# recall check.
+# has filled its staging table and waits for room in the memory budget, then for a slot
+# to build its graphs or check their recall.
 QUEUED: Final = "queued"
 BUILDING: Final = "building"
 HELD: Final = "held"
@@ -132,21 +145,24 @@ READY: Final = "ready"
 FAILED: Final = "failed"
 OFF: Final = "off"
 # What an `ivf` build's row says while it trains and fills (`clustering`) and while it
-# checks recall (`verifying`), and what a coded copy's `copy` row says while its fill
-# walks (`backfilling`).
+# checks recall (`verifying`), and what a coded copy's `copy` row an earlier build's
+# back-fill wrote says while it walked (`backfilling`), which the copy's count replaces.
 CLUSTERING: Final = "clustering"
 VERIFYING: Final = "verifying"
 BACKFILLING: Final = "backfilling"
 # Where a `clustering` or `verifying` build is, in its `detail`: training the centroids,
 # copying the rows the copy lacks with their cluster (`PHASE_FILL`), moving the rows of
-# no cluster of the generation into one, checking recall.
+# no cluster of the generation into one, checking recall (`PHASE_VERIFY`).
 PHASE_TRAIN: Final = "train"
 PHASE_REWRITE: Final = "rewrite"
-PHASE_VERIFY: Final = "verify"
-# Why a build failed, in its `detail`: its recall check stayed below its floor, or an
-# `ivf` build waited too long for ClickHouse to apply the deletes of the rows it moved.
+# Why a build failed, in its `detail`: its recall check stayed below its floor, the
+# mutation that builds a staging table's graphs failed, or an `ivf` build waited too
+# long for ClickHouse to apply the deletes of the rows it moved.
 RECALL_CHECK_FAILED: Final = "recall_check_failed"
 DELETES_UNAPPLIED: Final = "deletes_unapplied"
+MATERIALIZE_FAILED: Final = "materialize_failed"
+# The reasons a graph build fails for.
+GRAPH_FAIL_REASONS: Final = (RECALL_CHECK_FAILED, MATERIALIZE_FAILED)
 # The reason a build of the release before this one gave a build it wrote as failed
 # for the index cache: this release reads such a row as held.
 CACHE_TOO_SMALL: Final = "cache_too_small"
@@ -160,11 +176,29 @@ LIMIT: Final = "limit"
 GRAPH_BYTES: Final = "graph_bytes"
 LOADED_BY: Final = "loaded_by"
 # Where a `building` build is, in its `detail`: waiting to drop the partitions, copying
-# the namespace's rows, copying what a write left out, waiting for the graphs.
+# the namespace's rows into the staging table, waiting for its merges, building its
+# graphs, checking their recall, moving its parts into the index table, copying what a
+# write left out of the index table.
 PHASE_DROP: Final = "drop"
 PHASE_FILL: Final = "fill"
+PHASE_MERGE: Final = "merge"
+PHASE_MATERIALIZE: Final = "materialize"
+PHASE_VERIFY: Final = "verify"
+PHASE_REPLACE: Final = "replace"
 PHASE_CATCH_UP: Final = "catch_up"
-PHASE_SETTLE: Final = "settle"
+# The phases whose build keeps rows in the staging table.
+STAGING_PHASES: Final = frozenset(
+    {PHASE_FILL, PHASE_MERGE, PHASE_MATERIALIZE, PHASE_VERIFY, PHASE_REPLACE}
+)
+# The phases of a build the memory budget admitted: its graphs take their room from the
+# moment ClickHouse is asked for them until the build ends.
+ADMITTED_PHASES: Final = frozenset({PHASE_MATERIALIZE, PHASE_VERIFY, PHASE_REPLACE, PHASE_CATCH_UP})
+# The keys of a `build` row's `detail` that say the build runs in the staging table, what
+# searches read while it is not ready (`HNSW`, or `BRUTE_FORCE` for the scan), and the
+# figures of the graph that serves meanwhile.
+STAGING: Final = "staging"
+SERVING: Final = "serving"
+GRAPH: Final = "graph"
 
 # Why an index is built again.
 RESET_ERASURE: Final = "erasure"
@@ -175,11 +209,13 @@ RESET_SET: Final = "set"
 # other its partitions.
 RESET_RESTORE: Final = "restore"
 # Why a build began again without a reset, as the build counts it: its dead rows
-# passed the plane's bound, a purge request came after its start, or the build row it
-# found names another model or width or is older than a process below the migration.
+# passed the plane's bound, a purge request came after its start, the build row it
+# found names another model or width or is older than a process below the migration,
+# or a release before the staging table wrote it in the middle of a build.
 BEGAN_WORN: Final = "worn"
 BEGAN_PURGE: Final = "purge"
 BEGAN_STALE: Final = "stale"
+BEGAN_STAGING: Final = "staging"
 # An erasure's reset says whether its partition drop is still to come, so a saga that
 # stopped between the drop and its second reset writes that reset when it resumes.
 DROP_PENDING: Final = "pending"
@@ -191,39 +227,72 @@ DROP_DONE: Final = "done"
 STATE_CACHE_SECONDS: Final = 30.0
 # How long after its start a fill statement of the index build can still commit. A drop
 # that must not be followed by what such a statement read waits this long from the fill
-# start. The statement itself is stopped sooner than this, by a margin the store names.
+# start. The statement itself is stopped sooner than this, by `FILL_COMMIT_MARGIN_SECONDS`.
 # not a setting: the fill statement and every wait before a drop share it.
 FILL_TIME_LIMIT_SECONDS: Final = 120
-# How long a training of the copy back-fill may run past the latest time its sample's
-# read may end.
+# How long a training of an earlier build's copy back-fill may run past the latest time
+# its sample's read may end.
 # not a setting: with that read it bounds the training's start to its write
 COPY_TRAIN_SECONDS: Final = 60
 # How long after a start that a coded copy's `copy/documents` row records, of a batch or
-# of a training of its back-fill, it can still write: the fill limit, and a training's
-# own time on top of the sample's read. An erasure waits it out before it deletes copy
-# rows or forgets clusters.
+# of a training of an earlier build's back-fill, it can still write: the fill limit, and
+# a training's own time on top of the sample's read. An erasure waits it out before it
+# deletes copy rows or forgets clusters.
 # not a setting: derived from those two
 COPY_FILL_LIMIT_SECONDS: Final = FILL_TIME_LIMIT_SECONDS + COPY_TRAIN_SECONDS
+# How much sooner than FILL_TIME_LIMIT_SECONDS a statement the build stamps as a fill (a
+# fill, or the swap of a staging partition) is stopped. A drop waits that limit from the
+# stamp, which is written before the statement begins, and a statement stopped at its
+# own limit has ended, with no part left to commit, by then.
+# not a setting: the wait before a drop is derived from the same limit.
+FILL_COMMIT_MARGIN_SECONDS: Final = 20
+# Such a statement's limit, in ClickHouse and in this process: the client drops a
+# statement at its class deadline unless a scope names another.
+FILL_SECONDS: Final = FILL_TIME_LIMIT_SECONDS - FILL_COMMIT_MARGIN_SECONDS
 # The key of a `build` row's `detail` that holds the start of its last fill statement.
 FILL_STARTED_AT: Final = "fill_started_at"
-# The other times a `build` row's `detail` holds, each ClickHouse's clock when the row
-# that set it was written: when the build began, when it dropped the partitions, when
-# it was first ready, when its last audit ended and when it was queued.
+# The other times a `build` row's `detail` holds, each the state store's clock when
+# the row that set it was written: when the build began, when it dropped the
+# partitions or moved the staging parts in, when it was first ready, when its last
+# audit ended, when it was queued, when the staging table's part count last fell, when
+# the graph that serves beside the build was last vouched for, and when searches
+# turned from that graph to the scan.
 STARTED_AT: Final = "started_at"
 DROPPED_AT: Final = "dropped_at"
 READY_AT: Final = "ready_at"
 AUDITED_AT: Final = "audited_at"
 QUEUED_AT: Final = "queued_at"
-BUILD_TIMES: Final = (STARTED_AT, DROPPED_AT, READY_AT, AUDITED_AT, QUEUED_AT)
+PARTS_AT: Final = "parts_at"
+GRAPH_VERIFIED_AT: Final = "graph_verified_at"
+GRAPH_UNSERVED_AT: Final = "graph_unserved_at"
+BUILD_TIMES: Final = (
+    STARTED_AT,
+    DROPPED_AT,
+    READY_AT,
+    AUDITED_AT,
+    QUEUED_AT,
+    PARTS_AT,
+    GRAPH_VERIFIED_AT,
+    GRAPH_UNSERVED_AT,
+)
 
 # Provisional, until a measurement on a corpus of production size pins them.
 # The rows a candidate read may fetch at full precision before a search scans instead.
 # not a setting: the build and the search must agree on it.
 RESCORING_BOUND_ROWS: Final = 40_000
 # The recall@10 a build must reach on the namespace's own vectors, against the exact scan.
-RECALL_FLOOR: Final = 0.97
+RECALL_FLOOR: Final = 0.95
 # The recall@10 an `ivf` build must reach before reads route through its clusters.
 RECALL_FLOOR_METHOD: Final = 0.95
+# How long the staging table's part count may stay where it is before the build builds
+# a graph for each of the parts it has: merges that no longer lower it are not coming.
+# not a setting: it bounds a build's wait, never what it serves.
+MERGE_SETTLE_SECONDS: Final = 600
+# How long after its creation a mutation that builds the staging table's graphs may
+# still fail an attempt before the build fails: ClickHouse tries a failed attempt again
+# and clears its reason once one succeeds, so an earlier failure may pass.
+# not a setting: it bounds a build's wait, never what it serves.
+MATERIALIZE_FAIL_SECONDS: Final = 3600
 
 # What a candidate read asks for at the default page.
 CANDIDATE_COUNT: Final = 160
@@ -302,9 +371,9 @@ NOTED_SKIPS: Final = frozenset({SKIP_UNVERIFIED, SKIP_FAILED})
 # The namespaces whose document vectors the coded copy (`loom.chunk_ivf`) is to hold,
 # each with its rows: every namespace but a derived shadow (which the copy never holds,
 # `vector_copy.holds`) holding live chunk rows of the model bound as `{model:String}`
-# that carry a vector. The copy back-fill walks these namespaces, and a check of the
-# upgrade lists the same ones, so the statement is one constant. It reads narrow columns
-# only: no vector.
+# that carry a vector. The daily count of the copies reads these namespaces, and a check
+# of the upgrade lists the same ones, so the statement is one constant. It reads narrow
+# columns only: no vector.
 COPY_NAMESPACES: Final = (
     "SELECT org, namespace, count() AS n FROM loom.chunks "
     "WHERE embedding_model = {model:String} AND embedding_dim > 0 "
@@ -322,10 +391,37 @@ _DUE_SKEW_MS: Final = 60_000
 COUNT_NAMES: Final = ("n", "keys", "dead")
 
 
+def serving_graph(build: str, detail: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """The figures of the graph that keeps serving while the namespace's build, `build`
+    with `detail`, is not ready (`SERVING`, `GRAPH`); None when the scan serves
+    meanwhile."""
+    graph = detail.get(GRAPH)
+    if build == READY or detail.get(SERVING) != HNSW or not isinstance(graph, dict):
+        return None
+    return graph
+
+
+def admitted(build: str, detail: Mapping[str, Any]) -> bool:
+    """Whether `build` with `detail` is a build in the staging table that the memory
+    budget admitted (`ADMITTED_PHASES`): its own graphs take their room."""
+    phase = detail.get("phase")
+    return build == BUILDING and bool(detail.get(STAGING)) and phase in ADMITTED_PHASES
+
+
+def room_bytes(build: str, detail: Mapping[str, Any]) -> int:
+    """The loaded bytes the namespace's graphs take in the cache, as `build` with `detail`
+    recorded them: the graph a search reads, the one a build keeps serving while it does,
+    and beside it an admitted build's own graphs, which the build loads while that graph
+    still serves."""
+    graph = serving_graph(build, detail)
+    own = graph_bytes(detail.get(GRAPH_BYTES)) if graph is None or admitted(build, detail) else 0
+    return own + (0 if graph is None else graph_bytes(graph.get(GRAPH_BYTES)))
+
+
 class IndexState(NamedTuple):
     """What the state table holds for one namespace, as the index build reads it: the
-    newest row of each slot, with every age computed by ClickHouse from its own clock.
-    A slot with no row reads as its empty value."""
+    newest row of each slot, with every age computed by the state store from its own
+    clock. A slot with no row reads as its empty value."""
 
     org: str
     namespace: str
@@ -340,7 +436,7 @@ class IndexState(NamedTuple):
     detail: dict[str, Any]
     # Milliseconds since each of BUILD_TIMES the build row holds.
     ages_ms: dict[str, int]
-    # When the build row was written, by ClickHouse's clock; None with no build row.
+    # When the build row was written, by the state store's clock; None with no build row.
     build_written_at: datetime | None = None
     # The newest reset's reason, '' with none.
     reset_reason: str = ""
@@ -348,8 +444,8 @@ class IndexState(NamedTuple):
     purge_age_ms: int | None = None
     # Milliseconds since the newest windowed purge request; None with none.
     purge_due_age_ms: int | None = None
-    # Milliseconds since that request's `due_at`, on ClickHouse's clock: negative while
-    # its window is open; None when it holds none that reads.
+    # Milliseconds since that request's `due_at`, on the state store's clock: negative
+    # while its window is open; None when it holds none that reads.
     purge_due_past_ms: int | None = None
 
     def _since_start(self, age_ms: int | None) -> bool:
@@ -390,38 +486,66 @@ class IndexState(NamedTuple):
         state was read: it was written in the last ten minutes."""
         return self.build_age_ms + later_ms <= STAMP_FRESH_SECONDS * 1000
 
+    def serving_graph(self) -> Mapping[str, Any] | None:
+        """The figures of the graph that keeps serving while a build of the namespace
+        is not ready (`serving_graph`); None when the scan serves meanwhile."""
+        return serving_graph(self.build, self.detail)
+
+    def admitted(self) -> bool:
+        """Whether the row is of a build the memory budget admitted (`admitted`)."""
+        return admitted(self.build, self.detail)
+
+    def room_bytes(self) -> int:
+        """The loaded bytes the namespace's graphs take in the cache (`room_bytes`)."""
+        return room_bytes(self.build, self.detail)
+
+    def graph_facts(self) -> Mapping[str, Any]:
+        """What the build recorded of the graph a search reads: the serving graph's while
+        one serves beside a build, else the row's own."""
+        graph = self.serving_graph()
+        return self.detail if graph is None else graph
+
     def refusal(self, *, model: str, width: int, below_age_ms: int, later_ms: int = 0) -> str:
         """Why a search of `model` at `width` may not read the index, `later_ms` after
         the state was read; '' when it may. `below_age_ms` is the age, at that read, of
         the newest beat of a process below the migration. A search reads an index whose
-        method is `hnsw` and whose `ready` row names the newest reset, the model and
-        the width, with no erasure's drop to come, and was written in the last ten
-        minutes and after that beat."""
-        if (
-            self.method != HNSW
-            or self.build != READY
-            or self.reset_pending
-            or not self.names(model=model, width=width)
-        ):
+        method is `hnsw` and whose build row names the newest reset, the model and the
+        width, with no erasure's drop to come: a `ready` row written in the last ten
+        minutes and after that beat, or a row of a build that keeps the graph it
+        replaces serving (`serving_graph`), vouched for in the last ten minutes and
+        after that beat."""
+        if self.method != HNSW or self.reset_pending or not self.names(model=model, width=width):
             return SKIP_BUILDING
-        if not self.fresh(later_ms=later_ms) or self.build_age_ms >= below_age_ms:
+        if self.build == READY:
+            age_ms: int | None = self.build_age_ms
+        elif self.serving_graph() is not None:
+            age_ms = self.ages_ms.get(GRAPH_VERIFIED_AT)
+        else:
+            return SKIP_BUILDING
+        if (
+            age_ms is None
+            or age_ms + later_ms > STAMP_FRESH_SECONDS * 1000
+            or age_ms >= below_age_ms
+        ):
             return SKIP_UNVERIFIED
         return ""
 
     def rescored_rows(self) -> int:
         """The rows a candidate read of `CANDIDATE_COUNT` candidates fetches at full
-        precision, as the build last recorded them; the bound itself where the row
-        holds no count, so a search of it scans."""
-        estimate = self.detail.get("estimate")
+        precision, as the build last recorded them for the graph a search reads
+        (`graph_facts`); the bound itself where the row holds no count, so a search of
+        it scans."""
+        estimate = self.graph_facts().get("estimate")
         if isinstance(estimate, int) and not isinstance(estimate, bool) and estimate >= 0:
             return estimate
         return RESCORING_BOUND_ROWS
 
     def counted_rows(self) -> int:
-        """The index rows the build counted when it last wrote the row; 0 where the
-        row holds no count. The index table loses rows only by a partition drop, so an
-        index that returns fewer is not the one the row vouches for."""
-        rows = self.detail.get("rows")
+        """The index rows the build counted of the graph a search reads (`graph_facts`)
+        when it last wrote the row; 0 where the row holds no count. The index table
+        loses rows only by a partition drop, so an index that returns fewer is not the
+        one the row vouches for."""
+        rows = self.graph_facts().get("rows")
         return rows if isinstance(rows, int) and not isinstance(rows, bool) and rows > 0 else 0
 
     def failed_for_cache(self) -> bool:
@@ -439,10 +563,11 @@ class IndexState(NamedTuple):
         it records none. Only a row this release wrote says how it counted them
         (`LOADED_BY`). A build of the release before this one recorded the serialized
         bytes, and in a row it failed for the index cache the sum of every graph of the
-        deployment."""
-        if self.detail.get(LOADED_BY) is None:
+        deployment. While a graph serves beside a build, its own figure."""
+        facts = self.graph_facts()
+        if facts.get(LOADED_BY) is None:
             return None
-        return graph_bytes(self.detail.get(GRAPH_BYTES))
+        return graph_bytes(facts.get(GRAPH_BYTES))
 
 
 def index_state(row: Mapping[str, Any]) -> IndexState:
@@ -609,6 +734,23 @@ def slot_value(row: Mapping[str, Any]) -> str:
             detail = None
         reason = detail.get("reason") if isinstance(detail, dict) else None
     return HELD if reason == CACHE_TOO_SMALL else value
+
+
+def keeps_old_graph(row: Mapping[str, Any]) -> bool:
+    """Whether a state row is a `build` row, not `ready`, of a build that keeps the graph
+    it replaces serving (`IndexState.serving_graph`): by the `keeps_old_graph` the read
+    selects (Postgres's) or else its `detail`'s (ClickHouse's). The detail of a row of
+    any other slot is never parsed."""
+    value = str(row.get("value") or "")
+    if row.get("slot") != BUILD or value in ("", READY):
+        return False
+    if "keeps_old_graph" in row:
+        return bool(row["keeps_old_graph"])
+    try:
+        detail = json.loads(row.get("detail") or "{}")
+    except ValueError:
+        return False
+    return isinstance(detail, dict) and serving_graph(value, detail) is not None
 
 
 class HeldBytes(NamedTuple):

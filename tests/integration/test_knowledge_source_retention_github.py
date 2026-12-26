@@ -17,7 +17,6 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-import httpx
 import pytest
 
 from server.knowledge.app import document_removals, native_write
@@ -26,20 +25,15 @@ from server.knowledge.domain.kinds.issues import compose_issue
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.memory.domain.provenance import pipeline_actor
 from tests.integration._in_process import run
+from tests.integration._payloads import _post
 from tests.integration._resources import unique_org
-from tests.integration._sources import put_source
+from tests.integration._sources import due_now, live, put_source
 from tests.integration.test_legal_hold_deferral import _seed_hold
 
 NAME = "issues"
 REPO = "acme/api"
 ITEM = {"type": "repository", "id": REPO, "owner": "acme", "name": "api"}
 OP = "knowledge.source.set_retention"
-
-
-def _post(url: str, token: str, op: str, body: dict[str, Any]) -> httpx.Response:
-    return httpx.post(
-        f"{url}/v1/{op}", json=body, headers={"Authorization": f"Bearer {token}"}, timeout=60
-    )
 
 
 def _seed(ch_client: Any, org: str, ns: str) -> None:
@@ -100,27 +94,6 @@ async def _write(org: str, ns: str, entries: list[dict[str, Any]]) -> None:
         assert written == "written", entry["number"]
 
 
-def _live(url: str, token: str, org: str, ns: str, uri: str) -> bool:
-    got = _post(url, token, "knowledge.get", {"org": org, "namespace": ns, "source_uri": uri})
-    assert got.status_code == 200, got.text[:300]
-    body = got.json()
-    return bool(body.get("found")) and not body.get("superseded")
-
-
-def _due_now(ch_client: Any, org: str, ns: str, change_id: str) -> None:
-    """The change's hour has passed: a newer version of its row, due a minute ago."""
-    rows = ch_client.query(
-        "SELECT * FROM loom.knowledge_source_changes FINAL WHERE org = {org:String} "
-        "AND namespace = {ns:String} AND source_name = {name:String} "
-        "AND change_id = {id:String}",
-        parameters={"org": org, "ns": ns, "name": NAME, "id": change_id},
-    )
-    row = dict(zip(rows.column_names, rows.result_rows[0], strict=True))
-    row["deletes_at"] = datetime.now(UTC).replace(tzinfo=None) - timedelta(minutes=1)
-    row["version"] = int(row["version"]) + 1
-    ch_client.insert("loom.knowledge_source_changes", [list(row.values())], column_names=list(row))
-
-
 def test_a_github_retention_counts_from_each_issue_s_last_change_and_keeps_a_held_one(
     control_plane_url: str, ch_client: Any, mint_test_token: Any
 ) -> None:
@@ -162,14 +135,14 @@ def test_a_github_retention_counts_from_each_issue_s_last_change_and_keeps_a_hel
     assert opened.status_code == 200, opened.text[:300]
     change = opened.json()["pending_change"]
     assert change["documents"] == 1
-    _due_now(ch_client, org, ns, change["id"])
+    due_now(ch_client, org, ns, NAME, change["id"])
     deadline = time.monotonic() + 60
-    while time.monotonic() < deadline and _live(url, admin, org, ns, old):
+    while time.monotonic() < deadline and live(url, admin, org, ns, old):
         run(worker.run_pass)
 
     # The pass removed what the preview counted, and the hold kept the one it named.
-    assert not _live(url, admin, org, ns, old)
-    assert _live(url, admin, org, ns, held) and _live(url, admin, org, ns, changed)
+    assert not live(url, admin, org, ns, old)
+    assert live(url, admin, org, ns, held) and live(url, admin, org, ns, changed)
     waiting = run(lambda: document_removals.deferred_uris(org, ns, source_name=NAME))
     assert waiting == {held}
     after = _post(url, admin, "knowledge.source.inspect", at).json()

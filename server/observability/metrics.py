@@ -147,6 +147,7 @@ _source_redactions: Any = None
 _source_profile_refused: Any = None
 _revalidation: Any = None
 _change_requests_written: Any = None
+_board_items: Any = None
 _decision_cascade: Any = None
 _turn_map_writes: Any = None
 _person_identified: Any = None
@@ -204,6 +205,9 @@ _assistant_turn_key_unchecked: Any = None
 _assistant_duplicate_turns: Any = None
 _assistant_wrap_ups: Any = None
 _assistant_recoverable: Any = None
+_answer_record_failures: Any = None
+_answer_support: Any = None
+_answer_feedback: Any = None
 _agents_provisioned: Any = None
 _delegation: Any = None
 _security_events: Any = None
@@ -718,6 +722,7 @@ def _init_document_instruments(meter: Any) -> None:
     _init_source_field_instruments(meter)
     _init_facet_instruments(meter)
     _init_revalidation_instruments(meter)
+    _init_board_instruments(meter)
     _init_hidden_text_instruments(meter)
     _init_screen_instruments(meter)
     _init_unfurl_instruments(meter)
@@ -882,8 +887,10 @@ def _init_catalog_instruments(meter: Any) -> None:
         description="Records of document source passes, by result (written, waiting while "
         "a replica runs an older build, or failed; up to two per pass of a mirrored "
         "source), and unfolded: one per failed fold of a lapsed worker turn into the "
-        "listing, whatever the source's record count; a later claim can fold that turn "
-        "again, and its counts are lost once the new turn commits",
+        "listing, whatever the source's record count; a fold whose write was not answered "
+        "may have landed, keeping the turn's counts in the listing with no pass recorded, "
+        "else a later claim can fold that turn again, and its counts are lost once the new "
+        "turn commits",
         unit="1",
     )
     _source_hint_events = meter.create_counter(
@@ -982,6 +989,16 @@ def _init_revalidation_instruments(meter: Any) -> None:
     _change_requests_written = meter.create_counter(
         name="loom.knowledge.change_requests_written",
         description="Change request documents a source's sync wrote",
+        unit="1",
+    )
+
+
+def _init_board_instruments(meter: Any) -> None:
+    """The instrument of the board items a sync turn's board listing sees."""
+    global _board_items
+    _board_items = meter.create_counter(
+        name="loom.board.items",
+        description="Board items seen by a complete board listing, by state: member or withheld",
         unit="1",
     )
 
@@ -1975,14 +1992,16 @@ def _init_live_instruments(meter: Any) -> None:
         ),
         unit="1",
     )
-    # Each document a knowledge.get with `fresh` served, by what its source said now.
-    # Beside `loom.live.verifies`, which counts the reads, it says how often an agent's
-    # stored copy had changed, and counts the documents no read was made for.
+    # Each document a knowledge.get with `fresh` served, by what its source said now, and
+    # each entity, by whether its live call answered. Beside `loom.live.verifies`, which
+    # counts the reads, it says how often an agent's stored copy had changed, and counts
+    # the documents and entities no read was made for.
     _fetch_fresh = meter.create_counter(
         name="loom.fetch.fresh_total",
         description=(
-            "Documents a knowledge.get with fresh served, by outcome: changed or unchanged,"
-            " the state of one no longer present upstream, or why the source was not read"
+            "Documents and entities a knowledge.get with fresh served, by outcome: changed or"
+            " unchanged, the state of one no longer present upstream, ok for an entity whose"
+            " live call answered, or why the source was not read"
         ),
         unit="1",
     )
@@ -2014,7 +2033,8 @@ def _init_assistant_instruments(meter: Any) -> None:
     """The native assistant's instruments."""
     global _assistant_refusals, _assistant_cost_status, _assistant_first_step
     global _assistant_turn_key_unchecked, _assistant_duplicate_turns
-    global _assistant_wrap_ups, _assistant_recoverable
+    global _assistant_wrap_ups, _assistant_recoverable, _answer_record_failures
+    global _answer_support, _answer_feedback
     # Every error the assistant answers, on assistant.ask and on its chat route, before
     # its answer or inside its stream: a rise of one reason names what to fix (a bound,
     # a provider, a grant) without reading the ledger.
@@ -2081,6 +2101,28 @@ def _init_assistant_instruments(meter: Any) -> None:
             "Native assistant tool calls refused as the model can correct, by the refusal's code"
         ),
         unit="1",
+    )
+    # An answer that streamed whole but left no record to label: no folded asker, a live
+    # replica below the record's migration, a timeout or a failed insert.
+    _answer_record_failures = meter.create_counter(
+        name="loom.answer.record_failures",
+        description="Finished assistant answers whose feedback record was not written",
+        unit="1",
+    )
+    # Every answer whose checks ran: the share that is unsupported or failed a citation or
+    # name check is what LoomAnswerQualityShift compares across a build or settings change.
+    _answer_support = meter.create_counter(
+        name="loom.answer.support",
+        description=(
+            "Assistant answers whose checks ran, by support grade, whether a citation or a"
+            " name failed its check, and whether the answer abstained"
+        ),
+        unit="{answer}",
+    )
+    _answer_feedback = meter.create_counter(
+        name="loom.answer.feedback",
+        description="Labels written on assistant answers, by label and labeler kind",
+        unit="{label}",
     )
 
 
@@ -2252,6 +2294,62 @@ def record_assistant_first_step(ms: int) -> None:
         return
     try:
         _assistant_first_step.record(ms)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_answer_record_failure() -> None:
+    """One tick of `loom.answer.record_failures`. Never raises."""
+    if _answer_record_failures is None:
+        return
+    try:
+        _answer_record_failures.add(1)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+# The answer counters' closed attribute values; any other value counts as the fallback its
+# recorder names.
+_SUPPORT_GRADES = frozenset({"supported", "unsupported", "unchecked", "none"})
+_FEEDBACK_LABELS = frozenset({"correct", "partly_correct", "wrong", "unsure", "retracted"})
+_LABELER_KINDS = frozenset({"person", "automation"})
+
+
+@public_only
+def record_answer_support(*, grade: str, check_failed: bool, abstain: bool) -> None:
+    """One tick of `loom.answer.support` for an answer whose checks ran: its support
+    `grade` (`unchecked` for one outside the closed set), whether a citation or a name
+    failed its check, and whether it abstained. Never raises."""
+    if _answer_support is None:
+        return
+    try:
+        _answer_support.add(
+            1,
+            attributes={
+                "grade": grade if grade in _SUPPORT_GRADES else "unchecked",
+                "check_failed": "true" if check_failed else "false",
+                "abstain": "true" if abstain else "false",
+            },
+        )
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_answer_feedback(*, label: str, labeler_kind: str) -> None:
+    """One tick of `loom.answer.feedback` for a label written; a label or labeler kind
+    outside its closed set counts as `other`. Never raises."""
+    if _answer_feedback is None:
+        return
+    try:
+        _answer_feedback.add(
+            1,
+            attributes={
+                "label": label if label in _FEEDBACK_LABELS else "other",
+                "labeler_kind": labeler_kind if labeler_kind in _LABELER_KINDS else "other",
+            },
+        )
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -3179,8 +3277,9 @@ def record_live_verify(*, kind: str, outcome: str) -> None:
 def record_fetch_fresh(*, outcome: str) -> None:
     """One tick of `loom.fetch.fresh_total` for a document a `knowledge.get` with `fresh`
     served: `changed` or `unchanged` against its copy while present upstream, else its
-    state (`gone`, `moved`, `no_access`, `unknown`), or a `FreshUnavailableReason`. A
-    mirrored copy is private work, and is not counted. Never raises."""
+    state (`gone`, `moved`, `no_access`, `unknown`), or a `FreshUnavailableReason`; for an
+    entity, `ok` when its live call answered, or a `FreshUnavailableReason`. A mirrored
+    copy is private work, and is not counted. Never raises."""
     if _fetch_fresh is None:
         return
     try:
@@ -3638,9 +3737,11 @@ def record_catalog_request(result: str) -> None:
 @public_only
 def record_source_pass_records(result: str, count: int) -> None:
     """Add `count` records of document source passes. `result`: written, waiting or
-    failed, one per record; or unfolded, one per failed fold of a lapsed worker turn,
-    which a later claim can fold again, and whose counts are lost and record never
-    written once the new turn commits. No org, namespace or source. Never raises."""
+    failed, one per record; or unfolded, one per failed fold of a lapsed worker turn. A
+    fold whose write was not answered may have landed, keeping the turn's counts in the
+    listing with no record; otherwise a later claim can fold the turn again, and its counts
+    are lost and record never written once the new turn commits. No org, namespace or
+    source. Never raises."""
     try:
         if _source_pass_records is not None and count > 0:
             _source_pass_records.add(count, attributes={"result": result})
@@ -3775,6 +3876,20 @@ def record_change_request_written() -> None:
     try:
         if _change_requests_written is not None:
             _change_requests_written.add(1)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+BOARD_ITEM_STATES = frozenset({"member", "withheld"})
+
+
+@public_only
+def record_board_items(state: str, n: int) -> None:
+    """Add `n` items a complete board listing saw in `state` (BOARD_ITEM_STATES), a
+    closed set: no board, source or org is a label. Never raises."""
+    try:
+        if _board_items is not None and n > 0 and state in BOARD_ITEM_STATES:
+            _board_items.add(n, attributes={"state": state})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

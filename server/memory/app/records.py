@@ -7,7 +7,7 @@ import functools
 import json
 import logging
 import uuid
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
@@ -49,6 +49,7 @@ from server.memory.api.models_records import (
 from server.memory.app import labels, record_publish
 from server.memory.app.decisions import parse_record_json
 from server.memory.app.past_time_records import query_at
+from server.memory.app.read_coverage import present_read_coverage
 from server.memory.domain import record_constraints
 from server.memory.domain.labels import Pair
 from server.memory.domain.provenance import fenced_class, source_class_for, strictest_of
@@ -1247,28 +1248,34 @@ async def restamp_records(
     changes: Mapping[str, RecordChange],
     *,
     scrub: bool = False,
+    conflict_keys: Collection[str] | None = None,
 ) -> int:
     """Rewrite records of one key in place: each record id of `changes` is read (any
     status) and written again with the same id at a version above the one read, with every
     field row at that version. Without `scrub` that insert is the whole write: both record
     tables serve the new row under FINAL and the record-time history keeps the earlier ones.
     With `scrub`, the erasure form, the rows of those records below the new version in the
-    three record tables and the conflict rows naming them are then deleted, one statement
-    per table for the call, and an emptied required field is written `absent`; without it,
-    the write is checked as `write_record`'s. A change that makes a record active while
-    another record of the key stays active is refused (`SecondActiveRecordError`). Under the
-    Postgres authority the key's held head and the pending `record.publish` rows of the
-    records are rewritten first, under the key's record lock, and a record the authority
-    holds at another version than the one read, or made active while the head is a record
-    the call leaves, is left (`pg_records.restamp_heads`). Answers the records rewritten:
-    one stored at a version other than its change's `read_version`, or moved during the
-    call, is left and logged, so its caller reads again. A call any of whose changes sets
-    a status leaves every record when it leaves one: its insert lands only while every
-    record still stands at the version read, judged in the one statement, so a swap of the
-    active record never lands half over a write that landed before that statement.
-    ClickHouse holds no lock of the key, so a writer that takes none, such as
-    `decision.record`, can still land inside the statement, as it can between two writes
-    of its own; a caller that sets a status serialises its writes of the key."""
+    three record tables and the conflict rows naming them (with `conflict_keys`, the person
+    keys the changes remove from the records' owner and decision maker refs, those of a ref
+    whose side naming one holds one of the keys: the only ones that hold what the changes
+    remove) are then deleted, one statement per table for the call, and an emptied
+    required field is written `absent`; without it, the write is checked as
+    `write_record`'s. A change that makes a record active while another record of the key
+    stays active is refused (`SecondActiveRecordError`). Under the Postgres authority the
+    key's held head and the pending `record.publish` rows of the records are rewritten
+    first, under the key's record lock, and a record the authority holds at another
+    version than the one read, or made active while the head is a record the call leaves,
+    is left (`pg_records.restamp_heads`). In the erasure form a pending publish of a
+    rewritten record loses the conflict rows the ClickHouse deletes remove, so no resend
+    inserts them again. Answers the records rewritten: one stored at a version other than
+    its change's `read_version`, or moved during the call, is left and logged, so its
+    caller reads again. A call any of whose changes sets a status leaves every record when
+    it leaves one: its insert lands only while every record still stands at the version
+    read, judged in the one statement, so a swap of the active record never lands half
+    over a write that landed before that statement. ClickHouse holds no lock of the key,
+    so a writer that takes none, such as `decision.record`, can still land inside the
+    statement, as it can between two writes of its own; a caller that sets a status
+    serialises its writes of the key."""
     if not changes:
         return 0
     _schema_id, field_defs, field_map, _link = await _active_schema(org, namespace, schema)
@@ -1327,6 +1334,7 @@ async def restamp_records(
             read_versions,
             scrub=scrub,
             whole=swaps,
+            conflict_keys=conflict_keys,
         )
         values = {rid: v for rid, v in values.items() if rid not in held.left}
         if scrub:
@@ -1359,6 +1367,7 @@ async def restamp_records(
             landed,
             _named_fields(field_map, (stored[rid].row["record_json"] for rid in landed)),
             version=version,
+            conflict_keys=conflict_keys,
         )
     if left := len(changes) - len(landed):
         log.warning(
@@ -1540,23 +1549,17 @@ async def handle_memory_record_query(
     with caller_shaped():
         rows = await get_client().query_all(sql, params=params)
     ids = [str(r["record_id"]) for r in rows[: input.limit]]
+    served = await _records_by_ids(input.org, input.namespace, ids, schema_name=input.schema_name)
     return MemoryRecordQueryOutput(
-        rows=await _records_by_ids(input.org, input.namespace, ids, schema_name=input.schema_name),
-        truncated=len(rows) > input.limit,
+        rows=served, truncated=len(rows) > input.limit, coverage=present_read_coverage(len(served))
     )
 
 
 async def handle_memory_record_history(
     input: MemoryRecordHistoryInput,
 ) -> MemoryRecordHistoryOutput:
-    return MemoryRecordHistoryOutput(
-        rows=await _records_by_ids(
-            input.org,
-            input.namespace,
-            [input.record_id],
-            history=True,
-        )
-    )
+    rows = await _records_by_ids(input.org, input.namespace, [input.record_id], history=True)
+    return MemoryRecordHistoryOutput(rows=rows, coverage=present_read_coverage(len(rows)))
 
 
 async def handle_memory_record_conflicts(

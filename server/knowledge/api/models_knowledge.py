@@ -187,7 +187,8 @@ from server.settings.catalog import DERIVED_FROM_CEILING, FETCH_ITEMS_CEILING, R
 
 # The other namespaces a read names, each checked as a read of its own: refused when
 # unreadable by `knowledge.search` and `knowledge.list` (`readable_namespaces`), left out
-# and counted by `search.query` (`readable_named`). At most `NAMED_NAMESPACES_MAX`.
+# and counted by `search.query` (`readable_named`) and `assistant.ask` (`readable_subset`).
+# At most `NAMED_NAMESPACES_MAX`.
 # not a setting: the wire bound of an input list, which the op schema publishes and the
 # tracker's search cut derives from
 NAMED_NAMESPACES_MAX: Final = 100
@@ -1126,9 +1127,8 @@ class KnowledgeSearchOutput(AudienceEcho):
     vector_methods: list[str] = Field(default_factory=list)
     # Each namespace ranked otherwise than by its method, as `{namespace, reason}`:
     # `building`, `merging`, `filtered`, `permission`, `page_size`, `version_resolved`,
-    # `requested`, `unverified` or `failed`. A namespace scanned in place of its complete
-    # coded copy is named too, `failed` when a read of the copy failed. Empty when there is
-    # none.
+    # `requested`, `unverified` or `failed`. A namespace scanned in place of its copy read
+    # is named too, `failed` when that read failed. Empty when there is none.
     vector_index_skipped: list[VectorIndexSkip] = Field(default_factory=list)
     # What ranked the lexical leg: `postings` (a namespace's stored term counts), `text`
     # (its chunks' text) or both, when the search read namespaces in both states; empty
@@ -1577,8 +1577,9 @@ class KnowledgeGetInput(ReplyResume, PerItemInput, AudienceInput):
     # `source_uri` alone reads the graph alone, and any other names read the document. An
     # unknown name is refused (reason `unknown_field`). Unset = every field.
     fields: list[FieldName] | None = Field(default=None, max_length=FIELDS_MAX)
-    # Also read each document served from its source now, answered in `fresh` or
-    # `fresh_unavailable` and never stored; false serves the stored copy alone.
+    # Also read each document served from its source now, and on an entity address run
+    # the live operation its kind binds, answered in `fresh` or `fresh_unavailable` and
+    # never stored; false serves the stored copy or record alone.
     fresh: bool = False
     # Hidden text
     # Also return the passages the original hid, each listed in hidden_passages. A
@@ -2003,8 +2004,8 @@ class EntityOut(BaseModel):
     # The other records of its namespace and kind joined to it by a verified key or a
     # decision, at most 8.
     joined: list[str]
-    # Its kind's live binding as the call that reads its current state, never run by the
-    # read; null when the kind binds none.
+    # Its kind's live binding as the call that reads its current state, which only a read
+    # with `fresh` runs; null when the kind binds none.
     live: EntityLive | None = None
 
 
@@ -2260,6 +2261,10 @@ class DocumentAnswer(FetchEvidence):
     # The fields `fields` asked for and those every answer keeps (`read_projection`); None
     # serves every field. Not served.
     _projection: frozenset[str] | None = PrivateAttr(default=None)
+    # The coverage leg of an entity's fresh read: the live source it read and its state,
+    # or why none was read (`entity_fresh`); None for any other answer. Not served: this
+    # answer's `coverage` is the extraction report, which names no leg.
+    _fresh_leg: LegCoverage | None = PrivateAttr(default=None)
 
     # Legal holds, answered to a namespace admin only
     # Whether a legal hold preserves the document: it can't be deleted or moved.
@@ -2436,12 +2441,11 @@ class KnowledgeListInput(ReplyChars, PerItemInput, AudienceInput):
     delimiter: Literal["/"] | None = None
     # The output fields the caller reads (a whitelist
     # resolved against the row model, as memory.list's is); unset,
-    # every field. `namespace` and `source_uri` always ride, and so do the
-    # `source_link`, `source_modified_at`, `anchor_warnings` and `properties` a document
-    # has and its living-document fields (`text_owner`, `marks`, `tracks_code_in`,
-    # `steward`, `responsible`) unless null or an empty list, and a held document's
-    # `on_hold` and `hold_ids`. The Documents page names the eleven fields its rows render
-    # and drops the 24 kB of content_preview.
+    # every field. `namespace`, `source_uri` and `source_class` always ride, and so does
+    # each field of `_LIST_WHEN_SET` (`server.knowledge.app.document_reads`) whose value
+    # is neither null nor the value that map gives a document without it, and a held
+    # document's `on_hold` and `hold_ids`. The Documents page names the eleven fields
+    # its rows render and leaves out content_preview, a third of an unprojected page.
     fields: list[str] | None = Field(default=None, fail_fast=True)
     # Only documents with an open draft (writers of their namespace only); `drafts` then
     # lists every author's drafts of the last 30 days.

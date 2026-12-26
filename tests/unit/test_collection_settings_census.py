@@ -38,6 +38,7 @@ SHARED_FIELDS: dict[str, str] = {
     "attribution_opt_out_add": "attribution_opt_out",
     "attribution_opt_out_remove": "attribution_opt_out",
     "facet_person_grouping": "facet_person_grouping",
+    "assistant_default_namespaces": "assistant_default_namespaces",
     # read back at the top level too, and set by its own row
     "label_person_writes": "label_person_writes",
     **{f: f"label_settings.{f}" for f in LABEL_FIELDS if f != "label_person_writes"},

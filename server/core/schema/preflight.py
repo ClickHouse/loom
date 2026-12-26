@@ -86,17 +86,24 @@ SYSTEM_TABLES = RUNNER_SYSTEM_TABLES + TELEMETRY_SYSTEM_TABLES
 
 
 def replicas_sql(
-    columns: str, table: str = "system.one", where: str = "", *, cluster: str | None = None
+    columns: str,
+    table: str = "system.one",
+    where: str = "",
+    *,
+    cluster: str | None = None,
+    reachable: bool = False,
 ) -> str:
     """`columns` of `table` on every replica of `cluster` (LOOM_CH_CLUSTER when None; none:
     this server alone). Every configured replica must answer: one that does not is
-    unverified, not absent. Set here, so a profile that skips unavailable shards cannot."""
+    unverified, not absent. With `reachable` the read answers for the replicas that did,
+    for a caller that asks what a replica able to run a statement would do. Set here, so
+    a profile that skips unavailable shards cannot decide it."""
     from server.settings import settings
 
     cluster = settings.ch_cluster if cluster is None else cluster
     source = f"clusterAllReplicas('{cluster}', {table})" if cluster else table
     sql = f"SELECT {columns} FROM {source}" + (f" WHERE {where}" if where else "")
-    return f"{sql} SETTINGS skip_unavailable_shards = 0" if cluster else sql
+    return f"{sql} SETTINGS skip_unavailable_shards = {int(reachable)}" if cluster else sql
 
 
 def replica_versions_sql() -> str:
@@ -333,12 +340,14 @@ async def replica_rows(
     table: str = "system.one",
     where: str = "",
     params: dict[str, Any] | None = None,
+    *,
+    reachable: bool = False,
 ) -> list[dict[str, Any]]:
     """`replicas_sql`'s rows through the server's async client: every replica of the
-    LOOM_CH_CLUSTER cluster must answer, and a server without that cluster is one node.
-    Raises when the replicas cannot be asked."""
+    LOOM_CH_CLUSTER cluster must answer, or with `reachable` those that do, and a server
+    without that cluster is one node. Raises when the replicas cannot be asked."""
     try:
-        return await ch.query_all(replicas_sql(columns, table, where), params)
+        return await ch.query_all(replicas_sql(columns, table, where, reachable=reachable), params)
     except Exception as e:  # a missing cluster is one node; any other error is raised
         if error_code(e) != CLUSTER_DOESNT_EXIST:
             raise
@@ -349,6 +358,16 @@ async def oldest_replica_version(ch: _CHClient) -> str:
     """`oldest_version` through the server's async client (`replica_rows`)."""
     rows = await replica_rows(ch, "version()")
     return min((str(value) for row in rows for value in row.values()), key=version_key)
+
+
+async def newest_replica_version(ch: _CHClient) -> str:
+    """The newest version among this server and its replicas that answer (`replica_rows`):
+    any of them may run a statement, so one a release refuses is refused once one of them
+    runs that release. A replica that does not answer runs none, and does not stop the
+    read; this server runs the statement whether or not the cluster lists it."""
+    rows = await replica_rows(ch, "version()", reachable=True)
+    rows = rows + await ch.query_all(replicas_sql("version()", cluster=""))
+    return max((str(value) for row in rows for value in row.values()), key=version_key)
 
 
 def _require(ch: Client, user: str, grants: str) -> None:

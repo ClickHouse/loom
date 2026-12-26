@@ -90,12 +90,8 @@ from server.knowledge.api.models_vector_search import (
     VectorSearchStatusInput,
     VectorSearchStatusOutput,
 )
-from server.knowledge.app import (
-    vector_copy_backfill,
-    vector_copy_fill,
-    vector_index_read,
-    vector_ivf_build,
-)
+from server.knowledge.app import vector_index_read, vector_ivf_build
+from server.knowledge.domain import vector_copy
 from server.knowledge.domain import vector_index as document_index
 from server.knowledge.domain import vector_method_reference as reference
 from server.knowledge.domain import vector_search_option as rules
@@ -259,6 +255,22 @@ async def _not_serving(
     return reason
 
 
+async def _copied(
+    org: str, namespace: str, index: vi.IndexState, *, model: str, indexed: int
+) -> int:
+    """The rows a graph build has copied: none until its drop runs, while both tables may
+    still hold an earlier build's rows; the staging table's from its fill until its swap
+    (`vi.STAGING_PHASES`), while the index table holds only the graph that keeps serving
+    or what writers added since the drop; the index table's, `indexed`, from the swap
+    on."""
+    phase = index.detail.get("phase") if index.detail.get(vi.STAGING) else None
+    if phase == vi.PHASE_DROP:
+        return 0
+    if phase in vi.STAGING_PHASES:
+        return await repo.staged_rows(org, namespace, model=model)
+    return indexed
+
+
 async def _graph(
     org: str, namespace: str, docs: _Documents, state: methods.MethodState
 ) -> dict[str, Any]:
@@ -268,7 +280,8 @@ async def _graph(
     by no search. The graph's own width is the one the table declares."""
     index = docs.index
     disabled = budget.switched_off()
-    parts = await repo.parts(org, namespace, model=str(index.detail.get("model") or docs.model))
+    model = str(index.detail.get("model") or docs.model)
+    parts = await repo.parts(org, namespace, model=model)
     # No build reads the class default: a scope that follows it has its graph still to
     # build, which a set alone begins. A graph the build rows describe is none a search
     # reads, so its build's phase, times and recall are not reported.
@@ -277,6 +290,12 @@ async def _graph(
         reason = rules.REASON_DEFAULT_NOT_BUILT
     else:
         reason = await _not_serving(org, namespace, docs, state, disabled=disabled)
+    serving = methods.class_scan("documents") if reason else vi.HNSW
+    if not reason:
+        # A rebuild whose searches still read the graph it is to replace says why it
+        # has not replaced it: held for the budget, with the setting that holds it, or
+        # failed.
+        reason = rules.rebuild_reason(index)
     phase: methods.MethodPhase = "queued" if follows_default else state.phase
     built = {} if follows_default else index.detail
     ready = not (disabled or follows_default) and rules.graph_ready(
@@ -285,13 +304,16 @@ async def _graph(
     memory_bytes, counted_by = _loaded(index, parts["part_rows"], docs.dims)
     # A row the release before this one wrote as failed for the index cache names none.
     limit = str(index.detail.get(vi.LIMIT) or "") if reason in (vi.QUEUED, vi.HELD) else ""
-    building = phase == "building" and reason not in _NOT_BUILDING
+    progress = None
+    if phase == "building" and reason not in _NOT_BUILDING:
+        copied = await _copied(org, namespace, index, model=model, indexed=parts["n"])
+        progress = rules.progress(copied, docs.rows)
     return {
-        "serving": methods.class_scan("documents") if reason else vi.HNSW,
+        "serving": serving,
         "phase": phase,
         "reason": reason,
         "detail_facts": {"limit": limit, "recall": built.get("checked_recall")},
-        "progress": rules.progress(parts["n"], docs.rows) if building else None,
+        "progress": progress,
         "recall": _recall(built.get("checked_recall")),
         "indexed_rows": parts["n"],
         "dead_share": int(index.detail.get("dead") or 0) / parts["n"] if parts["n"] else 0.0,
@@ -389,30 +411,23 @@ async def _clusters(org: str, namespace: str, docs: _Documents) -> dict[str, Any
 
 
 async def _copy(org: str, namespace: str, *, model: str, rows: int) -> VectorCopyStatus | None:
-    """The namespace's coded copy, by its `copy/documents` row read now: its state for
-    the serving `model` and how far its back-fill has come (`vector_copy_fill.progress`).
-    None for a namespace with no live chunk (`rows`) and no row."""
+    """The namespace's coded copy: `ready`, since it holds every chunk vector of the
+    namespace (`vector_copy_state`), with the namespace's live chunk rows of the serving
+    `model` (`rows`), and when its `copy/documents` row says it began and became ready.
+    None for a derived shadow, which has no copy, and for a namespace with no live chunk."""
+    if not rows or not vector_copy.holds(namespace):
+        return None
     held = await index_state.read_slots(
         DOCUMENT_INDEX, [methods.COPY_SLOT], org=org, namespace=namespace
     )
-    value, detail = (str(held[0]["value"]), held[0]["detail"]) if held else ("", {})
-    if not rows and not value:
-        return None
-    state = vector_copy_backfill.state_of(
-        value, detail, model=model, gate=await vector_copy_backfill.gate_open()
-    )
-    if state not in (vi.READY, vi.BACKFILLING):
-        return VectorCopyStatus(state=state, total=rows)
-    total = int(detail.get("total") or 0)
+    detail = held[0]["detail"] if held and held[0]["detail"].get("model") == model else {}
     return VectorCopyStatus(
-        state=state,
-        # The row's count is an upper bound (`vector_copy_fill`): no more than the total.
-        copied=min(int(detail.get("copied") or 0), total),
-        total=total,
-        progress=vector_copy_fill.progress(value, detail),
+        state="ready",
+        copied=rows,
+        total=rows,
+        progress=100,
         started_at=_stamp_time(detail.get(vi.STARTED_AT)),
-        ready_at=_stamp_time(detail.get(vi.READY_AT)) if state == vi.READY else None,
-        reason=str(detail.get("reason") or "") if state == vi.BACKFILLING else "",
+        ready_at=_stamp_time(detail.get(vi.READY_AT)),
     )
 
 
@@ -480,11 +495,12 @@ async def _scope(
 
 def _exact_tables(cls: VectorClass, default: Method) -> list[str]:
     """The class's tables a `codes_first` default reads exactly: their vector column
-    carries no Quantized codec."""
+    carries no Quantized codec. A class whose vectors are copied is read in its copy
+    (`classes.scanned_columns`)."""
     if default != "codes_first":
         return []
     return sorted(
-        {t for t, col in classes.columns_of(cls) if methods.scan_method(t, col) == "exact"}
+        {t for t, col in classes.scanned_columns(cls) if methods.scan_method(t, col) == "exact"}
     )
 
 

@@ -308,7 +308,7 @@ for (const [label, viewport] of [
 
     test(`${label}: page, trackers, a linked card, docs`, async ({ page }) => {
       await setup(page);
-      await expect(page.getByRole("heading", { name: "Trackers" })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "Trackers", exact: true })).toBeVisible();
       await shot(page, `${label}-1-page`);
       const c = await openCard(page);
       await expect(c.getByRole("group", { name: "Tracker link" })).toContainText("Linked to qa · public");

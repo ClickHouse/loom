@@ -11,6 +11,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import time
+from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -22,6 +23,7 @@ from server.auth import aliases, machines
 from server.code.app import person_rows
 from server.core import keyed_hash
 from server.core.datetimes import naive_utc_now
+from server.core.naming import is_reserved_name
 from server.erasure.app import hold_waits, saga_steps, speaker_entries, speaker_saga
 from server.erasure.domain import scopes
 from server.erasure.domain import speaker_match as sm
@@ -54,6 +56,9 @@ from server.knowledge.store.document_purge import PurgeResult
 from server.knowledge.store.documents import DocumentRow
 from server.memory.app import entity_key, speaker_decisions
 from server.memory.app.speaker_decisions import FoundDecision
+from server.memory.domain.decision_people import People
+from server.memory.domain.decision_verdicts import Judged, Kept, judged_versions, version_texts
+from server.memory.domain.decision_versions import VersionRead
 from server.memory.domain.lineage import EXTRACTOR_AGENT, LineageEdge, MemoryKey, Quote
 from server.memory.store import decision_sources
 
@@ -199,8 +204,10 @@ def stored(
     narrowed: Mapping[str, Mapping[str, Sequence[str]]] | None = None,
     reach: scopes.DecisionReach = "scope",
     org: str = ORG,
+    person_keys: Sequence[str] | None = (),
 ) -> str:
-    """The stored form of a request, as `prepare` writes it; `narrowed` names labels."""
+    """The stored form of a request, as `prepare` writes it; `narrowed` names labels, and
+    `person_keys` None stores none, as a build before them did."""
     return scopes.hash_speaker_scope(
         org,
         scopes.parse_speaker_scope(json.dumps(req)),
@@ -210,6 +217,7 @@ def stored(
             for ns, docs in (narrowed or {}).items()
         },
         decisions_reach=reach,
+        person_keys=person_keys,
     )
 
 
@@ -218,6 +226,7 @@ def run_of(
     *,
     detail: dict[str, Any] | None = None,
     replay: bool = False,
+    restored: bool = False,
 ) -> speaker_saga.SpeakerRun:
     scope = scopes.parse_speaker_scope(scope_value)
     return speaker_saga.SpeakerRun(
@@ -230,6 +239,7 @@ def run_of(
         actor="human:ada",
         reference="T-1",
         replay=replay,
+        restored=restored,
         namespaces=(*scope.namespaces, *scope.included_mirrors),
     )
 
@@ -260,6 +270,27 @@ def entry_of(
         ),
         include_naming_decisions=scope.include_naming_decisions,
         state="active",
+    )
+
+
+def version(
+    version_id: str,
+    outcome: str,
+    *,
+    current: bool = False,
+    memory_versions: tuple[int, ...] = (),
+) -> VersionRead:
+    """One record version of a decision, as the version reader answers it."""
+    return VersionRead(
+        version_id=version_id,
+        said_at=WHEN,
+        ingested_at=WHEN,
+        status="active" if current else "superseded",
+        current=current,
+        texts={"outcome": outcome},
+        people=People(),
+        edges=(),
+        memory_versions=memory_versions,
     )
 
 
@@ -378,6 +409,27 @@ class World:
     outside_versions: dict[tuple[str, str, str], int] = field(default_factory=dict)
     # key -> the texts of a served decision, as `texts_of` answers them
     decision_texts: dict[MemoryKey, list[str]] = field(default_factory=dict)
+    # key -> its judgement over its versions; otherwise judged over `decision_versions`,
+    # else as its pages found it, else as a decision with no record version
+    judged: dict[MemoryKey, Judged] = field(default_factory=dict)
+    # key -> its record versions, as the version reader answers them
+    decision_versions: dict[MemoryKey, list[VersionRead]] = field(default_factory=dict)
+    # namespace -> the decision keys a stored record of which holds the person's keys
+    holding: dict[str, list[MemoryKey]] = field(default_factory=dict)
+    # the decision keys whose row no read serves (deleted, or in a status none serves)
+    unserved: set[MemoryKey] = field(default_factory=set)
+    # each change to a kept decision: (what, key, its argument); the records a rewrite
+    # leaves and the edges a version stamp leaves; key -> what a kept decision still holds
+    # by census key, and each page of kept decisions the census read
+    kept_changes: list[tuple[str, MemoryKey, Any]] = field(default_factory=list)
+    restamp_left: int = 0
+    stamp_left: int = 0
+    kept_left: dict[MemoryKey, dict[str, int]] = field(default_factory=dict)
+    kept_pages: list[tuple[str, list[MemoryKey]]] = field(default_factory=list)
+    # a writer's decision key -> its rows holding the person's keys, by table: the purge
+    # takes the extractor's, a record rewrite every writer's records and field rows at the
+    # memory key, and a tag clear their live rows (`loom.memory`)
+    people_rows: dict[MemoryKey, dict[str, int]] = field(default_factory=dict)
 
     def add(self, *docs: LoadedDoc, deleted: bool = False) -> None:
         for d in docs:
@@ -401,6 +453,17 @@ class World:
         self.copies.pop((ns, uri), None)
         self.versions.pop((ns, uri), None)
 
+    def copied_preview(self, *docs: LoadedDoc) -> None:
+        """The preview record of `docs` under the erasure's id, as `speaker.suppress`
+        copies it: each document's listed turns and the runs of the person's words there."""
+        self.preview(*docs)
+        for (the_id, kind, ns, key), value in list(self.item_store.items()):
+            if the_id == PREVIEW_ID and kind in (
+                speaker_items.PREVIEW_DOC,
+                speaker_items.PREVIEW_RUNS,
+            ):
+                self.item_store[(ERASURE_ID, kind, ns, key)] = value
+
     def recorded(self, kind: str, ns: str | None = None) -> dict[str, dict[str, Any]]:
         """key -> value of the items of `kind` the saga recorded (in `ns`)."""
         return {
@@ -422,14 +485,19 @@ class World:
         age: timedelta = timedelta(),
         identified: Sequence[str] = (),
         identified_uids: Sequence[str] = (),
+        person_keys: Sequence[str] | None = (),
     ) -> None:
         """The record a preview of `ns` by EMAIL and `names` wrote under PREVIEW_ID `age`
         ago: each of `docs` with every name matched selected, or the labels `selected`
-        names for it (a preview again with the admin's choices), and the hash of each chat
+        names for it (a preview again with the admin's choices), the hash of each chat
         member id `identified` and each other upstream id `identified_uids` (`<kind>:<id>`)
-        found by the person's stored identity, which keyed it."""
+        found by the person's stored identity, which keyed it, and the person keys of the
+        upstream ids' records (None: no such row, as a build before it wrote)."""
         marker = speaker_items.dumps({"at": (naive_utc_now() - age).isoformat()})
         rows: list[Item] = [(speaker_items.PREVIEW_NAMESPACE, ns, "", marker)]
+        if person_keys is not None:
+            value = speaker_items.dumps({"keys": sorted(person_keys)})
+            rows.append((speaker_items.PREVIEW_PERSON_KEYS, "", "", value))
         rows += [
             speaker_items.identified_item(ns, "slack_id", person_hash(ORG, "slack_id", m))
             for m in identified
@@ -577,14 +645,16 @@ class World:
             keys: Sequence[str],
             *,
             except_states: Collection[str] = (),
+            except_flag: str = "",
             **kw: Any,
         ) -> set[str]:
+            def wanted(v: dict[str, Any]) -> bool:
+                return v.get("state") not in except_states and not v.get(except_flag)
+
             return {
                 k
                 for (e, kd, _n, k), v in w.item_store.items()
-                if (e, kd) == (preview_id, kind)
-                and k in keys
-                and not (except_states and json.loads(v or "{}").get("state") in except_states)
+                if (e, kd) == (preview_id, kind) and k in keys and wanted(json.loads(v or "{}"))
             }
 
         async def count(org: str, erasure_id: str, kind: str, **kw: Any) -> int:
@@ -849,7 +919,92 @@ class World:
                     q.turn_id in turns.get((e.source_uri, e.doc_revision), ()) for q in e.quotes
                 )
             ]
-            return [f for f in out if f.quoting or (kw["include_naming"] and f.naming)]
+            return out
+
+        async def judge_keys(
+            org: str, keys: Any, quoted_of: Any, **kw: Any
+        ) -> dict[MemoryKey, Judged]:
+            w.calls.append("judge_keys")
+            read = {k: w.decision_versions.get(k, []) for k in keys}
+            quoted = set(await quoted_of(read))
+            found = [f for fs in w.quoting.values() for f in fs]
+            found += [f for mined in w.mined.values() for f, _r, _t in mined]
+            out: dict[MemoryKey, Judged] = {}
+            for k in keys:
+                mine = [f for f in found if f.key == k]
+                if k in w.judged:
+                    out[k] = w.judged[k]
+                elif read[k]:
+                    out[k] = judged_versions(
+                        read[k],
+                        {i for kk, i in quoted if kk == k},
+                        held=k in w.holding.get(k[0], []),
+                        person_keys=kw["person_keys"],
+                        needles=kw["needles"],
+                    )
+                else:
+                    judged = (
+                        "quoting"
+                        if any(f.quoting for f in mine)
+                        else "naming"
+                        if any(f.naming for f in mine)
+                        else ""
+                    )
+                    out[k] = Judged(judged, versioned=bool(mine))
+            return out
+
+        async def holding_pages(org: str, ns: str, person_keys: Any, *, limit: int) -> Any:
+            keys = sorted(w.holding.get(ns, [])) if person_keys else []
+            for i in range(0, len(keys), limit):
+                yield keys[i : i + limit]
+
+        async def served_keys(org: str, keys: Any) -> set[MemoryKey]:
+            return set(keys) - w.unserved
+
+        async def decision_namespaces(org: str) -> list[str]:
+            # As the read leaves out the mirrors and code stores.
+            return sorted(ns for ns in w.holding if not is_reserved_name(ns))
+
+        def at_key(key: MemoryKey) -> list[MemoryKey]:
+            """Every writer's decision key at `key`'s memory key."""
+            return [k for k in w.people_rows if (k[0], k[4]) == (key[0], key[4])]
+
+        async def restamp_kept(org: str, key: MemoryKey, scrub: Any, **kw: Any) -> int:
+            w.kept_changes.append(("restamp", key, (sorted(scrub), sorted(kw["person_keys"]))))
+            if kw["person_keys"] and not w.restamp_left:
+                for k in at_key(key):
+                    w.people_rows[k] = {
+                        t: n for t, n in w.people_rows[k].items() if t == "loom.memory"
+                    }
+            return w.restamp_left
+
+        async def scrub_versions(org: str, key: MemoryKey, scrub: Any, **kw: Any) -> int:
+            if scrub:
+                w.kept_changes.append(("scrub", key, {r: list(v) for r, v in scrub.items()}))
+            return w.stamp_left
+
+        async def delete_proposals(org: str, key: MemoryKey, ids: Sequence[str]) -> None:
+            if ids:
+                w.kept_changes.append(("proposals", key, list(ids)))
+
+        async def clear_people(org: str, key: MemoryKey, person_keys: Any) -> int:
+            w.kept_changes.append(("clear", key, sorted(person_keys)))
+            for k in at_key(key):
+                w.people_rows[k].pop("loom.memory", None)
+            return 1
+
+        async def kept_residue(
+            org: str, ns: str, page: Sequence[Kept], **kw: Any
+        ) -> dict[str, int]:
+            w.kept_pages.append((ns, [k.key for k in page]))
+            out: dict[str, int] = defaultdict(int)
+            for k in page:
+                for table, n in w.kept_left.get(k.key, {}).items():
+                    out[table] += n
+                for held in at_key(k.key) if k.clear else ():
+                    for table, n in w.people_rows[held].items():
+                        out[f"decision_people:{table}"] += n
+            return {t: n for t, n in out.items() if n}
 
         def said(ns: str, uri: str, revision: int, turn: int) -> str:
             """The words of turn `turn` in the stored revision `revision` of `uri`."""
@@ -890,10 +1045,22 @@ class World:
             for at, mined in w.mined.items():
                 w.mined[at] = [m for m in mined if m[0].key not in keys]
             w.stored_keys -= set(keys) - w.unconfirmed
+            for k in set(keys) - w.unconfirmed:
+                w.people_rows.pop(k, None)
             return sorted(set(keys) & w.unconfirmed)
 
         async def texts_of(org: str, keys: Sequence[MemoryKey]) -> dict[MemoryKey, list[str]]:
             return {k: list(w.decision_texts[k]) for k in keys if k in w.decision_texts}
+
+        async def every_text_of(org: str, keys: Sequence[MemoryKey]) -> dict[MemoryKey, list[str]]:
+            # Over every record version, as `texts_of` answers one with none.
+            whole = [k for k in keys if not w.decision_versions.get(k)]
+            out = {
+                k: [t for v in w.decision_versions[k] for t in version_texts(v)]
+                for k in keys
+                if k not in whole
+            }
+            return out | await texts_of(org, whole)
 
         async def record_outside(
             org: str, erasure_id: str, rows: Sequence[Left], person: Sequence[str], **kw: Any
@@ -1105,11 +1272,21 @@ class World:
         monkeypatch.setattr(speaker_decisions, "find_decisions", find_decisions)
         monkeypatch.setattr(decision_sources, "edges_of_documents", edges_of_documents)
         monkeypatch.setattr(discussion_reads, "turn_maps", turn_maps)
+        monkeypatch.setattr(speaker_decisions, "judge_keys", judge_keys)
+        monkeypatch.setattr(speaker_decisions, "holding_pages", holding_pages)
+        monkeypatch.setattr(speaker_decisions, "served_keys", served_keys)
+        monkeypatch.setattr(speaker_decisions, "decision_namespaces", decision_namespaces)
+        monkeypatch.setattr(speaker_decisions, "restamp_kept", restamp_kept)
+        monkeypatch.setattr(speaker_decisions, "scrub_versions", scrub_versions)
+        monkeypatch.setattr(speaker_decisions, "delete_proposals", delete_proposals)
+        monkeypatch.setattr(speaker_decisions, "clear_people", clear_people)
+        monkeypatch.setattr(speaker_decisions, "kept_residue", kept_residue)
         monkeypatch.setattr(speaker_decisions, "purge", purge)
         monkeypatch.setattr(speaker_decisions, "late_edges", late_edges)
         monkeypatch.setattr(speaker_decisions, "edge_clock", edge_clock)
         monkeypatch.setattr(speaker_decisions, "residue", residue)
         monkeypatch.setattr(speaker_decisions, "texts_of", texts_of)
+        monkeypatch.setattr(speaker_decisions, "every_text_of", every_text_of)
         monkeypatch.setattr(outside_rows, "record", record_outside)
         monkeypatch.setattr(outside_rows, "for_person", for_person)
         monkeypatch.setattr(outside_rows, "mark_removed", mark_removed)

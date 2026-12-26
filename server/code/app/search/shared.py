@@ -6,11 +6,44 @@ from __future__ import annotations
 import asyncio
 import time
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
 
 from server.code.domain import deadline as code_deadline
+from server.code.domain.units import CodeUnit, budget_units, remaining_token_budget
+
+if TYPE_CHECKING:
+    from server.code.app.search.state import CodeSearchResult
+    from server.code.store.index import CodeRepo
+
+
+async def fill_page(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    result: CodeSearchResult,
+    ranked: list[CodeUnit],
+    *,
+    top_k: int,
+    bodies: str,
+    token_budget: int,
+    section_tokens: int = 0,
+) -> None:
+    """Select what the caller will see before tracking ranks, attributing picks or tracing."""
+    if bodies in ("preview", "paths"):
+        from server.code.app.search.preview import serve_preview
+
+        if result.path_prefix:
+            ranked = [unit for unit in ranked if unit.path.startswith(result.path_prefix)]
+        await serve_preview(
+            repo, org, ns, result, ranked[:top_k], token_budget, paths_only=bodies == "paths"
+        )
+        return
+    result.units, result.tokens_returned = budget_units(
+        ranked[:top_k], remaining_token_budget(token_budget, section_tokens), bodies=bodies
+    )
+    result.tokens_returned += section_tokens
 
 
 def _scope_of(inp: Any) -> Any:
@@ -50,7 +83,9 @@ def page_plan(inp: Any) -> PagePlan:
     token_budget = (
         inp.token_budget if inp.token_budget is not None else _settings.code_search_token_budget
     )
-    annotate = bool(inp.annotate and _settings.code_risk_annotations)
+    annotate = bool(
+        inp.bodies not in ("preview", "paths") and inp.annotate and _settings.code_risk_annotations
+    )
     reserve = code_risk.reserve_for(inp.top_k) if annotate else 0
     # Result heads take priority when a finite budget cannot fund annotations too.
     if annotate and token_budget and token_budget < reserve + 200:

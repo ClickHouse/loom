@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { inspect } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Agent } from "./agent.js";
@@ -394,6 +395,22 @@ describe("Delegation.tokenFor under an org admin's group consent", () => {
     expect(store.get(`grant:${PERSON}`)).toBeUndefined();
     expect(await d.tokenFor({ person: PERSON })).toBe(tok);
     expect(s.links).toEqual([]);
+  });
+
+  it("reads the shared token-route refusal vector as DelegationRequired with its link", async () => {
+    const vectors: { vectors: Array<{ kind: string } & Answer & { expect: { consent_link: string } }> } = JSON.parse(
+      readFileSync(new URL("../../testdata/refusal_vectors.json", import.meta.url), "utf8"),
+    );
+    for (const vector of vectors.vectors.filter((v) => v.kind === "oauth")) {
+      const s = server([{ status: vector.status, body: vector.body }]);
+      const err = await new Delegation(bot(s.fetch), { returnUrl: RETURN, fetch: s.fetch })
+        .tokenFor({ person: PERSON })
+        .catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(DelegationRequired);
+      expect((err as DelegationRequired).consentLink).toBe(vector.expect.consent_link);
+      expect((err as DelegationRequired).message).not.toContain(vector.expect.consent_link);
+      expect(s.links).toEqual([]);
+    }
   });
 
   it("throws the exchange's own link when no group consent holds the person, asking for no other", async () => {

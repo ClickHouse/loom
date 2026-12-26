@@ -350,6 +350,11 @@ export interface NamespaceInfo {
   preferred_namespaces?: string[] | null;
   /** The factor a down-ranked search multiplies its archived hits by; null for the server's. */
   archived_down_rank_factor?: number | null;
+  /** The namespaces an answer here reads when its request names none: whole to an admin,
+   *  else only those the caller reaches; absent from a server a release behind. */
+  assistant_default_namespaces?: string[] | null;
+  /** The most namespaces one answer reads, this one included (the server's setting). */
+  assistant_max_namespaces?: number | null;
   /** The attribution opt-out list, oldest first; null unless the caller administers it. */
   attribution_opt_out?: OptOutEntry[] | null;
   /** "deny" when facet counts and group-by on person facets are refused here; absent from a
@@ -444,6 +449,8 @@ export interface SharedSettingsFields {
   archived_on?: string | null;
   /** The whole list; [] clears it. */
   preferred_namespaces?: string[];
+  /** The whole list; [] clears it. */
+  assistant_default_namespaces?: string[];
   attribution_opt_out_add?: string[];
   attribution_opt_out_remove?: string[];
   facet_person_grouping?: PersonGrouping;
@@ -462,6 +469,7 @@ export interface SharedSettingsFields {
 const SHARED_SETTINGS = Object.keys({
   archived_on: 1,
   preferred_namespaces: 1,
+  assistant_default_namespaces: 1,
   attribution_opt_out_add: 1,
   attribution_opt_out_remove: 1,
   facet_person_grouping: 1,
@@ -1037,6 +1045,8 @@ export interface ErasureListRow extends ErasureHoldFields {
   documents_rewritten?: number | null;
   turns_removed?: number | null;
   decisions_purged?: number | null;
+  /** Kept decisions it removed the person from; absent from a server a release behind. */
+  decisions_person_removed?: number | null;
   /** Its derived rows by kind (`document`, `memory`, `shadow`), as `ErasureStatus` answers
    *  them; absent from a server a release behind. */
   derived_erased?: Record<string, number> | null;
@@ -1207,6 +1217,8 @@ export interface ErasureStatus extends ErasureHoldFields, MemoriesWrittenLeftFie
   titles_rewritten?: number | null;
   titles_kept?: number | null;
   decisions_purged?: number | null;
+  /** Kept decisions it removed the person from; absent from a server a release behind. */
+  decisions_person_removed?: number | null;
   decisions_outside_scope?: number | null;
   found_after_preview?: number | null;
   name_only_not_erased?: number | null;

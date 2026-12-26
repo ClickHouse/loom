@@ -997,6 +997,12 @@ async def test_a_search_at_a_past_time_names_what_ranked_its_lexical_leg(
     monkeypatch.setattr(
         lexical_leg.source_candidates, "chunks_at", AsyncMock(return_value=tied[:2])
     )
+    # The rows' distances, which their copy rows hold.
+    distances = {
+        (r["namespace"], r["source_uri"], r["chunk_idx"], r["doc_version"]): r["distance"]
+        for r in tied
+    }
+    monkeypatch.setattr(lexical_leg.copy_repo, "distances", AsyncMock(return_value=distances))
     out = await world.run(search_mode="lexical", top_k=2, collapse_sections=False)
     assert (out.lexical_methods, out.tie_shortlisted_legs) == (["text"], ["lexical"])
 

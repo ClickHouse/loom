@@ -5,6 +5,10 @@
 #   visibility  thread | private | dm | owner
 #   template    one node per item: text (plain, never parsed), markdown or context (small print);
 #               an adapter shows no node whose text is empty
+#   buttons     optional, after the nodes: each names its text, the action a click asks for,
+#               the value the click carries and optionally its style (danger); a button
+#               whose value fills in empty is left out
+#   words       optional fixed texts a var takes, by name
 #   example     a value for each {var} the template names, and no other key
 # {help} is inventory.help_text(ui.help_pointer) where the note names it, else "".
 - id: answer
@@ -29,7 +33,7 @@
     help: " For help: #help."
     request_id: "chat-0123456789abcdef01234567"
 - id: unavailable
-  trigger: Loom failed the question with no next step, answered with no text, or refused the app's own setup when asked to confirm the asker
+  trigger: The replica is not ready; Loom failed the question with no next step, answered with no text, refused the app's own setup when asked to confirm the asker, did not echo the audience asked for or read a namespace outside the answer set; or the conversation's audience changed while the turn ran
   visibility: thread
   template:
     - text: "The assistant is unavailable right now; try again in a minute."
@@ -58,7 +62,7 @@
   template:
     - text: "I don't answer in conversations shared with other organisations."
 - id: check_failed
-  trigger: The platform did not answer the lookup of the conversation
+  trigger: The platform did not answer a lookup of the conversation or of its members, a membership check's included; or the conversation has more members than the app reads, or than it looks up one by one while the workspace's directory cannot be read
   visibility: private
   template:
     - text: "I couldn't check this conversation; please try again."
@@ -90,13 +94,112 @@
   visibility: private
   template:
     - text: "Your message is over 20,000 characters; send the relevant part."
+- id: question_empty
+  trigger: The question has no text once the app's mention is removed
+  visibility: private
+  template:
+    - text: "Write your question in the same message as the mention."
 - id: busy
   trigger: The question waited for an answer slot longer than limits.queue_wait_s
   visibility: private
   template:
     - text: "I'm busy right now; try again in a minute."
-- id: not_set_up
-  trigger: The question was asked outside a direct conversation, where the app has no audience to answer for
+- id: delivered_pointer
+  trigger: The answer, or the note that took its place, went to the asker's direct conversation with the app, since not everyone in the conversation may read it
   visibility: private
   template:
-    - text: "Answers in this conversation aren't set up yet."
+    - text: "I sent you the answer in a direct message."
+- id: withheld_for_audience
+  trigger: Loom left out sources the asker may read because the conversation's audience may not; private beside a threaded answer, in the direct conversation beside one sent there
+  visibility: private
+  template:
+    - text: "Some sources you can read were left out because not everyone here can read them. Ask me in a direct message to include them."
+- id: owner_audience_map_public
+  trigger: A conversation audience.map lists is public, so it is answered under audience.workspace
+  visibility: owner
+  template:
+    - text: "The conversation {conversation} is listed in audience.map but is public, so it is answered under audience.workspace. Remove the entry."
+  example: { conversation: "C0123456789" }
+- id: owner_audience_group_incomplete
+  trigger: Full members of the workspace are outside a group audience.workspace or audience.private names
+  visibility: owner
+  template:
+    - text: "{count} full workspace members are outside the audience group {group}. Until they are added or deactivated, private conversations that would be answered under it go to the asker alone, and public ones are read under everyone unless audience.public_while_incomplete is keep."
+  example: { count: "3", group: "group:staff" }
+- id: owner_audience_group_unchecked
+  trigger: The latest count of a group audience.workspace or audience.private names failed, or no count succeeded for two periods of audience.group_check_s and none runs
+  visibility: owner
+  template:
+    - text: "The audience group {group} could not be counted ({reason}). Its last count is used until it is twice audience.group_check_s old; then, until it is counted again, private conversations that would be answered under it go to the asker alone, and public ones are read under everyone unless audience.public_while_incomplete is keep."
+  example: { group: "group:staff", reason: "group_not_registered" }
+- id: owner_loom_misconfigured
+  trigger: Loom refused an answer as misconfigured, the first time for its reason since an answer was posted
+  visibility: owner
+  template:
+    - text: "Loom refused an answer as misconfigured ({reason}). Request {request_id}. Check the app's Loom token and its grants; you get this again only after an answer succeeds."
+  example: { reason: "no_read", request_id: "chat-0123456789abcdef01234567" }
+- id: progress
+  trigger: A turn passed its checks, and each newer step of its answer; deleted when the turn ends
+  visibility: thread
+  template:
+    - text: "{label}"
+  buttons:
+    - { text: "Stop", action: stop, value: "{stop}", style: danger }
+  words:
+    searching: "Searching…"
+    reading: "Reading…"
+    querying: "Running a query…"
+    counting: "Counting…"
+    charting: "Drawing a chart…"
+    answering: "Writing the answer…"
+    wrapping_up: "Wrapping up…"
+    queued: "Queued; I'll start as soon as I can."
+    working: "Working on your question…"
+  example:
+    label: "Searching Issues, Wiki"
+    stop: "4f1c0d2e9a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a3b2c1d"
+- id: stopped
+  trigger: The asker stopped the answer
+  visibility: thread
+  template:
+    - text: "Stopped."
+- id: stop_refused
+  trigger: Someone other than the asker clicked an answer's Stop button
+  visibility: private
+  template:
+    - text: "Only the person who asked can stop this answer."
+- id: queued_note
+  trigger: A question while the asker's earlier answer in the thread still runs; it is answered after that one, privately to the asker under delivery to the asker
+  visibility: thread
+  template:
+    - text: "I'll answer this after the current question."
+- id: dm_cap
+  trigger: A message in a thread of a direct conversation past threads.dm_message_cap human messages, in place of an answer
+  visibility: thread
+  template:
+    - text: "This chat is long; start a new chat to ask more."
+- id: dm_header
+  trigger: An answer delivered to the asker's direct conversation starts with the question it answers and a link to it
+  visibility: dm
+  template:
+    - text: "> {question}"
+    - markdown: "[Original message]({link})"
+  example:
+    question: "When are deploys frozen?"
+    link: "https://chat.example.com/archives/C0123456789/p1714813200000100"
+- id: late_reply
+  trigger: An answer posted past ui.late_reply_after_s starts with this line when 2 to 100 messages were posted since its question
+  visibility: thread
+  template:
+    - context: "{n} messages were posted since you asked."
+  example: { n: "3" }
+- id: late_reply_one
+  trigger: An answer posted past ui.late_reply_after_s starts with this line when one message was posted since its question
+  visibility: thread
+  template:
+    - context: "1 message was posted since you asked."
+- id: late_reply_many
+  trigger: An answer posted past ui.late_reply_after_s starts with this line when more than 100 messages were posted since its question
+  visibility: thread
+  template:
+    - context: "More than 100 messages were posted since you asked."

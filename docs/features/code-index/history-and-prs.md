@@ -49,22 +49,17 @@ and from the trailer. Which clients begin a run at all is in the runs page's
 
 ## The PR plane
 
-| Table                         | Holds                                                                                                              | Filled by                                                                                                                                                                                                                        |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `loom.code_pr_history`        | one row per merged PR of the namespace's branch: number, title, author, labels, files, linked issues, merge commit | the `code_pr_history` worker, back to `LOOM_CODE_PR_BACKFILL_MONTHS` (GitHub: with a token)                                                                                                                                      |
-| `loom.code_pr_reviews`        | inline review comments of merged PRs                                                                               | the same worker (`LOOM_CODE_PR_REVIEWS_ENABLED`, default on; needs a token)                                                                                                                                                      |
-| `loom.code_gh_items`          | issues and PRs in any state, open PRs with the files their head touches                                            | the same worker (`LOOM_CODE_GH_ITEMS_ENABLED`, default on; skipped anonymously)                                                                                                                                                  |
-| `loom.code_pr_decision_reads` | the merged PR descriptions queued for read-back, one row per PR and stripped text                                  | the `code_pr_history` worker, in a trunk whose read-back is on ([decisions in pull requests](../tasks-and-decisions.md#decisions-in-pull-requests))                                                                              |
-| `loom.code_backport_gaps`     | the nightly set-wide backport report                                                                               | the `code_backport_gaps` worker                                                                                                                                                                                                  |
-| `loom.code_run_links`         | the commits runs made and the pull requests they resolved to, one row a commit                                     | `run.progress` and `run.complete`; the `code_pr_history` worker resolves pending commits to merged PRs and records the runs a PR's `Loom-Run:` trailer names ([commits and pull requests](../runs.md#commits-and-pull-requests)) |
+| Table                         | Holds                                                                                               | Filled by                                                                                                                                                                                                                        |
+| ----------------------------- | --------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom.code_pr_history`        | one row per merged PR of the namespace's branch: number, title, author, labels, files, merge commit | the `code_pr_history` worker, back to `LOOM_CODE_PR_BACKFILL_MONTHS` (GitHub: with a token)                                                                                                                                      |
+| `loom.code_pr_reviews`        | inline review comments of merged PRs                                                                | the same worker (`LOOM_CODE_PR_REVIEWS_ENABLED`, default on; needs a token)                                                                                                                                                      |
+| `loom.code_gh_items`          | issues and PRs in any state, open PRs with the files their head touches                             | the same worker (`LOOM_CODE_GH_ITEMS_ENABLED`, default on; skipped anonymously)                                                                                                                                                  |
+| `loom.code_pr_decision_reads` | the merged PR descriptions queued for read-back, one row per PR and stripped text                   | the `code_pr_history` worker, in a trunk whose read-back is on ([decisions in pull requests](../tasks-and-decisions.md#decisions-in-pull-requests))                                                                              |
+| `loom.code_backport_gaps`     | the nightly set-wide backport report                                                                | the `code_backport_gaps` worker                                                                                                                                                                                                  |
+| `loom.code_run_links`         | the commits runs made and the pull requests they resolved to, one row a commit                      | `run.progress` and `run.complete`; the `code_pr_history` worker resolves pending commits to merged PRs and records the runs a PR's `Loom-Run:` trailer names ([commits and pull requests](../runs.md#commits-and-pull-requests)) |
 
-A PR's linked issues are the issues its description closes in the entry's repository: a
-closing keyword (close, closes, closed, fix, fixes, fixed, resolve, resolves, resolved),
-then `#123`, or `owner/name#123` or `https://github.com/owner/name/issues/123` when
-`owner/name` is the entry's `repo`, ignoring case. An entry whose `repo` is
-`host/owner/name` links `#123` alone. A reference with no keyword before it, or inside a
-fenced block, a code span or an HTML comment, links nothing; one in an indented code block
-or in a fence inside a blockquote still links.
+A PR's linked issues are the issues its description closes in the entry's repository
+([which changes close an issue](#which-changes-close-an-issue)).
 
 The worker uses `LOOM_CODE_GITHUB_TOKEN` or the entry's `github_token`, else GitHub's
 anonymous rate limit. A release-branch namespace holds the PRs merged into that branch,
@@ -96,6 +91,83 @@ references, mentions, URLs and emoji shortcodes are written with a zero-width sp
 them, and each dollar sign inside a `<span>`, which keeps GitHub from rendering math. The
 anchor parser reads the block's markers as Loom's, with no `unknown_marker` warning
 ([code anchors](../knowledge.md#code-anchors)).
+
+### Which changes close an issue
+
+The issues a merged PR closes are links. When the worker writes a PR's ledger row, Loom's
+shipped `closing_references` rule
+([shipped rules](../../architecture/links.md#shipped-rules)) reads the PR's full
+description without its Loom decisions block, and each reference it accepts becomes a
+`fixes` link from the PR to the issue, stored in the code namespace. The rule accepts a
+closing keyword (close, closes, closed, fix, fixes, fixed, resolve, resolves, resolved, in
+any case) that starts its line, after blanks or a list bullet, then an optional colon, a
+blank and `#123`, `owner/name#123` or `https://github.com/owner/name/issues/123`. A
+reference closes nothing when it:
+
+- stands inside a sentence: `This does not fix #123`, `see fixture #123`;
+- sits in a fenced code block, a code span or an HTML comment;
+- sits on a quoted line: `> Fixes #123`.
+
+`#123` names an issue of the entry's own `repo`, and only a reference into that repository
+closes one of its issues: it is a strong link. `Fixes other/name#123` is a lead to that
+repository's issue 123, never closure of issue 123 of this one. An entry whose `repo` is a
+bare name, with no owner, gets no closing links: its PRs close nothing.
+
+`code.history` with `numbers`, the history section of `code.search`, `code.pr_check`,
+`code.symbol_history`, the `introduced` stage of `code.blame_range` and the PR records
+`memory.ask` grounds on read closure from these links, and fill their `linked_issues`
+fields from them. For a caller they also read the strong `fixes` links a `github` source
+states for its pull requests
+([a GitHub source's links](../../guides/source-profiles.md#a-github-sources-links)) in the
+namespaces the caller reads; a link whose pull request the caller cannot read is left out
+and counted nowhere. A response whose closure such a link adds to is that caller's: no
+cache keeps it (the `code.search` memo, the `code.ask` answer cache, a `memory.ask`
+precedent). A PR counts only when the namespace's ledger holds it.
+
+A PR whose author an entry keeps out is stored without its text, and its links are read
+from that: it closes nothing.
+
+The code namespace keeps a PR's links and their derivation record under
+`code:closing/<the PR's address>`, where a caller's write stores no document:
+`knowledge.add`, `.upsert`, `.bulk_add`, `.ingest`, `.update_metadata`, `.move`,
+`.restore`, `.dataset_approve` and a draft's publish (`knowledge.draft_decide`) at a
+`source_uri` that starts with `code:closing/` answer 422 `VALIDATION_FAILED` with
+`detail.reason` `closing_address`, whether or not a document is live there.
+`instance.import` and Loom's own rewrites are not refused. `knowledge.delete` and
+`.bulk_delete` delete, and `.dedup_resolve` retires, a document an earlier release or an
+import stored there, and a reject clears a draft held there. Such a document's writes,
+its removal and a privacy purge of it leave the PR's links and record as the worker
+wrote them.
+
+Each pass of the worker also derives the PRs whose links are missing or were derived under
+another version of the rule, newest first, at most 500 per entry: rows an earlier release
+wrote, rows a backfill or an erasure rewrote, and a removed PR, whose links it retracts.
+The ledger keeps the first 2,000 characters of a description; when that excerpt was cut,
+the pass reads the full description again, at most 50 per entry and within the pass's
+time, and the rest wait for the next pass while the other PRs are derived: from the forge
+with the entry's token, in one request for the pull request that reads none of its
+files, or for an entry read from its mirror's history, from the merge commit's message in
+the mirror on the host that runs the pass. A forge answers 404 for a repository the
+token cannot see as it does for a pull request it no longer holds, so the pass reads the
+forge again only when the entry's sync in the same pass answered. A PR the forge then
+answers 404 or 410 for, or no longer reports merged, is derived from its stored text; any
+other forge or mirror failure stops the reads, and the rest wait. A pass that cannot read
+a description again (a forge entry without a token, a sync the forge refused, or a mirror
+on another host) derives a PR whose links are missing or behind its row from the stored
+text and records that the text was cut, so a later pass that can read the description
+derives the PR again; until then, a rewritten PR whose stored text was cut loses any link
+found past the cut. A cut text is read without the word it ends on, which may run on past
+the cut: `Closes #12` cut from `Closes #12345` closes nothing. When only the rule changed,
+such a pass derives a PR whose stored text is whole again and keeps the links of one whose
+stored text was cut. The pass tells a cut text by its size, 2,000 bytes or more: where no
+description can be read again, a whole text of many-byte characters keeps its links as a
+cut one does, and where one can, its stored row shows it whole and it takes none of the 50
+reads. Until an entry's catch-up completes, an older PR may be missing from closure. A
+pass after which the ledger is unchanged costs one aggregate read of it, and one whose new
+rows the sync already derived under the current rule costs a second, over the PRs'
+derivation records; otherwise, as for an entry that keeps cut PRs derived under an earlier
+rule, the pass reads every PR's version and record. Nothing reads the ledger's
+`linked_issues` column, and a row the worker writes leaves it empty.
 
 ### History stays inside the indexed head
 
@@ -1422,7 +1494,7 @@ Candidates come from Loom's own ledgers through four legs, with no GitHub call:
 | open PRs        | every open PR in `code_gh_items`: its title and the files its `refs/pull/N/head` touches (no body)                       |
 | closed unmerged | PRs closed without merging in the last `LOOM_CODE_PR_CHECK_CLOSED_DAYS` (180): "someone tried this"; capped at `related` |
 | merged, by path | merged PRs that touched the draft's `paths`                                                                              |
-| merged, by text | merged PRs whose text scores against the draft's title and symbols, and merged PRs closing the same `issues`             |
+| merged, by text | merged PRs whose text scores against the draft's title and symbols, and merged PRs closing the first 16 issues it names  |
 
 Each candidate is scored by one fixed rule: the share of the draft's title and symbol
 tokens it carries (weighted by rarity), a small body term for merged PRs, path overlap

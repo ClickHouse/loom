@@ -90,6 +90,10 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
   const [unapplied, setUnapplied] = useState<readonly string[]>([]);
   // The open tab: local, since the dialog is not a route; each opening starts on General.
   const [tab, setTab] = useState<SettingsTab>("general");
+  // Whether this opening showed Answers: its list reads every collection the caller reads,
+  // so it mounts the first time it is shown, then stays mounted with its draft.
+  const [answersShown, setAnswersShown] = useState(false);
+  if (tab === "answers" && !answersShown) setAnswersShown(true);
   const headingId = useId();
   const openKey = `${key}:${open}`;
 
@@ -101,6 +105,7 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
       setCaptureConfidenceEdit(null);
       setUnapplied([]);
       setTab("general");
+      setAnswersShown(false);
       if (!open) return;
       const info = await getNamespace({ org, namespace }, { signal }).catch(() => null);
       if (!live()) return;
@@ -355,7 +360,18 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
   const tabs = tabsShown(subject, canManage);
   const stacked = readOnlySections(subject, canManage);
   const body = (t: SettingsTab, info: NamespaceInfo) => {
-    if (t === "answers") return <AnswersTab />;
+    if (t === "answers")
+      return answersShown ? (
+        <AnswersTab
+          key={`answers:${openKey}`}
+          subject={subject}
+          info={info}
+          admin={admin}
+          locked={locked}
+          reread={reread}
+          hold={hold}
+        />
+      ) : null;
     if (t === "governance")
       return (
         <GovernanceTab
@@ -441,8 +457,9 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
                 </TabTrigger>
               ))}
             </Tabs.TriggersList>
-            {/* Every tab stays mounted, the inactive ones hidden: a tab switch reads nothing
-                again and keeps what a tab read and its unsaved drafts. */}
+            {/* Every tab stays mounted, Answers from the first time it is shown, the inactive
+                ones hidden: a tab switch reads nothing again and keeps what a tab read and its
+                unsaved drafts. */}
             {tabs.map((t) => (
               <Tabs.Content key={t} value={t} forceMount className="data-[state=inactive]:hidden">
                 {body(t, ns)}

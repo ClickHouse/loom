@@ -2308,6 +2308,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::KnowledgeSourceParseLinksOutput>, crate::CallFailure> {
         self.call("knowledge.source.parse_links", &request, options)
     }
+    /// Call `knowledge.source.locate`.
+    pub fn knowledge_source_locate(
+        &self,
+        request: crate::KnowledgeSourceLocateInput,
+    ) -> Result<crate::KnowledgeSourceLocateOutput, crate::Error> {
+        self.knowledge_source_locate_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.locate` with per-request options and metadata.
+    pub fn knowledge_source_locate_with_options(
+        &self,
+        request: crate::KnowledgeSourceLocateInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeSourceLocateOutput>, crate::CallFailure> {
+        self.call("knowledge.source.locate", &request, options)
+    }
     /// Call `knowledge.source.check`.
     pub fn knowledge_source_check(
         &self,
@@ -4670,6 +4687,23 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::AssistantAskOutput>, crate::CallFailure> {
         self.call("assistant.ask", &request, options)
+    }
+    /// Call `assistant.feedback.submit`.
+    pub fn assistant_feedback_submit(
+        &self,
+        request: crate::AssistantFeedbackSubmitInput,
+    ) -> Result<crate::AssistantFeedbackSubmitOutput, crate::Error> {
+        self.assistant_feedback_submit_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `assistant.feedback.submit` with per-request options and metadata.
+    pub fn assistant_feedback_submit_with_options(
+        &self,
+        request: crate::AssistantFeedbackSubmitInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::AssistantFeedbackSubmitOutput>, crate::CallFailure> {
+        self.call("assistant.feedback.submit", &request, options)
     }
     /// Call `decision.record`.
     pub fn decision_record(

@@ -435,6 +435,17 @@ server: the ops it sends, its exit code, and the report deleted when a check or 
 fails. `tests/integration/test_migration_guide_example.py` loads `publish_report` and runs
 the guide's worked example against a server; no live output is attached.
 
+The file also holds the code of the guide's steps 11 and 12, which needs a bot and a
+deployment set up for it, so `main()` does not run it: `answer_in_conversation` answers
+under a conversation's audience, `stage_one` and `stage_two` label what two stages of one
+workflow write with what the first read, and `answer_with_citations` stores an answer
+that a person's erasure finds through what it cites.
+`tests/integration/test_migration_guide_audience.py`,
+`tests/integration/test_migration_guide_labels.py` and
+`tests/integration/test_migration_guide_provenance.py` run them against a server, and
+`chat_app/tests/core/test_journey_team_channel.py` runs `answer_in_conversation` beside the
+chat app.
+
 ## multi_agent_handoff.py
 
 A planner posts a task, a worker claims it with a lease fence and writes the result,

@@ -35,6 +35,7 @@ from server.core.ch import set_query_tag
 from server.core.diagnostics import private_work
 from server.core.errors import ValidationError, VectorInputTooLargeError
 from server.core.read_envelope import (
+    LEG_CHARS,
     SERVED_STATES,
     Applied,
     Coverage,
@@ -52,6 +53,7 @@ from server.core.read_envelope import (
     coverage_trim,
     coverage_withhold,
     fanout_leg,
+    live_leg_name,
 )
 from server.identity.app.request_scope import request_scope
 from server.knowledge.api.models_docset import LiteralOutcome, LiteralPass, shaping_arguments
@@ -439,21 +441,21 @@ async def _filtered_knowledge(
     # The facet counts are the first search's: a wider one counts none.
     documents = {h.ref: h._documents_folded for h in served.results if h._documents_folded}
     return _Knowledge(
-        section,
-        lexical,
-        notes,
-        tuple(applied),
-        archived,
-        literal,
-        uncreated,
-        rerank,
-        documents,
-        tier,
-        served._unreached,
-        served._repo_dropped,
-        first._facet_leg,
-        first._facet_mirrors_unread,
-        tuple(served._vector),
+        section=section,
+        lexical=lexical,
+        notes=notes,
+        applied=tuple(applied),
+        archived=archived,
+        literal=literal,
+        no_created_at=uncreated,
+        rerank=rerank,
+        documents_folded=documents,
+        tier=tier,
+        unreached=served._unreached,
+        repo_dropped=served._repo_dropped,
+        facet_leg=first._facet_leg,
+        facet_mirrors_unread=first._facet_mirrors_unread,
+        vector=tuple(served._vector),
     )
 
 
@@ -881,49 +883,34 @@ async def _knowledge_result(
     did rides on the result, for the leg to name once the answer is trimmed
     (`_coverage`)."""
     knowledge = await _published_knowledge(first, read, plan)
-    (
-        section,
-        lexical,
-        notes,
-        applied,
-        archived,
-        literal,
-        uncreated,
-        rerank,
-        documents,
-        tier,
-        unreached,
-        repo_dropped,
-        facet_leg,
-        mirrors_unread,
-        vector,
-    ) = knowledge
+    section = knowledge.section
     leg = knowledge_leg(
-        lexical,
+        knowledge.lexical,
         section.get("namespaces_skipped") or [],
         # A mirror check the facet counts lost drops the hits' mirrored copies too.
-        sources_unread=isinstance(sources, coverage_sources.SourcesUnread) or mirrors_unread,
-        tier=tier,
+        sources_unread=isinstance(sources, coverage_sources.SourcesUnread)
+        or knowledge.facet_mirrors_unread,
+        tier=knowledge.tier,
     )
-    leg.rerank = rerank
-    leg.vector = list(vector) or None
+    leg.rerank = knowledge.rerank
+    leg.vector = list(knowledge.vector) or None
     result = SectionResult(
         "knowledge",
         section,
         leg,
-        applied=list(applied),
-        literal=literal,
-        documents_folded=documents,
-        looked=Looked(unreached, repo_dropped=repo_dropped),
+        applied=list(knowledge.applied),
+        literal=knowledge.literal,
+        documents_folded=knowledge.documents_folded,
+        looked=Looked(knowledge.unreached, repo_dropped=knowledge.repo_dropped),
     )
-    if facet_leg is not None:
-        result.legs.append(facet_leg)
-    result.notes.add(notes)
+    if knowledge.facet_leg is not None:
+        result.legs.append(knowledge.facet_leg)
+    result.notes.add(knowledge.notes)
     result.trimmed["below_floor"] = int(section.get(BELOW_FLOOR_DROPPED) or 0)
-    if archived:
-        result.trimmed["archived"] = archived
-    if uncreated:
-        result.trimmed["no_created_at"] = uncreated
+    if knowledge.archived:
+        result.trimmed["archived"] = knowledge.archived
+    if knowledge.no_created_at:
+        result.trimmed["no_created_at"] = knowledge.no_created_at
     if not isinstance(sources, coverage_sources.SourcesUnread):
         result.sources = list(sources)
     return result
@@ -1202,31 +1189,24 @@ def _live_state(legs: Sequence[LegResult]) -> tuple[LegState, str | None]:
     return legs[0].state, legs[0].reason
 
 
-# not a setting: the coverage leg name's length bound (`LegCoverage.leg`)
-_LEG_NAME_MAX = 80
-
-
 def _live_leg_names(legs: Sequence[LegResult]) -> list[str]:
     """`live:<source name>` for each leg, or `live:<namespace>/<source name>` for names
     two legs share, the namespace cut from the left to fit the leg name's bound. Names
     the cut leaves equal end in `#<n>`, the n-th of them; a source name has no `#`."""
     shared = Counter(r.source_name for r in legs)
-    names = [_live_leg_name(r, shared[r.source_name] > 1) for r in legs]
+    names = [
+        live_leg_name(r.namespace, r.source_name)
+        if shared[r.source_name] > 1
+        else f"live:{r.source_name}"[:LEG_CHARS]
+        for r in legs
+    ]
     equal = Counter(names)
     seen: Counter[str] = Counter()
     for i, (r, name) in enumerate(zip(legs, names, strict=True)):
         if equal[name] > 1:
             seen[name] += 1
-            names[i] = _live_leg_name(r, True, f"#{seen[name]}")
+            names[i] = live_leg_name(r.namespace, r.source_name, f"#{seen[name]}")
     return names
-
-
-def _live_leg_name(r: LegResult, qualified: bool, tag: str = "") -> str:
-    name = f"live:{r.source_name}"
-    if qualified:
-        room = _LEG_NAME_MAX - len(name) - len(tag) - 1
-        name = f"live:{r.namespace[-room:] if room > 0 else ''}/{r.source_name}"
-    return name[: _LEG_NAME_MAX - len(tag)] + tag
 
 
 for _section in (

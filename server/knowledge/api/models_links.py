@@ -158,7 +158,8 @@ class EntityResolution(_Sparse):
 
 class EntityLive(BaseModel):
     """How to read an entity record's current state: this operation of this live source,
-    with these parameters, as `live.query` runs it. No read that serves it runs it."""
+    with these parameters, as `live.query` runs it. Only a fetch of the entity with
+    `fresh` runs it; no other read that serves it does."""
 
     # The live source in the record's namespace: `live.query` names the operation as
     # <namespace>/<registration>/<operation>, with `entity_record.namespace`.

@@ -527,7 +527,7 @@ MOVED: dict[str, dict[str, str]] = {
         "server/core/instances.py:beat": "pg:server.core.pg_instances.upsert",
         # `read_live`'s KeeperMap read: under Postgres it reads `pg_instances.live`.
         "server/core/instances.py:_read_live_keeper": "ch_only",
-        "server/core/instances.py:read_below": "pg:server.core.pg_instances.below",
+        "server/core/instances.py:read_below_both": "pg:server.core.pg_instances.below",
         "server/core/instances.py:_prune": "pg:server.core.pg_instances.prune",
         "server/core/instances.py:copy_step": "copy",
         "server/core/backup_groups.py:<module>": "classification",

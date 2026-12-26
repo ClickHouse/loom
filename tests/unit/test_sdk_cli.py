@@ -1904,7 +1904,11 @@ def test_op_help_falls_back_to_the_installed_table(
     printed = capsys.readouterr()
     assert len(wire.seen) == len(answers) and "PARTIAL" not in printed.out
     lines = printed.out.splitlines()
-    assert lines[:3] == ["memory.set", "POST /v1/memory.set (role writer, idempotent, stable)", ""]
+    assert lines[:3] == [
+        "memory.set",
+        "POST /v1/memory.set (role writer, idempotent, contract 1 (stable))",
+        "",
+    ]
     fields = {line.split()[0]: line for line in lines[3:]}
     assert list(fields) == list(ops.MemorySetBody.__annotations__)
     assert "required" in fields["memory_key"].split() and "required" in fields["value"].split()
@@ -1937,6 +1941,40 @@ def test_op_help_names_role_and_audit_and_escapes_a_refusals_text(
     assert cli._offline_help("free.keys") == (
         "free.keys\nPOST /v1/free.keys (role viewer, read, stable)"
     )
+
+
+def test_op_help_prints_the_contract_of_a_pinned_op() -> None:
+    """The installed table carries each pinned op's contract, which the offline help prints
+    as the op reference does."""
+    for name, words in (
+        ("knowledge.get", "contract 1 (stable)"),
+        ("search.query", "contract 1 (stable)"),
+    ):
+        assert (
+            cli._offline_help(name).splitlines()[1]
+            == f"POST /v1/{name} (role viewer, read, {words})"
+        )
+    assert ops.OPS["knowledge.get"].contract == 1
+
+
+def test_op_help_prints_the_same_contract_online_as_offline(wire, capsys) -> None:
+    """Fails when the op line `help.get` serves from the reference of a pinned op names
+    another contract than the installed table's op line does."""
+    from scripts.codegen.docs_reference import contract_words, render_group
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    op = OPERATIONS_BY_NAME["knowledge.get"]
+    words = contract_words(op.contract, op.maturity)
+    # The op's section of the generated group page, as `help.get` serves it.
+    section = "## " + render_group("knowledge", [op]).split("\n## ", 1)[1]
+    wire.queue = [(200, _served(section))]
+    assert cli.main(["call", "knowledge.get", "--help"]) == 0
+    printed = capsys.readouterr()
+    assert printed.err == "" and wire.seen[0][1] == "/v1/help.get"
+    (online,) = [line for line in printed.out.splitlines() if line.startswith("`POST /v1/")]
+    offline = cli._offline_help("knowledge.get").splitlines()[1]
+    assert words == "contract 1 (stable)"
+    assert online.endswith(f" · {words}") and offline.endswith(f", {words})")
 
 
 def test_op_help_for_a_name_no_table_knows(wire, capsys) -> None:

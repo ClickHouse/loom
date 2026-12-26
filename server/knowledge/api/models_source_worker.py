@@ -476,8 +476,9 @@ class KnowledgeSourceWorkerCounts(BaseModel):
     withheld_n1: int = Field(
         default=0,
         ge=0,
-        description="Documents the worker kept back: they carry an access list and the "
-        "server stores none.",
+        description="Documents the worker kept back from a server that cannot store them: "
+        "one that carries an access list where the server stores none, or a file where the "
+        "server takes none.",
     )
     fields_dropped: int = Field(
         default=0,
@@ -520,7 +521,8 @@ class KnowledgeSourceWorkerCounts(BaseModel):
     object_refused: int = Field(
         default=0,
         ge=0,
-        description="Objects their bucket refused to the worker's credential (HTTP 401 or 403).",
+        description="Objects their bucket refused to serve the worker: a 4xx answer other "
+        "than 404, 408 and 429, such as AccessDenied.",
     )
     object_outside: int = Field(
         default=0,

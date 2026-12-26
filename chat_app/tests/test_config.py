@@ -143,6 +143,8 @@ def test_identity_and_limits_load_with_their_defaults(
     per_person = cfg.limits.per_person
     assert (cfg.limits.queue_wait_s, per_person.questions, per_person.window_s) == (30, 6, 60)
     assert cfg.ui.marks.limited == "hourglass"
+    assert (cfg.threads.history_messages, cfg.threads.dm_message_cap) == (50, 50)
+    assert (cfg.ui.late_reply_after_s, cfg.ui.edit_window_s) == (60, 240)
     # Asking for the unmapped as the app needs no domain list.
     data = {**valid(files), "identity": {"unmapped": "service"}}
     assert load(write(tmp_path, data)).identity.email_domains == []
@@ -163,6 +165,16 @@ def test_identity_and_limits_load_with_their_defaults(
         ),
         ({"limits": {"queue_wait_s": 601}}, "out_of_bounds", "limits.queue_wait_s"),
         ({"ui": {"marks": {"limited": "Hour Glass"}}}, "invalid_value", "ui.marks.limited"),
+        # Loom takes at most 50 history messages.
+        (
+            {"threads": {"history_messages": 60}},
+            "history_messages_over_cap",
+            "threads.history_messages",
+        ),
+        ({"threads": {"history_messages": 0}}, "out_of_bounds", "threads.history_messages"),
+        ({"threads": {"dm_message_cap": 501}}, "out_of_bounds", "threads.dm_message_cap"),
+        ({"ui": {"late_reply_after_s": 5}}, "out_of_bounds", "ui.late_reply_after_s"),
+        ({"ui": {"edit_window_s": 3601}}, "out_of_bounds", "ui.edit_window_s"),
     ],
 )
 def test_a_limit_out_of_its_bounds_is_refused(
@@ -170,6 +182,21 @@ def test_a_limit_out_of_its_bounds_is_refused(
 ) -> None:
     error = refused(tmp_path, {**valid(files), **change})
     assert (error.code, error.path) == (code, path)
+
+
+@pytest.mark.parametrize(
+    ("marks", "path"),
+    [
+        ({"failed": "eyes"}, "ui.marks.failed"),
+        ({"done": "eyes"}, "ui.marks.done"),
+        ({"done": "x"}, "ui.marks.failed"),
+    ],
+)
+def test_marks_that_replace_one_another_are_refused_when_two_share_a_name(
+    tmp_path: Path, files: dict[str, str], marks: dict[str, str], path: str
+) -> None:
+    error = refused(tmp_path, {**valid(files), "ui": {"marks": marks}})
+    assert (error.code, error.path) == ("marks_not_distinct", path)
 
 
 def test_a_canary_outside_the_domains_loads(tmp_path: Path, files: dict[str, str]) -> None:
@@ -401,3 +428,88 @@ def test_the_command_exits_2_and_never_prints_the_value(
         assert json.loads(err) == {"refused": "invalid_value", "key": "store.lease_ttl_s"}
     else:
         assert err.startswith("config refused: invalid_value at store.lease_ttl_s: ")
+
+
+def test_audience_loads_with_its_defaults(tmp_path: Path, files: dict[str, str]) -> None:
+    audience = load(write(tmp_path, valid(files))).audience
+    assert (audience.workspace, audience.private, audience.map) == ("everyone", "asker", {})
+    assert (audience.membership_cache_s, audience.group_check_s) == (600, 3600)
+    assert audience.public_while_incomplete == "everyone" and audience.groups() == ()
+
+
+def test_an_audience_is_kept_as_loom_echoes_it(tmp_path: Path, files: dict[str, str]) -> None:
+    data = valid(files)
+    data["identity"]["owner_contact"] = "U0OWNER"
+    data["audience"] = {
+        "workspace": " Group:Staff ",
+        "private": "ASKER",
+        "map": {"C1": "group:eng", "C2": "group:staff"},
+    }
+    audience = load(write(tmp_path, data)).audience
+    assert (audience.workspace, audience.private) == ("group:staff", "asker")
+    assert audience.groups() == ("group:staff",)
+
+
+@pytest.mark.parametrize(
+    ("audience", "code", "path"),
+    [
+        ({"workspace": "staff"}, "invalid_value", "audience.workspace"),
+        ({"private": "group:"}, "invalid_value", "audience.private"),
+        # Every member of the conversation reads the answer, not only that person.
+        ({"workspace": "user:ana@example.com"}, "audience_names_person", "audience.workspace"),
+        ({"private": " User:Ana "}, "audience_names_person", "audience.private"),
+        ({"map": {"C1": "user:ana"}}, "audience_names_person", "audience.map.C1"),
+        ({"map": {"C1": "everyone"}}, "audience_map_not_group", "audience.map.C1"),
+        ({"map": {"C1": "group:has space"}}, "invalid_value", "audience.map.C1"),
+        ({"membership_cache_s": 601}, "out_of_bounds", "audience.membership_cache_s"),
+        ({"group_check_s": 599}, "out_of_bounds", "audience.group_check_s"),
+        ({"public_while_incomplete": "asker"}, "invalid_value", "audience.public_while_incomplete"),
+    ],
+)
+def test_the_audience_section_is_refused_by_its_code_and_path(
+    tmp_path: Path, files: dict[str, str], audience: dict[str, Any], code: str, path: str
+) -> None:
+    data = valid(files)
+    data["identity"]["owner_contact"] = "U0OWNER"
+    data["audience"] = audience
+    error = refused(tmp_path, data)
+    assert (error.code, error.path) == (code, path)
+
+
+@pytest.mark.parametrize(
+    "audience",
+    [{"workspace": "group:staff"}, {"private": "group:staff"}, {"map": {"C1": "group:eng"}}],
+)
+def test_an_audience_naming_a_group_needs_the_owner_to_alert(
+    tmp_path: Path, files: dict[str, str], audience: dict[str, Any]
+) -> None:
+    data = valid(files)
+    data["audience"] = audience
+    error = refused(tmp_path, data)
+    assert (error.code, error.path) == ("owner_contact_required", "identity.owner_contact")
+
+
+@pytest.mark.parametrize(
+    ("loom", "path"),
+    [
+        ({"namespaces": ["eng", "@me"]}, "loom.namespaces.1"),
+        ({"namespace": "@me"}, "loom.namespace"),
+    ],
+)
+def test_the_personal_collection_alias_is_refused_as_a_namespace(
+    tmp_path: Path, files: dict[str, str], loom: dict[str, Any], path: str
+) -> None:
+    data = valid(files)
+    data["loom"] |= loom
+    error = refused(tmp_path, data)
+    assert (error.code, error.path) == ("personal_namespace", path)
+
+
+def test_a_conversation_the_map_lists_twice_is_refused(
+    tmp_path: Path, files: dict[str, str]
+) -> None:
+    data = valid(files)
+    data["identity"]["owner_contact"] = "U0OWNER"
+    text = yaml.safe_dump(data) + "audience:\n  map:\n    C1: group:eng\n    C1: group:staff\n"
+    error = refused(tmp_path, text)
+    assert (error.code, error.path) == ("audience_map_duplicate", "audience.map.C1")

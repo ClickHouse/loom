@@ -245,6 +245,11 @@ module ClickHouse
       CODE = "BLOCK_PROMOTION_REFUSED"
     end
 
+    # `BOARDS_MAX`: Server code
+    class BoardsMax < Error
+      CODE = "BOARDS_MAX"
+    end
+
     # `BRIEF_KEY_REQUIRED`: Server code
     class BriefKeyRequired < Error
       CODE = "BRIEF_KEY_REQUIRED"
@@ -1715,6 +1720,7 @@ module ClickHouse
       "BLACKLIST_PATTERN_INVALID" => BlacklistPatternInvalid,
       "BLOB_GONE" => BlobGone,
       "BLOCK_PROMOTION_REFUSED" => BlockPromotionRefused,
+      "BOARDS_MAX" => BoardsMax,
       "BRIEF_KEY_REQUIRED" => BriefKeyRequired,
       "BRIEF_REVISION_MISMATCH" => BriefRevisionMismatch,
       "BRIEF_SELECTOR_REQUIRED" => BriefSelectorRequired,
@@ -1999,6 +2005,17 @@ module ClickHouse
       "WORKING_MEMORY_LIMIT_EXCEEDED" => WorkingMemoryLimitExceeded,
       "WRONG_CELL" => WrongCell,
       "WRONG_REPOSITORY" => WrongRepository,
+    }.freeze
+
+    # Each refusal reason with an error class of its own, by the class's name: an
+    # answer whose code is the class's code and whose reason is listed raises that
+    # class (refusals.rb).
+    REASON_CLASSES = {
+      "delegation_required" => "DelegationRequired",
+      "derivation_required" => "LabelRefused",
+      "derivation_unknown" => "LabelRefused",
+      "derived_from_mirror" => "LabelRefused",
+      "label_too_wide" => "LabelRefused",
     }.freeze
   end
 end

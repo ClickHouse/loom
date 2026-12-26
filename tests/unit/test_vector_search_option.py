@@ -51,7 +51,6 @@ from server.knowledge.app import (
     copy_freshness,
     knowledge_search,
     search,
-    vector_copy_backfill,
     vector_index_read,
     vector_ivf_build,
 )
@@ -919,11 +918,36 @@ async def test_the_scope_serves_the_graph_when_the_read_path_does(
     assert scope.budget_limit == over.get("limit", "")
 
 
-async def test_a_build_reports_its_progress_in_whole_percent(world: World) -> None:
-    world.indexed(vi.BUILDING, phase=vi.PHASE_FILL)
-    world.parts = {**world.parts, "n": 123_456}
+_SERVING_GRAPH = {vi.SERVING: vi.HNSW, vi.GRAPH: {"rows": 290_000, "estimate": 2560}}
+
+
+@pytest.mark.parametrize(
+    ("phase", "serving", "indexed", "progress"),
+    [
+        # Before its drop runs, a build has copied nothing, whatever either table holds.
+        (vi.PHASE_DROP, {}, 290_000, 0),
+        (vi.PHASE_DROP, _SERVING_GRAPH, 290_000, 0),
+        (vi.PHASE_FILL, {}, 7, 41),
+        (vi.PHASE_VERIFY, {}, 7, 41),
+        # A worn rebuild keeps its old graph in the index table until the swap.
+        (vi.PHASE_FILL, _SERVING_GRAPH, 290_000, 41),
+        (vi.PHASE_MATERIALIZE, _SERVING_GRAPH, 290_000, 41),
+        (vi.PHASE_REPLACE, _SERVING_GRAPH, 290_000, 41),
+        # From the swap on, the index table holds the build's rows.
+        (vi.PHASE_CATCH_UP, {}, 290_000, 96),
+    ],
+)
+async def test_a_build_reports_its_progress_in_whole_percent(
+    world: World, phase: str, serving: dict[str, Any], indexed: int, progress: int
+) -> None:
+    """A build counts the rows it copied: none before its drop runs, the staging table's
+    from its fill until its swap, whatever the index table holds meanwhile, and the
+    index table's from then on."""
+    world.indexed(vi.BUILDING, phase=phase, staging=True, **serving)
+    world.parts = {**world.parts, "n": indexed}
+    world.staged = 123_456
     scope = _scope(await _status())
-    assert scope.progress == 41 and "41" not in scope.detail
+    assert scope.progress == progress and str(progress) not in scope.detail
 
 
 @pytest.mark.parametrize(
@@ -981,8 +1005,70 @@ async def test_a_failed_recall_check_names_the_measure_and_the_serving_method(wo
     scope = _scope(await _status())
     assert scope.reason == vi.RECALL_CHECK_FAILED
     assert scope.detail == (
-        "The recall check measured 0.91 (needs 0.97); compressed scan keeps serving."
+        "The recall check measured 0.91 (needs 0.95); compressed scan keeps serving."
     )
+
+
+async def test_a_failed_graph_mutation_names_the_mutation_and_the_set_that_retries_it(
+    world: World,
+) -> None:
+    world.indexed(vi.FAILED, reason=vi.MATERIALIZE_FAILED)
+    scope = _scope(await _status())
+    assert (scope.serving, scope.phase, scope.reason) == (
+        "codes_first",
+        "failed",
+        vi.MATERIALIZE_FAILED,
+    )
+    assert scope.detail == (
+        "ClickHouse could not build the graph: the mutation that builds it was killed or "
+        "still failed an hour after it was created (system.mutations says why); compressed "
+        "scan keeps serving. Setting HNSW again builds the graph again."
+    )
+
+
+@pytest.mark.parametrize("reason", vi.GRAPH_FAIL_REASONS)
+async def test_a_failed_rebuild_whose_old_graph_still_serves_says_why_it_failed(
+    world: World, reason: str
+) -> None:
+    """A worn rebuild that failed keeps the graph it was to replace serving for an audit
+    period from its start: the scope serves that graph, failed, with the reason."""
+    world.row["graph_verified_at_age_ms"] = 20_000
+    world.indexed(
+        vi.FAILED,
+        reason=reason,
+        checked_recall=0.912,
+        serving=vi.HNSW,
+        graph={"estimate": 2560, "rows": 300_000},
+    )
+    scope = _scope(await _status())
+    assert (scope.serving, scope.phase, scope.reason) == ("hnsw", "failed", reason)
+    assert "; HNSW keeps serving." in scope.detail
+
+
+async def test_a_held_rebuild_whose_old_graph_still_serves_names_what_holds_it(
+    world: World,
+) -> None:
+    """A worn rebuild held for the memory budget keeps the graph it is to replace
+    serving: the scope serves that graph, held, with the sentence and the setting that
+    hold the rebuild."""
+    limit = "vector_index_memory_budget_bytes"
+    world.row["graph_verified_at_age_ms"] = 20_000
+    world.indexed(
+        vi.HELD,
+        reason=vi.REASON_BUDGET,
+        limit=limit,
+        serving=vi.HNSW,
+        graph={"estimate": 2560, "rows": 300_000},
+    )
+    scope = _scope(await _status())
+    assert (scope.serving, scope.phase, scope.reason, scope.budget_limit) == (
+        "hnsw",
+        "held",
+        vi.HELD,
+        limit,
+    )
+    assert scope.detail == rules.detail(vi.HELD, serving="hnsw", limit=limit)
+    assert scope.detail.startswith("The build is held: its loaded bytes would pass")
 
 
 async def test_a_row_of_the_release_before_reports_the_namespaces_own_model(
@@ -1127,45 +1213,37 @@ def _copy_row(value: str, **detail: Any) -> dict[str, Any]:
     return {"slot": "copy/documents", "value": value, "detail": detail}
 
 
-@pytest.fixture
-def gate(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
-    held = [True]
-
-    async def gate_open() -> bool:
-        return held[0]
-
-    monkeypatch.setattr(vector_copy_backfill, "gate_open", gate_open)
-    return held
-
-
-async def test_the_copy_lives_on_its_class_with_the_one_progress_figure(
-    world: World, gate: list[bool]
-) -> None:
+async def test_the_copy_lives_on_its_class_ready_with_the_namespaces_rows(world: World) -> None:
+    """Every chunk vector of the namespace is in its copy: the block says `ready` and
+    counts the live chunk rows, with the times its row of the serving model records."""
     world.generation = [
         _copy_row(
-            vi.BACKFILLING,
+            vi.READY,
             model=MODEL,
-            copied=1_234_567,
-            total=2_939_445,
             started_at="2026-12-01 10:00:00.000",
+            ready_at="2026-12-01 11:00:00.000",
         )
     ]
     block = (await _status()).classes[0].vector_copy
     assert block is not None
     assert (block.state, block.copied, block.total, block.progress) == (
-        vi.BACKFILLING,
-        1_234_567,
-        2_939_445,
-        rules.progress(1_234_567, 2_939_445),
+        vi.READY,
+        world.chunks,
+        world.chunks,
+        100,
     )
     assert block.started_at == datetime(2026, 12, 1, 10, tzinfo=UTC)
+    assert block.ready_at == datetime(2026, 12, 1, 11, tzinfo=UTC)
+    assert block.reason == ""
 
 
-async def test_a_copy_not_begun_is_queued_and_none_without_rows(
-    world: World, gate: list[bool]
+async def test_a_copy_counted_for_another_model_has_no_times_and_none_without_rows(
+    world: World,
 ) -> None:
+    world.generation = [_copy_row(vi.READY, model="other", started_at="2026-12-01 10:00:00.000")]
     block = (await _status()).classes[0].vector_copy
-    assert block is not None and (block.state, block.total) == (vi.QUEUED, world.chunks)
+    assert block is not None and (block.state, block.total) == (vi.READY, world.chunks)
+    assert block.started_at is None and block.ready_at is None
     world.chunks = 0
     assert (await _status()).classes[0].vector_copy is None
 
@@ -1271,6 +1349,7 @@ def test_every_reason_a_scope_can_carry_has_its_sentence() -> None:
         vi.SKIP_FILTERED,
         vi.SKIP_UNVERIFIED,
         vi.RECALL_CHECK_FAILED,
+        vi.MATERIALIZE_FAILED,
         vi.QUEUED,
         vi.HELD,
         rules.REASON_ERASURE,

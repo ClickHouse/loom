@@ -855,7 +855,7 @@ showed the caller, never a card it cannot read. It matches `actor`, `bot`, `pers
 searches for that person, and its own reads only on its own, and counts only a receipt
 filed for no end user (`user_id` `-`). A card read leaves its receipt, and the statement
 runs, only for a request whose receipts would tell it from another caller
-(`principal_recorded`). These leave no `catalog_card` receipt and read no prior: the
+(`_principal_recorded`). These leave no `catalog_card` receipt and read no prior: the
 assistant's per-answer token, whichever token it was minted from, since it keeps its
 caller's subject, bot and person; any other token with a `creator`, unless the creator
 is its subject and the token names the bot that reads for them, as a delegation token's
