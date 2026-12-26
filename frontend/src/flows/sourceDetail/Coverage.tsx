@@ -1,3 +1,4 @@
+import { lazy, Suspense, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Icon } from "@clickhouse/click-ui/Icon";
 import {
@@ -25,6 +26,7 @@ import {
 import { fmtInt, listTimeTitle, utcDay } from "../../lib/format";
 import { progressText } from "../../lib/sourceColumns";
 import { derivationLine, unprocessedReasons } from "../../lib/sourceDerivation";
+import { boardLine, withheldLine, type KnowledgeSourceBoard } from "../../lib/sourceBoards";
 import { BusyButton } from "../../components/ui/BusyButton";
 import { ListTime, MetaList, MetaRow, SectionHeading } from "../../components/ui";
 import {
@@ -41,6 +43,11 @@ import {
 import { SlackNotice } from "../SlackNotice";
 import { coverageControlsShown } from "./sections";
 import { WaitingChannels, WaitingCount } from "./WaitingChannels";
+
+const CheckLinkDialog = lazy(() => import("../CheckLinkDialog").then((m) => ({ default: m.CheckLinkDialog })));
+
+/** The button that opens Check a link. */
+export const CHECK_A_LINK = "Check a link";
 
 /** When the source's first and its last complete listing ended, from its sync block. */
 export const FIRST_COMPLETE = "First complete listing";
@@ -305,8 +312,9 @@ function NotReadSection({ detail }: { detail: KnowledgeSourceDetail }) {
 /**
  * How much of a source Loom has read: its progress line and the re-derivation of its
  * items for every reader, and for the place's administrator what its last full listing
- * did not read, the controls over what it reads (a Slack source's channels, and those its
- * follow item found that wait for their notice), what its last turn did to its items'
+ * did not read, **Check a link**, which says where Loom stands on pasted links across the
+ * place's sources, the controls over what it reads (a Slack source's channels, and those
+ * its follow item found that wait for their notice), what its last turn did to its items'
  * links and the blocks it left out of a page store's copies. Another reader is told how
  * many channels wait, never which.
  */
@@ -335,6 +343,7 @@ export function Coverage({
   const admin = coverageControlsShown(caller) && !hidden;
   const controls = admin && detail.kind === "slack";
   const notRead = admin && "unread" in detail;
+  const [checking, setChecking] = useState(false);
   return (
     <div className="space-y-4">
       <MetaList>
@@ -352,6 +361,18 @@ export function Coverage({
       </MetaList>
       <Derivation detail={detail} />
       {notRead && <NotReadSection detail={detail} />}
+      {admin && (
+        <div>
+          <Button type="secondary" htmlType="button" onClick={() => setChecking(true)}>
+            {CHECK_A_LINK}
+          </Button>
+        </div>
+      )}
+      {admin && checking && (
+        <Suspense fallback={null}>
+          <CheckLinkDialog place={{ org, namespace }} onClose={() => setChecking(false)} />
+        </Suspense>
+      )}
       {admin && <LinksLastPass detail={detail} />}
       {admin && <BlocksLeftOut detail={detail} />}
       {controls ? (
@@ -372,6 +393,7 @@ export function Coverage({
       )}
       {!hidden && !!detail.teams?.length && <TrackerTeams detail={detail} />}
       {!hidden && !!detail.sync.repositories?.length && <Repositories repositories={detail.sync.repositories} />}
+      {!hidden && !!detail.boards?.length && <Boards boards={detail.boards} />}
     </div>
   );
 }
@@ -396,6 +418,27 @@ function Repositories({ repositories }: { repositories: KnowledgeSourceRepositor
                   <p>{STUCK_HINT}</p>
                 </div>
               )}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
+/** A github source's selected boards: each one's title, how its last listing went and its
+ *  items by state, and the repositories outside the installation whose items it withheld. */
+function Boards({ boards }: { boards: KnowledgeSourceBoard[] }) {
+  return (
+    <section>
+      <SectionHeading label="Boards" count={boards.length} />
+      <ul className="space-y-1 text-sm">
+        {boards.map((b) => {
+          const withheld = withheldLine(b);
+          return (
+            <li key={b.board}>
+              <span className="font-medium">{b.title ? `${b.title} (${b.board})` : b.board}</span>: {boardLine(b)}
+              {withheld && <p className="text-xs text-text-muted">{withheld}</p>}
             </li>
           );
         })}

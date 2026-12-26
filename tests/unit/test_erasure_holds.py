@@ -1137,8 +1137,96 @@ def test_the_record_step_counts_the_rows_it_wrote(
     monkeypatch.setattr(legal_holds, "held_set", held_set)
     monkeypatch.setattr(legal_holds, "held_documents", by_tags)
     waits.stored = {"doc://a": {"state": "done", "version": 1, "created_at": None}}
-    n = asyncio.run(saga_steps.record_held_waits("o", "namespace", "legal", erasure_id=ERASURE))
+    record = saga_steps.record_held_waits(
+        "o", "namespace", "legal", erasure_id=ERASURE, reference=""
+    )
+    n = asyncio.run(record)
     assert n == 1 and [r["source_uri"] for r in waits.written] == ["doc://b"]
+
+
+@pytest.mark.parametrize("reference", ["req-made-up-1", ""])
+@pytest.mark.parametrize(
+    ("stored", "scope_value", "scope_type", "run_scope"),
+    [
+        ("user_id", "u1", "user_id", "u1"),
+        ("namespace", "a", "namespace", "a"),
+        # The saga runs a list as a namespace scope; the row holds the stored type.
+        ("namespace_list", '{"namespaces": ["a", "b"]}', "namespace", ["a", "b"]),
+    ],
+    ids=["user_id", "namespace", "namespace_list"],
+)
+def test_the_record_step_writes_the_reference_its_erasure_was_requested_with(
+    monkeypatch: pytest.MonkeyPatch,
+    scope: dict[str, Any],
+    waits: _WaitStore,
+    stored: str,
+    scope_value: str,
+    scope_type: str,
+    run_scope: str | list[str],
+    reference: str,
+) -> None:
+    """The wait row of a held document carries the reference of its erasure's ledger row,
+    `""` for a request sent none, for a user, a namespace and a namespace list. A
+    `waiting` row stored with no reference is written above its version with the
+    erasure's."""
+    from server.erasure.api.erasure import ErasureRequestInput
+    from server.knowledge.app import legal_holds
+    from server.knowledge.domain.legal_holds import HeldSet
+
+    async def held_set(*_a: Any, **_k: Any) -> HeldSet:
+        return HeldSet(sources={"plans": (1,)}, docs={})
+
+    async def by_tags(*_a: Any, **_k: Any) -> dict[str, tuple[int, ...]]:
+        return {}
+
+    monkeypatch.setattr(legal_holds, "held_set", held_set)
+    monkeypatch.setattr(legal_holds, "held_documents", by_tags)
+    scope["held"] = HeldScope(namespaces=("a",), docs=(("a", "doc://held", "plans"),))
+    request = ErasureRequestInput(
+        org="org-a",
+        scope_type=stored,
+        scope_value=scope_value,
+        requester="ops",
+        reference=reference,
+    )
+    ledger_row = saga.request_row_template(
+        erasure_id=ERASURE,
+        input=request,
+        actor="ops",
+        requested_at=datetime(2026, 1, 2),
+        attempts=1,
+        reference=request.reference,
+        detail="",
+    )
+
+    assert asyncio.run(saga._record_waits("org-a", scope_type, run_scope, ledger_row)) == 1
+    (row,) = waits.written
+    created, version = row.pop("created_at"), row.pop("version")
+    assert isinstance(created, datetime) and version > 0
+    assert row == {
+        "org": "org-a",
+        "namespace": "a",
+        "erasure_id": uuid.UUID(ERASURE),
+        "source_uri": "doc://held",
+        "source_name": "plans",
+        "agent": "-",
+        "user_id": "u1" if stored == "user_id" else "-",
+        "session_id": "-",
+        "scope_type": stored,
+        "reference": reference,
+        "hold_ids": [1],
+        "turns": 0,
+        "suppression_entry": "",
+        "decision_keys": [],
+        "state": "waiting",
+        "finished_at": None,
+    }
+
+    far = 2**62
+    waits.stored = {"doc://held": {**row, "reference": "", "created_at": created, "version": far}}
+    waits.written.clear()
+    assert asyncio.run(saga._record_waits("org-a", scope_type, run_scope, ledger_row)) == 1
+    assert waits.written == [{**row, "created_at": created, "version": far + 1}]
 
 
 @pytest.mark.legal_holds
@@ -1190,7 +1278,11 @@ def test_a_run_again_records_the_document_a_hold_placed_since_made_its_step_skip
     async def run(done: set[str], residue: dict[str, int] | None, begun: Any = None) -> Any:
         if begun is None:
             request = ErasureRequestInput(
-                org="o", scope_type=scope_type, scope_value=scope_value, requester="ops"
+                org="o",
+                scope_type=scope_type,
+                scope_value=scope_value,
+                requester="ops",
+                reference="req-made-up-1",
             )
             begun = await saga.begin_erasure(request)
         inp, row, erasure_id, now = begun
@@ -1217,6 +1309,7 @@ def test_a_run_again_records_the_document_a_hold_placed_since_made_its_step_skip
     (row,) = waits.written
     assert (row["namespace"], row["source_uri"], row["state"]) == ("legal", "doc://held", "waiting")
     assert str(row["erasure_id"]) == second.erasure_id and row["hold_ids"] == [1]
+    assert row["reference"] == "req-made-up-1"
 
 
 # ---- the hold fields of erasure.status and erasure.list ----

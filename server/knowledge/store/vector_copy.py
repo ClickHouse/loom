@@ -3,10 +3,15 @@ vector (`server/knowledge/domain/vector_copy.py`), that write it: a batch's rows
 rows of the chunks a move, a re-flag or a tag rewrite copies; and those of the copy fill
 and its back-fill's order and repair check, the `ivf` build's samples, rewrites and
 recall check, the upkeep of a clustered copy (an erasure's re-centre and a split), and
-the reads of a search: the `ivf` read and the scan of a complete copy. Each path that
-removes chunk rows deletes their copy rows beside its own deletes: a delete of versions
-(`chunks.delete_versions`), the retired-version purge (`retired_purge.delete_copies`)
-and the erasure's steps (`server/erasure/store/steps_memory.py`).
+the reads of a search: the `ivf` read, the read of a complete copy, the scan ranked from
+a complete copy (`ranked`, over a bounded set of chunk keys `ranked_within`, over more
+`ranked_in_runs`) and the exact distances of a page's keys (`distances`). Also
+a write's lookup of the stored vector of each of its embedding inputs
+(`vectors_by_input`), which reads `loom.chunks` for a namespace whose copy no read takes
+(`vector_copy_fill.read_copies`). Each path that removes chunk rows deletes their copy
+rows beside its own deletes: a delete of versions (`chunks.delete_versions`), the
+retired-version purge (`retired_purge.delete_copies`) and the erasure's steps
+(`server/erasure/store/steps_memory.py`).
 
 A copy of chunk rows writes their copy rows inside ClickHouse, under the key the chunk
 copy gives them, from the same chunk rows: no vector passes through the process, and the
@@ -22,6 +27,8 @@ from datetime import datetime
 from typing import Any, Final
 
 import numpy as np
+from clickhouse_connect.driver.exceptions import DatabaseError
+from clickhouse_connect.driver.external import ExternalData
 
 from server.core import ch_params, ch_stream, label_scope
 from server.core.ch import (
@@ -32,6 +39,7 @@ from server.core.ch import (
     statement_timeout,
 )
 from server.core.ch_class_settings import traffic_class_settings
+from server.core.ch_errors import TOO_MANY_ROWS_CODE, error_code
 from server.core.ch_names import split_table
 from server.core.ch_writes import committed_insert_settings
 from server.core.repo_base import _CHClient, _default_client, _Reads
@@ -42,19 +50,30 @@ from server.knowledge.domain.live_chunks import live_chunk_sql, live_copy_sql
 from server.knowledge.domain.vector_copy import COPY_COLUMNS
 from server.knowledge.store.chunks import (
     FLAGGED_HIDDEN,
+    LISTED,
     MOVED_SQL,
     REVISION_PICK,
     ChunkFlags,
     RevisionMove,
+    column_file,
     moves_parts,
     moves_revision_params,
     revision_params,
+)
+from server.knowledge.store.lexical import KEY, Reader, copy_codes, ranked_sql, text_index_settings
+from server.knowledge.store.source_candidates import (
+    KEYED_BATCH,
+    VersionKey,
+    unranked,
+    version_key,
 )
 
 # A copy statement stops at the index fill's limit, short of the build's fill limit by
 # the same commit margin, which an erasure's wait for the fills relies on.
 from server.knowledge.store.vector_index import FILL_SECONDS as FILL_SECONDS
 
+# `vector_copy.TABLE`, spelled out: the statement census of the coded reads and the label
+# scope check read a statement's table from a string of its own module.
 COPY_TABLE: Final = "loom.chunk_ivf"
 
 
@@ -153,6 +172,294 @@ async def copy_revisions_rows(
             params=moves_revision_params(org, namespace, part, stamp),
             settings=committed_insert_settings(),
         )
+
+
+# --- The reads that take a chunk's vector from the copy ---
+
+# Each read takes the vectors of the namespaces it reads from their copies once those
+# copies are complete for its model (`vector_copy_fill.copies_serve`), and from
+# `loom.chunks` until then: a derived shadow has no copy, and a copy an embedding rebuild
+# emptied is complete again only once the back-fill has walked it.
+
+# `vectors_by_input`'s statements. By address: the write's own addresses, sent as the
+# external table `listed`, with the digests as `wanted`. The probe: the digests bound as a
+# parameter, over the namespace's range for the model, and the retired ingestions of the
+# addresses whose rows hold one of them. Either way the liveness subquery reads the
+# retired ingestions of the addresses the statement reads, not the namespace's. `LIMIT 1
+# BY` keeps one row of a digest several chunks hold and streams the rows; grouping with
+# `any(embedding)` copies each vector into the aggregation state, ten times the memory.
+_INPUTS = "org = {org:String} AND namespace = {ns:String} AND embedding_model = {em:String}"
+_WANTED = f"{LISTED} AND embed_input_sha256 IN (SELECT sha FROM wanted)"
+_PROBE = "embed_input_sha256 IN {shas:Array(String)}"
+
+
+def _probed(table: str) -> str:
+    """The addresses of `table`'s rows that hold one of the probed digests."""
+    return f"source_uri IN (SELECT source_uri FROM {table} WHERE {_INPUTS} AND {_PROBE})"
+
+
+def _copy_vectors_sql(at: str, addresses: str) -> str:
+    """The copy's vectors of the digests `at` names: of the width asked for, and not the
+    zeros of a placeholder."""
+    return (
+        f"SELECT embed_input_sha256 AS sha, embedding AS vector FROM {COPY_TABLE} WHERE {_INPUTS}"
+        f" AND {at} AND length(embedding) = {{dim:UInt16}} AND L2Norm(embedding) > 0"
+        f" AND {live_copy_sql(namespace='ns', model='em', addresses=addresses)}"
+        " LIMIT 1 BY embed_input_sha256"
+    )
+
+
+def _chunk_vectors_sql(at: str, addresses: str) -> str:
+    """The chunks' vectors of the digests `at` names, of the width asked for."""
+    return (
+        f"SELECT embed_input_sha256 AS sha, embedding AS vector FROM loom.chunks WHERE {_INPUTS}"
+        f" AND {at} AND embedding_dim = {{dim:UInt16}} AND length(embedding) = {{dim:UInt16}}"
+        f" AND {live_chunk_sql(namespace='ns', model='em', addresses=addresses)}"
+        " LIMIT 1 BY embed_input_sha256"
+    )
+
+
+# The statement by address and the probe, by whether they read the copy.
+_VECTORS_SQL: Final = {
+    True: (_copy_vectors_sql(_WANTED, LISTED), _copy_vectors_sql(_PROBE, _probed(COPY_TABLE))),
+    False: (
+        _chunk_vectors_sql(_WANTED, LISTED),
+        _chunk_vectors_sql(_PROBE, _probed("loom.chunks")),
+    ),
+}
+# Past this many rows read the probe throws and finds nothing. ClickHouse adds up the rows
+# of the granules its index analysis keeps as it goes, so in a namespace too large for the
+# probe it stops before reading a granule, having read part of the bloom filter. Measured
+# on `loom.chunks`, whose granules hold 8,192 rows (about a byte of bloom filter a row):
+# both reads of the statement together take about 7% to 9% of the namespace's range for
+# the model for one or two digests, and two thirds for 16, so the bound passes a probe of
+# two digests up to about 1,100,000 chunk rows and one of 16 up to about 150,000. On the
+# copy the digests' and the addresses' bloom filters decide alone which granules are read.
+PROBE_ROWS_READ = 100_000  # not a setting: what a small write may spend
+
+# `distances`' statement: the vectors of the keys `{keys}` binds. The addresses `{uris}`
+# binds again alone let the copy's `source_bloom` index skip granules. It sends no codes
+# setting, so every distance is the exact one of the stored values.
+_DISTANCES = (
+    f"SELECT {KEY}, cosineDistance(embedding, {{q:Array(Float32)}}) AS distance "
+    f"FROM {COPY_TABLE} WHERE org = {{org:String}} AND namespace IN {{nss:Array(String)}} "
+    "AND embedding_model = {model:String} AND source_uri IN {uris:Array(String)} "
+    f"AND ({KEY}) IN {{keys:Array(Tuple(String, String, UInt32, UInt64))}}"
+)
+
+
+async def vectors_by_input(
+    org: str,
+    namespace: str,
+    embedding_model: str,
+    embedding_dim: int,
+    input_shas: list[str],
+    *,
+    from_copy: bool,
+    source_uris: Sequence[str] | None = None,
+    ch: _CHClient | None = None,
+) -> dict[str, list[float]]:
+    """The stored vector of each embedding input (by its sha256) this namespace's live
+    chunks hold under `embedding_model`, at `source_uris` when given: the same text under
+    the same model is the same vector, and no namespace reuses another's. Read from the
+    namespace's copy with `from_copy`, else from its chunks.
+
+    With `source_uris` the statement reads those addresses alone, and the addresses and
+    digests travel as external tables, so no list bounds the call and none is written
+    into the query log. Without them it probes the namespace's whole range for the model,
+    where the digests' bloom filter skips a granule holding none of k digests with
+    probability 0.975^k: a caller sends only a few that way, and a probe that would read
+    more than `PROBE_ROWS_READ` rows finds nothing."""
+    if not input_shas or (source_uris is not None and not source_uris):
+        return {}
+    ch = ch or _default_client()
+    listed_sql, probed_sql = _VECTORS_SQL[from_copy]
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "em": embedding_model,
+        "dim": embedding_dim,
+    }
+    if source_uris is None:
+        try:
+            rows = await ch.query_all(
+                probed_sql,
+                params={**params, "shas": input_shas},
+                settings={"max_rows_to_read": PROBE_ROWS_READ, "read_overflow_mode": "throw"},
+            )
+        except DatabaseError as e:
+            if error_code(e) != TOO_MANY_ROWS_CODE:
+                raise
+            return {}  # the namespace is too large for a probe: its inputs are embedded
+    else:
+        tables = ExternalData(**column_file("listed", "source_uri", source_uris))
+        tables.add_file(**column_file("wanted", "sha", input_shas))
+        rows = await ch.query_all(listed_sql, params=params, external_data=tables)
+    return {str(r["sha"]): [float(x) for x in r["vector"]] for r in rows}
+
+
+async def distances(
+    org: str,
+    embedding_model: str,
+    query: Sequence[float],
+    keys: Sequence[VersionKey],
+    *,
+    ch: _Reads | None = None,
+) -> dict[VersionKey, float]:
+    """The exact cosine distance from `query` of each of `keys` the copy holds, read from
+    its copy row: `KEYED_BATCH` keys a statement, as a keyed read of the chunks binds. A
+    key with no copy row has no entry. The caller reads the keys under its own scope: this
+    reads only their vectors."""
+    client = ch or _default_client()
+    wanted = sorted(set(keys))
+    found: dict[VersionKey, float] = {}
+    for at in range(0, len(wanted), KEYED_BATCH):
+        batch = wanted[at : at + KEYED_BATCH]
+        rows = await client.query_all(
+            _DISTANCES,
+            params={
+                "org": org,
+                "nss": sorted({key[0] for key in batch}),
+                "model": embedding_model,
+                "q": list(query),
+                "uris": sorted({key[1] for key in batch}),
+                "keys": batch,
+            },
+        )
+        found.update((version_key(r), float(r["distance"])) for r in rows)
+    return found
+
+
+# The chunk keys a keyed ranking holds at most (`ranked_within`, a run of
+# `ranked_in_runs`). Measured over one namespace with 64-value vectors, the keyed ranking
+# of 1,000,000 keys used 145 MiB in 0.71 s and of 10,000,000 663 MiB in 16.6 s, and the
+# ranking of the copy rows under their own scope 4.6 MiB in 0.13 s and 8.5 MiB in 1.1 s.
+KEYED_ROWS: Final = 1_000_000  # not a setting: what one ranking may hold in memory
+
+
+async def ranked(
+    where: list[str],
+    params: dict[str, Any],
+    *,
+    keyed: bool,
+    limit: int,
+    exact: bool = False,
+    columns: str = "",
+    ch: Reader,
+) -> list[dict[str, Any]]:
+    """The copy rows a search's scope `where` holds, nearest the query first, `limit` at
+    most, each with its key, its distance and `columns`: at full precision when `exact`,
+    else codes first where the scan of `loom.chunks` reads them (`lexical.copy_codes`).
+    `where` reads the copy rows, or with `keyed` the chunks whose keys the copy rows are
+    ranked among (`lexical.ranked_sql`). `params` binds the scope's terms, and `org`,
+    `nss`, `model` and `q` as a search's scope does."""
+    sql = ranked_sql(
+        " AND ".join(where),
+        keyed=keyed,
+        limit="{n:UInt32}",
+        settings=vector_search_settings(
+            limit=limit, quantized=False if exact else copy_codes(), table=COPY_TABLE
+        ),
+        columns=columns,
+    )
+    return await ch.query_all(sql, params={**params, "n": limit}, **text_index_settings(where))
+
+
+async def ranked_within(
+    where: list[str],
+    params: dict[str, Any],
+    *,
+    limit: int,
+    exact: bool = False,
+    columns: str = "",
+    ch: Reader,
+) -> list[dict[str, Any]] | None:
+    """`ranked` with `keyed`, or None when `where` selects more than `KEYED_ROWS` chunk
+    rows, which a count sent first tells: it reads them no further than one row past the
+    bound, where ClickHouse stops, and no ranking is sent. The count bounds the keys
+    alone, not the sets the scope's own terms build (the retired ingestions, the
+    withheld sources), whatever their size."""
+    counted = await ch.query_all(
+        f"SELECT count() AS n FROM (SELECT 1 FROM loom.chunks WHERE {' AND '.join(where)}"
+        " LIMIT {past:UInt32})",
+        params={**unranked(params), "past": KEYED_ROWS + 1},
+        **text_index_settings(where),
+    )
+    if int(counted[0]["n"]) > KEYED_ROWS:
+        return None
+    return await ranked(where, params, keyed=True, limit=limit, exact=exact, columns=columns, ch=ch)
+
+
+async def ranked_in_runs(
+    where: list[str],
+    params: dict[str, Any],
+    *,
+    limit: int,
+    exact: bool = False,
+    columns: str = "",
+    ch: Reader,
+) -> list[dict[str, Any]]:
+    """`ranked` with `keyed` over more chunk keys than one ranking may hold: the keys
+    `where` selects, cut in the order of the chunks' sort key (by namespace, then by
+    address) into runs of `KEYED_ROWS` keys, one run at a time. Each run's last key is
+    read first (`_run_end_sql`), then the run's copy rows are ranked in a statement of
+    its own, and the `limit` nearest of all the runs are kept. An address's keys stay in
+    one run, so a run holds the keys of one address more at most, and the last run is
+    the rest. A run is a range of the sort key, which prunes the chunks both statements
+    read: the runs read the scope's chunks once to cut them, in order and a few blocks
+    at a time, and once to rank them."""
+    unbound = unranked(params)
+    sent = text_index_settings(where)
+    nearest: list[dict[str, Any]] = []
+    past: list[str] = []
+    after: dict[str, str] = {}
+    while True:
+        run = [*where, *past]
+        ends = await ch.query_all(
+            _run_end_sql(" AND ".join(run)),
+            params={**unbound, **after, "past": KEYED_ROWS - 1},
+            **sent,
+        )
+        bound = dict(after)
+        if ends:
+            (end,) = ends
+            bound |= {"run_ns_last": str(end["namespace"]), "run_last": str(end["source_uri"])}
+            run.append(_RUN_UPTO)
+        part = await ranked(
+            run, params | bound, keyed=True, limit=limit, exact=exact, columns=columns, ch=ch
+        )
+        nearest = sorted([*nearest, *part], key=lambda r: float(r["distance"]))[:limit]
+        if not ends:
+            return nearest
+        past = [_RUN_PAST]
+        after = {"run_ns_after": bound["run_ns_last"], "run_after": bound["run_last"]}
+
+
+# The ends of a run of `ranked_in_runs`, ranges of the chunks' sort key: past the last
+# key of the run before it, and up to its own last key. Each is a comparison of the
+# namespace, then of the address, which ClickHouse prunes granules by.
+_RUN_PAST = (
+    "(namespace > {run_ns_after:String} "
+    "OR (namespace = {run_ns_after:String} AND source_uri > {run_after:String}))"
+)
+_RUN_UPTO = (
+    "(namespace < {run_ns_last:String} "
+    "OR (namespace = {run_ns_last:String} AND source_uri <= {run_last:String}))"
+)
+
+
+def _run_end_sql(where: str) -> str:
+    """The namespace and address of the chunk row `{past}` rows past the first that
+    `where` selects, in the order of the chunks' sort key; no row past the last.
+    ClickHouse reads the rows in that order and stops there, so the statement holds a
+    few blocks of them, not the run's keys. Over 10,000,000 one-chunk documents of one
+    namespace, each run's end took at most 35 MiB (89 MiB before the table's parts
+    merged), where one statement that counted every address's rows to cut every run
+    took 361 MiB."""
+    return (
+        f"SELECT namespace, source_uri FROM loom.chunks WHERE {where} "
+        "ORDER BY namespace, source_uri LIMIT 1 OFFSET {past:UInt32}"
+    )
 
 
 # --- The copy fill, the `ivf` build and the `ivf` read ---

@@ -736,6 +736,15 @@ def fanout_leg(
     return LegCoverage(leg=leg, state="searched", hits=hits)
 
 
+def live_leg_name(namespace: str, source: str, tag: str = "") -> str:
+    """`live:<namespace>/<source><tag>`, the leg name of live source `source` registered
+    in `namespace`: the namespace is cut from the left, then the name from the right
+    before `tag`, to fit `LEG_CHARS`."""
+    room = LEG_CHARS - len("live:/") - len(source) - len(tag)
+    name = f"live:{namespace[-room:] if room > 0 else ''}/{source}"
+    return name[: LEG_CHARS - len(tag)] + tag
+
+
 def fanout_coverage(
     leg: str, *, unread: Sequence[str], hits: int, view: CoverageView = "summary"
 ) -> Coverage:

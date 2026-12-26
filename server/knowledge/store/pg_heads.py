@@ -9,14 +9,14 @@ version it was read at, so a writer that read an older head changes nothing
 statement (`copy_columns`, `copy`), and marks each row it copied (`copied_at`), which
 `copied` reads.
 
-A write stores the ClickHouse table's columns, then `person_keys`, computed from the row
-on every write. A read answers as ClickHouse does: the people's words decoded, times naive
-UTC and arrays as lists. The words are stored as json.dumps of their text, so a NUL in them
-round-trips. That text is UTF-8, ASCII-escaped only when the words hold a lone surrogate,
-which UTF-8 cannot encode. Every other text a write binds is checked first: text Postgres
-cannot store, or a number past a bigint column, is refused with 422 naming its column
-(`refuse_unstorable`), and a read that binds such text answers as for no row, since no row
-holds it.
+A write stores the columns the head holds of the ClickHouse table's, then `person_keys`,
+computed from the row on every write. A read answers as ClickHouse does: the people's words
+decoded, times naive UTC and arrays as lists. The words are stored as json.dumps of their
+text, so a NUL in them round-trips. That text is UTF-8, ASCII-escaped only when the words
+hold a lone surrogate, which UTF-8 cannot encode. Every other text a write binds is checked
+first: text Postgres cannot store, or a number past a bigint column, is refused with 422
+naming its column (`refuse_unstorable`), and a read that binds such text answers as for no
+row, since no row holds it.
 """
 
 from __future__ import annotations
@@ -40,11 +40,11 @@ def millisecond(value: datetime) -> datetime:
 
 
 class HeadTable:
-    """One head table: `columns` are the ClickHouse table's, in its order, `key` its
-    primary key (org, namespace, the record's id), `words` the columns stored as json.dumps
-    of their text, `types` the Postgres type of each column that is not text (`text[]`,
-    `timestamptz`, `bigint`, `smallint` or `double precision`), and `person_keys` the keys
-    of a row's names."""
+    """One head table: `columns` are those the head holds of the ClickHouse table's, in its
+    order, `key` its primary key (org, namespace, the record's id), `words` the columns
+    stored as json.dumps of their text, `types` the Postgres type of each column that is
+    not text (`text[]`, `timestamptz`, `bigint`, `smallint` or `double precision`), and
+    `person_keys` the keys of a row's names."""
 
     def __init__(
         self,

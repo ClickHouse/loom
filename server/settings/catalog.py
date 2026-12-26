@@ -93,6 +93,9 @@ class AssistantSettings(BaseModel):
     # workers' count times this); bounds how far answers that each passed the cap check
     # can overshoot it.
     assistant_concurrent_answers: int = Field(default=2, ge=1, le=50)
+    # Namespaces one answer reads, the home namespace included; more is refused
+    # (VALIDATION_FAILED, reason namespaces_over_limit), never cut.
+    assistant_max_namespaces: Annotated[int, LIVE] = Field(default=16, ge=1, le=100)
     # USD reservation ceiling per answer. Unknown usage retains the reserved cost
     # as an estimate; real unpriced models are refused before a send. Zero refuses calls.
     assistant_answer_ceiling_usd: float = Field(default=0.10, ge=0, le=10)
@@ -4219,7 +4222,8 @@ class KnowledgeSettings(BaseModel):
     # namespace registers, 16 to 4,096; a new one past it is refused with 422 `relations_max`.
     knowledge_relations_max: Annotated[int, LIVE] = Field(default=256, ge=16, le=RELATIONS_CEILING)
     # The most typed attributes one relation declares, 1 to 64; more is refused with 422
-    # `relation_attributes_max`.
+    # `relation_attributes_max`. Also the most a link of a relation with an attribute
+    # family (`member_of`'s `field.*`) carries; a board's fields past it are left off.
     knowledge_relation_attributes_max: Annotated[int, LIVE] = Field(
         default=16, ge=1, le=RELATION_ATTRIBUTES_CEILING
     )
@@ -4305,6 +4309,10 @@ class KnowledgeSettings(BaseModel):
     # Commits a github pull request is aliased by (merge and head first), 1 to 5,000; each
     # 100 past the first costs one more GraphQL query, and the rest count as `commits_omitted`.
     knowledge_change_alias_commits_max: Annotated[int, LIVE] = Field(default=50, ge=1, le=5_000)
+    # The boards a github source reads at most, 1 to 500, selected on its repository items;
+    # an add or update past it is refused with 422 `BOARDS_MAX`, and proposals past the
+    # room selection leaves are counted, not listed.
+    knowledge_boards_per_source_max: Annotated[int, LIVE] = Field(default=50, ge=1, le=500)
     # The facet rules one source profile declares, 1 to 2,048; a profile past it is
     # refused with 422 `facet_rules_max`.
     knowledge_facet_rules_per_source_max: Annotated[int, LIVE] = Field(
@@ -10295,6 +10303,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # namespaces, run concurrently. Not measured.
     "knowledge.source.list_org": 800,
     "knowledge.source.live": 8000,
+    # About twenty sequential statements: the sources, their states and the mirror, the
+    # caller's access plan, the stored-link reads, the heads of each namespace, and the
+    # keep-out entries, removal records, exclusion lists, unread rows and copy stamps of
+    # the shown addresses; on a mirror, the copy stream, read until each link has 17
+    # admitted copies, and one access check per 64 of its rows. Not measured.
+    "knowledge.source.locate": 2000,
     # Two reads of the state, the plan of the items past the new cut-off (at most 200,000
     # addresses), the decision counts of at most 5,000 of them and the preview hash in a
     # thread; a confirm adds up to 10 keyed statements under the sources lease, the

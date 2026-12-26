@@ -27,6 +27,7 @@ from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import chunks as chunks_repo
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import sources as sources_repo
+from server.knowledge.store import vector_copy as copy_repo
 from server.knowledge.store.documents import DocumentRow
 from server.knowledge.store.pg_documents import HeadMoved
 from server.llm import customer
@@ -117,7 +118,7 @@ class _World:
         monkeypatch.setattr(documents_repo, "get_many_by_uris", self._get_many)
         monkeypatch.setattr(discussion_writes, "carried_maps", self._no_maps)
         monkeypatch.setattr(chunks_repo, "live_inputs", self._live_inputs)
-        monkeypatch.setattr(chunks_repo, "vectors_by_input", self._vectors)
+        monkeypatch.setattr(copy_repo, "vectors_by_input", self._vectors)
         monkeypatch.setattr(writes, "handle_knowledge_upsert", self._upsert)
         monkeypatch.setattr(budget, "namespace_over_cap", self._over_cap)
         monkeypatch.setattr(events, "get_emitter", lambda: self)

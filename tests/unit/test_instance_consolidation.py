@@ -3907,14 +3907,26 @@ async def test_two_merges_into_one_namespace_land_an_address_once(
     lands and the second is counted as present, as a key both hold would be. An address
     the target's owners write while the run goes on is read just before its write. A
     document committed with its publication owed counts as written, and the run goes on.
-    Each write carries its document's writer kind, '' for one from a build before it."""
+    Each write carries its document's writer kind, '' for one from a build before it, and
+    the quoted sections its row stores, None for a row that stores none."""
     from contextlib import nullcontext
     from types import SimpleNamespace
 
     from server.cli import instance_import as imp
+    from server.core.hashing import sha256_text
     from server.core.pg_lease import PublicationPending
     from server.knowledge.app import writes
+    from server.knowledge.domain import unfurl
 
+    quoted = unfurl.Sections(
+        item_sha256="b" * 64,
+        content_sha256=sha256_text("notes"),
+        sections=(
+            unfurl.Section(
+                "https://wiki.example/p", datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC), 2, 5
+            ),
+        ),
+    )
     w = BundleWriter(tmp_path / "b")
     with w.section("documents") as sink:
         for ns, uri in (
@@ -3923,10 +3935,14 @@ async def test_two_merges_into_one_namespace_land_an_address_once(
             ("notes", "own.md"),
             ("notes", "new.md"),
         ):
-            kind = {"author_kind": "agent"} if uri == "new.md" else {}
-            sink.write({"org": "acme", "namespace": ns, "source_uri": uri, "content": ns} | kind)
+            extra = (
+                {"author_kind": "agent", "unfurl_json": quoted.json(row_sha256="c" * 64)}
+                if uri == "new.md"
+                else {}
+            )
+            sink.write({"org": "acme", "namespace": ns, "source_uri": uri, "content": ns} | extra)
     _finish(w, {"source": {"deployment_id": SOURCE}})
-    landed: list[tuple[str, str | None]] = []
+    landed: list[tuple[str, str | None, unfurl.Sections | None]] = []
     counted: list[str] = []
 
     async def held(ch: Any, org: str, ns: str, uri: str) -> bool:
@@ -3937,13 +3953,13 @@ async def test_two_merges_into_one_namespace_land_an_address_once(
         *,
         review_route: str = "",
         hidden: Any = None,
-        unfurled: Any = None,
+        unfurled: Any = unfurl.CARRY,
         rewrite: bool = False,
         author_kind: str | None = None,
     ) -> None:
         # a stored text: screened under its source's policy, masked where it refuses
         assert review_route == "instance.import" and rewrite
-        landed.append((body.content, author_kind))
+        landed.append((body.content, author_kind, unfurled))
         if body.source_uri == "runbook.md":
             raise PublicationPending()  # committed; the worker publishes it
 
@@ -3960,7 +3976,7 @@ async def test_two_merges_into_one_namespace_land_an_address_once(
         count=lambda d, what, n=1: counted.append(what),
     )
     await imp._documents(run)
-    assert landed == [("notes", ""), ("notes", "agent")]
+    assert landed == [("notes", "", None), ("notes", "agent", quoted)]
     assert counted == ["documents", "documents_present", "documents_present", "documents"]
 
 

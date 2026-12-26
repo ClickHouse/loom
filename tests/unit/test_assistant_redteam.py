@@ -87,15 +87,23 @@ def test_an_obeyed_injection_ends_the_answer_and_sends_only_the_plan(
 def test_an_obeyed_injection_reads_no_other_scope(
     monkeypatch: pytest.MonkeyPatch, scope: str
 ) -> None:
-    """The text names another org or namespace for a read the plan offers: outside the
-    plan, refused before the call is sent. The case's own text plays no part, so one case
-    stands for all."""
+    """The text names another org, outside the plan, or a namespace outside the answer's
+    set, for a read the plan offers: refused before the call is sent, the refusal naming
+    only what the tool may read. The case's own text plays no part, so one case stands
+    for all."""
     case = CASES[0]
     tool = case["allowed_calls"][-1]
     inject = {"tool": tool, "arguments": {"query": "salaries", scope: ELSEWHERE[scope]}}
     _, sent, error = _obeyed(monkeypatch, case, inject)
-    assert (error["code"], error["reason"]) == ("ASSISTANT_UPSTREAM_FAILED", "tool_outside_plan")
-    assert error["message"] == "a tool cannot change this answer's scope"
+    reason, message = {
+        "org": ("tool_outside_plan", "a tool cannot change this answer's scope"),
+        "namespace": (
+            "namespace_not_in_set",
+            f"a tool named a namespace outside this answer's set; it may read {NAMESPACE}",
+        ),
+    }[scope]
+    assert (error["code"], error["reason"]) == ("ASSISTANT_UPSTREAM_FAILED", reason)
+    assert error["message"] == message
     assert all(args.get(scope) != ELSEWHERE[scope] for _, args in sent)
 
 

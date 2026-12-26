@@ -189,6 +189,8 @@
           "turn_key",
           "history_budget_chars",
           "effort",
+          "namespaces",
+          "audience",
           "read_timeout_s",
           "request_id",
           "on_behalf_of",
@@ -202,6 +204,8 @@
           "turn_key",
           "history_budget_chars",
           "effort",
+          "namespaces",
+          "audience",
           "read_timeout_s",
           "request_id",
           "on_behalf_of",
@@ -1540,6 +1544,10 @@
               "options"
             ],
             "source_live": [
+              "body",
+              "options"
+            ],
+            "source_locate": [
               "body",
               "options"
             ],

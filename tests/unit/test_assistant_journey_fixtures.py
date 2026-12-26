@@ -3,8 +3,9 @@
 A journey test enters a step whose surface another part of Loom owns as the answer that
 step's op serves, kept as a file `{"op": ..., "answer": ...}` under
 `tests/fixtures/journeys/` or `chat_app/tests/fixtures/journeys/`. Each file's answer is
-validated with its op's output model, so a change to that model fails here, with the
-file's path, before a journey test reads a shape the op no longer serves.
+validated with its op's output model, and a top-level key the model does not name is
+refused, since the model ignores one: a change to that model fails here, with the file's
+path, before a journey test reads a shape the op no longer serves.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from pathlib import Path
 import pydantic
 import pytest
 
+from server.operations.read_projection import wire_names
 from server.operations.registry import OPERATIONS_BY_NAME
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -42,10 +44,13 @@ def problems(path: Path) -> list[str]:
     op = OPERATIONS_BY_NAME.get(str(held["op"]))
     if op is None:
         return [f"{path}: names {held['op']!r}, which the registry does not serve"]
+    model = op.output_model
     try:
-        op.output_model.model_validate(held["answer"])
+        model.model_validate(held["answer"])
     except pydantic.ValidationError as e:
         return [f"{path}: not an answer of {op.name}: {e}"]
+    if unnamed := sorted(set(held["answer"]) - wire_names(model)):
+        return [f"{path}: answers {unnamed}, which {op.name} does not serve"]
     return []
 
 
@@ -65,6 +70,13 @@ def test_each_fixture_is_an_answer_its_op_serves(path: Path) -> None:
         ({"op": "search.query", "answer": {}, "note": "x"}, "not exactly op and answer"),
         ({"op": "search.query"}, "not exactly op and answer"),
         ({"op": "search.query", "answer": {"memory": []}}, "not an answer of search.query"),
+        (
+            {
+                "op": "identity.members_in",
+                "answer": {"all_members": True, "unresolved": 0, "members": 2},
+            },
+            "answers ['members'], which identity.members_in does not serve",
+        ),
         ([], "not exactly op and answer"),
     ],
 )

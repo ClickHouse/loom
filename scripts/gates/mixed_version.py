@@ -204,6 +204,12 @@ Then it writes from each build and reads from the other, and checks:
   namespace as missing to a caller that reads the namespace the label names, which N
   serves, while N refuses it to a caller that does not (skipped where N-1 sets default
   labels as N does);
+- an assistant chat answer whose `loom` object names a namespace its asker cannot read
+  answers on N with `namespaces_read`, the home namespace alone, and the name counted
+  in `namespaces_unread_count`; a base build that does not read the object answers
+  without either field, which the Python SDK raises as `NotAppliedError`, and refuses
+  an audience the Python SDK sends, which rides the `X-Loom-Audience` header too, before
+  the answer starts (rule 879; skipped where N-1 reads the object);
 - a workstream brief each build saves from its own branch reads on N with both
   branches, which the revisions view fills from the head row any build writes, and on
   N-1 with both revisions; while N-1 serves, N refuses `session.brief_close` with a 503
@@ -409,6 +415,9 @@ Then it writes from each build and reads from the other, and checks:
   child, to a read for the audience `public`, and answers the dry run's record in
   `audit.list` with no place and no count the caller's reach, read scope or removal
   entries decide, and not the hash N answered (rule 867);
+- a link check (`knowledge.source.locate`) answers each entry in order on N, and a
+  base build that does not serve it answers 404, which the dashboard shows as a
+  server that does not check links yet;
 - a worker turn N claimed lists `contract_v2` and asks to qualify; its last commit,
   carrying a report and served by a base build that lists no `contract_v2` in its
   claim answer, is answered `ok` with `qualification` in `ignored_args`, and N's next
@@ -882,6 +891,9 @@ class Server:
             LOOM_SEALING_SECRET=SEALING_SECRET,
             LOOM_EMBEDDING_MODEL="fake-ngram-1024",
             LOOM_LLM_PROVIDER="fake",
+            # The assistant on its offline provider, which calls no model.
+            LOOM_ASSISTANT_ENABLED="true",
+            LOOM_ASSISTANT_PROVIDER="fake",
             LOOM_BACKGROUND_WORKERS=self.workers,
             # The analysis probe's refused reads, which the gate searches the logs for.
             LOOM_CH_ANALYSIS_PROBE_INTERVAL_S="5",
@@ -1271,6 +1283,7 @@ class Scenario:
         self.labelled_row_stays_hidden()
         self.labelled_blocks_wait_for_the_fleet()
         self.default_label_across()
+        self.answer_sets_across()
         self.workstream_briefs_across()
         self.relation_fields_across()
         self.vocabulary_fields_across()
@@ -1320,6 +1333,7 @@ class Scenario:
         self.revoke_dry_run_across()
         self.removal_lapse_across()
         self.public_grant_across()
+        self.link_check_across()
         self.qualification_across()
         self.declared_contract_across()
         self.table_contract_across()
@@ -4350,6 +4364,95 @@ class Scenario:
         got = settled("N", lacking, 403)
         self.check(got == 403, f"N refuses it to a caller that does not ({got})")
 
+    def answer_sets_across(self) -> None:
+        """A chat answer whose `loom` object names a namespace its asker cannot read. N
+        answers over the home namespace alone, naming it in `namespaces_read` and counting
+        the other in `namespaces_unread_count`. A base build that does not read the object
+        answers without either field, which the Python SDK raises as `NotAppliedError`
+        (rule 879 of `docs/architecture/rolling-upgrades.md`). The SDK sends an audience
+        in the `X-Loom-Audience` header too, which such a base build refuses before the
+        answer starts; one older than that refusal answers without the echo. A base build
+        that reads the object is no such replica."""
+        models = self.builds["N-1"].tree / "server" / "assistant" / "api" / "models.py"
+        if "namespaces_read" in models.read_text():
+            print("  skip  answer sets: N-1 reads the loom object")
+            return
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        asker = "gate-asker@example.com"
+        admin = mint(self.org, scope["namespace"], subject="gate-admin@example.com", person=True)
+        try:
+            # An answer reads under a token delegated from its asker's, capped by the
+            # asker's grant on the namespace.
+            self.call("N", "grants.create", {**scope, "subject": asker, "role": "viewer"}, admin)
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "N grants the asker a read of the gate's namespace")
+            return
+        token = mint(self.org, scope["namespace"], "viewer", subject=asker, person=True)
+        named = [f"absent-{uuid.uuid4().hex[:8]}"]
+        body = {
+            "messages": [{"role": "user", "content": "What changed this week?"}],
+            "loom": {"namespaces": named},
+        }
+        echo = ("namespaces_read", "namespaces_unread_count")
+        status, answer = self.chat("N", token, body)
+        self.check(
+            status == 200 and [answer.get(k) for k in echo] == [[scope["namespace"]], 1],
+            f"N answers over the home namespace and counts the name it left out ({status})",
+        )
+        status, answer = self.chat("N-1", token, body)
+        self.check(
+            status == 200 and not set(echo) & set(answer),
+            f"N-1 answers a chat request naming namespaces without the echo ({status})",
+        )
+        self.check(
+            asyncio.run(self.asked_of_base(token, namespaces=named)) == "not_applied:namespaces",
+            "the Python SDK raises NotAppliedError for the namespaces N-1 did not read",
+        )
+        runtime = self.builds["N-1"].tree / "server" / "assistant" / "app" / "runtime.py"
+        refuses = "assistant_audience_unsupported" in runtime.read_text()
+        outcome = asyncio.run(self.asked_of_base(token, audience="everyone"))
+        self.check(
+            outcome == ("assistant_audience_unsupported" if refuses else "not_applied:audience"),
+            f"N-1 answers no text for an audience the Python SDK sends ({outcome or 'answered'})",
+        )
+
+    def chat(self, build: str, token: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        """`build`'s status and whole chat answer to `body` on the gate's namespace, asked
+        again while a 403 says the asker's new grant is not read yet."""
+        deadline = time.monotonic() + SETTLE_S
+        headers = {"Authorization": f"Bearer {token}", "X-Loom-Namespace": self.ident["namespace"]}
+        while True:
+            r = httpx.post(
+                f"{self.builds[build].url}/v1/assistant/chat/completions",
+                json=body,
+                headers=headers,
+                timeout=CALL_TIMEOUT_S,
+            )
+            answer: dict[str, Any] = {}
+            with contextlib.suppress(ValueError, TypeError):
+                answer = dict(r.json())
+            if r.status_code != 403 or time.monotonic() > deadline:
+                return r.status_code, answer
+            time.sleep(2)
+
+    async def asked_of_base(self, token: str, **asked: Any) -> str:
+        """What the Python SDK raises for an answer asked of N-1 with `asked`:
+        `not_applied:` and the fields a `NotAppliedError` names, another error's reason
+        (its code when it names none), or '' for an answer it took."""
+        sys.path.insert(0, str(ROOT / "sdk" / "python"))
+        from loom import Agent, LoomError, NotAppliedError
+
+        base = self.builds["N-1"].url
+        async with Agent(**self.ident, base_url=base, api_key=token) as agent:
+            try:
+                await agent.assistant.ask("What changed this week?", **asked)
+            except NotAppliedError as e:
+                return "not_applied:" + ",".join(e.fields)
+            except LoomError as e:
+                return str(e.detail.get("reason") or e.code)
+        return ""
+
     def access_lists_wait_for_the_fleet(self) -> None:
         """N reports `access_lists: pending` and refuses a mirrored assignment, its
         preview included, 503 `rollout_incomplete` with a 30-second retry, while N-1
@@ -7295,6 +7398,29 @@ class Scenario:
             "N-1 answers N's dry run record with no place and no count the caller's reach,"
             f" read scope or removal entries decide {told}",
         )
+
+    def link_check_across(self) -> None:
+        """A stored address checked on each build. N answers each entry in order, read
+        from stored state. A base build that does not serve `knowledge.source.locate`
+        answers 404, which the dashboard shows as a server that does not check links yet;
+        one that serves it answers the same entries."""
+        op = "knowledge.source.locate"
+        entries = ["gdrive:mixed-version-check"]
+        body = {"org": self.org, "namespace": self.ident["namespace"], "entries": entries}
+        new = self.call("N", op, body)
+        self.check(
+            [e.get("entry") for e in new.get("entries") or []] == entries,
+            "N answers a link check entry by entry",
+        )
+        try:
+            old = self.call("N-1", op, body)
+        except AssertionError as refusal:
+            self.check(_no_such_op(refusal, op), "N-1 answers a link check it does not have as 404")
+        else:
+            self.check(
+                [e.get("entry") for e in old.get("entries") or []] == entries,
+                "N-1 answers a link check entry by entry, as N does",
+            )
 
     def base_worker_features(self, poll: dict[str, Any], worker: str) -> list[str] | None:
         """The `server_features` N-1's claim answer lists, asked with a digest no source

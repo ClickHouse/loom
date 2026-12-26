@@ -1410,9 +1410,9 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # scrubbed to its number and its older versions deleted; an active hold outlives the
     # erasure by design, is marked erased_at and is written scrubbed when it is released.
     "legal_holds.release_erased": ("loom.legal_holds",),
-    # Addresses of held documents an erasure skipped, with the ledger's own scope values:
-    # written by this step, kept while a hold keeps the documents (counting them would
-    # fail the census of every erasure a hold outlives), finished by the release leg's
+    # Addresses of held documents an erasure skipped, with the ledger's own scope values and
+    # reference: written by this step, kept while a hold keeps the documents (counting them
+    # would fail the census of every erasure a hold outlives), finished by the release leg's
     # run_released and deleted with every version by hold_waits.delete_done 90 days after
     # they finished, once the ledger row they extend has expired; the audit row
     # erasure.hold_wait.finished (an address hash, no user id) is the lasting record.
@@ -2286,8 +2286,9 @@ async def residue_census(
     `contact_keys` the entity person keys of the user's verified emails. Bucket objects
     are not counted here: see `object_residue`, which a namespace scope's verify and
     `evidence_census` add. A session scope counts in Postgres the thread head, the
-    message heads, the extraction jobs and the runs' reads alone, and in a pre-copy
-    nothing. Decision statements: a short count passes an erasure with rows live."""
+    message heads, the extraction jobs, the runs' reads and their item entries alone, and
+    in a pre-copy nothing. Decision statements: a short count passes an erasure with rows
+    live."""
     with decision_reads():
         named = await _user_named(org, scope_type, spellings, ch=ch)
         out = await table_residue(

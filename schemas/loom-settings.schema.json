@@ -148,6 +148,13 @@
           "type": "integer",
           "description": "UTF-8 bytes of the complete context, tools and messages included."
         },
+        "assistant_max_namespaces": {
+          "default": 16,
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Namespaces one answer reads, the home namespace included; more is refused (VALIDATION_FAILED, reason namespaces_over_limit), never cut."
+        },
         "assistant_max_output_chars": {
           "default": 20000,
           "maximum": 100000,
@@ -4195,6 +4202,13 @@
           "type": "integer",
           "description": "Live chunks from which a namespace's keyword ranking reads only the postings that can reach the page, with the same results; a smaller namespace scores every posting."
         },
+        "knowledge_boards_per_source_max": {
+          "default": 50,
+          "maximum": 500,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The boards a github source reads at most, 1 to 500, selected on its repository items; an add or update past it is refused with 422 `BOARDS_MAX`, and proposals past the room selection leaves are counted, not listed."
+        },
         "knowledge_change_alias_commits_max": {
           "default": 50,
           "maximum": 5000,
@@ -4860,7 +4874,7 @@
           "maximum": 64,
           "minimum": 1,
           "type": "integer",
-          "description": "The most typed attributes one relation declares, 1 to 64; more is refused with 422 `relation_attributes_max`."
+          "description": "The most typed attributes one relation declares, 1 to 64; more is refused with 422 `relation_attributes_max`. Also the most a link of a relation with an attribute family (`member_of`'s `field.*`) carries; a board's fields past it are left off."
         },
         "knowledge_relations_max": {
           "default": 256,

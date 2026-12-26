@@ -26,11 +26,13 @@ from typing import Any, Literal, TypeVar, cast
 
 from loom_chat_app.store import migration_files
 from loom_chat_app.store.base import (
+    DAILY_LEASE_S,
     POSTED_MAX,
     PROMPT_KEEP,
     REPLAYED,
     TURN_COLUMNS,
     VERIFIER_KEEP,
+    Delivery,
     DueTurns,
     NewTurn,
     PersonVerdict,
@@ -132,6 +134,14 @@ WHERE turn_id = :turn_id AND request_id = ''
 RETURNING request_id
 """
 
+_SET_DELIVERY = """
+UPDATE chat_turns SET delivery = :delivery,
+    dm_conversation = coalesce(nullif(:dm_conversation, ''), dm_conversation),
+    dm_message_key = coalesce(nullif(:dm_message_key, ''), dm_message_key), updated_at = :now
+WHERE turn_id = :turn_id AND lease_holder = :holder AND state = 'running'
+RETURNING turn_id
+"""
+
 _RENEW = """
 UPDATE chat_turns SET lease_until = :until, updated_at = :now
 WHERE turn_id IN (SELECT value FROM json_each(:turn_ids))
@@ -225,11 +235,39 @@ WHERE turn_id = :turn_id AND state = 'dead'
 RETURNING turn_id
 """
 
-_CLAIM_DAILY = """
-INSERT INTO chat_app_meta (key, value, updated_at) VALUES (:name, :holder, :now)
+_META_CLAIM = """
+INSERT INTO chat_app_meta (key, value, updated_at) VALUES (:key, '', :now)
+ON CONFLICT (key) DO NOTHING
+RETURNING key
+"""
+
+_META_DELETE = "DELETE FROM chat_app_meta WHERE key IN (SELECT value FROM json_each(:keys))"
+
+_META_RELEASE = """
+DELETE FROM chat_app_meta
+WHERE substr(key, 1, length(:prefix)) = :prefix
+  AND key NOT IN (SELECT value FROM json_each(:keep))
+  AND updated_at <= :cutoff
+"""
+
+_META_LEASE = """
+INSERT INTO chat_app_meta (key, value, updated_at) VALUES (:key, :holder, :now)
 ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
 WHERE chat_app_meta.updated_at < :cutoff
 RETURNING key
+"""
+
+_META_RENEW = """
+UPDATE chat_app_meta SET updated_at = :now WHERE key = :key AND value = :holder RETURNING key
+"""
+
+_META_LEASE_HELD = "SELECT 1 FROM chat_app_meta WHERE key = :key AND updated_at >= :cutoff"
+
+_META_RELEASE_LEASE = "DELETE FROM chat_app_meta WHERE key = :key AND value = :holder"
+
+_META_PUT = """
+INSERT INTO chat_app_meta (key, value, updated_at) VALUES (:key, :value, :now)
+ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
 """
 
 # The lock's holder, for a person to read; the lock itself decides.
@@ -561,6 +599,24 @@ class EmbeddedStore:
 
         return await self._run(set_id)
 
+    async def set_delivery(
+        self,
+        turn_id: str,
+        holder: str,
+        delivery: Delivery,
+        *,
+        dm_conversation: str = "",
+        dm_message_key: str = "",
+    ) -> bool:
+        args = {
+            "turn_id": turn_id,
+            "holder": holder,
+            "delivery": delivery,
+            "dm_conversation": dm_conversation,
+            "dm_message_key": dm_message_key,
+        }
+        return bool(await self._rows(_SET_DELIVERY, args))
+
     async def renew(self, turn_ids: Sequence[str], holder: str, ttl_s: int) -> set[str]:
         if not turn_ids:
             return set()
@@ -738,16 +794,51 @@ class EmbeddedStore:
         return await self._run(forget)
 
     async def claim_daily(self, name: str, holder: str) -> bool:
-        def claim(db: sqlite3.Connection, now: datetime) -> bool:
-            args = {
-                "name": name,
-                "holder": holder,
-                "now": iso(now),
-                "cutoff": iso(now - timedelta(hours=23)),
-            }
-            return bool(db.execute(_CLAIM_DAILY, args).fetchall())
+        return await self.meta_lease(name, holder, DAILY_LEASE_S)
 
-        return await self._run(claim)
+    async def meta_claim(self, key: str) -> bool:
+        return bool(await self._rows(_META_CLAIM, {"key": key}))
+
+    async def meta_delete(self, keys: Collection[str]) -> None:
+        await self._rows(_META_DELETE, {"keys": json.dumps(list(keys))})
+
+    async def meta_release(
+        self, prefix: str, keep: Collection[str] = (), *, older_than_s: float = 0
+    ) -> None:
+        def release(db: sqlite3.Connection, now: datetime) -> None:
+            cutoff = iso(now - timedelta(seconds=older_than_s))
+            args = {"prefix": prefix, "keep": json.dumps(list(keep)), "cutoff": cutoff}
+            db.execute(_META_RELEASE, args)
+
+        await self._run(release)
+
+    async def meta_lease(self, key: str, holder: str, period_s: int) -> bool:
+        def lease(db: sqlite3.Connection, now: datetime) -> bool:
+            cutoff = iso(now - timedelta(seconds=period_s))
+            args = {"key": key, "holder": holder, "now": iso(now), "cutoff": cutoff}
+            return bool(db.execute(_META_LEASE, args).fetchall())
+
+        return await self._run(lease)
+
+    async def meta_renew(self, key: str, holder: str) -> bool:
+        return bool(await self._rows(_META_RENEW, {"key": key, "holder": holder}))
+
+    async def meta_lease_held(self, key: str, period_s: int) -> bool:
+        def held(db: sqlite3.Connection, now: datetime) -> bool:
+            cutoff = iso(now - timedelta(seconds=period_s))
+            return bool(db.execute(_META_LEASE_HELD, {"key": key, "cutoff": cutoff}).fetchall())
+
+        return await self._run(held)
+
+    async def meta_release_lease(self, key: str, holder: str) -> None:
+        await self._rows(_META_RELEASE_LEASE, {"key": key, "holder": holder})
+
+    async def meta_get(self, key: str) -> str | None:
+        rows = await self._rows("SELECT value FROM chat_app_meta WHERE key = :key", {"key": key})
+        return str(rows[0][0]) if rows else None
+
+    async def meta_put(self, key: str, value: str) -> None:
+        await self._rows(_META_PUT, {"key": key, "value": value})
 
     async def sweep(self, retention_days: int, batch: int = 1000) -> tuple[int, int, int, int]:
         retention = timedelta(days=retention_days)

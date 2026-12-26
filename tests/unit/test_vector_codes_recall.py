@@ -1037,18 +1037,28 @@ def test_the_unprobed_entries_hold_their_reasons() -> None:
         "fetch_current_state_observation": "OVER (",
         "fetch_entity_summaries": "LIMIT 1 BY",
         "_one_entity": "AND entity_text IN (SELECT entity_text FROM top_ents)",
-        "tie_group": "reinterpretAsUInt64({score_sql()}) = {{bits:UInt64}}",
-        "keys_tie_group": "{KEYS_MATCHED_N} = {{matched_n:UInt32}}",
-        "group_nearest": "reinterpretAsUInt64({score_sql(tokens)}) = {{bits:UInt64}}",
         "level_nearest": "{LEX_SCORE} = {{level:Float64}}",
     }
     for site in (*vcr.SKIPPED_SHAPES, *vcr.BOUNDED_READS):
-        assert shapes[site.function] in _function_source(site.file, site.function), site.name
+        if site.function != "nearest_sql":
+            assert shapes[site.function] in _function_source(site.file, site.function), site.name
+    # The tie group statement ranks what each of its callers' cut binds.
+    groups = {
+        "tie_group": "reinterpretAsUInt64({score_sql()}) = {{bits:UInt64}}",
+        "keys_tie_group": "{KEYS_MATCHED_N} = {{matched_n:UInt32}}",
+        "group_nearest": "reinterpretAsUInt64({score_sql(tokens)}) = {{bits:UInt64}}",
+    }
+    for function, cut_term in groups.items():
+        rel = "server/knowledge/store/" + (
+            "chunk_terms" if function == "group_nearest" else "lexical"
+        )
+        source = _function_source(f"{rel}.py", function)
+        assert cut_term in source and re.search(r"\bnearest\(", source), function
     # The audience count scans the chunks under the scope the knowledge scan's statement
     # builds on, at the scan's LIMIT, without the term that leaves withheld copies out.
     # Both hand that scope their `shadows_only`, so the count's pass over the readable
     # shadows alone reads the rows the scan's pass over them reads.
-    (cut,) = vcr.SAME_STATEMENT_READS
+    cut, copied = vcr.SAME_STATEMENT_READS
     scan = _function_source(cut.file, "nearest_rows")
     counted = _function_source(cut.file, cut.function)
     for part in (
@@ -1063,11 +1073,26 @@ def test_the_unprobed_entries_hold_their_reasons() -> None:
     for caller, callee in (
         (cut.function, "cut_where"),
         ("cut_where", "_common_where"),
-        ("_scan", "_held_where"),
+        ("_scan", "_scanned"),
+        ("_scanned", "_held_where"),
         ("_held_where", "_common_where"),
     ):
         passed = _passes_shadows_only(cut.file, caller, callee)
         assert passed, f"{caller} does not pass shadows_only to {callee}"
+    # A ranking over a complete copy is the scan's statement on the copy's values, in the
+    # scan and in the audience count alike, codes first where the scan's are and at full
+    # precision where the scan reads so.
+    ranked = _function_source(copied.file, copied.function)
+    assert "limit=limit, quantized=False if exact else copy_codes(), table=COPY_TABLE" in ranked
+    assert re.search(r"\bcopy_repo\.ranked\b", _function_source(cut.file, "_nearest_in_copy"))
+    for function in ("nearest_rows", "_cut_scan"):
+        assert "_nearest_in_copy(" in _function_source(cut.file, function), function
+    statement = _function_source("server/knowledge/store/lexical.py", "ranked_sql")
+    for part in (
+        "cosineDistance(embedding, {{q:Array(Float32)}}) AS distance",
+        "ORDER BY distance ASC LIMIT {limit}",
+    ):
+        assert part in statement, part
 
 
 def _definitions(rel: str) -> tuple[str, dict[str, ast.AST]]:

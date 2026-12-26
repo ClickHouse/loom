@@ -25,7 +25,7 @@ from server.knowledge.app import bm25 as knowledge_bm25
 from server.knowledge.app import lexical_leg, pg_serving, search, search_legs
 from server.knowledge.app.search import ChunkHit
 from server.knowledge.domain.serving import Serving
-from server.knowledge.store import pg_documents
+from server.knowledge.store import pg_documents, source_candidates
 from tests.unit.fusion_fake import DEFAULT_FUSION, DEFAULT_WEIGHTS
 from tests.unit.test_lexical_ranked_page import Chunks, Key, Row, _key, _q
 
@@ -61,7 +61,10 @@ class _Table(Chunks):
         kind, text, bound = self.calls[-1]
         if kind != "rows":
             return found
-        found = [{**row, "chunk_metadata": self.metadata(lexical_leg._key(row))} for row in found]
+        found = [
+            {**row, "chunk_metadata": self.metadata(source_candidates.version_key(row))}
+            for row in found
+        ]
         dropped: tuple[str, ...] = ()
         if "content" not in text:
             self.calls[-1] = ("distances" if "cosineDistance(" in text else "keys", text, bound)
@@ -110,7 +113,11 @@ def _serve(monkeypatch: pytest.MonkeyPatch, table: _Table, vector: list[Row]) ->
     async def no_postings(ch: Any, **asked: Any) -> frozenset[str]:
         return frozenset()
 
+    async def no_copies(org: str, namespaces: Any, *, model: str) -> dict[str, int]:
+        return {}  # each distance is read with its row
+
     monkeypatch.setattr(search, "hybrid_search", semantic)
+    monkeypatch.setattr(lexical_leg.vector_copy_fill, "read_copies", no_copies)
     monkeypatch.setattr(search, "keys_search", no_hits)
     monkeypatch.setattr(knowledge_bm25, "lexical_stats", stats)
     monkeypatch.setattr(knowledge_bm25, "postings_namespaces", no_postings)

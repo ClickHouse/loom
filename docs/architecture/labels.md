@@ -1237,13 +1237,14 @@ carry its head's label:
   `conversation_threads` (and its Postgres twin), is written with `label_set_id = 0` and
   the sorted union of its sources' removals (`labels.removals_of`). The conversation
   titler titles a thread from its plain turns and stores their removals on the thread. An
-  item's links, facets and derivation record (`item_links`, `document_facets`,
-  `item_derivations`) copy the owner document head's label columns, its set id included,
-  tombstones too, so a shadow owner's rows carry its set id; `item_link_ends` takes them
-  through its view, and a source removal's facet tombstone takes them from the item's
-  record, since the item-keyed facet copy holds none. An owner whose head took other label
-  columns since its record was written writes its links and facet values again. These
-  seven tables are the `carries_removals` tables.
+  item's links, a board listing's among them, facets and derivation record (`item_links`,
+  `document_facets`, `item_derivations`) copy the owner document head's label columns, its
+  set id included, tombstones too, so a shadow owner's rows carry its set id;
+  `item_link_ends` takes them through its view, and a source removal's facet tombstone
+  takes them from the item's record, since the item-keyed facet copy holds none. An owner
+  whose head took other label columns since its record was written writes its links and
+  facet values again, and a board listing writes again a member link whose owner's label
+  columns changed. These seven tables are the `carries_removals` tables.
 - Until every live build runs `label_scope.DERIVED_LABEL_MIGRATION`, an owner document that
   is a shadow row or carries a label set or removals derives no link, facet or record: the
   rows its source wrote are tombstoned and its record reads `pending`, so the sync's
@@ -2072,21 +2073,22 @@ its parse, turn map, held values, anchors, datasets, extractor audit samples and
 copies. A version that shares its revision with one that stays holds that one's text,
 which stays. Each version's rows of `loom.documents` go last, since a rerun reads the
 versions from them. A document a hold covers stays, with a `label_reached` wait row of the
-erasure whose `decision_keys` name the versions the step would take (`version:<n>`; such a
-row names no decision). A derived shadow holds no hold of its own: every target of its
-target's holds keeps its documents, here as in the target's own erasure
-([legal holds](legal-holds.md)). Once no hold keeps the document, the release leg reads
-its stored versions and takes the named ones (`label_reach.release_reached`): the whole
-document when no other version is stored, and the named versions alone when it was written
-again during the hold, since the release cannot judge a version the step never read; a
-version written after the release's read goes with a whole document. Their vector copies
-go at the leg's index rebuild, which keeps the row waiting until they are gone, as for
-every other runner. Meanwhile the receipt counts the document in `held_skipped` and
-`waiting_on_holds` for a caller who reads the holds of its namespace, a shadow's document
-under its target. The memory index of each namespace that lost a row, and the document
-index of each that lost a document or version with vector copies, are built again at their
-next audit; the document index's rebuild is asked for once the documents are gone, also
-when the step stopped part way, since a rerun no longer finds them.
+erasure that carries the erasure's reference and whose `decision_keys` name the versions
+the step would take (`version:<n>`; such a row names no decision). A derived shadow holds
+no hold of its own: every target of its target's holds keeps its documents, here as in the
+target's own erasure ([legal holds](legal-holds.md)). Once no hold keeps the document, the
+release leg reads its stored versions and takes the named ones
+(`label_reach.release_reached`): the whole document when no other version is stored, and
+the named versions alone when it was written again during the hold, since the release
+cannot judge a version the step never read; a version written after the release's read
+goes with a whole document. Their vector copies go at the leg's index rebuild, which keeps
+the row waiting until they are gone, as for every other runner. Meanwhile the receipt
+counts the document in `held_skipped` and `waiting_on_holds` for a caller who reads the
+holds of its namespace, a shadow's document under its target. The memory index of each
+namespace that lost a row, and the document index of each that lost a document or version
+with vector copies, are built again at their next audit; the document index's rebuild is
+asked for once the documents are gone, also when the step stopped part way, since a rerun
+no longer finds them.
 
 The reached rows a scoped plan does not admit stay, and are counted into `detail` as
 `label_outside`: each version its table keeps once merged (a key's versions in one

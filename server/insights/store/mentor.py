@@ -112,6 +112,14 @@ class LabelScopeUnresolved(Exception):
     caller's could not be resolved, so the rows it would count are not counted."""
 
 
+def _resolved(scope: LabelScope | None) -> LabelScope:
+    """The label scope a statement over labelled rows renders; LabelScopeUnresolved, before
+    the statement is sent, for none."""
+    if scope is None:
+        raise LabelScopeUnresolved()
+    return scope
+
+
 class ProfileReads:
     """The statements of one mentor profile read: (org, namespace, agent) over
     the last `window_seconds`. `ops` names the operation classes the rules
@@ -164,9 +172,7 @@ class ProfileReads:
     def _label(self) -> LabelScope:
         """The label scope a statement over labelled rows renders; LabelScopeUnresolved
         when the reads hold none."""
-        if self.scope is None:
-            raise LabelScopeUnresolved()
-        return self.scope
+        return _resolved(self.scope)
 
     async def _rows(self, sql: str, **extra: Any) -> list[dict[str, Any]]:
         return list(await self.ch.query_all(sql, params={**self.params, **extra}))
@@ -689,14 +695,16 @@ async def indexed_writes(
     window_seconds: int,
     *,
     model: str,
+    scope: LabelScope | None,
     ch: _CHClient | None = None,
 ) -> int:
     """Memories the agent first created in the window, by any write op, one per user,
     session and key, that have a search vector from `model` (the deployment's embedder; a
     row still waiting has `embedding_dim = 0`), in a served status and not past
-    `expires_at`. An embedding row's `created_at` is its version's write, so when a memory
-    was first created is read from `loom.memory`, which carries it forward across
-    versions."""
+    `expires_at`, among the rows the label scope `scope` of `namespace` reads (None:
+    `LabelScopeUnresolved`, with no statement sent). An embedding row's `created_at` is its
+    version's write, so when a memory was first created is read from `loom.memory`, which
+    carries it forward across versions."""
     ch = ch or _default_client()
     params: dict[str, Any] = {
         "org": org,
@@ -706,7 +714,9 @@ async def indexed_writes(
     }
     # The vectors take the whole condition after FINAL; the memory rows read for when each
     # key was first created are every version of it, by the names alone.
-    names, key = await label_scope.terms(params, org=org, targets=[namespace])
+    label = _resolved(scope)
+    names = label_scope.namespaces_sql(label, params)
+    key = label_scope.key_sql(label, params)
     (row,) = await ch.query_all(
         f"""
         SELECT uniqExact(user_id, session_id, memory_key) AS n
@@ -730,12 +740,20 @@ async def indexed_writes(
 
 
 async def reported_keys(
-    org: str, namespace: str, agent: str, window_seconds: int, *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    agent: str,
+    window_seconds: int,
+    *,
+    scope: LabelScope | None,
+    ch: _CHClient | None = None,
 ) -> int:
     """How many distinct memory keys the agent reported relying on in the window: its runs'
     `run.complete` `memories_used` (which keeps only keys a live row answers; `chunk:` ids,
     which name a passage rather than a memory, left out) and its `memory.outcome` labels by
-    id that said `used` or `positive` and landed on a row, resolved to that row's key.
+    id that said `used` or `positive` and landed on a row the label scope `scope` of
+    `namespace` reads (None: `LabelScopeUnresolved`, with no statement sent), resolved to
+    that row's key.
 
     A label by key is not counted: it resolves under the row writer's `agent`, so the ledger
     records it under the writer, whoever gave it, and a label claims the caller's reliance."""
@@ -746,7 +764,9 @@ async def reported_keys(
         "win": int(window_seconds),
         "inspectors": list(INSPECTOR_CONSUMERS),
     }
-    names, key = await label_scope.terms(params, org=org, targets=[namespace])
+    label = _resolved(scope)
+    names = label_scope.namespaces_sql(label, params)
+    key = label_scope.key_sql(label, params)
     (row,) = await ch.query_all(
         f"""
         SELECT uniqExact(k) AS n FROM (

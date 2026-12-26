@@ -7,7 +7,7 @@ runs one answer per turn however many replicas ask, and tells a second asker whe
 that answer is still running or completed. It carries the turn's request id, so Loom's
 ledger row of the answer is found by the id the turn's notes show. `classify` decides
 what a turn does after a failure. `whoami` and `call` are the checks the app makes before
-it asks.
+it asks, and `members_in` whether a conversation's members all belong to a group.
 """
 
 from __future__ import annotations
@@ -65,6 +65,12 @@ class AnswerResult:
     run_id: str
     outcome: str
     citations: tuple[AssistantCitation, ...]
+    # What the answer echoed: the audience it was read for ('' for none) and the
+    # namespaces it read (empty when Loom named none).
+    audience: str = ""
+    namespaces_read: tuple[str, ...] = ()
+    # The coverage of its searches: what they left out, by reason; None without one.
+    coverage: Mapping[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -409,6 +415,15 @@ class LoomClient:
             raise LoomFailure.of(e, request_id) from e
         return result.data
 
+    async def members_in(self, group: str, persons: Sequence[str], *, request_id: str) -> bool:
+        """Whether every one of `persons` (verified emails) is a member of `group`
+        (`group:<id>`, one the app's bot is registered for), as the app itself;
+        `LoomFailure` when Loom refused or could not be reached."""
+        found = await self.call(
+            "identity.members_in", {"group": group, "persons": list(persons)}, request_id=request_id
+        )
+        return found.get("all_members") is True and not found.get("unresolved")
+
     async def close(self) -> None:
         if self._agent is not None:
             await self._agent.close()
@@ -427,4 +442,12 @@ def _wait(e: LoomError) -> float | None:
 
 def _result(answer: AssistantAnswer) -> AnswerResult:
     done = answer.completion
-    return AnswerResult(answer.text, answer.run_id, done.outcome if done else "", answer.citations)
+    return AnswerResult(
+        answer.text,
+        answer.run_id,
+        done.outcome if done else "",
+        answer.citations,
+        answer.audience,
+        answer.namespaces_read,
+        answer.coverage,
+    )

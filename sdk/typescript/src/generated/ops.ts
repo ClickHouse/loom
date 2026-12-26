@@ -110,6 +110,8 @@ export interface AssistantAskInput {
   history_budget_chars?: number | null;
   /** How hard the model reasons: low, medium or high, sent where the provider takes one; '' (the default) takes the deployment's assistant_reasoning_effort. */
   effort?: "" | "low" | "medium" | "high";
+  /** Namespaces to read besides the home namespace (`@me`: your personal collection); omitted or [] reads the home namespace only. */
+  namespaces?: string[] | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -383,6 +385,8 @@ export interface AssistantAskOutput {
   history_used?: AssistantHistoryUsed;
   /** How the answer ran: its cost, time, usage, ids and outcome. */
   completion?: AssistantCompletion | null;
+  namespaces_read?: string[] | null;
+  namespaces_unread_count?: number | null;
 }
 
 export interface AuditListInput {
@@ -4885,6 +4889,7 @@ export interface ConflictRow {
   value: Record<string, unknown> | unknown[] | string | number | boolean | null;
   version: number;
   version_text?: string;
+  claim_order?: ClaimOrder | null;
   pinned: boolean;
   created_at: string; // date-time
   conflict_with: string[];
@@ -4892,6 +4897,13 @@ export interface ConflictRow {
   content_sha256?: string;
   sensitivity?: string;
   capture_origin?: string;
+}
+
+export interface ClaimOrder {
+  effective_ns: string;
+  asserted_ns: string;
+  dated_day?: string;
+  restored?: Record<string, string>;
 }
 
 export interface ConflictBacklog {
@@ -7408,7 +7420,7 @@ export interface ErasureRequestInput {
   external?: boolean;
   /** For scope_type speaker: the preview_sha256 erasure.speaker_preview answered for this selection; required there, refused for every other scope. */
   preview_sha256?: string;
-  /** The request's ticket id, shown in erasure.list; never a name or an email. */
+  /** The request's ticket id, never a name or an email: erasure.list shows it, and a legal hold that keeps a document of the erasure shows it to its admins. */
   reference?: string;
   /** For scope_type speaker: the removal request this erasure answers; it reads taken until the erasure finishes. Refused for every other scope. */
   report_id?: string;
@@ -10770,6 +10782,8 @@ export interface Fresh {
   status?: string | null;
   title?: string | null;
   permalink?: string | null;
+  rows?: Array<Record<string, unknown>> | null;
+  rows_cut?: boolean;
 }
 
 export interface SyncedFrom {
@@ -13186,6 +13200,8 @@ export interface KnowledgeSourceKindOptions {
   audience_attested?: boolean | null;
   /** github: a person states that the namespace's readers are the intended audience of the source's private repositories, required when the probe finds one it does n */
   private_repositories_attested?: boolean | null;
+  /** github only: name patterns over the titles of the open boards of the source's repository owners (`*` any run, `?` one character, `[...]` one of a set, case fold */
+  board_rules?: string[] | null;
   /** notion only: the longest, in seconds, a page unshared from the integration is still served, 900 to 604,800; one below the smallest its sync turns and rate budge */
   unshare_bound_s?: number | null;
   /** linear team and workspace sources: keep an archived issue with status archived (keep, the default) or retire it (retire); null keeps the stored value. */
@@ -14653,6 +14669,25 @@ export interface KnowledgeSourceDerivation {
   finished_at?: string;
 }
 
+export interface ProposedBoard {
+  owner: string;
+  number: number;
+  title: string;
+  rule: string;
+  first_seen: string;
+}
+
+export interface BoardView {
+  board: string;
+  title?: string;
+  status?: "ok" | "pending" | "no_permission" | "no_access" | "too_large" | "failed";
+  error?: string;
+  listed_at?: string;
+  fields?: Record<string, string>;
+  counts?: Record<string, number>;
+  withheld_by_repository?: Record<string, number>;
+}
+
 export interface UnfurlView {
   /** The hosts whose pages the source's items quote. */
   hosts: string[];
@@ -14818,7 +14853,7 @@ export interface KnowledgeSourceInspectOutput {
   access_missing?: number | null;
   /** Copies whose access list is past the source's bound now, so no reader is shown them (mirrored sources; 0 for a namespace source); namespace admins only, and lef */
   access_stale?: number | null;
-  /** Documents the worker kept back in its last turn because the server stored no access lists; namespace admins only. */
+  /** Documents the worker kept back in its last turn because the server stored no access lists or took no files; namespace admins only. */
   withheld_n1?: number | null;
   /** The source's stored link profile, every key of this server's profile with its defaults, in the form `profile` on knowledge.source.update takes; absent for a sou */
   profile?: SourceProfile | null;
@@ -14830,6 +14865,12 @@ export interface KnowledgeSourceInspectOutput {
   tier?: string | null;
   /** The source's tier against this deployment's: unchecked (the deployment sets no tier), inherited, match, override (a namespace admin recorded an override for thi */
   tier_check?: TierCheckView | null;
+  /** github only, to a caller shown the source's details: the boards its `board_rules` propose, as the last listing of the owners' boards found them; [] otherwise. */
+  proposed_boards?: ProposedBoard[];
+  /** github only, to a caller shown the source's details: each board its repository items select, in board order; [] otherwise. */
+  boards?: BoardView[];
+  /** github only: the matching boards left out of `proposed_boards` past the room selection leaves under knowledge_boards_per_source_max; 0 otherwise. */
+  proposals_capped?: number;
   /** The source's unfurl option, for a source that takes one: the hosts whose pages its items quote and the limits in force; absent when none is stored. */
   unfurl?: UnfurlView | null;
 }
@@ -14960,7 +15001,7 @@ export interface KnowledgeSourceEntry {
   access_missing?: number | null;
   /** Copies whose access list is past the source's bound now, so no reader is shown them (mirrored sources; 0 for a namespace source); namespace admins only, and lef */
   access_stale?: number | null;
-  /** Documents the worker kept back in its last turn because the server stored no access lists; namespace admins only. */
+  /** Documents the worker kept back in its last turn because the server stored no access lists or took no files; namespace admins only. */
   withheld_n1?: number | null;
   /** Every reference extractor the source's profile runs, with its origin, version and counters since that version first ran; the counters read zero where the source */
   extractors?: SourceExtractor[];
@@ -15173,6 +15214,73 @@ export interface KnowledgeSourceLiveOutput {
   status: "ok" | "denied" | "reconnect" | "overloaded" | "timeout" | "unavailable" | "unsupported";
   /** The document when `status` is `ok`. */
   document?: KnowledgeSourceLiveDocument | null;
+}
+
+export interface KnowledgeSourceLocateInput {
+  /** The org. */
+  org: string;
+  /** The namespace whose sources to look in. */
+  namespace: string;
+  /** Links or stored addresses, 1 to 20; answered in this order. */
+  entries: string[];
+  /** Look only at this source of the namespace; '' for all. */
+  source?: string;
+}
+
+export interface KnowledgeSourceLocateEntry {
+  /** The entry as given. */
+  entry: string;
+  /** Each distinct document the entry names, at most 16. */
+  matches?: KnowledgeSourceLocateMatch[];
+  /** More than 16 documents match. */
+  more?: boolean;
+  /** Set when the entry names no document. */
+  unrecognised?: KnowledgeSourceLocateUnrecognised | null;
+}
+
+export interface KnowledgeSourceLocateMatch {
+  /** The source's name; '' when none is known. */
+  source?: string;
+  /** The source kind. */
+  kind?: string;
+  /** indexed, excluded, retired, pending, withheld or not_seen; '' for an item the caller is not admitted to. */
+  state?: "indexed" | "excluded" | "retired" | "pending" | "withheld" | "not_seen" | "";
+  /** The document's address as Loom stores it. */
+  address?: string;
+  /** Why the state holds: `person` (kept out by a person erasure), an unread reason, `acl_stale`, `unverified_copy` or `stale_copy` (a copy no worker verified in tim */
+  reason?: string;
+  /** The rule that keeps it out, when one does. */
+  rule_id?: string;
+  /** Every active keep-out entry that holds the address, oldest first. */
+  holders?: KnowledgeSourceLocateHolder[];
+  /** fresh, stale or unknown: how current the source's listing is, for an item the caller is not admitted to; '' otherwise. */
+  listing_state?: string;
+  /** When the source's listing recorded it unread, ISO UTC. */
+  seen_at?: string;
+}
+
+export interface KnowledgeSourceLocateHolder {
+  /** The keep-out entry's id. */
+  entry_id: string;
+  /** When the entry was made, ISO UTC. */
+  created_at: string;
+  /** The entry keeps the document out whole; false when it keeps out only the person's turns of a document that stays stored. */
+  whole: boolean;
+}
+
+export interface KnowledgeSourceLocateUnrecognised {
+  state?: "unrecognised";
+  /** What to give instead. */
+  message: string;
+  /** The source kinds whose host the link is on and whose link forms do not read it. */
+  kinds_not_reading?: string[];
+  /** Of the sources looked in, those that run a spec and read no link pattern from it, sorted: a spec that declares none, or one whose fixture check of it has not pa */
+  sources_without_pattern?: string[];
+}
+
+export interface KnowledgeSourceLocateOutput {
+  /** One answer per entry, in the order given. */
+  entries?: KnowledgeSourceLocateEntry[];
 }
 
 export interface KnowledgeSourceParseLinksInput {
@@ -15874,6 +15982,10 @@ export interface KnowledgeSourceUpdateOutput {
   derivation?: KnowledgeSourceDerivation | null;
   /** The source's tier against this deployment's after the call: unchecked, inherited, match, override or mismatch (the source does not sync until resolved); null wh */
   tier_check?: TierCheckView | null;
+  /** github only: the boards the call selected that no item selected before, each `<owner>/<number>`, sorted; [] otherwise. */
+  boards_added?: string[];
+  /** github only: the boards no item selects any more after the call, each `<owner>/<number>`, sorted; the next sync retracts their member links. */
+  boards_removed?: string[];
 }
 
 export interface KnowledgeSourceWorkerClaimInput {
@@ -15992,7 +16104,7 @@ export interface KnowledgeSourceWorkerCounts {
   access_missing?: number;
   /** Documents the worker sent nothing of because their access list was read upstream longer ago than the source's permission lag. */
   acl_stale?: number;
-  /** Documents the worker kept back: they carry an access list and the server stores none. */
+  /** Documents the worker kept back from a server that cannot store them: one that carries an access list where the server stores none, or a file where the server ta */
   withheld_n1?: number;
   /** Fields the reader's field profile left out of the records it read. */
   fields_dropped?: number;
@@ -16012,7 +16124,7 @@ export interface KnowledgeSourceWorkerCounts {
   object_missing?: number;
   /** Objects whose size or SHA-256 differs from what their row names. */
   object_mismatch?: number;
-  /** Objects their bucket refused to the worker's credential (HTTP 401 or 403). */
+  /** Objects their bucket refused to serve the worker: a 4xx answer other than 404, 408 and 429, such as AccessDenied. */
   object_refused?: number;
   /** Object rows naming a bucket or prefix outside the worker's profile, refused before any request. */
   object_outside?: number;
@@ -30255,6 +30367,7 @@ export type OpName =
   | "knowledge.source.list"
   | "knowledge.source.list_org"
   | "knowledge.source.live"
+  | "knowledge.source.locate"
   | "knowledge.source.parse_links"
   | "knowledge.source.push_configure"
   | "knowledge.source.push_confirm"
@@ -30871,6 +30984,7 @@ export interface OpMap {
   "knowledge.source.list": { input: KnowledgeSourceListInput; output: KnowledgeSourceListOutput };
   "knowledge.source.list_org": { input: KnowledgeSourceListOrgInput; output: KnowledgeSourceListOrgOutput };
   "knowledge.source.live": { input: KnowledgeSourceLiveInput; output: KnowledgeSourceLiveOutput };
+  "knowledge.source.locate": { input: KnowledgeSourceLocateInput; output: KnowledgeSourceLocateOutput };
   "knowledge.source.parse_links": { input: KnowledgeSourceParseLinksInput; output: KnowledgeSourceParseLinksOutput };
   "knowledge.source.push_configure": { input: KnowledgeSourcePushConfigureInput; output: PushStatusOutput };
   "knowledge.source.push_confirm": { input: KnowledgeSourcePushConfirmInput; output: PushStatusOutput };
@@ -31226,7 +31340,7 @@ export interface OpMap {
 export const OPS: readonly OpSpec[] = [
   { name: "admin.users", group: "admin", method: "users", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false, replays: false },
   { name: "agents.connected", group: "agents", method: "connected", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
-  { name: "assistant.ask", group: "assistant", method: "ask", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false, replays: false, appliedFields: {"audience": "audience"} },
+  { name: "assistant.ask", group: "assistant", method: "ask", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false, replays: false, appliedFields: {"namespaces": "namespaces_read", "audience": "audience"} },
   { name: "audit.list", group: "audit", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true, appliedFields: {"document": "", "document_day": "", "document_source": "", "mirror_purges": "", "term_kind": "", "term_name": "", "reply_offset": ""} },
   { name: "audit.reads", group: "audit", method: "reads", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true },
   { name: "blacklist.add", group: "blacklist", method: "add", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 50, audit: true, readOnly: false },
@@ -31487,6 +31601,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.list", group: "knowledge", method: "sourceList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"unresolved": "", "reply_offset": "", "audience": "audience"} },
   { name: "knowledge.source.list_org", group: "knowledge", method: "sourceListOrg", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false, replays: false, appliedFields: {"kinds": "", "states": ""} },
   { name: "knowledge.source.live", group: "knowledge", method: "sourceLive", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 8000, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
+  { name: "knowledge.source.locate", group: "knowledge", method: "sourceLocate", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: false, replays: false },
   { name: "knowledge.source.parse_links", group: "knowledge", method: "sourceParseLinks", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "knowledge.source.push_configure", group: "knowledge", method: "sourcePushConfigure", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, replays: false, appliedFields: {"scheme": ""} },
   { name: "knowledge.source.push_confirm", group: "knowledge", method: "sourcePushConfirm", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false, replays: false },
@@ -32041,6 +32156,7 @@ export const MCP_TOOL_OPS: Readonly<Record<string, OpName>> = {
   "loom_knowledge_source_inspect": "knowledge.source.inspect",
   "loom_knowledge_source_list": "knowledge.source.list",
   "loom_knowledge_source_live": "knowledge.source.live",
+  "loom_knowledge_source_locate": "knowledge.source.locate",
   "loom_knowledge_source_parse_links": "knowledge.source.parse_links",
   "loom_knowledge_source_push_configure": "knowledge.source.push_configure",
   "loom_knowledge_source_push_status": "knowledge.source.push_status",

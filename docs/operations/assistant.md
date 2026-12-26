@@ -182,8 +182,11 @@ seconds, so an edit of a source's card or of the guide shows in answers within a
 
 Configure the total deadline, model steps, tool count, context, output, token and
 cost bounds in the [configuration reference](../reference/configuration.md).
-The namespace's assistant share and concurrency limit still apply. Real model
-verification spends budget and needs its owner's authorization.
+The namespace's assistant share and concurrency limit still apply, on the home namespace
+of an answer that reads several. `LOOM_ASSISTANT_MAX_NAMESPACES` bounds how many
+namespaces one answer reads, the home namespace included; a request over it is refused,
+never cut ([answer sets](../architecture/answer-sets.md)). Real model verification
+spends budget and needs its owner's authorization.
 
 A request that carries a [turn key](../architecture/assistant.md#turn-keys) is refused
 with a 409 while an answer with the same key from the same caller runs, and for

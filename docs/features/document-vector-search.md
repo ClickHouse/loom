@@ -286,18 +286,24 @@ hits' rows from `loom.chunks`; `vector_methods` still names the namespace `brute
 and `coverage.legs[].vector` names the copy's scan. The copies one search reads this way
 hold no more rows together than `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS`, the rows a
 clustered read's probes are cut to under the same time limit, taken in the order the
-request names the namespaces; the rest are scanned from `loom.chunks`. A copy's rows are
-counted when it becomes complete and again at its hourly check. A search scans
-`loom.chunks` instead when it has a filter other than the one that keeps the shared
-documents, reads at a past time, asks for hidden chunks or for brute force, or asks for a
-page past the candidate bound, and so does a namespace with a withheld source. The read of
-the copy applies the caller's label scope before it ranks, so a namespace whose rows the
-caller may not read is still scored in its copy. A search whose read of the copy fails
-scans the namespace too, and so does each search of it in the next 30 seconds; each names
-it in `vector_index_skipped` with `failed`. A search reads a copy in place of the chunks
-only once every server runs the release that adds the back-fill. An embedding rebuild
-empties every copy: it marks each copy incomplete first and waits out the searches that
-still read it as complete, about 30 seconds, before it publishes the emptied copies.
+request names the namespaces; the scan ranks the rest. A copy's rows are counted when it
+becomes complete and again at its hourly check. A search ranks by the scan instead when
+it has a filter other than the one that keeps the shared documents, reads at a past time,
+asks for hidden chunks or for brute force, or asks for a page past the candidate bound,
+and so does a namespace with a withheld source. The scan of namespaces whose copies are
+all complete ranks their copy rows too, codes first or at full precision as the scan
+reads, under the request's filters, and reads only the hits' rows from `loom.chunks`
+([reads of a chunk's vector](../architecture/clickhouse.md#reads-of-a-chunks-vector));
+it scans `loom.chunks` when a namespace's copy is incomplete, and for the readable
+derived shadows, which have no copy. The read of the copy applies the caller's label
+scope before it ranks, so a namespace whose rows the caller may not read is still scored
+in its copy. A search whose read of the copy fails or comes back short scans the
+namespace's chunks instead, and so does each search of it in the next 30 seconds; each
+names it in `vector_index_skipped` with `failed`. A search reads a copy in place of the
+chunks only once every server runs the release that adds the back-fill. An embedding
+rebuild empties every copy: it marks each copy incomplete first and waits out the
+searches that still read it as complete, about 30 seconds, before it publishes the
+emptied copies.
 
 The documents class's `vector_copy` block holds the copy's `state` (`waiting` until every server
 runs the release that adds the back-fill, `queued`, `backfilling` or `ready`), `copied`

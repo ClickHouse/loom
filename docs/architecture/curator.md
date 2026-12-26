@@ -122,9 +122,11 @@ The section reads three things, in this order: the ids, keys and content hashes 
 
 A request row whose metadata cannot be read still answers, with its state and zeros. The state of the scheduled pass, `next_due_at` and `last_pass` never read a request.
 
+In **Curator**, opening **Proposals** shows the pending count, the oldest wait and, in assist mode, how many pending proposals have a current opinion. **Full report** adds review history.
+
 The **Proposals** tab of the **Review queue** reads the section for a caller with the admin role: one call beside the list's, with `sections: ["opinions"]` and the `memory_ids` of the rows it lists.
 
-- A row with a served verdict ends its **Fact** cell with one line: "Model opinion:" and the verdict's title. A row whose opinion is withheld ends it with "Needs a new opinion:" and the entry's title. A row with neither shows no line.
+- The **Fact** cell shows the model's verdict. If it is unclear or the fact does not fit, the reason follows the verdict. A row whose opinion is withheld ends it with "Needs a new opinion:" and the entry's title. A row with neither shows no line.
 - The review shows the verdict's and the reason's titles as the fact **Model opinion**, after **Advice**, and says there once that an opinion is not evidence. For a withheld opinion the fact reads "Needs a new opinion." and the entry's title, with no verdict, no reason of the model and not the sentence on evidence.
 - The line is apart from the advice. The advice's badge and reasons are what `memory.proposals` sent, and an opinion changes none of them.
 - Below the admin role the tab makes no call and shows no line. A call that fails leaves the rows as they are.
@@ -671,7 +673,9 @@ Each call:
 - runs alone and with no tool, for at most 60 output tokens and 15 s. The step asks once a pass for each proposal. The model client's own retries (within `LOOM_LLM_RETRY_TOTAL_S` and the retry share) and its fallback model (`LOOM_LLM_FALLBACK_MODEL`) run inside the 15 s, so one question can be several requests to the provider;
 - starts only in the first 60 s of the pass's 120 s.
 
-The model answers one JSON object, `{"verdict": ..., "reason": ...}`, with a `verdict` of `fits`, `does_not_fit` or `unclear` and a `reason` of `in_scope`, `outside_scope`, `not_durable`, `sensitive` or `unclear`. Any other answer is `invalid_output` and stores no opinion, and neither does a call that raised (`model_error`) or ran out of time (`timeout`). A call the inference gateway refuses for the curator's identity is one that raised. The worker notes each as a failure of the pass's leg, and the pass row lists the proposal under `unanswered`.
+The model answers with one reason, for example `{"reason": "in_scope"}`. The server assigns `fits` to `in_scope`, `unclear` to `unclear`, and `does_not_fit` to `outside_scope`, `not_durable` and `sensitive`. A stored verdict that disagrees with its reason is omitted from review and counts. The proposal remains eligible for a new opinion.
+
+Only one key and one known reason are accepted. Any other answer is `invalid_output` and stores no opinion, and neither does a call that raised (`model_error`) or ran out of time (`timeout`). A call the inference gateway refuses for the curator's identity is one that raised. The worker notes each as a failure of the pass's leg, and the pass row lists the proposal under `unanswered`.
 
 Three calls in a row that raised or ran out of time end the model work as `unavailable`. An answer outside the sets comes from a provider that is up, so it starts that count again and the step goes on to the next proposal.
 

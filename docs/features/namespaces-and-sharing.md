@@ -2974,18 +2974,18 @@ private notes are hidden is told the counts of a namespace without them. These c
 the repository count are the token's for one audience: its audience claim on every call
 when it holds one, else the audience its request reads for (the `audience` it sends or the
 person a bot reads for), so one token is told each audience's counts apart. When a claim
-does not resolve, neither is counted, and both are named in `skipped`. A server process reads the agent once for each label scope its callers read the
-namespace under, and callers share that read only when their scopes match whole
-(`LabelScope.cache_key`: the rows left out, the label holders let in, the org and the
-audience's admission); every scope that leaves out no row is one. When the caller's scope
-cannot be worked out, or rests on label state or a grant that could not be read, no
-labelled row is counted: those counts are left out and `skipped` names each one
-(`namespace_rows: LabelScopeUnresolved`), the four planes' `available` is `null`, no hint
-that rests on them is told, and the profile is read again within five minutes. In an org
-past `LOOM_LABEL_REMOVALS_MAX`, where every row that carries a removal is hidden from every
-reader, the rows are counted without those rows, and that profile is read again within five
-minutes too. A label or grant change shows in a token's profile within
-`LOOM_MENTOR_TTL_SECONDS`.
+does not resolve, neither is counted, and both are named in `skipped`. A server process
+reads the agent once for each label scope its callers read the namespace under, and callers
+share that read only when their scopes match whole (`LabelScope.cache_key`: the rows left
+out, the label holders let in, the org and the audience's admission); every scope that
+leaves out no row is one. When the caller's scope cannot be worked out, or rests on label
+state or a grant that could not be read, no labelled row is counted: those counts are left
+out and `skipped` names each one (`namespace_rows: LabelScopeUnresolved`), the four planes'
+`available` is `null`, no hint that rests on them is told, and the profile is read again
+within five minutes. In an org past `LOOM_LABEL_REMOVALS_MAX`, where every row that carries
+a removal is hidden from every reader, the rows are counted without those rows, and that
+profile is read again within five minutes too. A label or grant change shows in a token's
+profile within `LOOM_MENTOR_TTL_SECONDS`.
 `tracker` is available only in an org that has a tracker source, and a hint names only that
 org's own sources. A tracker source added to or removed from the
 configuration shows in a profile within `LOOM_MENTOR_TTL_SECONDS`.
@@ -3036,7 +3036,11 @@ SDK's `memory.update` by default) or that reads across agents and is recorded un
 (`memory.search` and `memory.ask` from the SDKs, a `memory.outcome` that names no agent)
 is not counted. The
 ladder uses none of the profile's counts, so it answers when the mentor is off too; a
-brief about no agent in particular has no ladder.
+brief about no agent in particular has no ladder. `indexed_write`, `client_acknowledged`,
+the key evidence above and `conflict_backlog` count the rows the caller's labels let it read
+for the audience its profile is counted for, resolved once per brief; when a claim does not
+resolve, the two rungs have no count and are named in `skipped`, no key is named and
+`conflict_backlog` is empty, each noted in `degraded`.
 
 | Rung                  | Source   | Counts                                                                                                                                                                                                                                                                                         |
 | --------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

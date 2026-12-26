@@ -305,8 +305,10 @@ _DECISION_TEXT: Final = frozenset(
 # meeting's or chat's participant, which its upstream or the uploader sets, an email being
 # any text up to 320 characters; the revision stamp and permalink a fresh read serves
 # of a copied item (`server.core.fresh.Fresh`), which its upstream sets, up to 256 and
-# 4096 characters; the passage of a copied document's text or title a facet explanation
-# quotes, and the author its upstream names of the machine block a value was read from
+# 4096 characters, and the rows an entity's fresh read serves, which its live source
+# read (every text value, each row's keys being the operation's declared columns); the
+# passage of a copied document's text or title a facet explanation quotes, and the author
+# its upstream names of the machine block a value was read from
 # (`KnowledgeFacetExplain.excerpt`, `.author`); the names a mark of a replaced decision
 # quotes of a memory's text and of the decision's (`NamesReplaced.name`, `.about`), on a
 # search hit or a `names_replaced` worklist entry (`WorklistEntry.replaced`), which their
@@ -334,7 +336,7 @@ _DECISION_TEXT: Final = frozenset(
 # document's revision number and a code chunk's excerpt.
 UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "participants": frozenset({"name", "email"}),
-    "fresh": frozenset({"revision", "permalink"}),
+    "fresh": frozenset({"revision", "permalink", "rows"}),
     "facet_explain": frozenset({"excerpt", "author"}),
     "names_replaced": frozenset({"name", "about"}),
     "replaced": frozenset({"name", "about"}),

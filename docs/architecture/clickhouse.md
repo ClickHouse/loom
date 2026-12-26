@@ -353,7 +353,10 @@ read them there:
 
 `dated_at` holds a document's date: its source date when it has one, else its write
 time. A value in the metadata that is no time, or one outside the range, never fails an
-insert. No sort key, partition key, TTL or skip index names the columns. A part written
+insert. No sort key, partition key or TTL names the columns. One bloom filter skip index,
+`source_link_bloom` (migration 440), names `source_link`, so `knowledge.source.locate`
+finds the documents that store a link without reading every granule of the namespace
+([check a link](document-sources.md#check-a-link)). A part written
 before the columns existed computes them on read until a merge writes them
 ([rolling upgrades](rolling-upgrades.md#the-rules), the rule on a document's source
 link and source date).
@@ -2081,6 +2084,97 @@ without the table empties it and deletes the same four slots' rows
 ([rollback](../operations/upgrades.md#rollback)), so the build upgraded to again copies
 and trains every namespace again.
 
+### Reads of a chunk's vector
+
+Once a namespace's copy is complete for a query's model, the reads that take a chunk's
+vector take it from the copy: its `copy/documents` row says `ready` and names the model,
+and every live replica runs migration 370 (`vector_copy_fill.read_copies`).
+
+| Read                                      | From the copy                                                                                                                                                                                                                                                                                                                          |
+| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| the vector leg's scan                     | every scan the leg ranks itself (at a past time, filtered, brute-force, literal, of hidden chunks, the rewrite leg's, which measures its second distance on the copy row too, and the audience count's) ranks the copy rows codes first, as the scan of `chunks` ranks (`vector_copy.ranked`), then reads the hits' rows at their keys |
+| the rewrite leg's distance from the query | on the index, cluster and copy pages, read from the copy row at each hit's key beside the hit's row (`vector_copy.distances`)                                                                                                                                                                                                          |
+| the lexical leg's exact distances         | read at the page's keys, 64 a statement, beside the read of their rows (`vector_copy.distances`); a key with no copy row orders last                                                                                                                                                                                                   |
+| the lexical and exact-key tie groups      | rank the copy rows of the group's chunk keys (`lexical.nearest`)                                                                                                                                                                                                                                                                       |
+| a write's stored-vector lookup            | by the write's addresses and by the namespace-wide probe (`vector_copy.vectors_by_input`)                                                                                                                                                                                                                                              |
+| the near-duplicate check                  | joins the copy rows to the chunks it compares, by key                                                                                                                                                                                                                                                                                  |
+| the `hnsw` build's recall check           | its exact neighbours of a stored vector (`vector_index.EXACT_NEIGHBOURS_IN_COPY`)                                                                                                                                                                                                                                                      |
+
+A scan applies its scope to the copy rows themselves where they carry every column it
+reads: the label columns, the hidden flag, the user, the session and the address, which
+the filters on the user (`shared_only`), the sessions, the address prefixes and the links
+read. Their liveness, now or at a past time, reads `loom.chunk_supersessions` as the
+chunks' does (`live_copy_sql`, `live_copy_at_sql`). A scan with a filter on a column the
+copy does not carry (a tag, a date, a source, the text) ranks the copy rows of the chunk
+keys its scope selects, and so does a tie group, whose keys are one exact score's
+candidates (`lexical.ranked_sql` with `keyed`). ClickHouse holds those keys in memory,
+and the set of keys prunes the copy's granules through its sort key and its bloom index
+on `source_uri`, so the scope's chunks are read once. Over one namespace at a past time,
+with 64-value vectors, the keyed form used 145 MiB in 0.71 s over 1,000,000 chunk rows
+and 663 MiB in 16.6 s over 10,000,000, and the copy rows' own scope 4.6 MiB in 0.13 s and
+8.5 MiB in 1.1 s. So a scan's keyed form holds 1,000,000 keys at most
+(`vector_copy.KEYED_ROWS`): a count of the chunk rows its scope selects, which stops one
+row past the bound, is sent first, and the sets the scope's own terms build (the retired
+ingestions, the withheld sources) are not bounded. A filter that keeps more is a broad
+one: the scan ranks the copy rows under the rest of its scope, 16 times as many as it
+returns with its spare rows, and keeps those whose chunks the filter holds, reading the
+window's keys a page's keyed reads at a time until it holds enough, then the hit columns
+of those alone. When that leaves fewer rows than it returns, the scan ranks the keys the
+filter keeps a run at a time (`vector_copy.ranked_in_runs`), in the order of the chunks'
+sort key, by namespace and then by address. A statement reads the namespace and address
+of the 1,000,000th chunk row the filter keeps past the run before, reading the rows in
+that order and stopping there, and the run ends at that address, so it takes at most one
+address's rows past the bound; then the run is ranked in the keyed form under its range
+of the sort key, which prunes the granules of both tables, and its nearest rows are
+merged with those of the runs before. Over 10,000,000 one-chunk documents of one
+namespace, each run's end took at most 35 MiB and 161 ms (89 MiB before the table's
+parts merged), and the eleven of the cut 1.4 s, where one statement that counted the
+rows at every address to cut every run took 361 MiB and 6.7 s. So no statement holds
+more than a run's keys, and the filter's chunks are read twice, once to cut the runs and
+once across their rankings.
+
+A scan's ranking takes ten rows past its page (`CANDIDATE_SPARE_KEYS`), as the copy's
+page does, and reads the chunk row of each at its key under the scan's scope; the
+audience count reads the key alone. A key the copy holds twice (a rewrite, an
+assignment or a split inserts its row again before the delete of the first one applies)
+is read once, and a copy row whose chunk the scope does not hold (an erasure deleted the
+chunk before its copy row) is left out. A page still short while the ranking returned
+every row it asked for ranks 16 times as many rows once more, and reads the chunk rows
+only of the keys the first ranking did not return; a broad filter's scan sends that
+ranking a run at a time, with no window first, since a deeper window would most likely
+fall short as well. A page that ranking leaves short too, while it returned every row it
+asked for, is served short, with `knowledge: copy_page_short` in `degraded`: the copy's
+nearest rows are then of chunks the scope no longer holds, such as those of an erasure
+stopped between its chunk and copy steps, and each deeper ranking would read 16 times as
+many chunk rows.
+
+The copy is ranked codes first where the scan of `chunks` reads codes
+(`lexical.copy_codes`): a `chunks.embedding` created before the server had the codec
+keeps none, and its namespaces' scans stay exact on the coded copy. So the copy ranks or
+measures exactly the rows the chunks' read would, with the same BFloat16 values. A
+namespace has no complete copy while the back-fill walks it or once an embedding rebuild
+emptied it, and a derived shadow never has one. A scan of namespaces whose copies are
+all complete, those whose rows it reads only to count them as withheld from the caller's
+audience included, ranks their copy rows and, beside them, the chunks of their readable
+shadows, merged by distance; a tie group and the near-duplicate check read a readable
+shadow's chunks beside the copy the same way. The lexical leg reads each key's distance
+from its own namespace's copy where that is complete, and with its row elsewhere. A scan
+whose scope names a namespace with no complete copy reads every vector from `chunks`,
+and so does the scan that answers a failed or short read of an index, the clusters or
+the copy, and each scan of that namespace while it is skipped: the copy may be what
+failed. A failed statement of any other read of a complete copy fails that read, as a
+failed statement on `chunks` does
+([failure and recovery](failure-and-recovery.md#known-limits)). An access mirror's
+candidate read, the index and copy fills, and the back-fill's count and repair check
+read `chunks.embedding` whatever the copy's state. The fills copy the vectors, and the
+index's take no chunk an erasure stamped, a stamp the copy rows do not carry. The picks,
+counts and checks read only the arrays' sizes (`length(embedding)`, which ClickHouse
+reads from their offsets).
+`tests/unit/test_chunk_vector_reads.py` lists each statement that names the column, one
+composed of fragments included, and each distance from it that a keyed read of the chunk
+rows (`source_candidates.chunks_at`) takes as a column: the rewrite leg's
+(`query_distance_column`) and the lexical leg's.
+
 ### Clusters of the coded copy
 
 A namespace whose `method` row says `ivf` is read through its coded copy: one candidate
@@ -2500,7 +2594,10 @@ returned rows that share the score of the row at position `top_k`:
    otherwise; without the codes-first read the statement scans the group's full vectors
    and the order is exact. A `LIMIT 1 BY` between the order and the limit is not that
    shape, so this statement returns rows: a key that holds several rows among the
-   nearest of `G` fills its places once, and the page is shorter by the repeats.
+   nearest of `G` fills its places once, and the page is shorter by the repeats. A
+   statement over the coded copy, where a key's row written again before the delete of
+   the first applied ranks twice, reads `CANDIDATE_SPARE_KEYS` rows past the places,
+   and each key keeps its nearest row.
 
 The hits return sorted by score descending, then distance, then key. Each ranked page
 adds one to `loom.knowledge.lexical_tie_group` under `resolution`: `none` (case 1),
@@ -4063,7 +4160,8 @@ every ClickHouse statement built in its block
 (`tests/unit/test_cell_scim_precondition.py`; under the Postgres authority, which both
 commands require, its reads are Postgres statements), a mirror's per-row permission check
 and its admission of the access lists a catalogue count is kept by (`ReadPlan.admits`),
-the source retirement listing, a document source's reads of its stored copies, the
+the source retirement listing, a document source's reads of its stored copies, every read
+of an admin's link check (`knowledge.source.locate`), its mirror copy stream included, the
 tracker feed's checks of a bound repository's rows and its retirement pages, the reads
 of a namespace's withhold cards, their sources and clocks, and of the tags of the
 addresses a read holds while a native source is withheld, every statement a task sends
@@ -4108,7 +4206,7 @@ Other reads keep the cache, except the fact leg's statement, the canonical rows 
 (`dedup.canonical_rows_by_ids`) and the read that names a replaced fact's successor
 (`dedup.superseded_successors`), which turn it off for a reason of their own
 ([the fact leg's head test](#the-fact-legs-head-test)). A sequential read is not a decision
-read, so the mirror candidate stream, whose every candidate still passes the permission
+read, so mirror search's candidate stream, whose every candidate still passes the permission
 check, keeps what the cache skips. Two registry reads keep it too: the repository counts of
 a quota report and the join policy the retirement row of an operator entry keeps. Of the
 reads of legal holds that only fill an answer, those with a statement of their own keep it

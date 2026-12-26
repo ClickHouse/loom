@@ -30,7 +30,7 @@ from typing import Any, Final, Literal, NamedTuple
 from pydantic import BaseModel
 
 from server.core import github_values
-from server.core.errors import BadConfigError, ValidationError
+from server.core.errors import BadConfigError, NotFoundError, ValidationError
 from server.core.principals import READS_AS_LABEL, READS_AS_LABEL_RULE, READS_AS_MAX_LABELS
 from server.knowledge.domain import failures, recording_scope, source_probe_state
 from server.knowledge.domain.access_list import AccessList
@@ -228,6 +228,10 @@ NOTION_WORKSPACE_MIGRATION = 378
 # `unshare_bound_s` option. The option is set only once every live process runs it: an
 # older build runs no pass, so it would never hold the bound the option sets.
 NOTION_UNSHARE_MIGRATION = 384
+# The migration whose build first reads a github repository item's `boards` and the
+# kind's `board_rules` option. Either is written only once every live process runs it: an
+# older build refuses the item field on an update and keeps no proposal or board link.
+GITHUB_BOARDS_MIGRATION = 438
 # A follow item's patterns: a channel name's characters, `*` and `?`, and no class.
 MAX_FOLLOW_GLOBS = 20  # not a setting: the add and update ops' wire contract
 MAX_GLOB_CHARS = 100  # not a setting: the add and update ops' wire contract
@@ -237,6 +241,8 @@ _GLOB_RE = re.compile(rf"[a-z0-9_*?-]{{1,{MAX_GLOB_CHARS}}}")
 MAX_IGNORE_ENTRIES = 50  # not a setting: the add and update ops' wire contract
 MAX_IGNORE_CHARS = 256  # not a setting: the add and update ops' wire contract
 IGNORE_LISTS = ("ignore_labels", "ignore_issue_authors", "ignore_comment_authors")
+# A repository item's board numbers: GitHub numbers an owner's boards from 1, in an Int.
+MAX_BOARD_NUMBER = 2**31 - 1  # not a setting: the upstream's integer bound
 
 # A source's items, at most.
 MAX_ITEMS = 300  # not a setting: the add and update ops' wire contract
@@ -256,7 +262,7 @@ ITEM_FIELDS: dict[str, dict[str, frozenset[str]]] = {
         "shared_drive": frozenset({"id"}),
         "filter": frozenset({"name_contains", "kinds", "modified_after", "in"}),
     },
-    "github": {"repository": frozenset({"id", "owner", "name", "pulls", *IGNORE_LISTS})},
+    "github": {"repository": frozenset({"id", "owner", "name", "pulls", "boards", *IGNORE_LISTS})},
     "notion": {
         "page": frozenset({"id"}),
         "database": frozenset({"id"}),
@@ -535,6 +541,13 @@ class KnowledgeSource:
     # `same_registration`.
     tier: str = ""
     tier_override: str = ""
+
+
+def source_not_found(namespace: str, name: str) -> NotFoundError:
+    """The 404 every source op answers for a source `namespace` does not hold."""
+    return NotFoundError(
+        f"no document source {shown(name)} in {namespace!r}", code="SOURCE_NOT_FOUND"
+    )
 
 
 def normalize_name(name: str) -> str:
@@ -1143,7 +1156,8 @@ def _repository_item(raw: dict[str, Any], where: str) -> dict[str, Any]:
     must name the same repository. Each ignore list is stripped, each entry once whatever
     its case, and stored lower-cased: GitHub compares labels and logins without case.
     `pulls` (its change requests become documents too) is stored only when true, so an
-    item sent with it false and one sent without are the same item."""
+    item sent with it false and one sent without are the same item; `boards` (the numbers
+    of the owner's boards whose items are read) only when it names one, sorted, each once."""
     owner, name, sent = raw.get("owner"), raw.get("name"), raw.get("id")
     if owner is None and name is None and isinstance(sent, str) and sent.count("/") == 1:
         owner, name = sent.split("/")
@@ -1164,7 +1178,19 @@ def _repository_item(raw: dict[str, Any], where: str) -> dict[str, Any]:
         raise BadConfigError(f"{where}.pulls: true or false")
     if pulls:
         item["pulls"] = True
+    if boards := _board_numbers(raw.get("boards", []), f"{where}.boards"):
+        item["boards"] = boards
     return item
+
+
+def _board_numbers(raw: Any, where: str) -> list[int]:
+    """A repository item's board numbers as stored: sorted, each once. The source's own
+    bound (`knowledge_boards_per_source_max`) is checked over every item together."""
+    if not isinstance(raw, list) or not all(
+        type(n) is int and 1 <= n <= MAX_BOARD_NUMBER for n in raw
+    ):
+        raise BadConfigError(f"{where}: a list of board numbers, each 1 to {MAX_BOARD_NUMBER}")
+    return sorted(set(raw))
 
 
 def _ignore_list(raw: Any, where: str) -> list[str]:
@@ -2617,6 +2643,7 @@ __all__ = [
     "GDRIVE_ROLLING_MIGRATION",
     "GDRIVE_MEDIA_KINDS",
     "GDRIVE_MIME_TYPES",
+    "GITHUB_BOARDS_MIGRATION",
     "GITHUB_SOURCE_MIGRATION",
     "GROUP_EVIDENCE",
     "IDENTITY_KIND",
@@ -2638,6 +2665,7 @@ __all__ = [
     "LINEAR_ISSUES_MIGRATION",
     "LINEAR_ITEM_BOUNDS",
     "LINEAR_LIFECYCLE_MIGRATION",
+    "MAX_BOARD_NUMBER",
     "MAX_DEPTH",
     "MAX_DOCUMENTS_MIGRATION",
     "MAX_FOLDERS",
@@ -2790,6 +2818,7 @@ __all__ = [
     "slack_mirrored",
     "source_id_tag",
     "source_metadata",
+    "source_not_found",
     "source_tag",
     "source_tags",
     "stale_walk_keys",

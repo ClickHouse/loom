@@ -3,8 +3,9 @@
 An entry names when it is posted, who sees it, a template of one node per item and an
 example value for each var. `render` fills an entry into a document, has the adapter
 render it, and seals the adapter's payload: the one way to build what an adapter posts.
-`preview` shows the payload an adapter would post for an entry, with no credential and
-no network call.
+A post of a turn goes through `Runner.post`; one that belongs to no turn, such as an
+owner alert, through `post_untracked`. `preview` shows the payload an adapter would post
+for an entry, with no credential and no network call.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
 
 from loom_chat_app import adapters
-from loom_chat_app.adapters.base import Adapter
+from loom_chat_app.adapters.base import POST_TYPE, Adapter, Part, Posted, Target
 from loom_chat_app.renderer import ir
 from loom_chat_app.renderer.ir import _SEAL
 
@@ -123,8 +124,11 @@ def var_names(entry_id: str) -> frozenset[str]:
     return frozenset(_entry(entry_id).example)
 
 
-def document(entry_id: str, vars: Mapping[str, str]) -> ir.Document:
-    """The entry with `vars` filled in."""
+def document(
+    entry_id: str, vars: Mapping[str, str], *, place: ir.Place | None = None
+) -> ir.Document:
+    """The entry with `vars` filled in, for its own visibility or `place`: an entry seen
+    by the asker alone goes to their direct conversation when the answer does."""
     entry = _entry(entry_id)
     if missing := entry.example.keys() - vars.keys():
         raise InventoryError(f"entry {entry_id} needs {', '.join(sorted(missing))}")
@@ -133,16 +137,34 @@ def document(entry_id: str, vars: Mapping[str, str]) -> ir.Document:
         for node in entry.template
         for kind, text in node.items()
     )
-    return ir.Document(entry_id, entry.visibility, nodes, dict(vars))
+    return ir.Document(entry_id, place or entry.visibility, nodes, dict(vars))
 
 
-def render(adapter: Adapter, entry_id: str, vars: Mapping[str, str]) -> ir.Rendered:
+def render(
+    adapter: Adapter, entry_id: str, vars: Mapping[str, str], *, place: ir.Place | None = None
+) -> ir.Rendered:
     """The entry as `adapter` posts it, sealed."""
-    doc = document(entry_id, vars)
+    doc = document(entry_id, vars, place=place)
     payload = adapter.render(doc)
     return ir.Rendered(
         doc.entry, doc.place, payload.body, payload.text, doc.vars, payload.omitted, _sealed=_SEAL
     )
+
+
+async def post_untracked(
+    adapter: Adapter,
+    target: Target,
+    entry_id: str,
+    vars: Mapping[str, str],
+    *,
+    part: Part,
+    place: ir.Place | None = None,
+) -> Posted:
+    """Post an entry that belongs to no turn: no lease fences it, and its metadata marks
+    it as the app's like every other post, with no run and no turn."""
+    payload = render(adapter, entry_id, vars, place=place)
+    metadata = {"type": POST_TYPE, "run_id": "", "turn_id": "", "part": part}
+    return await adapter.post(target, payload, metadata=metadata)
 
 
 def preview(
