@@ -2406,7 +2406,7 @@ person index with the org and one spelling in its condition: one probe per index
 (`each_spelling` in `server/core/pg_registry.py`), each in a subquery the planner cannot
 join to the org's rows. The released spellings' index has no org, so the grant map reads
 those rows in every org, then keeps the org's; its check of who else holds a person's
-verified alias reads the org's accounts, and runs only for a person with one. The widening
+verified alias probes the org's handles and emails once for each alias. The widening
 starts from the person's grants, so no plan of it reads the org either. Each index keys an
 email by its first 128 characters (`loom.email_key`), which fit an index entry beside the
 longest org name a cell holds (`cell.ORG_MAX_BYTES`, 2,048 bytes), and each read compares
@@ -2418,10 +2418,14 @@ Postgres refuses its write and stops the boot copy on it. The indexes: `contact_
 deactivation, which name no org; `owner_email` and `contact_email` folded within an org, on
 the expression the reads compare (`folded`: ASCII letters folded alone, as ClickHouse's
 `lower()` does), each read keeping its exact match beside the folded key where
-ClickHouse-only matches exactly (`exactly`); and a GIN index over the released spellings of
-the rows that keep one. Erasure deletes the org's replay answers in Postgres `idempotency`
-(its `idempotency_revisions` rows cascading) and sets the org's `idempotency_fences` row, as
-`server/erasure/store/steps_pg.py` does today: by org, since the table has no user column.
+ClickHouse-only matches exactly (`exactly`); `owner_email` and `contact_email` within an org
+in the form the grant map compares with an alias, ASCII letters folded and the Kelvin sign
+read as the `k` that `str.lower()` lowers it to, for its check of who else holds the alias
+(`schemas/pg_migrations/177_namespaces_address_indexes.sql`); and a GIN index over the
+released spellings of the rows that keep one. Erasure deletes the org's replay answers in
+Postgres `idempotency` (its `idempotency_revisions` rows cascading) and sets the org's
+`idempotency_fences` row, as `server/erasure/store/steps_pg.py` does today: by org, since
+the table has no user column.
 
 ## Waves
 
