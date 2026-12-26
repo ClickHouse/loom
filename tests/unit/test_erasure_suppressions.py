@@ -21,7 +21,9 @@ from server.auth import context as auth_context
 from server.auth import sharing
 from server.auth.jwt import AuthInfo
 from server.core import ch as ch_core
+from server.core import label_scope
 from server.core.errors import NotFoundError, ValidationError
+from server.core.label_scope import LabelScope
 from server.erasure.api.models_speaker import (
     ErasureSuppressionsListInput,
     ErasureSuppressionsRemoveInput,
@@ -552,9 +554,6 @@ async def test_a_document_the_label_condition_hides_counts_as_one_not_stored(
     not hold answers as an address that holds nothing, as Check a link answers it: the
     count confirms no document the caller cannot read. Once the caller holds the removal,
     the document is stored."""
-    from server.core import label_scope
-    from server.core.label_scope import LabelScope
-
     removal = "vault#1:everyone"
     unheld = {NS: (removal,)}
 
