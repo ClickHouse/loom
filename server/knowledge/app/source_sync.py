@@ -97,8 +97,9 @@ and a namespace whose calls are held are left for a later pass. A document whose
 extraction fails waits like a file: it is tried again for `failures.GIVE_UP_PASSES`
 passes on the same revision, then left until it is written again. One whose decisions'
 label can be neither stored nor read yet (a live build that does not keep its removals,
-or label state that cannot be read) stops the source's turn and waits with no try
-counted. Its model reads stop shortly before the pass's deadline (a try, nothing
+or label state that cannot be read) waits with no try counted, and stops the source's
+turn when it carries no label of its own, as every document of its namespace waits with
+it then. Its model reads stop shortly before the pass's deadline (a try, nothing
 written; one that had a whole pass's read time is given up on at once). Each decision's
 writes run whole with their audit row, and the run stops writing before the next one
 once the pass is stopped or the source's lease is lost.
@@ -5557,8 +5558,8 @@ async def _extract_one(
     mined: _Mined,
     may_write: Callable[[], bool],
 ) -> bool:
-    """Mine one document; False when a hold, a label wait, a lost lease or mining turned
-    off stops the source's turn."""
+    """Mine one document; False when a hold, a label wait of its namespace, a lost lease or
+    mining turned off stops the source's turn."""
     uri, revision = doc["source_uri"], _mined_revision(doc)
     if not mines(await require_current(src)):
         return False  # turned off since the pass read the source: no later document
@@ -5579,10 +5580,10 @@ async def _extract_one(
         return False
     if report.label_wait is not None:
         # A wait, not a try: the label its decisions take can be neither stored nor read
-        # yet, for a reason of the fleet or the org that holds for the source's other
-        # documents too, so the document stays unmined and the source's turn stops.
+        # yet, so the document stays unmined. The source's turn stops unless the wait is
+        # of the document's own label: one of its namespace holds for every document.
         mined.deferred = f"label:{report.label_wait.extra.get('reason', '')}"
-        return False
+        return report.label_wait_own
     if report.held is not None or report.write_stopped:
         # A wait, not a try: the document stays unmined, what it wrote stays, and the
         # counts of the last turn that tried one stand.

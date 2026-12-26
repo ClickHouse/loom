@@ -26,7 +26,7 @@ import functools
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Final
+from typing import Final, NamedTuple
 
 import pytest
 
@@ -102,14 +102,26 @@ CENSUS_LEG_RULES: Final[Mapping[DerivationRule, frozenset[LegRule]]] = {
 }
 
 
+class _Call(NamedTuple):
+    """A call in a server function, as a walk reads it: where it starts, the name it calls
+    (`f`, or the `f` of `m.f`), the name it is called on (`m`; '' for `f()`, None for any
+    other receiver) and whether it is a dry run (`_dry_run`)."""
+
+    at: Position
+    name: str
+    receiver: str | None
+    dry_run: bool
+
+
 @dataclass(frozen=True, slots=True)
 class _Module:
-    """One server module: its file, its top-level functions, each name an import anywhere
-    in it binds (to the module and the name it holds there, None for a module bound
-    itself), and where each function first inserts into a content table."""
+    """One server module: its file, the calls of each top-level function in the order
+    they run, each name an import anywhere in it binds (to the module and the name it
+    holds there, None for a module bound itself), and where each function first inserts
+    into a content table. Its syntax tree is not kept."""
 
     rel: str
-    functions: Mapping[str, ast.FunctionDef | ast.AsyncFunctionDef]
+    functions: Mapping[str, tuple[_Call, ...]]
     imports: Mapping[str, tuple[str, str | None]]
     inserts: Mapping[str, Position]
 
@@ -184,6 +196,7 @@ class CallGraph:
     def __init__(self, root: Path) -> None:
         self.root = root
         self._modules: dict[str, _Module | None] = {}
+        self._calls: dict[Fn, tuple[tuple[_Call, Fn | None], ...]] = {}
 
     def module(self, name: str) -> _Module | None:
         if name not in self._modules:
@@ -200,17 +213,22 @@ class CallGraph:
             if not path.is_file():
                 return None
         rel = str(path.relative_to(self.root))
-        tree = ast.parse(path.read_text())
+        source = path.read_text()
+        tree = ast.parse(source)
         package = name if path.name == "__init__.py" else name.rpartition(".")[0]
         imports: dict[str, tuple[str, str | None]] = {}
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom):
-                source = _absolute(package, node.module, node.level)
-                imports.update({a.asname or a.name: (source, a.name) for a in node.names})
+                held = _absolute(package, node.module, node.level)
+                imports.update({a.asname or a.name: (held, a.name) for a in node.names})
             elif isinstance(node, ast.Import):
                 imports.update({a.asname: (a.name, None) for a in node.names if a.asname})
+        # A module that never names `dry_run` makes no dry run.
+        dry_runs = "dry_run" in source
         functions = {
-            n.name: n for n in tree.body if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)
+            n.name: _calls_of(n, dry_runs)
+            for n in tree.body
+            if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)
         }
         return _Module(rel, functions, imports, _inserts(tree, rel))
 
@@ -225,22 +243,43 @@ class CallGraph:
         source, held = m.imports.get(name, ("", None))
         return self.function(source, held, hops - 1) if held and hops else None
 
-    def callee(self, module: str, call: ast.Call) -> Fn | None:
+    def callee(self, module: str, call: _Call) -> Fn | None:
         """The server function `call`, made in `module`, names; None for another call."""
-        func = call.func
-        if isinstance(func, ast.Name):
-            return self.function(module, func.id)
-        if not (isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name)):
+        if call.receiver == "":
+            return self.function(module, call.name)
+        if call.receiver is None:
             return None
         m = self.module(module)
-        source, held = m.imports.get(func.value.id, ("", None)) if m else ("", None)
+        source, held = m.imports.get(call.receiver, ("", None)) if m else ("", None)
         target = f"{source}.{held}" if held else source
-        return self.function(target, func.attr) if self.module(target) else None
+        return self.function(target, call.name) if self.module(target) else None
+
+    def calls(self, fn: Fn) -> tuple[tuple[_Call, Fn | None], ...]:
+        """The calls in `fn`, a function of a server module, in the order they run, each
+        with the server function it names (`callee`): resolved once, as every walk enters
+        the same functions."""
+        if fn not in self._calls:
+            module = self.module(fn[0])
+            assert module is not None
+            self._calls[fn] = tuple((c, self.callee(fn[0], c)) for c in module.functions[fn[1]])
+        return self._calls[fn]
 
 
-def _name(call: ast.Call) -> str:
-    func = call.func
-    return func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
+def _calls_of(fn: ast.FunctionDef | ast.AsyncFunctionDef, dry_runs: bool) -> tuple[_Call, ...]:
+    """The calls in `fn`, nested functions included, in the order they run; `dry_runs`:
+    whether its module names `dry_run`, without which no call is a dry run."""
+    calls = (_call(n, dry_runs) for n in ast.walk(fn) if isinstance(n, ast.Call))
+    return tuple(sorted(calls, key=lambda c: c.at))
+
+
+def _call(node: ast.Call, dry_runs: bool) -> _Call:
+    func = node.func
+    at, dry = (node.lineno, node.col_offset), dry_runs and _dry_run(node)
+    if isinstance(func, ast.Name):
+        return _Call(at, func.id, "", dry)
+    if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+        return _Call(at, func.attr, func.value.id, dry)
+    return _Call(at, getattr(func, "attr", ""), None, dry)
 
 
 def _dry_run(call: ast.Call) -> bool:
@@ -291,18 +330,16 @@ def walk(graph: CallGraph, start: Fn, marks: Collection[Fn], depth: int = DEPTH)
         module = graph.module(fn[0])
         assert module is not None
         insert = module.inserts.get(fn[1])
-        calls = [n for n in ast.walk(module.functions[fn[1]]) if isinstance(n, ast.Call)]
-        for call in sorted(calls, key=lambda c: (c.lineno, c.col_offset)):
-            if insert is not None and (call.lineno, call.col_offset) > insert:
+        for call, target in graph.calls(fn):
+            if insert is not None and call.at > insert:
                 out.inserts.append(((module.rel, fn[1]), marked))
                 insert = None
-            target = graph.callee(fn[0], call)
             if target is not None:
                 out.first.setdefault(target, len(out.first))
             if target in marks:
                 marked = True
-            elif target in WRITES or (target is None and _name(call) in _WRITE_NAMES):
-                if not _dry_run(call):
+            elif target in WRITES or (target is None and call.name in _WRITE_NAMES):
+                if not call.dry_run:
                     out.inserts.append(((module.rel, fn[1]), marked))
             elif target is not None and depth - 1 > out.depth.get(target, -1):
                 marked = visit(target, depth - 1, marked)

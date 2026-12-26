@@ -51,7 +51,7 @@ from server.memory.app.decisions import parse_record_json
 from server.memory.app.past_time_records import query_at
 from server.memory.app.read_coverage import present_read_coverage
 from server.memory.domain import record_constraints
-from server.memory.domain.labels import Pair
+from server.memory.domain.labels import Pair, labelled, row_label
 from server.memory.domain.provenance import fenced_class, source_class_for, strictest_of
 from server.memory.domain.record_kinds import (
     ASSESSED_FIELDS,
@@ -516,6 +516,7 @@ def _fold_onto_active_record(
     record_id: str,
     version: int,
     now: datetime,
+    removals: Sequence[str] = (),
 ) -> _RecordFold:
     """Field-level fold onto `prior_row`, the active record for this key: an empty incoming
     field keeps the survivor's value, spelling variants are agreement, lists union, and a
@@ -523,7 +524,9 @@ def _fold_onto_active_record(
     of a kind (decision, requirement, hypothesis, experiment) keeps nothing of the
     survivor, which for a requirement, hypothesis or experiment is its own writer's
     record. A record that keeps a value of the survivor, and each conflict row, which
-    quotes both, take the strictest of the two records' classes."""
+    quotes both, take the strictest of the two records' classes. A conflict row has no
+    label columns and is read namespace-wide (`memory.record.conflicts`), so a fold where
+    either record carries a label, `removals` for the incoming one, records none."""
     own = _record_class(input)
     if prior_row is None:
         return _RecordFold(record_json, {}, "", [], [], source_class=own, fold_class=own)
@@ -540,6 +543,7 @@ def _fold_onto_active_record(
     result = combine(prior_json, record_json)
     # Text from both records: the strictest of the two classes (`strictest_of`).
     both = strictest_of(own, prior_row.source_class)
+    quoted = not removals and not labelled(row_label(prior_row)) and not prior_row.label_set_id
     conflict_rows = [
         {
             "org": input.org,
@@ -560,6 +564,7 @@ def _fold_onto_active_record(
             "source_class": both,
         }
         for c in result.changed
+        if quoted
     ]
     kept = result.filled_from_prior or result.unioned
     return _RecordFold(
@@ -721,16 +726,18 @@ async def write_record(
     for a requirement, hypothesis or experiment), any field the schema holds. A hypothesis
     record that names no stated field keeps its writer's stated status. `removals`: those
     its writer's row at the key carries (`reach_removed`), stored on the record and its
-    field rows, so a read that leaves the row out leaves the record out too.
+    field rows, so a read that leaves the row out leaves the record out too; such a record
+    writes no conflict row, which every reader of the namespace reads.
 
     Under Postgres the write is one transaction on the key's head (`_write_in_postgres`),
     and both flags apply there alone. A Postgres head holds no label column: its reads
-    judge a record by its writer's row (`pg_records`), so `removals` applies to ClickHouse
-    alone. `retire_unless_live` retires the record in that transaction when its writer has
-    no live row of the kind at the key, which the output's `_retired` says; the decision
-    and kind record ops set it, since they write the record after their row. A send that
-    fails after the commit raises PublicationPending, unless `raise_pending` is False: then
-    the write answers its record and the publish loop sends the job. On ClickHouse a write
+    judge a record by its writer's row (`pg_records`), so `removals` is stored on
+    ClickHouse alone, and leaves out the conflict rows in both modes.
+    `retire_unless_live` retires the record in that transaction when its writer has no
+    live row of the kind at the key, which the output's `_retired` says; the decision and
+    kind record ops set it, since they write the record after their row. A send that fails
+    after the commit raises PublicationPending, unless `raise_pending` is False: then the
+    write answers its record and the publish loop sends the job. On ClickHouse a write
     that sends `if_record_version` holds the key's record lock from its read of the active
     record to its insert, so two writers that sent the same version cannot both pass the
     check."""
@@ -756,6 +763,7 @@ async def write_record(
             key_source=key_source,
             retire_unless_live=retire_unless_live,
             raise_pending=raise_pending,
+            removals=removals,
         )
         return await _linked(out, finding)
     write = functools.partial(
@@ -814,7 +822,14 @@ async def _write_in_clickhouse(
 
     record_json = _record_json(input)
     fold = _fold_onto_active_record(
-        input, memory_key, prior, record_json, record_id=record_id, version=version, now=now
+        input,
+        memory_key,
+        prior,
+        record_json,
+        record_id=record_id,
+        version=version,
+        now=now,
+        removals=removals,
     )
     record_json = fold.record_json
     # Supersede prior active state for this logical key before inserting: every
@@ -972,6 +987,7 @@ async def _write_in_postgres(
     key_source: Literal["caller", "identity", "anonymous"],
     retire_unless_live: bool,
     raise_pending: bool,
+    removals: Sequence[str],
 ) -> MemoryRecordWriteOutput:
     """The record write under Postgres. A keyed record is one transaction under the key's
     record lock (`pg_records.write`): the head it replaces read (its writer's own, for a
@@ -1017,6 +1033,7 @@ async def _write_in_postgres(
             record_id=record_id,
             version=version,
             now=now,
+            removals=removals,
         )
         rows = _record_field_rows(given, field_map, record_id=record_id, version=version, now=now)
         if prior is not None and fold.filled_fields:

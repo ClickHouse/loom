@@ -1270,7 +1270,10 @@ that names the function the leg enters at and how its rows are labelled:
   labelled from the document's served row into the namespace the decisions go to. A
   decision whose label drops namespaces stores the removals on its row, after their
   removal entries, and on its record and the record's field rows, which a read then
-  leaves out as it leaves out the row. Under the Postgres memory authority a record head
+  leaves out as it leaves out the row. A record write that carries a label, or folds over
+  a record that does, writes no conflict row: `loom.memory_record_conflicts` has no label
+  columns, and `memory.record.conflicts` serves it to every viewer of the namespace.
+  Under the Postgres memory authority a record head
   holds no label column: a live record read judges a record by its writer's row
   (`pg_records`), and the record history served from ClickHouse carries no removals yet.
   A decision the document still states is revised, the next time the document is mined,
@@ -1284,8 +1287,12 @@ that names the function the leg enters at and how its rows are labelled:
   (`derivation_pending`) stops the run too, as a wait (`ExtractReport.label_wait`), and
   so do removals until every live build keeps them on a decision's record
   (`decision_gates.removals_ready`, migration 457 with no statement): an older build's
-  rewrite of the decision would write its record without them. The source sync then stops the source's
-  turn, tries the document again on a later pass and counts no failed try.
+  rewrite of the decision would write its record without them. The run's error names the
+  reason and what it waits for. The source sync counts no failed try for a wait and tries
+  the document again on a later pass. A document that carries no label of its own takes
+  the label its namespace gives every document, so its wait holds for the source's other
+  documents too and stops the source's turn; the wait of a document that carries its own
+  label (`ExtractReport.label_wait_own`) leaves the turn to go on.
 - `carries`: the rows carry the label columns of the rows they were built from
   (`labels.removals_of`, `labels.joined`).
 - `skips_shadow`: the leg leaves out every shadow row and every row that carries removals

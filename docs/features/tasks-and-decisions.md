@@ -1177,7 +1177,8 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
   document's own label does, or the document is outside the namespace the rows go to and not every reader there reads
   its namespace), nothing is mined and the run exits 1 before any model call, since a decision is stored only where
   every reader of its namespace may read it. Nor is a document of an access mirror mined. A decision that would carry
-  removals also waits, the run exiting 1 before any model call, until every live build keeps them on its record.
+  removals also waits until every live build keeps them on its record: the run exits 1 before any model call and says
+  what it waits for.
 
 - **Windows**: the document's live chunks for the current embedding model, grouped by section, at most `--window-chars`
   per call (default `LOOM_MEMORY_DECISION_EXTRACT_WINDOW_CHARS`, 24,000): a document that fits is read whole, so a

@@ -138,7 +138,7 @@ from server.memory.domain.decision_schema import CONSTRAINT_TAG, PROPOSED_TAG, S
 from server.memory.domain.decision_statement import alternatives, collapse_ws, memory_value
 from server.memory.domain.delete_marks import DELETE_VERSION_TRACE
 from server.memory.domain.files import detect_value_files, normalize_files
-from server.memory.domain.labels import LabelSet
+from server.memory.domain.labels import LabelSet, labelled, row_label
 from server.memory.domain.lineage import (
     EXTRACTOR_AGENT,
     CheckFlag,
@@ -320,6 +320,9 @@ class ExtractReport:
     # nothing; a caller that retries waits for it, as for a hold, rather than count a
     # failed try.
     label_wait: LoomServerError | None = None
+    # Whether the wait may be this document's alone: its own label carries an entry or a
+    # removal. One that carries none waits with every document of its namespace.
+    label_wait_own: bool = False
 
     def reads_stopped(self) -> bool:
         return self.held is not None or self.out_of_time
@@ -691,7 +694,7 @@ async def extract_document(
             return report
         label = await _label(org, t, head)
         if isinstance(label, _Unlabelled):
-            report.error, report.label_wait = label
+            report.error, report.label_wait, report.label_wait_own = label
             return report
         chunks = await document_chunks(org, namespace, source_uri)
         if not chunks:
@@ -755,11 +758,23 @@ async def extract_document(
 
 
 class _Unlabelled(NamedTuple):
-    """Why a document's decisions are not mined (`ExtractReport.error`), and the 503 a
-    caller waits out rather than count a failed try (`ExtractReport.label_wait`)."""
+    """Why a document's decisions are not mined (`ExtractReport.error`); the 503 a caller
+    waits out rather than count a failed try (`ExtractReport.label_wait`), and whether
+    that wait is the document's own (`ExtractReport.label_wait_own`)."""
 
     error: str
     wait: LoomServerError | None = None
+    own: bool = False
+
+
+# What a label that cannot be stored or read yet waits for, by the reason its 503 names.
+_LABEL_WAITS: Final[dict[str, str]] = {
+    "rollout_incomplete": (
+        "a live build does not store this label or keep it on a decision's record; "
+        "run it again once every build runs this version"
+    ),
+    "derivation_pending": "the label state could not be read; run it again shortly",
+}
 
 
 async def _label(org: str, t: Target, head: labels.SourceRef) -> LabelSet | _Unlabelled | None:
@@ -768,22 +783,36 @@ async def _label(org: str, t: Target, head: labels.SourceRef) -> LabelSet | _Unl
     namespace, None when it drops none; else why nothing is mined. A label that names a
     namespace is refused, since a decision's record is kept only in the namespace itself,
     never in its derived shadow, and so is one that cannot be computed. One that cannot be
-    stored or read yet (503) is a wait, and so are removals until every live build keeps
-    them on a decision's record (`decision_gates.removals_ready`): an older build's rewrite
-    of the decision writes its record without them."""
+    stored or read yet (503) is a wait (`_label_wait`), and so are removals until every
+    live build keeps them on a decision's record (`decision_gates.removals_ready`): an
+    older build's rewrite of the decision writes its record without them."""
     try:
         label = await labels.derive_label(org, t.rows_namespace, (head,))
-        if label.stored_apart:
-            return _Unlabelled(
-                f"its decisions would be labelled {', '.join(label.names)}, and a decision "
-                "is recorded only where every reader of its namespace may read it: not mined"
-            )
-        if label.reach_removed and not await decision_gates.removals_ready():
-            raise machines.rollout_refusal()
     except LoomServerError as e:
-        wait = e if e.status_code == 503 else None
-        return _Unlabelled(f"could not label its decisions: {_refusal(e)}", wait)
-    return label if label.reach_removed else None
+        if e.status_code == 503:
+            return _label_wait(e, head)
+        return _Unlabelled(f"could not label its decisions: {_refusal(e)}")
+    if label.stored_apart:
+        return _Unlabelled(
+            f"its decisions would be labelled {', '.join(label.names)}, and a decision "
+            "is recorded only where every reader of its namespace may read it: not mined"
+        )
+    if not label.reach_removed:
+        return None
+    if not await decision_gates.removals_ready():
+        return _label_wait(machines.rollout_refusal(), head)
+    return label
+
+
+def _label_wait(e: LoomServerError, head: labels.SourceRef) -> _Unlabelled:
+    """The wait of a document whose label cannot be stored or read yet (`e`), saying what
+    it waits for. It is the document's own when the document carries a label of its own:
+    one that carries none takes the label its namespace gives every document, so every
+    document of the namespace waits with it."""
+    reason = str(e.extra.get("reason") or _code(e))
+    waits_for = _LABEL_WAITS.get(reason, _refusal(e))
+    own = labelled(row_label(head))
+    return _Unlabelled(f"could not label its decisions yet ({reason}): {waits_for}", e, own)
 
 
 async def extract_source(

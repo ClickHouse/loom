@@ -2953,8 +2953,9 @@ def test_a_document_whose_decisions_label_waits_counts_no_try(world: _World) -> 
     """Fails when a document whose decisions' label can be neither stored nor read yet (a
     live build that does not keep its removals) counts a failed try, past whose passes the
     revision would be settled unmined until the document is written again; or when the
-    source's turn goes on to its other documents, which wait for the same fleet or org and
-    would each take a document of the pass's budget."""
+    source's turn goes on past a wait of its namespace (the document carries no label of
+    its own) to its other documents, which would each wait too and take a document of the
+    pass's budget."""
     from server.auth import machines
     from server.memory.app.decision_extract import ExtractReport
 
@@ -2976,6 +2977,29 @@ def test_a_document_whose_decisions_label_waits_counts_no_try(world: _World) -> 
     world.mine_answer = None
     asyncio.run(source_sync.run_sync())
     assert _detail(world)["pending_extract"] == 0
+
+
+@pytest.mark.usefixtures("mined")
+def test_a_wait_of_a_documents_own_label_leaves_the_source_to_mine_the_rest(
+    world: _World,
+) -> None:
+    """Fails when a document whose own label waits for the rollout stops its source's turn:
+    the source's documents that carry no such label would wait behind it until every
+    build runs the version."""
+    from server.auth import machines
+    from server.memory.app.decision_extract import ExtractReport
+
+    wait = machines.rollout_refusal()
+    error = "could not label its decisions yet"
+    own = ExtractReport(DOC1, False, error=error, label_wait=wait, label_wait_own=True)
+    world.mine_answer = lambda uri: own if uri == DOC1 else None
+    _two_docs(world)
+    result = asyncio.run(source_sync.run_sync())
+    assert [uri for uri, _, _ in world.mined] == [DOC1, DOC2]
+    assert (result.failed, result.extract_deferred) == (0, 1)
+    detail = _detail(world)
+    assert (detail["pending_extract"], detail["extract_waits"]) == (1, {})
+    assert detail["extract_error"] == "label:rollout_incomplete"
 
 
 @pytest.mark.usefixtures("mined")

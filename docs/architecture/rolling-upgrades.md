@@ -22302,13 +22302,15 @@ in ClickHouse as before.
      (`decision_gates.removals_ready`), N's miner answers a document whose decisions would
      carry removals with 503 `OVERLOADED`, reason `rollout_incomplete`, before any chunk
      read or model call (`ExtractReport.label_wait`): `loom decisions extract` exits 1,
-     and the source sync stops the source's turn, counts no try and tries the document
-     again on a later pass. A document whose decisions carry no removal is mined as
-     before. **Rollback**: below the migration the rows and records N wrote stay, and N-1
-     reads them by their label columns; N-1's rewrite of such a decision writes the new
-     record version without the removals. `tests/unit/test_decision_gates.py` checks the
-     gate and ties the constant to the file, and `tests/unit/test_decision_extract.py`
-     checks that the miner waits for it; the mixed-version gate does not check this rule.
+     and the source sync counts no try and tries the document again on a later pass. It
+     stops the source's turn at a document that carries no label of its own, since every
+     document of its namespace waits with it. A document whose decisions carry no removal
+     is mined as before. **Rollback**: below the migration the rows and records N wrote
+     stay, and N-1 reads them by their label columns; N-1's rewrite of such a decision
+     writes the new record version without the removals.
+     `tests/unit/test_decision_gates.py` checks the gate and ties the constant to the
+     file, and `tests/unit/test_decision_extract.py` checks that the miner waits for it;
+     the mixed-version gate does not check this rule.
 
 ## What checks them
 
