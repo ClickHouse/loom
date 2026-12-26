@@ -484,6 +484,8 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.symbols_fuzzy(ORG, NS, "quo")
     await repo.symbols_fuzzy(ORG, NS, "quo", vote_only=True)
     await repo.symbols_by_ids(ORG, NS, ["s1"])
+    # The Go lane's read of the rows its name table holds the keys of
+    await repo.symbols_by_keys(ORG, NS, [("m::f", "s1")])
     # The commit refresh's reached set, path-only
     await repo.symbol_paths_by_ids(ORG, NS, ["s1"])
     await repo.paths_under_prefix(ORG, NS, MODEL, "src/")

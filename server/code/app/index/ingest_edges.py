@@ -618,7 +618,7 @@ async def _go_lane_context(
     if pf.lang != "go":
         return None
     from server.code.domain.extract.go_implementors import (
-        candidate_method_ids,
+        candidate_method_keys,
         go_clauses_of,
         implementor_type_names,
         struct_embeds,
@@ -644,9 +644,9 @@ async def _go_lane_context(
             await repo.name_candidates(org, ns, type_names[:400]),
             "go",
         )
-    wanted_ids = candidate_method_ids(pf, name_table)
-    if wanted_ids:
-        rows = await repo.symbols_by_ids(org, ns, wanted_ids[:2000])
+    wanted = candidate_method_keys(pf, name_table)
+    if wanted:
+        rows = await repo.symbols_by_keys(org, ns, wanted[:500])  # one statement's keys
         lane_context["go_method_sigs"] = {
             str(r["symbol_id"]): str(r.get("signature") or "") for r in rows
         }
