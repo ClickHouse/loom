@@ -21848,22 +21848,26 @@ in ClickHouse as before.
      the same span on both builds. Without a `value`, N keeps the row's stored `value`,
      `value_json` and `content_sha256`, and N-1 stores the value as served and its hash,
      which has no null member and no empty object member, so the two rows read the same
-     and can hold another text. Otherwise the row is the same unless the conflict verdict
-     differs as above. A keyed retry does not cross the builds. The idempotency row keys
-     the validated input, and N's input holds the three fields with their defaults while
-     N-1's does not. So a call sent to N-1 and sent again to N under the same
-     `Idempotency-Key` (or `_idempotency_key`) is refused with `IDEMPOTENT_CONFLICT` while
-     the first call's row lives, even when it sends none of the fields: HTTP answers 409,
-     and MCP sets `isError` with the code in `structuredContent`. A caller cannot choose
-     the replica that serves a call. After an answer that names a field in `ignored_args`,
-     or a replay with no `span`, it reads the row again and sends a fresh update under a
-     new key, with `char_limit` again where the row has a cap to keep, and repeats that
-     until a replica of N serves it. Each update a build serves writes a version, on
-     either op. N's search document takes the version row's expiry, so `revive` clears
-     both; N-1's keeps the row's earlier expiry, so a memory N-1 revives stays out of
-     search until a later update N serves. After a rollback N-1 ignores the fields again;
-     versions N wrote keep their span and read as any version with that span.
-     `tests/unit/test_update_validity.py`, `tests/unit/test_memory_update_by_key.py`,
+     and can hold another text. N also takes the stored hash in `if_match_sha256`, which a
+     committed replay of such an update answers; N-1 compares the served hash alone and
+     refuses the stored one with 409 `PRECONDITION_FAILED`, whose `current_sha256` the
+     caller can retry with (empty for a `high` row). Otherwise the row is the same unless
+     the conflict verdict differs as above. A keyed retry does not cross the builds. The
+     idempotency row keys the validated input, and N's input holds the three fields with
+     their defaults while N-1's does not. So a call sent to N-1 and sent again to N under
+     the same `Idempotency-Key` (or `_idempotency_key`) is refused with
+     `IDEMPOTENT_CONFLICT` while the first call's row lives, even when it sends none of
+     the fields: HTTP answers 409, and MCP sets `isError` with the code in
+     `structuredContent`. A caller cannot choose the replica that serves a call. After an
+     answer that names a field in `ignored_args`, or a replay with no `span`, it reads the
+     row again and sends a fresh update under a new key, with `char_limit` again where the
+     row has a cap to keep, and repeats that until a replica of N serves it. Each update a
+     build serves writes a version, on either op. N's search document takes the version
+     row's expiry, so `revive` clears both; N-1's keeps the row's earlier expiry, so a
+     memory N-1 revives stays out of search until a later update N serves. After a
+     rollback N-1 ignores the fields again; versions N wrote keep their span and read as
+     any version with that span. `tests/unit/test_update_validity.py`,
+     `tests/unit/test_memory_update_by_key.py`,
      `tests/unit/test_memory_update_conflict.py` and
      `tests/integration/test_substitution_valid_time.py` check N's side; the mixed-version
      gate does not check this rule.

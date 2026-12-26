@@ -787,7 +787,7 @@ def test_roster_sizes_derive_from_the_registry():
 # of `vocabulary` and `private_notes` among `loom_context_pack`'s `only_sections`, the
 # 99 of memory.set's `stage` and `only_for` with the sentence that names them: how an agent
 # saves an idea or a one-off without making it a rule, and the 77 of its `private`: how an
-# agent keeps a person's own note out of the team's memory, and what tells it that did not.
+# agent keeps a person's own note out of the team's memory, and what tells it that it did not.
 # Then the 104 of memory.update's `valid_at`, `valid_to` and `clear_valid_to` and the sentence on
 # ending a fact.
 CODING_CEILING_END = 10_786
