@@ -914,7 +914,13 @@ async def _commit(
                 done=input.done,
                 now=now,
             )
-        with notices.recorded(src, after):
+        # A status only a person ends starts no turn, so no later commit would send a
+        # notice the spacing held back.
+        with notices.recorded(
+            src,
+            after,
+            waits_for_person=schedule.needs_person(schedule.turn_state(after), src.version),
+        ):
             await store.write_state(
                 src.org,
                 src.namespace,

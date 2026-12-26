@@ -3943,8 +3943,11 @@ sends none: a namespace's webhook must not learn of a source its readers do not 
 - **The window.** `sent` maps each transition (`ok>failed`) to when it was last sent. A
   transition sent within `source_probe_interval_seconds` is not sent again and leaves the
   record as it was, so a flapping source sends at most one notice of each direction per
-  interval, and the first write after it catches up. Entries older than the interval are
-  dropped at every write.
+  interval, and the first write after it catches up. A worker source's commit into a
+  status that starts no turn until a person acts (`source_worker_schedule.needs_person`:
+  `needs_reconnect`, `blocked` or `revoked`, with no request waiting) is sent within the
+  interval too: no write follows it to catch up, and only the person's act ends it, so
+  it cannot flap. Entries older than the interval are dropped at every write.
 - **The event.** Its id is the first 32 hex characters of the SHA-256 of the webhook id,
   the event type, the source id, both states and the transition's time: a write path that
   announces the same transition again keeps the id, and each webhook has its own. The

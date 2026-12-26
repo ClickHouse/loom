@@ -10,7 +10,9 @@ it describes, so each write compares with it and not with the previous status: a
 that changed a status without a notice is caught up by the next write that sends one. A
 transition sent within the spacing is not sent again, which holds a flapping source to
 one notice each way per spacing; its state is left as it was, so the first write after
-the spacing catches up.
+the spacing catches up. A move into a state that starts no turn until a person acts is
+sent within the spacing too: no write follows it to catch it up, and only the person's
+act can end it, so it cannot flap.
 """
 
 from __future__ import annotations
@@ -51,13 +53,16 @@ def notice_state(detail: dict[str, Any]) -> str | None:
     return status
 
 
-def noted(after: dict[str, Any], now: datetime, interval_s: int) -> Notice | None:
+def noted(
+    after: dict[str, Any], now: datetime, interval_s: int, *, waits_for_person: bool = False
+) -> Notice | None:
     """The notice the write of `after` sends, recorded in `after`: its notice state
     against the one `after["notified"]` holds ("ok" with none, so a source starts ok).
     None, the record left as it was, when the state is one this build does not know,
-    when they match, or when the same transition was sent within `interval_s` of `now`.
-    The record's `sent` keeps only the transitions sent within `interval_s`, on every
-    call with a known state."""
+    when they match, or when the same transition was sent within `interval_s` of `now`
+    and `after` does not wait for a person (`waits_for_person`: no turn starts until a
+    person acts). The record's `sent` keeps only the transitions sent within
+    `interval_s`, on every call with a known state."""
     state = notice_state(after)
     if state is None:
         return None
@@ -70,7 +75,7 @@ def noted(after: dict[str, Any], now: datetime, interval_s: int) -> Notice | Non
         # A new record, never the stored one: `after` may be a shallow copy that shares it.
         after[NOTIFIED] = {**record, "sent": sent}
     transition = f"{previous}>{state}"
-    if state == previous or transition in sent:
+    if state == previous or (transition in sent and not waits_for_person):
         return None
     at = iso_utc_ms(now)
     after[NOTIFIED] = {"state": state, "at": at, "sent": {**sent, transition: at}}

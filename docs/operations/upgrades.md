@@ -2158,6 +2158,12 @@ A build without the `query_log` column drafts from every stored query-history
 registration, a source registered for schema checks only included. Before a rollback to
 it, remove those registrations with `knowledge.query_history.remove`; `.list` names
 them with `query_log` false (rule 136).
+Before rolling back to a build without source state notices, register each webhook that
+names `source.state_changed` again with the memory events alone, and wait until
+`webhook.deliveries` with `status: pending` lists no `source.state_changed` row: the
+previous build's `webhook.list` cannot answer a webhook that names the type, and its
+delivery worker would post a pending source event in a memory event's body
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 22).
 After a rollback to a build without copy rules, the stored rules stay and nothing reads
 them. A namespace erasure the previous build runs leaves the rules stored in that
 namespace or reading from it: namespace names, conditions and the owner's subject, no

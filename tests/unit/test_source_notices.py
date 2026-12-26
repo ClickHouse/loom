@@ -117,6 +117,20 @@ def test_a_held_back_transition_is_caught_up_by_the_first_write_after_the_spacin
     assert caught is not None and (caught.previous, caught.state) == ("ok", "failed")
 
 
+def test_a_move_into_a_state_that_waits_for_a_person_is_sent_within_the_spacing() -> None:
+    """A state that starts no turn until a person acts has no later write to catch up a
+    notice the spacing held back: its move is sent again, and the record notes it."""
+    detail: dict[str, Any] = {}
+    _write(detail, "needs_reconnect", T0)
+    _write(detail, "ok", T0 + timedelta(seconds=90))
+    again = T0 + timedelta(seconds=120)
+    assert _write(detail, "needs_reconnect", again) is None
+    notice = noted(detail, again, SPACING_S, waits_for_person=True)
+    assert notice == Notice("ok", "needs_reconnect", "2026-12-01T12:02:00.000Z")
+    assert detail[NOTIFIED]["state"] == "needs_reconnect"
+    assert detail[NOTIFIED]["sent"]["ok>needs_reconnect"] == notice.at
+
+
 def test_the_record_keeps_only_the_transitions_sent_within_the_spacing() -> None:
     detail: dict[str, Any] = {}
     _write(detail, "failed", T0)

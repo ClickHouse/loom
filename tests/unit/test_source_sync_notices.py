@@ -24,7 +24,7 @@ from server.knowledge.domain.sources import MIRRORED_ACCESS, NAMESPACE_ACCESS
 from server.knowledge.domain.sync_health import FAILING
 from tests.unit.test_knowledge_sources import NS, ORG, _add, _Store
 from tests.unit.test_knowledge_sources import fake as fake  # the fixture
-from tests.unit.test_source_worker_ops import _claim, _done, _World
+from tests.unit.test_source_worker_ops import _claim, _done, _sync_now, _World
 from tests.unit.test_source_worker_ops import world as world  # the fixture
 
 NAME = "design-decks"
@@ -213,6 +213,28 @@ def test_a_commit_whose_step_after_its_write_fails_still_sends(
     with pytest.raises(RuntimeError):
         _done(_claim().claim, listing="partial", error="reconnect_required")
     assert _states(announced) == [("ok", "needs_reconnect")]
+
+
+def test_a_commit_into_a_status_that_waits_for_a_person_is_sent_within_the_spacing(
+    world: _World, announced: _Announced, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A source that needs a person starts no turn until one acts, so a notice the
+    spacing held back would wait for that act while the receiver reads `ok`: the token
+    that breaks again 120 seconds after the first break is sent at once."""
+    world.assign()
+    monkeypatch.setattr(source_notices, "utc_now", lambda: world.now)
+    _done(_claim().claim, listing="partial", error="reconnect_required")
+    world.tick(90)
+    _sync_now()  # the person reconnects and asks for a turn
+    _done(_claim().claim, listing="partial")
+    world.tick(30)
+    _done(_claim().claim, listing="partial", error="reconnect_required")
+    assert _states(announced) == [
+        ("ok", "needs_reconnect"),
+        ("needs_reconnect", "ok"),
+        ("ok", "needs_reconnect"),
+    ]
+    assert _claim().status == "none"
 
 
 def test_a_rate_limited_commit_sends_nothing(world: _World, announced: _Announced) -> None:

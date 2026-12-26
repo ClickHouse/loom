@@ -1833,6 +1833,9 @@ answers beside its name, and carries the state it left, the one it entered and t
 `actor` of the write that moved it; no name, error text, memory, agent, user or session. A
 source that flaps sends at most one event of each transition within
 `LOOM_SOURCE_PROBE_INTERVAL_SECONDS` (300 by default); its next move after that sends.
+A worker source's move into a status that waits for a person (`needs_reconnect`,
+`blocked`, `revoked`) is sent within that interval too, since no turn runs until the
+person acts.
 Each move is announced at most once: when its outbox row cannot be written, that event is
 lost, and the source's next move sends the next one. A mirrored source, which not every
 reader of the namespace sees, sends none.

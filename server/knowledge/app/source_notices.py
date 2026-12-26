@@ -31,13 +31,21 @@ from server.memory.domain.webhook_events import source_change
 from server.settings import settings
 
 
-def record(src: KnowledgeSource, after: dict[str, Any]) -> Notice | None:
+def record(
+    src: KnowledgeSource, after: dict[str, Any], *, waits_for_person: bool = False
+) -> Notice | None:
     """The notice the write of `after` sends, recorded in `after` itself; None for a
     source not shared with its namespace, and when no notice is due. At most one notice
-    of a transition per `source_probe_interval_seconds`."""
+    of a transition per `source_probe_interval_seconds`, unless `after` starts no turn
+    until a person acts (`waits_for_person`)."""
     if src.access != NAMESPACE_ACCESS:
         return None
-    return noted(after, utc_now(), settings.source_probe_interval_seconds)
+    return noted(
+        after,
+        utc_now(),
+        settings.source_probe_interval_seconds,
+        waits_for_person=waits_for_person,
+    )
 
 
 @dataclass(slots=True)
@@ -47,11 +55,13 @@ class Notices:
     due: list[tuple[KnowledgeSource, Notice]] = field(default_factory=list)
 
     @contextmanager
-    def recorded(self, src: KnowledgeSource, after: dict[str, Any]) -> Iterator[None]:
+    def recorded(
+        self, src: KnowledgeSource, after: dict[str, Any], *, waits_for_person: bool = False
+    ) -> Iterator[None]:
         """Around the write of `after`: record its notice in `after` before it (`record`)
         and mark the notice due once the write returned. A write that raises leaves
         nothing due."""
-        notice = record(src, after)
+        notice = record(src, after, waits_for_person=waits_for_person)
         yield
         if notice is not None:
             self.due.append((src, notice))
