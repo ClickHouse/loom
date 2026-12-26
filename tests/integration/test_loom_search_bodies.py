@@ -25,7 +25,7 @@ from server.memory.domain.cut_mark import SEARCH_QUERY_LARGER_BUDGET_NEXT
 from server.memory.domain.excerpt import EXCERPT_LIMIT
 from server.transport.reply_budget import CLIP_MARKER
 from tests.integration._eventually import eventually, term_leg_joined
-from tests.integration._resources import past_rate_limit, unique_org
+from tests.integration._resources import from_outside, past_rate_limit, unique_org
 
 pytestmark = pytest.mark.asyncio
 
@@ -61,7 +61,8 @@ def _client(base: str, token: str) -> httpx.AsyncClient:
 
 
 async def _call(c: httpx.AsyncClient, op: str, body: dict[str, Any]) -> dict[str, Any]:
-    r = await past_rate_limit(lambda: c.post(f"/v1/{op}", json=body))
+    payload = from_outside(op, body)
+    r = await past_rate_limit(lambda: c.post(f"/v1/{op}", json=payload))
     assert r.status_code == 200, r.text[:500]
     return dict(r.json())
 

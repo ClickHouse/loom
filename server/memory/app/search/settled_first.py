@@ -222,6 +222,29 @@ def beside(window: list[_MemorySearchHit], rows: list[_MemorySearchHit]) -> list
     return [*window[:-filler], *strong, *window[-filler:], *weak]
 
 
+def restore_name_order(ctx: SearchContext, hits: list[_MemorySearchHit]) -> None:
+    """Reinsert names that lost their lift among equally demoted rows.
+    Preserve the order of all other rows and the places held by each tier."""
+    if not ctx.demoted_names:
+        return
+
+    def tier(h: _MemorySearchHit) -> tuple[bool, bool]:
+        return code_change.below_the_floor(h), code_change.marked_down(h)
+
+    for group in {tier(h) for h in hits if id(h) in ctx.demoted_names}:
+        positions = [
+            i for i, h in enumerate(hits) if tag_demoted(ctx.input, h) and tier(h) == group
+        ]
+        names = [hits[i] for i in positions if id(hits[i]) in ctx.demoted_names]
+        names.sort(key=lambda h: h.rank_score)
+        others = [hits[i] for i in reversed(positions) if id(hits[i]) not in ctx.demoted_names]
+        for i in positions:
+            if names and (not others or names[-1].rank_score > others[-1].rank_score):
+                hits[i] = names.pop()
+            else:
+                hits[i] = others.pop()
+
+
 def put_back(
     ctx: SearchContext,
     hits: list[_MemorySearchHit],
@@ -239,6 +262,7 @@ def put_back(
     admitted: set[int] = set()
     if vacancies or named:
         eligible = [h for h in hits if id(h) in taken]
+        restore_name_order(ctx, eligible)
         # Prefer strong, current answers. A demotion lowers a result without
         # excluding it when nothing else can fill a vacant place.
         eligible.sort(

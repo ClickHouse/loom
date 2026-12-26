@@ -75,7 +75,7 @@ from tests.integration._live_targets import (  # noqa: F401 — fixture reuse
 )
 from tests.integration._parked import expire_page, parked_row
 from tests.integration._payloads import _Seed, _synth_payload
-from tests.integration._resources import ch_target, past_rate_limit_sync, unique_org
+from tests.integration._resources import ch_target, from_outside, past_rate_limit_sync, unique_org
 from tests.integration._skills import Space, folder
 from tests.integration.test_live_handles import _query, _reader, _source
 from tests.integration.test_source_worker_turn_ch import HOME, HOST, _assigned, _claimed, _upload
@@ -111,7 +111,7 @@ class Tenant:
         headers = {"Authorization": f"Bearer {self.token}"}
         if request_id:
             headers["X-Request-Id"] = request_id
-        payload = {"org": self.org, "namespace": self.ns, **body}
+        payload = from_outside(op, {"org": self.org, "namespace": self.ns, **body})
         return past_rate_limit_sync(
             lambda: httpx.post(f"{self.base}/v1/{op}", json=payload, headers=headers, timeout=60)
         )

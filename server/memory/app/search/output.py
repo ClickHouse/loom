@@ -662,7 +662,7 @@ async def _current_hits(
     checked = await attach_search_guidance(input, hits, replacing_name=replacing_name)
     checked, demoted = settled_first.demote_names(input, checked)
     if demoted:
-        ctx.name_demoted = True
+        ctx.demoted_names.update(demoted)
         ctx.named_replacements.update(demoted)
     mark_not_current(checked, caller)
     return checked
@@ -704,14 +704,32 @@ def _return_candidates(
     rows: list[_MemorySearchHit],
     deferred: list[_MemorySearchHit],
 ) -> tuple[list[_MemorySearchHit], list[_MemorySearchHit]]:
-    """Reconsider a demoted substitute before later results with the same
-    demotion. It already passed the head check and can still fill a vacancy."""
+    """Return demoted substitutes to the pool of rows eligible to fill a vacancy."""
     if not deferred:
         return hits, rows
     held = {id(h) for h in deferred}
     ctx.final_hits = [h for h in ctx.final_hits if id(h) not in held]
     ctx.page_tail[:0] = deferred
     return [*deferred, *hits], [*deferred, *rows]
+
+
+def _order_served_page(
+    ctx: SearchContext,
+    hits: list[_MemorySearchHit],
+    capacity: int,
+    rows: list[_MemorySearchHit],
+) -> tuple[list[_MemorySearchHit], list[_MemorySearchHit]]:
+    """Keep demoted names in the same order on both sides of the page boundary."""
+    input = ctx.input
+    cut: list[_MemorySearchHit] = []
+    settled_first.restore_name_order(ctx, hits)
+    hits = move_stale(hits, input)
+    if rows:
+        hits, cut = settled_first.cut_back(ctx, hits, capacity, rows)
+    if input.demote_tags:
+        settled_first.restore_name_order(ctx, ctx.page_tail)
+        ctx.page_tail.sort(key=lambda h: tag_demoted(input, h))
+    return hits, cut
 
 
 async def _select_served_hits(
@@ -778,11 +796,7 @@ async def _select_served_hits(
                     dropped = dropped or more > 0
             hits, rows = _return_candidates(ctx, hits, rows, deferred)
             hits, rows = settled_first.put_back(ctx, hits, rows, vacancies=vacancies)
-            hits = move_stale(hits, input)
-            if rows:
-                hits, cut = settled_first.cut_back(ctx, hits, capacity, rows)
-            if input.demote_tags:
-                ctx.page_tail.sort(key=lambda h: tag_demoted(input, h))
+            hits, cut = _order_served_page(ctx, hits, capacity, rows)
         # last: a row whose place either branch settled keeps it (`holds_place`)
         ctx.reader_order = list(hits)
         hits = _kinds_first(hits, input, ctx.actual_work)

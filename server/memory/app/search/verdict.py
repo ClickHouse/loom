@@ -252,15 +252,19 @@ async def _verdict_after_guidance(
     verdict_hits: list[_MemorySearchHit],
     final_hits: list[_MemorySearchHit],
     evidence_support_count: int,
+    *,
+    name_changed: bool = False,
 ) -> tuple[RetrievalCalibration, tuple[bool, str, str]]:
     # Prefer the original relevance order when it still has a served hit.
     served_ids = {id(hit) for hit in final_hits}
     retained = [hit for hit in verdict_hits if id(hit) in served_ids]
-    if ctx.name_demoted:
+    if name_changed:
         # Include newly admitted rows, before display preferences move them.
         ranked = {id(hit) for hit in (*verdict_hits, *ctx.final_hits)} & served_ids
         retained = [hit for hit in ctx.reader_order or final_hits if id(hit) in ranked]
-    if (evidence_support_count or ctx.name_demoted) and {id(h) for h in retained} != {
+    if not retained:
+        retained = [hit for hit in final_hits if not hit.governed]
+    if (evidence_support_count or name_changed) and {id(h) for h in retained} != {
         id(h) for h in verdict_hits
     }:
         try:
@@ -268,8 +272,6 @@ async def _verdict_after_guidance(
         except Exception as e:  # noqa: BLE001 — calibration reads no support: confidence may drop
             degradations.partial("memory.search", "evidence_support_unread", e)
             evidence_support_count = 0
-    if not retained:
-        retained = [hit for hit in final_hits if not hit.governed]
     ctx.actual_work.pop("below_threshold_hits", None)
     calibration, abstain_verdict = _calibrate_final_hits(ctx, run, retained, evidence_support_count)
     governed_count = sum(1 for hit in final_hits if hit.governed)

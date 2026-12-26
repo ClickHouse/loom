@@ -1815,6 +1815,119 @@ async def test_a_demoted_name_loses_its_floor_exemption(
     assert not out.next_page
 
 
+@pytest.mark.parametrize("mode", ["drop", "ids_only", "readmit"])
+@pytest.mark.parametrize("similarity", [0.10, 0.0])
+@pytest.mark.parametrize("rejected", ["noise", "changed"])
+@pytest.mark.parametrize("size", [1, 2])
+async def test_a_refill_after_losing_a_name_supplies_confidence_and_evidence(
+    world: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    similarity: float,
+    rejected: str,
+    size: int,
+) -> None:
+    from server.memory.app.search import evidence_support
+
+    async def support(sql: str, params: dict[str, Any]) -> list[dict[str, int]]:
+        return [{"n": 4 if ("ns", "guide") in params["keys"] else 0}]
+
+    monkeypatch.setattr(evidence_support, "get_client", lambda: SimpleNamespace(query_all=support))
+    monkeypatch.setattr(settings, "memory_search_min_similarity", 0.20)
+    key = "accounts/review"
+    _hold(world, **{key: (HERE,), "second": (HERE,), "guide": (HERE,)})
+    match, second, guide = world.hits_by_ns["ns"]
+    rows = [
+        replace(
+            match,
+            status="active",
+            content_sha256="a" * 64,
+            distance=1 - similarity,
+            rank_score=similarity,
+        )
+    ]
+    if size == 2:
+        rows.append(
+            replace(
+                second, status="active", content_sha256="c" * 64, distance=0.74, rank_score=0.94
+            )
+        )
+    rows.append(
+        replace(
+            guide,
+            status="active",
+            content_sha256="b" * 64,
+            distance=0.16,
+            rank_score=0.84,
+            content_excerpt="Check the daily receipts.",
+        )
+    )
+    world.hits_by_ns["ns"] = rows
+    world.heads[key] = (
+        {"version": 2, "content_sha256": "a" * 64, "tags": [HERE, "noise"]}
+        if rejected == "noise"
+        else {"version": 2, "content_sha256": "d" * 64}
+    )
+    world.heads["second"] = {"version": 2, "content_sha256": "c" * 64, "tags": [HERE, "noise"]}
+    world.heads["guide"] = {"content_sha256": "b" * 64}
+    out = await handler.handle_memory_search_op(
+        _asked(query=key, top_k=size, demote_tags=["noise"], floor_mode=mode)
+    )
+    assert _keys(out) == ["guide", "second"][:size]
+    assert not out.abstain, out.calibration_explanation
+    assert "top_similarity=0.84" in out.calibration_explanation
+    assert "evidence_support=4" in out.calibration_explanation
+
+
+@pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("size", [1, 2, 3])
+@pytest.mark.parametrize("similarity", [0.34, 0.62, 0.86, 0.99])
+@pytest.mark.parametrize("places", [0, 3])
+async def test_equally_demoted_names_and_guides_keep_their_rank_across_pages(
+    world: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    size: int,
+    similarity: float,
+    places: int,
+) -> None:
+    monkeypatch.setattr(settings, "memory_search_code_changed_places", places)
+    key = "accounts/review"
+    _hold(world, **{key: (HERE,), "guide": (HERE,), "note": (HERE,)})
+    scores = {key: similarity, "guide": 0.93, "note": 0.76}
+    rows = []
+    for digest, hit in zip("abc", world.hits_by_ns["ns"], strict=True):
+        score = scores[hit.memory_key]
+        row = replace(
+            hit, status="active", content_sha256=digest * 64, distance=1 - score, rank_score=score
+        )
+        rows.append(row)
+        world.heads[hit.memory_key] = {
+            "version": 2,
+            "content_sha256": row.content_sha256,
+            "tags": [HERE, "noise"],
+        }
+    world.hits_by_ns["ns"] = sorted(rows, key=lambda hit: hit.rank_score, reverse=True)
+    out = await handler.handle_memory_search_op(
+        _asked(
+            query=key,
+            top_k=size,
+            demote_tags=["noise"],
+            key_match_mode="always",
+            retrieval_budget="deep",
+            paging=True,
+        )
+    )
+    expected = sorted(scores, key=scores.__getitem__, reverse=True)
+    assert _keys(out) == expected[:size]
+    seen = _keys(out)
+    while out.next_page:
+        assert len(seen) < len(expected)
+        out = await handler.handle_memory_search_op(_asked(page=out.next_page, top_k=size))
+        assert out.results
+        seen.extend(_keys(out))
+    assert seen == expected
+
+
 @pytest.mark.usefixtures("pages")
 @pytest.mark.parametrize("size", [1, 2])
 @pytest.mark.parametrize("mode", ["drop", "ids_only", "readmit"])

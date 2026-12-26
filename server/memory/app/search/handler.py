@@ -581,15 +581,21 @@ async def _verdict(
     if type_check.asked(ctx.input):
         final_hits = type_check.keep_stamped(ctx, final_hits)
     guidance_dropped = guidance_dropped or len(final_hits) < served
-    if guidance_dropped or ctx.name_demoted:
-        # A settled row's substitute does not change relevance. A tag
-        # demotion does, so the displaced row no longer leads the verdict.
+    if guidance_dropped or ctx.demoted_names:
+        # A settled replacement alone does not change relevance. Losing
+        # a named result admits new evidence, even if its score was zero.
+        checked = [*final_hits, *cut]
+        kept = {id(hit) for hit in checked}
+        name_changed = bool(ctx.demoted_names) or any(
+            id(hit) not in kept and hit.score_components.get("named_match") for hit in verdict_hits
+        )
         calibration, abstain_verdict = await _verdict_after_guidance(
             ctx,
             run,
             verdict_hits,
-            final_hits if ctx.name_demoted else [*final_hits, *cut],
+            final_hits if name_changed else checked,
             evidence_support_count,
+            name_changed=name_changed,
         )
     # Only ranked rows the reader sees earn recall credit. Computed
     # answers and the tiers added after ranking are outside this set.
