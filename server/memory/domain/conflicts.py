@@ -628,8 +628,10 @@ def compatible_bounds(a: str, b: str) -> bool | None:
     return Decimal(low["number"].replace("−", "-")) <= Decimal(high["number"].replace("−", "-"))
 
 
-_LOCATION_SIGN = re.compile(r"(\bat\s+(?:latitude|longitude|station|sensor|probe)\s+)-(?=\d)", re.I)
-_READING = re.compile(r"\b(?:is|was|reads)\s+[-−]?\d", re.I)
+_LOCATION = r"(?:latitude|longitude|station|sensor|probe)"
+_LOCATION_FIELD = re.compile(rf"\b{_LOCATION}\s*[:=]\s*", re.I)
+_LOCATION_SIGN = re.compile(rf"(\bat\s+{_LOCATION}\s+|{_LOCATION_FIELD.pattern})-(?=\d)", re.I)
+_READING = re.compile(r"(?:\b(?:is|was|reads)\s+|[:=]\s*)[-−]?\d", re.I)
 
 
 def different_locations(a: str, b: str) -> bool:
@@ -642,7 +644,7 @@ def different_locations(a: str, b: str) -> bool:
         left != right
         and first_statement(left) == left
         and first_statement(right) == right
-        and _READING.search(left) is not None
+        and _READING.search(_LOCATION_FIELD.sub(" ", left)) is not None
         and _LOCATION_SIGN.sub(r"\1", left) == _LOCATION_SIGN.sub(r"\1", right)
     )
 
@@ -652,6 +654,12 @@ _READING_SIGN = re.compile(
 )
 
 
+def _reading_subject(text: str) -> str:
+    """Keep a sign in the location even when it follows a field separator."""
+    situated = _LOCATION_SIGN.sub(r"\1minus", text.replace("−", "-"))
+    return canonical(_READING_SIGN.sub(r"\1", situated))
+
+
 def different_readings(a: str, b: str) -> bool:
     """A minus alone can change a reading only on the same scale and subject."""
     if compatible_bounds(a, b) is not None or not values_differ(a, b) or restates_current(a, b):
@@ -659,10 +667,7 @@ def different_readings(a: str, b: str) -> bool:
     if _MINUS.search(a) or _MINUS.search(b):
         left, right = current_claims(a, b)
         if opposite_signs(left, right):
-            # A sign in the subject (latitude −45) distinguishes two readings.
-            return canonical(_READING_SIGN.sub(r"\1", left)) == canonical(
-                _READING_SIGN.sub(r"\1", right)
-            )
+            return _reading_subject(left) == _reading_subject(right)
         return values_differ(_MINUS.sub("", a), _MINUS.sub("", b))
     return True
 
@@ -678,6 +683,13 @@ def explicit_replacement(
     """A shared attribute can be short when the change itself names the prior value."""
     from server.memory.domain.triples_follow_rows import object_substitution
 
+    # Match a quoted change against its own sentence. A value repeated for
+    # another subject says nothing about which value this change replaced.
+    # Preserve a second sentence when it supplies the history ("It was 12").
+    if a != first_statement(a):
+        a, left = first_statement(a), first_statement(left)
+    if b != first_statement(b):
+        b, right = first_statement(b), first_statement(right)
     return (
         (quotes_old_value(left, a, b) or quotes_old_value(right, b, a))
         and object_substitution(_MINUS.sub("minus", a), _MINUS.sub("minus", b)) is not None
@@ -716,7 +728,11 @@ def same_content_words(a: str, b: str) -> bool:
     changed = (left, right) != (a, b)
     # The final state of a reversal or an unparsed past and present pair
     # is unclear. Preserve both accounts for comparison.
-    if a != b and not changed and any(_ambiguous_change(t) or _USED_TO.search(t) for t in (a, b)):
+    if (
+        a != b
+        and not changed
+        and any(_ambiguous_change(t) or _USED_TO.search(t) or _WAS_NOW.search(t) for t in (a, b))
+    ):
         return False
     a, b = left, right
     if negations(a) != negations(b) or _value_replaced(a, b):
@@ -735,6 +751,14 @@ def same_content_words(a: str, b: str) -> bool:
     # the templated substitution: most words shared, each side holding a
     # word the other lacks ("… field of politician" / "… field of soldier",
     # "… is 26" / "… is 27").
+    # A later sentence can repeat the old value for a different subject.
+    first_a, first_b = first_statement(a), first_statement(b)
+    if changed and canonical(first_a) != canonical(first_b):
+        return False
+    if (first_a, first_b) != (a, b) and (
+        values_differ(first_a, first_b) or _value_replaced(first_a, first_b)
+    ):
+        return False
     if wa <= wb or wb <= wa:
         return True
     if changed:

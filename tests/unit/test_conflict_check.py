@@ -394,6 +394,8 @@ def test_an_old_value_can_still_describe_the_same_fact(old: str, new: str) -> No
     "text",
     [
         "The temperature at latitude {}45 is 15 degrees.",
+        "Latitude: {}45, Temperature: 15",
+        "Temperature = -15, Longitude = {}45",
         "The temperature is 15 degrees at longitude {}45.",
         "The reading at probe {}45 is 15 degrees.",
         "The temperature at station {}45 is -15 degrees.",
@@ -748,9 +750,23 @@ def test_an_alarm_change_must_quote_the_whole_time() -> None:
         ),
         ("The temperature is −0.5 degrees.", "The temperature changed from -0.5 to 0.5 degrees."),
         ("The retry limit is 12.", "The retry limit changed from 12 to 40 on March 12."),
+        (
+            "The retry limit is 12.",
+            "The retry limit changed from 12 to 40. Another service has a limit of 12.",
+        ),
+        (
+            "The lead is Sam.",
+            "The lead changed from Sam to Kim. Another team works with Sam.",
+        ),
         ("The retry limit is 12.", "The retry limit changed from 12 to 40 on 2025-04-12."),
         ("The retry limit is 12.", "The retry limit changed from 12 to 40 on March 12, 2025."),
         ("The retry limit is 12.", "The retry limit changed from 12 to 40 on 12 March 2025."),
+        ("The retry limit is 12.", "The retry limit is 40. Another service has a limit of 12."),
+        (
+            "The retry limit is 12.",
+            "The retry limit was 12. It is now 40. Another service has a limit of 12.",
+        ),
+        ("The lead is Sam.", "The lead is Kim. Another team works with Sam."),
         ("The release owner is Sam.", "We switched the release owner from Sam to Pat."),
         (
             "The maintenance window went from 8 to 10 pm.",

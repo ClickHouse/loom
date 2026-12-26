@@ -1742,9 +1742,18 @@ async def test_a_sign_can_be_the_only_difference_in_a_dispute(
         ),
         ("The temperature is −0.5 degrees.", "The temperature changed from -0.5 to 0.5 degrees."),
         ("The retry limit is 12.", "The retry limit changed from 12 to 40 on March 12."),
+        (
+            "The retry limit is 12.",
+            "The retry limit changed from 12 to 40. Another service has a limit of 12.",
+        ),
+        (
+            "The lead is Sam.",
+            "The lead changed from Sam to Kim. Another team works with Sam.",
+        ),
         ("The retry limit is 12.", "The retry limit changed from 12 to 40 on 2025-04-12."),
         ("The retry limit is 12.", "The retry limit changed from 12 to 40 on March 12, 2025."),
         ("The retry limit is 12.", "The retry limit changed from 12 to 40 on 12 March 2025."),
+        ("The retry limit is 12.", "The retry limit is 40. It was 12."),
         ("The release owner is Sam.", "We switched the release owner from Sam to Pat."),
         ("The meeting is at 12:30.", "The meeting changed from 12:30 to 12:45."),
     ],
