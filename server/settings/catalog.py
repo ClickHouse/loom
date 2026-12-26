@@ -10302,6 +10302,14 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # one row for each.
     "knowledge.suites.add_draft": 400,
     "knowledge.suites.dismiss_drafts": 400,
+    # A draw takes the namespace's claim and reads its sources, mirrors and withheld
+    # copies, one statement per sample kind, the drawn decisions' records, the drawn
+    # documents' heads and the sampled documents' links, then inserts the task in one
+    # batch; a get reads the task, one aggregate over its items with a head read per item
+    # namespace, and a page of items with one keyed label read of its documents
+    # (`documents.admitted_at`) and one access check of its per-item copies
+    # (`known_documents`). Not measured.
+    "knowledge.suites.decision_sample": 5000,
     # The row read, with the document's open marks and parse record read beside it; a
     # document with an open code mark then reads its repositories' code reads and check
     # states, never its tracking sections. A meeting or chat document's read is the

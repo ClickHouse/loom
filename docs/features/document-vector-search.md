@@ -64,7 +64,7 @@ The documents whole-namespace scope answers:
 
 | Field                                | Holds                                                                                                                                                                                                |
 | ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `configured`, `source`               | The method set (`override`), or the class default (`default`).                                                                                                                                       |
+| `configured`, `source`               | The method set (`override`), the class default (`default`), or the scan the upgrade kept the namespace on (`upgrade`, [below](#namespaces-the-upgrade-kept-on-their-scan)).                          |
 | `serving`                            | What a search of the namespace that sets only its query reads now. The search's own plan decides it, for the rows that search asks its vector leg for, so the status and that search agree.          |
 | `phase`, `progress`                  | `ready`, `queued`, `building`, `verifying`, `held`, `failed`, `backfilling`, `clustering`, `warming` or `below_minimum`, with a whole percent while a build runs.                                    |
 | `reason`, `detail`                   | Why `serving` is not `configured`, or why the newest build failed while the graph it was to replace still serves: a word from the table below and one sentence.                                      |
@@ -339,6 +339,34 @@ release ranks a namespace whose stored method it does not serve by the class's s
 while a fleet runs both releases a search returns the same rows from either. A set to
 `brute_force` over such a stored method writes the class's scan. The documents
 default `ivf` is refused while a server below this release is live.
+
+## Namespaces the upgrade kept on their scan
+
+A namespace that held chunks before the deployment applied the staging tables' migration
+(`444_vector_staging_tables.sql`) was searched by a scan. Once every live server runs
+that migration, the index worker writes each such namespace with no method row one that
+keeps it on the compressed scan (`codes_first`), and begins no build: its status reads
+source `upgrade`. A namespace whose method was set keeps it, a stored `brute_force`
+included, and one created since follows the class default. Access mirrors, code stores
+and derived rows are left as they are. The worker does this once per organization, and
+for one that kept a namespace the audit log records `vector_index.upgrade_kept`, with the
+namespaces kept (`kept`) and those of them holding at least
+`LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` live chunks (`past_min`).
+
+While such a namespace holds that many chunks and the documents default is `hnsw` or
+`ivf`, its status warns `kept_by_upgrade`:
+
+```text
+Kept on compressed scan by the upgrade although past the minimum size; choose the class default (HNSW) to adopt it.
+```
+
+A set of `default` makes the namespace follow the class default, as one created since
+does, and a set of any method, the scan it holds included, makes the method the admin's:
+the source is `default` or `override`, and the warning leaves.
+
+```bash
+loom knowledge vector-search set default --namespace docs --apply
+```
 
 ## The coded copy
 

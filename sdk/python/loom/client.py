@@ -2908,6 +2908,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.suites.add_draft", body, **options),
         )
 
+    async def suites_decision_sample(
+        self, body: _ops.KnowledgeSuitesDecisionSampleBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSuitesDecisionSampleOutput:
+        """`knowledge.suites.decision_sample`."""
+        return cast(
+            "_ops.KnowledgeSuitesDecisionSampleOutput",
+            await self._agent.call("knowledge.suites.decision_sample", body, **options),
+        )
+
     async def suites_dismiss_drafts(
         self, body: _ops.KnowledgeSuitesDismissDraftsBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeSuitesDismissDraftsOutput:
