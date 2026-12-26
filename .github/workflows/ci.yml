@@ -2120,6 +2120,7 @@ jobs:
           tests/integration/test_decision_related.py
           tests/integration/test_decision_origin.py
           tests/integration/test_decision_time.py
+          tests/integration/test_decision_people_mining_ch.py
           tests/integration/test_store_check.py
           tests/integration/test_kind_reads.py
           tests/integration/test_kind_records.py

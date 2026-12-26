@@ -28,6 +28,7 @@ from email.utils import getaddresses
 from types import MappingProxyType
 from typing import Annotated, Any, Final, Literal, get_args
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 import idna
@@ -8414,6 +8415,10 @@ class RuntimeSettings(BaseModel):
     # without an override for the pair. '' runs no check, which each source's tier_check
     # reports (docs/architecture/security.md#environment-tiers).
     environment_tier: Annotated[Literal["", "production", "staging", "development"], LIVE] = ""
+    # The deployment's time zone, an IANA name such as Europe/Berlin: a relative due date
+    # quoted in a mined conversation ("tomorrow", "by Friday") is read on the day it was
+    # said there.
+    deployment_time_zone: str = "UTC"
 
     # Flush cadence of the loom.events queue (budget violations); also the
     # visibility delay of those rows and the loss window on a process crash.
@@ -8617,6 +8622,19 @@ class RuntimeSettings(BaseModel):
     # true: endpoint settings' hosts, the inference gateway's and an approved live source's are
     # listed too. false: only the allowlist and loopback are; waits until every process reads it.
     outbound_hosts_implicit: Annotated[bool, LIVE] = True
+
+    @field_validator("deployment_time_zone")
+    @classmethod
+    def _check_time_zone(cls, v: str) -> str:
+        """A name the time zone database holds; UTC needs none."""
+        if v != "UTC":
+            try:
+                ZoneInfo(v)
+            except (ValueError, ZoneInfoNotFoundError) as e:
+                raise ValueError(
+                    f"deployment_time_zone: {v!r} is no time zone; name one such as Europe/Berlin"
+                ) from e
+        return v
 
     @field_validator("outbound_hosts_allowlist")
     @classmethod

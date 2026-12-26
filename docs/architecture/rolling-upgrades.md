@@ -22169,6 +22169,32 @@ in ClickHouse as before.
      `sdk/typescript/src/assistant.test.ts` check N's readers against both shapes; the
      mixed-version gate does not check this rule.
 
+909. **A namespace's decision categories are set only once every live build keeps them**
+     (`452_namespace_decision_categories.sql`, `175_namespace_decision_categories.sql`;
+     `decision_categories.DECISION_CATEGORIES_MIGRATION`). The migrations add
+     `decision_categories` to `loom.namespaces` in both stores, defaulting to an empty list,
+     which reads as the neutral defaults. N-1's `namespace.register` rewrites a registry row
+     field by field without the column, which resets a stored list, so N answers a
+     `namespace.register` or `collection.settings_set` that sends the list with 503
+     `OVERLOADED`, reason `rollout_incomplete`, and a retry in 30 seconds until
+     `machines.fleet_at` says every live process runs migration 452; a call that sends no
+     list reads nothing. N-1 serves the list on neither `namespace.get` nor
+     `collection.list`. It names `decision_categories` in `ignored_args` of a
+     `namespace.register`, and of a `collection.settings_set` that sends another setting it
+     writes; a `collection.settings_set` that sends only the list it refuses with 422
+     (`supply at least one collection setting`) and stores nothing. N mines a conversation
+     under the discussion profile with the stored list from the first request, and N-1 mines
+     it as a design document; a decision N reads that restates one already recorded from the
+     document keeps that decision's category, so a decision N-1 mined keeps its key. N never
+     writes the mining agent as a maker, before or after the people mark: it stores a mined
+     decision's people only once `decision_gates.people_ready` holds, and before it stores
+     no decision maker either; once it holds, a decision N restates gains the people its
+     quotes state. N-1 writes the mining agent as the maker of what it mines until it stops,
+     and a read serves that value as no one (`read_people`). A rollback keeps the column: a
+     list stored stays, and an N-1 `namespace.register` during the rollback resets it; set
+     it again after rolling forward. `tests/unit/test_decision_extract_discussion.py` checks
+     the gate's call, and the mixed-version gate does not check this rule.
+
 909. **A cited ad hoc statement is kept as a proven query only once every live process
      erases one** (`452_memory_actor_subject_index.sql`, Postgres migrations
      `175_learning_candidates_private_kinds.sql` and
@@ -22490,12 +22516,13 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   searched by each build through its clusters, with the rows a search that asks for
   brute force returns. A base build before migration 441 scans it instead: before
   migration 363 it serves no `ivf`, and from 363 it reads the clusters only once an
-  index worker pass has made the copy `ready`, and the gate runs no workers then. Each
-  build answers its status, this build with a block for every vector class and the
-  documents namespace-wide scope configured `ivf`. A `brute_force` set through this
-  build writes the class's scan over the `ivf` row, and the base build searches by that
-  scan once its cached method state ages out (`vector_methods_across`, rules 480, 735
-  and 881; the base build's checks skipped where it has no vector search method);
+  index worker pass has made the copy `ready`, and no build runs a worker before the
+  last check, which puts every process on `LOOM_BACKGROUND_WORKERS=auto`. Each build
+  answers its status, this build with a block for every vector class and the documents
+  namespace-wide scope configured `ivf`. A `brute_force` set through this build writes
+  the class's scan over the `ivf` row, and the base build searches by that scan once its
+  cached method state ages out (`vector_methods_across`, rules 480, 735 and 881; the
+  base build's checks skipped where it has no vector search method);
 - in a namespace whose `decision` schema the base build registered, this build's
   `decision.record` and `decision.outcome` leave one schema of the name that holds the
   provenance fields, and the base build records a decision into it after them. N serves

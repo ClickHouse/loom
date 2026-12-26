@@ -81,11 +81,14 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # nothing that proves a default answer set. A call that sends only
     # `facet_person_grouping`, a default answer set or label settings sends no setting that
     # server knows, so it refuses it with a 422 (`supply at least one collection setting`)
-    # and stores nothing.
+    # and stores nothing. A server that does not keep decision categories treats
+    # `decision_categories` alike: it names the field in `ignored_args` beside another
+    # setting it writes, and refuses a call that sends only the list with that 422.
     "collection.settings_set": {
         "assistant_default_namespaces": "",
         "attribution_opt_out_add": "",
         "attribution_opt_out_remove": "",
+        "decision_categories": "",
         "declassify_review": "",
         "declassify_role": "",
         "default_label": "",
@@ -149,7 +152,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server that does not restrict names `classification` and stores nothing of it, and
     # one that does not keep the memory protection, the automatic clean-up or the person
     # grouping names it. A server that stores `label_person_writes` echoes it; one a release
-    # behind names the other label settings in `ignored_args`, and a default answer set.
+    # behind names the other label settings in `ignored_args`, a default answer set and
+    # `decision_categories` likewise.
     "namespace.register": {
         "archived_down_rank_factor": "",
         "archived_on": "",
@@ -158,6 +162,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "attribution_opt_out_remove": "",
         "classification": "classification",
         "clean_up_auto": "",
+        "decision_categories": "",
         "declassify_review": "",
         "declassify_role": "",
         "default_label": "",

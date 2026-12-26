@@ -5070,45 +5070,46 @@ type CodeSymbolHistoryOutput struct {
 
 // CodeSymbolInput is the request to code.symbol.
 type CodeSymbolInput struct {
-	Audience            Optional[string]   `json:"audience,omitempty"`
-	ReplyChars          Optional[int64]    `json:"reply_chars,omitempty"`
-	ReplyOffset         Optional[int64]    `json:"reply_offset,omitempty"`
-	ReplyItemOffset     Optional[int64]    `json:"reply_item_offset,omitempty"`
-	ReplySet            Optional[string]   `json:"reply_set,omitempty"`
-	WorkingFiles        *map[string]string `json:"working_files,omitempty"`
-	WorkingDeleted      *[]string          `json:"working_deleted,omitempty"`
-	WorkingDiff         *string            `json:"working_diff,omitempty"`
-	Org                 *string            `json:"org,omitempty"`
-	Namespace           *string            `json:"namespace,omitempty"`
-	Agent               *string            `json:"agent,omitempty"`
-	UserID              *string            `json:"user_id,omitempty"`
-	Consumer            *string            `json:"consumer,omitempty"`
-	Name                *string            `json:"name,omitempty"`
-	SymbolID            *string            `json:"symbol_id,omitempty"`
-	IncludeBody         *bool              `json:"include_body,omitempty"`
-	SourceMode          *string            `json:"source_mode,omitempty"`
-	IncludeHistory      *bool              `json:"include_history,omitempty"`
-	IncludeExamples     *bool              `json:"include_examples,omitempty"`
-	TestExamplesOnly    *bool              `json:"test_examples_only,omitempty"`
-	ExampleContextLines *int64             `json:"example_context_lines,omitempty"`
-	IncludeLessons      *bool              `json:"include_lessons,omitempty"`
-	LessonNamespaces    *[]string          `json:"lesson_namespaces,omitempty"`
-	TokenBudget         *int64             `json:"token_budget,omitempty"`
-	MinFanIn            *int64             `json:"min_fan_in,omitempty"`
-	SortBy              *string            `json:"sort_by,omitempty"`
-	Uses                Optional[bool]     `json:"uses,omitempty"`
-	UsesLimit           *int64             `json:"uses_limit,omitempty"`
-	UsesBrief           *bool              `json:"uses_brief,omitempty"`
-	NearPaths           *[]string          `json:"near_paths,omitempty"`
-	PrNumber            *int64             `json:"pr_number,omitempty"`
-	Namespaces          *[]string          `json:"namespaces,omitempty"`
-	RepoGroup           *string            `json:"repo_group,omitempty"`
-	Presence            *bool              `json:"presence,omitempty"`
-	Neighbours          Optional[bool]     `json:"neighbours,omitempty"`
-	NeighbourK          *int64             `json:"neighbour_k,omitempty"`
-	Lead                *bool              `json:"lead,omitempty"`
-	AtCommit            *string            `json:"at_commit,omitempty"`
-	IncludePerItem      json.RawMessage    `json:"include_per_item,omitempty"`
+	Audience             Optional[string]   `json:"audience,omitempty"`
+	ReplyChars           Optional[int64]    `json:"reply_chars,omitempty"`
+	ReplyOffset          Optional[int64]    `json:"reply_offset,omitempty"`
+	ReplyItemOffset      Optional[int64]    `json:"reply_item_offset,omitempty"`
+	ReplySet             Optional[string]   `json:"reply_set,omitempty"`
+	WorkingFiles         *map[string]string `json:"working_files,omitempty"`
+	WorkingDeleted       *[]string          `json:"working_deleted,omitempty"`
+	WorkingDiff          *string            `json:"working_diff,omitempty"`
+	Org                  *string            `json:"org,omitempty"`
+	Namespace            *string            `json:"namespace,omitempty"`
+	Agent                *string            `json:"agent,omitempty"`
+	UserID               *string            `json:"user_id,omitempty"`
+	Consumer             *string            `json:"consumer,omitempty"`
+	Name                 *string            `json:"name,omitempty"`
+	SymbolID             *string            `json:"symbol_id,omitempty"`
+	IncludeBody          *bool              `json:"include_body,omitempty"`
+	SourceMode           *string            `json:"source_mode,omitempty"`
+	IncludeHistory       *bool              `json:"include_history,omitempty"`
+	IncludeRelationships *bool              `json:"include_relationships,omitempty"`
+	IncludeExamples      *bool              `json:"include_examples,omitempty"`
+	TestExamplesOnly     *bool              `json:"test_examples_only,omitempty"`
+	ExampleContextLines  *int64             `json:"example_context_lines,omitempty"`
+	IncludeLessons       *bool              `json:"include_lessons,omitempty"`
+	LessonNamespaces     *[]string          `json:"lesson_namespaces,omitempty"`
+	TokenBudget          *int64             `json:"token_budget,omitempty"`
+	MinFanIn             *int64             `json:"min_fan_in,omitempty"`
+	SortBy               *string            `json:"sort_by,omitempty"`
+	Uses                 Optional[bool]     `json:"uses,omitempty"`
+	UsesLimit            *int64             `json:"uses_limit,omitempty"`
+	UsesBrief            *bool              `json:"uses_brief,omitempty"`
+	NearPaths            *[]string          `json:"near_paths,omitempty"`
+	PrNumber             *int64             `json:"pr_number,omitempty"`
+	Namespaces           *[]string          `json:"namespaces,omitempty"`
+	RepoGroup            *string            `json:"repo_group,omitempty"`
+	Presence             *bool              `json:"presence,omitempty"`
+	Neighbours           Optional[bool]     `json:"neighbours,omitempty"`
+	NeighbourK           *int64             `json:"neighbour_k,omitempty"`
+	Lead                 *bool              `json:"lead,omitempty"`
+	AtCommit             *string            `json:"at_commit,omitempty"`
+	IncludePerItem       json.RawMessage    `json:"include_per_item,omitempty"`
 }
 
 // CodeSymbolOutput is the response from code.symbol.
@@ -5625,6 +5626,7 @@ type CollectionEntry struct {
 	ArchivedOn                 Optional[string]           `json:"archived_on,omitempty"`
 	PreferredNamespaces        *[]string                  `json:"preferred_namespaces,omitempty"`
 	ArchivedDownRankFactor     Optional[float64]          `json:"archived_down_rank_factor,omitempty"`
+	DecisionCategories         Optional[[]string]         `json:"decision_categories,omitempty"`
 	AssistantDefaultNamespaces *[]string                  `json:"assistant_default_namespaces,omitempty"`
 	AttributionOptOut          Optional[[]OptOutEntryOut] `json:"attribution_opt_out,omitempty"`
 	FacetPersonGrouping        Optional[string]           `json:"facet_person_grouping,omitempty"`
@@ -5682,6 +5684,7 @@ type CollectionSettingsSetInput struct {
 	ArchivedOn                 Optional[string]   `json:"archived_on,omitempty"`
 	PreferredNamespaces        Optional[[]string] `json:"preferred_namespaces,omitempty"`
 	ArchivedDownRankFactor     Optional[float64]  `json:"archived_down_rank_factor,omitempty"`
+	DecisionCategories         Optional[[]string] `json:"decision_categories,omitempty"`
 	AssistantDefaultNamespaces Optional[[]string] `json:"assistant_default_namespaces,omitempty"`
 	AttributionOptOutAdd       Optional[[]string] `json:"attribution_opt_out_add,omitempty"`
 	AttributionOptOutRemove    Optional[[]string] `json:"attribution_opt_out_remove,omitempty"`
@@ -5706,6 +5709,7 @@ type CollectionSettingsSetOutput struct {
 	ArchivedOn             Optional[string]             `json:"archived_on,omitempty"`
 	PreferredNamespaces    *[]string                    `json:"preferred_namespaces,omitempty"`
 	ArchivedDownRankFactor Optional[float64]            `json:"archived_down_rank_factor,omitempty"`
+	DecisionCategories     *[]string                    `json:"decision_categories,omitempty"`
 	AttributionPreview     Optional[AttributionPreview] `json:"attribution_preview,omitempty"`
 	LabelPersonWrites      Optional[bool]               `json:"label_person_writes,omitempty"`
 	LabelPreview           Optional[LabelPreview]       `json:"label_preview,omitempty"`
@@ -22516,6 +22520,7 @@ type NamespaceGetOutput struct {
 	ArchivedOn                          Optional[string]                       `json:"archived_on,omitempty"`
 	PreferredNamespaces                 Optional[[]string]                     `json:"preferred_namespaces,omitempty"`
 	ArchivedDownRankFactor              Optional[float64]                      `json:"archived_down_rank_factor,omitempty"`
+	DecisionCategories                  Optional[[]string]                     `json:"decision_categories,omitempty"`
 	AssistantDefaultNamespaces          Optional[[]string]                     `json:"assistant_default_namespaces,omitempty"`
 	AssistantMaxNamespaces              Optional[int64]                        `json:"assistant_max_namespaces,omitempty"`
 	AttributionOptOut                   Optional[[]OptOutEntryOut]             `json:"attribution_opt_out,omitempty"`
@@ -22948,6 +22953,7 @@ type NamespaceRegisterInput struct {
 	ArchivedOn                 Optional[string]                     `json:"archived_on,omitempty"`
 	PreferredNamespaces        Optional[[]string]                   `json:"preferred_namespaces,omitempty"`
 	ArchivedDownRankFactor     Optional[float64]                    `json:"archived_down_rank_factor,omitempty"`
+	DecisionCategories         Optional[[]string]                   `json:"decision_categories,omitempty"`
 	AssistantDefaultNamespaces Optional[[]string]                   `json:"assistant_default_namespaces,omitempty"`
 	AttributionOptOutAdd       Optional[[]string]                   `json:"attribution_opt_out_add,omitempty"`
 	AttributionOptOutRemove    Optional[[]string]                   `json:"attribution_opt_out_remove,omitempty"`

@@ -6877,7 +6877,8 @@ CREATE TABLE IF NOT EXISTS loom.namespaces
     `clean_up_auto` LowCardinality(String) DEFAULT '',
     `facet_person_grouping` LowCardinality(String) DEFAULT 'allow',
     `writer_proposals` LowCardinality(String) DEFAULT '',
-    `assistant_default_namespaces` Array(String) DEFAULT []
+    `assistant_default_namespaces` Array(String) DEFAULT [],
+    `decision_categories` Array(String) DEFAULT []
 )
 ENGINE = ReplacingMergeTree(updated_at)
 PARTITION BY org
