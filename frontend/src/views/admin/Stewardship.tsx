@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
@@ -115,6 +115,14 @@ const rowKey = (i: StewardshipItem) => targetKey(targetOf(i));
 const isDocument = (i: StewardshipItem) => i.target_kind === "document";
 /** What an item is, in a sentence about it. */
 const noun = (i: StewardshipItem) => (isDocument(i) ? "document" : "memory");
+const ROW_ACTIONS = [
+  "[data-row-open]",
+  "[data-review]",
+  "[data-history]",
+  '[aria-haspopup="menu"]',
+  "[data-review-state] button",
+  '[role="note"]',
+];
 const ROWS = {
   key: rowKey,
   rows: (box: HTMLDivElement | null): Array<[string, HTMLElement]> =>
@@ -187,7 +195,6 @@ function countsLine(list: StewardshipList): string {
  * says so over the list.
  */
 export function StewardshipPanel() {
-  const phone = useMedia(PHONE_QUERY);
   const identity = useIdentity();
   const inspectedMemoryKey = useStore((s) => s.inspectedMemoryKey);
   // Bumped by every write the memory drawer makes, an assignment among them: the register
@@ -260,22 +267,25 @@ export function StewardshipPanel() {
     moreLabel,
     showMore,
   } = useShowMore<StewardshipItem, HTMLDivElement>(items, MORE_SHOWN, ROWS);
-  // Zooming replaces the cells. Follow the control by its row key, even if the
-  // same memory key appears under another writer.
-  const lastControl = useRef<{ key: string; control: HTMLElement; phone: boolean } | null>(null);
-  useEffect(() => {
-    const last = lastControl.current;
-    if (!last || last.phone === phone || last.control.isConnected) return;
-    // The new controls can open a tooltip on focus. Let the table finish rendering first.
+  // Keep the existing cells until we know which control has focus. Zooming
+  // can replace all of them, and the same key can occur under several writers.
+  const small = useMedia(PHONE_QUERY);
+  const [phone, setPhone] = useState(small);
+  useLayoutEffect(() => {
+    const active = document.activeElement;
+    setPhone(small);
+    if (!active || !box.current?.contains(active)) return;
+    const key = active.closest("tr")?.querySelector<HTMLElement>("[data-row-open]")?.dataset.key;
+    const selector = ROW_ACTIONS.find((s) => active.matches(s));
+    if (!key || !selector) return;
+    // A tooltip may open on focus. Let the table finish rendering first.
     const frame = requestAnimationFrame(() => {
-      if (last !== lastControl.current || document.activeElement !== document.body) return;
-      const open = ROWS.rows(box.current).find(([key]) => key === last.key)?.[1];
-      const action = ["[data-review]", "[data-history]", '[aria-haspopup="menu"]'].find((s) => last.control.matches(s));
-      const replacement = action && open?.closest("tr")?.querySelector<HTMLElement>(action);
-      (replacement || open)?.focus();
+      if (active.isConnected || document.activeElement !== document.body) return;
+      const open = ROWS.rows(box.current).find(([id]) => id === key)?.[1];
+      open?.closest("tr")?.querySelector<HTMLElement>(selector)?.focus();
     });
     return () => cancelAnimationFrame(frame);
-  }, [phone, box]);
+  }, [small, box]);
   // The focus goes to the named item's link once, when its row is first drawn: a later
   // read of the same list leaves the focus where the person put it.
   const focused = useRef<string | null>(null);
@@ -431,16 +441,7 @@ export function StewardshipPanel() {
       ) : empty ? null : (
         <>
           <div ref={nav}>
-            <div
-              ref={box}
-              onFocusCapture={({ target }) => {
-                const key = target.closest("tr")?.querySelector<HTMLElement>("[data-row-open]")?.dataset.key;
-                lastControl.current = key ? { key, control: target, phone } : null;
-              }}
-              onBlurCapture={({ relatedTarget }) => {
-                if (relatedTarget) lastControl.current = null;
-              }}
-            >
+            <div ref={box}>
               <Table
                 aria-label="Owners & review dates"
                 aria-busy={answered !== asked || undefined}
@@ -523,7 +524,7 @@ export function StewardshipPanel() {
                     {
                       label:
                         item.state && item.state !== "missing" ? (
-                          <div className="flex min-w-0 flex-wrap items-center gap-2">
+                          <div data-review-state="" className="flex min-w-0 flex-wrap items-center gap-2">
                             <Badge text={stateLabel(item.state)} state={stateTone(item.state)} size="sm" />
                             {item.rewritten_since_review && <RewrittenSinceMark uri={item.target_key} />}
                           </div>
