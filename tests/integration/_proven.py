@@ -108,12 +108,14 @@ async def keep(
     run_id: str = "",
 ) -> str:
     """Keep `statements`, cited by one answer of `subject` in `namespace` (`run_id`, a new
-    one by default): the answer's run id."""
+    one by default) that read the live source `name` alone: the answer's run id."""
     from server.live.app import proven
 
     run_id = run_id or f"run-{uuid.uuid4().hex}"
     with signed_in(org, subject, [namespace]):
-        await proven.keep(org, run_id, [cited(namespace, s, name) for s in statements])
+        await proven.keep(
+            org, run_id, [cited(namespace, s, name) for s in statements], {f"{namespace}/{name}"}
+        )
     return run_id
 
 

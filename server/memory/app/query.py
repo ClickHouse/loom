@@ -63,7 +63,7 @@ from server.memory.domain.entity_sentinels import public_entities
 from server.memory.domain.identity_columns import IdentityColumn
 from server.memory.domain.instruction_lines import parse_marker, uuid_prefix
 from server.memory.domain.provenance import fenced_class
-from server.memory.store.rows import MemoryRow
+from server.memory.store.rows import MemoryRow as MemoryRow
 from server.observability import audit as _audit
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape

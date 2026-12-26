@@ -1984,7 +1984,9 @@ def _init_live_instruments(meter: Any) -> None:
         unit="1",
     )
     # A rising share of `skipped` beside `kept` says cited statements leave no record:
-    # their sources are gone or not ClickHouse, or their records cannot be stored.
+    # their answers read live results not every reader of the namespace reads, their
+    # askers may not write the namespace, their sources are gone or not ClickHouse, or
+    # their records cannot be stored.
     _live_proven = meter.create_counter(
         name="loom.live.proven",
         description="Proven queries, by result: a cited statement kept as a record (kept) or "

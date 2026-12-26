@@ -33,6 +33,8 @@ EXAMPLES_MAX: Final = 3
 TABLE_TAGS_MAX: Final = 16
 # The statuses of a call that answered.
 _ANSWERED: Final = ("ok", "partial")
+# The statuses of a call whose reply carries rows it read: an answer, or one cut short.
+_READ_ROWS: Final = (*_ANSWERED, "cut_off")
 # The hex digits of a run's tag in a record's key and trace.
 _RUN_TAG_LEN: Final = 12
 
@@ -83,6 +85,14 @@ def cited_statements(
             )
         )
     return out
+
+
+def read_addresses(replies: Iterable[Mapping[str, Any]]) -> frozenset[str]:
+    """The address each reply entry of `replies` that carries rows read them under: an
+    operation's `<namespace>/<live source>/<operation>`, an ad hoc statement's
+    `<namespace>/<live source>`, and a page read's, that of the call whose stored rows it
+    read; '' for an entry that names none."""
+    return frozenset(str(r.get("op") or "") for r in replies if r.get("status") in _READ_ROWS)
 
 
 def _columns(raw: Any) -> tuple[tuple[str, str], ...]:

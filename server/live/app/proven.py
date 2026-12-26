@@ -1,19 +1,21 @@
 """Proven queries (`server.live.domain.proven`): the record of each ad hoc ClickHouse
 statement an answer cited (`keep`), written through the memory write path as a shared row
 of its live source's namespace, and those a refusal offers over the tables a refused
-statement names (`examples`).
+statement names (`examples`), noted as served once the refusal lists them (`served`).
 
 A record is written by its asker (`writer_actor`), who must hold `writer` on the source's
 namespace, under the label `memory.set` gives the asker's write in the same request, so
-the asker's user erasure removes it. No log line holds a statement, a literal, a table
-name or a run id: a record is named by its live source and the start of its shape.
+the asker's user erasure removes it. Every reader of the namespace recalls it, so an
+answer that read a live result only some of them read keeps none. No log line holds a
+statement, a literal, a table name or a run id: a record is named by its live source and
+the start of its shape.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from fastapi import HTTPException
@@ -25,7 +27,8 @@ from server.core.errors import LoomServerError, wire_code
 from server.live.api.models import ProvenQueryOut
 from server.live.app import registrations
 from server.live.domain import sqltext
-from server.live.domain.model import SourceRow
+from server.live.domain.leg_identity import PERSON_MODES
+from server.live.domain.model import SourceRow, op_mode
 from server.live.domain.proven import (
     EXAMPLES_MAX,
     PROVEN_QUERY_MIGRATION,
@@ -40,7 +43,7 @@ from server.live.domain.proven import (
 )
 from server.live.store import proven as store
 from server.memory.api.models_crud import MemorySetInput
-from server.memory.app.query import note_shared_served, shared_rows
+from server.memory.app.query import MemoryRow, note_shared_served, shared_rows
 from server.memory.app.write import handle_memory_set
 from server.memory.domain.delete_marks import proven_trace
 from server.memory.domain.memory_types import PROVEN_QUERY
@@ -49,14 +52,21 @@ from server.operations.base import Role
 
 log = logging.getLogger(__name__)
 
+# A proven query a refusal may list, and the record the request is served it from.
+type Offer = tuple[MemoryRow, ProvenQueryOut]
 
-async def keep(org: str, run_id: str, statements: Sequence[CitedStatement]) -> None:
+
+async def keep(
+    org: str, run_id: str, statements: Sequence[CitedStatement], reads: Iterable[str]
+) -> None:
     """One record per statement shape of each live source the answer `run_id` cited, in
-    the source's namespace: a statement in a namespace the asker may not write, on a
-    source that is gone or not ClickHouse, that is not a query or names none of the
-    source's tables, or whose record cannot be stored is skipped. A key already kept (a
-    retry of the task) counts as kept. Nothing is kept until every live replica runs
-    `PROVEN_QUERY_MIGRATION`, whose erasure step removes the records. Runs in the
+    the source's namespace: every statement of an answer whose live calls, by the
+    addresses they read rows under (`reads`), read what not every reader of the namespace
+    reads (`_namespace_wide`) is skipped, and so is a statement in a namespace the asker
+    may not write, on a source that is gone or not ClickHouse, that is not a query or
+    names none of the source's tables, or whose record cannot be stored. A key already
+    kept (a retry of the task) counts as kept. Nothing is kept until every live replica
+    runs `PROVEN_QUERY_MIGRATION`, whose erasure step removes the records. Runs in the
     request's context, as its asker, after the answer: it never raises."""
     set_query_tag("live.proven.keep")
     try:
@@ -64,6 +74,14 @@ async def keep(org: str, run_id: str, statements: Sequence[CitedStatement]) -> N
             log.info(
                 "proven queries not kept: not every server runs migration %d (%d statements)",
                 PROVEN_QUERY_MIGRATION,
+                len(statements),
+            )
+            return
+        if not await _namespace_wide(org, reads):
+            metrics.record_live_proven(result="skipped", n=len(statements))
+            log.info(
+                "proven queries not kept: the answer read a live result not every reader of"
+                " its namespace reads (%d statements)",
                 len(statements),
             )
             return
@@ -88,6 +106,30 @@ async def keep(org: str, run_id: str, statements: Sequence[CitedStatement]) -> N
                 metrics.record_live_proven(result="skipped")
     except Exception as e:  # noqa: BLE001 — a proven-query record never fails an answer
         log.warning("proven queries not kept: %s", type(e).__name__)
+
+
+async def _namespace_wide(org: str, reads: Iterable[str]) -> bool:
+    """Whether every reader of its namespace reads what each live call under the addresses
+    `reads` read (`read_addresses`): it ran as its registration, never as one person
+    (`PERSON_MODES`), and an operation for every reader of the namespace, with no audience
+    of its own. The values its rows held could be a statement's literals. An address that
+    names no registration or approved operation now, a composite route's among them, is
+    not: what it read cannot be told."""
+    for address in reads:
+        namespace, _, rest = address.partition("/")
+        name, _, op_id = rest.partition("/")
+        reg = await registrations.head(org, namespace, name) if namespace and name else None
+        if reg is None:
+            return False
+        op = None
+        if op_id:
+            spec = await registrations.active_spec(reg)
+            op = spec.operations.get(op_id) if spec is not None else None
+            if op is None or op.audience:
+                return False
+        if op_mode(op, reg) in PERSON_MODES:
+            return False
+    return True
 
 
 async def _record(org: str, run_id: str, s: CitedStatement) -> MemorySetInput | None:
@@ -164,14 +206,13 @@ async def _stored(write: MemorySetInput) -> bool:
     return True
 
 
-async def examples(row: SourceRow, tables: Sequence[str]) -> list[ProvenQueryOut]:
+async def examples(row: SourceRow, tables: Sequence[str]) -> list[Offer]:
     """Up to `EXAMPLES_MAX` proven queries of the live source `row` over `tables` (lower-case
-    `db.table`), one per shape, the most tables in common first, then the newest, as the
-    request is served their records: a record whose value is not a proven query's, or that
-    a registration of the same name removed since wrote, is left out. The records offered
-    are noted as served (`note_shared_served`): the request's read receipts name them.
-    Best effort: a store that fails answers none. Its statements carry the request's tag
-    and this step's."""
+    `db.table`), one per shape, the most tables in common first, then the newest, each
+    with the record the request is served it from: a record whose value is not a proven
+    query's, or that a registration of the same name removed since wrote, is left out.
+    Only those a refusal lists are served (`served`). Best effort: a store that fails
+    answers none. Its statements carry the request's tag and this step's."""
     tags = table_tags(tables)
     if not tags:
         return []
@@ -179,7 +220,7 @@ async def examples(row: SourceRow, tables: Sequence[str]) -> list[ProvenQueryOut
         with query_step_tag("live.proven.examples"):
             keys = await store.example_keys(row.org, row.namespace, row.source_name, tags)
             found = {r.memory_key: r for r in await shared_rows(row.org, row.namespace, keys)}
-        offered: list[tuple[Any, ProvenValue]] = []
+        offered: list[tuple[MemoryRow, ProvenValue]] = []
         for key in keys:
             if (record := found.get(key)) is None:
                 continue
@@ -194,17 +235,29 @@ async def examples(row: SourceRow, tables: Sequence[str]) -> list[ProvenQueryOut
     except Exception as e:  # noqa: BLE001 — a refusal's proven queries never fail the refusal
         log.warning("proven queries not read: %s", type(e).__name__)
         return []
-    if offered:
-        note_shared_served("live.query", row.org, row.namespace, [r for r, _ in offered])
-        metrics.record_live_proven(result="returned", n=len(offered))
     return [
-        ProvenQueryOut(
-            statement=value.statement,
-            params=value.params,
-            example=value.example,
-            tables=value.tables,
-            as_of=value.as_of,
-            memory_key=record.memory_key,
+        (
+            record,
+            ProvenQueryOut(
+                statement=value.statement,
+                params=value.params,
+                example=value.example,
+                tables=value.tables,
+                as_of=value.as_of,
+                memory_key=record.memory_key,
+            ),
         )
         for record, value in offered
     ]
+
+
+def served(row: SourceRow, offered: Sequence[Offer], rewrite: Mapping[str, Any]) -> None:
+    """Note the records of `offered` whose proven queries the bounded `rewrite` of a
+    refusal lists (`proven_queries`, by key) as served: the request's read receipts and
+    exposure ledger name them (`note_shared_served`), and they count as returned. One the
+    bound left out was never served."""
+    listed = {q.get("memory_key") for q in rewrite.get("proven_queries") or ()}
+    records = [record for record, _ in offered if record.memory_key in listed]
+    if records:
+        note_shared_served("live.query", row.org, row.namespace, records)
+        metrics.record_live_proven(result="returned", n=len(records))

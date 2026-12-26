@@ -1,7 +1,8 @@
 """What a proven query record keeps: only a cited call that ran an ad hoc statement, whose
-request text has the digest the live plane answered for it; its key names the source, the
-shape and the answer's run by a tag; its tags name the source and its tables, bounded;
-and its value is a closed shape."""
+request text has the digest the live plane answered for it; the addresses an answer's
+live calls read rows under, which decide whether it keeps any; its key names the source,
+the shape and the answer's run by a tag; its tags name the source and its tables,
+bounded; and its value is a closed shape."""
 
 from __future__ import annotations
 
@@ -18,6 +19,7 @@ from server.live.domain.proven import (
     ProvenValue,
     cited_statements,
     proven_tables,
+    read_addresses,
     record_key,
     record_tags,
     run_tag,
@@ -90,6 +92,29 @@ def test_a_request_that_sent_no_statement_on_a_source_is_not_kept(
 ) -> None:
     _, reply = _pair(op=request_.get("source", SOURCE))
     assert cited_statements([(request_, reply)]) == []
+
+
+def test_the_addresses_read_are_those_of_every_call_that_carries_rows() -> None:
+    """Fails when a call whose reply carries rows is left out of what the answer read, so
+    a result read as one person or for an operation's own audience could go unchecked:
+    an operation's, an ad hoc statement's, a page read's and a cut call's count, a
+    refusal's do not, and one with no address counts as ''."""
+    replies = [
+        {"op": "acme-shop/tickets/open", "status": "ok"},
+        {"op": SOURCE, "status": "partial", "generated": True},
+        {"op": "acme-shop/tickets/daily", "status": "cut_off"},
+        {"op": "acme-shop/tickets/gone", "status": "not_found"},
+        {"op": "acme-shop/mine/inbox", "status": "skipped"},
+        {"op": "acme-shop/tickets/slow", "status": "refused"},
+        {"status": "ok"},
+    ]
+    assert read_addresses(replies) == {
+        "acme-shop/tickets/open",
+        SOURCE,
+        "acme-shop/tickets/daily",
+        "",
+    }
+    assert read_addresses([]) == frozenset()
 
 
 def test_a_key_names_the_source_the_shape_and_a_tag_of_the_run() -> None:

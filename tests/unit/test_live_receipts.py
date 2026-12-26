@@ -248,7 +248,7 @@ def test_a_refusal_that_offers_a_proven_query_receipts_its_record(
     from server.live.app import proven
     from server.memory.app import exposure_ledger
     from server.memory.store.rows import MemoryRow
-    from tests.unit.test_live_proven_keep import NS, _source, _value
+    from tests.unit._proven_rows import NS, proven_value, source_row
 
     key = f"proven_query:orders:{'a' * 12}:{'b' * 12}"
     record = MemoryRow(
@@ -260,7 +260,7 @@ def test_a_refusal_that_offers_a_proven_query_receipts_its_record(
         session_id="-",
         memory_key=key,
         memory_type="proven_query",
-        value=_value(),
+        value=proven_value(),
         confidence=1.0,
         version=42,
         pinned=False,
@@ -283,8 +283,9 @@ def test_a_refusal_that_offers_a_proven_query_receipts_its_record(
     )
 
     async def handler(_input: Any) -> Any:
-        offered = await proven.examples(_source(), ["shop.orders"])
-        rewrite = {"proven_queries": [q.model_dump(mode="json") for q in offered]}
+        offered = await proven.examples(source_row(), ["shop.orders"])
+        rewrite = {"proven_queries": [q.model_dump(mode="json") for _, q in offered]}
+        proven.served(source_row(), offered, rewrite)
         refused = LiveCallResult(
             id="c0",
             op=f"{NS}/orders",

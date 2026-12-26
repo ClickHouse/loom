@@ -76,7 +76,6 @@ from server.live.api.models import (
     LiveQueryInput,
     LiveQueryOutput,
     LiveReceipt,
-    ProvenQueryOut,
     ReducePlan,
 )
 from server.live.api.models_sources import RESERVED_NAMES
@@ -718,11 +717,12 @@ async def suggestion_rewrite(
     most likely meant, each naming its schema card, within `suggest.REWRITE_MAX_CHARS`.
     Operations and proven queries are best effort: a store that fails while operations are
     read leaves the sentence, which then never says none is open to the caller, and the
-    excerpt. The proven queries and the spec are read together."""
+    excerpt. The proven queries and the spec are read together, and the records of those
+    the bound leaves listed are served (`proven.served`)."""
     reg = row.registration()
     refused = refusal is not None or rule is not None
 
-    async def proven_queries() -> list[ProvenQueryOut]:
+    async def proven_queries() -> list[proven.Offer]:
         if refusal is None or row.engine != "clickhouse":
             return []
         return await proven.examples(row, proven_tables(named.tables, row.objects))
@@ -753,13 +753,15 @@ async def suggestion_rewrite(
     tables = suggest.excerpt_tables(named, first, row.objects)
     described = {o.object: o for o in schema_text.objects_from_json(row.objects_json)}
     prefix = f"{row.namespace}/{row.source_name}"
-    return suggest.bounded_rewrite(
+    rewrite = suggest.bounded_rewrite(
         {"text": sentence, "rule": rule or (refusal.rule if refusal is not None else None)},
         [_suggestion(f"{prefix}/{op.id}", op) for op in ranked],
         [described[t] for t in tables if t in described],
         {t: schema_cards.card_address(row.source_name, t) for t in tables},
-        [q.model_dump(mode="json") for q in offered] if refused else None,
+        [q.model_dump(mode="json") for _, q in offered] if refused else None,
     )
+    proven.served(row, offered, rewrite)
+    return rewrite
 
 
 async def _suggested_spec(reg: Registration) -> tuple[Spec | None, bool]:

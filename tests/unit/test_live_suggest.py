@@ -1,13 +1,15 @@
 """A refused ad hoc statement offers the live source's operations, those reading the
 tables it names first, the proven queries over those tables, and an excerpt of the schema
-of the tables it most likely meant, within fixed bounds; an operation the caller's
-audience excludes is never offered."""
+of the tables it most likely meant, within fixed bounds, and only the proven queries the
+bound leaves listed are served; an operation the caller's audience excludes is never
+offered."""
 
 from __future__ import annotations
 
 import asyncio
 import json
 from dataclasses import replace
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -217,21 +219,41 @@ async def test_an_operation_the_audience_excludes_is_never_offered(
     assert rewrite["excerpt"][0].startswith("Table db.events")
 
 
+def _proven(
+    key: str, statement: str = "SELECT count() FROM db.events WHERE day = {p1:String}"
+) -> tuple[Any, ProvenQueryOut]:
+    """A proven query over db.events, offered with a record at `key`."""
+    query_out = ProvenQueryOut(
+        statement=statement,
+        params=[ProvenParam(name="p1", type="String")],
+        example={"p1": "2026-11-02"},
+        tables=["db.events"],
+        memory_key=key,
+    )
+    return SimpleNamespace(memory_key=key), query_out
+
+
+@pytest.fixture
+def served(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """The keys of the records each refusal served, as `note_shared_served` notes them."""
+    noted: list[list[str]] = []
+    monkeypatch.setattr(
+        query.proven,
+        "note_shared_served",
+        lambda op, org, ns, rows: noted.append([r.memory_key for r in rows]),
+    )
+    return noted
+
+
 async def test_a_refused_statement_offers_the_proven_queries_over_the_tables_it_names(
-    spec: list[Operation], monkeypatch: pytest.MonkeyPatch
+    spec: list[Operation], served: list[list[str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a refusal of a ClickHouse statement leaves out the proven queries over
     the source's tables it names, or when a statement the switches refuse lists them."""
     asked: list[list[str]] = []
-    offered = ProvenQueryOut(
-        statement="SELECT count() FROM db.events WHERE day = {p1:String}",
-        params=[ProvenParam(name="p1", type="String")],
-        example={"p1": "2026-11-02"},
-        tables=["db.events"],
-        memory_key="proven_query:events:0a1b2c3d4e5f:6a7b8c9d0e1f",
-    )
+    offered = _proven("proven_query:events:0a1b2c3d4e5f:6a7b8c9d0e1f")
 
-    async def examples(row: Any, tables: list[str]) -> list[ProvenQueryOut]:
+    async def examples(row: Any, tables: list[str]) -> list[Any]:
         asked.append(tables)
         return [offered]
 
@@ -240,10 +262,32 @@ async def test_a_refused_statement_offers_the_proven_queries_over_the_tables_it_
     refusal = GuardRefusal("required_filter", "db.events", "day")
     named = _asked("SELECT * FROM db.events JOIN db.other USING (id)")
     rewrite = await query.suggestion_rewrite(row, named, reach(), refusal)
-    assert rewrite["proven_queries"] == [offered.model_dump(mode="json")]
-    assert asked == [["db.events"]]
+    assert rewrite["proven_queries"] == [offered[1].model_dump(mode="json")]
+    assert asked == [["db.events"]] and served == [[offered[0].memory_key]]
     disabled = await query.suggestion_rewrite(row, named, reach(), None)
-    assert "proven_queries" not in disabled and len(asked) == 1
+    assert "proven_queries" not in disabled and len(asked) == 1 and len(served) == 1
+
+
+async def test_a_proven_query_the_rewrite_s_bound_leaves_out_is_never_served(
+    spec: list[Operation], served: list[list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a record whose proven query the rewrite's bound cut is noted as served:
+    the request's read receipts and exposure ledger would name a record the caller never
+    read."""
+    long = "SELECT count() FROM db.events WHERE day = {p1:String} AND note = '" + "x" * 1500
+    offered = [_proven(f"k{i}", f"{long}{i}'") for i in range(3)]
+
+    async def examples(row: Any, tables: list[str]) -> list[Any]:
+        return offered
+
+    monkeypatch.setattr(query.proven, "examples", examples)
+    refusal = GuardRefusal("required_filter", "db.events", "day")
+    named = _asked("SELECT * FROM db.events")
+    rewrite = await query.suggestion_rewrite(
+        source_row(clickhouse_registration()), named, reach(), refusal
+    )
+    listed = [q["memory_key"] for q in rewrite["proven_queries"]]
+    assert listed == ["k0", "k1"] and served == [listed]
 
 
 async def test_a_spec_s_statements_are_read_once_per_digest(

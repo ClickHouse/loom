@@ -4,16 +4,18 @@ under the label `memory.set` computes, with the server's reserved trace, a key a
 kept counting as kept, and no statement text in a log line; nothing is kept before every
 live process runs the migration, for an asker who may not write the namespace, from a
 source that is gone or not ClickHouse, or from an answer that read a mirror, more than
-one namespace, for a narrowed audience, another namespace's text or stored content; and a
-refusal offers at most three records of the same registration over the tables it names,
-the store order kept, a record of another value or registration, or classed `high`, left
-out, and notes each one offered as served."""
+one namespace, for a narrowed audience, another namespace's text, stored content, or a
+live result read as one person or for an operation's own audience; and a refusal offers
+at most three records of the same registration over the tables it names, the store order
+kept, a record of another value or registration, or classed `high`, left out, and notes
+as served only those its bounded rewrite lists."""
 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
-from collections.abc import Coroutine, Iterator
+from collections.abc import Coroutine, Iterable, Iterator
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -28,43 +30,20 @@ from server.auth.jwt import AuthInfo
 from server.core.ch import current_query_tag, query_tag
 from server.live.app import proven
 from server.live.domain import digests
-from server.live.domain.model import SourceRow
+from server.live.domain.model import Operation, Registration, SourceRow, Spec
 from server.live.domain.proven import CitedStatement, record_key, run_tag
 from server.live.domain.sqltext import parameterize
 from server.live.store import proven as proven_store
 from server.memory import store as memory_store
 from server.memory.app import query as memory_query
 from server.operations.base import Role
+from tests.fixtures.live.clickhouse import ch_operation
+from tests.unit._proven_rows import NAME, NS, RUN, proven_value, source_row
 from tests.unit.ch_fake import RecordingCH
 
-NS, NAME, RUN = "acme-shop", "orders", "assistant-0123"
 SQL = "SELECT sku, count() AS n FROM shop.orders WHERE status = 'paid' GROUP BY sku"
-
-
-def _source(**over: Any) -> SourceRow:
-    columns = {f: "" for f in SourceRow.__dataclass_fields__} | {
-        "org": "acme",
-        "namespace": NS,
-        "source_name": NAME,
-        "source_id": "src-1",
-        "version": 1,
-        "deleted": False,
-        "port": 8443,
-        "secure": True,
-        "generation": 1,
-        "replica_hosts": [],
-        "database": "shop",
-        "objects": ["shop.orders", "shop.items"],
-        "attested_objects": [],
-        "value_columns": [],
-        "ad_hoc_sql": 1,
-        "cluster_reads": False,
-        "engine": "clickhouse",
-        "credential_mode": "service",
-        "active_spec": "",
-        "check_state": "ready",
-    }
-    return SourceRow.of(columns | over)
+# What the answer of `_keep` read: the cited statement's source alone.
+READS = frozenset({f"{NS}/{NAME}"})
 
 
 def _cited(sql: str = SQL, name: str = NAME) -> CitedStatement:
@@ -78,10 +57,16 @@ def _cited(sql: str = SQL, name: str = NAME) -> CitedStatement:
     )
 
 
+def _keep(*statements: CitedStatement, reads: Iterable[str] = READS) -> None:
+    asyncio.run(proven.keep("acme", RUN, list(statements), reads))
+
+
 class _World:
     def __init__(self) -> None:
         self.ready = True
-        self.sources: dict[str, SourceRow] = {NAME: _source()}
+        self.sources: dict[str, SourceRow] = {NAME: source_row()}
+        # The approved operations of each source, by name.
+        self.operations: dict[str, dict[str, Operation]] = {}
         self.writes: list[Any] = []
         self.written_as: list[dict[str, Any]] = []
         self.refusal: Exception | None = None
@@ -99,6 +84,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[_World]:
 
     async def row(org: str, namespace: str, name: str, **_: Any) -> SourceRow | None:
         return w.sources.get(name)
+
+    async def active_spec(reg: Registration) -> Spec | None:
+        found = w.operations.get(reg.source_name)
+        return None if found is None else Spec("spec-1", reg.namespace, reg.source_name, found)
 
     async def handle_memory_set(write: Any, **kw: Any) -> Any:
         w.writes.append(write)
@@ -120,7 +109,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[_World]:
         w.noted.append((op, org, namespace, [r.memory_key for r in rows]))
 
     monkeypatch.setattr(proven.machines, "fleet_at_cached", fleet_at_cached)
+    # `registrations.head` reads the registration through `row`.
     monkeypatch.setattr(proven.registrations, "row", row)
+    monkeypatch.setattr(proven.registrations, "active_spec", active_spec)
     monkeypatch.setattr(proven, "handle_memory_set", handle_memory_set)
     monkeypatch.setattr(proven.authz, "row_reach", row_reach)
     monkeypatch.setattr(proven.metrics, "record_live_proven", record)
@@ -132,7 +123,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[_World]:
 def test_a_cited_statement_is_kept_as_a_shared_record_with_the_server_s_trace(
     world: _World,
 ) -> None:
-    asyncio.run(proven.keep("acme", RUN, [_cited()]))
+    _keep(_cited())
     (write,) = world.writes
     shape = parameterize(SQL)
     assert shape is not None
@@ -175,10 +166,10 @@ def test_a_cited_statement_is_kept_as_a_shared_record_with_the_server_s_trace(
 
 def test_one_answer_keeps_one_record_per_shape_and_a_retry_finds_it_kept(world: _World) -> None:
     other_value = SQL.replace("'paid'", "'open'")
-    asyncio.run(proven.keep("acme", RUN, [_cited(), _cited(other_value)]))
+    _keep(_cited(), _cited(other_value))
     assert len(world.writes) == 1
     world.refusal = HTTPException(409, detail={"code": "PRECONDITION_FAILED"})
-    asyncio.run(proven.keep("acme", RUN, [_cited()]))
+    _keep(_cited())
     assert world.counted == [("kept", 1), ("kept", 1)]
 
 
@@ -195,19 +186,19 @@ def test_one_answer_keeps_one_record_per_shape_and_a_retry_finds_it_kept(world: 
 def test_a_statement_with_no_record_to_keep_is_skipped(
     world: _World, change: dict[str, Any], sql: str
 ) -> None:
-    world.sources[NAME] = _source(**change)
-    asyncio.run(proven.keep("acme", RUN, [_cited(sql)]))
+    world.sources[NAME] = source_row(**change)
+    _keep(_cited(sql))
     assert world.writes == [] and world.counted == [("skipped", 1)]
 
 
 def test_a_source_that_is_gone_or_a_refused_write_skips_and_a_failed_store_never_raises(
     world: _World,
 ) -> None:
-    asyncio.run(proven.keep("acme", RUN, [_cited(name="gone")]))
+    _keep(_cited(name="gone"))
     world.refusal = HTTPException(422, detail={"code": "VALUE_TOO_LARGE"})
-    asyncio.run(proven.keep("acme", RUN, [_cited()]))
+    _keep(_cited())
     world.refusal = HTTPException(503, detail={"code": "BACKEND_UNAVAILABLE"})
-    asyncio.run(proven.keep("acme", RUN, [_cited()]))
+    _keep(_cited())
     assert world.counted == [("skipped", 1), ("skipped", 1)]
 
 
@@ -239,15 +230,72 @@ def test_an_asker_who_may_only_read_the_namespace_keeps_nothing(
     """Fails when an asker whose own `memory.set` there is refused writes a record every
     reader of the namespace recalls."""
     set_current_auth(asker)
-    asyncio.run(proven.keep("acme", RUN, [_cited()]))
+    _keep(_cited())
     assert world.reach_asked == [("acme", NS, Role.WRITER)]
     assert world.writes == [] and world.counted == [("skipped", 1)]
 
 
 def test_nothing_is_kept_before_every_live_process_runs_the_migration(world: _World) -> None:
     world.ready = False
-    asyncio.run(proven.keep("acme", RUN, [_cited()]))
+    _keep(_cited())
     assert world.writes == [] and world.counted == []
+
+
+@pytest.mark.parametrize(
+    ("read", "kept"),
+    [
+        # Another source read as its registration, and its operation for every reader.
+        (f"{NS}/events", True),
+        (f"{NS}/events/daily", True),
+        # A source of one person's own account, one read as a person, and an operation of
+        # the first.
+        (f"{NS}/mine", False),
+        (f"{NS}/theirs", False),
+        (f"{NS}/mine/daily", False),
+        # An operation sent with a person's credential from a source read as its
+        # registration.
+        (f"{NS}/events/inbox", False),
+        # An operation with an audience of its own.
+        (f"{NS}/events/admins", False),
+        # What cannot be told: an operation not approved now, a source gone, a composite
+        # route, and a call that names no address.
+        (f"{NS}/events/gone", False),
+        (f"{NS}/removed", False),
+        (f"{NS}/composite/daily", False),
+        ("", False),
+    ],
+)
+def test_an_answer_that_read_a_live_result_only_some_readers_read_keeps_nothing(
+    world: _World, read: str, kept: bool
+) -> None:
+    """Fails when an answer that also read rows as one person, or for an operation's own
+    audience, keeps a record every reader of the namespace recalls: the model could copy
+    what those rows held into the statement's literals."""
+    world.sources |= {
+        "events": source_row(source_name="events"),
+        "mine": source_row(source_name="mine", credential_mode="connected"),
+        "theirs": source_row(source_name="theirs", credential_mode="obo"),
+        "removed": source_row(source_name="removed", deleted=True),
+    }
+    world.operations = {
+        "events": {
+            "daily": ch_operation(),
+            "inbox": dataclasses.replace(ch_operation("inbox"), credential_mode="connected"),
+            "admins": ch_operation("admins", audience=("role:admin",)),
+        },
+        "mine": {"daily": ch_operation()},
+    }
+    _keep(_cited(), reads={f"{NS}/{NAME}", read})
+    assert len(world.writes) == int(kept)
+    assert world.counted == [("kept", 1) if kept else ("skipped", 1)]
+
+
+def test_a_statement_on_a_source_of_one_person_s_account_is_never_kept(world: _World) -> None:
+    """Fails when the cited statement itself ran on a source that reads one person's
+    account: its literals may be values only that person reads."""
+    world.sources[NAME] = source_row(credential_mode="connected")
+    _keep(_cited(), _cited(SQL.replace("'paid'", "'open'")))
+    assert world.writes == [] and world.counted == [("skipped", 2)]
 
 
 def _cited_pair() -> tuple[dict[str, Any], dict[str, Any]]:
@@ -298,23 +346,42 @@ def test_an_answer_keeps_records_only_when_it_read_nothing_beyond_its_namespace(
     assert runtime._keeps_proven(held, None) is False  # type: ignore[arg-type]
 
 
-def test_a_kept_answer_keeps_its_cited_statements_after_it(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_kept_answer_keeps_its_cited_statements_after_it_with_what_it_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the keep task is not handed the address of every live call of the answer
+    that read rows, which decide whether it keeps anything."""
     started: list[str] = []
+    kept: list[tuple[str, list[str], frozenset[str]]] = []
+    cited: list[list[tuple[dict[str, Any], dict[str, Any]]]] = [[_cited_pair()], []]
 
-    async def keep(org: str, run_id: str, statements: Any) -> None:
-        return None
+    async def keep(org: str, run_id: str, statements: Any, reads: frozenset[str]) -> None:
+        kept.append((run_id, [s.sql for s in statements], reads))
 
     def deferred(coro: Coroutine[Any, Any, Any], *, name: str) -> None:
-        coro.close()
         started.append(name)
+        asyncio.run(coro)
 
     monkeypatch.setattr(runtime.live_proven, "keep", keep)
     monkeypatch.setattr(runtime, "create_deferred_task", deferred)
+    monkeypatch.setattr(runtime.evidence, "cited_live_calls", lambda *_: cited.pop(0))
+    _, reply = _cited_pair()
+    receipts = [
+        SimpleNamespace(
+            op="live.query",
+            result={
+                "calls": [reply, {"op": f"{NS}/tickets/open", "status": "ok"}],
+            },
+        ),
+        SimpleNamespace(op="live.query", result={"calls": [{"op": "x/y", "status": "refused"}]}),
+        SimpleNamespace(op="insights.catalog", result={"calls": [{"op": "a/b", "status": "ok"}]}),
+    ]
     ticket = SimpleNamespace(org="acme", namespace=NS, mirrored=False, members=(NS,))
-    runtime._keep_proven(ticket, RUN, [_cited_pair()])  # type: ignore[arg-type]
+    runtime._keep_proven(ticket, RUN, receipts, [])  # type: ignore[arg-type]
     # No ad hoc statement cited: nothing to keep.
-    runtime._keep_proven(ticket, RUN, [])  # type: ignore[arg-type]
+    runtime._keep_proven(ticket, RUN, receipts, [])  # type: ignore[arg-type]
     assert started == ["live.proven.keep"]
+    assert kept == [(RUN, [SQL], {f"{NS}/{NAME}", f"{NS}/tickets/open"})]
 
 
 def test_no_statement_literal_table_or_run_reaches_the_log(
@@ -322,15 +389,16 @@ def test_no_statement_literal_table_or_run_reaches_the_log(
 ) -> None:
     """The kept value holds the statement's literals: a log line names only the outcome."""
     caplog.set_level(logging.DEBUG)
-    asyncio.run(proven.keep("acme", RUN, [_cited()]))
+    _keep(_cited())
     world.refusal = HTTPException(422, detail={"code": "VALUE_TOO_LARGE"})
-    asyncio.run(proven.keep("acme", RUN, [_cited()]))
+    _keep(_cited())
     world.refusal = None
-    asyncio.run(proven.keep("acme", RUN, [_cited(name="gone"), _cited("SELECT 1 FROM system.one")]))
-    world.sources[NAME] = _source(deleted=True)
-    asyncio.run(proven.keep("acme", RUN, [_cited()]))
+    _keep(_cited(name="gone"), _cited("SELECT 1 FROM system.one"))
+    world.sources[NAME] = source_row(deleted=True)
+    _keep(_cited())
     text = "\n".join(r.getMessage() for r in caplog.records)
     assert "proven query kept" in text and "VALUE_TOO_LARGE" in text
+    assert "not every reader of its namespace reads" in text
     for secret in ("paid", "shop.orders", "status", RUN, run_tag(RUN), "SELECT"):
         assert secret not in text
 
@@ -339,34 +407,17 @@ def _record(key: str, value: dict[str, Any]) -> Any:
     return SimpleNamespace(memory_key=key, value=value)
 
 
-def _value(**over: Any) -> dict[str, Any]:
-    return {
-        "statement": "SELECT 1 FROM shop.orders WHERE id = {p1:Int64}",
-        "params": [{"name": "p1", "type": "Int64"}],
-        "example": {"p1": 7},
-        "statement_digest": "a" * 64,
-        "shape": "b" * 64,
-        "tables": ["shop.orders"],
-        "registration": f"{NS}/{NAME}",
-        "source_id": "src-1",
-        "columns": [],
-        "as_of": "2026-11-02T10:00:00Z",
-        "run": run_tag(RUN),
-        **over,
-    }
-
-
 def test_a_refusal_offers_the_registration_s_records_in_the_store_s_order(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     asked: list[tuple[Any, ...]] = []
     held = {
-        "k1": _record("k1", _value()),
-        "k2": _record("k2", _value(source_id="src-0")),  # an earlier registration's
+        "k1": _record("k1", proven_value()),
+        "k2": _record("k2", proven_value(source_id="src-0")),  # an earlier registration's
         "k3": _record("k3", {"note": "not a proven query"}),
-        "k5": _record("k5", _value(example={"p1": 9})),
-        "k6": _record("k6", _value(example={"p1": 6})),
-        "k7": _record("k7", _value(example={"p1": 5})),
+        "k5": _record("k5", proven_value(example={"p1": 9})),
+        "k6": _record("k6", proven_value(example={"p1": 6})),
+        "k7": _record("k7", proven_value(example={"p1": 5})),
     }
 
     async def example_keys(org: str, ns: str, name: str, tags: list[str], **_: Any) -> list[str]:
@@ -378,18 +429,31 @@ def test_a_refusal_offers_the_registration_s_records_in_the_store_s_order(
 
     monkeypatch.setattr(proven.store, "example_keys", example_keys)
     monkeypatch.setattr(proven, "shared_rows", shared_rows)
-    offered = asyncio.run(proven.examples(_source(), ["shop.orders"]))
-    assert [(q.memory_key, q.example) for q in offered] == [
-        ("k5", {"p1": 9}),
-        ("k1", {"p1": 7}),
-        ("k6", {"p1": 6}),
+    offered = asyncio.run(proven.examples(source_row(), ["shop.orders"]))
+    assert [(r.memory_key, q.memory_key, q.example) for r, q in offered] == [
+        ("k5", "k5", {"p1": 9}),
+        ("k1", "k1", {"p1": 7}),
+        ("k6", "k6", {"p1": 6}),
     ]
     assert asked == [("acme", NS, NAME, ["live-table:shop.orders"])]
-    assert world.counted == [("returned", 3)]
-    # Only the records offered are served, as the read receipts name them.
-    assert world.noted == [("live.query", "acme", NS, ["k5", "k1", "k6"])]
+    # Nothing is served before a refusal lists them.
+    assert world.counted == [] and world.noted == []
     # No table of the source named: no read.
-    assert asyncio.run(proven.examples(_source(), [])) == [] and len(asked) == 1
+    assert asyncio.run(proven.examples(source_row(), [])) == [] and len(asked) == 1
+
+
+def test_only_the_records_a_bounded_rewrite_lists_are_served(world: _World) -> None:
+    """Fails when a record the rewrite's bound left out is noted as served, receipted or
+    counted as returned: the caller never read it."""
+    offered = [(_record(k, proven_value()), SimpleNamespace(memory_key=k)) for k in "abc"]
+    listed = {"proven_queries": [{"memory_key": "a"}, {"memory_key": "b"}]}
+    proven.served(source_row(), offered, listed)  # type: ignore[arg-type]
+    assert world.noted == [("live.query", "acme", NS, ["a", "b"])]
+    assert world.counted == [("returned", 2)]
+    # A rewrite that lists none, or has no proven queries, serves none.
+    proven.served(source_row(), offered, {"proven_queries": []})  # type: ignore[arg-type]
+    proven.served(source_row(), offered, {"text": "x"})  # type: ignore[arg-type]
+    assert len(world.noted) == 1 and len(world.counted) == 1
 
 
 def test_a_store_that_fails_offers_none(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -397,8 +461,7 @@ def test_a_store_that_fails_offers_none(world: _World, monkeypatch: pytest.Monke
         raise RuntimeError("store down")
 
     monkeypatch.setattr(proven.store, "example_keys", example_keys)
-    assert asyncio.run(proven.examples(_source(), ["shop.orders"])) == []
-    assert world.counted == [] and world.noted == []
+    assert asyncio.run(proven.examples(source_row(), ["shop.orders"])) == []
 
 
 def test_the_examples_read_under_the_request_s_tag_and_their_step_s(
@@ -414,12 +477,12 @@ def test_the_examples_read_under_the_request_s_tag_and_their_step_s(
 
     async def shared_rows(org: str, ns: str, keys: list[str]) -> list[Any]:
         tags.append(current_query_tag())
-        return [_record("k1", _value())]
+        return [_record("k1", proven_value())]
 
     monkeypatch.setattr(proven.store, "example_keys", example_keys)
     monkeypatch.setattr(proven, "shared_rows", shared_rows)
     with query_tag("live.query req-1"):
-        assert len(asyncio.run(proven.examples(_source(), ["shop.orders"]))) == 1
+        assert len(asyncio.run(proven.examples(source_row(), ["shop.orders"]))) == 1
         assert current_query_tag() == "live.query req-1"
     assert tags == ["live.query req-1 live.proven.examples"] * 2
 

@@ -20,7 +20,7 @@ import itertools
 import json
 import logging
 import time
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Iterator, Mapping, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Iterator, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Final, TypeGuard
 
@@ -52,8 +52,8 @@ from server.assistant.app import (
     turn_keys,
 )
 from server.assistant.app import answer_set as answer_set_app
-from server.assistant.app.tools import reads_content
-from server.assistant.domain import trail
+from server.assistant.app.tools import Receipt, reads_content
+from server.assistant.domain import live_cites, trail
 from server.assistant.domain.answer_set import (
     AnswerSet,
     HomeLeftOut,
@@ -98,7 +98,7 @@ from server.identity.domain.read_scope import token_read_narrowed
 from server.knowledge.app import source_access
 from server.knowledge.app.readable import readable_subset
 from server.live.app import proven as live_proven
-from server.live.domain.proven import cited_statements
+from server.live.domain.proven import cited_statements, read_addresses
 from server.llm.customer import ModelCallsDisabled, switched_off
 from server.memory.app import run_reads
 from server.observability import metrics
@@ -1053,7 +1053,7 @@ async def _checked(ticket: Ticket, answer: Answer) -> bytes:
     )
     _note_trail(text, answer)
     if _keeps_proven(ticket, answer.state):
-        _keep_proven(ticket, answer.run_id, evidence.cited_live_calls(receipts, answer.citations))
+        _keep_proven(ticket, answer.run_id, receipts, answer.citations)
     if answer.state is not None:
         answer.wrapped_up = answer.state.wrapped
         answer.not_checked = _not_checked(answer.state)
@@ -1136,9 +1136,10 @@ def _keeps_proven(ticket: Ticket, state: agent.State | None) -> bool:
     nothing beyond what they read: one namespace and no mirror, for no audience narrower
     than the asker's (`_narrowed`), whose conversation the namespace's other readers do
     not see, no result that holds the text of another namespace or of none
-    (`State.carried`), and no stored content but its live results. A memory, document or
-    code read may serve a row of one user or one audience, whose values the model could
-    copy into a statement's literals."""
+    (`State.carried`), and no stored content but its live results, whose reads
+    `live_proven.keep` checks. A memory, document or code read may serve a row of one
+    user or one audience, whose values the model could copy into a statement's
+    literals."""
     if state is None or ticket.mirrored or len(ticket.members) != 1:
         return False
     if _narrowed(ticket.answer_reach):
@@ -1149,14 +1150,21 @@ def _keeps_proven(ticket: Ticket, state: agent.State | None) -> bool:
 
 
 def _keep_proven(
-    ticket: Ticket, run_id: str, cited: Sequence[tuple[Mapping[str, Any], Mapping[str, Any]]]
+    ticket: Ticket,
+    run_id: str,
+    receipts: Sequence[Receipt],
+    citations: Sequence[AssistantCitation],
 ) -> None:
-    """Keep the ad hoc statements among the `cited` live calls as proven queries, after
-    the answer, in the request's context so their records are the asker's
-    (`live_proven.keep`)."""
-    if statements := cited_statements(cited):
+    """Keep the ad hoc statements the verified live `citations` name as proven queries,
+    after the answer, in the request's context so their records are the asker's
+    (`live_proven.keep`). It is handed the address each live call of `receipts` read rows
+    under: if any of them read as one person or for an operation's own audience, none is
+    kept."""
+    if statements := cited_statements(evidence.cited_live_calls(receipts, citations)):
+        replies = (c for r in receipts if r.op == LIVE_OP for c in live_cites.calls(r.result))
         create_deferred_task(
-            live_proven.keep(ticket.org, run_id, statements), name="live.proven.keep"
+            live_proven.keep(ticket.org, run_id, statements, read_addresses(replies)),
+            name="live.proven.keep",
         )
 
 

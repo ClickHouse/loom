@@ -725,12 +725,16 @@ Every reader of the namespace recalls a record, so it is kept only for an asker 
 the same request. An answer keeps one only when it read nothing beyond what the
 namespace's readers read: one namespace and no mirror, no audience narrower than the
 asker's, no result that holds another namespace's text, and no stored content but its
-live results. An answer that also read memories, documents or code keeps none, since such
-a read may serve a row of one user or one audience, whose values a statement's literals
-could repeat. The literals can still come from the question and the earlier messages the
-caller sent. None is kept until
-every live process runs the migration that indexes the records' writers for erasure. The
-server alone writes the record's `source_trace`, `live.proven:<12 hex of the run>`.
+live results, each read as its live source's registration by every reader of the
+namespace. An answer that also read memories, documents or code keeps none, since such a
+read may serve a row of one user or one audience, whose values a statement's literals
+could repeat. So does an answer with a live result read as one person (a source or
+operation whose credential mode is `connected` or `obo`), from an operation with an
+`audience` of its own, or from a source or operation that is gone by the time the record
+is written. The literals can still come from the question and the earlier messages the
+caller sent. None is kept until every live process runs the migration that indexes the
+records' writers for erasure. The server alone writes the record's `source_trace`,
+`live.proven:<12 hex of the run>`.
 
 A statement refused as `sql_refused` on a ClickHouse source then offers, in its rewrite's
 `proven_queries`, up to three of the source's proven queries over the tables it names:
