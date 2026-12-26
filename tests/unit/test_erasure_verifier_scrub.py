@@ -276,7 +276,7 @@ async def test_the_postgres_census_counts_each_row_naming_the_user_as_a_principa
     (none here)."""
     conn = counting(monkeypatch)
     out = await steps_pg._residue_no_user_id_finds(
-        conn, "o", SPELLINGS, spellings=SPELLINGS, named=memory_names.Named()
+        conn, "o", SPELLINGS, [], spellings=SPELLINGS, named=memory_names.Named()
     )
     assert {k: out[k] for k in steps_pg.PG_PRINCIPAL_CENSUS} == dict.fromkeys(
         steps_pg.PG_PRINCIPAL_CENSUS, 1
@@ -310,7 +310,9 @@ class _ScrubConn:
     `found`, and whose first read of the journal past the generations finds `since`, of
     commits made after the scan; each namespace's generation moves on at each read. Each
     commit's delivery answers a lease of its seq in seconds, and one more delivery is held by
-    nobody. `fenced` is the latest fence of the org's deliveries, in seconds from now."""
+    nobody. `fenced` is the latest fence of the org's deliveries, in seconds from now. The
+    read of the names longer in bytes than in characters (`pg_spellings.wide_values`)
+    answers `wide`, and is kept apart from the statements (`wide_reads`)."""
 
     def __init__(
         self,
@@ -318,11 +320,14 @@ class _ScrubConn:
         found: Sequence[Commit] = (),
         since: Sequence[Commit] = (),
         fenced: float | None = None,
+        wide: Sequence[str] = (),
     ) -> None:
         self.heads = list(heads)
         self.found = list(found)
         self.since = list(since)
         self.fenced = fenced
+        self.wide = list(wide)
+        self.wide_reads: list[tuple[str, tuple[Any, ...]]] = []
         self.generation = 6
         self.statements: list[tuple[str, tuple[Any, ...]]] = []
 
@@ -342,7 +347,8 @@ class _ScrubConn:
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         if "octet_length(v)" in sql:
-            return []  # no stored name longer in bytes than in characters (`pg_spellings`)
+            self.wide_reads.append((sql, args))
+            return [{"v": v} for v in self.wide]
         flat = self._record(sql, args)
         if sql == steps_pg._ORG_GENERATIONS:
             self.generation += 1
@@ -523,6 +529,34 @@ def _pages(statements: Sequence[tuple[str, tuple[Any, ...]]]) -> list[list[tuple
         elif inside:
             pages[-1].append((sql, args))
     return pages
+
+
+async def test_the_postgres_scrub_binds_the_spellings_widened_by_one_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the rewrite binds the user's spellings alone: in a database of the C
+    locale a head `human:JOSÉ@x.io` checked keeps the name for `josé@x.io`, which
+    ClickHouse-only's lowerUTF8 rewrites. One read of the memories' names longer in bytes
+    than in characters serves the read of the memories naming the user and every page; the
+    pattern of a marker stays of the spellings as given (`pg_spellings`)."""
+    wide = ["human:JOSÈ@x.io", "human:JOSÉ@x.io"]
+    conn = _ScrubConn(heads=[_key("k1")], wide=wide)
+    _scrubbing(monkeypatch, conn)
+    given: list[Any] = []
+
+    async def named(*_: Any, **kw: Any) -> memory_names.Named:
+        given.append(kw["wide"])
+        return NAMED
+
+    monkeypatch.setattr(memory_names, "named_memories", named)
+    assert await steps_pg.scrub_pg_principals("o", ["josé@x.io"]) == 1
+    [(read, read_args)] = conn.wide_reads
+    assert read_args == ("o",) and "payload->'row'->>'verified_by'" in read
+    assert given == [wide]
+    bound = [a for s, a in conn.statements if "= ANY($2::text[])" in s]
+    assert len(bound) == 3  # the scan, the heads' page and its read of the journal
+    for args in bound:
+        assert args[1:3] == (["josÉ@x.io", "josé@x.io"], resolver_pattern(["josé@x.io"]))
 
 
 async def test_the_postgres_scrub_runs_in_pages_each_committed_and_waited_out(

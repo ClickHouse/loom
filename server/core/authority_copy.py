@@ -670,7 +670,8 @@ async def residue(
     kept = [(n, u) for n, u in held if not pg.unstorable((n, u))]
     out: dict[str, int] = {}
     async with _copy(copy, org) as conn:
-        named_by = await widen(conn, org, named_by)
+        if scope_type != "namespace":
+            named_by = await widen(conn, org, named_by)
         for table in SCOPE_TABLES:
             if scope_type == "namespace":
                 args = [org, arg]

@@ -74,13 +74,12 @@ _HISTORY = (
 # journal's memories naming them as a writer or in a marker (`$3`), with the earliest such
 # revision; the first revision the journal holds of each memory of `$3`, and whether the
 # user or a token they made (`$4`) wrote it; and the heads of the memories `$2` a token the
-# user made (`$3`) wrote. Each writer is folded under "C", the spellings and tokens bound
-# as `pg_spellings` widens them.
+# user made (`$3`) wrote. Each writer is folded under "C", the spellings and tokens bound as
+# `pg_spellings` widens them; a marker's pattern is of the spellings as given.
 _PG_WROTE = pg_names_user("actor", "$2")
 _PG_RESOLVED = "(payload->'row'->>'source_trace') ~ $3"
 _PG_AT = "(payload->'row'->>'updated_at')::timestamp"
-_PG_HEAD_ACTOR = "row->>'actor'"
-_PG_HEAD_WROTE = pg_names_user(_PG_HEAD_ACTOR, "$2")
+_PG_HEAD_WROTE = pg_names_user(pg_spellings.HEAD_WRITER, "$2")
 _PG_HEADS = (
     "SELECT namespace, memory_id::text AS memory_id FROM loom.memory_current "
     f"WHERE org = $1 AND {_PG_HEAD_WROTE}"
@@ -101,7 +100,7 @@ _PG_FIRST = (
 _PG_TOKEN_HEADS = (
     "SELECT namespace, memory_id::text AS memory_id FROM loom.memory_current "
     "WHERE org = $1 AND memory_id = ANY($2::uuid[]) "
-    f"AND {folded(_PG_HEAD_ACTOR)} = ANY($3::text[])"
+    f"AND {folded(pg_spellings.HEAD_WRITER)} = ANY($3::text[])"
 )
 
 type Pair = tuple[str, str]
@@ -151,12 +150,14 @@ async def named_memories(
     before: datetime | None = None,
     ch: _CHClient | None = None,
     conn: Any = None,
+    wide: Sequence[str] | None = None,
 ) -> Named:
     """The memories of org `org` whose versions naming the user (`spellings`, lower-cased)
     as their writer or in a marker a user erasure rewrites (see the module), with `before`
     only those whose earliest such version was written before it. Under the Postgres
     authority its heads, journal and tokens are read on `conn`, or on a session of their
-    own."""
+    own, and the writers longer in bytes than in characters too, unless the caller read them
+    on `conn` (`wide`, of `pg_spellings.MEMORY_WRITERS` or more)."""
     if not spellings:
         return Named()
     ch = ch or _default_client()
@@ -169,7 +170,7 @@ async def named_memories(
         async with AsyncExitStack() as stack:
             if conn is None:
                 conn = await stack.enter_async_context(pg.dedicated(session_class="long"))
-            heads = await _pg_named(conn, org, spellings, names, memories, ch)
+            heads = await _pg_named(conn, org, spellings, names, memories, ch, wide)
     else:  # Postgres can store neither the org nor a spelling: ClickHouse's history alone
         heads = await _history(org, spellings, [], [], memories, ch)
     cut = to_naive_utc(before)
@@ -191,6 +192,7 @@ async def _pg_named(
     names: list[str],
     memories: dict[Pair, _Memory],
     ch: _CHClient,
+    wide: Sequence[str] | None,
 ) -> set[Pair]:
     """Under the Postgres authority, into `memories`: the memories naming the user in the
     journal (by `names`, the storable spellings) or in ClickHouse's history, with the
@@ -199,10 +201,11 @@ async def _pg_named(
     token they made wrote."""
     tokens = await tokens_made(org, names, conn=conn)
     # Postgres's statements match a writer folded under "C": `pg_spellings`.
-    wide = await pg_spellings.wide_values(conn, pg_spellings.MEMORY_WRITERS, "org = $1", org)
+    if wide is None:
+        wide = await pg_spellings.wide_values(conn, org, pg_spellings.MEMORY_WRITERS)
     by_name, by_token = pg_spellings.widened(names, wide), pg_spellings.widened(tokens, wide)
     heads = {(r["namespace"], r["memory_id"]) for r in await conn.fetch(_PG_HEADS, org, by_name)}
-    for r in await conn.fetch(_PG_JOURNAL, org, by_name, resolver_pattern(by_name)):
+    for r in await conn.fetch(_PG_JOURNAL, org, by_name, resolver_pattern(names)):
         memories.setdefault((r["namespace"], r["memory_id"]), _Memory()).named(
             r["wrote_at"], r["resolved_at"]
         )

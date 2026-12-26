@@ -3,8 +3,11 @@ as ClickHouse-only's lowerUTF8 does, in a database of the C locale and of anothe
 real Postgres (LOOM_PG_DSN), each test in a database of its own: the count of the memories
 the person wrote under their own account (`writes_left.memories_written_left`), the
 rewrite of their name on other writers' document heads
-(`steps_pg.scrub_pg_document_people`) and the held heads a delivery still owes
-(`steps_pg.held_unpublished_heads`) find `JOSÉ@x.io` for the spelling `josé@x.io`, as
+(`steps_pg.scrub_pg_document_people`), the held heads a delivery still owes
+(`steps_pg.held_unpublished_heads`), the memories that are the person's own
+(`memory_names.named_memories`), and the count and the rewrite of their name as the
+principal of an act on another writer's memory (`steps_pg.pg_residue`,
+`steps_pg.scrub_pg_principals`) find `JOSÉ@x.io` for the spelling `josé@x.io`, as
 `predicates.names_user` does (`tests/unit/test_erasure_pg_person_fold.py`), and leave
 another person's `JOSÈ@x.io` (`server/erasure/store/pg_spellings.py`)."""
 
@@ -18,7 +21,7 @@ import pytest
 
 from server.core import mode_steps, pg
 from server.erasure.domain.scopes import ERASED
-from server.erasure.store import mutations, steps_pg, writes_left
+from server.erasure.store import memory_names, mutations, steps_pg, writes_left
 from server.erasure.store.exports import Shown
 from server.settings import settings
 from tests.integration._pg_database import own_database
@@ -50,7 +53,11 @@ async def database(
             await pg.close_pool()
 
 
-async def _memory(org: str, key: str, actor: str) -> None:
+async def _memory(org: str, key: str, actor: str, *, journal: int = 0, **acts: str) -> str:
+    """The head of a memory `actor` wrote, with the principals of `acts`, and with
+    `journal`, a seq, its revision in the journal too: the memory's id."""
+    memory_id = uuid.uuid4()
+    row = {"actor": actor, **acts}
     await pg.execute(
         "INSERT INTO loom.memory_current (org, namespace, agent, user_id, session_id, "
         "memory_key, memory_id, version, seq, content_sha256, row) "
@@ -58,9 +65,31 @@ async def _memory(org: str, key: str, actor: str) -> None:
         org,
         NS,
         key,
-        uuid.uuid4(),
-        {"actor": actor},
+        memory_id,
+        row,
     )
+    if journal:
+        await pg.execute(
+            "INSERT INTO loom.memory_journal (org, namespace, seq, committed_at, user_id, "
+            "agent, session_id, memory_key, memory_id, version, content_sha256, actor, "
+            "source_class, payload) VALUES ($1, $2, $3, now(), '-', 'a', '-', $4, $5, 1, '', "
+            "$6, 'direct', jsonb_build_object('row', $7::jsonb, 'audit', '{}'::jsonb))",
+            org,
+            NS,
+            journal,
+            key,
+            memory_id,
+            actor,
+            row,
+        )
+    return str(memory_id)
+
+
+class _NoHistory:
+    """ClickHouse, holding no version of these memories."""
+
+    async def query_all(self, *_: Any, **__: Any) -> list[dict[str, Any]]:
+        return []
 
 
 async def _head(org: str, uri: str, row: dict[str, Any], *, owed: bool = False) -> None:
@@ -122,3 +151,50 @@ async def test_a_capital_beyond_ascii_is_matched_as_clickhouse_only_matches_it()
             "doc://named.md": ERASED,
             "doc://theirs.md": f"human:{OTHER}",
         }
+
+
+@pytest.mark.parametrize("database", ["C", "en_US.utf8"], indirect=True)
+@pytest.mark.usefixtures("database")
+async def test_a_memory_principal_beyond_ascii_is_matched_as_clickhouse_only_matches_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    org = unique_org("pg-fold")
+    monkeypatch.setattr(memory_names, "_default_client", _NoHistory)
+    own = await _memory(org, "own", f"human:{JOSE}", journal=1)
+    checked = {"verified_by": f"human:{JOSE}", "locked_by": f"human:{JOSE}"}
+    await _memory(org, "checked", "human:ann@x.io", journal=2, **checked)
+    await _memory(org, "other", "human:ann@x.io", journal=3, verified_by=f"human:{OTHER}")
+    # The memory the person wrote first and last is their own, its writer kept.
+    named = await memory_names.named_memories(org, [SPELLING])
+    assert named == memory_names.Named(own=[(NS, own)])
+    # Their check and lock of another writer's memory, on its head and its journal row,
+    # counted and rewritten; the other person's check kept.
+    principals = {
+        f"{act}:pg:{table}"
+        for act in checked
+        for table in ("loom.memory_current", "loom.memory_journal")
+    }
+    residue = await steps_pg.pg_residue(org, "user_id", "u", spellings=[SPELLING])
+    assert {k: residue[k] for k in steps_pg.PG_PRINCIPAL_CENSUS if residue[k]} == dict.fromkeys(
+        principals, 1
+    )
+    assert await steps_pg.scrub_pg_principals(org, [SPELLING]) == 2
+    heads = await pg.fetch(
+        "SELECT memory_key, row->>'actor' AS a, row->>'verified_by' AS v, "
+        "row->>'locked_by' AS l FROM loom.memory_current WHERE org = $1",
+        org,
+    )
+    journal = await pg.fetch(
+        "SELECT memory_key, actor AS a, payload->'row'->>'verified_by' AS v, "
+        "payload->'row'->>'locked_by' AS l FROM loom.memory_journal WHERE org = $1",
+        org,
+    )
+    erased = f"human:{ERASED}"
+    for rows in (heads, journal):
+        assert {r["memory_key"]: (r["a"], r["v"], r["l"]) for r in rows} == {
+            "own": (f"human:{JOSE}", None, None),
+            "checked": ("human:ann@x.io", erased, erased),
+            "other": ("human:ann@x.io", f"human:{OTHER}", None),
+        }
+    residue = await steps_pg.pg_residue(org, "user_id", "u", spellings=[SPELLING])
+    assert not any(residue[k] for k in steps_pg.PG_PRINCIPAL_CENSUS)

@@ -15,9 +15,11 @@ from typing import Any
 
 import pytest
 
+from server.core import pg
 from server.erasure.domain.scopes import MEMORY_ACTS, PERSON_COLUMNS
-from server.erasure.store import pg_spellings
-from server.erasure.store.predicates import names_user
+from server.erasure.store import memory_names, pg_spellings, steps_pg
+from server.erasure.store.predicates import names_user, resolver_pattern
+from tests.unit._pg_counts import counting
 from tests.unit.clickhouse_local import CLICKHOUSE, run
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -144,7 +146,8 @@ def test_a_capital_ascii_letter_beyond_ascii_is_matched_too() -> None:
 
 def test_the_values_read_are_the_wide_ones_of_each_table() -> None:
     """One statement over every table of the values, each row's values unnested, only those
-    longer in bytes than in characters, each once, with the caller's condition."""
+    longer in bytes than in characters, each once, of the org's rows, in the namespaces when
+    given."""
     sent: list[tuple[str, tuple[Any, ...]]] = []
 
     class _Conn:
@@ -152,9 +155,7 @@ def test_the_values_read_are_the_wide_ones_of_each_table() -> None:
             sent.append((sql, args))
             return [{"v": "JOSÉ@x.io"}]
 
-    values = asyncio.run(
-        pg_spellings.wide_values(_Conn(), pg_spellings.DOCUMENT_PEOPLE, "org = $1", "o")
-    )
+    values = asyncio.run(pg_spellings.wide_values(_Conn(), "o", pg_spellings.DOCUMENT_PEOPLE))
     assert values == ["JOSÉ@x.io"]
     [(sql, args)] = sent
     assert args == ("o",)
@@ -168,3 +169,96 @@ def test_the_values_read_are_the_wide_ones_of_each_table() -> None:
         for key in PERSON_COLUMNS:
             assert f"row->>'{key}'" in read
         assert "ARRAY[user_id, " in read
+
+    sent.clear()
+    asyncio.run(pg_spellings.wide_values(_Conn(), "o", pg_spellings.PEOPLE, namespaces=("n",)))
+    [(sql, args)] = sent
+    assert args == ("o", ["n"]) and len(sql.split(" UNION ")) == len(pg_spellings.PEOPLE) == 4
+    assert sql.count("WHERE org = $1 AND namespace = ANY($2::text[]) AND octet_length") == 4
+
+
+# ---- the steps that bind them -----------------------------------------------------------
+
+SPELLING = "josé@x.io"
+# The person under a capital beyond ASCII, and another person.
+WIDE = ["human:JOSÈ@x.io", "human:JOSÉ@x.io"]
+BOUND = ["josÉ@x.io", SPELLING]
+
+
+def test_a_users_postgres_census_binds_the_spellings_widened_by_one_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a count of a user's Postgres residue binds their spellings alone: in a
+    database of the C locale a memory `human:JOSÉ@x.io` checked, or a document naming them,
+    is left out for `josé@x.io`, which ClickHouse-only's lowerUTF8 counts. One read of every
+    table's wide values serves the memories naming the user and the counts of the principals
+    and of the documents; the pattern of a marker stays of the spellings."""
+    conn = counting(monkeypatch)
+    reads: list[tuple[str, tuple[Any, ...]]] = []
+    given: list[Any] = []
+
+    async def fetch(sql: str, *args: Any, **_: Any) -> list[dict[str, str]]:
+        if "octet_length(v) > length(v)" in sql:
+            reads.append((sql, args))
+            return [{"v": v} for v in WIDE]
+        return []
+
+    async def named(*_: Any, **kw: Any) -> memory_names.Named:
+        given.append(kw["wide"])
+        return memory_names.Named()
+
+    monkeypatch.setattr(conn, "fetch", fetch)
+    monkeypatch.setattr(memory_names, "named_memories", named)
+    asyncio.run(steps_pg.pg_residue("o", "user_id", "u", spellings=[SPELLING]))
+    [(sql, args)] = reads
+    assert args == ("o",) and len(sql.split(" UNION ")) == len(pg_spellings.PEOPLE)
+    assert given == [WIDE]
+    principals = [a for s, a in conn.asked if "FILTER (WHERE" in s]
+    assert len(principals) == 2  # the heads and the journal
+    assert all(a[1:3] == (BOUND, resolver_pattern([SPELLING])) for a in principals)
+    documents = [a for s, a in conn.asked if "(user_id = $2 OR (" in s]
+    assert documents == [("o", "u", BOUND)] * 2  # the heads and the owed rows
+
+
+def test_the_memories_naming_the_user_are_read_by_widened_spellings_and_tokens(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `memory_names` reads the heads or the journal by the user's spellings or
+    tokens alone: in a database of the C locale a memory `human:JOSÉ@x.io` wrote is not
+    found the user's own for `josé@x.io`, nor one their token `process:SA:BÓT` wrote. It
+    reads the writers' wide values itself, unless its caller passes those it read."""
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    class _Conn:
+        async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+            sent.append((sql, args))
+            if "FROM loom.service_accounts" in sql:
+                return [{"sa_subject": "sa:bót", "created_by_folded": SPELLING, "lineage": []}]
+            if "octet_length(v) > length(v)" in sql:
+                return [{"v": v} for v in [*WIDE, "process:SA:BÓT"]]
+            return []
+
+    class _NoHistory:
+        async def query_all(self, *_: Any, **__: Any) -> list[dict[str, Any]]:
+            return []
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    for wide in (None, [*WIDE, "process:SA:BÓT"]):
+        sent.clear()
+        asyncio.run(
+            memory_names.named_memories(
+                "o",
+                [SPELLING],
+                ch=_NoHistory(),  # type: ignore[arg-type]
+                conn=_Conn(),
+                wide=wide,
+            )
+        )
+        reads = [s for s, _ in sent if "octet_length(v) > length(v)" in s]
+        # The writers alone, read here only when not given.
+        assert len(reads) == (wide is None) and not any("verified_by" in s for s in reads)
+        bound = dict(sent)
+        assert bound[memory_names._PG_HEADS] == ("o", BOUND)
+        assert bound[memory_names._PG_JOURNAL] == ("o", BOUND, resolver_pattern([SPELLING]))
+        tokens = ["process:sa:bÓt", "process:sa:bót"]
+        assert bound[memory_names._PG_FIRST] == ("o", BOUND, [], tokens)

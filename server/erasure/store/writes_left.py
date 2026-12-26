@@ -19,17 +19,15 @@ cached and no list is cut. A revoked token whose name a later token took has no 
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
 from server.core import pg
 from server.core.pg_registry import folded, folded_or_wide
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store.exports import Shown
-from server.erasure.store.predicates import PRINCIPAL_KINDS, names_user, pg_names_user
+from server.erasure.store.pg_spellings import HEAD_WRITER, lowers_to, subject
+from server.erasure.store.predicates import names_user, pg_names_user
 from server.memory.domain.trust import PROCESS_PREFIX
-
-_KINDS = re.compile(PRINCIPAL_KINDS)
 
 # The `process:` actor of every token in the org made by one of the spellings, directly or
 # below a token of theirs (`service_accounts._MADE_BY`, lower-cased).
@@ -92,10 +90,9 @@ async def memories_written_left(
     return counts[:NAMESPACES_MAX], len(counts) > NAMESPACES_MAX
 
 
-# The writer of a head, and whether it is longer in bytes than in characters: `folded` may
-# leave a capital in it, so the count groups such a head by its writer for Python to match.
-_ACTOR = "row->>'actor'"
-_WIDE = f"octet_length({_ACTOR}) > length({_ACTOR})"
+# Whether a head's writer is longer in bytes than in characters: `folded` may leave a
+# capital in it, so the count groups such a head by its writer for Python to match.
+_WIDE = f"octet_length({HEAD_WRITER}) > length({HEAD_WRITER})"
 
 
 async def _pg_counts(
@@ -107,10 +104,10 @@ async def _pg_counts(
     tokens = await tokens_made(org, held)
     shown_sql, shown_args = shown.pg_clause(5)
     rows = await pg.fetch(
-        f"SELECT namespace, CASE WHEN {_WIDE} THEN {_ACTOR} END AS wide, count(*) AS n "
+        f"SELECT namespace, CASE WHEN {_WIDE} THEN {HEAD_WRITER} END AS wide, count(*) AS n "
         "FROM loom.memory_current WHERE org = $1 AND user_id <> $2 "
-        f"AND ({pg_names_user(_ACTOR, '$3')} OR {folded(_ACTOR)} = ANY($4::text[]) OR {_WIDE})"
-        f"{shown_sql} GROUP BY namespace, wide",
+        f"AND ({pg_names_user(HEAD_WRITER, '$3')} OR {folded(HEAD_WRITER)} = ANY($4::text[]) "
+        f"OR {_WIDE}){shown_sql} GROUP BY namespace, wide",
         org,
         user_id,
         held,
@@ -128,7 +125,7 @@ async def _pg_counts(
 def _wrote(actor: str, spellings: set[str], tokens: set[str]) -> bool:
     """Whether the writer `actor` is one of `spellings` or `tokens`, lowered as lowerUTF8
     lowers it."""
-    return _KINDS.sub("", actor, count=1).lower() in spellings or actor.lower() in tokens
+    return lowers_to(subject(actor), spellings) or lowers_to(actor, tokens)
 
 
 async def tokens_made(
@@ -162,4 +159,4 @@ def _made_by(row: Any, wanted: set[str]) -> bool:
     """Whether one of `wanted` made the token `row`, directly or below a token of theirs."""
     if row["created_by_folded"] in wanted:
         return True
-    return any(s.lower() in wanted for s in row["lineage"])
+    return any(lowers_to(s, wanted) for s in row["lineage"])
