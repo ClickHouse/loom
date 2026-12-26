@@ -31,6 +31,9 @@ declared:
   stored, so the transport holds its answers until then (`holding`), budget or not, and
   the waited writes the read leaves behind (`once_served`): a read the record refuses
   records no receipt and moves no catch-up position.
+- A part of a composite read runs its op's handler inside `live.query`'s and records the
+  items of its own answer, held apart (`apart`) until the composite's entry is fitted; only
+  a part whose result the entry keeps passes its answer on (`keep_part`).
 
 The write is gated: `read_receipts_enabled`, and every live replica on the migration that
 added the private table and the reader columns or later (an older one's erasure knows
@@ -274,6 +277,59 @@ async def once_served(write: Callable[[], Awaitable[None]]) -> None:
         scope.writes.append(write)
     else:
         await write()
+
+
+@dataclasses.dataclass
+class PartScope(_Deferred):
+    """What one op's handler, run as a part of another op's answer, holds back: its
+    receipted answer, whatever the budget, and the writes its read leaves behind, until
+    the caller knows whether its reply keeps the part (`apart`, `keep_part`)."""
+
+    always: bool = True
+
+
+@contextmanager
+def apart() -> Iterator[PartScope]:
+    """Run a nested op handler as an answer of its own: its receipted wrapper records its
+    answer, not the op it runs inside, and holds it in the scope this yields, never in a
+    sibling's or the request's. Each part runs in a task of its own, which copies the
+    context. The caller passes the scope on with `keep_part` once the reply keeps the
+    part's result; a scope never passed on records nothing."""
+    scope = PartScope()
+    notes, deferred = _notes.set(None), _deferred.set(scope)
+    try:
+        yield scope
+    finally:
+        _deferred.reset(deferred)
+        _notes.reset(notes)
+
+
+async def keep_part(scope: PartScope) -> None:
+    """Record what a part `apart` held, now that the reply keeps its result: each answer
+    goes where the same op's answer called directly in this request goes, to the
+    request's scope while it holds answers (until the run's record is stored, or until a
+    reply budget's reply is fitted), committed now otherwise, refused (ReceiptsUnavailable)
+    when a read that must commit cannot; each write it left runs once the read may be
+    served (`once_served`)."""
+    answers, scope.answers = scope.answers, []
+    writes, scope.writes = scope.writes, []
+    held = _deferred.get()
+    budget = current_budget().chars is not None
+    for answer in answers:
+        if held is not None and (held.always or budget or continues(answer.input)):
+            held.answers.append(answer)
+            continue
+        with private_work() if answer.private else nullcontext():
+            await _commit_answer(
+                answer.name,
+                answer.input,
+                answer.out,
+                answer.items_of,
+                answer.bag,
+                required=answer.commits_first(),
+            )
+    for write in writes:
+        await once_served(write)
 
 
 async def flush_deferred(

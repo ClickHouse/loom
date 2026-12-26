@@ -61,7 +61,16 @@ LegState = Literal[
 # selected and never makes the answer incomplete. A corpus the request did not ask for
 # is not listed at all.
 NARROWING_REASONS: Final[frozenset[str]] = frozenset(
-    {"filtered_out", "no_query", "not_at_record_time", "identity", "owner", "order_recent"}
+    {
+        "filtered_out",
+        "no_query",
+        "not_at_record_time",
+        "identity",
+        "owner",
+        "order_recent",
+        # A part of a composite read that the part it reads from found nothing for.
+        "input_empty",
+    }
 )
 # A leg in one of these states served its read, `partial` with a part left unread.
 SERVED_STATES: Final[frozenset[str]] = frozenset({"searched", "partial"})
@@ -162,6 +171,10 @@ REASON_WORDS: Final = {
     "kind": "its kind is not searched live",
     "source_limit": "past the live source limit",
     "access_lists": "too many access lists to check",
+    # A part of a composite read.
+    "input_unavailable": "a part it reads from did not return",
+    "input_empty": "a part it reads from found nothing",
+    "policy": "an access rule denies it",
 }
 # The leg reasons: a new one is a new entry of `REASON_WORDS`, so every reason has words.
 LEG_REASONS: Final[frozenset[str]] = frozenset(REASON_WORDS)
