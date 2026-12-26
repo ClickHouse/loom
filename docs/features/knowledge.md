@@ -321,10 +321,9 @@ operation.
   `loom_op`. A failed row of a batch upload, and a failed upload of anyone else, shows
   the job's `ingestion_id` with **Copy** ([retrying a failed job](#retrying-a-failed-job)).
 - `knowledge.catalog` ([reference](../reference/operations/knowledge.md#knowledgecatalog)):
-  `loom sources catalog`, with `--lint` for a card's findings; over MCP, through `loom_op`.
-  Not in the dashboard yet.
-  Each card shows a mirrored source's items as its copies' access lists allow
-  ([catalogue](#catalogue)).
+  in the dashboard, Library → Sources → Catalogue; `loom sources catalog`, with `--lint`
+  for a card's findings; over MCP, through `loom_op`. Each card shows a mirrored source's
+  items as its copies' access lists allow ([catalogue](#catalogue)).
 - `knowledge.composite.set` ([reference](../reference/operations/knowledge.md#knowledgecompositeset)):
   in the dashboard, Library → Sources → Catalogue → **Add from file**, for a namespace
   admin; `loom call knowledge.composite.set --data @composite.json`, with `dry_run=true`

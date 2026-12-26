@@ -2100,7 +2100,8 @@ async def handle_knowledge_source_list(
     await _count_held(input.org, input.namespace, found, entries)
     await _fill_mailboxes(found, entries, states, viewer, op="knowledge.source.list")
     await legal_holds.fill_sources(input.org, input.namespace, entries)
-    await _fill_governance(found, entries, views, viewer)
+    _fill_governance(found, entries, views)
+    await _fill_tiers(found, entries, viewer)
     await _fill_cascades(input.org, input.namespace, found, entries)
     await _fill_coverage(
         input.org,
@@ -2444,16 +2445,14 @@ async def _governance(
     return await source_controls.governance_views(org, namespace, found, admin=admin, syncs=syncs)
 
 
-async def _fill_governance(
+def _fill_governance(
     found: list[KnowledgeSource],
     entries: list[Any],
     views: Mapping[str, GovernanceView],
-    viewer: _WorkerViewer,
 ) -> None:
     """The retention, window, reaction and exclusion rule fields of each source with a
     view, and a recording source's held store deletions in its sync block; a source whose
-    retention or rules cannot be read shows blocked. Then each source's tier
-    (`_fill_tiers`), whose `tier_mismatch` heads those blocked reasons."""
+    retention or rules cannot be read shows blocked."""
     for src, entry in zip(found, entries, strict=True):
         view = views.get(src.name)
         if view is None:
@@ -2468,7 +2467,6 @@ async def _fill_governance(
         elif view.rules_unreadable and entry.sync is not None:
             entry.sync.status = "blocked"
             entry.sync.reason = controls_domain.RULES_UNREADABLE
-    await _fill_tiers(found, entries, viewer)
 
 
 async def _fill_controls(
@@ -2477,10 +2475,10 @@ async def _fill_controls(
     views: Mapping[str, GovernanceView],
     viewer: _WorkerViewer,
 ) -> None:
-    """The inspect fields of the source's controls: its governance and tier fields
+    """The inspect fields of the source's controls: its governance fields
     (`_fill_governance`), then its `unfurl` option (`source_unfurl.view`, from the
     controls its governance view read, when it has one)."""
-    await _fill_governance([src], [output], views, viewer)
+    _fill_governance([src], [output], views)
     output.unfurl = await source_unfurl.view(src, lambda: viewer.admin(src), views.get(src.name))
 
 
@@ -2488,8 +2486,9 @@ async def _fill_tiers(
     found: list[KnowledgeSource], entries: list[Any], viewer: _WorkerViewer
 ) -> None:
     """Each source's `tier` and `tier_check` (`source_tiers.tier_view`), after the
-    governance fill: a held source reads blocked with `tier_mismatch`, the first reason. The
-    caller's admin role is read once, and only when an override's reason may be shown."""
+    governance fill (`_fill_governance`): a held source reads blocked with `tier_mismatch`,
+    the first reason. The caller's admin role is read once, and only when an override's
+    reason may be shown."""
     checks = [source_tiers.check_of(s) for s in found]
     admin = any(c.state == "override" for c in checks) and await viewer.admin(found[0])
     for src, c, entry in zip(found, checks, entries, strict=True):
@@ -2735,6 +2734,7 @@ async def handle_knowledge_source_inspect(
         await _fill_rate(src, output, viewer, detail, details=details)
         await _fill_profile(src, output, counts=details and domain.served(src))
         await _fill_controls(src, output, views, viewer)
+        await _fill_tiers([src], [output], viewer)
         output.archive_imports = await _archive_imports(src, viewer)
         await _fill_inspected_coverage(src, output, detail, viewer, details=details)
         return output

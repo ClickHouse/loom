@@ -775,7 +775,8 @@ on every toolset except `assistant` (`readonly` included). Its write twin,
 hidden ops, for a deployment whose uploader of compiler-tier indexes, or of an index another
 Loom instance builds, reaches Loom through MCP only. The four are then callable on every
 toolset but `assistant`, by tool name and through `loom_op`, except that `loom_op` routes
-only the two status ops on `readonly`, and `context` serves only those two either way. `all` lists the compiler-tier pair by its own rules, so only with
+only the two status ops on `readonly`, and `context` serves only those two either way.
+`all` lists the compiler-tier pair by its own rules, so only with
 `LOOM_MCP_CODE_TOOLS=true`, and `readonly` then lists `code.scip_status`; no curated roster
 lists either. No toolset lists `code.paths_ingest` or `code.paths_status`, which are
 experimental. Each keeps its role: writer for the upload, viewer for the status.
@@ -860,9 +861,9 @@ every op that is not hidden stays callable by tool name there.
 
 `core+context` and `coding+context` list the other roster's tools, and `loom_fetch` and
 `loom_query` with their fixed sets, and their `loom_search` lists the fixed set followed by
-every other field the other roster's `loom_search` lists. Both route writes by role. `context` alone makes
-no startup recall in the `initialize` instructions, and `core+context` recalls as `core`
-does.
+every other field the other roster's `loom_search` lists. Both route writes by role.
+`context` alone makes no startup recall in the `initialize` instructions, and
+`core+context` recalls as `core` does.
 
 #### `loom_search` on `context`
 
@@ -1582,9 +1583,9 @@ cause and fix, is in the [errors reference](./errors.md).
   a batch, before a session id is assigned, an agent kept or the caller's profile read.
   Past the limit it is refused at once, with no wait: a JSON-RPC error whose `data`
   holds `code: "RATE_LIMITED"`, `retry_after_s`, `tier` (`slot` or `org`) and
-  `status: 429`. It keeps no agent and files no ledger row. The other entries of its batch keep their answers and run
-  without the session the handshake would have opened. An `initialize` sent with no
-  verified token draws nothing.
+  `status: 429`. It keeps no agent and files no ledger row. The other entries of its
+  batch keep their answers and run without the session the handshake would have opened.
+  An `initialize` sent with no verified token draws nothing.
 - **Audit**: ops declared `audit=True` write the same `loom.audit_log` rows.
 - **Idempotency**: MCP has no idempotency header, so every op but one of kind `read`,
   `idempotent, no replay` or `write, no replay` takes `_idempotency_key` (or

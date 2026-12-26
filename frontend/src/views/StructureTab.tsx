@@ -109,6 +109,9 @@ export function StructureTab() {
   const whoami = useStore((s) => s.whoami);
   const roleRead = useNamespaceRoleRead(identity.namespace);
   const why = (op: Parameters<typeof callReason>[0]) => callReason(op, roleRead, whoami, identity.namespace);
+  // Each re-read of the vocabulary, which follows a change there, re-reads the derived rules:
+  // a relation registered or retired changes the steps a rule may follow.
+  const [vocabularyReads, setVocabularyReads] = useState(0);
   return (
     <div className="max-w-4xl space-y-6">
       <RecordSchemas registerReason={why("memory_schema.register")} decideReason={why("memory_schema.approve")} />
@@ -117,8 +120,9 @@ export function StructureTab() {
         registerReason={why("namespace.register_ontology")}
         confirmReason={why("namespace.confirm_ontology")}
         inheritedReason={why("namespace.set_inherited_ontology")}
+        onReread={() => setVocabularyReads((n) => n + 1)}
       />
-      <DerivedRules registerReason={why("namespace.register_ontology")} />
+      <DerivedRules registerReason={why("namespace.register_ontology")} vocabularyReads={vocabularyReads} />
       <EntityIdentityPanel readReason={why("entity.history")} decideReason={why("entity.decide")} />
       <Categories addReason={why("namespace.register_category")} />
     </div>
@@ -796,13 +800,21 @@ function Vocabulary({
   registerReason,
   confirmReason,
   inheritedReason,
+  onReread,
 }: {
   registerReason: Reason;
   confirmReason: Reason;
   inheritedReason: Reason;
+  /** Called at each re-read of the list. */
+  onReread: () => void;
 }) {
   const identity = useIdentity();
-  const { data, setData, error, refresh } = useSection<OntologyList>((signal) => listOntology(identity, { signal }));
+  const section = useSection<OntologyList>((signal) => listOntology(identity, { signal }));
+  const { data, setData, error } = section;
+  const refresh = () => {
+    section.refresh();
+    onReread();
+  };
   const [filter, setFilter] = useState<Filter>(() => filterOf(urlParam("filter")));
   const [origin, setOrigin] = useState<Origin>(() => originOf(urlParam("origin")));
   const [find, setFind] = useState("");
@@ -1398,11 +1410,16 @@ export function pathWords(path: readonly { relation: string; direction: string; 
  * The namespace's derived rules: relations computed at read from a path of stored
  * relations. Each row shows the rule's path, the facet it returns and its status, and,
  * when its path is longer than this deployment's limit, that reads skip it. Add and Edit
- * open DerivedRuleDialog; Tombstone asks first. Each sits behind the register's role.
+ * open DerivedRuleDialog; Tombstone asks first. Each sits behind the register's role. The
+ * rules and their relations are read again each time the vocabulary is (`vocabularyReads`).
  */
-function DerivedRules({ registerReason }: { registerReason: Reason }) {
+function DerivedRules({ registerReason, vocabularyReads }: { registerReason: Reason; vocabularyReads: number }) {
   const identity = useIdentity();
   const { data, error, refresh } = useSection<DerivedRulesRead>((signal) => listDerivedRules(identity, { signal }));
+  // Read again with the vocabulary, so the Add rule dialog offers the relations it holds.
+  useEffect(() => {
+    if (vocabularyReads) refresh();
+  }, [vocabularyReads]);
   // The rule the dialog edits: null for a new one, undefined while it is closed.
   const [editing, setEditing] = useState<OntologyEntry | null | undefined>(undefined);
   const [busy, setBusy] = useState<string | null>(null);
