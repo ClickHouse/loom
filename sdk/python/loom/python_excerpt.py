@@ -86,19 +86,26 @@ def _question(query: str) -> _Question:
     )
 
 
-def _parse(source: str) -> ast.Module:
+def _parse(source: str) -> tuple[ast.Module, dict[int, int]]:
     # A short file can still contain a deeply nested expression. Limit the
     # work before handing a logical line to the recursive Python parser.
     try:
-        width = 0
+        width = start = 0
+        continuations: dict[int, int] = {}
         for count, token in enumerate(tokenize.generate_tokens(io.StringIO(source).readline), 1):
             if token.type == tokenize.NEWLINE:
                 width = 0
             elif token.type not in (tokenize.COMMENT, tokenize.NL):
+                # A parenthesized decorator's AST can start on the line
+                # after its @. The indexed chunk starts at the @ itself.
+                if not width:
+                    start = token.start[0]
+                elif token.start[0] != start:
+                    continuations[token.start[0]] = start
                 width += 1
             if width > 1024 or count > 65_536:
                 raise ValueError("Python source exceeds the token limit")
-        return ast.parse(source)
+        return ast.parse(source), continuations
     except (SyntaxError, tokenize.TokenError, RecursionError, OverflowError) as exc:
         raise ValueError("Cannot parse Python source") from exc
 
@@ -165,6 +172,7 @@ class _Method:
     file: _File
     owner: str
     fn: _Function
+    declarations: set[int]
     signature: list[int]
     body: list[int]
     calls: dict[tuple[str, str], list[ast.Call]]
@@ -190,9 +198,9 @@ def _score(method: _Method, query: _Question) -> float:
     terms = query.words & _tokens(fn.name)
     specific = query.specific.intersection(re.findall(rf"\b{_NAME}\b", body))
     exact = method.qualified or fn.name in query.explicit or fn.name in query.specific
-    end = fn.end_lineno or fn.lineno
+    start, end = min(method.declarations), fn.end_lineno or fn.lineno
     anchor = max(
-        1.5 / rank + 6 * (fn.lineno <= line <= end) + 3 * (fn.lineno == line)
+        1.5 / rank + 6 * (start <= line <= end) + 3 * (line in method.declarations)
         for rank, line in file.hits
     )
     # An exact spelling outweighs a shared topic. A hit inside the function
@@ -210,7 +218,9 @@ def _score(method: _Method, query: _Question) -> float:
     )
 
 
-def _methods(file: _File, tree: ast.Module, query: _Question) -> list[_Method]:
+def _methods(
+    file: _File, tree: ast.Module, continuations: dict[int, int], query: _Question
+) -> list[_Method]:
     omitted: set[int] = set()
     for node in ast.walk(tree):
         if (
@@ -246,10 +256,13 @@ def _methods(file: _File, tree: ast.Module, query: _Question) -> list[_Method]:
                 or any(len(file.lines[n]) > _WIDTH for n in range(fn.lineno, first))
             ):
                 continue
+            declarations = {continuations.get(d.lineno, d.lineno) for d in fn.decorator_list}
+            declarations.add(fn.lineno)
             method = _Method(
                 file,
                 owner,
                 fn,
+                declarations,
                 signature,
                 body,
                 _calls(fn, owner),
@@ -337,7 +350,7 @@ def _call_site(caller: _Method, shown: dict[_Method, int]) -> int | None:
         for helper in shown
         if helper is not caller
         and not helper.owner
-        and any(line == helper.fn.lineno for _, line in helper.file.hits)
+        and any(line in helper.declarations for _, line in helper.file.hits)
         for node in caller.calls.get(("", helper.fn.name), ())
     ]
     if (
@@ -475,9 +488,9 @@ def python_edit_excerpt(
         lines = ["", *source.removesuffix("\n").split("\n")]
         if "\r" in source or not source or any(n >= len(lines) for _, n in positions):
             raise ValueError("Hit does not identify a physical source line")
-        tree = _parse(source)
+        tree, continuations = _parse(source)
         file = _File(path, lines, positions, _import_line(tree, lines))
-        ranked.extend(_methods(file, tree, question))
+        ranked.extend(_methods(file, tree, continuations, question))
     # On a named type, break ties in favor of complete logic over one-line accessors.
     ranked.sort(
         key=lambda m: (

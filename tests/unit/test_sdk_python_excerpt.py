@@ -54,6 +54,62 @@ from collections import deque
         excerpt.context = "changed"
 
 
+@pytest.mark.parametrize(
+    "decorator", ["@cache\n", "@(\n    cache\n)\n", "@cache\n@option(\n    key,\n)\n"]
+)
+def test_preview_start_at_a_decorator_selects_its_owner(decorator: str) -> None:
+    source = "def first():\n    return 0\ndef second():\n    return 1\n"
+    source += decorator + "def target():\n    return 2\n"
+    result = python_edit_excerpt("where", [("a.py", 5)], {"a.py": source})
+    target = [line for line in result.lines if line.method == "target"]
+    start = 5 + decorator.count("\n")
+    assert target == [
+        ExcerptLine("a.py", start, "def target():", "target", False),
+        ExcerptLine("a.py", start + 1, "    return 2", "target", True),
+    ]
+    assert "@" not in result.context
+
+
+@pytest.mark.parametrize(
+    ("hit", "compress"), [(1, True), (2, False), (4, True), (5, False), (7, True), (8, False)]
+)
+def test_only_helper_declaration_starts_allow_compression(hit: int, compress: bool) -> None:
+    sources = {
+        "reader.py": """class Reader:
+    async def read(self, data):
+        value = await decode(data)
+        return value.strip()
+""",
+        "codec.py": """@(
+    cache
+)
+@option(
+    key,
+)
+async def decode(data):
+    return data.decode()
+""",
+    }
+    result = python_edit_excerpt("Reader.read", [("reader.py", 2), ("codec.py", hit)], sources)
+    assert [line.number for line in result.lines if line.method == "decode"] == [7, 8]
+    assert ("return value.strip()" not in result.context) is compress
+
+
+def test_a_decorator_spelling_in_a_string_has_no_owner() -> None:
+    source = '''def first():
+    return 0
+def second():
+    return 1
+label = """
+@cache
+"""
+def target():
+    return 2
+'''
+    result = python_edit_excerpt("where", [("a.py", 6)], {"a.py": source})
+    assert {line.method for line in result.lines} == {"first", "second"}
+
+
 def test_a_unique_call_frees_space_for_the_helper_in_the_same_file() -> None:
     caller = """class Reader:
     def read(self, value):
