@@ -358,6 +358,9 @@ NOT_STORING: dict[str, str] = {
     "memory_schema.approve": _SCHEMA,
     "memory_schema.propose": _SCHEMA,
     "memory_schema.register": _SCHEMA,
+    "namespace.apply_ontology": (
+        "stores an ontology file's terms and its applied version, no labelled table"
+    ),
     "namespace.confirm_ontology": "confirms an ontology's code references, no labelled table",
     "namespace.guide_set": "stores the namespace guide, an unlabelled table",
     "namespace.list": _READS,

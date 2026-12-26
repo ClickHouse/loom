@@ -278,6 +278,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "namespace_label_settings": ("builder", "test_namespace_labels.py"),
     "namespace_ontology": ("builder", "test_repository_column_sets_match_schema.py"),
     "ontology_code_refs": ("builder", "test_repository_column_sets_match_schema.py"),
+    "ontology_files": ("builder", "test_repository_column_sets_match_schema.py"),
     "namespace_policies": ("builder", "test_repository_column_sets_match_schema.py"),
     "namespace_types": ("gap", "platform"),
     "namespace_visits": ("gap", "platform"),

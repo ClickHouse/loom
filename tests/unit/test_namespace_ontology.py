@@ -49,6 +49,7 @@ from server.identity.domain.vocabulary import (
     VOCABULARY_MIGRATION,
 )
 from server.identity.store import ontology as store
+from server.identity.store import ontology_files as files_store
 from server.memory.domain.graph_quality import lemma_relation
 from server.operations.base import Role
 from server.settings import settings
@@ -95,6 +96,7 @@ class Ontology:
         self.ch.on("leftUTF8(description", self._snapshot)
         self.ch.on("kind = 'relation_verb' ORDER BY namespace", self._verbs)
         self.ch.on("FROM loom.namespace_ontology FINAL", self._entries)
+        self.ch.on("FROM loom.ontology_files FINAL", self._files)
         self.ch.install(monkeypatch, "server.identity.app.namespace_ontology")
 
     def final(self) -> list[dict[str, Any]]:
@@ -167,12 +169,25 @@ class Ontology:
                     else ""
                 }
                 for r in self._scoped(params)
-                if r["status"] == "accepted"
+                if r["status"] in ("accepted", "pending")
                 or r["kind"] == "relation_verb"
-                or (r["kind"], r["status"]) == ("entity_type", "pending")
                 or (r["kind"], r["name"]) in keys
             ],
         )
+
+    def _files(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        """loom.ontology_files: the newest row per source, latest first, cut at `limit`."""
+        newest: dict[str, dict[str, Any]] = {}
+        for row in self.ch.inserted("ontology_files"):
+            if (row["org"], row["namespace"]) != (params["org"], params["ns"]):
+                continue
+            if params.get("source", row["source"]) != row["source"]:
+                continue
+            held = newest.get(row["source"])
+            if held is None or row["applied_at"] >= held["applied_at"]:
+                newest[row["source"]] = row
+        rows = sorted(newest.values(), key=lambda r: r["applied_at"], reverse=True)
+        return _selected(sql, rows[: params["limit"]])
 
     def _entries(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         return _selected(
@@ -684,6 +699,23 @@ async def test_a_new_relation_past_the_limit_is_refused_but_an_edit_or_retire_is
         await _register(name="closes")
 
 
+async def test_a_new_live_term_past_the_entries_limit_is_refused_but_an_edit_is_not(
+    table: Ontology, fleet: list[int], clock: list[datetime], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "namespace_ontology_entries_max", 3)
+    await _register(kind="entity_type", name="customer")
+    await _register(kind="entity_type", name="draft", status="pending")
+    await _register(name="closes")
+    with pytest.raises(ValidationError) as refused:
+        await _register(kind="attribute", name="tier")
+    assert refused.value.extra == {"reason": "ontology_entries_max", "count": 3, "limit": 3}
+    assert refused.value.message.startswith("Not saved: eng holds 3 live terms")
+    clock[0] += timedelta(seconds=5)
+    await _register(kind="entity_type", name="customer", description="edited")
+    await _register(kind="entity_type", name="draft", status="tombstoned")
+    assert (await _register(kind="attribute", name="tier")).registered
+
+
 async def test_a_register_reaches_load_relations_at_once(
     table: Ontology, fleet: list[int], clock: list[datetime]
 ) -> None:
@@ -993,6 +1025,16 @@ class Refs:
         monkeypatch.setattr(ontology_refs, "repositories_by_id", self._by_id)
         monkeypatch.setattr(code_refs, "readable_repo_ids", self._readable)
         monkeypatch.setattr(code_refs, "resolve_refs", self._resolve)
+        monkeypatch.setattr(code_refs, "ref_defaults", self._defaults)
+        monkeypatch.setattr(code_refs, "resolve_ref", self._resolve_one)
+
+    async def _defaults(self, _org: str, _ns: str, _texts: Any) -> list[Any]:
+        return []
+
+    async def _resolve_one(self, org: str, text: str, _defaults: Any) -> Any:
+        """A plan's ref, resolved one at a time: recorded as a list of one."""
+        [ref] = await self._resolve(org, "", [text], stored={})
+        return ref
 
     def _by_id(self, _org: str) -> dict[str, Any]:
         return {
@@ -3377,6 +3419,56 @@ async def test_a_list_with_no_unresolved_ref_asks_no_role_and_a_retired_entry_fl
 async def _listed(**fields: Any) -> Any:
     body = {"org": "acme", "namespace": "eng", **fields}
     return await onto.handle_namespace_list_ontology(NamespaceListOntologyInput(**body))
+
+
+async def _applied(source: str, commit: str, at: datetime) -> None:
+    await files_store.record(
+        files_store.applied_row(
+            "acme",
+            "eng",
+            source=source,
+            commit=commit,
+            plan_sha256="0" * 64,
+            terms_written=2,
+            applied_by="ci",
+            applied_at=at,
+        )
+    )
+
+
+async def test_the_list_serves_the_applied_files_latest_first(
+    table: Ontology, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    at = datetime(2026, 1, 5, 12)
+    await _applied("acme/shop:ontology.yaml", "aaa111", at)
+    await _applied("acme/ops:ontology.yaml", "bbb222", at + timedelta(minutes=1))
+    await _applied("acme/shop:ontology.yaml", "ccc333", at + timedelta(minutes=2))
+    out = await _listed()
+    assert [(f.source, f.commit, f.by, f.terms_written) for f in out.files] == [
+        ("acme/shop:ontology.yaml", "ccc333", "ci", 2),
+        ("acme/ops:ontology.yaml", "bbb222", "ci", 2),
+    ]
+    assert not out.files_truncated
+    one = await _listed(files_source="acme/ops:ontology.yaml")
+    assert [f.commit for f in one.files] == ["bbb222"]
+    monkeypatch.setattr(files_store, "FILES_LISTED", 1)
+    cut = await _listed()
+    assert [f.commit for f in cut.files] == ["ccc333"] and cut.files_truncated
+
+
+async def test_a_list_whose_files_were_not_read_says_so(
+    table: Ontology, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.observability import degradations
+
+    async def unread(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        raise ConnectionError("down")
+
+    monkeypatch.setattr(files_store, "files", unread)
+    degradations.begin()
+    out = await _listed()
+    assert out.files == [] and out.entries
+    assert degradations.current() == ["namespace.list_ontology: files_unread (ConnectionError)"]
 
 
 async def test_a_filtered_list_counts_the_accepted_entity_types(table: Ontology) -> None:
