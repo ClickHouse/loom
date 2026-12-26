@@ -8,7 +8,7 @@ short interval; one that finished a sweep, after `graph_relink_interval_s`: a wr
 served by a build that links no row at a value's current hash is linked by the next
 sweep, which reads what was written since the one before began. A build that has started
 no full sweep runs its first pass at start, and the next sweep it starts is full: when it
-finishes a sweep another build began, that one follows after the short interval.
+finishes a sweep another build began, its own full sweep starts after the short interval.
 Idempotent: a linked fact is no longer found, and a link written twice is one row.
 """
 

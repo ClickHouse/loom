@@ -5,9 +5,9 @@ behind another. Every statement is scoped to one org and namespace, but the list
 namespaces that hold links, and none of them deletes or updates.
 
 A page is the next keys of one table in its own order, read with `LIMIT 1 BY` the key
-and cut at the page's size: ClickHouse reads that key range in order and stops there.
-Across parts, a `SELECT DISTINCT` of the same keys reads every row from the page's start
-to the end of the namespace."""
+and cut at the page's size: ClickHouse reads that key range in order and stops at the
+end of the block that fills the page. Across parts, a `SELECT DISTINCT` of the same keys
+reads every row from the page's start to the end of the namespace."""
 
 from __future__ import annotations
 
@@ -66,7 +66,11 @@ async def namespaces_from(
     """The first `limit` (org, namespace) pairs holding a key link or a row link, in
     order, from (`org`, `namespace`) on. An erasure removes key links by key name and
     can leave a namespace with row links alone. Each table is read as a page: the
-    primary key takes the bound only spelled as `org > x OR (...)`, not as a tuple."""
+    primary key takes the bound only spelled as `org > x OR (...)`, not as a tuple.
+
+    `LIMIT 1 BY` reads every link of each namespace it lists, so the listings of a
+    sweep read each link's org and namespace once, about 2 bytes a link, and a pass
+    that resumes inside a sweep reads those of the namespaces it lists again."""
     tables = "\n            UNION DISTINCT\n            ".join(
         f"""(SELECT org, namespace FROM {table}
             WHERE org > {{org:String}} OR (org = {{org:String}} AND namespace >= {{ns:String}})
@@ -326,7 +330,7 @@ async def rows_linking_another_value(
     link only at a value they do not hold now, facet edges aside."""
     ids = "memory_id IN {rows:Array(UUID)}"
     params: dict[str, Any] = {"org": org, "ns": namespace, "rows": list(rows)}
-    return await _linking_another_value(ch, tables, ids, ids, ids, params)
+    return await _linking_another_value(ch, tables, params, found=ids, kept=ids, ids=ids)
 
 
 async def written_rows_linking_another_value(
@@ -347,11 +351,11 @@ async def written_rows_linking_another_value(
     params: dict[str, Any] = {"org": org, "ns": namespace, "keys": keyed, "since": since}
     # A condition on the sort key holds for every head the second step reads, so it is
     # not tested again.
-    return await _linking_another_value(ch, tables, found, written, ids, params)
+    return await _linking_another_value(ch, tables, params, found=found, kept=written, ids=ids)
 
 
 async def _linking_another_value(
-    ch: Any, tables: LinkTables, found: str, kept: str, ids: str, params: dict[str, Any]
+    ch: Any, tables: LinkTables, params: dict[str, Any], *, found: str, kept: str, ids: str
 ) -> list[Candidate]:
     """Each fact a row links only at a value it does not hold now, facet edges aside: the
     rows are the heads `heads_sql` finds by `found` and keeps by `kept`, and `ids` picks
@@ -413,7 +417,9 @@ async def retired_page(
         # and only that dates one a verdict wrote one above the version it read. A
         # value update's `invalid_at` is the date of the row it was retired behind, so
         # its version dates it: the wall-clock nanoseconds it was written at
-        # (`next_version`).
+        # (`next_version`). No index cuts this read to the window: `version` has none,
+        # and the minmax index on `invalid_at`, a Nullable column, keeps every granule
+        # that holds a NULL.
         written = """AND (updated_at >= {since:DateTime} OR invalid_at >= {since:DateTime}
                OR version >= toUnixTimestamp64Nano(toDateTime64({since:DateTime}, 9)))"""
         params["since"] = since

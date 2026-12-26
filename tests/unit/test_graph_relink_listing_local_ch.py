@@ -1,7 +1,8 @@
 """The relink pass's list of the namespaces that hold links (`store.namespaces_from`) on
 clickhouse-local against the production tables: the namespaces of all four link tables
-in order from the place asked, that place included, cut at the limit, and a read that
-starts past a large namespace reads none of its granules."""
+in order from the place asked, that place included, cut at the limit; a read that starts
+past a large namespace reads none of its granules, and one cut before a large namespace
+reads only its first granules."""
 
 from __future__ import annotations
 
@@ -16,7 +17,8 @@ from tests.unit.clickhouse_local import CLICKHOUSE, ddl, rows_read, run
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 
 GRANULE = 64
-# The links of the large namespace, in each of two tables.
+# The links of each large namespace: 'big' in two tables, before the others, and 'n9'
+# after them.
 BIG = 5000
 _TABLES = (
     "entity_triple_memories",
@@ -29,6 +31,9 @@ _SEED = (
     f" memory_key) SELECT 'acme', 'big', toString(number), 'r', 'o', 'k' FROM numbers({BIG})",
     "INSERT INTO loom.entity_edge_rows (org, namespace, memory_id, user_id, content_sha256,"
     f" entity_a, entity_b) SELECT 'acme', 'big', generateUUIDv4(), 'u', '', toString(number),"
+    f" 'b' FROM numbers({BIG})",
+    "INSERT INTO loom.entity_edge_rows (org, namespace, memory_id, user_id, content_sha256,"
+    f" entity_a, entity_b) SELECT 'acme', 'n9', generateUUIDv4(), 'u', '', toString(number),"
     f" 'b' FROM numbers({BIG})",
     # One more namespace in each table, and one in a later org.
     "INSERT INTO loom.entity_triple_memories (org, namespace, subject, relation, object,"
@@ -44,14 +49,15 @@ _SEED = (
 
 class Measured:
     """A client over the database kept under `path` that keeps the rows each statement
-    read."""
+    read. A read stops at the end of the block in hand: one granule here, and about
+    eight of the tables' own granules at the default block size."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
         self.read: list[int] = []
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> Any:
-        rows, read = rows_read(sql, params, path=self.path)
+        rows, read = rows_read(sql, params, path=self.path, settings={"max_block_size": GRANULE})
         self.read.append(read)
         return rows
 
@@ -75,10 +81,10 @@ def kept(tmp_path_factory: pytest.TempPathFactory) -> Path:
             ("", ""),
             10,
             [("acme", "big"), ("acme", "n1"), ("acme", "n2"), ("acme", "n3"), ("acme", "n4")]
-            + [("zeta", "z")],
+            + [("acme", "n9"), ("zeta", "z")],
         ),
         (("acme", "n2"), 2, [("acme", "n2"), ("acme", "n3")]),
-        (("acme", "n5"), 10, [("zeta", "z")]),
+        (("acme", "n5"), 10, [("acme", "n9"), ("zeta", "z")]),
         (("zeta", "zz"), 10, []),
     ],
 )
@@ -96,7 +102,17 @@ async def test_a_listing_that_starts_past_a_large_namespace_reads_none_of_it(kep
     # Fails when the bound is spelled as a tuple comparison, which the primary key does
     # not take: every listing would read each table from its first row.
     ch = Measured(kept)
-    listed = await store.namespaces_from(ch, org="acme", namespace="c", limit=201)
-    assert listed[0] == ("acme", "n1")
+    listed = await store.namespaces_from(ch, org="acme", namespace="c", limit=2)
+    assert listed == [("acme", "n1"), ("acme", "n2")]
+    (read,) = ch.read
+    assert read <= len(_TABLES) * 2 * GRANULE, read
+
+
+async def test_a_listing_stops_at_its_namespaces_in_each_table(kept: Path) -> None:
+    # Fails when a table's read is not cut at the listing's size: it would read every
+    # link of the large namespace after the one listed.
+    ch = Measured(kept)
+    listed = await store.namespaces_from(ch, org="acme", namespace="n4", limit=1)
+    assert listed == [("acme", "n4")]
     (read,) = ch.read
     assert read <= len(_TABLES) * 2 * GRANULE, read
