@@ -3551,8 +3551,8 @@ async def _moved_to_another_repository(
 
     from server.code.domain.index.remote import repo_tag
     from server.code.domain.index.repos import registry_repos, set_registry_repos
-    from server.memory.api.models_crud import MemorySetInput
-    from server.memory.app.write import handle_memory_set
+    from server.memory.api.models_crud import MemoryUpdateInput
+    from server.memory.app.update import handle_memory_update
     from server.memory.store import code_links as store
 
     other_remote, other_ns = "https://github.com/acme/gadgets.git", f"code-gadgets-{MEM[-6:]}"
@@ -3572,13 +3572,14 @@ async def _moved_to_another_repository(
     await _pass()
     (in_widgets,) = await store.for_memories(ORG, [mid])
     assert in_widgets["code_namespace"] == TRUNK
-    await handle_memory_set(  # now about the other repository
-        MemorySetInput(
+    # Now about the other repository alone: memory.update replaces the tags, where the same
+    # text set again with the other tag is served in both repositories.
+    await handle_memory_update(
+        MemoryUpdateInput(
             org=ORG,
             namespace=MEM,
             agent="claude-code",
             memory_key="io",
-            value="`load_rows` returns n",
             tags=[repo_tag(other_remote)],
         )
     )
