@@ -59,9 +59,13 @@ _SKIP = (
     )
 )
 _REQUEST = re.compile(r"\b(?:find|how|identify|locate|show|what|where|which|who|why)\b", re.I)
+_AUXILIARY = r"\b(?:can|could|did|do|does|may|might|must|should|will|would)"
+_RECORD_SUBJECT = re.compile(rf"({_AUXILIARY})\s+(?:an?|the)(?=\s+\w+\s+record\b)", re.I)
+_PRONOUN = re.compile(rf"(?i:{_AUXILIARY})\s+I(?=\s+[a-z])")
+_ARTICLE = re.compile(r"^A(?=\s+(?!(?:is|was|has)\b)[a-z])")
 # A noun can name a target anywhere in a request. A matching reference is not a declaration.
 _DECLARATION_NOUN = re.compile(
-    r"\b(?:class(?:es)?|propert(?:y|ies)|alias(?:es)?|(?:a|an|the)\s+records?"
+    r"\b(?:class(?:es)?|propert(?:y|ies)|alias(?:es)?|(?:a|an|the)\s+(?:\w+\s+)?records?"
     r"|records?(?=\s+(?:on|in|for|of|named)\b|[.?]?$)"
     r"|(?:function|func|fn|def|method|procedure|routine|subroutine|helper|callable|callback|handler"
     r"|constructor|destructor|accessor|getter|setter|struct|structure|interface|protocol|enum"
@@ -125,7 +129,8 @@ def _question(query: str) -> bool:
     return (
         re.fullmatch(r"[a-zA-Z0-9_ ,.'-]+\??", query) is not None
         and not _MULTIPLE.search(query)
-        and not _DECLARATION_NOUN.search(query)
+        # "Does the checkout record" has a verb. "The refund record" names a type.
+        and not _DECLARATION_NOUN.search(_RECORD_SUBJECT.sub(r"\1", query))
         and not re.search(r"'\w+'|n't\b|\b(?:test\w*|document\w*|docstring\w*)\b", query, re.I)
         and len(_REQUEST.findall(query)) <= 1
         and _SKIP.isdisjoint(re.findall("[a-z]+", query.lower()))
@@ -431,12 +436,9 @@ class SourceCatalog:
         parts, modifiers = _parts(query)
         terms = sorted({term for part in parts for term in part})
         anchors = set(_ordered_anchors(query))
-        # A leading article or first-person pronoun is not an explicit constant.
-        anchors.update(
-            word
-            for word in _IDENTIFIER.findall(query)
-            if word not in {"I", "A"} and _SPELLED.search(word)
-        )
+        # Exempt only the grammatical occurrence. A later "when I is set" still counts.
+        prose = _PRONOUN.sub(lambda m: m[0][:-1] + "i", _ARTICLE.sub("a", query))
+        anchors.update(word for word in _IDENTIFIER.findall(prose) if _SPELLED.search(word))
         if len(terms) < 3 or not all(parts) or len(parts) > _MAX_PARTS or len(anchors) > 1:
             return ()
         anchor = next(iter(anchors), "")

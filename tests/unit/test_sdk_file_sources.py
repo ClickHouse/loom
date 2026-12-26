@@ -577,6 +577,25 @@ def test_an_article_pronoun_or_verb_can_introduce_a_source_question(question: st
     assert local.shortlist(question, expected_commit=_COMMIT) == ("src/jobs.py",)
 
 
+@pytest.mark.parametrize("flag", ["A", "I", "B"])
+def test_a_single_letter_in_a_flag_check_is_not_an_article_or_pronoun(flag: str) -> None:
+    body = _SOURCES["src/jobs.py"].replace(
+        "    currency =", "    if ENABLED.is_set(): pass\n    currency ="
+    )
+    sources = {
+        **_SOURCES,
+        "src/jobs.py": body,
+        "src/settings.py": f"def tune():\n    {flag} = True\n    return {flag}\n",
+    }
+    local = _catalog(sources).with_sources(sources, expected_commit=_COMMIT)
+    assert local is not None
+    for preface in ("Where does checkout", "Where can I"):
+        question = f"{preface} record the invoice currency when {flag} is set?"
+        assert not local.shortlist(question, expected_commit=_COMMIT)
+    question = f"Where does checkout record invoice currency using {flag}?"
+    assert not local.shortlist(question, expected_commit=_COMMIT)
+
+
 def test_a_purpose_or_target_needs_support_even_when_its_words_are_missing_or_shared() -> None:
     sources = {
         **_SOURCES,
@@ -610,6 +629,8 @@ def test_a_purpose_or_target_needs_support_even_when_its_words_are_missing_or_sh
         "Which file contains the refund procedure on Checkout for invoice currency?",
         "Which file holds the refund routines on Checkout for invoice currency?",
         "Where can I see the refund record on Checkout for invoice currency?",
+        "Which file contains the refund record with checkout invoice currency?",
+        "Where is the refund record containing invoice currency?",
         "Where can I see the refund interface on Checkout for invoice currency?",
     ],
 )
