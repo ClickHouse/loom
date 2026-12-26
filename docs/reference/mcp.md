@@ -837,6 +837,22 @@ the frozensets in `server/operations/toolsets.py`; `ops.capabilities` reports
 each op's `toolsets`. A second MCP registration on another toolset
 (`?toolset=tracker`, `?toolset=tasks`) adds a roster without changing the first.
 
+**Options a listing leaves out.** A tool's schema on a toolset lists its op's input fields
+minus a declared set: the identity and caller fields the server or the client fills
+(`org`, `agent`, `user_id`, `session_id`, `consumer`, `audience`), the options marked
+hidden, the fields only the dashboard sends, the options the hand-written `loom_search`
+schema leaves out, the options `coding`, `tasks` and `atomic` cut to keep under their
+ceilings (more `loom_search` options, and on `coding` the `labels` of `memory.set` and
+`working_memory.set` and three options of `decision.record`), the fixed sets of the
+`context` toolset, the `include_superseded` of the other roster's `loom_search` on a union
+with `context` (`core+context`, `coding+context`), and the arguments `assistant` sets or
+drops itself. A call that sends a left-out option is served under that option's own rules:
+an `org` the token cannot act in is refused, `loom_search` drops a `namespace` and names it
+in `ignored_args`, and `include_hidden` is refused over MCP. For each op with a contract,
+its page in the [operations reference](operations.md) prints the set per toolset.
+`tests/unit/test_mcp_stable_parity.py` fails when a listing of such an op differs from its
+fields minus that set.
+
 **Why the listing is small.** Every listed tool's name, description and schema
 is paid for in tokens on every turn of every session, and tool-selection
 accuracy falls as the list grows. The measured size of each listing is

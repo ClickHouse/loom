@@ -159,6 +159,10 @@ jobs:
           python scripts/codegen/settings_schema.py --check
           python scripts/codegen/docs_reference.py --check
           python scripts/codegen/op_reach_census.py --check
+      # The stable-op vectors every SDK's tests read are generated from the pinned ops'
+      # models; the unit suite checks them, this step fails faster.
+      - name: stable-op vectors are current
+        run: python scripts/codegen/contract_vectors.py --check
       # The content census of the op outputs is reviewed by hand: a field nobody
       # classified, or an entry whose field is gone or tagged, fails it.
       - name: content census is current
