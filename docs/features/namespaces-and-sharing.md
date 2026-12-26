@@ -1761,9 +1761,10 @@ it is the op's `total` with no filter, before the op's reads drop from its page 
 decision a review settled moments ago, so it can hold such a decision. The kind is
 listed to every viewer and matches no caller's items, so every caller is answered the
 same. The dashboard's Decisions tab opens on the decisions the caller took part in or
-confirmed when any wait, and once none of those is left says how many others wait. A writer confirms a decision, corrects it, marks it wrong, or accepts or
-declines its revision (`settle_op: decision.review`, `settle_role: writer`), and a person
-who took part in the item confirms it with read access. While a replica runs a build that
+confirmed when any wait, and once none of those is left says how many others wait. A
+writer confirms a decision, corrects it, marks it wrong, or accepts or declines its
+revision (`settle_op: decision.review`, `settle_role: writer`), and a person who took
+part in the item confirms it with read access. While a replica runs a build that
 reads no review record, the kind is in `not_listed` with `cause: unavailable` and
 `OVERLOADED`, as the op answers.
 

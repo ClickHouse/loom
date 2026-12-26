@@ -102,7 +102,6 @@ import {
   fieldError,
   Loading,
   LoadingSkeleton,
-  SectionHeading,
   Tip,
   UndecidedBadge,
   Unavailable,
@@ -786,7 +785,8 @@ export function MemoryInspector({
   const showHistory = (page: MemoryHistoryPage) => {
     setHistory(page.rows || []);
     setHistoryCursor(page.next_cursor ?? null);
-    // A server a release behind serves no decision versions: the list reads as empty.
+    // A page that names no decision versions (a server a release behind serves none) shows
+    // none, and no line that says none were recorded.
     setDecisionVersions(page.decision_versions ?? []);
   };
   // Tick or untick a version for the comparison; a third tick drops the oldest one.
@@ -1298,11 +1298,27 @@ export function MemoryInspector({
     setDecisionVersions(null);
     rereadHistory();
   };
+  // How History labels a loaded memory version's row: Current, or when it was written; null
+  // when its row is not loaded.
+  const historyLabel = (versionText: string) => {
+    const at = history?.findIndex((h) => h.version_text === versionText) ?? -1;
+    return history && at >= 0 ? versionLabel(history[at], at === 0) : null;
+  };
   // The memory version's row in History, on screen below the decision versions.
   const memoryVersionRow = (versionText: string) =>
     [...(contentRef.current?.querySelectorAll<HTMLElement>("[data-history-row]") ?? [])].find((el) =>
       (el.dataset.historyRow ?? "").endsWith(`:${versionText}`),
     ) ?? null;
+  // Brings a memory version's row in History into view; null while History lists no rows:
+  // for a key with one version, and at a chosen time.
+  const openMemoryVersion =
+    !timeChosen(pastTime) && history !== null && (history.length > 1 || historyCursor !== null)
+      ? (versionText: string) => {
+          const row = memoryVersionRow(versionText);
+          row?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+          row?.focus();
+        }
+      : null;
 
   // The last page removes "Show older versions", which held the focus: the first version it
   // added takes it. The head's button is disabled and takes none.
@@ -2720,20 +2736,13 @@ export function MemoryInspector({
                   }
                 >
                   {detail?.memory_type === "decision" && (
-                    <>
-                      <DecisionHistory
-                        read={decisionVersions}
-                        lineageFolded={detail.lineage_folded ?? 0}
-                        onRetry={retryDecisionVersions}
-                        memoryVersionShown={(v) => !!history?.some((h) => h.version_text === v)}
-                        onOpenMemoryVersion={(v) => {
-                          const row = memoryVersionRow(v);
-                          row?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
-                          row?.focus();
-                        }}
-                      />
-                      <SectionHeading label="Memory versions" level={4} />
-                    </>
+                    <DecisionHistory
+                      read={decisionVersions}
+                      lineageFolded={detail.lineage_folded ?? 0}
+                      onRetry={retryDecisionVersions}
+                      memoryVersionLabel={historyLabel}
+                      onOpenMemoryVersion={openMemoryVersion}
+                    />
                   )}
                   <div className="mb-3">
                     <PastTimeControl
@@ -2750,10 +2759,7 @@ export function MemoryInspector({
                         memoryKey={memoryKey}
                         versions={[ticked[0], ticked[1]]}
                         rows={history}
-                        labelOf={(version) => {
-                          const at = history.findIndex((h) => h.version_text === version);
-                          return at < 0 ? null : versionLabel(history[at], at === 0);
-                        }}
+                        labelOf={historyLabel}
                       />
                     </div>
                   )}

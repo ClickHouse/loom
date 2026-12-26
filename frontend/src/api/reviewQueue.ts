@@ -145,6 +145,14 @@ export async function listReviewQueue(
 /** The worklist kinds whose entries the Decisions tab lists above its rows: one entry per
  *  person who left with open decisions they own. */
 export const DECISION_ENTRY_KINDS = ["decision_owner_inactive"];
+/** The most entries of each such kind the tab lists; the rest are counted. */
+export const DECISION_ENTRY_LIMIT = 20;
+
+export interface DecisionEntries {
+  entries: WorklistEntry[];
+  /** The entries past `DECISION_ENTRY_LIMIT`: counted, not listed. */
+  more: number;
+}
 
 /** The worklist's decision entries, from one namespace.worklist read; `fresh` reads them
  *  right after a review, whichever replica answers. A kind the caller's role may not list
@@ -152,16 +160,20 @@ export const DECISION_ENTRY_KINDS = ["decision_owner_inactive"];
 export async function listDecisionEntries(
   id: { org: string; namespace: string },
   opts: { fresh?: boolean; signal?: AbortSignal } = {},
-): Promise<WorklistEntry[]> {
-  const r = await post<{ entries?: WorklistEntry[] }>(
+): Promise<DecisionEntries> {
+  const r = await post<{ kinds?: { kind: string; total: number }[]; entries?: WorklistEntry[] }>(
     "/v1/namespace.worklist",
     {
       org: id.org,
       namespace: id.namespace,
       kinds: DECISION_ENTRY_KINDS,
+      limit: DECISION_ENTRY_LIMIT,
       ...(opts.fresh ? { fresh: true } : {}),
     },
     opts.signal,
   );
-  return (r.entries ?? []).filter((e) => DECISION_ENTRY_KINDS.includes(e.kind));
+  const ours = (kind: string) => DECISION_ENTRY_KINDS.includes(kind);
+  const entries = (r.entries ?? []).filter((e) => ours(e.kind));
+  const total = (r.kinds ?? []).reduce((n, k) => n + (ours(k.kind) ? k.total : 0), 0);
+  return { entries, more: Math.max(0, total - entries.length) };
 }

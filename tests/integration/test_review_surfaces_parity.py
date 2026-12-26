@@ -1,12 +1,11 @@
-"""The dashboard's Decisions tab and `loom review` list the same decisions: for each origin
-chip, All included, the queue the tab reads (decision.review_queue with `origin`, none for
-All) holds what `loom review list --origin <origin> --json` prints, in the same order and
-with the same counts. And `loom review correct --owner` stores the owner the tab's Edit and
-confirm… stores, with the same basis and review record.
+"""decision.review_queue, which the dashboard's Decisions tab reads, and `loom review` list
+the same decisions: for each origin, and with none, the queue holds what `loom review list
+--origin <origin> --json` prints, in the same order and with the same counts. And `loom
+review correct --owner` stores the owner the tab's Edit and confirm… stores, with the same
+basis and review record. What each chip sends is the dashboard's own test.
 
-A defect these fail on: a chip that sends another filter than the command, a command that
-lists another window or origin than the tab, or a correction that stores its owner
-otherwise from one surface than from the other.
+A defect these fail on: a command that lists another window or origin than the op, or a
+correction that stores its owner otherwise from one surface than from the other.
 
 Runs against a server (LOOM_BASE_URL) with its ClickHouse (LOOM_CH_HOST); skips without.
 """
@@ -16,33 +15,27 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Callable
+from datetime import timedelta
 from typing import Any
 
 import pytest
 
+from server.core.datetimes import utc_now
 from server.knowledge.domain.discussion import Participant
-from tests.integration._resources import unique_org
-from tests.integration.test_review_queue import QUEUE, _meeting, _People
+from tests.integration import _reviews as rv
+from tests.integration.test_review_queue import (  # noqa: F401 — `org` is the fixture
+    QUEUE,
+    _meeting,
+    _People,
+    org,
+)
 
 pytestmark = pytest.mark.asyncio
 
 ANA = "ana@acme.com"
 WRITER = "writer@acme.com"
-# The tab's chips, as the origin each sends; All sends none.
-CHIPS: tuple[str | None, ...] = (None, "meeting", "chat", "email", "issue", "document")
-
-
-@pytest.fixture
-async def org(ch_client: Any, monkeypatch: pytest.MonkeyPatch) -> str:
-    """A fresh org, with this process's client connected and the fake model chosen on
-    purpose (the extractor refuses one it fell back to)."""
-    from server.core.ch import get_client
-    from server.settings import Settings, settings
-
-    await get_client().connect()
-    monkeypatch.setattr(settings, "llm_provider", "fake")
-    monkeypatch.setattr(Settings, "llm_provider_inferred", lambda self: False)
-    return unique_org("review-parity")
+# The origins the tab's chips send; All sends none.
+ORIGINS = ("meeting", "chat", "email", "issue", "document")
 
 
 async def _cli(
@@ -60,8 +53,8 @@ async def _cli(
     return answer
 
 
-async def test_each_chip_lists_what_the_command_prints(
-    org: str,
+async def test_each_origin_lists_what_the_command_prints(
+    org: str,  # noqa: F811
     control_plane_url: str,
     mint_test_token: Callable[..., str],
     capsys: pytest.CaptureFixture[str],
@@ -71,12 +64,17 @@ async def test_each_chip_lists_what_the_command_prints(
     ana = Participant("Ana Ruiz", ANA, "zoom-user-1")
     await _meeting(org, ns, "Weekly planning", 3, ana)
     await _meeting(org, ns, "Design sync", 1, mined=True)
+    # And one decision of each other mined origin.
+    rv.open_fleet(monkeypatch)
+    said = utc_now().replace(microsecond=0) - timedelta(days=2)
+    for origin in ORIGINS[1:]:
+        await rv.mined(org, ns, origin, said=said)
+    seeded = ("meeting", *ORIGINS)
     people = _People(control_plane_url, org, ns, mint_test_token)
     token = mint_test_token(
         org=org, namespaces=[ns], roles=["viewer"], subject=ANA, is_service_account=False
     )
-    listed = 0
-    for origin in CHIPS:
+    for origin in (None, *ORIGINS):
         tab = await people.call(ANA, QUEUE, limit=20, **({"origin": origin} if origin else {}))
         printed = await _cli(
             capsys,
@@ -95,13 +93,13 @@ async def test_each_chip_lists_what_the_command_prints(
         assert [r["memory_id"] for r in tab["rows"]] == [r["memory_id"] for r in printed["rows"]]
         assert (tab["total"], tab["older_total"]) == (printed["total"], printed["older_total"])
         assert [r.get("kinds") for r in tab["rows"]] == [r.get("kinds") for r in printed["rows"]]
-        listed += len(tab["rows"])
-    # All and Meetings list the two meeting decisions; the other chips none.
-    assert listed == 4
+        # All lists every decision and each origin its own: none compares two empty lists.
+        listed = sorted(r["origin"] for r in tab["rows"])
+        assert listed == sorted(o for o in seeded if origin in (None, o)), origin
 
 
 async def test_correct_owner_stores_the_same_field_from_either_surface(
-    org: str,
+    org: str,  # noqa: F811
     control_plane_url: str,
     mint_test_token: Callable[..., str],
     capsys: pytest.CaptureFixture[str],

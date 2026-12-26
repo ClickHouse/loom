@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DecisionCheckFlag } from "../../api";
 import { reviewDecision, type ReviewResult } from "../../api/decisionReview";
+import { readDecision, type DecisionRow } from "../../api/decisions";
 import type { WorklistEntry } from "../../api/assistant";
 import { listDecisionEntries, listReviewQueue, type ReviewQueuePage } from "../../api/reviewQueue";
 import { ApiError } from "../../lib/errors";
@@ -19,6 +20,8 @@ import {
   MEETINGS_UNAVAILABLE,
   MINE_CHIP,
   SHOW_OWNER_LEFT,
+  entriesWait,
+  moreOwnersLine,
   ownerLeftLine,
   showAllLabel,
 } from "./DiscussionReview";
@@ -33,15 +36,21 @@ import {
 vi.mock("../../api/reviewQueue", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/reviewQueue")>()),
   listReviewQueue: vi.fn(),
-  listDecisionEntries: vi.fn(async () => []),
+  listDecisionEntries: vi.fn(async () => NO_ENTRIES),
 }));
 vi.mock("../../api/decisionReview", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/decisionReview")>()),
   reviewDecision: vi.fn(),
 }));
+vi.mock("../../api/decisions", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/decisions")>()),
+  readDecision: vi.fn(),
+}));
 vi.mock("../../components/Toast", () => ({ toast: vi.fn(), toastError: vi.fn() }));
 
 const WAIT = { timeout: 5000 };
+// Hoisted with the mock that answers it.
+const { NO_ENTRIES } = vi.hoisted(() => ({ NO_ENTRIES: { entries: [], more: 0 } }));
 const PAGE: ReviewQueuePage = { rows: [], total: 0, participant_items: 0, older_total: 0, next_cursor: "" };
 
 const flag = (over: Partial<DecisionCheckFlag> = {}): DecisionCheckFlag => ({
@@ -97,10 +106,10 @@ describe("DiscussionReviewPanel", () => {
   beforeEach(() => {
     vi.mocked(listReviewQueue).mockReset();
     vi.mocked(listDecisionEntries).mockReset();
-    vi.mocked(listDecisionEntries).mockResolvedValue([]);
+    vi.mocked(listDecisionEntries).mockResolvedValue(NO_ENTRIES);
     answered({});
     act(() => {
-      useStore.setState({ identity: { org: "acme", namespace: "ns-a", agent: "loom-ui" } });
+      useStore.setState({ identity: { org: "acme", namespace: "ns-a", agent: "loom-ui" }, reviewWork: {} });
     });
     window.history.replaceState(null, "", "/admin/review_queue?tab=meetings_chat");
   });
@@ -416,7 +425,10 @@ describe("DiscussionReviewPanel", () => {
   });
 
   it("lists the people who left with open decisions, and filters to their decisions", async () => {
-    vi.mocked(listDecisionEntries).mockResolvedValue([entry({ label: "Dana Lee", open_count: 3 })]);
+    vi.mocked(listDecisionEntries).mockResolvedValue({
+      entries: [entry({ label: "Dana Lee", open_count: 3 })],
+      more: 0,
+    });
     show({ total: 3, participant_items: 1 });
     expect(
       await screen.findByText("Dana Lee left. 3 open decisions they own need a new owner.", {}, WAIT),
@@ -428,9 +440,33 @@ describe("DiscussionReviewPanel", () => {
         signal: expect.any(AbortSignal),
       },
     );
-    answered({ rows: [row({ kind: "owner_inactive", kinds: ["owner_inactive"], owner: "Dana Lee" })] });
+    // A row is shown as its first kind: an unconfirmed decision whose owner left still names
+    // its owner, and Edit and confirm… opens on Owner.
+    const decision: DecisionRow = {
+      memory_key: "decision:1",
+      scenario: "payments",
+      outcome: "Roll out payments in Rusk at 18%",
+      reasoning: "",
+      decision_maker: "",
+      owner: "Dana Lee",
+      made_at: "2026-11-03T14:20:00Z",
+    };
+    vi.mocked(readDecision).mockResolvedValue(decision);
+    answered({
+      rows: [
+        row({
+          kind: "unconfirmed",
+          kinds: ["unconfirmed", "owner_inactive"],
+          owner: "Dana Lee",
+          review_actions: ["correct"],
+        }),
+      ],
+    });
     await userEvent.click(screen.getByRole("button", { name: SHOW_OWNER_LEFT }));
     await screen.findByText("Owner left: Dana Lee", {}, WAIT);
+    await userEvent.click(screen.getByRole("button", { name: "Edit and confirm…" }));
+    await waitFor(() => expect(screen.getByLabelText("Owner")).toHaveFocus(), WAIT);
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
     // Every departed owner's decisions, whoever took part in them.
     expect(sent()).toMatchObject({ kind: "owner_inactive", participantMine: false });
     expect(urlParam("kind")).toBe("owner_inactive");
@@ -441,6 +477,42 @@ describe("DiscussionReviewPanel", () => {
     await userEvent.click(screen.getByRole("button", { name: "Show every decision that waits" }));
     await waitFor(() => expect(sent().kind).toBeUndefined(), WAIT);
     expect(urlParam("kind")).toBeNull();
+  });
+
+  it("counts the people past the list's limit", async () => {
+    vi.mocked(listDecisionEntries).mockResolvedValue({
+      entries: [entry({ label: "Dana Lee", open_count: 3 })],
+      more: 4,
+    });
+    show();
+    expect(await screen.findByText(moreOwnersLine(4), {}, WAIT)).toBeInTheDocument();
+    expect(moreOwnersLine(1)).toBe("1 more person who left owns open decisions.");
+  });
+
+  it.each([
+    ["counts none", { counts: { decision_owner_inactive: { n: 0, capped: false, settleRole: "writer" } } }],
+    ["hides them from the caller's role", { counts: {}, hidden: ["decision_owner_inactive"] }],
+  ])("reads no entries when the Review queue's count %s", async (_when, work) => {
+    act(() => {
+      useStore.setState({ reviewWork: { "acme/ns-a": { hidden: [], unknown: [], ...work } } });
+    });
+    show();
+    await screen.findByText("No decisions wait for review.", {}, WAIT);
+    expect(listDecisionEntries).not.toHaveBeenCalled();
+  });
+
+  it("reads the entries while the count says some wait, or is not known", () => {
+    const counted = (n: number, capped = false) => ({
+      counts: { decision_owner_inactive: { n, capped, settleRole: "writer" } },
+      hidden: [],
+      unknown: [],
+    });
+    expect(entriesWait(counted(2))).toBe(true);
+    expect(entriesWait(counted(0, true))).toBe(true);
+    expect(entriesWait({ counts: {}, hidden: [], unknown: ["decision_owner_inactive"] })).toBe(true);
+    expect(entriesWait("failed")).toBe(true);
+    expect(entriesWait(undefined)).toBe(true);
+    expect(entriesWait(counted(0))).toBe(false);
   });
 
   it("words an entry's count, one or none", () => {

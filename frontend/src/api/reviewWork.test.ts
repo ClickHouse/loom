@@ -174,7 +174,7 @@ describe("reviewBadge", () => {
     expect(reviewBadge(work, null)).toBe(0);
   });
 
-  // Fails if a departed owner of open decisions is left out of the one count read, or counted
+  // Fails if a departed owner of open decisions is left out of the count read, or counted
   // apart from the worklist's order.
   it("counts a departed owner's decisions after the decisions that wait, each once", () => {
     const at = REVIEW_KINDS.indexOf("discussion_decision");

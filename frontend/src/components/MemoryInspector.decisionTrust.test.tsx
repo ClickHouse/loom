@@ -2,6 +2,7 @@ import { cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DecisionConfirmation, MemoryDetail, MyNamespaceEntry, WhoAmI } from "../api";
+import { versionLabel } from "../lib/pastTimeWords";
 import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { MemoryInspector } from "./MemoryInspector";
@@ -292,8 +293,18 @@ describe("MemoryInspector decision trust", () => {
   });
 
   it("lists the decision's versions first inside its one History section", async () => {
+    const memoryVersion = (version: number, written_at: string) => ({
+      version,
+      version_text: String(version),
+      value: "Ship the beta on Friday.",
+      created_at: "2026-11-03T15:00:00Z",
+      written_at,
+      tombstoned_at: null,
+      redacted_at: null,
+      source_trace: "",
+    });
     vi.mocked(memoryHistory).mockResolvedValueOnce({
-      rows: [],
+      rows: [memoryVersion(4, "2026-11-04T09:00:00Z"), memoryVersion(3, "2026-11-03T15:00:00Z")],
       decision_versions: [
         {
           version_id: "v1",
@@ -315,7 +326,21 @@ describe("MemoryInspector decision trust", () => {
     expect(versions.compareDocumentPosition(memory) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.getByText("One version so far.")).toBeInTheDocument();
     expect(screen.getByText("Mined by Loom")).toBeInTheDocument();
-    expect(screen.getAllByRole("button", { name: "History" })).toHaveLength(1);
+    // One History section, its name with its count of memory versions.
+    expect(screen.getAllByRole("button", { name: /^History/ })).toHaveLength(1);
+    // The link names the memory version as its row below is labelled: by when it was written.
+    const label = versionLabel({ written_at: "2026-11-03T15:00:00Z" }, false);
+    expect(screen.getByRole("button", { name: `Memory version of ${label}` })).toBeInTheDocument();
+    expect(screen.getAllByText(label).length).toBeGreaterThan(0);
+  });
+
+  it("shows no decision versions, and no line that says none were recorded, when the read names none", async () => {
+    vi.mocked(memoryHistory).mockResolvedValueOnce({ rows: [] });
+    await open();
+    await userEvent.click(screen.getByRole("button", { name: "History" }));
+    await screen.findByText("Only this version.");
+    expect(screen.queryByRole("heading", { name: "Versions by said time" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Memory versions" })).toBeNull();
   });
 
   it("shows none of them from a server a release behind", async () => {

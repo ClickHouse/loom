@@ -1,10 +1,11 @@
 """memory.get of a decision serves its people fields and the count of its folded sources,
 which the memory drawer shows from this one read. These tests fail when memory.get stops
-asking the trust read for the people fields, serves a people field the record does not
-hold, or serves `lineage_folded` at 0."""
+serving the people fields, serves a people field the record does not hold, or serves
+`lineage_folded` at 0."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date
 from types import SimpleNamespace
 from typing import Any
@@ -28,15 +29,14 @@ PEOPLE = People(
 @pytest.fixture
 def trust(env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:  # noqa: F811
     env.row = _row().model_copy(update={"memory_type": "decision"})
-    t = SimpleNamespace(
-        asked={}, fields=TrustFields(origin="meeting", people=PEOPLE, lineage_folded=3)
-    )
+    t = SimpleNamespace(fields=TrustFields(origin="meeting", people=PEOPLE, lineage_folded=3))
 
-    def row_trust(*_a: Any, **kw: Any) -> Any:
-        t.asked = kw
+    def row_trust(*_a: Any, people: bool = False, **_kw: Any) -> Any:
+        # As the real read: the people fields only for a read that asks for them.
+        fields = t.fields if people or t.fields is None else replace(t.fields, people=None)
 
         async def read() -> RowTrust:
-            return RowTrust(t.fields)
+            return RowTrust(fields)
 
         return read()
 
@@ -51,7 +51,6 @@ def _input(**kw: Any) -> MemoryGetInput:
 @pytest.mark.asyncio
 async def test_a_decision_serves_its_people_and_folded_sources(trust: SimpleNamespace) -> None:
     served = (await mem.handle_memory_get(_input())).model_dump(mode="json")
-    assert trust.asked.get("people") is True
     assert (served["decision_maker"], served["decision_maker_basis"]) == ("Ana Ruiz", "stated")
     assert (served["owner"], served["owner_basis"]) == ("Ben", "asserted")
     # The record holds no due date: the field is left out, not served empty.

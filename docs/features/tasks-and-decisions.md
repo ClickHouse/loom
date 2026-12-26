@@ -994,9 +994,11 @@ sent says whether it is linked to a person. **Confirm** takes the place of **Ver
 review actions, recorded ones included. A pending proposed revision shows its changes, its quotes, **Accept…** and
 **Decline…**, from the drawer's one `memory.get` read. A mined decision with review actions is edited only through
 **Edit and confirm…**: the drawer's **Edit**, **Delete** and **Report a problem…** stay off it, and a recorded one keeps
-them. The drawer's **History** lists a decision's versions by said time first, each with its sources and links to the
-memory versions that hold its text, then the memory versions. A [repository's trunk](./dashboard.md#a-repositorys-trunk)
-offers none of these in its drawer.
+them. The drawer's **History** lists a decision's versions by said time first, each with its sources and the memory
+versions that hold its text, each named as its row below is (**Current**, or when it was written) and linked to it, then
+the memory versions. A history page that names no decision version (from a server a release behind, or cut to its
+budget) shows the memory versions alone. A [repository's trunk](./dashboard.md#a-repositorys-trunk) offers none of these
+in its drawer.
 From the command line:
 
 ```bash
@@ -1074,10 +1076,11 @@ In the dashboard the Review queue's **Decisions** tab reads this list, with its 
 than 30 days** lifts the window. **All** sends no `origin`, so it lists every row of the default view: decisions of
 every origin, recorded ones included, and each kind but `owner_inactive`. Each row shows what it waits for: a
 proposed revision's changes (Field, Current, Proposed) with **Accept…** and **Decline…**, a people lead's
-**Owner not confirmed** or **Decision maker not confirmed**, and under the owner-left filter **Owner left:** and the
-owner's name, with **Edit and confirm…** opening on Owner. Above the list, each person who left with open decisions
-they own is one line from `namespace.worklist`'s `decision_owner_inactive` entries, and **Show decisions whose owner
-left** sets the filter (`kind=owner_inactive` in the address), shown as the removable chip **Owner left: everyone**.
+**Owner not confirmed** or **Decision maker not confirmed**, and a decision whose owner left **Owner left:** and the
+owner's name, with **Edit and confirm…** opening on Owner. Above the list, while the Review queue's count says a
+person left with open decisions they own, each such person is one line from `namespace.worklist`'s
+`decision_owner_inactive` entries (20 at most, then how many more), and **Show decisions whose owner left** sets the
+filter (`kind=owner_inactive` in the address), shown as the removable chip **Owner left: everyone**.
 The tab counts `discussion_decision` and `decision_owner_inactive`, each once. The tab offers confirm, correct, mark
 wrong and withdraw on each row, and names an item whose title the caller cannot read by what it is: a meeting, a
 conversation, an email thread, an issue or a document. A sensitive decision's revision names its changed fields

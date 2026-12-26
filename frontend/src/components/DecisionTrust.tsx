@@ -322,7 +322,7 @@ export interface QueueFacts {
 
 /** The kinds the Decisions tab lists only under their own filter: a decision that waits for
  *  nothing else is not in its default view. */
-const FILTERED_KINDS: ReadonlySet<string> = new Set(["owner_inactive", "owner_unadmitted"]);
+const FILTERED_KINDS: ReadonlySet<string> = new Set(["owner_inactive"]);
 
 /** The decision waits in the Review queue's Decisions tab: while the read names any kind it
  *  waits for, a confirmed decision with a proposed revision and a recorded one whose owner no

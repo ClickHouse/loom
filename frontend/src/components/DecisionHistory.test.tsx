@@ -7,10 +7,12 @@ import { actorName } from "../lib/grantSubject";
 import {
   DecisionHistory,
   NO_MEMORY_VERSION,
-  NO_VERSIONS,
   ONE_VERSION,
   SOURCE_REMOVED,
   VERSIONS_FAILED,
+  foldedLine,
+  memoryVersionLink,
+  notLoadedLine,
   type DecisionVersionsRead,
 } from "./DecisionHistory";
 
@@ -56,19 +58,22 @@ const NOW = version({
   memory_versions: ["1730000000000000002"],
 });
 
-function show(read: DecisionVersionsRead, more: { lineageFolded?: number; shown?: string[] } = {}) {
+function show(
+  read: DecisionVersionsRead,
+  more: { lineageFolded?: number; labels?: Record<string, string>; rowsListed?: boolean } = {},
+) {
   const onRetry = vi.fn();
   const onOpen = vi.fn();
-  render(
+  const { container } = render(
     <DecisionHistory
       read={read}
       lineageFolded={more.lineageFolded}
       onRetry={onRetry}
-      memoryVersionShown={(v) => (more.shown ?? []).includes(v)}
-      onOpenMemoryVersion={onOpen}
+      memoryVersionLabel={(v) => more.labels?.[v] ?? null}
+      onOpenMemoryVersion={more.rowsListed === false ? null : onOpen}
     />,
   );
-  return { onRetry, onOpen };
+  return { onRetry, onOpen, container };
 }
 
 describe("DecisionHistory", () => {
@@ -102,19 +107,26 @@ describe("DecisionHistory", () => {
   it("says how many more sources state the current version, and nothing at none", () => {
     show([OLD, NOW], { lineageFolded: 3 });
     const [, current] = screen.getAllByRole("listitem").filter((li) => li.parentElement?.tagName === "OL");
-    expect(
-      within(current).getByText("3 more sources state this decision; only the first and the latest are shown"),
-    ).toBeInTheDocument();
+    expect(within(current).getByText(foldedLine(3))).toBeInTheDocument();
+    expect(foldedLine(3)).toBe("3 more sources state this decision; their quotes are not kept, so they are not listed");
     cleanup();
     show([OLD, NOW], { lineageFolded: 0 });
     expect(screen.queryByText(/more sources? states? this decision/)).toBeNull();
   });
 
-  it("links each memory version on screen to its row, numbered in write order", async () => {
-    const { onOpen } = show([OLD, NOW], { shown: ["1730000000000000002"] });
-    expect(screen.getByText("Memory version 1").tagName).toBe("SPAN");
-    await userEvent.click(screen.getByRole("button", { name: "Memory version 2" }));
+  it("links each loaded memory version to its row by that row's label, and counts the rest", async () => {
+    const { onOpen } = show([OLD, NOW], { labels: { "1730000000000000002": "Current" } });
+    expect(screen.getByText(notLoadedLine(1)).tagName).toBe("SPAN");
+    await userEvent.click(screen.getByRole("button", { name: "Current memory version" }));
     expect(onOpen).toHaveBeenCalledWith("1730000000000000002");
+    expect(memoryVersionLink("Nov 3, 2026, 14:12 UTC")).toBe("Memory version of Nov 3, 2026, 14:12 UTC");
+    expect(notLoadedLine(2)).toBe("2 memory versions not loaded below");
+  });
+
+  it("names a memory version without a link while History lists no rows", () => {
+    show([NOW], { labels: { "1730000000000000002": "Current" }, rowsListed: false });
+    expect(screen.getByText("Current memory version").tagName).toBe("SPAN");
+    expect(screen.queryByRole("button", { name: "Current memory version" })).toBeNull();
   });
 
   it("says a version found after a later one was never the current text", () => {
@@ -133,16 +145,19 @@ describe("DecisionHistory", () => {
     expect(screen.getByText(ONE_VERSION)).toBeInTheDocument();
   });
 
-  it("shows the loading shapes, the failure with Retry, and the empty line", async () => {
+  it("shows the loading shapes and the failure with Retry, and nothing for a read that names no version", async () => {
     show(null);
     expect(screen.getByRole("status", { name: "Loading versions" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Memory versions" })).toBeInTheDocument();
     cleanup();
     const { onRetry } = show("failed");
     expect(screen.getByText(VERSIONS_FAILED)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(onRetry).toHaveBeenCalledTimes(1);
     cleanup();
-    show([]);
-    expect(screen.getByText(NO_VERSIONS)).toBeInTheDocument();
+    // A server a release behind, or a reply cut to its budget, names none: nothing claims
+    // that none were recorded.
+    const { container } = show([]);
+    expect(container).toBeEmptyDOMElement();
   });
 });

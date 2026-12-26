@@ -70,7 +70,7 @@ const EMPTY_QUEUE: ReviewQueuePage = { rows: [], total: 0, participant_items: 0,
 vi.mock("../../api/reviewQueue", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/reviewQueue")>()),
   listReviewQueue: vi.fn(async () => EMPTY_QUEUE),
-  listDecisionEntries: vi.fn(async () => []),
+  listDecisionEntries: vi.fn(async () => ({ entries: [], more: 0 })),
 }));
 // A review made on the Decisions tab.
 vi.mock("../../api/decisionReview", async (importOriginal) => ({

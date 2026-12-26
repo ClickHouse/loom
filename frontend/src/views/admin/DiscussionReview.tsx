@@ -4,6 +4,8 @@ import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
 import { ApiError, type DecisionQuote } from "../../api";
 import type { WorklistEntry } from "../../api/assistant";
 import {
+  DECISION_ENTRY_KINDS,
+  type DecisionEntries,
   listDecisionEntries,
   listReviewQueue,
   type MinedOrigin,
@@ -12,6 +14,7 @@ import {
   type ReviewKind,
   type ReviewQueueFilters,
 } from "../../api/reviewQueue";
+import type { ReviewWork } from "../../api/reviewWork";
 import {
   CheckFlagChips,
   ConfirmationLabel,
@@ -115,6 +118,18 @@ export const ACTIONS_UNREAD =
   "Couldn't check which reviews you may make on some of these decisions. Reload to try again.";
 const ACTIONS_UNREAD_NOTES = ["decision_trust: item_facts_unread", "decision_trust: roles_unread"];
 const OLDER_CHIP = `Include older than ${WINDOW_DAYS} days`;
+const NO_ENTRIES: DecisionEntries = { entries: [], more: 0 };
+
+/** Whether the Review queue's counts (`work`) leave the decision entries to be read: not
+ *  while each entry kind is hidden from the caller's role or counted at none, and yes while
+ *  a count is not known. */
+export function entriesWait(work: ReviewWork | "failed" | undefined): boolean {
+  if (work === undefined || work === "failed") return true;
+  return DECISION_ENTRY_KINDS.some((kind) => {
+    const count = work.counts[kind];
+    return !work.hidden.includes(kind) && (count === undefined || count.n > 0 || count.capped);
+  });
+}
 
 interface Listed {
   rows: QueueRow[];
@@ -259,9 +274,12 @@ export function DiscussionReviewPanel({
   const [error, setError] = useState<unknown>(null);
   const [reload, setReload] = useState(0);
   const [more, setMore] = useState(false);
-  const [entries, setEntries] = useState<WorklistEntry[]>([]);
+  const [entries, setEntries] = useState<DecisionEntries>(NO_ENTRIES);
   // Reviews made here: the entries are read again, fresh, after each.
   const [reviews, setReviews] = useState(0);
+  // The worklist read that lists the entries counts every kind: it is made only while the
+  // Review queue's counts, read again after each review, say an entry waits.
+  const ownersLeft = useStore((s) => entriesWait(s.reviewWork[`${identity.org}/${identity.namespace}`]));
   // Bumped by each list read: a later page read for an earlier list is dropped.
   const generation = useRef(0);
   const marked = view === "marked";
@@ -303,15 +321,19 @@ export function DiscussionReviewPanel({
   // One read of the worklist's decision entries; a failed read lists none.
   useAbortableEffect(
     (signal, live) => {
+      if (!ownersLeft) {
+        setEntries(NO_ENTRIES);
+        return;
+      }
       listDecisionEntries(identity, { fresh: reviews > 0, signal })
         .then((e) => {
           if (live()) setEntries(e);
         })
         .catch(() => {
-          if (live()) setEntries([]);
+          if (live()) setEntries(NO_ENTRIES);
         });
     },
-    [identity.org, identity.namespace, reviews],
+    [identity.org, identity.namespace, reviews, ownersLeft],
   );
 
   useAbortableEffect(
@@ -416,8 +438,8 @@ export function DiscussionReviewPanel({
           )}
         </div>
       )}
-      {!marked && !kind && !pinned && entries.length > 0 && (
-        <OwnerLeftEntries entries={entries} onShow={() => filterKind("owner_inactive")} />
+      {!marked && !kind && !pinned && entries.entries.length > 0 && (
+        <OwnerLeftEntries listed={entries} onShow={() => filterKind("owner_inactive")} />
       )}
       {marked ? (
         <p className="m-0 text-sm text-text-muted">{MARKED_CAPTION}</p>
@@ -525,15 +547,20 @@ export function ownerLeftLine(e: WorklistEntry): string {
     : `${e.label} left. ${n} open decisions they own need a new owner.`;
 }
 
-/** The people who left with open decisions they own, then the one filter that lists every
- *  such decision, each naming its owner. */
-function OwnerLeftEntries({ entries, onShow }: { entries: WorklistEntry[]; onShow: () => void }) {
+/** "3 more people who left own open decisions.", for the entries past the list's limit. */
+export const moreOwnersLine = (n: number) =>
+  n === 1 ? "1 more person who left owns open decisions." : `${n} more people who left own open decisions.`;
+
+/** The people who left with open decisions they own, those past the limit counted, then the
+ *  one filter that lists every such decision, each naming its owner. */
+function OwnerLeftEntries({ listed, onShow }: { listed: DecisionEntries; onShow: () => void }) {
   return (
     <div className="space-y-2">
       <ul className="m-0 list-none space-y-1 p-0 text-sm">
-        {entries.map((e) => (
+        {listed.entries.map((e) => (
           <li key={`${e.label}:${e.target_key}`}>{ownerLeftLine(e)}</li>
         ))}
+        {listed.more > 0 && <li className="text-text-muted">{moreOwnersLine(listed.more)}</li>}
       </ul>
       <Button type="secondary" htmlType="button" onClick={onShow}>
         {SHOW_OWNER_LEFT}
@@ -586,7 +613,9 @@ function QueueRowView({
   const uri = row.item.source_uri;
   const ids = useQuoteIds(row.memory_id);
   const spans = row.quote && row.sensitivity !== "high" ? flagSpans(ids.flags, row.check_flags, row.quote) : [];
-  const ownerLeft = row.kind === "owner_inactive";
+  // A row is shown as its first kind: an unconfirmed decision whose owner left is listed
+  // as unconfirmed, and still names the owner who left.
+  const ownerLeft = !!row.kinds?.includes("owner_inactive");
   return (
     <li className="rounded border border-border p-3">
       <div className="flex flex-wrap items-center gap-2 text-xs text-text-muted">
