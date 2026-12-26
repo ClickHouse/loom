@@ -954,6 +954,10 @@
       "object"
      ]
     },
+    "cut.next.arguments{}": {
+     "required": true,
+     "type": []
+    },
     "cut.next.op": {
      "maxLength": 64,
      "minLength": 1,
@@ -974,6 +978,10 @@
      "type": [
       "object"
      ]
+    },
+    "cut.next_live.arguments{}": {
+     "required": true,
+     "type": []
     },
     "cut.next_live.op": {
      "maxLength": 64,
@@ -2027,6 +2035,10 @@
       "object"
      ]
     },
+    "cut.next.arguments{}": {
+     "required": true,
+     "type": []
+    },
     "cut.next.op": {
      "maxLength": 64,
      "minLength": 1,
@@ -2047,6 +2059,10 @@
      "type": [
       "object"
      ]
+    },
+    "cut.next_live.arguments{}": {
+     "required": true,
+     "type": []
     },
     "cut.next_live.op": {
      "maxLength": 64,
