@@ -181,7 +181,8 @@ EXEMPT_WRITERS = {
     },
     # The record of an org's move, held under the org's name lock and both cells' row
     # locks: the target's `placed` counts the org while the move is open, and an abort
-    # gives it back. The placement itself changes only under its trigger.
+    # gives it back. The placement itself changes only under its trigger, at the flip,
+    # when the source gives its count back.
     "server/router/moves.py": {
         ("_audit", "INSERT INTO", "loom_router.audit"): 1,
         ("open_move", "INSERT INTO", "loom_router.moves"): 1,
@@ -189,6 +190,11 @@ EXEMPT_WRITERS = {
         ("open_move", "UPDATE", "loom_router.cells"): 1,
         ("take_over", "UPDATE", "loom_router.moves"): 1,
         ("waited", "UPDATE", "loom_router.moves"): 1,
+        ("flipping", "UPDATE", "loom_router.moves"): 1,
+        ("flipped", "UPDATE", "loom_router.placements"): 1,
+        ("flipped", "INSERT INTO", "loom_router.placement_moves"): 1,
+        ("flipped", "UPDATE", "loom_router.cells"): 1,
+        ("flipped", "UPDATE", "loom_router.moves"): 1,
         ("abort", "UPDATE", "loom_router.moves"): 1,
         ("abort", "UPDATE", "loom_router.cells"): 1,
         ("release", "DELETE FROM", "loom_router.move_cells"): 1,
@@ -231,12 +237,22 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/cli/cell_move_copy.py": {
         ("copy_pg_unit", "DELETE FROM", "loom.{_pg_ident(table.name)}"): 1,
         ("clear_pg", "DELETE FROM", "loom.{_pg_ident(name)}"): 1,
-        ("copy_ch_unit", "CREATE TABLE IF NOT EXISTS", "{table.staging}"): 1,
-        ("copy_ch_unit", "ALTER TABLE", "{table.staging}"): 2,
+        ("_insert_unit", "CREATE TABLE IF NOT EXISTS", "{table.staging}"): 1,
+        ("_insert_unit", "ALTER TABLE", "{table.staging}"): 2,
         ("drop_staging", "DROP TABLE IF EXISTS", "{table.staging}"): 1,
         ("clear_ch", "ALTER TABLE", "{table.target}"): 1,
         ("clear_ch", "DELETE FROM", "{table.target}"): 1,
     },
+    # A cell move's fence at its source: the constraint that refuses the org's inserts
+    # into a table the move's inventory classes `fenced`, and its drop.
+    "server/cli/cell_move_fence.py": {
+        ("add", "ALTER TABLE", "{t.physical}"): 1,
+        ("drop", "ALTER TABLE", "{physical}"): 1,
+    },
+    # The move's dirty and claimed rows at the source, tables of the move's own, deleted
+    # by a lift and by an abort.
+    "server/cli/cell_move_apply.py": {("lift", "DELETE FROM", "loom.{table}"): 1},
+    "server/cli/cell_move.py": {("abort", "DELETE FROM", "loom.{table}"): 1},
     # Session-local external data and the embedded adapter's guarded data insert.
     "server/core/chdb.py": {
         ("AsyncChdbClient._with_tables", "INSERT INTO", "{table}"): 1,

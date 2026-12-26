@@ -77291,6 +77291,163 @@
               }
              ]
             },
+            "apply": {
+             "prog": "loom cell move apply",
+             "usage": null,
+             "description": null,
+             "epilog": null,
+             "formatter_class": "argparse:HelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "func": "server.cli.cell_move:cmd_apply"
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": []
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "org",
+                "to",
+                "source_env",
+                "router",
+                "max_window",
+                "drain_timeout",
+                "wait"
+               ]
+              }
+             ],
+             "mutually_exclusive": [],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The org to move",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--to"
+               ],
+               "dest": "to",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "This cell's name (LOOM_CELL)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--source-env"
+               ],
+               "dest": "source_env",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The env file of the cell that holds the org (the user's own, mode 0600)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--router"
+               ],
+               "dest": "router",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The router's URL (default: LOOM_CELL_ROUTER_URL)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--max-window"
+               ],
+               "dest": "max_window",
+               "action": "_StoreAction",
+               "default": 600.0,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "server.cli.cell_move:_seconds",
+               "required": false,
+               "help": "The longest the org's writes may pause before the flip, else the run lifts (default 10m)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--drain-timeout"
+               ],
+               "dest": "drain_timeout",
+               "action": "_StoreAction",
+               "default": 1800.0,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "server.cli.cell_move:_seconds",
+               "required": false,
+               "help": "The longest the drain waits for the org's jobs and erasures (default 30m)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--wait"
+               ],
+               "dest": "wait",
+               "action": "_StoreAction",
+               "default": 60.0,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "server.cli.cell_move:_seconds",
+               "required": false,
+               "help": "The longest each wait on the source's other sessions runs (default 60s)",
+               "metavar": null
+              }
+             ]
+            },
             "abort": {
              "prog": "loom cell move abort",
              "usage": null,
@@ -77481,6 +77638,7 @@
            "aliases_of": {
             "plan": "loom cell move plan",
             "precopy": "loom cell move precopy",
+            "apply": "loom cell move apply",
             "abort": "loom cell move abort",
             "status": "loom cell move status"
            },
@@ -77496,8 +77654,13 @@
              "metavar": "precopy"
             },
             {
+             "dest": "apply",
+             "help": "Fence the org at its cell, copy what changed and flip it here.",
+             "metavar": "apply"
+            },
+            {
              "dest": "abort",
-             "help": "End the org's open move and delete its copy here.",
+             "help": "End the org's open or flipping move and delete its copy here.",
              "metavar": "abort"
             },
             {

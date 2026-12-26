@@ -343,6 +343,9 @@ _STATELESS_READERS = {
         "whether the cell holds any row: a prepared cell"
     ),
     ("server/cli/cell_prepare.py", "count(*)"): "how many rows the cell holds: a prepared cell",
+    ("server/cli/cell_move_apply.py", "SELECT change_seq"): (
+        "the seq of the org's last change before a run, which C1's readers must have read"
+    ),
     ("server/cli/cell_restore_pg.py", "org <> ALL"): (
         "a restore compares every row with the directory's placements"
     ),

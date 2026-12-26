@@ -1,8 +1,10 @@
 """The directory's record of a move against a real Postgres (server/router/moves.py,
 schemas/router_migrations/013_org_moves.sql): opening counts the org on the target and
 refuses what the target cannot take, one move per cell at a time, a takeover by the
-current owner only, an abort that gives the count back, the release of both cells, and a
-placement that changes only under a `flipping` move whose owner the transaction names.
+current owner only, an abort that gives the count back, the release of both cells, a
+placement that changes only under a `flipping` move whose owner the transaction names, and
+the flip: `flipping` only while the org is active, then the placement moved once, the
+source's count given back and the org in the cells' feed, or an abort while flipping.
 
 Needs LOOM_ROUTER_PG_DSN: a database of its own, never a cell's."""
 
@@ -194,5 +196,87 @@ async def test_a_placement_changes_only_under_its_flipping_move_and_owner(dsn: s
         )
         with pytest.raises(asyncpg.RaiseError, match="appended once"):
             await conn.execute("DELETE FROM loom_router.placement_moves")
+    finally:
+        await conn.close()
+
+
+@pytest.mark.asyncio
+async def test_a_flip_needs_an_active_org_and_moves_the_placement_once(dsn: str) -> None:
+    import asyncpg
+
+    a, b = (f"it-{uuid.uuid4().hex[:8]}" for _ in range(2))
+    conn = await asyncpg.connect(dsn)
+    try:
+        await _cell(conn, a)
+        await _cell(conn, b)
+        await _org(conn, "x", a)
+        owner = _owner()
+        move = await moves.open_move("x", a, b, owner)
+        fed = await conn.fetchval("SELECT seq FROM loom_router.org_feed WHERE org = 'x'")
+
+        # A suspension committed before the flip refuses it, and the move stays open.
+        await conn.execute("UPDATE loom_router.org_directory SET state = 'suspended'")
+        with pytest.raises(moves.MoveRefused, match="only an active org"):
+            await moves.flipping(move.move_id, owner.owner)
+        await conn.execute("UPDATE loom_router.org_directory SET state = 'active'")
+        with pytest.raises(moves.MoveRefused):
+            await moves.flipping(move.move_id, _owner().owner)  # not the move's owner
+        with pytest.raises(moves.MoveRefused, match="only a flipping move"):
+            await moves.flipped(move.move_id, owner.owner)
+
+        answer = await moves.flipping(move.move_id, owner.owner)
+        assert answer["move"]["state"] == "flipping"
+        assert (answer["org_row"]["org"], answer["org_row"]["state"]) == ("x", "active")
+        assert answer["peer_host"] == f"{b}.example.test"
+        assert (await moves.flipping(move.move_id, owner.owner))["move"]["state"] == "flipping"
+
+        done = await moves.flipped(move.move_id, owner.owner)
+        assert done.state == "flipped"
+        assert await conn.fetchval("SELECT cell FROM loom_router.placements WHERE org = 'x'") == b
+        assert (await _placed(conn, a), await _placed(conn, b)) == (0, 1)
+        recorded = await conn.fetch(
+            "SELECT org, from_cell, to_cell FROM loom_router.placement_moves"
+        )
+        assert [tuple(r) for r in recorded] == [("x", a, b)]
+        # The placement change is in the cells' feed.
+        assert await conn.fetchval("SELECT seq FROM loom_router.org_feed WHERE org = 'x'") > fed
+        # Once more is the same answer, and changes nothing.
+        assert (await moves.flipped(move.move_id, owner.owner)).state == "flipped"
+        assert (await _placed(conn, a), await _placed(conn, b)) == (0, 1)
+        stopper = _owner("abort")
+        await moves.take_over(move.move_id, owner.owner, stopper)
+        with pytest.raises(moves.MoveRefused, match="only an open or flipping move"):
+            await moves.abort(move.move_id, stopper.owner)
+        actions = [
+            r["action"]
+            for r in await conn.fetch(
+                "SELECT action FROM loom_router.audit WHERE action LIKE 'move_fl%' ORDER BY id"
+            )
+        ]
+        assert actions == ["move_flipping", "move_flipped"]
+    finally:
+        await conn.close()
+
+
+@pytest.mark.asyncio
+async def test_a_flipping_move_aborts_and_keeps_its_placement(dsn: str) -> None:
+    import asyncpg
+
+    a, b = (f"it-{uuid.uuid4().hex[:8]}" for _ in range(2))
+    conn = await asyncpg.connect(dsn)
+    try:
+        await _cell(conn, a)
+        await _cell(conn, b)
+        await _org(conn, "x", a)
+        owner = _owner()
+        move = await moves.open_move("x", a, b, owner)
+        await moves.flipping(move.move_id, owner.owner)
+        stopper = _owner("abort")
+        await moves.take_over(move.move_id, owner.owner, stopper)
+        assert (await moves.abort(move.move_id, stopper.owner)).state == "aborted"
+        assert await conn.fetchval("SELECT cell FROM loom_router.placements WHERE org = 'x'") == a
+        assert (await _placed(conn, a), await _placed(conn, b)) == (1, 0)
+        with pytest.raises(moves.MoveRefused):
+            await moves.flipped(move.move_id, owner.owner)
     finally:
         await conn.close()

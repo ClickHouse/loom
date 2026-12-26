@@ -6,8 +6,12 @@ router's operator credential, which `loom cell move` holds:
 - `GET /cells/v1/operator/moves/<move>`: one move's row;
 - `POST .../moves/<move>/owner`: a takeover (`expected_owner`, `owner`);
 - `POST .../moves/<move>/waited`: the owners the current one outlasted (`owner`, `handled`);
-- `POST .../moves/<move>/abort` and `.../release`: an open move aborted, then its cells
-  freed (`owner`).
+- `GET .../moves/<move>/org`: the move's org as the directory holds it, and its host at
+  the target;
+- `POST .../moves/<move>/flipping` and `.../flipped`: the flip's first and last steps
+  (`owner`); the first answers the org's directory row and its host at the target;
+- `POST .../moves/<move>/abort` and `.../release`: an open or flipping move aborted, then
+  its cells freed (`owner`).
 
 `owner` is `{"owner": <32 hex>, "kind": "run" | "abort", "process": <identity>}`. A refusal
 answers 409 `MOVE_REFUSED` with the reason, a move the directory does not hold 404
@@ -120,6 +124,12 @@ class MoveRoutes:
 
         return await self._call(request, work)
 
+    async def org(self, request: Request) -> JSONResponse:
+        async def work(_body: dict[str, Any]) -> dict[str, Any]:
+            return await moves.org_of(self._move_id(request))
+
+        return await self._call(request, work)
+
     async def owner(self, request: Request) -> JSONResponse:
         async def work(body: dict[str, Any]) -> dict[str, Any]:
             expected, owner = _id(body.get("expected_owner")), _owner(body.get("owner"))
@@ -146,15 +156,22 @@ class MoveRoutes:
         return await self._call(request, work)
 
     async def _ending(
-        self, request: Request, step: Callable[[str, str], Awaitable[moves.Move]]
+        self, request: Request, step: Callable[[str, str], Awaitable[moves.Move | dict[str, Any]]]
     ) -> JSONResponse:
         async def work(body: dict[str, Any]) -> dict[str, Any]:
             owner = _id(body.get("owner"))
             if set(body) != {"owner"} or owner is None:
                 raise ValueError("this call names owner, an owner id")
-            return (await step(self._move_id(request), owner)).answer()
+            done = await step(self._move_id(request), owner)
+            return done if isinstance(done, dict) else done.answer()
 
         return await self._call(request, work)
+
+    async def flipping(self, request: Request) -> JSONResponse:
+        return await self._ending(request, moves.flipping)
+
+    async def flipped(self, request: Request) -> JSONResponse:
+        return await self._ending(request, moves.flipped)
 
     async def abort(self, request: Request) -> JSONResponse:
         return await self._ending(request, moves.abort)

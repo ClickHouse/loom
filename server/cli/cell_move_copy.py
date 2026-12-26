@@ -20,6 +20,7 @@ table and moved into place by partition, so C2's views do not fire on the copy.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import re
 import tempfile
@@ -27,7 +28,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from server.core import authority_copy, ch_names
+from server.core import authority_copy, ch_names, pg_mirrors
 
 # A unit's attempts before the move stops (exit 5).
 ATTEMPTS = 3
@@ -361,9 +362,19 @@ async def ch_units(source: Any, table: ChTable, org: str) -> list[str]:
     return [str(r[_PARTITION]) for r in rows]
 
 
-async def _fingerprint(client: Any, table: ChTable, physical: str, org: str, p: str) -> str:
+async def fingerprint(client: Any, table: ChTable, physical: str, org: str, p: str) -> str:
+    """The org's rows of partition `p` of `physical`: `count:sum of row hashes`."""
     row = await client.query_one(table.fingerprint_sql(physical), {"org": org, "p": p})
     return f"{int(row[_ROWS])}:{row[_HASH]}"
+
+
+def mirror_writes(name: str) -> contextlib.AbstractContextManager[None]:
+    """The mover's writes to a ClickHouse table (`loom.x`) at C2. A security mirror's are
+    written as its sender writes them, inside `publishing()`: its rows are C1's mirror
+    rows, delivered from the head the move copies too. Any other table needs nothing."""
+    if pg_mirrors.mirrored(name):
+        return pg_mirrors.publishing()
+    return contextlib.nullcontext()
 
 
 async def copy_ch_unit(
@@ -373,47 +384,59 @@ async def copy_ch_unit(
     its fingerprint."""
     if not _PARTITION_ID.match(p):
         raise NotCopyable(f"{table.name}: partition id {p!r} is not one ClickHouse names")
-    unit = f"{table.name}/{p}"
-    for attempt in range(1, ATTEMPTS + 1):
-        before = await _fingerprint(source, table, table.source, move.org, p)
-        block = await source.raw_bytes(table.read_sql(), {"org": move.org, "p": p})
-        after = await _fingerprint(source, table, table.source, move.org, p)
-        if before != after:
-            continue  # a write landed at C1 during the read
-        async with target_pg.transaction():
-            await as_move(target_pg, move)
-            await record(target_pg, move, table.name, "", p, authority_copy.FORGOTTEN)
-        await clear_ch(target, table, move.org, p)
-        into = table.target
-        if table.staged:
-            await target.execute(f"CREATE TABLE IF NOT EXISTS {table.staging} AS {table.target}")
-            await target.execute(f"ALTER TABLE {table.staging} DROP PARTITION ID '{p}'")
-            into = table.staging
-        written = await target.insert_native(
-            into,
-            table.columns,
-            block,
-            settings={"insert_deduplication_token": move.token(unit, attempt)},
-        )
-        expected = int(before.split(":", 1)[0])
-        # The count is judged first: a token that dropped the block writes no row.
-        if written != expected:
-            continue
-        if table.staged:
-            if await _fingerprint(target, table, table.staging, move.org, p) != before:
+    with mirror_writes(table.name):
+        for attempt in range(1, ATTEMPTS + 1):
+            before = await fingerprint(source, table, table.source, move.org, p)
+            block = await source.raw_bytes(table.read_sql(), {"org": move.org, "p": p})
+            after = await fingerprint(source, table, table.source, move.org, p)
+            if before != after:
+                continue  # a write landed at C1 during the read
+            async with target_pg.transaction():
+                await as_move(target_pg, move)
+                await record(target_pg, move, table.name, "", p, authority_copy.FORGOTTEN)
+            await clear_ch(target, table, move.org, p)
+            # A partition C1 no longer holds the org in (its rows deleted there) is one the
+            # clear has emptied: there is nothing to insert, only the empty unit to verify.
+            empty = before.startswith("0:")
+            if not empty and not await _insert_unit(target, move, table, p, block, before, attempt):
                 continue
-            await target.execute(
-                f"ALTER TABLE {table.staging} MOVE PARTITION ID '{p}' TO TABLE {table.target}"
-            )
-        if await _fingerprint(target, table, table.target, move.org, p) != before:
-            continue
-        async with target_pg.transaction():
-            await as_move(target_pg, move)
-            await record(target_pg, move, table.name, "", p, f"f1:{before}")
-        return f"f1:{before}"
+            if await fingerprint(target, table, table.target, move.org, p) != before:
+                continue
+            async with target_pg.transaction():
+                await as_move(target_pg, move)
+                await record(target_pg, move, table.name, "", p, f"f1:{before}")
+            return f"f1:{before}"
     raise CopyFailed(
         f"{table.name}: partition {p} did not verify at the target in {ATTEMPTS} attempts"
     )
+
+
+async def _insert_unit(
+    target: Any, move: Move, table: ChTable, p: str, block: bytes, before: str, attempt: int
+) -> bool:
+    """Insert C1's block of the unit at C2, through the staging table for a view's source;
+    False when the rows written are not C1's."""
+    into = table.target
+    if table.staged:
+        await target.execute(f"CREATE TABLE IF NOT EXISTS {table.staging} AS {table.target}")
+        await target.execute(f"ALTER TABLE {table.staging} DROP PARTITION ID '{p}'")
+        into = table.staging
+    written = await target.insert_native(
+        into,
+        table.columns,
+        block,
+        settings={"insert_deduplication_token": move.token(f"{table.name}/{p}", attempt)},
+    )
+    # The count is judged first: a token that dropped the block writes no row.
+    if written != int(before.split(":", 1)[0]):
+        return False
+    if table.staged:
+        if await fingerprint(target, table, table.staging, move.org, p) != before:
+            return False
+        await target.execute(
+            f"ALTER TABLE {table.staging} MOVE PARTITION ID '{p}' TO TABLE {table.target}"
+        )
+    return True
 
 
 async def drop_staging(target: Any, table: ChTable) -> None:
@@ -427,13 +450,14 @@ async def clear_ch(target: Any, table: ChTable, org: str, partition: str = "") -
     where, params = "WHERE org = {org:String}", {"org": org}
     if partition:
         where, params = where + " AND _partition_id = {p:String}", {**params, "p": partition}
-    if table.projected:
-        await target.execute(
-            f"ALTER TABLE {table.target} DELETE {where}", params, settings={"mutations_sync": 2}
-        )
-    else:
-        await target.execute(
-            f"DELETE FROM {table.target} {where}",
-            params,
-            settings={"lightweight_deletes_sync": 2},
-        )
+    with mirror_writes(table.name):
+        if table.projected:
+            await target.execute(
+                f"ALTER TABLE {table.target} DELETE {where}", params, settings={"mutations_sync": 2}
+            )
+        else:
+            await target.execute(
+                f"DELETE FROM {table.target} {where}",
+                params,
+                settings={"lightweight_deletes_sync": 2},
+            )
