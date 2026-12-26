@@ -240,14 +240,24 @@ async def test_a_failure_over_matches_the_caller_cannot_read_answers_as_no_match
 
 @pytest.mark.parametrize("pattern_type", ["substring", "regex"])
 async def test_a_row_rewritten_since_the_match_stays(monkeypatch, pattern_type: str) -> None:
-    """Fails when, on ClickHouse alone, a sweep tombstones a row for a text its writer has
-    replaced since the match, or matches with a read a lagging replica may answer."""
+    """Fails when, on ClickHouse alone, a sweep tombstones a row for a text replaced or
+    redacted since the match, matches with a read a lagging replica may answer, or leaves
+    a match because such a replica answered the read of its head."""
+
+    def head(mid: str, version: int, text: str, redacted_at: Any = None) -> Any:
+        return SimpleNamespace(
+            namespace="a", memory_id=mid, version=version, value_text=text, redacted_at=redacted_at
+        )
+
     heads = {
         # Still at the version the statement matched, whatever this process makes of its text.
-        "m1": SimpleNamespace(namespace="a", memory_id="m1", version=1, value_text='"a"'),
-        "m2": SimpleNamespace(namespace="a", memory_id="m2", version=2, value_text='"b"'),
-        "m3": SimpleNamespace(namespace="a", memory_id="m3", version=2, value_text='"a secret"'),
+        "m1": head("m1", 2, '"a"'),
+        "m2": head("m2", 3, '"b"'),
+        "m3": head("m3", 3, '"a secret"'),
+        "m4": head("m4", 2, '"[REDACTED]"', "a time"),
+        "m5": head("m5", 1, '"before the match"'),
     }
+    left: list[str] = []
     sequential: list[bool] = []
 
     class _Matched(_CH):
@@ -258,7 +268,8 @@ async def test_a_row_rewritten_since_the_match_stays(monkeypatch, pattern_type: 
     async def fake_cascade(
         org, ids, *, when, namespace, update=None, ch=None, skip=None, strong=False
     ):
-        return [{"memory_id": mid, "version": 7} for mid in ids if not skip(heads[mid])]
+        left.extend(mid for mid in ids if skip(heads[mid]))
+        return [{"memory_id": mid, "version": 7} for mid in ids if mid not in left]
 
     async def fake_announce(_changes):
         return None
@@ -267,7 +278,7 @@ async def test_a_row_rewritten_since_the_match_stays(monkeypatch, pattern_type: 
     monkeypatch.setattr("server.memory.app.webhooks.announce", fake_announce)
     monkeypatch.setattr("server.memory.app.drops.record_drop", lambda *_a, **_k: None)
     ch = _Matched(
-        [{"memory_id": mid, "namespace": "a", "served": 1, "version": 1} for mid in heads]
+        [{"memory_id": mid, "namespace": "a", "served": 1, "version": 2} for mid in heads]
     )
     res = await bs.sweep_pattern(
         org="o",
@@ -278,8 +289,8 @@ async def test_a_row_rewritten_since_the_match_stays(monkeypatch, pattern_type: 
         scope="namespace",
         ch=ch,
     )
-    assert (res.matched, res.tombstoned, res.error) == (3, 2, "")
-    assert sequential == [True]
+    assert (res.matched, res.tombstoned, res.error) == (5, 3, "")
+    assert left == ["m2", "m4"] and sequential == [True]
 
 
 async def test_sweep_reports_truncation_and_a_failed_regex(monkeypatch) -> None:
@@ -302,19 +313,20 @@ async def test_sweep_reports_truncation_and_a_failed_regex(monkeypatch) -> None:
         ch=_CH(rows),
     )
     assert res.matched == 3 and res.tombstoned == 3 and res.truncated is True
-    # a regex ClickHouse's RE2 cannot run is the caller's to fix: the reason names it,
-    # and no query runs
+    # a regex the write path cannot run (not RE2's, or over its size) is the caller's to
+    # fix: the reason names it, and no query runs
     unrunnable = _CH([])
-    bad = await bs.sweep_pattern(
-        org="o",
-        namespace="a",
-        pattern_id="p",
-        pattern="(?<=x)y",
-        pattern_type="regex",
-        scope="namespace",
-        ch=unrunnable,
-    )
-    assert bad.matched == 0 and "not a valid RE2" in bad.error and unrunnable.queries == []
+    for pattern, why in (("(?<=x)y", "not a valid RE2"), ("[a-z]{900}é{900}", "RE2 instructions")):
+        bad = await bs.sweep_pattern(
+            org="o",
+            namespace="a",
+            pattern_id="p",
+            pattern=pattern,
+            pattern_type="regex",
+            scope="namespace",
+            ch=unrunnable,
+        )
+        assert bad.matched == 0 and why in bad.error and unrunnable.queries == []
     # any other failure: the driver's text (the statement, the server's address) stays
     # in the log
     down = await bs.sweep_pattern(

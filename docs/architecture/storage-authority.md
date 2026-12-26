@@ -2799,9 +2799,10 @@ The blacklist sweep waits until ClickHouse holds the memory rows committed in th
 pattern's scope (503 `PROJECTION_BEHIND` past its wait), matches there with a sequential
 read, then pages through the live heads whose memory row ClickHouse keeps refusing (a
 parked delivery) in the deliveries' key order, so a sweep takes longer with the parked
-backlog `GET /v1/health?include=postgres` reports. It judges each head the authority
-holds with the same RE2 match before it tombstones it, and leaves a head whose version is
-above the tombstone's. Its `matched` counts what ClickHouse matched and the parked heads
+backlog `GET /v1/health?include=postgres` reports. Before it tombstones a head, it judges
+one the authority holds at a later version than ClickHouse matched, or redacted, with the
+same RE2 match, as it does each parked head, and leaves a head whose version is above the
+tombstone's. Its `matched` counts what ClickHouse matched and the parked heads
 it tombstoned. A failed match query is answered in `error`. A failure while tombstoning
 is the call's error until a row may have landed, and after that the sweep answers what
 landed, with `error` set; `blacklist.add` reports either in `sweep_error` with the pattern

@@ -19,9 +19,9 @@ Matching is the SQL twin of `server.memory.app.blacklist_guard.find_match`:
 the in-process check) and `match(value, pattern)` for a regex, as written. Both regex
 matchers run RE2, and the write path compiles with `.` matching a newline as ClickHouse
 does, so a sweep tombstones the rows a write of the same value would be refused for. The
-match reads with sequential consistency. A head read for its tombstone at another version
-than the match saw is judged again in process, so one rewritten since stays when the
-pattern no longer matches it.
+match reads with sequential consistency. A head read for its tombstone that was rewritten
+or redacted since the match is judged again in process, and stays when the pattern no
+longer matches it.
 
 Under the Postgres authority ClickHouse may trail it. The sweep first waits until
 ClickHouse holds the memory rows committed in the pattern's scope (503
@@ -286,8 +286,11 @@ async def sweep_pattern(
     seen_at = {(str(r["namespace"]), str(r["memory_id"])): int(r["version"]) for r in rows}
 
     def no_match(head: Any) -> bool:
-        if seen_at.get((str(head.namespace), str(head.memory_id))) == int(head.version):
-            return False  # the version the statement matched
+        # The statement's match stands for the version it saw, and for an older one that a
+        # lagging replica answers with. A redaction rewrites a version in place.
+        seen = seen_at.get((str(head.namespace), str(head.memory_id)))
+        if seen is not None and int(head.version) <= seen and head.redacted_at is None:
+            return False
         return not matches(stored_value_text(head))
 
     read = [(str(r["namespace"]), str(r["memory_id"])) for r in rows if r["served"]]

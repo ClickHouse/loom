@@ -7932,8 +7932,15 @@ def _sweep_heads(
     return _CH(), written, retired
 
 
-def _head(mid: str, value: str, memory_type: str = "semantic", version: int = 1) -> Any:
+def _head(
+    mid: str,
+    value: str,
+    memory_type: str = "semantic",
+    version: int = 1,
+    redacted_at: datetime | None = None,
+) -> Any:
     return SimpleNamespace(
+        redacted_at=redacted_at,
         memory_id=mid,
         namespace="n",
         version=version,  # 1 as ClickHouse matched it; below every version a tombstone draws
@@ -7955,7 +7962,7 @@ async def test_a_sweep_under_postgres_judges_every_head_the_authority_holds(
     heads = {
         "m1": _head("m1", "card 1234"),
         "m2": _head("m2", "rewritten, no number", version=2),
-        "m3": _head("m3", "decided, no number", "decision", version=2),
+        "m3": _head("m3", "[REDACTED]", "decision", redacted_at=datetime(2026, 1, 1)),
         "m4": _head("m4", "parked card 9876"),
         "m5": _head("m5", "decided 5555", "decision"),
         "m6": _head("m6", "parked, no number"),
