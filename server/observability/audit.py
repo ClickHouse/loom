@@ -69,7 +69,8 @@ def stats() -> dict[str, Any]:
     was never sent (its row's own insert raised after the row landed, or its write failed or
     was cancelled before the receipt), a `memory.set.verdict` row whose step failed or was
     cancelled after its verdict landed, which its `set.verdict` drop counts, and the record
-    of a `namespace.restore` that raised after its rows were restored, which a retry writes."""
+    of a `namespace.restore` that raised after its rows were restored, which a retry
+    writes."""
     by_event_type = dict(_dropped)
     return {"dropped": sum(by_event_type.values()), "by_event_type": by_event_type}
 

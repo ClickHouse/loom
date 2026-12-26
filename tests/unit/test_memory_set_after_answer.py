@@ -298,7 +298,8 @@ async def test_a_duplicate_found_after_the_answer_marks_the_row(
 @pytest.mark.asyncio
 async def test_a_verdict_row_keeps_no_hash_of_a_row_tagged_high(monkeypatch) -> None:
     """A row tagged `sensitivity:high` answers before its verdict (its column is not
-    `high`), and its verdict's audit row keeps no content hash, as its receipt keeps none."""
+    `high`), and its verdict's audit row keeps no content hash, as its receipt keeps
+    none."""
     ch, calls = _wire(monkeypatch, _duplicate("duplicate"))
     _heads(monkeypatch, ch, _existing_row())
     _judged(monkeypatch)
