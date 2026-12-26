@@ -55,6 +55,32 @@ def _unread_deletion(key: IdentityKey, live: MemoryRow | None, read: MemoryRow |
     )
 
 
+def _check_deletions(
+    rows: Sequence[Mapping[str, Any]],
+    current: Mapping[IdentityKey, MemoryRow],
+    read_heads: Mapping[IdentityKey, MemoryRow | None],
+    *,
+    starts_over: bool,
+    copies: bool,
+) -> None:
+    """Refuse a write over a tombstone it did not read, as `checked_write` says of
+    `starts_over` and `copies`. Called before `admit`: a refusal that raised would be
+    judged over a head the write is about to read again."""
+    for key, read in read_heads.items() if starts_over else ():
+        live = current.get(key)
+        if live is not None and is_sweep_tombstone(live) and _unread_deletion(key, live, read):
+            raise HeadMoved
+    for row in rows if copies else ():
+        key = identity_key(row)
+        read = read_heads.get(key)
+        if (
+            read is not None
+            and row.get("tombstoned_at") is None
+            and _unread_deletion(key, current.get(key), read)
+        ):
+            raise SourceDeletedError("the memory was deleted while it was read")
+
+
 @asynccontextmanager
 async def checked_write(
     rows: Sequence[Mapping[str, Any]],
@@ -133,21 +159,7 @@ async def checked_write(
                 sequential=True,
                 include_tombstoned=True,
             )
-        # Before `admit`: a refusal it raised would be judged over a head the write is about
-        # to read again.
-        for key, read in (read_heads or {}).items() if starts_over else ():
-            live = current.get(key)
-            if live is not None and is_sweep_tombstone(live) and _unread_deletion(key, live, read):
-                raise HeadMoved
-        for row in rows if copies else ():
-            key = identity_key(row)
-            read = (read_heads or {}).get(key)
-            if (
-                read is not None
-                and row.get("tombstoned_at") is None
-                and _unread_deletion(key, current.get(key), read)
-            ):
-                raise SourceDeletedError("the memory was deleted while it was read")
+        _check_deletions(rows, current, read_heads or {}, starts_over=starts_over, copies=copies)
         admit(
             rows,
             current,

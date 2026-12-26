@@ -266,8 +266,8 @@ async def apply_entities_batch(
         for it in items
     }
     ch = ch or _default_client()
-    # A Postgres commit refuses a moved head; ClickHouse one deleted since or on a capture
-    # timer.
+    # A Postgres commit refuses a moved head. ClickHouse refuses one deleted since, or moved
+    # while it has a capture timer.
     for attempt in range(1, settings.pg_admission_rounds + 1):
         # Drawn before the read, then lifted above the head read (`version_over`).
         version = next_version()
