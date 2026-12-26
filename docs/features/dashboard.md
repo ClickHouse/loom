@@ -3940,8 +3940,9 @@ conflicted memories, `open_conflicts`, the open conflicts, and `proposals`, the 
 and `memory.proposals` with `count_only` (`total`, the pending proposals). Each counts
 inside the caller's [read scope](../concepts/identities-and-namespaces.md), so a token limited to one user or
 one session counts that user's or session's rows only. A `conflicts.list` count comes from
-the answering replica's cache and is at most `LOOM_MEMORY_CONFLICTS_COUNT_TTL_S` old (60
-seconds by default) unless the call passes `fresh: true`. HTTP, the SDKs and `loom call`
+the answering replica's cache, kept for each caller and audience apart, and is at most
+`LOOM_MEMORY_CONFLICTS_COUNT_TTL_S` old (60 seconds by default) unless the call passes
+`fresh: true`. HTTP, the SDKs and `loom call`
 can pass it; the MCP listing does not offer it, so a count read over MCP can be that old.
 `memory.proposals` with `count_only` is not cached.
 `tests/integration/test_review_counts_across_clients.py` reads one scope over HTTP, MCP,
