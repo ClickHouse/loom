@@ -94,7 +94,7 @@ not serve for the class, or a word it does not know, is served as the scan. A `m
 row whose detail is `{"source": "upgrade"}` is the upgrade's, and its scope's source is
 `upgrade`; every other writer's detail is `{}`, an override. `hnsw` serves
 once its `build` row is `ready` (for memory's `private` and `shared` scopes, the
-namespace-wide `build` row: one build fills both partitions), `ivf` serves as one cluster until its `generation` row
+scope's own `build/memory/<scope>` row), `ivf` serves as one cluster until its `generation` row
 names a generation, and an unreadable state serves the scan. A writer of a
 slot of another class or scope, or of a method other than `hnsw` and `brute_force`,
 waits until every live process runs the migration that adds `vector_class`
@@ -103,18 +103,32 @@ waits until every live process runs the migration that adds `vector_class`
 ### Memory scopes
 
 Each of memory's `private` and `shared` scopes holds a `method` row of its own
-(`method/memory/private`, `method/memory/shared`). Their index rows are partitions of
-one graph table, `memory_vectors`, which one build of the namespace fills, reading the
-namespace-wide `method` and `build` rows. So a set on a memory scope keeps the
-namespace-wide `method` row `hnsw` while either scope's method is `hnsw`, through its own
-row or the namespace-wide row a scope without one takes, and writes it `default` once
-neither is, which drops the graph; otherwise it leaves that row as it is. A
-namespace-wide memory row written before stays the override a scope without a row of
-its own takes. A set that changes it first writes the other scope's row with the method
-that scope read through it, `default` where it read none, so the other scope keeps
-serving what it served. A scope whose method is not `hnsw` reads no graph, though the
-build fills its partition while the other scope's is `hnsw`, and a dry run prices the
-graph by both scopes' rows ([setting a method](#setting-a-method)).
+(`method/memory/private`, `method/memory/shared`) and is a build unit of its own
+(`MEMORY_INDEX.scopes`). Its index rows are its partitions of the graph table
+`memory_vectors`, and its build fills, checks, moves in, turns off and drops them
+alone, under its own `build/memory/<scope>` row. A scope builds and serves a graph when
+its own `method` row says `hnsw`, or, with no row of its own, when the namespace-wide
+memory `method` row does: a namespace-wide row written before stays the override of a
+scope without one, for its search and for its build. No set writes the namespace-wide
+memory rows, and no build reads the namespace-wide `build` row. A scope whose method is
+not `hnsw` holds no graph, and its partitions are dropped while the other scope's graph
+serves. A dry run prices a scope's graph by that scope's rows, and the budget weighs it
+beside the graph the scope already holds ([setting a method](#setting-a-method)).
+
+A scope builds again from an empty partition after the newer of its own
+`reset/memory/<scope>` row, which a set of `hnsw` on it writes, and the namespace-wide
+`reset`, which an audit, an erasure or a restore writes for both scopes. The
+namespace's `purge` and `purge_due` rows apply to both scopes.
+
+A build below migration 454 builds a namespace's graph whole, under the namespace-wide
+`build` row, which a scope's build does not read. So 454 is the memory index's migration
+and its staging gate (`SCOPE_BUILD_MIGRATION`): while a process below it is live, no
+scope's build begins or moves on, and no scope is turned off or swept, since a scope's
+build would take the older build's partitions for leftovers of its own and drop them; a
+set of `hnsw` on a memory scope waits for it too ([rolling upgrades rule
+906](rolling-upgrades.md#the-rules)). Once none is live, each scope whose method is
+`hnsw` builds its own graph from an empty partition, and its searches scan until that
+graph is ready.
 
 The `chunks` scope is the namespace's memory chunks in `memory_chunks`. Its `configured`
 is the first of `hnsw`, `ivf`, `codes_first` and `exact` that either memory scope is
@@ -196,9 +210,9 @@ A graph of a namespace whose chunks expire warns `index_rows_expire`: its rows e
 with their chunks, and a row still there twice `merge_with_ttl_timeout` past its expiry
 starts a rebuild at the next hourly audit.
 
-A memory graph's figures are those of the rows its build copies: a value row for each
-servable head of the namespace's two scopes, and a key row beside each whose key vector
-has the build's width.
+A memory graph's figures are those of the rows its scope's build copies: a value row
+for each servable head of the scope, and a key row beside each whose key vector has the
+build's width.
 
 A write runs `methods.plan`, which reads the scope's rows now with sequential
 consistency, so a row another replica wrote a moment ago is in them, then
@@ -217,11 +231,12 @@ consistency, so a row another replica wrote a moment ago is in them, then
    row: the method, or `default`. Setting the method the upgrade's row holds makes it
    the admin's, with no build.
 
-A memory scope's `build` row is the namespace-wide one, queued when the namespace-wide
-`method` row newly names `hnsw` or `hnsw` is asked again over a failed build, with the
-`reset` before it. After it come the other scope's row, when the set pins it, the
-scope's own row, and last the namespace-wide `method` row ([memory
-scopes](#memory-scopes)), so no build reads a graph before a scope asks for one.
+A memory scope's set writes that scope's rows alone: a queued `hnsw` writes its
+`reset/memory/<scope>` row first, for the same reason as the documents scope's reset,
+then its queued `build/memory/<scope>` row, and the set then writes its `method` row
+([memory scopes](#memory-scopes)). A scope with no `method` row of its own whose build
+already reads `hnsw` through the namespace-wide row queues no build when it is set to
+`hnsw`: the graph its build keeps vouches for those rows.
 
 Setting the method a scope holds writes nothing and answers `changed: false`. The
 process drops its cached state of the org once a write was attempted, a failed one

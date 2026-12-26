@@ -85,7 +85,12 @@ SOURCE_SETTINGS: dict[str, Any] = {
 
 _INDEX = MEMORY_INDEX.index_table
 _STAGING = MEMORY_INDEX.staging_table
-_OF_INDEX = "org = {org:String} AND namespace = {ns:String} AND embedding_model = {model:String}"
+# A build unit is one scope of a namespace (`MEMORY_INDEX.scopes`): every statement of the
+# build reads and writes that scope's rows, a partition of each table.
+_OF_INDEX = (
+    "org = {org:String} AND namespace = {ns:String} AND embedding_model = {model:String} "
+    "AND scope = {scope:String}"
+)
 # A version's key, which its value row and its key row share. The scope is compared as
 # text, in the order its enum gives ('private' before 'shared').
 _VERSION = "toString(scope), agent, user_id, session_id, memory_key, version"
@@ -121,7 +126,7 @@ _KEY_WIDTH = (
     "memory_key_embedding_dim = {dim:UInt16} AND length(memory_key_embedding) = {dim:UInt16}"
 )
 _TAKES: Final[Mapping[Leg, str]] = {"value": _INDEXABLE, "key": f"{_INDEXABLE} AND {_KEY_WIDTH}"}
-_OF_SOURCE = "org = {org:String} AND namespace = {ns:String}"
+_OF_SOURCE = "org = {org:String} AND namespace = {ns:String} AND scope = {scope:String}"
 _SOURCE = f"loom.memory_embeddings FINAL WHERE {_OF_SOURCE}"
 
 # Where a batch that starts after `after` ends: the cursor of the last of the next `n`
@@ -286,14 +291,13 @@ def _stored_vector(table: str) -> str:
 
 
 def _candidates_of_stored(table: str) -> str:
-    """The candidates of the stored vector through the graph of its own partition. The
-    `WHERE` holds partition-key columns only, so ClickHouse filters nothing after the
-    graph."""
+    """The candidates of the stored vector through the graph of the scope's partition,
+    which holds it. The `WHERE` holds partition-key columns only, so ClickHouse filters
+    nothing after the graph."""
     return (
         f"WITH {_stored_vector(table)} AS q SELECT {_KEY_SELECT}, "
         f"cosineDistance(embedding, q) AS distance "
-        f"FROM {table} WHERE {_OF_INDEX} AND scope = {{of_scope:String}} "
-        "ORDER BY distance ASC LIMIT {c:UInt32}"
+        f"FROM {table} WHERE {_OF_INDEX} ORDER BY distance ASC LIMIT {{c:UInt32}}"
     )
 
 
@@ -318,10 +322,8 @@ def _exact_neighbours(leg: Leg) -> str:
         f"SELECT toString(scope) AS scope_name, agent, user_id, session_id, memory_key, "
         f"version, '{leg}' AS leg_name, "
         f"cosineDistance({_VECTOR[leg]}, {_stored_vector(_STAGING)}) AS distance "
-        f"FROM {_SOURCE} AND scope = {{of_scope:String}} AND {_TAKES[leg]} "
-        f"AND {_CURSOR} != {_OF_IDENTITY} "
-        f"AND ({_VERSION}, '{leg}') IN (SELECT {_KEY} FROM {_STAGING} WHERE {_OF_INDEX} "
-        "AND scope = {of_scope:String}) "
+        f"FROM {_SOURCE} AND {_TAKES[leg]} AND {_CURSOR} != {_OF_IDENTITY} "
+        f"AND ({_VERSION}, '{leg}') IN (SELECT {_KEY} FROM {_STAGING} WHERE {_OF_INDEX}) "
         f"ORDER BY distance ASC, {_NAMED_KEY} LIMIT {{k:UInt32}}"
     )
 
@@ -330,8 +332,8 @@ EXACT_NEIGHBOURS_STAGING: Final[Mapping[str, str]] = {leg: _exact_neighbours(leg
 
 
 def _every_partition(table: str) -> str:
-    """The candidate read of a stored vector through the graphs of every partition of the
-    namespace in `table`, which loads them on the replica that runs it."""
+    """The candidate read of a stored vector through the graph of the scope's partition
+    in `table`, which loads it on the replica that runs it."""
     return (
         f"WITH {_stored_vector(table)} AS q SELECT cosineDistance(embedding, q) AS distance "
         f"FROM {table} WHERE {_OF_INDEX} ORDER BY distance ASC LIMIT {{c:UInt32}}"
@@ -358,8 +360,7 @@ CANDIDATES = (
     "SELECT agent, user_id, session_id, memory_key, min(distance) AS distance, count() AS n "
     "FROM (SELECT agent, user_id, session_id, memory_key, "
     "cosineDistance(embedding, {q:Array(Float32)}) AS distance "
-    f"FROM {_INDEX} WHERE {_OF_INDEX} AND scope = {{scope:String}} "
-    "ORDER BY distance ASC LIMIT {c:UInt32}) "
+    f"FROM {_INDEX} WHERE {_OF_INDEX} ORDER BY distance ASC LIMIT {{c:UInt32}}) "
     "GROUP BY agent, user_id, session_id, memory_key "
     "ORDER BY distance ASC, agent, user_id, session_id, memory_key"
 )
@@ -390,12 +391,12 @@ def _settings_clause(values: Mapping[str, Any]) -> str:
 # the share its narrowing terms keep against. It reads the partition's `leg` column
 # alone, where a count of the scope's heads would read the scope's rows through FINAL.
 SCOPE_ROWS = (
-    f"SELECT count() AS n FROM {_INDEX} WHERE {_OF_INDEX} AND scope = {{scope:String}} "
-    f"AND leg = 'value' {_settings_clause(_COUNT_TIME)}"
+    f"SELECT count() AS n FROM {_INDEX} WHERE {_OF_INDEX} AND leg = 'value' "
+    f"{_settings_clause(_COUNT_TIME)}"
 )
-# The rows a namespace's graph of a model and width holds once built: a value row for
-# each servable head, and a key row beside it for a key vector of that width, in both
-# scopes. A dry run of `hnsw` prices the graph by them.
+# The rows a scope's graph of a model and width holds once built: a value row for each
+# servable head, and a key row beside it for a key vector of that width. A dry run of
+# `hnsw` prices the graph by them.
 GRAPH_ROWS = f"SELECT count() + countIf({_KEY_WIDTH}) AS n FROM {_SOURCE} AND {_INDEXABLE}"
 
 
@@ -421,12 +422,14 @@ def _reads(staged: bool, days: int = 0) -> staging.BuildReads:
     return _WALK_READS.of(staged, days)
 
 
-# The namespaces that hold a row of the index table and no `method` row.
+# The namespaces that hold a row of the index table and no `method` row of any build
+# unit: neither the namespace's nor a scope's.
+_METHOD_SLOTS = ", ".join(f"'{slot}'" for slot in index_state.unit_slots(MEMORY_INDEX, METHOD))
 ORPHANS = (
     "SELECT org, namespace FROM "
     "(SELECT org, namespace FROM loom.memory_vectors GROUP BY org, namespace) "
     "WHERE (org, namespace) NOT IN (SELECT org, namespace FROM loom.memory_vector_state FINAL "
-    f"WHERE slot = '{METHOD}') ORDER BY org, namespace"
+    f"WHERE slot IN ({_METHOD_SLOTS})) ORDER BY org, namespace"
 )
 
 
@@ -442,11 +445,11 @@ async def insert_index_rows(rows: list[dict[str, Any]], *, ch: _CHClient | None 
 
 
 class Targets(NamedTuple):
-    """Where a batch's index rows go: the model and width each namespace of an org takes
-    index rows of, by org, and whether a version takes its key row beside its value row
-    (`key_leg`)."""
+    """Where a batch's index rows go: the model and width each build unit of an org,
+    (namespace, scope), takes index rows of, by org, and whether a version takes its key
+    row beside its value row (`key_leg`)."""
 
-    orgs: dict[str, dict[str, tuple[str, int]]]
+    orgs: dict[str, dict[tuple[str, str], tuple[str, int]]]
     key_leg: bool = False
 
 
@@ -470,7 +473,7 @@ async def write_index_rows(
     rows: Sequence[dict[str, Any]], targets: Targets, *, ch: _CHClient | None = None
 ) -> None:
     """The index rows of a batch of `loom.memory_embeddings` rows, sent before the batch
-    itself: every row that meets the row predicate, of a namespace `targets` names, with
+    itself: every row that meets the row predicate, of a build unit `targets` names, with
     its key row when `targets` takes the key leg (`read_targets`,
     `vector_index.index_rows`)."""
     out: list[dict[str, Any]] = []
@@ -500,170 +503,6 @@ def _cursor(raw: str) -> tuple[str, str, str, str, str]:
     return str(scope), str(agent), str(user_id), str(session_id), str(memory_key)
 
 
-async def batch_end(
-    org: str, namespace: str, *, model: str, after: str, rows: int, ch: _CHClient | None = None
-) -> tuple[str, bool]:
-    """The cursor a batch of about `rows` source rows after `after` ends at, and whether
-    it is the namespace's last. ('', True) when no row follows `after`."""
-    row = await (ch or _default_client()).query_one(
-        BATCH_END,
-        {"org": org, "ns": namespace, "model": model, "after": _cursor(after), "n": rows},
-    )
-    n = int((row or {}).get("n") or 0)
-    return (json.dumps(list(row["upto"])) if row and n else "", n < rows)
-
-
-def _range_params(
-    org: str, namespace: str, model: str, dim: int, after: str, upto: str, days: int
-) -> dict[str, Any]:
-    return {
-        "org": org,
-        "ns": namespace,
-        "model": model,
-        "dim": dim,
-        "after": _cursor(after),
-        "upto": _cursor(upto),
-        **expiry_params(days),
-    }
-
-
-async def missing(
-    org: str,
-    namespace: str,
-    *,
-    model: str,
-    dim: int,
-    after: str,
-    upto: str,
-    staged: bool = False,
-    days: int = 0,
-    ch: _CHClient | None = None,
-) -> int:
-    """The index rows a range lacks, or rows of the staging table with `staged`: each
-    servable head's value row, and its key row for a key vector of the width; in a
-    namespace whose rows expire `days` after their `created_at`, those of heads not past
-    it."""
-    rows = await (ch or _default_client()).query_all(
-        _reads(staged, days).missing,
-        _range_params(org, namespace, model, dim, after, upto, days),
-        settings=SOURCE_SETTINGS,
-    )
-    return int(rows[0]["n"] or 0) if rows else 0
-
-
-async def fill(
-    org: str,
-    namespace: str,
-    *,
-    model: str,
-    dim: int,
-    after: str,
-    upto: str,
-    rows: int,
-    staged: bool = False,
-    days: int = 0,
-    ch: _CHClient | None = None,
-) -> None:
-    """Copy at most `rows` of those index rows into the index table, or the staging
-    table with `staged`, inside ClickHouse: no vector passes through the process, and
-    the part is written without its graph. The statement runs at the `background`
-    traffic class's priority, below every read a request makes."""
-    params = _range_params(org, namespace, model, dim, after, upto, days)
-    with statement_timeout(FILL_SECONDS):
-        await (ch or _default_client()).execute(
-            _reads(staged, days).fill,
-            params={**params, "rows": rows},
-            settings={**traffic_class_settings("background"), **FILL_SETTINGS},
-        )
-
-
-async def counts(
-    org: str,
-    namespace: str,
-    *,
-    model: str,
-    after: str,
-    upto: str | None,
-    days: int = 0,
-    grace_s: int = 0,
-    ch: _CHClient | None = None,
-) -> dict[str, int]:
-    """The index rows of the cursors after `after` up to `upto`, or of every cursor
-    after `after` for None: how many (`n`), their distinct keys (`keys`), the dead rows
-    among them (`dead`) and, in a namespace whose rows expire `days` after their
-    `created_at`, those past it by `grace_s` too (`expired`)."""
-    params: dict[str, Any] = {
-        "org": org,
-        "ns": namespace,
-        "model": model,
-        "after": _cursor(after),
-        **expiry_params(days, grace_s),
-    }
-    if upto is not None:
-        params["upto"] = _cursor(upto)
-    with statement_timeout(FILL_TIME_LIMIT_SECONDS):
-        rows = await (ch or _default_client()).query_all(
-            _COUNTS[upto is None, days > 0], params=params, settings=COUNTS_SETTINGS
-        )
-    return {name: int(rows[0][name]) for name in COUNT_NAMES}
-
-
-async def _scopes(
-    org: str, namespace: str, model: str, staged: bool, ch: _CHClient
-) -> dict[str, str]:
-    """The scope of each of the namespace's partitions of `model` in the index table, or
-    the staging table with `staged`, by partition id, read under the namespace's own
-    predicate and checked to be hexadecimal before it names a partition."""
-    reads = _reads(staged)
-    rows = await ch.query_all(
-        reads.partition_ids, params={"org": org, "ns": namespace, "model": model}
-    )
-    scopes = {str(r["partition_id"]): str(r["scope"]) for r in rows}
-    staging.checked_ids(reads.table, scopes)
-    return scopes
-
-
-async def partition_ids(
-    org: str, namespace: str, *, model: str, staged: bool = False, ch: _CHClient | None = None
-) -> list[str]:
-    """The ids of the namespace's partitions of `model` in the index table, or the
-    staging table with `staged`: one per scope."""
-    return sorted(await _scopes(org, namespace, model, staged, ch or _default_client()))
-
-
-async def parts(
-    org: str, namespace: str, *, model: str, ch: _CHClient | None = None
-) -> dict[str, Any]:
-    """The index's active parts on the replica that answers: how many (`parts`), their
-    rows (`n`), the rescoring estimate (`estimate`), their bytes on disk (`disk_bytes`),
-    each part's rows (`part_rows`), and the rows of each scope's partition
-    (`partition_rows`), which a search compares its candidates with. The partition ids
-    are read under the namespace's own predicate and checked to be hexadecimal before
-    they name a partition."""
-    ch = ch or _default_client()
-    scopes = await _scopes(org, namespace, model, False, ch)
-    names = ("parts", "n", "estimate", "disk_bytes")
-    out: dict[str, Any] = dict.fromkeys(names, 0)
-    out["part_rows"] = []
-    out["partition_rows"] = {}
-    if not scopes:
-        return out
-    found = await ch.query_all(
-        PARTS,
-        params={
-            "table": MEMORY_INDEX.index_name,
-            "ids": sorted(scopes),
-            "graph_rows": RESCORED_ROWS_PER_GRAPH,
-        },
-    )
-    for r in found:
-        for name in names:
-            out[name] += int(r[name] or 0)
-        out["part_rows"] += [int(n) for n in r["part_rows"] or ()]
-        out["partition_rows"][scopes[str(r["partition_id"])]] = int(r["n"] or 0)
-    return out
-
-
 def _key(row: dict[str, Any]) -> Key:
     return (
         str(row["scope_name"]),
@@ -674,39 +513,6 @@ def _key(row: dict[str, Any]) -> Key:
         int(row["version"]),
         str(row["leg_name"]),
     )
-
-
-async def stored_key(
-    org: str, namespace: str, *, model: str, staged: bool = False, ch: _CHClient | None = None
-) -> Key | None:
-    """The key of one stored vector of the index, or of the staging table with
-    `staged`; None when it holds none."""
-    row = await (ch or _default_client()).query_one(
-        _reads(staged).sample_one, {"org": org, "ns": namespace, "model": model}
-    )
-    return _key(row) if row else None
-
-
-async def staging_sample(
-    org: str, namespace: str, *, model: str, vectors: int, ch: _CHClient | None = None
-) -> list[Key]:
-    """The keys of up to `vectors` stored vectors of the staging table, each once,
-    spread by the hash of the key: both legs in proportion, and at least
-    `SAMPLE_PER_LEG` of each the table holds."""
-    rows = await (ch or _default_client()).query_all(
-        SAMPLE_STAGING, params={"org": org, "ns": namespace, "model": model, "n": vectors}
-    )
-    return [_key(r) for r in rows]
-
-
-async def staging_held_keys(
-    org: str, namespace: str, *, model: str, keys: Sequence[Key], ch: _CHClient | None = None
-) -> int:
-    """How many of `keys` the staging table holds."""
-    row = await (ch or _default_client()).query_one(
-        HELD_KEYS_STAGING, {"org": org, "ns": namespace, "model": model, "keys": list(keys)}
-    )
-    return int((row or {}).get("n") or 0)
 
 
 def _distances(rows: list[dict[str, Any]]) -> dict[Key, float]:
@@ -722,44 +528,338 @@ def _search_settings(candidate_list: int, seconds: int) -> dict[str, Any]:
     }
 
 
-def _stored_params(org: str, namespace: str, model: str, of: Key) -> dict[str, Any]:
-    scope, agent, user_id, session_id, memory_key, version, leg = of
-    return {
-        "org": org,
-        "ns": namespace,
-        "model": model,
-        "of_scope": scope,
-        "of_agent": agent,
-        "of_user": user_id,
-        "of_session": session_id,
-        "of_key": memory_key,
-        "of_v": version,
-        "of_leg": leg,
-    }
+class ScopeStore:
+    """The build's statements on one scope's partitions of a namespace's index
+    (`build.IndexStore`, `MEMORY_INDEX.scopes`): each reads and writes the rows of
+    `scope` alone, in the index table, its staging table and the source."""
 
+    def __init__(self, scope: str) -> None:
+        self.scope = scope
 
-async def warm(
-    org: str,
-    namespace: str,
-    *,
-    model: str,
-    of: Key,
-    count: int,
-    candidate_list: int,
-    seconds: int,
-    ch: _CHClient | None = None,
-) -> dict[str, float]:
-    """Load the graphs of every partition of the namespace on every replica with a
-    candidate read of the stored vector of the key `of`; each replica that returned
-    candidates, with its clock's time then. A replica that does not answer is left out
-    (`skip_unavailable_shards`). The read has `seconds`."""
-    with statement_timeout(seconds):
-        return await warm_replicas.warm_up(
-            ch or _default_client(),
-            WARM_EACH,
-            {**_stored_params(org, namespace, model, of), "c": count},
-            read_settings=_search_settings(candidate_list, seconds),
+    def _of(self, org: str, namespace: str, model: str) -> dict[str, Any]:
+        return {"org": org, "ns": namespace, "model": model, "scope": self.scope}
+
+    async def batch_end(
+        self,
+        org: str,
+        namespace: str,
+        *,
+        model: str,
+        after: str,
+        rows: int,
+        ch: _CHClient | None = None,
+    ) -> tuple[str, bool]:
+        """The cursor a batch of about `rows` source rows after `after` ends at, and
+        whether it is the scope's last. ('', True) when no row follows `after`."""
+        row = await (ch or _default_client()).query_one(
+            BATCH_END, {**self._of(org, namespace, model), "after": _cursor(after), "n": rows}
         )
+        n = int((row or {}).get("n") or 0)
+        return (json.dumps(list(row["upto"])) if row and n else "", n < rows)
+
+    def _range(
+        self, org: str, namespace: str, model: str, dim: int, after: str, upto: str, days: int
+    ) -> dict[str, Any]:
+        return {
+            **self._of(org, namespace, model),
+            "dim": dim,
+            "after": _cursor(after),
+            "upto": _cursor(upto),
+            **expiry_params(days),
+        }
+
+    async def missing(
+        self,
+        org: str,
+        namespace: str,
+        *,
+        model: str,
+        dim: int,
+        after: str,
+        upto: str,
+        staged: bool = False,
+        days: int = 0,
+        ch: _CHClient | None = None,
+    ) -> int:
+        """The index rows a range lacks, or rows of the staging table with `staged`:
+        each servable head's value row, and its key row for a key vector of the width;
+        in a namespace whose rows expire `days` after their `created_at`, those of heads
+        not past it."""
+        rows = await (ch or _default_client()).query_all(
+            _reads(staged, days).missing,
+            self._range(org, namespace, model, dim, after, upto, days),
+            settings=SOURCE_SETTINGS,
+        )
+        return int(rows[0]["n"] or 0) if rows else 0
+
+    async def fill(
+        self,
+        org: str,
+        namespace: str,
+        *,
+        model: str,
+        dim: int,
+        after: str,
+        upto: str,
+        rows: int,
+        staged: bool = False,
+        days: int = 0,
+        ch: _CHClient | None = None,
+    ) -> None:
+        """Copy at most `rows` of those index rows into the index table, or the staging
+        table with `staged`, inside ClickHouse: no vector passes through the process,
+        and the part is written without its graph. The statement runs at the
+        `background` traffic class's priority, below every read a request makes."""
+        params = self._range(org, namespace, model, dim, after, upto, days)
+        with statement_timeout(FILL_SECONDS):
+            await (ch or _default_client()).execute(
+                _reads(staged, days).fill,
+                params={**params, "rows": rows},
+                settings={**traffic_class_settings("background"), **FILL_SETTINGS},
+            )
+
+    async def counts(
+        self,
+        org: str,
+        namespace: str,
+        *,
+        model: str,
+        after: str,
+        upto: str | None,
+        days: int = 0,
+        grace_s: int = 0,
+        ch: _CHClient | None = None,
+    ) -> dict[str, int]:
+        """The index rows of the cursors after `after` up to `upto`, or of every cursor
+        after `after` for None: how many (`n`), their distinct keys (`keys`), the dead
+        rows among them (`dead`) and, in a namespace whose rows expire `days` after their
+        `created_at`, those past it by `grace_s` too (`expired`)."""
+        params: dict[str, Any] = {
+            **self._of(org, namespace, model),
+            "after": _cursor(after),
+            **expiry_params(days, grace_s),
+        }
+        if upto is not None:
+            params["upto"] = _cursor(upto)
+        with statement_timeout(FILL_TIME_LIMIT_SECONDS):
+            rows = await (ch or _default_client()).query_all(
+                _COUNTS[upto is None, days > 0], params=params, settings=COUNTS_SETTINGS
+            )
+        return {name: int(rows[0][name]) for name in COUNT_NAMES}
+
+    async def _scopes(
+        self, org: str, namespace: str, model: str, staged: bool, ch: _CHClient
+    ) -> dict[str, str]:
+        """The scope of each of the scope's partitions of `model` in the index table,
+        or the staging table with `staged`, by partition id, read under the scope's own
+        predicate and checked to be hexadecimal before it names a partition."""
+        reads = _reads(staged)
+        rows = await ch.query_all(reads.partition_ids, params=self._of(org, namespace, model))
+        scopes = {str(r["partition_id"]): str(r["scope"]) for r in rows}
+        staging.checked_ids(reads.table, scopes)
+        return scopes
+
+    async def partition_ids(
+        self,
+        org: str,
+        namespace: str,
+        *,
+        model: str,
+        staged: bool = False,
+        ch: _CHClient | None = None,
+    ) -> list[str]:
+        """The ids of the scope's partitions of `model` in the index table, or the
+        staging table with `staged`."""
+        return sorted(await self._scopes(org, namespace, model, staged, ch or _default_client()))
+
+    async def parts(
+        self, org: str, namespace: str, *, model: str, ch: _CHClient | None = None
+    ) -> dict[str, Any]:
+        """The index's active parts on the replica that answers: how many (`parts`),
+        their rows (`n`), the rescoring estimate (`estimate`), their bytes on disk
+        (`disk_bytes`), each part's rows (`part_rows`), and the rows of the scope's
+        partition (`partition_rows`), which a search compares its candidates with. The
+        partition ids are read under the scope's own predicate and checked to be
+        hexadecimal before they name a partition."""
+        ch = ch or _default_client()
+        scopes = await self._scopes(org, namespace, model, False, ch)
+        names = ("parts", "n", "estimate", "disk_bytes")
+        out: dict[str, Any] = dict.fromkeys(names, 0)
+        out["part_rows"] = []
+        out["partition_rows"] = {}
+        if not scopes:
+            return out
+        found = await ch.query_all(
+            PARTS,
+            params={
+                "table": MEMORY_INDEX.index_name,
+                "ids": sorted(scopes),
+                "graph_rows": RESCORED_ROWS_PER_GRAPH,
+            },
+        )
+        for r in found:
+            for name in names:
+                out[name] += int(r[name] or 0)
+            out["part_rows"] += [int(n) for n in r["part_rows"] or ()]
+            out["partition_rows"][scopes[str(r["partition_id"])]] = int(r["n"] or 0)
+        return out
+
+    async def stored_key(
+        self,
+        org: str,
+        namespace: str,
+        *,
+        model: str,
+        staged: bool = False,
+        ch: _CHClient | None = None,
+    ) -> Key | None:
+        """The key of one stored vector of the index, or of the staging table with
+        `staged`; None when it holds none."""
+        row = await (ch or _default_client()).query_one(
+            _reads(staged).sample_one, self._of(org, namespace, model)
+        )
+        return _key(row) if row else None
+
+    async def staging_sample(
+        self, org: str, namespace: str, *, model: str, vectors: int, ch: _CHClient | None = None
+    ) -> list[Key]:
+        """The keys of up to `vectors` stored vectors of the staging table, each once,
+        spread by the hash of the key: both legs in proportion, and at least
+        `SAMPLE_PER_LEG` of each the table holds."""
+        rows = await (ch or _default_client()).query_all(
+            SAMPLE_STAGING, params={**self._of(org, namespace, model), "n": vectors}
+        )
+        return [_key(r) for r in rows]
+
+    async def staging_held_keys(
+        self,
+        org: str,
+        namespace: str,
+        *,
+        model: str,
+        keys: Sequence[Key],
+        ch: _CHClient | None = None,
+    ) -> int:
+        """How many of `keys` the staging table holds."""
+        row = await (ch or _default_client()).query_one(
+            HELD_KEYS_STAGING, {**self._of(org, namespace, model), "keys": list(keys)}
+        )
+        return int((row or {}).get("n") or 0)
+
+    def _stored(self, org: str, namespace: str, model: str, of: Key) -> dict[str, Any]:
+        """The parameters of a read of the stored vector of the key `of`."""
+        scope, agent, user_id, session_id, memory_key, version, leg = of
+        return {
+            **self._of(org, namespace, model),
+            "of_scope": scope,
+            "of_agent": agent,
+            "of_user": user_id,
+            "of_session": session_id,
+            "of_key": memory_key,
+            "of_v": version,
+            "of_leg": leg,
+        }
+
+    async def warm(
+        self,
+        org: str,
+        namespace: str,
+        *,
+        model: str,
+        of: Key,
+        count: int,
+        candidate_list: int,
+        seconds: int,
+        ch: _CHClient | None = None,
+    ) -> dict[str, float]:
+        """Load the scope's graphs on every replica with a candidate read of the stored
+        vector of the key `of`; each replica that returned candidates, with its clock's
+        time then. A replica that does not answer is left out
+        (`skip_unavailable_shards`). The read has `seconds`."""
+        with statement_timeout(seconds):
+            return await warm_replicas.warm_up(
+                ch or _default_client(),
+                WARM_EACH,
+                {**self._stored(org, namespace, model, of), "c": count},
+                read_settings=_search_settings(candidate_list, seconds),
+            )
+
+    async def staging_load_probe(
+        self,
+        org: str,
+        namespace: str,
+        *,
+        model: str,
+        of: Key,
+        count: int,
+        candidate_list: int,
+        seconds: int,
+        ch: _CHClient | None = None,
+    ) -> str:
+        """Load the graphs of the scope's staging partitions with a candidate read of
+        the stored vector of the key `of`; the replica that ran it. The read has
+        `seconds`."""
+        with statement_timeout(seconds):
+            rows = await (ch or _default_client()).query_all(
+                LOAD_PROBE_STAGING,
+                params={**self._stored(org, namespace, model, of), "c": count},
+                settings=_search_settings(candidate_list, seconds),
+            )
+        return str(rows[0]["replica"]) if rows else ""
+
+    async def staging_nearest_keys(
+        self,
+        org: str,
+        namespace: str,
+        *,
+        model: str,
+        of: Key,
+        count: int,
+        candidate_list: int,
+        seconds: int,
+        keys: int,
+        ch: _CHClient | None = None,
+    ) -> dict[Key, float]:
+        """The nearest `keys` rows of the leg of `of` among the `count` candidates of
+        its stored vector in the staging table, without the rows of its own key."""
+        with statement_timeout(seconds):
+            rows = await (ch or _default_client()).query_all(
+                NEAREST_KEYS_STAGING,
+                params={**self._stored(org, namespace, model, of), "c": count, "k": keys},
+                settings=_search_settings(candidate_list, seconds),
+            )
+        return _distances(rows)
+
+    async def staging_exact_neighbours(
+        self,
+        org: str,
+        namespace: str,
+        *,
+        model: str,
+        dim: int,
+        of: Key,
+        count: int,
+        ch: _CHClient | None = None,
+    ) -> dict[Key, float]:
+        """The keys of the `count` servable heads the staging table holds a row of the
+        leg of `of` for, nearest to its stored vector of `of` by the exact scan of that
+        leg's vectors in the scope, without its own key."""
+        rows = await (ch or _default_client()).query_all(
+            EXACT_NEIGHBOURS_STAGING[of[6]],
+            params={**self._stored(org, namespace, model, of), "dim": dim, "k": count},
+            settings=SOURCE_SETTINGS,
+        )
+        return _distances(rows)
+
+
+async def orphans(*, ch: _CHClient | None = None) -> list[tuple[str, str]]:
+    """Every (org, namespace) that holds a row of the index table and no `method` row
+    of any build unit."""
+    rows = await (ch or _default_client()).query_all(ORPHANS)
+    return [(str(r["org"]), str(r["namespace"])) for r in rows]
+
+
+# --- A search's reads ---
 
 
 async def candidates(
@@ -842,86 +942,12 @@ async def kept_count(
 
 
 async def graph_rows(
-    org: str, namespace: str, *, model: str, dim: int, ch: _CHClient | None = None
+    org: str, namespace: str, *, scope: str, model: str, dim: int, ch: _CHClient | None = None
 ) -> int:
-    """The rows the namespace's graph of `model` at `dim` holds once built
-    (`GRAPH_ROWS`)."""
+    """The rows the scope's graph of `model` at `dim` holds once built (`GRAPH_ROWS`)."""
     rows = await (ch or _default_client()).query_all(
         GRAPH_ROWS,
-        {"org": org, "ns": namespace, "model": model, "dim": dim},
+        {"org": org, "ns": namespace, "scope": scope, "model": model, "dim": dim},
         settings=SOURCE_SETTINGS,
     )
     return int(rows[0]["n"] or 0) if rows else 0
-
-
-async def staging_load_probe(
-    org: str,
-    namespace: str,
-    *,
-    model: str,
-    of: Key,
-    count: int,
-    candidate_list: int,
-    seconds: int,
-    ch: _CHClient | None = None,
-) -> str:
-    """Load the graphs of every staging partition of the namespace with a candidate read
-    of the stored vector of the key `of`; the replica that ran it. The read has
-    `seconds`."""
-    with statement_timeout(seconds):
-        rows = await (ch or _default_client()).query_all(
-            LOAD_PROBE_STAGING,
-            params={**_stored_params(org, namespace, model, of), "c": count},
-            settings=_search_settings(candidate_list, seconds),
-        )
-    return str(rows[0]["replica"]) if rows else ""
-
-
-async def staging_nearest_keys(
-    org: str,
-    namespace: str,
-    *,
-    model: str,
-    of: Key,
-    count: int,
-    candidate_list: int,
-    seconds: int,
-    keys: int,
-    ch: _CHClient | None = None,
-) -> dict[Key, float]:
-    """The nearest `keys` rows of the leg of `of` among the `count` candidates of its
-    stored vector in the staging table, without the rows of its own key."""
-    with statement_timeout(seconds):
-        rows = await (ch or _default_client()).query_all(
-            NEAREST_KEYS_STAGING,
-            params={**_stored_params(org, namespace, model, of), "c": count, "k": keys},
-            settings=_search_settings(candidate_list, seconds),
-        )
-    return _distances(rows)
-
-
-async def staging_exact_neighbours(
-    org: str,
-    namespace: str,
-    *,
-    model: str,
-    dim: int,
-    of: Key,
-    count: int,
-    ch: _CHClient | None = None,
-) -> dict[Key, float]:
-    """The keys of the `count` servable heads the staging table holds a row of the leg
-    of `of` for, nearest to its stored vector of `of` by the exact scan of that leg's
-    vectors in its scope, without its own key."""
-    rows = await (ch or _default_client()).query_all(
-        EXACT_NEIGHBOURS_STAGING[of[6]],
-        params={**_stored_params(org, namespace, model, of), "dim": dim, "k": count},
-        settings=SOURCE_SETTINGS,
-    )
-    return _distances(rows)
-
-
-async def orphans(*, ch: _CHClient | None = None) -> list[tuple[str, str]]:
-    """Every (org, namespace) that holds a row of the index table and no `method` row."""
-    rows = await (ch or _default_client()).query_all(ORPHANS)
-    return [(str(r["org"]), str(r["namespace"])) for r in rows]

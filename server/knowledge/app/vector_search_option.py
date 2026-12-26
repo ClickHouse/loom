@@ -27,14 +27,13 @@ default too. Every refusal comes before any write, and a dry run meets the same 
 `methods.plan` reads the scope's state now and `methods.switch` writes it: a reset
 first for a graph of the documents class's whole-namespace scope, a `queued` build row
 naming the method and the one reads use until it is built, then the `method` row. A
-memory scope's graph is the namespace's, built under the namespace-wide rows the set
-keeps (`methods.MemoryBuild`): a set queues and weighs it only when no scope asked for
-it before, or over a failed build.
+memory scope's graph is its own partitions' (`MEMORY_INDEX.scopes`): its set writes the
+scope's own reset, build and `method` rows, and is weighed against that scope's graph.
 Setting the configured method again writes nothing, except on a failed build, which is
 queued again. A dry run (`reference.dry_run`) states the change's parts, memory,
 storage, build, rebuild and cold-load times, dead-row rebuild cadence, search time and
 budget shares, with a warning for each figure worth reading first; a memory graph's
-figures are those of the rows its build copies. A cleared override
+figures are those of the rows the scope's build copies. A cleared override
 whose class default is a graph or clusters costs the class's scan, and says so: no
 build reads it yet.
 
@@ -185,9 +184,12 @@ def _graph_table(cls: VectorClass) -> str:
     return graphs[0] if graphs else ""
 
 
-async def _weigh(org: str, namespace: str, cls: VectorClass) -> budget.Weight | None:
-    """The memory budget a change of the scope is weighed against; None when unread."""
-    weighing = budget.weigh(org, namespace, _graph_table(cls), specs=INDEX_SPECS)
+async def _weigh(
+    org: str, namespace: str, cls: VectorClass, scope: str = ""
+) -> budget.Weight | None:
+    """The memory budget a change of the scope is weighed against, beside the scope's own
+    graph where its index builds scopes apart; None when unread."""
+    weighing = budget.weigh(org, namespace, _graph_table(cls), specs=INDEX_SPECS, scope=scope)
     return await _read("vector index budget", weighing)
 
 
@@ -697,10 +699,10 @@ class _AdminReads:
         return self._states
 
 
-async def _admin_reads(org: str, namespace: str, cls: VectorClass) -> _AdminReads:
-    """The budget a change of a scope of `cls` is weighed against. The budget's limit
+async def _admin_reads(org: str, namespace: str, cls: VectorClass, scope: str = "") -> _AdminReads:
+    """The budget a change of `scope` of `cls` is weighed against. The budget's limit
     and the org's graphs, all the status reads of it, are the same for every class."""
-    return _AdminReads(org, namespace, await _weigh(org, namespace, cls))
+    return _AdminReads(org, namespace, await _weigh(org, namespace, cls, scope))
 
 
 async def _status(
@@ -768,8 +770,8 @@ async def _dry_run(
     """What `change` costs. The documents class (`docs`, its rows) also reads, for a
     graph, its rows written in the last 7 days, its own graph's parts when the graph is
     built again in their place, and the graph table's TTL merge grace when its rows
-    expire. A memory graph is priced by the rows its build copies, a value row of each
-    head and a key row of each key vector of the build's width
+    expire. A memory graph is priced by the rows the scope's build copies, a value row
+    of each head of the scope and a key row of each key vector of the build's width
     (`vector_index_build.graph_rows`); a class that serves no graph or clusters here
     reads none, as its scan costs nothing more. A cleared override whose class default
     is a graph or clusters costs the class's scan: no build reads the word `default` as
@@ -782,7 +784,7 @@ async def _dry_run(
     rows = docs.rows if docs is not None else 0
     written = own_parts = table_parts = grace_s = 0
     if method == vi.HNSW and cls == "memory":
-        rows = await memory_vector_index_build.graph_rows(org, namespace)
+        rows = await memory_vector_index_build.graph_rows(org, namespace, change.scope)
     if method == vi.HNSW and (graph := _graph_table(cls)):
         table_parts = await budget.parts_used(graph.removeprefix("loom."))
         if docs is not None:
@@ -830,7 +832,7 @@ async def _dry_run(
 def _asks_index(change: methods.Switch) -> bool:
     """Whether the change queues the build of a graph or clusters. A cleared override
     asks for none: no build reads the word `default` as a graph."""
-    return change.queued in _INDEXED
+    return change.value in _INDEXED and change.builds
 
 
 def _budget_refusal(
@@ -884,7 +886,7 @@ async def handle_vector_search_set(input: VectorSearchSetInput) -> VectorSearchS
     change = await methods.plan(
         org, namespace, cls, scope, method, clear=input.method == vi.DEFAULT, spec=spec
     )
-    reads = await _admin_reads(org, namespace, cls)
+    reads = await _admin_reads(org, namespace, cls, scope)
     # A cleared override is never refused: no build reads the word `default`.
     if change.value in _INDEXED:
         facts = await reads.facts()
@@ -898,7 +900,8 @@ async def handle_vector_search_set(input: VectorSearchSetInput) -> VectorSearchS
     changed = False
     if not input.dry_run:
         # A set that queues a build waits for the index's migration too, as the build
-        # does: a memory graph holds key rows, which a process below it does not write.
+        # does: a memory graph holds key rows, which a process below it does not write,
+        # and is a scope's, which a process below it builds as the namespace's.
         needed = methods.METHOD_SLOTS_MIGRATION
         if _asks_index(change):
             needed = max(needed, spec.migration)

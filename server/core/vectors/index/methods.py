@@ -26,13 +26,14 @@ up whole; `scopes_of` alone cuts one, after its kind and class, which hold none.
 - `hnsw` serves once its `build` row says `ready`, and the scan serves until then,
   unless the build keeps the graph it replaces serving until it moves its own parts
   in (`state.SlotValues.serving_graphs`). The memory scopes `private` and `shared` are
-  partitions of one graph table that one build of the namespace fills, so both read
-  the namespace-wide `build` row;
+  build units of their own (`IndexSpec.scopes`): each reads its own `build` row, of
+  the build of its partitions of the graph table;
 - `ivf` always serves: at the generation its `generation` row names, or, with none, as
   one cluster, a scan of the whole coded copy. Its phase is its `build` row's;
 - the memory scope `chunks` has no row: it is configured with `classes.chunks_method` of
   the two memory scopes, from the source of the one that names it (`private` on a tie),
-  and served as its table's scan, since the chunk leg reads no index.
+  and always served as its table's scan (`scan_method`), which the chunk leg reads
+  whatever the method: it reads no index and picks no scan.
 
 So a replica of this build returns correct results while a newer one moves a scope to a
 method this build does not know. A writer of a slot this module names, or of a method
@@ -45,20 +46,18 @@ other writer of a `method` row is the upgrade, for a namespace that holds none.
 `classes_present` and `scopes_of` are what the status reads to list a namespace's
 classes and scopes.
 
-A memory scope's set also keeps the namespace-wide `method` row, the one row the
-namespace's graph build reads (`state.indexed_namespaces`), at `hnsw` while either
-scope's row names it, and at `default` once neither does (`MemoryBuild`), so a
-`private` or `shared` row of `hnsw` builds the graph whose partition it reads. A
-namespace-wide row an admin wrote stays the override of a scope with no row of its
-own: a set that changes it first writes the other scope's row with the value that
-scope read from it.
+A memory scope's set writes that scope's rows alone: a reset of its own before a queued
+graph, its queued build row and its method row. A namespace-wide memory `method` row an
+admin wrote before stays the override of a scope with no row of its own, for its search
+and for its build (`domain.unit_methods`); no set writes it.
 
 Memory's write-time conflict check reads `method_for` to pick its candidate read, and
 memory search's vector leg (`memory_vector_leg.plan_leg`) to pick its read of a scope.
 The document read plan (`vector_index_read.plan`) reads the org's slots once and ranks
-each namespace of a search by `method_from` over them. A build begins only for a
-namespace whose `method` row says `hnsw` (`state.indexed_namespaces`) or `ivf`, so both
-rank a scope whose `hnsw` or `ivf` is the class default by its scan.
+each namespace of a search by `method_from` over them. A build begins only for a build
+unit whose `method` row, or the namespace-wide one it reads, says `hnsw`
+(`domain.unit_methods`), or for a scope whose row says `ivf`, so both rank a scope whose
+`hnsw` or `ivf` is the class default by its scan.
 """
 
 from __future__ import annotations
@@ -132,9 +131,8 @@ SERVED: Final[Mapping[VectorClass, frozenset[Method]]] = MappingProxyType(
         },
     }
 )
-# The table of the memory scope `chunks`, and the methods its leg serves: its scan's.
+# The table of the memory scope `chunks`, whose scan its leg always reads.
 _CHUNKS_TABLE: Final = CLASS_TABLES["memory"][1].base
-_CHUNKS_SERVED: Final[frozenset[Method]] = frozenset({"exact", "codes_first"})
 # The classes whose namespace-wide scope keeps the bare slot names of its state table.
 _BARE: Final = frozenset({"documents", "memory"})
 # The kinds a class holds one of, with no scope.
@@ -250,13 +248,6 @@ def class_default(cls: VectorClass) -> Method:
     raise ValueError(f"unknown vector class {cls!r}")
 
 
-def _build_scope(cls: VectorClass, scope: str) -> str:
-    """The scope whose `build` row says whether a scope's graph is ready: the
-    namespace-wide one for a memory scope, since one build fills both scopes'
-    partitions; the scope's own for any other."""
-    return "" if cls == "memory" and scope in MEMORY_SCOPES else scope
-
-
 def _known(word: str) -> TypeGuard[Method]:
     return word in METHODS
 
@@ -350,7 +341,7 @@ def method_from(
     if method not in SERVED[cls]:
         serving, reason = scan, "method_not_served"
     elif method == "hnsw":
-        build_slot = (ns, slot("build", cls, _build_scope(cls, scope)))
+        build_slot = (ns, slot("build", cls, scope))
         build = values.get(build_slot, "")
         if build != vi.READY:
             phase, reason = _NOT_READY.get(build, _QUEUED)
@@ -376,16 +367,16 @@ def method_from(
 
 def _chunks(values: state.SlotValues | None, ns: str) -> MethodState:
     """The memory scope `chunks`: configured with `chunks_method` of the two memory
-    scopes, from the source of the one that names it (`private` on a tie), and served as
-    the scan of its table, which reads `codes_first` as `exact` where the table has no
-    codec. An unread state serves that scan."""
+    scopes, from the source of the one that names it (`private` on a tie), which reads
+    `codes_first` as `exact` where the table has no codec, and served as the scan of its
+    table whatever it is configured with: `method_not_served` names a configured method
+    the leg does not read. An unread state serves that scan."""
     private, shared = [method_from(values, ns, "memory", s) for s in MEMORY_SCOPES]
     configured = chunks_method(private.configured, shared.configured)
     picked = private if private.configured == configured else shared
-    scan = scan_method(_CHUNKS_TABLE)
-    if configured == "codes_first" and scan == "exact":
+    serving = scan_method(_CHUNKS_TABLE)
+    if configured == "codes_first" and serving == "exact":
         configured = "exact"
-    serving = configured if configured in _CHUNKS_SERVED else scan
     reason: Reason | None = "method_not_served" if serving != configured else None
     return MethodState(
         "memory",
@@ -462,37 +453,6 @@ async def scopes_of(
 
 
 @dataclass(frozen=True)
-class MemoryBuild:
-    """What a change of a memory scope writes of the namespace-wide rows: the `method`
-    row the namespace's one graph build reads, before and after the change (`hnsw` while
-    either scope's row, or a scope with no row through it, names `hnsw`; `default` once
-    neither does), and the other scope's own row, written first with the value it read
-    through that row, when that row changes under a scope with none of its own."""
-
-    before: str
-    after: str
-    # (the other scope, the value of its row); None when it is not written.
-    pinned: tuple[str, str] | None
-    # The namespace's build failed.
-    failed: bool
-
-
-def _memory_build(
-    values: Mapping[tuple[str, str], str], ns: str, scope: str, value: str
-) -> MemoryBuild:
-    """The namespace-wide rows a change of the memory `scope`'s row to `value` writes."""
-    before = values.get((ns, vi.METHOD), "")
-    other = next(s for s in MEMORY_SCOPES if s != scope)
-    own = values.get((ns, slot("method", "memory", other)), "")
-    if vi.HNSW in (value, own or before):
-        after = vi.HNSW
-    else:
-        after = vi.DEFAULT if before == vi.HNSW else before
-    pinned = (other, before or vi.DEFAULT) if after != before and not own else None
-    return MemoryBuild(before, after, pinned, values.get((ns, vi.BUILD)) == vi.FAILED)
-
-
-@dataclass(frozen=True)
 class Switch:
     """What setting (class, namespace, scope) to a method writes, from the state read
     when it was planned."""
@@ -510,21 +470,20 @@ class Switch:
     # The scope's partitions of its graph table may still hold a graph's rows
     # (`graph_in_place`): `ivf` is refused until the build has dropped them.
     graph_in_place: bool
-    # The namespace-wide rows of a memory scope's change; None for any other scope.
-    memory: MemoryBuild | None = None
+    # What the scope's build reads as its method before the change: its `method` row,
+    # or for a build unit with none of its own (`IndexSpec.scopes`) the namespace-wide
+    # row, which its build reads in its place.
+    built: str
 
     @property
     def builds(self) -> bool:
         """Whether a build is queued: the method changes, a failed build of it is begun
-        again, or the row newly names a graph or clusters. A build reads the row as
-        written, so the queued row is what keeps it from stamping a `ready` row an
-        earlier build left, which vouches for none of the rows written meanwhile. A
-        memory scope's build is the namespace's graph: queued when the namespace-wide
-        row newly names `hnsw`, or when `hnsw` is set over a failed build."""
-        if (memory := self.memory) is not None:
-            failed = self.value == vi.HNSW and memory.failed
-            return memory.after == vi.HNSW and (memory.before != vi.HNSW or failed)
-        newly = self.value in (vi.HNSW, vi.IVF) and self.value != self.stored
+        again, or the row the scope's build reads newly names a graph or clusters
+        (`built`). A build reads the row as written, so the queued row is what keeps it
+        from stamping a `ready` row an earlier build left, which vouches for none of the
+        rows written meanwhile. A scope whose build already read `hnsw` through the
+        namespace-wide row writes its own row alone: its graph vouches for those rows."""
+        newly = self.value in (vi.HNSW, vi.IVF) and self.value != self.built
         return self.method != self.current.configured or self.current.phase == "failed" or newly
 
     @property
@@ -534,16 +493,8 @@ class Switch:
         return self.value != self.stored or self.current.source == "upgrade"
 
     @property
-    def queued(self) -> str:
-        """The value the queued build's method row names; '' when no build is queued."""
-        if not self.builds:
-            return ""
-        return self.memory.after if self.memory is not None else self.value
-
-    @property
     def changed(self) -> bool:
-        moved = self.memory is not None and self.memory.after != self.memory.before
-        return self.builds or self.writes_method or moved
+        return self.builds or self.writes_method
 
 
 async def plan(
@@ -561,20 +512,17 @@ async def plan(
     `method_for` reads as the class default (`method`), a later change of it included.
     The state is read now, with sequential consistency, so a row another replica wrote
     a moment ago, a set's own included, is in it; one that cannot be read raises the
-    store's error (`state.fresh_slot_values`). A memory scope's change also plans the
-    namespace-wide rows its graph's build reads (`MemoryBuild`)."""
+    store's error (`state.fresh_slot_values`)."""
     values = await state.fresh_slot_values(spec, org)
     current = method_from(values, ns, cls, scope)
     effective: Method = (
         "exact" if method == "codes_first" and class_scan(cls) == "exact" else method
     )
     stored = values.get((ns, slot("method", cls, scope)), "")
+    built = stored
+    if not stored and cls == spec.scope_class and scope in spec.scopes:
+        built = values.get((ns, slot("method", cls)), "")
     value = vi.DEFAULT if clear else method
-    memory = (
-        _memory_build(values, ns, scope, value)
-        if cls == "memory" and scope in MEMORY_SCOPES
-        else None
-    )
     return Switch(
         cls,
         scope,
@@ -583,7 +531,7 @@ async def plan(
         stored,
         value,
         _graph_in_place(values, ns, cls, scope),
-        memory,
+        built,
     )
 
 
@@ -616,11 +564,9 @@ async def switch(org: str, ns: str, change: Switch, *, spec: vi.IndexSpec, actor
     the namespace-wide scope, which the index build reads, writes a reset before both:
     a pass that read the graph `ready` before the change may still stamp it `ready`
     over the queued row, and that row then names an older reset, which vouches for
-    nothing. A memory scope's build is the namespace's, under the namespace-wide rows;
-    after the build row come the other scope's pinned row, the scope's own row and the
-    namespace-wide `method` row, so no scope reads a value through that row that it did
-    not read before, and the build reads a graph only once a scope asks for one.
-    Whether a row was written. Its caller waits for `METHOD_SLOTS_MIGRATION` first."""
+    nothing. A scope that is a build unit of its own (`IndexSpec.scopes`: a memory
+    scope) writes its own reset, for the same reason. Whether a row was written. Its
+    caller waits for `METHOD_SLOTS_MIGRATION` first."""
     try:
         await _write(org, ns, change, spec=spec, actor=actor)
     finally:
@@ -631,21 +577,24 @@ async def switch(org: str, ns: str, change: Switch, *, spec: vi.IndexSpec, actor
 
 
 async def _write(org: str, ns: str, change: Switch, *, spec: vi.IndexSpec, actor: str) -> None:
-    cls, scope, memory = change.cls, change.scope, change.memory
-    method_slot = slot("method", cls, scope)
-    build_slot = slot("build", cls, _build_scope(cls, scope))
+    cls, scope = change.cls, change.scope
+    method_slot, build_slot = slot("method", cls, scope), slot("build", cls, scope)
     if change.builds:
-        built = memory.after if memory is not None else change.method
-        detail = json.dumps({"method": built, "serving": change.current.serving})
+        detail = json.dumps({"method": change.method, "serving": change.current.serving})
         # A fill statement may still commit: the drop that begins the build waits it out.
         keep, stamp = (vi.FILL_STARTED_AT,), (vi.QUEUED_AT,)
         if build_slot == vi.BUILD:
-            if change.queued == vi.HNSW:
+            if change.value == vi.HNSW:
                 await state.request_reset(spec, org, [ns], vi.RESET_SET, actor=actor)
             await state.write_build(
                 spec, org, ns, vi.QUEUED, detail=detail, keep=keep, stamp=stamp, actor=actor
             )
         else:
+            if change.value == vi.HNSW and cls == spec.scope_class and scope in spec.scopes:
+                reset = json.dumps({"reason": vi.RESET_SET})
+                await state.write_slot(
+                    spec, org, ns, slot("reset", cls, scope), "", detail=reset, actor=actor
+                )
             await state.write_slot(
                 spec,
                 org,
@@ -657,11 +606,6 @@ async def _write(org: str, ns: str, change: Switch, *, spec: vi.IndexSpec, actor
                 stamp=stamp,
                 actor=actor,
             )
-    if memory is not None and memory.pinned is not None:
-        other, pinned = memory.pinned
-        await state.write_slot(
-            spec, org, ns, slot("method", cls, other), pinned, detail="{}", actor=actor
-        )
     if change.writes_method:
         if method_slot == vi.METHOD:
             await state.write_method(spec, org, ns, change.value, actor=actor)
@@ -669,5 +613,3 @@ async def _write(org: str, ns: str, change: Switch, *, spec: vi.IndexSpec, actor
             await state.write_slot(
                 spec, org, ns, method_slot, change.value, detail="{}", actor=actor
             )
-    if memory is not None and memory.after != memory.before:
-        await state.write_method(spec, org, ns, memory.after, actor=actor)

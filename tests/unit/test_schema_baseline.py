@@ -40,6 +40,7 @@ from server.memory.domain.entity_kinds import (
 from server.memory.domain.person_identity import PERSON_IDENTITY_MIGRATION
 from server.memory.domain.protection import MEMORY_PROTECTION_MIGRATION
 from server.memory.domain.usage_score import USAGE_FORMULA_MIGRATION
+from server.memory.domain.vector_index import SCOPE_BUILD_MIGRATION
 from tests.unit.schema_ddl import ddl, objects, schema_text, tables, ttl, views
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
@@ -560,6 +561,7 @@ def test_the_journal_files() -> None:
         "449_decision_revision_gate.sql",
         "450_memory_vector_key_leg.sql",
         "451_decision_strata.sql",
+        "454_memory_scope_builds.sql",
     ]
 
 
@@ -592,6 +594,7 @@ def test_the_gate_constants_name_their_files() -> None:
     assert (MIGRATIONS / f"{ONTOLOGY_TYPES_MIGRATION}_ontology_types.sql").is_file()
     assert (MIGRATIONS / f"{ENTITY_CATALOG_MIGRATION}_entity_catalog_gate.sql").is_file()
     assert (MIGRATIONS / f"{MAIL_SOURCES_MIGRATION}_person_address_history.sql").is_file()
+    assert (MIGRATIONS / f"{SCOPE_BUILD_MIGRATION}_memory_scope_builds.sql").is_file()
 
 
 def test_the_catalogue_index_constant_names_its_file() -> None:

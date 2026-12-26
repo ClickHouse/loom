@@ -121,8 +121,9 @@ BANDED_PARTITIONS = (
     "AND toUInt32OrZero(partition_id) >= {first:UInt32}"
 )
 
-# A graph's place in the budget: (index table, org, namespace).
-GraphKey = tuple[str, str, str]
+# A graph's place in the budget: (index table, org, namespace, scope), the scope '' of
+# a namespace's build (`IndexState.scope`).
+GraphKey = tuple[str, str, str, str]
 
 
 def graph_model_bytes(part_rows: Iterable[int], dim: int) -> int:
@@ -195,7 +196,9 @@ def ready_graphs(spec: IndexSpec, states: Iterable[IndexState]) -> dict[GraphKey
     and beside the graph a build keeps serving that build's own graphs once the budget
     admitted them, since both are loaded until the swap."""
     return {
-        (spec.index_table, s.org, s.namespace): s.room_bytes() for s in states if loads_graph(s)
+        (spec.index_table, s.org, s.namespace, s.scope): s.room_bytes()
+        for s in states
+        if loads_graph(s)
     }
 
 
@@ -276,14 +279,15 @@ def flights(states: Iterable[IndexState]) -> Flights:
 
 @dataclass(frozen=True)
 class BuildRequest:
-    """A graph build of `rows` vectors of `dim` dimensions, for a namespace's index of
-    class `cls`."""
+    """A graph build of `rows` vectors of `dim` dimensions, for the index of class `cls`
+    of a namespace, or of its `scope` where the class builds its scopes apart."""
 
     org: str
     namespace: str
     cls: VectorClass
     rows: int
     dim: int
+    scope: str = ""
 
     @property
     def graph(self) -> GraphKey:
@@ -291,7 +295,7 @@ class BuildRequest:
         tables = CLASS_TABLES[self.cls][0].graph
         if not tables:
             raise ValueError(f"the {self.cls} class has no graph table")
-        return (tables[0], self.org, self.namespace)
+        return (tables[0], self.org, self.namespace, self.scope)
 
 
 @dataclass(frozen=True)
@@ -321,21 +325,23 @@ async def weigh(
     own_table: str,
     *,
     specs: Sequence[IndexSpec],
+    scope: str = "",
     ch: _CHClient | None = None,
 ) -> Weight:
     """The budget and the graphs of every index of the deployment (`specs`, as the
-    planes hand them: core imports no plane) a change of `namespace`'s graph in
-    `own_table` is weighed against. Each spec's statement (`state.graph_bytes_held`)
-    answers a fixed-size result, three sums of the graphs a search may load, of the
-    deployment, the org and the namespace, and no namespace's row. Raises when the
-    budget cannot be read."""
+    planes hand them: core imports no plane) a change of the graph in `own_table` of
+    `namespace`, or of its `scope` where that index builds its scopes apart, is weighed
+    against. Each spec's statement (`state.graph_bytes_held`) answers a fixed-size
+    result, three sums of the graphs a search may load, of the deployment, the org and
+    the build unit, and no namespace's row. Raises when the budget cannot be read."""
     from server.core.vectors.index import state as index_state  # it imports this module
 
     limit = await limit_bytes(ch=ch)
     deployment = mine = own = 0
     with own_write_reads():
         for spec in specs:
-            held = await index_state.graph_bytes_held(spec, org, namespace, ch=ch)
+            unit = scope if spec.index_table == own_table else ""
+            held = await index_state.graph_bytes_held(spec, org, namespace, scope=unit, ch=ch)
             deployment += held.deployment
             mine += held.org
             if spec.index_table == own_table:
@@ -354,8 +360,8 @@ async def refusal(
     need = graph_model_bytes([build.rows], build.dim)
     if not need:
         return _passed(await limit_bytes(ch=ch), 0, 0) or ""
-    own_table, org, namespace = build.graph
-    weight = await weigh(org, namespace, own_table, specs=specs, ch=ch)
+    own_table, org, namespace, scope = build.graph
+    weight = await weigh(org, namespace, own_table, specs=specs, scope=scope, ch=ch)
     return weight.passed(need) or ""
 
 

@@ -6,7 +6,7 @@ Postgres authority); and the build's turns for that one namespace, run in the te
 process against the test's stores. Each is called inside `tests.integration._in_process`,
 which connects the client and closes the Postgres pool. `build_until_ready` runs the
 build's turns until the index is `ready`, `build_until` until the state is as a test
-needs it. `audit_due` makes the ready index's hourly audit due at its next turn, and
+needs it; a memory graph is built per scope, so its calls name the scope. `audit_due` makes the ready index's hourly audit due at its next turn, and
 `restarted` makes its graphs read as every replica reads them after a restart.
 `ivf_until_ready` runs the `ivf` build's turns for a namespace until it is `ready`: as one
 cluster below the scan threshold, past it once its clusters pass their recall check.
@@ -106,9 +106,15 @@ def _no_waits() -> Iterator[None]:
 
 
 async def _turn(
-    org: str, namespace: str, *, model: str, plane: engine.Plane = build.DOCUMENTS
+    org: str,
+    namespace: str,
+    *,
+    model: str,
+    plane: engine.Plane = build.DOCUMENTS,
+    scope: str = "",
 ) -> str:
-    """One turn of the namespace's build of `plane`, as a pass gives it; what it left the
+    """One turn of the build of `plane` for the namespace, or for its `scope` where the
+    index builds scopes apart (`IndexSpec.scopes`), as a pass gives it; what it left the
     build as."""
     ch, spec = get_client(), plane.spec
     below_age_ms, below_live, staging_live = await instances.read_below_both(
@@ -123,24 +129,30 @@ async def _turn(
         staging_live=staging_live,
         limit=await budget.limit_bytes(),
     )
-    state = await index_state.build_state(spec, org, namespace)
+    state = await index_state.build_state(spec, org, namespace, scope)
     return await engine.advance(state, env)
 
 
 async def build_until_ready(
-    org: str, namespace: str, *, model: str, plane: engine.Plane = build.DOCUMENTS
+    org: str,
+    namespace: str,
+    *,
+    model: str,
+    plane: engine.Plane = build.DOCUMENTS,
+    scope: str = "",
 ) -> vi.IndexState:
-    """The build's turns for the namespace's index of `plane` until it is `ready`, half a
-    second apart while the staging table's merges and the mutation that builds its graphs
-    run in the background (`_no_waits`)."""
+    """The build's turns for the namespace's index of `plane`, or for its `scope`'s
+    graph, until it is `ready`, half a second apart while the staging table's merges and
+    the mutation that builds its graphs run in the background (`_no_waits`)."""
     with _no_waits():
         outcomes: list[str] = []
         while vi.READY not in outcomes[-1:] and len(outcomes) < 120:
             if outcomes:
                 await asyncio.sleep(0.5)
-            outcomes.append(await _turn(org, namespace, model=model, plane=plane))
+            turn = await _turn(org, namespace, model=model, plane=plane, scope=scope)
+            outcomes.append(turn)
     assert outcomes[-1] == vi.READY, outcomes[-10:]
-    return await index_state.build_state(plane.spec, org, namespace)
+    return await index_state.build_state(plane.spec, org, namespace, scope)
 
 
 async def build_until(

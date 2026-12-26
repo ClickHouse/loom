@@ -346,7 +346,7 @@ def _hold(*states: vi.IndexState, below_age_ms: int = 10**12, read_ago_s: float 
     index_state._cache[(DOCUMENT_INDEX, ORG)] = (math.inf, _slots(*states))
     index_state._fleet[DOCUMENT_INDEX] = (now, below_age_ms)
     index_state._verified[(DOCUMENT_INDEX, ORG)] = index_state.Verified(
-        {s.namespace: s for s in states}, below_age_ms, now - read_ago_s
+        {(s.namespace, s.scope): s for s in states}, below_age_ms, now - read_ago_s
     )
 
 

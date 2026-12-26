@@ -68,11 +68,14 @@ def _q(**over: Any) -> SearchQuery:
 
 
 class _Verified:
+    """Each scope's build unit, vouched for or refused with `why`."""
+
     def __init__(self, why: str = "", rescored: int = 100) -> None:
         self.why, self.rescored = why, rescored
-        self.states = {NS: self}
+        self.states = {(NS, scope): self for scope in ("private", "shared")}
 
-    def refusal(self, namespace: str, *, model: str, width: int) -> str:
+    def refusal(self, namespace: str, scope: str = "", *, model: str, width: int) -> str:
+        assert (namespace, scope) in self.states
         return self.why
 
     def rescored_rows(self) -> int:
@@ -120,6 +123,10 @@ class _CH:
         return [c for c in self.calls if (ROWS in c[0] or KEPT in c[0]) and of in c[0]]
 
 
+# Each scope's own build, ready: the build a scope's graph serves by.
+_BUILT = {("team", f"build/memory/{scope}"): vi.READY for scope in ("private", "shared")}
+
+
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch):
     """A namespace whose method row says `hnsw`, its build `ready` and vouched for, and a
@@ -129,7 +136,7 @@ def world(monkeypatch: pytest.MonkeyPatch):
     leg.reset_caches()
     patch_parts.set_reading(0)
     held: dict[str, Any] = {
-        "values": {("team", "method"): "hnsw", ("team", "build"): vi.READY},
+        "values": {("team", "method"): "hnsw", **_BUILT},
         "verified": _Verified(),
         "rows": [
             {"agent": a, "user_id": u, "session_id": s, "memory_key": k, "n": 2}
@@ -708,9 +715,15 @@ async def test_searches_with_the_same_filters_and_other_queries_count_once(
 @pytest.mark.parametrize(
     ("values", "skipped"),
     [
-        ({("team", "method"): "hnsw", ("team", "build"): vi.READY}, vi.SKIP_VERSION_RESOLVED),
         (
-            {("team", "method/memory/shared"): "hnsw", ("team", "build"): vi.BUILDING},
+            {("team", "method"): "hnsw", ("team", "build/memory/shared"): vi.READY},
+            vi.SKIP_VERSION_RESOLVED,
+        ),
+        (
+            {
+                ("team", "method/memory/shared"): "hnsw",
+                ("team", "build/memory/shared"): vi.BUILDING,
+            },
             vi.SKIP_BUILDING,
         ),
         # The other scope's graph is none of this scope's.
@@ -718,7 +731,7 @@ async def test_searches_with_the_same_filters_and_other_queries_count_once(
             {
                 ("team", "method"): "hnsw",
                 ("team", "method/memory/shared"): "exact",
-                ("team", "build"): vi.READY,
+                ("team", "build/memory/private"): vi.READY,
             },
             None,
         ),

@@ -13442,7 +13442,9 @@ def test_a_memory_graph_serves_no_other_users_row(control_plane_url, mint_test_t
     model = wait_until(lambda: finds_its_own("u-b"), max_wait=30, interval=0.5)["embedding_model"]
     wait_until(lambda: finds_its_own("u-a"), max_wait=30, interval=0.5)
     _in_process.run(lambda: _vector_index.set_method(org, ns, spec=MEMORY_INDEX))
-    _in_process.run(lambda: _vector_index.build_until_ready(org, ns, model=model, plane=MEMORY))
+    _in_process.run(
+        lambda: _vector_index.build_until_ready(org, ns, model=model, plane=MEMORY, scope="private")
+    )
 
     def found_through_the_graph() -> bool:
         answer = search("u-b")

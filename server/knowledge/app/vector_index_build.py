@@ -68,6 +68,7 @@ DOCUMENTS = build.Plane(
     parse_key=docs.parse_key,
     worn=docs.worn,
     indexes=INDEX_SPECS,
+    orphans=repo.orphans,
     after_pass=_after_pass,
     searched=True,
 )

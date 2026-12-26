@@ -241,7 +241,10 @@ def planes() -> dict[str, Plane]:
 
 
 def scope_id(cls: str, state: IndexState) -> str:
-    return f"{cls}:{state.org}/{state.namespace}"
+    """`<class>:<org>/<namespace>`, the class followed by `/<scope>` for a build unit of
+    one scope (`IndexState.scope`)."""
+    of = f"{cls}/{state.scope}" if state.scope else cls
+    return f"{of}:{state.org}/{state.namespace}"
 
 
 def builds(cls: str, state: IndexState) -> bool:
@@ -454,7 +457,7 @@ async def warm_up(
     try:
         for cls, plane in by_class.items():
             set_query_tag(f"restore_drill.warm_up.{cls}")
-            store, model = plane.store, plane.hooks.model()
+            model = plane.hooks.model()
             for s in await index_state.build_states(plane.spec):
                 if s.method != vi.HNSW or reached(s) != vi.READY:
                     continue
@@ -463,6 +466,7 @@ async def warm_up(
                     continue
                 scope = scope_id(cls, s)
                 start = time.monotonic()
+                store = plane.store_of(s.scope)
                 try:
                     await build.keep_loaded(store, s.org, s.namespace, model=model)
                     parts = await store.parts(s.org, s.namespace, model=model)

@@ -26,7 +26,12 @@ import pytest
 from server.core import instances
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
-from server.memory.domain.vector_index import COPIED_COLUMNS, KEY_LEG_MIGRATION, MEMORY_INDEX
+from server.memory.domain.vector_index import (
+    COPIED_COLUMNS,
+    KEY_LEG_MIGRATION,
+    MEMORY_INDEX,
+    SCOPE_BUILD_MIGRATION,
+)
 from server.memory.store import inserts, refusals
 from server.memory.store import vector_index as repo
 from server.memory.store.shared import insert_shared_embedding
@@ -77,11 +82,23 @@ class _CH:
         return [r for block in self.blocks.get(table, []) for r in block]
 
 
-def _state(namespace: str = "n", *, org_build: bool = True) -> list[dict[str, Any]]:
+def _state(
+    namespace: str = "n", *, org_build: bool = True, scopes: tuple[str, ...] = ("private", "shared")
+) -> list[dict[str, Any]]:
+    """A namespace whose method row says `hnsw`, with the `build` row of each of `scopes`,
+    a build unit of its own (`MEMORY_INDEX.scopes`), naming the model and the width."""
     rows = [{"namespace": namespace, "slot": vi.METHOD, "value": vi.HNSW, "detail": "{}"}]
     if org_build:
         detail = f'{{"model": "{MODEL}", "width": {WIDTH}, "reset": 1}}'
-        rows.append({"namespace": namespace, "slot": vi.BUILD, "value": vi.READY, "detail": detail})
+        rows += [
+            {
+                "namespace": namespace,
+                "slot": vi.unit_slot(MEMORY_INDEX, vi.BUILD, scope),
+                "value": vi.READY,
+                "detail": detail,
+            }
+            for scope in scopes
+        ]
     return rows
 
 
@@ -147,6 +164,20 @@ async def test_the_index_rows_go_in_before_the_documents(install: Any) -> None:
         {**{column: r[column] for column in COPIED_COLUMNS}, "leg": "value"} for r in rows[:2]
     ]
     assert {r["created_at"] for r in ch.rows("loom.memory_vectors")} == {CREATED}
+
+
+async def test_a_scope_gets_index_rows_by_its_own_build_alone(install: Any) -> None:
+    """Each scope is a build unit of its own: a row of a scope whose own `build` row
+    names no model and width takes no index row, whatever the namespace-wide `build`
+    row a build of the release before wrote says, and the other scope's rows still
+    take theirs."""
+    state = _state(scopes=("private",))
+    state.append({**state[1], "slot": vi.BUILD})
+    ch = install(_CH(state))
+    rows = [_row("k1"), _row("k2", scope="shared", agent="_shared", user_id="-")]
+    await inserts.insert_embedding_rows(rows, ch=ch)  # type: ignore[arg-type]
+
+    assert [r["memory_key"] for r in ch.rows("loom.memory_vectors")] == ["k1"]
 
 
 def _keyed(key: str = "k", width: int = WIDTH) -> dict[str, Any]:
@@ -318,10 +349,11 @@ async def test_a_promoted_copy_gets_its_index_row_first(
     assert (copy["agent"], copy["scope"], copy["created_at"]) == ("_shared", "shared", CREATED)
 
 
-def test_the_memory_index_migration_is_the_key_legs_after_its_tables() -> None:
-    """No build begins while a process below the index's migration is live: the key leg's,
-    so every build copies both legs, and a later one than the tables' creation."""
-    assert MEMORY_INDEX.migration == KEY_LEG_MIGRATION
+def test_the_memory_index_migration_is_the_scope_builds_after_the_key_legs() -> None:
+    """No build begins while a process below the index's migration is live: the one from
+    which each scope is a build unit, no earlier than the key leg's, so every build copies
+    both legs, and a later one than the tables' creation."""
+    assert MEMORY_INDEX.migration == SCOPE_BUILD_MIGRATION >= KEY_LEG_MIGRATION
     (path,) = (ROOT / "schemas/migrations").glob("*_memory_vectors.sql")
     assert int(path.name.split("_", 1)[0]) < MEMORY_INDEX.migration
     text = path.read_text()

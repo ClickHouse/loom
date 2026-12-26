@@ -671,7 +671,7 @@ def _refused(
     out: list[LegPlan] = []
     kept: dict[str, vi.IndexState] = {}
     for ns in graph:
-        state = verified.states.get(ns)
+        state = verified.states.get((ns, ""))
         if state is None:
             why = vi.SKIP_BUILDING
         else:

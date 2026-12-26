@@ -717,7 +717,9 @@ class _Store:
 def _warm_planes(store: _Store, model: Any = lambda: "model-1") -> dict[str, Any]:
     return {
         "documents": SimpleNamespace(
-            spec=SimpleNamespace(name="documents"), store=store, hooks=SimpleNamespace(model=model)
+            spec=SimpleNamespace(name="documents"),
+            store_of=lambda scope: store,
+            hooks=SimpleNamespace(model=model),
         )
     }
 
@@ -1529,3 +1531,12 @@ def test_a_serving_postgres_refuses_the_drill_before_the_restore(
     assert restore_drill._cmd_run(_run_args(path)) == 2
     assert restore_drill.LIVE_LEASES in capsys.readouterr().err
     assert not path.exists()
+
+
+def test_a_build_unit_of_one_scope_is_named_by_its_scope() -> None:
+    """A memory scope's graph is a build unit of its own, named apart from the other
+    scope's of the same namespace."""
+    unit = IndexState("o", "n", "hnsw", 0, 0, False, "ready", 0, {}, {}, scope="private")
+    assert restore_drill.scope_id("memory", unit) == "memory/private:o/n"
+    whole = IndexState("o", "n", "hnsw", 0, 0, False, "ready", 0, {}, {})
+    assert restore_drill.scope_id("documents", whole) == "documents:o/n"

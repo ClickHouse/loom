@@ -29,6 +29,13 @@ writer, so no writer overwrites another's fact:
   purge deleted, answered by the first audit after its `due_at`, which its `detail`
   holds: automatic purges of a namespace share one rebuild a window.
 
+An index whose spec names scopes (`IndexSpec.scopes`: memory's `private` and `shared`,
+whose rows are partitions of their own) builds each scope apart, a build unit each: a
+scope reads its own `method/<class>/<scope>` row, else the namespace's `method` row,
+its own `build/<class>/<scope>` row, and the newer of the namespace's `reset` and its own
+`reset/<class>/<scope>` (`unit_slot`); `purge` and `purge_due` stay the namespace's.
+Every other index builds a namespace as one unit, under the bare slots.
+
 `written_at` is the row's version: the newest row of a slot wins. A reset takes the
 later of the clock of the ClickHouse replica that runs its insert and one millisecond
 after the slot's newest row, so the resets of a namespace order as they were written
@@ -48,7 +55,7 @@ import hashlib
 import json
 import math
 import re
-from collections.abc import Callable, Hashable, Iterable, Mapping
+from collections.abc import Callable, Collection, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, NamedTuple
@@ -75,8 +82,8 @@ class IndexSpec:
     worker: str
     # The table a build fills and verifies before `REPLACE PARTITION` moves its parts into
     # the index table, `loom.`-qualified, and the migration that creates it, or a later one
-    # that changes its columns, no earlier than `migration`: no build begins or moves on
-    # while a process below that migration is live.
+    # that changes its columns or `migration` itself, no earlier than `migration`: no build
+    # begins or moves on while a process below that migration is live.
     staging_table: str
     staging_migration: int
     # Whether the state is Postgres's under the Postgres authority (`pg_state`), in place
@@ -87,6 +94,10 @@ class IndexSpec:
     # before every live process ran it, is built again once (`BEGAN_UNSTAMPED`). 0: the
     # rows always carried it.
     stamped_migration: int = 0
+    # The scopes whose partitions the build fills apart, each a build unit under its own
+    # rows (`unit_slot`), and the class those rows name; () for one build per namespace.
+    scopes: tuple[str, ...] = ()
+    scope_class: str = ""
 
     @property
     def index_name(self) -> str:
@@ -114,6 +125,12 @@ SLOTS: Final = (METHOD, RESET, BUILD, PURGE, PURGE_DUE)
 # its statement: `<kind>`, `<kind>/<class>` or `<kind>/<class>/<scope>` (`methods.slot`),
 # where a scope is '' or an id of letters, digits and `_ . : -`, so no name ends a literal.
 _WRITABLE_SLOT: Final = re.compile(r"[a-z_]+(/[a-z_]+(/[A-Za-z0-9_.:-]{0,160})?)?")
+
+
+def unit_slot(spec: IndexSpec, kind: str, scope: str) -> str:
+    """The `kind` row (`METHOD`, `BUILD` or `RESET`) of a build unit: the bare slot of a
+    namespace's build, `<kind>/<class>/<scope>` of a scope's (`methods.slot`)."""
+    return f"{kind}/{spec.scope_class}/{scope}" if scope else kind
 
 
 def writable_slot(slot: str) -> str:
@@ -509,9 +526,10 @@ def room_bytes(build: str, detail: Mapping[str, Any]) -> int:
 
 
 class IndexState(NamedTuple):
-    """What the state table holds for one namespace, as the index build reads it: the
-    newest row of each slot, with every age computed by the state store from its own
-    clock. A slot with no row reads as its empty value."""
+    """What the state table holds for one build unit, a namespace or one scope of it
+    (`IndexSpec.scopes`), as the index build reads it: the newest row of each slot, with
+    every age computed by the state store from its own clock. A slot with no row reads
+    as its empty value."""
 
     org: str
     namespace: str
@@ -537,6 +555,8 @@ class IndexState(NamedTuple):
     # Milliseconds since that request's `due_at`, on the state store's clock: negative
     # while its window is open; None when it holds none that reads.
     purge_due_past_ms: int | None = None
+    # The scope the unit builds; '' for a namespace's build.
+    scope: str = ""
 
     def _since_start(self, age_ms: int | None) -> bool:
         started = self.ages_ms.get(STARTED_AT)
@@ -688,6 +708,7 @@ def index_state(row: Mapping[str, Any]) -> IndexState:
         purge_age_ms=_ms(row.get("purge_age_ms")),
         purge_due_age_ms=_ms(row.get("purge_due_age_ms")),
         purge_due_past_ms=_ms(row.get("purge_due_past_ms")),
+        scope=str(row.get("scope") or ""),
     )
 
 
@@ -800,36 +821,62 @@ def recall(hits: int, wanted: int) -> float:
     return hits / wanted if wanted else 1.0
 
 
-def indexed_namespaces(rows: Iterable[Mapping[str, Any]]) -> frozenset[str]:
-    """The namespaces whose `method` row says `hnsw`, from an org's state rows (the
-    newest row of each slot, as a `FINAL` read returns them)."""
-    return frozenset(
-        str(r["namespace"]) for r in rows if r.get("slot") == METHOD and r.get("value") == HNSW
-    )
+def unit_methods(
+    rows: Iterable[Mapping[str, Any]], spec: IndexSpec | None = None
+) -> dict[tuple[str, str], str]:
+    """The method each build unit, (namespace, scope), reads from an org's state rows
+    (the newest row of each slot, as a `FINAL` read returns them): a scope's own
+    `method` row unless it is empty, else the namespace's. With no spec, or one that
+    names no scope (`IndexSpec.scopes`), a namespace is one unit of scope ''."""
+    values = {
+        (str(r.get("namespace")), str(r.get("slot"))): str(r.get("value") or "") for r in rows
+    }
+    methods: dict[tuple[str, str], str] = {}
+    for ns in {ns for ns, _ in values}:
+        bare = values.get((ns, METHOD), "")
+        if spec is None or not spec.scopes:
+            methods[(ns, "")] = bare
+            continue
+        for scope in spec.scopes:
+            methods[(ns, scope)] = values.get((ns, unit_slot(spec, METHOD, scope)), "") or bare
+    return methods
 
 
-def build_targets(rows: Iterable[Mapping[str, Any]]) -> dict[str, tuple[str, int]]:
-    """The model and width a write copies into each namespace's index, from an org's
-    state rows: the namespaces whose `method` row says `hnsw` and whose `build` row names
-    a model and a width. A namespace with no such build row yet takes no index row: the
-    build's walk copies what was written before it."""
-    method: dict[str, str] = {}
-    built: dict[str, tuple[str, int]] = {}
-    for r in rows:
-        namespace, slot = str(r.get("namespace")), r.get("slot")
-        if slot == METHOD:
-            method[namespace] = str(r.get("value") or "")
-        elif slot == BUILD:
-            try:
-                detail = json.loads(r.get("detail") or "{}")
-            except ValueError:
-                continue
-            if not isinstance(detail, dict):
-                continue
-            model, width = detail.get("model"), detail.get("width")
-            if isinstance(model, str) and model and type(width) is int and width > 0:
-                built[namespace] = (model, width)
-    return {ns: target for ns, target in built.items() if method.get(ns) == HNSW}
+def indexed_namespaces(
+    rows: Iterable[Mapping[str, Any]], spec: IndexSpec | None = None
+) -> frozenset[str]:
+    """The namespaces with a build unit whose method is `hnsw` (`unit_methods`)."""
+    return frozenset(ns for (ns, _), method in unit_methods(rows, spec).items() if method == HNSW)
+
+
+def build_targets(
+    rows: Sequence[Mapping[str, Any]], spec: IndexSpec
+) -> dict[tuple[str, str], tuple[str, int]]:
+    """The model and width a write copies into each build unit's index, by (namespace,
+    scope), from an org's state rows: the units whose method is `hnsw`
+    (`unit_methods`) and whose `build` row names a model and a width. A unit with no
+    such build row yet takes no index row: the build's walk copies what was written
+    before it."""
+    details = {
+        (str(r.get("namespace")), str(r.get("slot"))): r.get("detail")
+        for r in rows
+        if str(r.get("slot")).startswith(BUILD)
+    }
+    targets: dict[tuple[str, str], tuple[str, int]] = {}
+    for (ns, scope), method in unit_methods(rows, spec).items():
+        raw = details.get((ns, unit_slot(spec, BUILD, scope)))
+        if method != HNSW or raw is None:
+            continue
+        try:
+            detail = json.loads(raw or "{}")
+        except ValueError:
+            continue
+        if not isinstance(detail, dict):
+            continue
+        model, width = detail.get("model"), detail.get("width")
+        if isinstance(model, str) and model and type(width) is int and width > 0:
+            targets[(ns, scope)] = (model, width)
+    return targets
 
 
 def graph_bytes(val: Any) -> int:
@@ -855,13 +902,15 @@ def slot_value(row: Mapping[str, Any]) -> str:
     return HELD if reason == CACHE_TOO_SMALL else value
 
 
-def keeps_old_graph(row: Mapping[str, Any]) -> bool:
-    """Whether a state row is a `build` row, not `ready`, of a build that keeps the graph
-    it replaces serving (`IndexState.serving_graph`): by the `keeps_old_graph` the read
-    selects (Postgres's) or else its `detail`'s (ClickHouse's). The detail of a row of
-    any other slot is never parsed."""
-    value = str(row.get("value") or "")
-    if row.get("slot") != BUILD or value in ("", READY):
+def keeps_old_graph(row: Mapping[str, Any], builds: Collection[str] = (BUILD,)) -> bool:
+    """Whether a state row is the `build` row of a build unit, one of the slots `builds`
+    (`state.unit_slots`: the namespace's, and each scope's of a spec with scopes), not
+    `ready`, of a build that keeps the graph it replaces serving
+    (`IndexState.serving_graph`): by the `keeps_old_graph` the read selects (Postgres's)
+    or else its `detail`'s (ClickHouse's). The detail of a row of any other slot is never
+    parsed."""
+    value, slot = str(row.get("value") or ""), str(row.get("slot") or "")
+    if slot not in builds or value in ("", READY):
         return False
     if "keeps_old_graph" in row:
         return bool(row["keeps_old_graph"])

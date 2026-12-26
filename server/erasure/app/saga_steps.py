@@ -42,6 +42,7 @@ from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors.index import methods, pg_state
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.domain import (
+    BUILD,
     CLUSTERING,
     DROP_DONE,
     DROP_PENDING,
@@ -2130,26 +2131,26 @@ async def drop_chunk_vectors_of_build(org: str, namespace: str) -> int:
 
 
 async def drop_vector_partitions_of_build(
-    org: str, namespace: str, table: str, keep: Collection[str]
+    org: str, namespace: str, table: str, keep: Collection[str], scope: str = ""
 ) -> int:
-    """The namespace's partitions of `table`, an index table or its staging table, but
-    those whose id `keep` names, for the index build: a staging table's rows it no
-    longer needs, and the index table's partitions that the staging table's parts do
-    not replace."""
+    """The namespace's partitions of `table`, an index table or its staging table, or
+    those of its `scope` alone for an index built per scope, but those whose id `keep`
+    names, for the index build: a staging table's rows it no longer needs, and the index
+    table's partitions that the staging table's parts do not replace."""
     return await index_vector_steps.drop_partitions_by_namespace(
-        org, namespace, table=table, keep=keep
+        org, namespace, table=table, keep=keep, scope=scope
     )
 
 
-async def delete_chunk_vector_build_row(org: str, namespace: str) -> None:
-    """The `build` row of a namespace that holds no `method` row: what an index build
-    left that wrote it after an erasure deleted the namespace's state."""
+async def delete_chunk_vector_build_row(org: str, namespace: str, slot: str = BUILD) -> None:
+    """The `build` row of a namespace that holds no `method` row, in `slot`: what an
+    index build left that wrote it after an erasure deleted the namespace's state."""
     from server.core import pg
 
     if pg.enabled():
-        await pg_state.delete_build_row(org, namespace)
+        await pg_state.delete_build_row(org, namespace, slot)
     else:
-        await ledger_steps.delete_index_build_row(org, namespace)
+        await ledger_steps.delete_index_build_row(org, namespace, slot=slot)
 
 
 async def drop_memory_vectors_of_build(org: str, namespace: str) -> int:
@@ -2161,9 +2162,12 @@ async def drop_memory_vectors_of_build(org: str, namespace: str) -> int:
     )
 
 
-async def delete_memory_vector_build_row(org: str, namespace: str) -> None:
-    """The memory index's `build` row of a namespace that holds no `method` row."""
-    await ledger_steps.delete_index_build_row(org, namespace, table=MEMORY_INDEX.state_table)
+async def delete_memory_vector_build_row(org: str, namespace: str, slot: str = BUILD) -> None:
+    """The memory index's `build` row in `slot`, a scope's (`unit_slot`) or the
+    namespace's, of a build unit that has no `method` row it reads."""
+    await ledger_steps.delete_index_build_row(
+        org, namespace, table=MEMORY_INDEX.state_table, slot=slot
+    )
 
 
 UserStep = tuple[str, Callable[[str, str], Awaitable[int]]]

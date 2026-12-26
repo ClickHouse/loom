@@ -564,7 +564,7 @@ def test_the_ready_graphs_are_the_ready_indexes_of_every_namespace(tmp_path: Pat
         ch.run(_METHOD_ROW, org=org, ns=ns, value="hnsw", at=0)
         ch.run(_GRAPH_ROW, org=org, ns=ns, value=value, detail=json.dumps(detail))
 
-    def graphs() -> dict[tuple[str, str, str], int]:
+    def graphs() -> dict[tuple[str, str, str, str], int]:
         states = [vi.index_state(r) for r in ch.run(S.build_states)]
         return budget.ready_graphs(DOCUMENT_INDEX, states)
 
@@ -579,9 +579,9 @@ def test_the_ready_graphs_are_the_ready_indexes_of_every_namespace(tmp_path: Pat
     ch.run(_METHOD_ROW, org="o", ns="off", value="brute_force", at=1)
     table = DOCUMENT_INDEX.index_table
     assert graphs() == {
-        (table, "o", "mine"): 1,
-        (table, "p", "mine"): 100,
-        (table, "o", "catching-up"): 1000,
+        (table, "o", "mine", ""): 1,
+        (table, "p", "mine", ""): 100,
+        (table, "o", "catching-up", ""): 1000,
     }
 
 
@@ -605,7 +605,7 @@ def test_a_graph_a_build_keeps_serving_is_read_and_counted_in_place_of_its_own(
 
     def room() -> dict[str, int]:
         states = [vi.index_state(r) for r in ch.run(S.build_states)]
-        return {ns: n for (_, _, ns), n in budget.ready_graphs(DOCUMENT_INDEX, states).items()}
+        return {ns: n for (_, _, ns, _), n in budget.ready_graphs(DOCUMENT_INDEX, states).items()}
 
     index("serving", vi.BUILDING, serving)
     index("held", vi.HELD, {**serving, vi.GRAPH: {**graph, vi.GRAPH_BYTES: 40}})
@@ -985,7 +985,7 @@ def test_only_the_memory_index_reads_the_build_targets() -> None:
         ("server/memory/store/vector_index.py", "index_targets", "MEMORY_INDEX"),
     }
     index_targets = (ROOT / STORE).read_text().split("async def index_targets(")[1]
-    assert "build_targets(state.rows)" in index_targets.split("\nasync def ")[0]
+    assert "build_targets(state.rows, spec)" in index_targets.split("\nasync def ")[0]
 
 
 def test_a_search_reads_no_namespace_that_holds_only_postings_rows() -> None:
@@ -996,8 +996,8 @@ def test_a_search_reads_no_namespace_that_holds_only_postings_rows() -> None:
         {"org": "o", "namespace": "a", "method": vi.HNSW, "build": vi.READY, "build_detail": "{}"}
     )
     empty = [vi.index_state({"org": "o", "namespace": ns}) for ns in ("p", "q")]
-    without = index_state.Verified({"a": ready}, 0, 0.0)
-    padded = index_state.Verified({s.namespace: s for s in [ready, *empty]}, 0, 0.0)
+    without = index_state.Verified({("a", ""): ready}, 0, 0.0)
+    padded = index_state.Verified({(s.namespace, s.scope): s for s in [ready, *empty]}, 0, 0.0)
     for ns in ("a", "p", "q", "z"):
         assert padded.indexed(ns) == without.indexed(ns) == (ns == "a")
     assert padded.refusal("a", model="m", width=4) == without.refusal("a", model="m", width=4)

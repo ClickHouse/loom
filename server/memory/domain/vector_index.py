@@ -8,7 +8,10 @@ holds a row for every version that met the row predicate when it was written or
 filled, and for each one whose key vector has the build's width a second row of that
 vector (`leg` 'key'), so a row's 7-tuple (scope, agent, user_id, session_id,
 memory_key, version, leg) names one row, and the index needs no `FINAL`. Key rows are
-written once every live process runs `KEY_LEG_MIGRATION`, the index's migration.
+written once every live process runs `KEY_LEG_MIGRATION`. Each scope of a namespace is a
+build unit (`MEMORY_INDEX.scopes`): its partitions are built, verified, turned off and
+dropped apart under its own `build` row, and served by its own `method` row or else the
+namespace's.
 
 Pure: no I/O.
 """
@@ -18,7 +21,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import Any, Final, Literal
 
-from server.core.vectors.index.classes import VectorClass
+from server.core.vectors.index.classes import MEMORY_SCOPES, VectorClass
 from server.core.vectors.index.domain import IndexSpec, IndexState
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
@@ -26,22 +29,31 @@ from server.memory.domain.temporal_sql import served_statuses
 
 # The migration that adds `leg` to the index table and its staging table. No write sends a
 # key row until every live process runs it, since a build of the release before counts a
-# key row as a second row of its key. It is the index's migration too: a process below it
-# writes memories with no key row, so no build begins or vouches for an index while one is
-# live, a search reads no index vouched for before one's last beat, and the first pass
+# key row as a second row of its key. The index's migration is no earlier: a process below
+# it writes memories with no key row, so no build begins or vouches for an index while one
+# is live, a search reads no index vouched for before one's last beat, and the first pass
 # after it builds such an index again with both legs. A build's fill therefore always
-# copies both legs. It is the staging table's gate as well, which it changes: a gate is no
-# earlier than the index's (`instances.read_below_both`).
+# copies both legs.
 # tests/unit/test_memory_vector_legs.py ties it to the file.
 KEY_LEG_MIGRATION: Final = 450
+# The migration from which each scope of a namespace is a build unit of its own, with its
+# own `build` row and partitions (`IndexSpec.scopes`). A process below it builds the
+# namespace whole under the namespace's `build` row, which this build does not read, so it
+# is the index's migration and its staging gate: no scope's build begins, moves on, is
+# turned off or swept while one is live, and the first pass after it builds each scope's
+# graph from its own rows. A set of `hnsw` for one scope waits for it too.
+# tests/unit/test_schema_baseline.py ties it to the file.
+SCOPE_BUILD_MIGRATION: Final = 454
 
 MEMORY_INDEX: Final = IndexSpec(
     index_table="loom.memory_vectors",
     state_table="loom.memory_vector_state",
-    migration=KEY_LEG_MIGRATION,
+    migration=SCOPE_BUILD_MIGRATION,
     worker="memory_vector_index",
     staging_table="loom.memory_vectors_staging",
-    staging_migration=KEY_LEG_MIGRATION,  # tests/unit/test_vector_staging_structure.py
+    staging_migration=SCOPE_BUILD_MIGRATION,  # tests/unit/test_vector_staging_structure.py
+    scopes=MEMORY_SCOPES,
+    scope_class="memory",
 )
 
 # Every index of the deployment. Their graphs share ClickHouse's vector index cache, so
@@ -147,17 +159,17 @@ def servable(row: Mapping[str, Any]) -> bool:
 def index_rows(
     rows: Iterable[Mapping[str, Any]],
     *,
-    targets: Mapping[str, tuple[str, int]],
+    targets: Mapping[tuple[str, str], tuple[str, int]],
     key_leg: bool,
 ) -> list[dict[str, Any]]:
     """The index rows of an embedding batch: a value row for every row that meets the
-    row predicate, of a namespace in `targets` whose vector is of the model and the width
-    that namespace's build names, and with `key_leg` a key row beside it when its key
-    vector has that width too. A stub (no vector yet) has width 0 and gets none; a row
-    with no key vector has key width 0 and gets no key row."""
+    row predicate, of a build unit in `targets`, (namespace, scope), whose vector is of
+    the model and the width that unit's build names, and with `key_leg` a key row beside
+    it when its key vector has that width too. A stub (no vector yet) has width 0 and
+    gets none; a row with no key vector has key width 0 and gets no key row."""
     out = []
     for r in rows:
-        target = targets.get(str(r["namespace"]))
+        target = targets.get((str(r["namespace"]), str(r["scope"])))
         if target is None or not servable(r):
             continue
         model, width = target

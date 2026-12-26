@@ -2077,8 +2077,10 @@ differs is below. Memory search reads it for a scope whose method is `hnsw`
 ([vector methods of memory scopes](memory-architecture.md#vector-methods-of-memory-scopes)).
 
 **One partition per `(org, namespace, embedding_model, scope)`.** A search reads either a
-namespace's own rows or its shared rows, so each scope has its own graph. One build
-of the namespace fills both, under the namespace's `build` row. A row is the 7-tuple
+namespace's own rows or its shared rows, so each scope has its own graph, and each scope
+is a build unit of its own (`MEMORY_INDEX.scopes`): its build fills, checks, moves in,
+turns off and drops its partitions alone, under its own `build/memory/<scope>` row
+([memory scopes](vector-index-methods.md#memory-scopes)). A row is the 7-tuple
 `(scope, agent, user_id, session_id, memory_key, version, leg)`, its `created_at` and a
 copy of a vector: the version's value vector (`leg` `value`), or its key vector (`key`).
 Every version is its own row, so the table needs no `FINAL`.
@@ -2095,8 +2097,9 @@ rows would, clamped to `LOOM_VECTOR_INDEX_CANDIDATE_CEILING`, and a statement of
 rows than half the ceiling, which a read of half key rows could not fill, is scanned
 (`page_size`: a pool above 125 at the defaults). Writes send key rows once every live
 process runs migration 450 (`instances.fleet_at_cached`,
-[rolling upgrades](rolling-upgrades.md)), which is also the index's migration: no build
-begins while a process below it is live, so a build's walk always copies both legs. The
+[rolling upgrades](rolling-upgrades.md)). The index's migration is no earlier (it is 454,
+from which each scope builds apart): no build begins while a process below it is live,
+so a build's walk always copies both legs. The
 recall check samples both legs, at least ten rows of each the staging table holds,
 scores each one against the exact scan of its own source column, and passes a graph
 only when each leg reaches the floor; the `build` row keeps each leg's recall under
@@ -2104,7 +2107,7 @@ only when each leg reaches the floor; the `build` row keeps each leg's recall un
 
 **The row predicate.** A row goes in for a `memory_embeddings` version that has no
 tombstone, a status an unfiltered search serves, a type it reads, and the model and the
-width the namespace's `build` row names. A stub (no vector yet) gets none, and a version
+width its scope's `build` row names. A stub (no vector yet) gets none, and a version
 with no key vector of that width gets no key row. The index
 rows of a batch are inserted before the batch itself, in blocks of at most 100
 partitions, at the three statements that insert search documents, from the state of
@@ -2161,10 +2164,10 @@ copy follows each (`tests/unit/test_memory_vector_delete_sites.py`):
 A tombstone keeps the row's version and its vector in `memory_embeddings`, so it needs
 no change in the index: the audit counts the copy dead.
 
-**Which namespaces get an index.** A namespace whose `method` row says `hnsw`, which
-`knowledge.vector_search_set` writes while either memory scope's method is `hnsw`
-([memory scopes](vector-index-methods.md#memory-scopes)); the worker
-`memory_vector_index` writes no such row. Migration 450 writes `default` over each one
+**Which scopes get an index.** A scope whose own `method` row says `hnsw`, which
+`knowledge.vector_search_set` writes, or, with no row of its own, whose namespace's
+memory `method` row does ([memory scopes](vector-index-methods.md#memory-scopes)); the
+worker `memory_vector_index` writes no such row. Migration 450 writes `default` over each one
 written in the worker's name by a build of the memory index that chose its own
 namespaces ([upgrades](../operations/upgrades.md#memory-search-reads-its-graphs)). Its build takes a build slot and
 counts against the same memory budget as the document index's, since both index tables

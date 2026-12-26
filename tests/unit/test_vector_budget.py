@@ -210,7 +210,9 @@ def _held_bytes(graphs: dict[str, dict[tuple[str, str], int]], read: list[Any]) 
     """`state.graph_bytes_held` over `graphs`, the ready graphs' bytes by index table and
     (org, namespace), recording each read."""
 
-    async def graph_bytes_held(spec: Any, org: str, namespace: str, *, ch: Any = None) -> Any:
+    async def graph_bytes_held(
+        spec: Any, org: str, namespace: str, *, scope: str = "", ch: Any = None
+    ) -> Any:
         read.append((spec.index_table, org, namespace))
         rows = graphs.get(spec.index_table, {})
         return vi.HeldBytes(
@@ -444,6 +446,9 @@ def test_every_index_spec_is_counted_by_the_budget() -> None:
 
 def test_a_build_request_counts_against_its_classs_graph_table() -> None:
     build = budget.BuildRequest("acme", "docs", "documents", rows=10, dim=4)
-    assert build.graph == ("loom.chunk_vectors", "acme", "docs")
+    assert build.graph == ("loom.chunk_vectors", "acme", "docs", "")
+    # A memory scope's graph is a build unit of its own.
+    scoped = budget.BuildRequest("acme", "team", "memory", rows=10, dim=4, scope="private")
+    assert scoped.graph == ("loom.memory_vectors", "acme", "team", "private")
     with pytest.raises(ValueError, match="no graph table"):
         _ = budget.BuildRequest("acme", "docs", "code", rows=10, dim=4).graph

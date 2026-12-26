@@ -64,6 +64,8 @@ class World:
         self.written_7d = 0
         # The rows the memory namespace's graph would hold: a value and a key row a head.
         self.memory_rows = 0
+        # The memory scopes a dry run priced the graph of (`graph_rows`), in order.
+        self.priced: list[str] = []
         self.present: frozenset[str] | Exception = frozenset({"documents"})
         # The caller administers the namespace (None: a refusal that could not be
         # verified), and holds the platform admin role.
@@ -114,7 +116,7 @@ class World:
         )
         index_state._fleet[DOCUMENT_INDEX] = (now, 10**12)
         index_state._verified[(DOCUMENT_INDEX, ORG)] = index_state.Verified(
-            {NS: state}, 10**12, now
+            {(NS, ""): state}, 10**12, now
         )
         return state
 
@@ -209,7 +211,8 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
     async def fleet_at(ch: Any, migration: int) -> bool:
         return w.fleet and (w.fleet_runs is None or migration <= w.fleet_runs)
 
-    async def graph_rows(org: str, namespace: str) -> int:
+    async def graph_rows(org: str, namespace: str, scope: str) -> int:
+        w.priced.append(scope)
         return w.memory_rows
 
     async def index_ttl_days(table: str, scopes: Any) -> dict[tuple[str, str], int]:

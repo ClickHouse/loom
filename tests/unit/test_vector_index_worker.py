@@ -600,7 +600,8 @@ def _install(monkeypatch: pytest.MonkeyPatch, client: _CH) -> _CH:
     monkeypatch.setattr(engine, "get_client", lambda: client)
     monkeypatch.setattr(build, "get_embedder", lambda: _Embedder())
 
-    async def delete_build_row(org: str, namespace: str) -> None:
+    async def delete_build_row(org: str, namespace: str, slot: str) -> None:
+        assert slot == vi.BUILD  # the document index builds each namespace whole
         client.calls.append(("delete", "build row", {"org": org, "ns": namespace}, {}))
         client.rows.pop((org, namespace), None)
 
@@ -4118,33 +4119,40 @@ async def test_a_build_drops_either_index_table_inside_its_journal_path(
 
 
 @pytest.mark.parametrize(
-    "plane", [build.DOCUMENTS, memory_build.MEMORY], ids=lambda p: p.spec.state_table
+    ("plane", "scope", "slot"),
+    [(build.DOCUMENTS, "", "build"), (memory_build.MEMORY, "private", "build/memory/private")],
+    ids=["documents", "memory-scope"],
 )
 async def test_a_sweep_deletes_a_build_row_with_no_method_inside_the_builds_journal_path(
-    monkeypatch: pytest.MonkeyPatch, census_guard: Callable[[Any], None], plane: engine.Plane
+    monkeypatch: pytest.MonkeyPatch,
+    census_guard: Callable[[Any], None],
+    plane: engine.Plane,
+    scope: str,
+    slot: str,
 ) -> None:
-    """A `build` row with no `method` row beside it, which a build wrote behind an
-    erasure of the namespace's state, is deleted by the sweep with the erasure step's own
-    statement while the guard refuses a delete outside a journal path that holds the
-    state table. Fails when the delete runs outside the build's path: the sweep raises,
-    and a server counts a governance bypass."""
+    """A build unit's `build` row with no `method` row it reads, which a build wrote
+    behind an erasure of the namespace's state, is deleted by the sweep with the erasure
+    step's own statement, by its slot (a memory scope's own), while the guard refuses a
+    delete outside a journal path that holds the state table. Fails when the delete runs
+    outside the build's path: the sweep raises, and a server counts a governance
+    bypass."""
     sent = RecordingCH()
     sent.on("NOT IN (SELECT org, namespace FROM loom.", [])  # no orphan partitions
     sent.on(f"FROM {plane.spec.staging_table} GROUP BY", [])  # no staging rows
     sent.on("system.mutations", [{"is_done": 1}])
     sent.install(monkeypatch)
     census_guard(sent)
-    left = vi.IndexState(ORG, NS, "", 0, 0, False, vi.BUILDING, 0, {}, {})
+    left = vi.IndexState(ORG, NS, "", 0, 0, False, vi.BUILDING, 0, {}, {}, scope=scope)
 
     assert await engine.sweep(plane, [left]) == 1
 
     [delete] = sent.statements("DELETE FROM", kind="execute")
     assert f"DELETE FROM {plane.spec.state_table}" in delete.sql
-    assert "slot = 'build'" in delete.sql
+    assert "slot = {slot:String}" in delete.sql and delete.params["slot"] == slot
     assert governance_journal.bypasses() == []
     # Outside the sweep the guard refuses the same step's delete.
     with pytest.raises(GovernanceBypass, match=plane.spec.state_table):
-        await plane.hooks.delete_build_row(ORG, NS)
+        await plane.hooks.delete_build_row(ORG, NS, slot)
 
 
 # -- the warm-ups: every replica loads a ready index's graphs before searches read it --

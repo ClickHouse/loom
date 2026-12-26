@@ -1357,15 +1357,17 @@ async def delete_index_build_row(
     namespace: str,
     *,
     table: str = "loom.chunk_vector_state",
+    slot: str = "build",
     ch: _CHClient | None = None,
 ) -> None:
-    """The namespace's `build` row alone in `table` (a status word, counters and a
-    cursor that is a copy of a source key). The slot is in the predicate, so a `method`
-    or a `reset` row written while the delete runs stays."""
+    """The namespace's `build` row alone in `table`, in `slot`: the namespace's, or a
+    scope's of an index built per scope (a status word, counters and a cursor that is a
+    copy of a source key). The slot is in the predicate, so a `method` or a `reset` row
+    written while the delete runs stays."""
     await erasure_mutations.run_lightweight_delete(
         table,
-        where="org = {org:String} AND namespace = {ns:String} AND slot = 'build'",
-        params={"org": org, "ns": namespace},
+        where="org = {org:String} AND namespace = {ns:String} AND slot = {slot:String}",
+        params={"org": org, "ns": namespace, "slot": slot},
         ch=ch,
     )
 

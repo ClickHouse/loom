@@ -18,6 +18,7 @@ no file.
 
 from __future__ import annotations
 
+import itertools
 import json
 from pathlib import Path
 from typing import get_args
@@ -408,10 +409,10 @@ async def test_each_memory_scope_reads_its_own_row_beside_the_namespace_row(
     rows: dict[tuple[str, str], str],
 ) -> None:
     """A memory scope's own row wins over the namespace-wide row, which a scope without
-    one reads and a stored `default` does not; a memory scope's graph is ready when the
-    namespace's build is, whose one graph holds both scopes' partitions."""
+    one reads and a stored `default` does not; a memory scope's graph is ready when its
+    own build is, of its partitions alone, whatever the namespace-wide `build` row says."""
     rows.update({(NS, "method"): "exact", (NS, "method/memory/private"): vi.HNSW})
-    rows[(NS, "build")] = vi.READY
+    rows.update({(NS, "build"): vi.FAILED, (NS, "build/memory/private"): vi.READY})
     private = await _method("memory", "private")
     assert (private.configured, private.serving, private.source, private.table) == (
         "hnsw",
@@ -425,7 +426,7 @@ async def test_each_memory_scope_reads_its_own_row_beside_the_namespace_row(
     shared = await _method("memory", "shared")
     assert (shared.configured, shared.source) == ("codes_first", "default")
 
-    rows.update({(NS, "build"): vi.BUILDING, (NS, "build/memory/private"): vi.READY})
+    rows.update({(NS, "build"): vi.READY, (NS, "build/memory/private"): vi.BUILDING})
     building = await _method("memory", "private")
     assert (building.serving, building.phase, building.reason) == (
         "codes_first",
@@ -435,29 +436,26 @@ async def test_each_memory_scope_reads_its_own_row_beside_the_namespace_row(
 
 
 @pytest.mark.parametrize(
-    ("private", "shared", "chunks"),
-    [
-        ("exact", "exact", "exact"),
-        ("exact", "codes_first", "codes_first"),
-        ("codes_first", "hnsw", "hnsw"),
-        ("hnsw", "exact", "hnsw"),
-        ("ivf", "codes_first", "ivf"),
-        ("hnsw", "ivf", "hnsw"),
-    ],
+    ("first", "second"), list(itertools.combinations_with_replacement(classes.CHUNKS_ORDER, 2))
 )
 def test_chunks_take_the_first_method_either_memory_scope_names(
-    private: classes.Method, shared: classes.Method, chunks: classes.Method
+    first: classes.Method, second: classes.Method
 ) -> None:
-    assert classes.chunks_method(private, shared) == chunks
-    assert classes.chunks_method(shared, private) == chunks
+    """Every pair of methods, each scope naming either: the one `CHUNKS_ORDER` lists
+    first, a graph before clusters before the codes before the full-precision scan."""
+    assert classes.CHUNKS_ORDER == ("hnsw", "ivf", "codes_first", "exact")
+    assert classes.chunks_method(first, second) == first
+    assert classes.chunks_method(second, first) == first
 
 
 async def test_the_chunks_scope_follows_the_memory_scopes(
     rows: dict[tuple[str, str], str],
 ) -> None:
     """The chunks scope is configured with what the memory scopes name, from the source of
-    the one that names it, and serves its table's scan: a graph either scope names is
-    no graph of the chunks, which `method_not_served` says."""
+    the one that names it, and always serves its table's scan, whose codes the leg reads
+    first where the table has them: a graph either scope names is no graph of the
+    chunks, and an `exact` the leg does not read either, which `method_not_served`
+    says."""
     chunks = await _method("memory", "chunks")
     assert (chunks.configured, chunks.serving, chunks.source, chunks.reason) == (
         "codes_first",
@@ -480,7 +478,12 @@ async def test_the_chunks_scope_follows_the_memory_scopes(
     )
     rows.update({(NS, "method/memory/shared"): "exact", (NS, "method"): "exact"})
     chunks = await _method("memory", "chunks")
-    assert (chunks.configured, chunks.serving, chunks.source) == ("exact", "exact", "override")
+    assert (chunks.configured, chunks.serving, chunks.source, chunks.reason) == (
+        "exact",
+        "codes_first",
+        "override",
+        "method_not_served",
+    )
 
     codes_state.set_coded(set())
     rows.pop((NS, "method"))

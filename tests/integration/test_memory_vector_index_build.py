@@ -16,7 +16,8 @@ the documents and keeps their copies, a worker's own `hnsw` row left on a graph 
 admin's turned back, and a statement ClickHouse refuses.
 
 The method row is written with the selection's own writer and the documents straight
-into `loom.memory_embeddings`. Each test drives its own namespace's turns, so no other
+into `loom.memory_embeddings`, all of the `private` scope, whose build unit each test
+drives (`MEMORY_INDEX.scopes`). Each test drives its own namespace's turns, so no other
 namespace of the ClickHouse is read or dropped.
 """
 
@@ -53,6 +54,8 @@ pytestmark = pytest.mark.oldest_clickhouse
 
 MODEL = "mem-idx-model"
 KEYS = 3000
+# The scope of every row the tests write, and so the build unit they drive.
+SCOPE = "private"
 MIGRATIONS = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
 
 # `n` keys from the `first`th at `version`, half of them the user u-1's and half u-2's, their vectors
@@ -130,7 +133,7 @@ class _Namespace:
         return [tuple(r.values()) for r in found]
 
     async def state(self) -> vi.IndexState:
-        return await index_state.build_state(MEMORY_INDEX, self.org, self.ns)
+        return await index_state.build_state(MEMORY_INDEX, self.org, self.ns, SCOPE)
 
     async def turn(self) -> str:
         below_age_ms, below_live, staging_live = await instances.read_below_both(
@@ -176,6 +179,7 @@ class _Namespace:
             vi.READY,
             detail=json.dumps({**state.detail, vi.AUDITED_AT: old, vi.FILL_STARTED_AT: old}),
             actor="test",
+            scope=SCOPE,
         )
 
 
@@ -297,7 +301,7 @@ async def test_a_method_row_in_the_workers_name_goes_back_to_the_default_and_is_
     await get_client().execute(f"{step} AND org = {{org:String}}", {"org": ns.org})
     index_state.forget(MEMORY_INDEX, ns.org)
     assert (await ns.state()).method == vi.DEFAULT
-    admin = await index_state.build_state(MEMORY_INDEX, ns.org, "chosen-by-admin")
+    admin = await index_state.build_state(MEMORY_INDEX, ns.org, "chosen-by-admin", SCOPE)
     assert admin.method == vi.HNSW
     assert await engine.turn_off(MEMORY, await ns.state()) == vi.OFF
     assert await ns.rows(_INDEX_ROWS) == []

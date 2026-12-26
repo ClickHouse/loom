@@ -208,7 +208,9 @@ async def test_a_graph_serves_the_scans_page_live_versions_and_no_past_time_read
     model = scanned[(QUERIED[0], False)]["embedding_model"]
     async with _in_process.stores():
         await _vector_index.set_method(ns.org, ns.ns, spec=MEMORY_INDEX)
-        state = await _vector_index.build_until_ready(ns.org, ns.ns, model=model, plane=MEMORY)
+        state = await _vector_index.build_until_ready(
+            ns.org, ns.ns, model=model, plane=MEMORY, scope="private"
+        )
     assert state.detail["rows"] == 2 * KEYS, state.detail  # a value row and a key row each
     legs = state.detail[vi.RECALL_LEGS]
     assert set(legs) == {"value", "key"}, state.detail
@@ -285,11 +287,10 @@ async def _slots(ns: _Memories) -> dict[str, str]:
 async def test_the_private_and_shared_scopes_take_a_method_each(
     control_plane_url: str, mint_test_token: Any
 ) -> None:
-    """`hnsw` on the private scope builds the namespace's graph, which private searches
-    read once it is ready, while the shared scope's `exact` keeps shared searches on the
-    scan; the status lists both scopes and the chunks, which follow them and take no set.
-    Moving the private scope off `hnsw` writes the namespace-wide row back to
-    `default`."""
+    """`hnsw` on the private scope builds that scope's graph under its own rows, which
+    private searches read once it is ready, while the shared scope's `exact` keeps shared
+    searches on the scan; the status lists both scopes and the chunks, which follow them
+    and take no set. Moving the private scope off `hnsw` writes its own row alone."""
     org, name = unique_org("mem-scopes"), "mem-scopes"
     token = mint_test_token(
         org=org, namespaces=["*"], roles=["admin", "writer"], subject="mem-scopes@loom.test"
@@ -328,9 +329,13 @@ async def test_the_private_and_shared_scopes_take_a_method_each(
             r = await _vector_set(ns, method=method, scope=scope)
             assert r.status_code == 200 and r.json()["changed"] is True, r.text[:300]
             answer = r.json()
+        # Each set writes its own scope's rows alone: the private scope's reset and queued
+        # build before its method row, and no namespace-wide row.
         slots = await _slots(ns)
-        assert slots["method/memory/private"] == slots[vi.METHOD] == vi.HNSW, slots
-        assert (slots["method/memory/shared"], slots[vi.BUILD]) == ("exact", vi.QUEUED), slots
+        assert slots["method/memory/private"] == vi.HNSW, slots
+        assert slots["build/memory/private"] == vi.QUEUED, slots
+        assert slots["method/memory/shared"] == "exact", slots
+        assert not {vi.METHOD, vi.BUILD, "build/memory/shared"} & set(slots), slots
 
         # The set's answer reads the state its write left.
         scopes = _scopes(answer)
@@ -346,7 +351,9 @@ async def test_the_private_and_shared_scopes_take_a_method_each(
 
         model = (await ns.search(_text(QUERIED[0])))["embedding_model"]
         async with _in_process.stores():
-            await _vector_index.build_until_ready(ns.org, ns.ns, model=model, plane=MEMORY)
+            await _vector_index.build_until_ready(
+                ns.org, ns.ns, model=model, plane=MEMORY, scope="private"
+            )
 
         async def served() -> bool:
             return _methods(await ns.search(_text(QUERIED[0]))) == ["hnsw"]
@@ -373,8 +380,8 @@ async def test_the_private_and_shared_scopes_take_a_method_each(
         r = await _vector_set(ns, method="codes_first", scope="private")
         assert r.status_code == 200 and r.json()["changed"] is True, r.text[:300]
         slots = await _slots(ns)
-        assert (slots["method/memory/private"], slots[vi.METHOD]) == ("codes_first", vi.DEFAULT)
-        assert slots["method/memory/shared"] == "exact", slots
+        assert slots["method/memory/private"] == "codes_first", slots
+        assert slots["method/memory/shared"] == "exact" and vi.METHOD not in slots, slots
 
 
 @pytest.fixture
@@ -415,7 +422,9 @@ async def test_a_graph_of_more_rows_than_a_read_asks_for_serves_the_scans_page(
     model = scanned[queried[0]]["embedding_model"]
     async with _in_process.stores():
         await _vector_index.set_method(ns.org, ns.ns, spec=MEMORY_INDEX)
-        state = await _vector_index.build_until_ready(ns.org, ns.ns, model=model, plane=MEMORY)
+        state = await _vector_index.build_until_ready(
+            ns.org, ns.ns, model=model, plane=MEMORY, scope="private"
+        )
     # A value row and a key row each: six times the candidates a read asks for.
     assert state.detail["rows"] == 2 * LARGE, state.detail
 

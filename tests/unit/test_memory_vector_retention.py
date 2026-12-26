@@ -120,7 +120,7 @@ def test_a_part_the_build_moves_in_keeps_the_ttl_it_was_written_under(tmp_path: 
     ttl = [alters["loom.memory_vectors"], alters[_STAGING]]
     tables = [ddl("memory_vectors"), ddl("memory_vectors_staging")]
     run(["SET enable_quantized_codec = 1", *tables, *ttl, _ROW], "SELECT 1", path=tmp_path)
-    scope = {"org": "o", "ns": "n", "model": "m"}
+    scope = {"org": "o", "ns": "n", "model": "m", "scope": "private"}
     (pid,) = run([], repo.PARTITION_IDS_STAGING, scope, path=tmp_path)
     run([], staging.replace_sql(MEMORY_INDEX), {"pid": pid["partition_id"]}, path=tmp_path)
 

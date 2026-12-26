@@ -2019,9 +2019,9 @@ phrases) and a pass merged into its answer (the quality recipe's retry) search t
 namespaces and record nothing. A scope whose `hnsw` is the
 class default, with no method row, has no graph and is ranked by the scan with no
 reason. A namespace admin sets each scope's row with `knowledge.vector_search_set`,
-`vector_class` `memory` and `scope` `private` or `shared`. `hnsw` on either queues the
-namespace's build, whose one graph holds both scopes' partitions, and a scope whose
-method is another reads none of it ([memory
+`vector_class` `memory` and `scope` `private` or `shared`. `hnsw` on a scope queues
+that scope's build, of its own partitions of the graph table under its own `build` row,
+and a scope whose method is another holds no graph ([memory
 scopes](vector-index-methods.md#memory-scopes)). A search at a past record time runs its
 own statement over the versions held then and reads no graph: coverage names that leg as
 the scan, with `version_resolved` for a scope whose graph would serve a search with no
