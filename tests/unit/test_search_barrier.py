@@ -20,11 +20,13 @@ from server.core import pg, unconfirmed
 from server.core.ch import query_settings, sequential_reads_active
 from server.memory.api.models_crud import MemoryListInput
 from server.memory.api.models_lifecycle import MemoryDefinitionsDisputesInput
+from server.memory.api.models_profile import ProfileStructuredInput
 from server.memory.app import (
     blacklist_sweep,
     definition_disputes,
     namespace_rollback,
     past_time,
+    profile_schema,
     query,
 )
 from server.memory.app.search import pg_validation
@@ -156,6 +158,12 @@ _CALLERS = [
             MemoryDefinitionsDisputesInput(org="o", namespace="n")
         ),
         id="definitions.disputes",
+    ),
+    pytest.param(
+        lambda: profile_schema.handle_profile_structured(
+            ProfileStructuredInput(org="o", namespace="n", agent="a", user_id="u")
+        ),
+        id="profile.structured",
     ),
     pytest.param(
         lambda: namespace_rollback.wait_published("o", "n", documents=True), id="rollback"

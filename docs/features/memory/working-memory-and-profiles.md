@@ -267,7 +267,8 @@ async with Agent(org="acme", namespace="support", agent="chat") as bot:
   deletion (fewer sources than the profile counted) skips the cooldown and is rebuilt once
   the namespace is next scanned, at most `LOOM_STRUCTURED_PROFILE_SCAN_MAX_AGE_SECONDS`
   (600) later while passes have budget left; `profile.structured` reports it `stale` at
-  once. Other changes are rebuilt after `LOOM_STRUCTURED_PROFILE_COOLDOWN_SECONDS` (600).
+  once (under [Postgres](../../architecture/storage-authority.md), the read waits for the
+  namespace's earlier writes to reach ClickHouse, else answers 503 `PROJECTION_BEHIND`). Other changes are rebuilt after `LOOM_STRUCTURED_PROFILE_COOLDOWN_SECONDS` (600).
   A build short of a fact it should have read (one of the facts it counted, up to the
   memory limit, was not served: a ClickHouse replica behind the one its sources were
   counted on, or, under Postgres, a change the authority holds to that fact had not
