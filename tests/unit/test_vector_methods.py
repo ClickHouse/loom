@@ -82,10 +82,11 @@ def test_other_scopes_and_classes_are_qualified() -> None:
     assert methods.slot("method", "documents", "feature/x") == "method/documents/feature/x"
     assert methods.slot("table", "documents") == "table/documents"
     # The slot of the graph table an index is placed in is another than the copy's band
-    # row, `table/<class>`, and the lower module spells it as this one does.
+    # row, `table/<class>`, and no scope's slot of any kind.
     assert DOCUMENT_INDEX.graph_slot == "graph/documents" != methods.TABLE_SLOT
     for cls in classes.VECTOR_CLASSES:
-        assert vi.graph_slot(cls) == methods.slot("graph", cls, "a")
+        assert vi.graph_slot(cls) == f"graph/{cls}"
+        assert all(vi.graph_slot(cls) != methods.slot(k, cls) for k in get_args(methods.SlotKind))
     assert methods.slot("copy", "memory", "private") == "copy/memory"
 
 

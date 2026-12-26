@@ -55,7 +55,8 @@ loaded is in phase `warming`; a host name is deployment data, so only a platform
 reads it, and anyone else the replica's place in host-name order. It names the index
 table the graph is in (`table`), and to a platform admin that table's active parts
 against the part budget (`part_budget`), or for a namespace not placed yet those of the
-table it would take. A graph or clusters
+table it would take. A move off the graph names the table of the graph it keeps serving
+until that graph stops serving. A graph or clusters
 that follow the class default are no build's, and say so: the class's scan serving,
 phase `queued`, reason `default_not_built`, and no build time, verification, recall or
 clusters. A whole-namespace scope the upgrade kept on its scan (source `upgrade`,
@@ -184,7 +185,7 @@ async def _admin(org: str, namespace: str) -> bool:
 def _graph_table(cls: VectorClass) -> str:
     """The class's graph table, which the budget names a graph by; '' for a class
     with none."""
-    graphs = CLASS_TABLES[cls][0].graph
+    graphs = classes.graph_tables(cls)
     return graphs[0] if graphs else ""
 
 
@@ -648,6 +649,10 @@ async def _scope(
             fields.update(await _graph(org, namespace, docs, state, reads))
         if checking:
             fields.update(_move_check(docs.index))
+            if docs.index.serving_graph() is not None:
+                # The graph the move keeps serving, in the table its slot names.
+                table = DOCUMENT_INDEX.table_of(docs.index.placed)
+                fields["table"] = table.removeprefix("loom.")
         facts = fields.pop("detail_facts", {})
     serving = fields.pop("serving", state.serving)
     phase = fields.pop("phase", state.phase)

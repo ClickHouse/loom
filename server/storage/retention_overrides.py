@@ -56,15 +56,12 @@ from server.core.ch_names import split_table
 from server.core.ch_params import FIELD_BYTES
 from server.core.retention_stamps import FOREVER_DAYS
 from server.core.ttl_cache import TtlCache
-from server.core.vectors.index.classes import CLASS_TABLES
+from server.core.vectors.index.classes import graph_tables
 from server.settings import settings
 from server.storage import retention_state
 from server.storage.retention_state import RETENTION, WARM, Hold
 
 log = logging.getLogger(__name__)
-
-# The document vector index's graph tables: a namespace's index is in one of them.
-_DOCUMENT_GRAPHS = tuple(t for entry in CLASS_TABLES["documents"] for t in entry.graph)
 
 
 @dataclass(frozen=True)
@@ -172,7 +169,7 @@ TARGETS: tuple[RetentionTarget, ...] = (
     # the chunk's `created_at`, the same window and namespace overrides, no warm tier.
     *(
         RetentionTarget(table, "created_at", lambda s: s.retention_chunks_days, lambda s: 0)
-        for table in _DOCUMENT_GRAPHS
+        for table in graph_tables("documents")
     ),
     RetentionTarget(
         "loom.chunk_vectors_staging",
@@ -224,7 +221,7 @@ _NO_WARM_TIER = (
     "loom.memory_vectors",
     "loom.memory_vectors_staging",
     "loom.chunk_ivf",
-    *_DOCUMENT_GRAPHS,
+    *graph_tables("documents"),
     "loom.chunk_vectors_staging",
 )
 
@@ -244,7 +241,7 @@ _PG_HELD = (
 _CHUNK_TABLES = (
     "loom.chunks",
     "loom.chunk_ivf",
-    *_DOCUMENT_GRAPHS,
+    *graph_tables("documents"),
     "loom.chunk_vectors_staging",
 )
 

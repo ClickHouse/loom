@@ -32,7 +32,6 @@ from server.core import leases
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import methods
 from server.core.vectors.index import state as index_state
-from server.core.vectors.index.classes import CLASS_TABLES
 from server.erasure.app import saga_steps
 from server.erasure.domain.held_scope import DocFilter
 from server.erasure.store import census as erasure_census
@@ -44,6 +43,7 @@ from server.knowledge.app import vector_ivf_maintenance
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_centroids, vector_recentre
 from server.knowledge.store import vector_copy as copy_repo
+from server.memory.domain.vector_index import MEMORY_INDEX
 from server.workers import registry
 
 S = index_state.sql(DOCUMENT_INDEX)
@@ -146,14 +146,14 @@ def test_the_user_scope_reads_each_namespace_that_holds_the_user() -> None:
     assert [params for _, params in ch.reads] == [{"org": "o", "uid": "alice"}] * 2
 
 
-def test_the_graph_tables_of_each_index_are_its_classs() -> None:
-    """The step drops in the graph tables the vector class names, each by its own
-    statement, the inventory's literals."""
+def test_every_graph_table_of_each_index_has_its_own_drop() -> None:
+    """The step drops in every graph table the vector class names, each by its own
+    statement, the inventory's literals; an index is named by its first graph table."""
+    assert set(steps.GRAPH_TABLES_OF) == {DOCUMENT_INDEX.index_table, MEMORY_INDEX.index_table}
     for first, graphs in steps.GRAPH_TABLES_OF.items():
-        (entry,) = [e for es in CLASS_TABLES.values() for e in es if first in e.graph]
-        assert graphs == entry.graph and graphs[0] == first
-    for table in steps.GRAPH_TABLES_OF[steps.CHUNK_TABLE]:
-        assert steps._DROPS[table].startswith(f"ALTER TABLE {table} DROP PARTITION ID ")
+        assert graphs[0] == first
+        for table in graphs:
+            assert steps._DROPS[table].startswith(f"ALTER TABLE {table} DROP PARTITION ID ")
 
 
 def test_a_namespace_erasure_reads_and_drops_in_every_graph_table() -> None:

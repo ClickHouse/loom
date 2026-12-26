@@ -2032,7 +2032,9 @@ async def sweep(plane: Plane, states: Sequence[IndexState], *, disabled: bool = 
     (`_clustered`) and that holds index rows: the release before this one took a queued
     move to `ivf` for its own build and left the graph's rows behind. One read of the
     graph tables finds the namespaces that hold rows, and whether each holds a `method`
-    row (`IndexStore.indexed`). How many namespaces it cleared."""
+    row (`IndexStore.indexed`). How many it cleared: one for each namespace dropped or
+    whose staging rows or build row went, and one for each stray graph table of a
+    namespace."""
     moves = methods.moves_checked(graph_class(plane.spec.index_table), "")
     swept = 0
     found = await plane.store.indexed()
@@ -2056,11 +2058,11 @@ async def sweep(plane: Plane, states: Sequence[IndexState], *, disabled: bool = 
             swept += 1
         elif disabled and state.method == vi.HNSW and state.build == vi.OFF:
             await _drop(plane, state.org, state.namespace)
-    held: dict[tuple[str, str], list[str]] = {}
+    holding: dict[tuple[str, str], list[str]] = {}
     for table, org, namespace, _method in found:
-        held.setdefault((org, namespace), []).append(table)
+        holding.setdefault((org, namespace), []).append(table)
     for state in states:
-        tables = held.get((state.org, state.namespace))
+        tables = holding.get((state.org, state.namespace))
         if moves and tables and _clustered(state):
             for table in tables:
                 await _drop_partitions(plane, state.org, state.namespace, table)
@@ -2089,14 +2091,14 @@ async def _strays(
     row into a table the namespace is not in once it has read the slot, and only the
     build, which runs this sweep after its turns, writes a slot. None for a class with
     one graph table."""
-    held = [(table, org, ns) for table, org, ns, method in found if method]
-    if len(plane.spec.tables) == 1 or not held:
+    with_rows = [(table, org, ns) for table, org, ns, method in found if method]
+    if len(plane.spec.tables) == 1 or not with_rows:
         return []
     with own_write_reads():
         slots = await index_state.graph_slots(plane.spec)
     return [
         (org, ns, table)
-        for table, org, ns in held
+        for table, org, ns in with_rows
         if table != plane.spec.table_of(slots.get((org, ns), ""))
     ]
 

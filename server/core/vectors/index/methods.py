@@ -96,7 +96,6 @@ MethodPhase = Literal[
 SlotKind = Literal[
     "method",
     "build",
-    "graph",
     "table",
     "generation",
     "copy",
@@ -133,7 +132,7 @@ _MEMORY_GRAPH_SCOPES: Final = frozenset({"private", "shared"})
 # The classes whose namespace-wide scope keeps the bare slot names of its state table.
 _BARE: Final = frozenset({"documents", "memory"})
 # The kinds a class holds one of, with no scope.
-_CLASS_KINDS: Final = frozenset({"graph", "table", "copy", "upgrade"})
+_CLASS_KINDS: Final = frozenset({"table", "copy", "upgrade"})
 # The slot kinds a scope of its own holds rows of.
 _SCOPE_KINDS: Final[tuple[SlotKind, ...]] = ("method", "build")
 
@@ -187,9 +186,8 @@ _IVF_PHASES: Final[Mapping[str, MethodPhase]] = MappingProxyType(
 def slot(kind: SlotKind, cls: VectorClass, scope: str = "") -> str:
     """The slot name of (kind, class, scope). The namespace-wide scope of documents and
     of memory keeps the bare names (`method`, `build`, `reset`, ...); every other scope
-    and class is `<kind>/<class>/<scope>`; `graph`, `table`, `copy` and `upgrade` are
-    `<kind>/<class>`. `domain.graph_slot` spells `graph` for the modules this one
-    imports."""
+    and class is `<kind>/<class>/<scope>`; `table`, `copy` and `upgrade` are
+    `<kind>/<class>`. The graph slot is `domain.graph_slot`'s."""
     if kind in _CLASS_KINDS:
         return f"{kind}/{cls}"
     if not scope and cls in _BARE:

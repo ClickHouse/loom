@@ -113,8 +113,8 @@ class IndexSpec:
     @functools.cached_property
     def tables(self) -> tuple[str, ...]:
         """Every graph table a namespace's index may be placed in, `index_table` first
-        (`classes.CLASS_TABLES`), each `loom.`-qualified."""
-        return classes.CLASS_TABLES[self.vector_class][0].graph
+        (`classes.graph_tables`), each `loom.`-qualified."""
+        return classes.graph_tables(self.vector_class)
 
     @functools.cached_property
     def graph_slot(self) -> str:
@@ -1012,8 +1012,7 @@ _GRAPH_SLOTS: Final = "graph/"
 
 def graph_slot(cls: classes.VectorClass) -> str:
     """The slot whose row names the graph table a namespace's index of `cls` is in:
-    `graph/<class>`, as `methods.slot("graph", cls)` names it, apart from the
-    `table/<class>` row of the class's coded copy."""
+    `graph/<class>`, apart from the `table/<class>` row of the class's coded copy."""
     return f"{_GRAPH_SLOTS}{cls}"
 
 

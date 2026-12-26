@@ -28,6 +28,7 @@ from bench import documents_scale_ladder as ladder
 from bench import documents_scale_ladder_local as local
 from bench.documents_scale import Tokens
 from server.knowledge.domain.document_heads import CONTENT_BYTES, HEAD_FIELDS
+from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store.documents import DOCUMENT_COLUMNS
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
@@ -1105,13 +1106,20 @@ def test_a_hosted_rung_measures_bytes_with_no_final_merge_and_counts_its_namespa
     ch = _CH(
         {
             "has_lightweight_delete": [("chunks",)],
-            "sum(bytes_on_disk)": [("documents", 2000), ("chunks", 85_000)],
+            "sum(bytes_on_disk)": [
+                ("documents", 2000),
+                ("chunks", 80_000),
+                ("chunk_vectors_3", 5000),
+            ],
             "count()": [[10]],
         }
     )
     stores = ladder.Stores(ch, "", "http://x", "clickhouse")
     got = ladder.store_bytes(stores, NS, final=False)
+    # A chunk row's bytes take in every document graph table a namespace's index may be in.
     assert (got["clickhouse_bytes_per_doc"], got["clickhouse_bytes_per_chunk"]) == (200, 8500)
+    read = next(sql for sql, _ in ch.sent if "sum(bytes_on_disk)" in sql)
+    assert all(f"'{t.removeprefix('loom.')}'" in read for t in DOCUMENT_INDEX.tables)
     assert not any("OPTIMIZE" in sql for sql, _ in ch.sent)
     assert [sql for sql, _ in ch.sent if "APPLY DELETED MASK" in sql] == [
         "ALTER TABLE loom.chunks APPLY DELETED MASK"

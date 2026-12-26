@@ -160,9 +160,9 @@ Postgres authority, and there the runner creates the memory tables and the table
 ([partitioning](../architecture/clickhouse.md#partitioning-and-ttl)). The index tables keep
 their tenant partitions, one for each namespace whose method is `hnsw`: the vector index
 memory budget bounds how many graphs, and so how many partitions, the document graph
-tables (`chunk_vectors` to `chunk_vectors_4`) and `memory_vectors` hold. `values-cell.yaml` sets `vector_index_memory_org_share_max: 0.1`,
-so one org's graphs take at most a tenth of that budget and past it only that org's
-builds are held.
+tables (`chunk_vectors` to `chunk_vectors_4`) and `memory_vectors` hold.
+`values-cell.yaml` sets `vector_index_memory_org_share_max: 0.1`, so one org's graphs
+take at most a tenth of that budget and past it only that org's builds are held.
 
 A ClickHouse-only deployment, and a cell whose ClickHouse already held those tables, keep
 their partitions: one an org in the tables that partition by org, and one for each namespace

@@ -33,25 +33,19 @@ from collections.abc import Collection, Sequence
 from typing import Any
 
 from server.core.repo_base import _CHClient, _default_client
+from server.core.vectors.index.classes import graph_tables
 from server.core.vectors.index.staging import checked_ids
 from server.erasure.store.mutations import ns_list_predicate
 from server.erasure.store.predicates import ORG_NS, ORG_UID
 
 CHUNK_TABLE = "loom.chunk_vectors"
-CHUNK_TABLE_2 = "loom.chunk_vectors_2"
-CHUNK_TABLE_3 = "loom.chunk_vectors_3"
-CHUNK_TABLE_4 = "loom.chunk_vectors_4"
 MEMORY_TABLE = "loom.memory_vectors"
 CHUNK_STAGING = "loom.chunk_vectors_staging"
 MEMORY_STAGING = "loom.memory_vectors_staging"
 # The staging table of each index table, named by its first graph table.
 STAGING_OF = {CHUNK_TABLE: CHUNK_STAGING, MEMORY_TABLE: MEMORY_STAGING}
-# The graph tables of each index, named by its first graph table
-# (`classes.CLASS_TABLES`; tests/unit/test_erasure_chunk_vectors.py ties the two).
-GRAPH_TABLES_OF = {
-    CHUNK_TABLE: (CHUNK_TABLE, CHUNK_TABLE_2, CHUNK_TABLE_3, CHUNK_TABLE_4),
-    MEMORY_TABLE: (MEMORY_TABLE,),
-}
+# The graph tables of each index, named by its first graph table.
+GRAPH_TABLES_OF = {CHUNK_TABLE: graph_tables("documents"), MEMORY_TABLE: graph_tables("memory")}
 # The tables that hold vector copies of a document's chunks, one read each group, in the
 # order the reads of what they store take them: a build's swap copies its staging rows
 # into a graph table and then drops its own, so rows a swap moves between the two reads
@@ -63,11 +57,10 @@ CHUNK_COPIES = ((CHUNK_STAGING,), GRAPH_TABLES_OF[CHUNK_TABLE])
 # Every namespace of the org that holds a row of the user in a document graph table.
 USER_NAMESPACES = (
     "SELECT DISTINCT namespace FROM ("
-    f"SELECT namespace FROM loom.chunk_vectors WHERE {ORG_UID} "
-    f"UNION ALL SELECT namespace FROM loom.chunk_vectors_2 WHERE {ORG_UID} "
-    f"UNION ALL SELECT namespace FROM loom.chunk_vectors_3 WHERE {ORG_UID} "
-    f"UNION ALL SELECT namespace FROM loom.chunk_vectors_4 WHERE {ORG_UID}"
-    ") ORDER BY namespace"
+    + " UNION ALL ".join(
+        f"SELECT namespace FROM {t} WHERE {ORG_UID}" for t in GRAPH_TABLES_OF[CHUNK_TABLE]
+    )
+    + ") ORDER BY namespace"
 )
 STAGING_USER_NAMESPACES = (
     f"SELECT DISTINCT namespace FROM loom.chunk_vectors_staging WHERE {ORG_UID} ORDER BY namespace"
@@ -112,15 +105,19 @@ MEMORY_STAGING_DROP_PARTITION = (
     "ALTER TABLE loom.memory_vectors_staging DROP PARTITION ID {partition_id:String} "
     "SETTINGS max_partition_size_to_drop = 0"
 )
-# The partition drop of each table.
+# The partition drop of each table, keyed by the table its statement names
+# (tests/unit/test_erasure_chunk_vectors.py holds one for every graph table).
 _DROPS = {
-    CHUNK_TABLE: DROP_PARTITION,
-    CHUNK_TABLE_2: DROP_PARTITION_2,
-    CHUNK_TABLE_3: DROP_PARTITION_3,
-    CHUNK_TABLE_4: DROP_PARTITION_4,
-    MEMORY_TABLE: MEMORY_DROP_PARTITION,
-    CHUNK_STAGING: STAGING_DROP_PARTITION,
-    MEMORY_STAGING: MEMORY_STAGING_DROP_PARTITION,
+    drop.split()[2]: drop
+    for drop in (
+        DROP_PARTITION,
+        DROP_PARTITION_2,
+        DROP_PARTITION_3,
+        DROP_PARTITION_4,
+        MEMORY_DROP_PARTITION,
+        STAGING_DROP_PARTITION,
+        MEMORY_STAGING_DROP_PARTITION,
+    )
 }
 # The user's namespaces of an index's graph tables, named by the first, and of each
 # staging table.

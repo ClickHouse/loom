@@ -28,6 +28,7 @@ from server.core.ch import decision_reads, sequential_reads
 from server.core.ch_params import chunks, one_of
 from server.core.naming import is_mirror_name, shadow_of, shadow_targets, target_of
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
+from server.core.vectors.index.classes import graph_tables
 from server.erasure.domain.held_scope import (
     ERASABLE_PAGE,
     HELD_PARAMS,
@@ -39,7 +40,7 @@ from server.erasure.domain.held_scope import (
 )
 from server.erasure.store.mutations import DOC_FILTER_KINDS
 from server.erasure.store.predicates import DOCUMENT_PERSON, DRAFT_PERSON, ORG_UID, person_ends
-from server.erasure.store.steps_index_vectors import CHUNK_COPIES, CHUNK_TABLE, GRAPH_TABLES_OF
+from server.erasure.store.steps_index_vectors import CHUNK_COPIES
 from server.erasure.store.steps_item_links import ALIAS_USER, FACET_USER, LINK_USER, SPELLED
 from server.knowledge.domain.ingest_states import OPEN_STATES
 from server.knowledge.domain.legal_holds import (
@@ -1070,7 +1071,7 @@ def exclusion(held: HeldScope) -> DocFilter | None:
 
 
 # The document graph tables: a namespace's vector rows are in one of them.
-GRAPH_TABLES = GRAPH_TABLES_OF[CHUNK_TABLE]
+GRAPH_TABLES = graph_tables("documents")
 
 
 def vector_rows_sql(columns: str, where: str, tables: Sequence[str] = GRAPH_TABLES) -> str:

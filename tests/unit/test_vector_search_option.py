@@ -516,16 +516,35 @@ async def test_a_move_from_a_graph_keeps_it_serving_until_its_check_passes(
     assert "serves until it passes" in scope.detail
 
 
+@pytest.mark.parametrize(("placed", "table"), [(1, "chunk_vectors_2"), (None, "chunk_vectors")])
+async def test_a_move_off_a_graph_names_the_table_of_the_graph_it_keeps_serving(
+    world: World, placed: int | None, table: str
+) -> None:
+    """While a move keeps the graph serving, the status names the index table that
+    graph is in: the one its slot names, the first with no slot row."""
+    world.indexed(vi.READY, rows=900, partition_rows={"0": 900})
+    world.row["build_written_at"] = datetime(2031, 3, 4, 6, 0, 0)
+    if placed is not None:
+        world.slots[(NS, DOCUMENT_INDEX.graph_slot)] = DOCUMENT_INDEX.tables[placed]
+
+    scope = _scope(await _set("exact"))
+
+    assert (scope.serving, scope.reason, scope.table) == ("hnsw", "moving", table)
+
+
 async def test_a_move_from_a_stale_graph_keeps_none(world: World) -> None:
     """A graph no pass vouched for in the last ten minutes serves no search: a move away
-    from it keeps nothing of it, and names the scan as what serves meanwhile."""
+    from it keeps nothing of it, names the scan as what serves meanwhile, and no index
+    table."""
     world.indexed(vi.READY, age_s=vi.STAMP_FRESH_SECONDS + 60)
     world.row["build_written_at"] = datetime(2031, 3, 4, 6, 0, 0)
+    world.slots[(NS, DOCUMENT_INDEX.graph_slot)] = DOCUMENT_INDEX.tables[1]
 
-    await _set(vi.IVF)
+    answer = await _set(vi.IVF)
 
     _table, _ns, _slot, value, detail, _actor = world.written[-2]
     assert (value, detail) == (vi.QUEUED, {"method": vi.IVF, vi.SERVING: vi.BRUTE_FORCE})
+    assert _scope(answer).table is None
 
 
 async def test_a_failed_move_keeps_the_method_it_moves_from_and_names_its_recall(

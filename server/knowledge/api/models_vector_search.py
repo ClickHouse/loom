@@ -262,11 +262,12 @@ class ScopeStatus(BaseModel):
     # class's whole-namespace scope configured hnsw; empty otherwise.
     replicas: list[ReplicaWarmth] = Field(default_factory=list)
     # The index table the graph is in, named without its database: the documents class's
-    # whole-namespace scope configured hnsw; null otherwise.
+    # whole-namespace scope configured hnsw, or moving off it while its graph serves;
+    # null otherwise.
     table: str | None = None
-    # That table's active parts against the part budget, or for a namespace not placed
-    # yet the table it would take, or the one with the most room while its build is held;
-    # null for anyone but a platform admin, and where `table` is.
+    # The part figures of that table, or for a namespace not placed yet of the table it
+    # would take, or of the one with the most room while its build is held; null for
+    # anyone but a platform admin, for a scope not configured hnsw, and when unread.
     part_budget: VectorPartBudget | None = None
     # The clusters of a scope configured or serving ivf.
     ivf: VectorIvfStatus | None = None

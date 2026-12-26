@@ -3546,15 +3546,16 @@ build held under the budget may then be built, or fail for the cache, there.
 Before rolling back below migration 454, set `vector_index_tables_per_class` to `1`.
 Then set to `brute_force` every document namespace whose
 `loom knowledge vector-search status` names an index table other than `chunk_vectors`,
-and every one whose build is held for the part budget: its status reads `held` with the
+one configured `hnsw` or one whose move off its graph keeps that graph serving, and
+every one whose build is held for the part budget: its status reads `held` with the
 `budget_limit` `vector_index_part_budget` or `vector_index_parts_per_org_max`, and the
 query below lists them all. Wait until each one's state reads `off` before any
 process of the build before starts, and keep it on `brute_force` until the newer build
-serves alone. The build before searches every index in `chunk_vectors`, and reads a
-build held before it was placed as one that holds partitions: it would begin every such
-build at once, past `vector_index_builds_in_flight`, on tables already at the part
-budget. `vector_index_tables_per_class` at `1` releases no held build: the build still
-counts the parts of the one table offered, which held it already
+serves alone. The build before searches and erases every index in `chunk_vectors`
+alone, and reads a build held before it was placed as one that holds partitions: it
+would begin every such build at once, past `vector_index_builds_in_flight`, on tables
+already at the part budget. `vector_index_tables_per_class` at `1` releases no held
+build: the build still counts the parts of the one table offered, which held it already
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 913).
 
 ```sql

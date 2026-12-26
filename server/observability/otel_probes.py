@@ -25,7 +25,7 @@ from server.core.schema.preflight import CLUSTER_DOESNT_EXIST
 from server.core.schema.replicated_mergetree import LEDGER_ENGINE_SQL
 from server.core.vectors.index import budget as index_budget
 from server.core.vectors.index import warm
-from server.core.vectors.index.classes import CLASS_TABLES
+from server.core.vectors.index.classes import VECTOR_CLASSES, graph_tables
 from server.observability import integrity_census
 from server.observability.budget import SPEND_MARK_SQL
 from server.observability.otel_probe_client import _probe_client
@@ -978,7 +978,8 @@ def _query_log_rows(sql: str, parameters: dict[str, Any] | None = None) -> list[
 
 def _probe_index_cache() -> dict[str, list[tuple[float, dict[str, str]]]]:
     """The document index reads and their cache misses, by replica."""
-    rows = _query_log_rows(_INDEX_CACHE_SQL, {"graphs": [_qualified(t) for t in _DOCUMENT_GRAPHS]})
+    graphs = [_qualified(t.removeprefix("loom.")) for t in graph_tables("documents")]
+    rows = _query_log_rows(_INDEX_CACHE_SQL, {"graphs": graphs})
     return {
         "document_index_reads": [(float(n), {"replica": str(r)}) for r, n, _ in rows],
         "document_index_cache_misses": [(float(m or 0), {"replica": str(r)}) for r, _, m in rows],
@@ -1072,16 +1073,9 @@ def _probe_search_legs() -> dict[str, list[tuple[float, dict[str, str]]]]:
     }
 
 
-# The graph tables of every vector class, named without their database, and those of
-# the documents class.
+# The graph tables of every vector class, named without their database.
 _GRAPH_TABLES: tuple[str, ...] = tuple(
-    t.removeprefix("loom.")
-    for entries in CLASS_TABLES.values()
-    for entry in entries
-    for t in entry.graph
-)
-_DOCUMENT_GRAPHS: tuple[str, ...] = tuple(
-    t.removeprefix("loom.") for entry in CLASS_TABLES["documents"] for t in entry.graph
+    t.removeprefix("loom.") for cls in VECTOR_CLASSES for t in graph_tables(cls)
 )
 
 

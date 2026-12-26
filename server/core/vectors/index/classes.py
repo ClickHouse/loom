@@ -173,14 +173,24 @@ def class_of(table: str, column: str = "embedding") -> VectorClass:
     return found
 
 
+# The graph tables of each class, `loom.`-qualified, the first first.
+_GRAPHS_OF: Final[Mapping[VectorClass, tuple[str, ...]]] = MappingProxyType(
+    {
+        cls: tuple(t for entry in entries for t in entry.graph)
+        for cls, entries in CLASS_TABLES.items()
+    }
+)
+
+
+def graph_tables(cls: VectorClass) -> tuple[str, ...]:
+    """Every graph table of `cls`, `loom.`-qualified, the first first: an index with no
+    graph slot row is in it. Empty for a class that builds no graph."""
+    return _GRAPHS_OF[cls]
+
+
 # The class of each graph table, `loom.`-qualified.
 _GRAPH_CLASS: Final[Mapping[str, VectorClass]] = MappingProxyType(
-    {
-        table: cls
-        for cls, entries in CLASS_TABLES.items()
-        for entry in entries
-        for table in entry.graph
-    }
+    {table: cls for cls, tables in _GRAPHS_OF.items() for table in tables}
 )
 
 
@@ -197,7 +207,7 @@ def placed_table(cls: VectorClass, placed: str) -> str:
     """The graph table a namespace's index of `cls` is in, from the value of its
     `graph/<cls>` slot (`placed`, '' with no row): that table when it is one of the
     class's, else the class's first, where an index with no slot row is."""
-    graph = CLASS_TABLES[cls][0].graph
+    graph = graph_tables(cls)
     return placed if placed in graph else graph[0]
 
 
