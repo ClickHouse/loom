@@ -316,6 +316,14 @@ class AssistantCitation(BaseModel):
         description="The name of the source that wrote the item, or the live source a call ran on.",
     )
     source_kind: str = Field(default="", description="The kind of that source, such as wiki.")
+    discussion: Literal["", "chat", "meeting"] = Field(
+        default="",
+        description="chat or meeting when the cited document is a discussion; '' otherwise.",
+    )
+    topic: Annotated[str, CONTENT] = Field(
+        default="",
+        description="A discussion's topic as its store names it, such as a channel; '' when none.",
+    )
     tags: Annotated[list[str], CONTENT] = Field(
         default_factory=list,
         max_length=CITATION_TAGS_MAX,

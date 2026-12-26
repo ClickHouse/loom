@@ -154,6 +154,10 @@ export interface AssistantCitation {
   source?: string;
   /** The kind of that source, such as wiki. */
   source_kind?: string;
+  /** chat or meeting when the cited document is a discussion; '' otherwise. */
+  discussion?: "" | "chat" | "meeting";
+  /** A discussion's topic as its store names it, such as a channel; '' when none. */
+  topic?: string;
   /** The item's tags, at most 20. */
   tags?: string[];
   /** The passage of the cited item that a provider citation points at, else the start of its text, at most 200 characters. */

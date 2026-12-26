@@ -10385,6 +10385,8 @@ class AssistantCitation(TypedDict, total=False):
     namespace: NotRequired[str]
     source: NotRequired[str]
     source_kind: NotRequired[str]
+    discussion: NotRequired[Literal["", "chat", "meeting"]]
+    topic: NotRequired[str]
     tags: NotRequired[list[str]]
     snippet: NotRequired[str]
     sql_digest: NotRequired[str]

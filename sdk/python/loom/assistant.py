@@ -58,8 +58,10 @@ class AssistantCitation:
     `modified`), `modified_at`, `created_at`, when its source last confirmed the copy
     (`synced_at`), its lifecycle `status`, its source's `authority`, whether the read
     covered it whole (`complete`), where the passage sits (`origin`), its `namespace`,
-    the `source` that wrote it and that source's kind (`source_kind`), its `tags` and the
-    passage of it a provider citation points at, else the start of its text (`snippet`); a
+    the `source` that wrote it and that source's kind (`source_kind`), whether it is a
+    discussion (`discussion`, `chat` or `meeting`) and the discussion's `topic`, such as a
+    channel, its `tags` and the passage of it a provider citation points at, else the
+    start of its text (`snippet`); a
     `sql` citation of an `insights.query` read adds the statement's `sql_digest` and the
     document sets it read (`doc_sets`, each a dict: `name`, the set's filters as the op
     applied them, `predicate`, `contains_whole`, `query`, `match`, `tags`, `tags_every`,
@@ -92,6 +94,8 @@ class AssistantCitation:
     namespace: str = ""
     source: str = ""
     source_kind: str = ""
+    discussion: str = ""
+    topic: str = ""
     tags: tuple[str, ...] = ()
     snippet: str = ""
     sql_digest: str = ""
@@ -399,6 +403,8 @@ def _citation(c: dict[str, Any]) -> AssistantCitation:
         namespace=text("namespace"),
         source=text("source"),
         source_kind=text("source_kind"),
+        discussion=text("discussion"),
+        topic=text("topic"),
         tags=tuple(str(t) for t in tags) if isinstance(tags, list) else (),
         snippet=text("snippet"),
         sql_digest=text("sql_digest"),

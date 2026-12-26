@@ -678,6 +678,8 @@ type AssistantCitation struct {
 	Namespace       *string                              `json:"namespace,omitempty"`
 	Source          *string                              `json:"source,omitempty"`
 	SourceKind      *string                              `json:"source_kind,omitempty"`
+	Discussion      *string                              `json:"discussion,omitempty"`
+	Topic           *string                              `json:"topic,omitempty"`
 	Tags            *[]string                            `json:"tags,omitempty"`
 	Snippet         *string                              `json:"snippet,omitempty"`
 	SQLDigest       *string                              `json:"sql_digest,omitempty"`
