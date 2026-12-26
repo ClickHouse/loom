@@ -617,15 +617,15 @@ def _register_vector_part_gauges(meter: Any, probe: Callable[[], CodeSeries] | N
         name="loom.vector_index.parts",
         callbacks=[_cached_series(cache, "vector_parts")],
         description="Active parts of a vector graph table, by table: the build places a new "
-        "graph in its class's table with the most room under vector_index_part_budget, "
-        "and holds it while every table is at the budget",
+        "documents graph in the documents table with the most room under "
+        "vector_index_part_budget, and holds it while every table is at the budget",
         unit="{part}",
     )
     meter.create_observable_gauge(
         name="loom.vector_index.part_budget",
         callbacks=[_cached_series(cache, "vector_part_budget")],
-        description="vector_index_part_budget: the active parts one vector graph table may "
-        "hold before no new graph is placed in it",
+        description="vector_index_part_budget: the active parts one documents graph table "
+        "may hold before no new documents graph is placed in it",
         unit="{part}",
     )
     meter.create_observable_gauge(

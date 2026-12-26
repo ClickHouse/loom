@@ -387,6 +387,7 @@ def test_the_parts_probe_exports_every_graph_table_and_the_budget(
         (12.0, {"table": "chunk_vectors_3"}),
         (0.0, {"table": "chunk_vectors_4"}),
         (0.0, {"table": "memory_vectors"}),
+        (0.0, {"table": "memory_chunk_vectors"}),
         *((0.0, {"table": f"{cls}_hnsw"}) for cls in SHARED_GRAPH_CLASSES),
     ]
     assert got["vector_part_budget"] == [(2_500.0, {})]

@@ -1107,7 +1107,9 @@ async def handle_vector_search_set(input: VectorSearchSetInput) -> VectorSearchS
     if indexed and (refusal := rules.refusal(await reads.facts(None), method)):
         raise PreconditionFailedError(refusal, reason="not_eligible")
     docs = await _documents(org, namespace) if cls == "documents" else None
-    if indexed and docs is not None and (refusal := rules.refusal(await reads.facts(docs), method)):
+    # Only a graph is placed, so only `hnsw` reads the part counts placement weighs.
+    hnsw_docs = change.value == vi.HNSW and docs is not None
+    if hnsw_docs and (refusal := rules.refusal(await reads.facts(docs), method)):
         raise PreconditionFailedError(refusal, reason="not_eligible")
     dry = await _dry_run(org, namespace, change, reads, docs)
     if refused := _budget_refusal(change, dry, reads.weight):

@@ -1828,9 +1828,10 @@ drops the namespace's partitions in every graph table before it fills, and the i
 sweep drops a namespace's partitions in any graph table but its own, as its graph slot
 names it.
 
-With every table offered at the budget, or on a managed service, whose migrations ledger
-is a `Shared` table, with every table together at four times it (`budget.service_parts`),
-the build is held before it starts: its row is `held` with the reason
+An index of one graph table is placed there with no count read and is never held. With
+every documents table offered at the budget, or on a managed service, whose migrations
+ledger is a `Shared` table, with every table together at four times it
+(`budget.service_parts`), a documents build is held before it starts: its row is `held` with the reason
 `vector_index_parts`, `limit` `vector_index_part_budget` (or
 `vector_index_parts_per_org_max`), the parts it read of each table, the service's parts
 when they held it (`service_parts`, which the status's sentence names), and no fill.
