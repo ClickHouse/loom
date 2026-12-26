@@ -336,6 +336,8 @@ def test_a_users_unpublished_held_heads_are_read_with_every_other_writers(
     sent: list[tuple[str, tuple[Any, ...]]] = []
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        if "octet_length(v)" in sql:
+            return []  # no stored name longer in bytes than in characters
         sent.append((sql, args))
         head = {"namespace": NS, "tags": [], "artifact_sha256": ""}
         return [
@@ -1205,6 +1207,8 @@ def test_a_replays_bound_reaches_the_read_of_the_heads_a_delivery_still_owes(
     sent: list[tuple[str, tuple[Any, ...]]] = []
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        if "octet_length(v)" in sql:
+            return []  # no stored name longer in bytes than in characters
         # A user's scope also reads the user's upload records; the heads are this case.
         if "FROM loom.knowledge_heads" in sql:
             sent.append((sql, args))
@@ -1236,7 +1240,7 @@ def test_a_replays_bound_reaches_the_read_of_the_heads_a_delivery_still_owes(
     at = f"({bound_at}::timestamptz AT TIME ZONE 'UTC')"
     written_before = f"(h.row->>'ingested_at')::timestamp < {at}"
     if spellings:
-        wrote = "lower(h.user_id) = ANY($6::text[])"
+        wrote = 'lower(h.user_id COLLATE "C") = ANY($6::text[])'
         named = [
             f"({steps_pg._pg_named_before(key, set_at, '$6', at)})"
             for key, set_at in PERSON_COLUMNS.items()
@@ -1526,6 +1530,8 @@ def test_another_writers_unpublished_held_head_is_a_users_where_their_delivery_i
     sent: list[str] = []
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        if "octet_length(v)" in sql:
+            return []  # no stored name longer in bytes than in characters
         sent.append(sql)
         head = {"namespace": NS, "tags": ["source:plans"], "blob_path": "", "artifact_sha256": ""}
         head |= {"mine": False, "theirs": True}
@@ -1559,7 +1565,7 @@ def test_another_writers_unpublished_held_head_is_a_users_where_their_delivery_i
     assert of_user == (
         "EXISTS (SELECT 1 FROM loom.knowledge_deliveries u WHERE u.org = h.org "
         "AND u.namespace = h.namespace AND u.source_uri = h.source_uri AND NOT u.settled "
-        f"AND (lower(u.user_id) = ANY($6::text[]) OR {' OR '.join(names)}))"
+        f'AND (lower(u.user_id COLLATE "C") = ANY($6::text[]) OR {" OR ".join(names)}))'
     )
     for key in PERSON_COLUMNS:
         assert of_user.count(f"u.row->>'{key}'") == 1

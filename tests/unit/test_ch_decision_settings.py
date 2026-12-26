@@ -218,6 +218,7 @@ from server.knowledge.store import (
 )
 from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import composites as composite_store
+from server.knowledge.store import decision_strata as decision_strata_store
 from server.knowledge.store import facet_query as facet_query_store
 from server.knowledge.store import field_classes as field_class_store
 from server.knowledge.store import group_members as identity_groups
@@ -3482,6 +3483,11 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "answer run lookup": lambda c: feedback_store.answer_by_run(
         "acme", "assistant-" + "0" * 32, retention=365
     ),
+    # A draw of a decision sample is refused while the namespace's task is open.
+    "decision sample open task": lambda c: decision_strata_store.latest_task("acme", "policies"),
+    # A get or close of a named task answers 404 for a task of another namespace, and a
+    # close writes only over an open one.
+    "decision sample named task": lambda c: decision_strata_store.task("acme", "policies", "t1"),
     # A grant of a collection to the public confirms only its caller's own dry run, and
     # never a collection whose directory row says restricted.
     "public grant confirm's dry run record": lambda c: public_previews.recorded(

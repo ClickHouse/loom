@@ -948,6 +948,16 @@ async def _vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
         await V.live_chunks(ORG, NS, model="m", days=days, ch=ch)
     await V.written_7d(ORG, NS, model="m", ch=ch)
     await S.graph_bytes_held(DOCS, ORG, NS, ch=ch)
+    # The upgrade's reads, and the method rows it writes for the namespaces holding none.
+    await V.staging_applied_at(ch=ch)
+    await V.unlisted_orgs([ORG], ch=ch)
+    await V.namespaces_before(ORG, 1_800_000_000, ch=ch)
+    await V.count_past(ORG, [NS, "n2"], model="m", rows=10, ch=ch)
+    kept = '{"source": "upgrade"}'
+    await S.write_unset_methods(
+        DOCS, ORG, [NS, "n2"], "codes_first", detail=kept, actor="process:x", ch=ch
+    )
+    # Last: the stub answers no replica, and the read raises.
     await preflight.oldest_replica_version(ch)
 
 
@@ -1404,6 +1414,16 @@ async def _session_receipt(ch: RecordingCH, c: dict[str, Any]) -> None:
         ch, ORG, [NS, "n2"], admin=[NS], own_actors=["human:ana@x"], since=_DT, limit=51
     )
     await receipt_reads.served_counts(ORG, ["s1"], own_subjects=["ana@x"], since=_DT, ch=ch)
+
+
+async def _principal_calls(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """`loom contracts report`'s reads: the org of each census bot in the bot registry, and
+    the calls of an org's bots, over both ledger streams."""
+    from server.auth import machines
+    from server.insights.store import principal_calls
+
+    await machines.orgs_of(["b1", "b2"], ch=ch)
+    await principal_calls.op_calls_by_bot(ch, org=ORG, bots=["b1", "b2"], days=14)
 
 
 async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -5133,6 +5153,7 @@ def cases() -> list[Case]:
         Case("suite_drafts", "server.knowledge.store.suite_drafts", _suite_drafts, {}),
         Case("suite_copies", "server.knowledge.store.suite_copies", _suite_copies, {}),
         Case("ledger_repos", "server.insights.store.audit", _ledgers, {"filters": (False, True)}),
+        Case("principal_calls", "server.insights.store.principal_calls", _principal_calls, {}),
         Case(
             "session_receipt",
             "server.insights.store.session_cost",

@@ -253,6 +253,9 @@ BASELINE = {
     "server/memory/workers/observe_extract.py": 2,
     "server/memory/workers/orphan_vector_reconcile.py": 4,
     "server/memory/workers/structured_profile.py": 1,
+    # load's YAML error quotes the operator's own census file (a line, a column, a snippet),
+    # and only `loom contracts` prints it, to the operator who ran it.
+    "server/operations/consumer_census.py": 1,
     "server/settings/_env.py": 4,
     "server/settings/_file.py": 1,
     "server/settings/catalog.py": 1,

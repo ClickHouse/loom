@@ -255,6 +255,11 @@ DOC_FILTER_EXEMPT: dict[str, str] = {
         "not by namespace: no document a hold keeps, and a row whose label lost an item "
         "reads for nobody"
     ),
+    "loom.decision_strata": (
+        "a decision sample's task and item rows: no document a hold keeps, they name an "
+        "item's address and revision, and a label's spans and dates, never its text; a "
+        "privacy removal deletes them by item namespace and address"
+    ),
 }
 _DOC_FILTER: contextvars.ContextVar[DocFilter | None] = contextvars.ContextVar(
     "loom_erasure_doc_filter", default=None
@@ -573,6 +578,9 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
         # Answer records and labels: one user's rows sit in every monthly part, and the
         # table has no projection.
         "loom.answer_feedback",
+        # Decision stratum tasks and their labels: one user's rows sit in every task's
+        # part, and the table has no projection.
+        "loom.decision_strata",
     }
 )
 

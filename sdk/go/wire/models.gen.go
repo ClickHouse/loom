@@ -8381,6 +8381,35 @@ type DecisionRow struct {
 	RecordID             *string            `json:"record_id,omitempty"`
 }
 
+// DecisionSampleInput is a model used by Loom operations.
+type DecisionSampleInput struct {
+	Org          string                 `json:"org"`
+	Namespace    string                 `json:"namespace"`
+	Action       string                 `json:"action"`
+	TaskID       *string                `json:"task_id,omitempty"`
+	Rule         Optional[SampleRuleIn] `json:"rule,omitempty"`
+	IncludeItems *bool                  `json:"include_items,omitempty"`
+	Limit        *int64                 `json:"limit,omitempty"`
+	Cursor       *string                `json:"cursor,omitempty"`
+}
+
+// DecisionSampleOutput is a model used by Loom operations.
+type DecisionSampleOutput struct {
+	IgnoredArgs *[]string                  `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string         `json:"did_you_mean,omitempty"`
+	Mirrored    *bool                      `json:"mirrored,omitempty"`
+	Degraded    *[]string                  `json:"degraded,omitempty"`
+	TaskID      *string                    `json:"task_id,omitempty"`
+	State       string                     `json:"state"`
+	Rule        Optional[SampleRuleIn]     `json:"rule,omitempty"`
+	RuleText    *string                    `json:"rule_text,omitempty"`
+	DrawnAt     Optional[string]           `json:"drawn_at,omitempty"`
+	Origins     *map[string]OriginProgress `json:"origins,omitempty"`
+	Items       *[]SampledItemOut          `json:"items,omitempty"`
+	HiddenItems *int64                     `json:"hidden_items,omitempty"`
+	NextCursor  *string                    `json:"next_cursor,omitempty"`
+}
+
 // DecisionStage is a model used by Loom operations.
 type DecisionStage struct {
 	Total          int64  `json:"total"`
@@ -16115,6 +16144,12 @@ type KnowledgeSuitesAddDraftOutput struct {
 	Degraded    *[]string          `json:"degraded,omitempty"`
 	CaseID      string             `json:"case_id"`
 }
+
+// KnowledgeSuitesDecisionSampleInput is the request to knowledge.suites.decision_sample.
+type KnowledgeSuitesDecisionSampleInput = DecisionSampleInput
+
+// KnowledgeSuitesDecisionSampleOutput is the response from knowledge.suites.decision_sample.
+type KnowledgeSuitesDecisionSampleOutput = DecisionSampleOutput
 
 // KnowledgeSuitesDismissDraftsInput is the request to knowledge.suites.dismiss_drafts.
 type KnowledgeSuitesDismissDraftsInput struct {
@@ -24298,6 +24333,15 @@ type OrgUpdateInput struct {
 // OrgUpdateOutput is the response from org.update.
 type OrgUpdateOutput = OrgClaimed
 
+// OriginProgress is a model used by Loom operations.
+type OriginProgress struct {
+	PrecisionDrawn *int64 `json:"precision_drawn,omitempty"`
+	DocumentsDrawn *int64 `json:"documents_drawn,omitempty"`
+	LinkedDrawn    *int64 `json:"linked_drawn,omitempty"`
+	Left           *int64 `json:"left,omitempty"`
+	Short          *int64 `json:"short,omitempty"`
+}
+
 // OtherClaim is a model used by Loom operations.
 type OtherClaim struct {
 	MemoryKey     string            `json:"memory_key"`
@@ -27646,6 +27690,32 @@ type SQLAccessGrant struct {
 	Views     Optional[[]string] `json:"views,omitempty"`
 	Scope     string             `json:"scope"`
 	UpdatedAt string             `json:"updated_at"`
+}
+
+// SampleRuleIn is a model used by Loom operations.
+type SampleRuleIn struct {
+	Origins            *[]string        `json:"origins,omitempty"`
+	PrecisionPerOrigin *int64           `json:"precision_per_origin,omitempty"`
+	DocumentsPerOrigin *int64           `json:"documents_per_origin,omitempty"`
+	Linked             *bool            `json:"linked,omitempty"`
+	Since              Optional[string] `json:"since,omitempty"`
+	Until              Optional[string] `json:"until,omitempty"`
+	Sources            *[]string        `json:"sources,omitempty"`
+	Seed               Optional[int64]  `json:"seed,omitempty"`
+}
+
+// SampledItemOut is a model used by Loom operations.
+type SampledItemOut struct {
+	ItemID    string  `json:"item_id"`
+	ItemKind  string  `json:"item_kind"`
+	Origin    string  `json:"origin"`
+	Namespace string  `json:"namespace"`
+	Access    string  `json:"access"`
+	SourceURI string  `json:"source_uri"`
+	Revision  int64   `json:"revision"`
+	SetID     string  `json:"set_id"`
+	MemoryID  *string `json:"memory_id,omitempty"`
+	MemoryKey *string `json:"memory_key,omitempty"`
 }
 
 // SavedMessageHit is a model used by Loom operations.

@@ -203,6 +203,7 @@ async def test_the_statements_run_in_their_order(world: _World) -> None:
         "request_purge_within",
         "DELETE FROM loom.document_parses",
         "DELETE FROM loom.discussion_turns",
+        "DELETE FROM loom.decision_strata",
         "DELETE FROM loom.knowledge_held_items",
         "DELETE FROM loom.document_anchors",
         "DELETE FROM loom.dataset_rows",
@@ -219,6 +220,9 @@ async def test_the_statements_run_in_their_order(world: _World) -> None:
     turns = ch.statements("DELETE FROM loom.discussion_turns")[0]
     # a whole purge stops one past the highest revision step 0 read
     assert "revision < transform(source_uri" in turns.sql and turns.params["revs"] == [4, 3]
+    # a stratum's rows are keyed by where the item is stored, below the same floors
+    strata = ch.statements("DELETE FROM loom.decision_strata")[0]
+    assert "item_namespace = {ns:String}" in strata.sql and strata.params["revs"] == [4, 3]
     assert ch.statements("DELETE FROM loom.chunk_supersessions")  # literal keys
     assert ch.statements("DELETE FROM loom.dataset_rows")[0].params["vers"] == [104, 103]
 

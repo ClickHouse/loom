@@ -300,6 +300,66 @@ def test_only_a_build_row_is_read_for_the_graph_it_keeps_serving(
     assert read.values.serving_graphs == frozenset() and parsed == []
 
 
+@pytest.mark.parametrize("store", ["clickhouse", "postgres"])
+def test_a_method_row_the_upgrade_wrote_reads_source_upgrade(store: str) -> None:
+    """Whether the cached state read the row's detail (ClickHouse) or the flag Postgres's
+    read selects. Any other writer's row is an override, a scope without a row of its own
+    takes the source of the namespace row, and the word in another slot's detail names
+    nothing."""
+    kept = {"namespace": NS, "slot": vi.METHOD, "value": vi.CODES_FIRST}
+    admin = {"namespace": "other", "slot": vi.METHOD, "value": vi.CODES_FIRST}
+    build = {"namespace": NS, "slot": "build/documents/feature/x", "value": vi.QUEUED}
+    if store == "postgres":
+        kept |= {"reason": None, "by_upgrade": True}
+        admin |= {"reason": None, "by_upgrade": False}
+        build |= {"reason": None, "by_upgrade": False}
+    else:
+        kept["detail"] = json.dumps({vi.SOURCE: vi.UPGRADE})
+        admin["detail"] = "{}"
+        build["detail"] = json.dumps({vi.SOURCE: vi.UPGRADE})
+    read = state._State([kept, admin, build], frozenset({NS, "other"}), 0)
+    assert read.values.by_upgrade == {(NS, vi.METHOD)}
+
+    found = methods.method_from(read.values, NS, "documents")
+    assert (found.configured, found.serving, found.phase, found.source, found.reason) == (
+        "codes_first",
+        "codes_first",
+        "ready",
+        "upgrade",
+        None,
+    )
+    assert methods.method_from(read.values, NS, "documents", "feature/x").source == "upgrade"
+    assert methods.method_from(read.values, "other", "documents").source == "override"
+    assert methods.method_from(read.values, "new", "documents").source == "default"
+
+
+@pytest.mark.parametrize(
+    ("upgraded", "method", "clear", "writes", "builds"),
+    [
+        # The method the upgrade's row holds: the row is written again, the admin's.
+        (True, "codes_first", False, True, False),
+        (False, "codes_first", False, False, False),
+        # The class default: the word `default`, and the graph's build.
+        (True, "hnsw", True, True, True),
+    ],
+)
+async def test_a_set_over_the_upgrades_row_makes_the_choice_the_admins(
+    monkeypatch: pytest.MonkeyPatch,
+    upgraded: bool,
+    method: methods.Method,
+    clear: bool,
+    writes: bool,
+    builds: bool,
+) -> None:
+    async def fresh(spec: vi.IndexSpec, org: str) -> state.SlotValues:
+        held = {(NS, vi.METHOD): vi.CODES_FIRST}
+        return state.SlotValues(held, by_upgrade=[(NS, vi.METHOD)] if upgraded else [])
+
+    monkeypatch.setattr(state, "fresh_slot_values", fresh)
+    change = await methods.plan(ORG, NS, "documents", "", method, clear=clear, spec=DOCUMENT_INDEX)
+    assert (change.writes_method, change.builds, change.changed) == (writes, builds, writes)
+
+
 async def test_an_unreadable_state_serves_the_scan(monkeypatch: pytest.MonkeyPatch) -> None:
     async def unreadable(spec: vi.IndexSpec, org: str) -> None:
         return None
