@@ -31,6 +31,7 @@ from server.auth.fail_closed import note_unreadable
 from server.core import governance_journal, mode_steps, pg
 from server.core.datetimes import as_aware_utc
 from server.core.logging_config import log_value
+from server.core.principals import is_public
 from server.core.repo_base import _CHClient
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
@@ -276,8 +277,9 @@ async def personal_tokens_of(org: str, persons: Sequence[str]) -> list[str]:
 
 async def inheriting_creator(org: str, sa_subject: str, *, ch: Any | None = None) -> str | None:
     """The creator whose live grants `sa_subject` reads through, or None: the
-    account does not inherit, has no creator, or is its own creator, or the read
-    failed (fail closed: no inheritance)."""
+    account does not inherit, has no creator, is its own creator or was made under the
+    reserved subject `public` (`read_inheriting_creator`), or the read failed (fail
+    closed: no inheritance)."""
     try:
         return await read_inheriting_creator(org, sa_subject, ch=ch)
     except RegistryUnreadable:
@@ -288,9 +290,12 @@ async def read_inheriting_creator(
     org: str, sa_subject: str, *, ch: Any | None = None
 ) -> str | None:
     """`inheriting_creator`, raising `RegistryUnreadable` where the read fails, for a
-    caller that writes on the answer or notes the lost read."""
+    caller that writes on the answer or notes the lost read. A creator stored as `public`,
+    the handle of an account made before that name was reserved, gives nothing to inherit:
+    the gate and the listings read a creator's grants by its subject, and the rows under
+    `public` are the public principal's (`aliases.account_grant_spellings`)."""
     sa = await read_sa_creator(org, sa_subject, ch=ch)
-    if sa is None or not sa.inherits or sa.subject == sa_subject:
+    if sa is None or not sa.inherits or sa.subject == sa_subject or is_public(sa.subject):
         return None
     return sa.subject
 

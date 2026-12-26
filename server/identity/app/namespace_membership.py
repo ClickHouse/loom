@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from typing import Any, NamedTuple, cast
 
 from server.auth import namespace_labels
-from server.auth.aliases import grant_spellings, lowered
+from server.auth.aliases import account_grant_spellings, grant_spellings, lowered
 from server.auth.authz import CachedGate
 from server.auth.fail_closed import noting_failures
 from server.auth.grant_claims import admins_change, grant_change
@@ -107,7 +107,7 @@ async def handle_namespace_join(
     then the row spelled as the caller. A row stored under the reserved subject `public`
     is the public principal's and no person's (`_row_spellings`): the join neither counts
     it nor writes over it, and a join as `public`, which only a server with sign-in off
-    takes, is refused.
+    takes, writes nothing.
 
     Idempotent where the namespace takes the join: asking for a role at or below one held,
     or again for the role a request waits on while that join still waits, changes nothing.
@@ -503,7 +503,10 @@ async def _inherited_role(input: NamespaceJoinInput, subject: str) -> GrantRole 
     """The role `subject` holds on the namespace through its creator's live grant, where
     it is a service account that inherits (`authz._lookup_grant`); None for anyone else.
     A failed read raises, as the join's other reads do: taken for no role, it would write
-    the account a grant of its own, which replaces its creator's."""
+    the account a grant of its own, which replaces its creator's. The creator is an
+    account, whose rows are those under its spellings but `public`
+    (`account_grant_spellings`)."""
+    from server.auth.aliases import verified_spellings
     from server.auth.authz import read_grant_role
     from server.auth.service_accounts import RegistryUnreadable, read_inheriting_creator
     from server.core.errors import BackendUnavailableError
@@ -516,7 +519,7 @@ async def _inherited_role(input: NamespaceJoinInput, subject: str) -> GrantRole 
         ) from e
     if creator is None:
         return None
-    spellings = await _row_spellings(input.org, creator)
+    spellings = account_grant_spellings(await verified_spellings(input.org, creator))
     role = await read_grant_role(input.org, input.namespace, spellings)
     return cast(GrantRole, role.name.lower()) if role is not None else None
 
@@ -1002,7 +1005,7 @@ async def _inherited_rows(ch: Any, org: str, caller: str, skip: set[str]) -> lis
         from server.auth.aliases import subject_aliases
         from server.identity.app.namespace_classification import restricted_set
 
-        subjects = grant_spellings(creator, await subject_aliases(org, creator, ch=ch))
+        subjects = account_grant_spellings(await subject_aliases(org, creator, ch=ch))
         rows = await _membership_rows(ch, org, subjects)
         try:
             restricted = await restricted_set(org)

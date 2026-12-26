@@ -16,7 +16,6 @@ from fastapi import HTTPException, Request
 
 from server.auth import aliases, authz, delegation, personal_namespace, service_accounts
 from server.auth.jwt import AuthInfo, mint_token
-from server.auth.reader_identity import ReaderIdentity
 from server.code.app.index import maintainers
 from server.core import pg, principals
 from server.core.errors import ValidationError
@@ -491,6 +490,15 @@ def test_the_spellings_that_hold_a_subjects_grants_leave_it_to_the_public_princi
         assert aliases.grant_spellings(principal, [principal, _ADDRESS]) == [principal]
 
 
+def test_an_account_under_it_holds_the_rows_under_its_other_spellings_alone() -> None:
+    """Fails when a reader keyed by an account, which the public principal never is,
+    counts a row under `public` for the account stored under that handle: its rows are
+    those under its other spellings, and none when it has no other."""
+    assert aliases.account_grant_spellings(["public", _ADDRESS]) == [_ADDRESS]
+    assert aliases.account_grant_spellings([" Public "]) == []
+    assert aliases.account_grant_spellings(["ann", "Ann@x.io"]) == ["ann", "Ann@x.io"]
+
+
 class _Reads:
     """A ClickHouse client that keeps what each statement binds and reads no row."""
 
@@ -602,18 +610,41 @@ class _Deactivated:
     """A ClickHouse client over an org whose one account, the one under the handle
     `public`, is deactivated and whose one grant row is the public principal's live viewer
     grant: `query_one` answers a standing statement from the lists it matches an owner and
-    a grant's subject against."""
+    a grant's subject against, and `query_all` reads no active account."""
+
+    owned, live = 1, 1
 
     async def query_one(self, sql: str, params: dict[str, Any], **_: Any) -> dict[str, int]:
-        owned = int("public" in _matched(sql, "owner_email", params))
+        owned = self.owned * int("public" in _matched(sql, "owner_email", params))
         held = int("public" in _matched(sql, "subject", params))
         return {
             "owned": owned,
             "owned_live": 0,
             "granted": held,
-            "granted_live": held,
-            "best_rank": held,
+            "granted_live": held * self.live,
+            "best_rank": held * self.live,
         }
+
+    async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[dict[str, Any]]:
+        return []
+
+
+class _Released(_Deactivated):
+    """`_Deactivated` once the account is released: no row names `public` as its owner,
+    and the one grant row under `public` is ended."""
+
+    owned, live = 0, 0
+
+
+@pytest.fixture
+def untied(reads: _Reads, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The `reads` world once the account under the handle `public` is not active: the
+    directory, which ties active accounts, ties that handle to no other spelling."""
+
+    async def no_account(org: str, subject: str, ch: Any, **_: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(aliases, "_rows_in_clickhouse", no_account)
 
 
 async def test_a_creators_standing_counts_its_account_and_no_row_under_it(
@@ -627,14 +658,28 @@ async def test_a_creators_standing_counts_its_account_and_no_row_under_it(
     assert (account.active, account.best_grant) == (False, None)
 
 
-async def test_an_owner_is_not_in_standing_through_a_row_under_it(
-    reads: _Reads, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("org", [_Deactivated, _Released], ids=["a_live_row", "ended_rows"])
+async def test_a_creator_under_its_handle_holds_no_standing_through_a_row_under_it(
+    untied: None, monkeypatch: pytest.MonkeyPatch, org: type[_Deactivated]
 ) -> None:
-    """Fails when a connected account's owner whose account under the handle `public` is
-    deactivated stays in standing through the public principal's live grant."""
+    """Fails when the standing of a creator named by the handle `public`, the canonical
+    subject of that account, counts the public principal's live grant as the creator's
+    best, or reads the creator, its account released and the rows under `public` ended, as
+    a subject with neither an account nor a grant, which is active."""
+    monkeypatch.setattr("server.core.ch.get_client", org)
+    account = await delegation._creator_account("acme", "public")
+    assert (account.active, account.best_grant) == (False, None)
 
-    async def reader(org: str, subject: str) -> ReaderIdentity:
-        return ReaderIdentity(subject, frozenset(), frozenset())
+
+@pytest.mark.parametrize("org", [_Deactivated, _Released], ids=["a_live_row", "ended_rows"])
+async def test_an_owner_is_not_in_standing_through_a_row_under_it(
+    untied: None, monkeypatch: pytest.MonkeyPatch, org: type[_Deactivated]
+) -> None:
+    """Fails when a connected account's owner stored under the handle `public`, the
+    canonical subject every caller passes for that account, stays in standing through the
+    public principal's live grant once its account is deactivated, or, its account
+    released and the rows under `public` ended, as a subject with neither an account nor
+    a grant."""
 
     async def admitted(subject: str, **_: Any) -> bool:
         return False
@@ -642,13 +687,13 @@ async def test_an_owner_is_not_in_standing_through_a_row_under_it(
     async def no_cutoffs(spellings: list[str], **_: Any) -> dict[str, int | None]:
         return {}
 
-    # The account's standing alone decides: nothing else refuses the owner.
-    monkeypatch.setattr("server.core.ch.get_client", _Deactivated)
-    monkeypatch.setattr(connections, "resolve_reader", reader)
+    # The account's standing alone decides: the reader resolves the handle to itself, and
+    # nothing else refuses the owner.
+    monkeypatch.setattr("server.core.ch.get_client", org)
     monkeypatch.setattr(connections.scim, "refuses_subject", admitted)
     monkeypatch.setattr(connections.revocation, "cutoffs", no_cutoffs)
     with pytest.raises(connections.OwnerUnavailable):
-        await connections._standing("acme", _ADDRESS, 0)
+        await connections._standing("acme", "public", 0)
 
 
 async def test_under_postgres_a_standing_matches_its_grants_against_the_holders(
@@ -695,6 +740,27 @@ async def test_a_direct_role_of_its_person_is_not_read_from_a_row_under_it(
 
     monkeypatch.setattr(grants_repo, "active_on", active_on)
     assert await direct_roles("acme", "team", [_ADDRESS]) == {_ADDRESS: None}
+
+
+@pytest.mark.parametrize(("tied", "role"), [(True, Role.VIEWER), (False, None)])
+async def test_a_direct_role_of_the_account_under_its_handle_is_its_own_grant(
+    directory: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch, tied: bool, role: Role | None
+) -> None:
+    """Fails when the public principal's grant is answered as the direct role of the
+    account stored under the handle `public`, the subject a steward of that account is
+    kept under: its role is the grant under its verified email, and none with no account
+    tied to the handle."""
+
+    async def active_on(org: str, namespace: str, **_: Any) -> list[dict[str, Any]]:
+        return [{"subject": "public", "role": "admin"}, {"subject": _ADDRESS, "role": "viewer"}]
+
+    async def no_account(org: str, subject: str, ch: Any, **_: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(grants_repo, "active_on", active_on)
+    if not tied:
+        monkeypatch.setattr(aliases, "_rows_in_clickhouse", no_account)
+    assert await direct_roles("acme", "team", ["public"]) == {"public": role}
 
 
 async def test_a_row_under_it_is_another_holders_to_its_person(
@@ -765,6 +831,34 @@ async def test_a_row_under_it_keeps_no_grant_of_its_persons_tokens(
     assert creators == [[revoked, _ADDRESS]]
 
 
+async def test_a_row_under_it_keeps_no_grant_of_the_tokens_made_under_its_handle(
+    reads: _Reads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the revoke of an address only an unverified account under the handle
+    `public` names keeps the grants of the tokens made under that handle, as for an
+    account that still holds an active grant of its own there, because the public
+    principal holds one."""
+    creators: list[list[str]] = []
+
+    async def unverified(
+        org: str, subject: str, ch: Any, *, verified: bool, **_: Any
+    ) -> list[dict[str, Any]]:
+        return [] if verified else [dict(_ACCOUNT)]
+
+    async def stored(org: str, namespace: str, spellings: list[str], **_: Any) -> list[str]:
+        return [s for s in spellings if s == "public"]
+
+    async def tokens_of(org: str, made_by: list[str], **_: Any) -> list[str]:
+        creators.append(made_by)
+        return []
+
+    monkeypatch.setattr(aliases, "_rows_in_clickhouse", unverified)
+    monkeypatch.setattr(grants_repo, "stored_spellings", stored)
+    monkeypatch.setattr(token_grants, "_unrevoked_tokens_of", tokens_of)
+    await token_grants.cascade_revoke_to_created_tokens("acme", "team", _ADDRESS, unheld=True)
+    assert creators == [[_ADDRESS, "public"]]
+
+
 async def test_the_grants_that_rank_a_default_namespace_leave_out_a_row_under_it(
     reads: _Reads,
 ) -> None:
@@ -789,3 +883,56 @@ async def test_a_join_of_an_inheriting_token_reads_no_row_under_its_creators_han
     asked = NamespaceJoinInput(org="acme", namespace="team", role="viewer")
     assert await ns._inherited_role(asked, "sa:helper") is None
     assert read == [[_ADDRESS]]
+
+
+@pytest.fixture
+def made_under_public(
+    directory: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> Iterator[None]:
+    """The row of the service account `sa:helper` says it inherits from its creator,
+    stored as `public`: the account under that handle made it before the name was
+    reserved."""
+
+    async def row(org: str, sa_subject: str, **_: Any) -> dict[str, Any]:
+        return {
+            "created_by": "public",
+            "inherit_creator_grants": 1,
+            "kind": "",
+            "revoked_at": None,
+        }
+
+    service_accounts._creators.clear()
+    monkeypatch.setattr(service_accounts, "_creator_row", row)
+    yield
+    service_accounts._creators.clear()
+
+
+async def test_a_token_made_under_its_handle_reads_through_no_row_under_it(
+    made_under_public: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a service account whose row names the handle `public` as its creator
+    reads through the public principal's grants as that creator's: at the gate's grant
+    read, in the role a join answers it with, in its namespace list or in the grants that
+    rank its default namespace."""
+    asked: list[str] = []
+    read: list[list[str]] = []
+    ch = _Reads()
+
+    async def role_for(org: str, namespace: str, subject: str) -> Role | None:
+        asked.append(subject)
+        return None
+
+    async def role(org: str, namespace: str, spellings: list[str]) -> Role | None:
+        read.append(spellings)
+        return None
+
+    monkeypatch.setattr(authz, "grant_role_for", role_for)
+    monkeypatch.setattr(authz, "read_grant_role", role)
+    assert await service_accounts.inheriting_creator("acme", "sa:helper") is None
+    assert await authz._lookup_grant("acme", "team", "sa:helper") is None
+    assert asked == ["sa:helper"]
+    join = NamespaceJoinInput(org="acme", namespace="team", role="viewer")
+    assert await ns._inherited_role(join, "sa:helper") is None
+    assert await ns._inherited_rows(ch, "acme", "sa:helper", set()) == []
+    assert (read, ch.bound) == ([], [])
+    assert await caller_home._ranked_subjects(None, "acme", "sa:helper") == ["sa:helper"]

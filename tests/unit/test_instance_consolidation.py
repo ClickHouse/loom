@@ -5520,7 +5520,7 @@ async def test_a_target_row_under_public_is_no_grant_or_revocation_of_a_person(
     """Fails when an import reads the target's row under `public`, the public principal's,
     as held by a person an account whose handle is `public` is tied to: the live one as a
     grant that already covers theirs, the revoked one as their own revocation, either of
-    which leaves their grant out."""
+    which leaves their grant out. The target's directory is read as the import reads it."""
     from contextlib import nullcontext
     from types import SimpleNamespace
 
@@ -5541,25 +5541,29 @@ async def test_a_target_row_under_public_is_no_grant_or_revocation_of_a_person(
             {**row, "namespace": "lab", "revoked": True, "live": False},
         ]
 
-    async def same(org: str, subject: str) -> str:
-        return subject
+    async def accounts(
+        org: str, subject: str, ch: Any, *, verified: bool, **_: Any
+    ) -> list[dict[str, Any]]:
+        # ann's email is verified on her own account and on a second one, whose handle is
+        # `public`; another account under that handle names bea's address, unverified.
+        held = [
+            ("ann", "ann@x.io", True),
+            ("public", "ann@x.io", True),
+            ("public", "bea@x.io", False),
+        ]
+        return [
+            {"owner_email": owner, "contact_email": address}
+            for owner, address, proved in held
+            if subject.lower() in (owner, address) and (proved or not verified)
+        ]
 
-    async def verified(org: str, subject: str) -> list[str]:
-        # ann's email is verified on a second account, whose handle is `public`.
-        return [subject, "public"] if subject == "ann" else [subject]
-
-    async def reached(org: str, subject: str) -> list[str]:
-        # An account whose handle is `public` names bea's address, unverified.
-        return [subject, "public"]
-
-    monkeypatch.setattr(aliases, "canonical_subject", same)
-    monkeypatch.setattr(aliases, "verified_spellings", verified)
-    monkeypatch.setattr(aliases, "spellings", reached)
+    monkeypatch.setattr(aliases, "_rows_in_clickhouse", accounts)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: object())
     monkeypatch.setattr(grants_repo, "insert_rows", insert_rows)
     monkeypatch.setattr(imp, "_identity", nullcontext)
     grants = [
-        {"org": "s", "namespace": "n", "subject": "ann", "role": "viewer"},
-        {"org": "s", "namespace": "m", "subject": "bea", "role": "viewer"},
+        {"org": "s", "namespace": "n", "subject": "ann@x.io", "role": "viewer"},
+        {"org": "s", "namespace": "m", "subject": "bea@x.io", "role": "viewer"},
     ]
     counted: Counter[str] = Counter()
     run: Any = SimpleNamespace(
@@ -5578,4 +5582,7 @@ async def test_a_target_row_under_public_is_no_grant_or_revocation_of_a_person(
     )
     await imp._grants(run)
     assert counted == {"grants": 2}
-    assert [(r["subject"], r["namespace"]) for r in written] == [("ann", "team"), ("bea", "lab")]
+    assert [(r["subject"], r["namespace"]) for r in written] == [
+        ("ann", "team"),
+        ("bea@x.io", "lab"),
+    ]

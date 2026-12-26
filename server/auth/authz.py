@@ -2032,7 +2032,9 @@ async def gate_spellings(org: str, subject: str, grants: GrantMap) -> list[str]:
     (`grant_role_for`) and a ClickHouse-only namespace list (`context._person_spellings`)
     both take them, so the list names what the read admits. A row under `public` is the
     public principal's alone, as the cached map ranks it (`grant_cache._read`), which
-    reads no tie for that principal either (`aliases.grant_spellings`)."""
+    reads no tie for that principal either (`aliases.grant_spellings`). A creator the
+    gate reads is never `public`: no token carries one (`jwt._creator_claim`) and no
+    service account inherits from one (`service_accounts.read_inheriting_creator`)."""
     from server.auth.aliases import grant_spellings, subject_aliases
 
     tied = dict.fromkeys([*await subject_aliases(org, subject), *grants.held])
