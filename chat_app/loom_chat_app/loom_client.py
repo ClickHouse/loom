@@ -22,6 +22,7 @@ import loom
 from loom.assistant import (
     AssistantAnswer,
     AssistantCitation,
+    AssistantHistoryUsed,
     AssistantProgress,
     AssistantStep,
     AssistantTextRetry,
@@ -71,6 +72,9 @@ class AnswerResult:
     namespaces_read: tuple[str, ...] = ()
     # The coverage of its searches: what they left out, by reason; None without one.
     coverage: Mapping[str, Any] | None = None
+    # What Loom did with the history to fit its budget; None from a server that does
+    # not fit it.
+    history_used: AssistantHistoryUsed | None = None
 
 
 @dataclass(frozen=True)
@@ -450,4 +454,5 @@ def _result(answer: AssistantAnswer) -> AnswerResult:
         answer.audience,
         answer.namespaces_read,
         answer.coverage,
+        answer.history_used,
     )

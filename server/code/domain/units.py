@@ -320,7 +320,8 @@ class CodeUnit(BaseModel):
     # (signature+doc+pointer, body elided), "file" (expanded to the whole
     # indexed file under a generous budget), "skeleton" (a large class or
     # struct: the class text with method bodies elided, plus `outline`),
-    # or "window" (verified lines in a budgeted single edit)
+    # "window" (verified lines in a budgeted single edit) or "preview"
+    # (numbered lines from the start of a search hit, keeping its full span).
     granularity: str = "unit"
     # the one pasteable escalation when the body was withheld
     next: str = ""

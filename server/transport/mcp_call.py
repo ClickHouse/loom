@@ -161,7 +161,12 @@ from server.transport.mcp_primer import (
     audience_refusal,
     profile_withheld,
 )
-from server.transport.mcp_refusals import refusal_result, refusal_text, server_failure
+from server.transport.mcp_refusals import (
+    refusal_result,
+    refusal_text,
+    server_failure,
+    step_of,
+)
 from server.transport.mcp_schemas import compact_shapes, resolve_schema_profile
 from server.transport.mcp_tools import (
     _emit_mcp_event,
@@ -761,14 +766,11 @@ def gate_unavailable(req_id: Any, op_name: str, error: LoomServerError) -> dict[
     gets. No handler ran, so it stays retryable on an op that is not idempotent."""
     failure = server_failure(error)
     assert failure is not None  # a 5xx that carries its code
-    wait = failure.get("retry_after_s")
-    return _err(
-        req_id,
-        TOOL_EXEC_FAILED,
-        f"{op_name} did not run. {refusal_text(failure)}"
-        + (f" (retry after {wait} s)" if wait else ""),
-        data={**failure, "op": op_name},
-    )
+    text = f"{op_name} did not run. {refusal_text(failure)}"
+    # A failure that names its step, the wait among them, says it there already.
+    if (wait := failure.get("retry_after_s")) and step_of(failure) is None:
+        text += f" (retry after {wait} s)"
+    return _err(req_id, TOOL_EXEC_FAILED, text, data={**failure, "op": op_name})
 
 
 async def _address_private(

@@ -33,6 +33,11 @@ PROPOSED_TAG = "decision:proposed"
 OWNER_TAG: Final = "decision:owner:"
 MAKER_TAG: Final = "decision:maker:"
 PEOPLE_FAMILY: Final = (OWNER_TAG, MAKER_TAG)
+# The record keys of the owner and decision maker refs: compact JSON strings whose `keys`
+# are the person keys (`decision_people.to_record`).
+REF_FIELDS: Final = ("owner_ref", "decision_maker_ref")
+# The texts a person erasure empties in a scrubbed version's record and its field rows.
+SCRUBBED_FIELDS: Final = ("scenario", "reasoning", "outcome", "alternatives", "due_text")
 # How a people field is known: quoted from a source (stated), read from a source's own
 # field (field), sent with no support (asserted), sent by a person signed in (reviewed), or
 # the writing agent itself (self, the decision maker only).

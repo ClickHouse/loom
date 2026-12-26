@@ -844,7 +844,7 @@ def _imports(
         else {(r["namespace"], r["name"]): SID for r in _IMPORTS}
     )
 
-    async def active_sources_in(org: str, namespaces: list[str]) -> list[KnowledgeSource]:
+    async def selectable_sources_in(org: str, namespaces: list[str]) -> list[KnowledgeSource]:
         return [
             KnowledgeSource(org=org, namespace=ns, name=name, kind="slack", source_id=sid)
             for (ns, name), sid in held.items()
@@ -857,8 +857,8 @@ def _imports(
     async def inactive_namespaces(pairs: list[tuple[str, str]]) -> set[tuple[str, str]]:
         return {(org, ns) for org, ns in pairs if ns in inactive}
 
-    registry = AsyncMock(side_effect=active_sources_in)
-    monkeypatch.setattr(sources_store, "active_sources_in", registry)
+    registry = AsyncMock(side_effect=selectable_sources_in)
+    monkeypatch.setattr(sources_store, "selectable_sources_in", registry)
     monkeypatch.setattr(sources_store, "inactive_namespaces", inactive_namespaces)
     monkeypatch.setattr(source_controls, "is_admin", is_admin)
     return read
@@ -922,7 +922,7 @@ async def test_a_removed_or_replaced_source_raises_no_import_incident(monkeypatc
     _ch(monkeypatch)
     registered = {("team", "chat"): "99999999-2222-4333-8444-555555555555"}  # added again
     _imports(monkeypatch, admin_of={"team", "ops"}, registered=registered)
-    registry = sources_store.active_sources_in
+    registry = sources_store.selectable_sources_in
     assert isinstance(registry, AsyncMock)
 
     out = await _incidents()

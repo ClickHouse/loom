@@ -14,10 +14,14 @@ from server.core.schema.vector_index_ddl import INDEX_TABLES
 # per part, so a read set shares a graph with no other tenant's rows only in a partition
 # of its own (one model and, for memory, one scope). They hold rows only for the
 # namespaces whose method is `hnsw`, at most what the vector index memory budget holds,
-# and their inserts are split into blocks of at most 100 partitions.
+# and their inserts are split into blocks of at most 100 partitions. Their staging
+# tables repeat the key: `REPLACE PARTITION` moves a partition between equal keys, and
+# only the builds in flight hold staging rows.
 TENANT_PARTITIONED = {
     "chunk_vectors": "(org, namespace, embedding_model)",
     "memory_vectors": "(org, namespace, embedding_model, scope)",
+    "chunk_vectors_staging": "(org, namespace, embedding_model)",
+    "memory_vectors_staging": "(org, namespace, embedding_model, scope)",
     "entity_canonical_map": "org",
     "namespace_grants": "org",
     "namespace_ontology": "org",

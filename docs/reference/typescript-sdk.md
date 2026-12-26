@@ -701,7 +701,8 @@ floor, unless `honourAbstain: false`. See
 
 ## Errors
 
-Every failure is a `LoomError` with `status`, `code` (the server's `detail.code`),
+Every failure is a `LoomError` with `status`, `code` (the server's `detail.code`), `reason`
+(its `detail.reason`, `""` when it names none),
 `message`, `requestId`, `detail` and `op`, plus `category` (an `ErrorCategory`) and
 `retryable` from the server's `detail`
 ([the error envelope](./errors.md#the-error-envelope-over-http)); an assistant error's
@@ -807,12 +808,15 @@ own class answers (`detail` stays what the server sent):
 - any other code is classed by its HTTP status alone, so one the server lists with its own
   class (the [error codes](./errors.md#error-codes) say which) can read differently there.
 
-The subclass follows the HTTP status (`errorFromResponse`):
+The subclass follows a `detail.reason` with a class of its own under its code, then the HTTP
+status (`errorFromResponse`); a 429 and a 5xx keep their own classes:
 
 | Class                  | When                                                                                                                                                                                                                    |
 | ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `ValidationError`      | 400, 422                                                                                                                                                                                                                |
+| `LabelRefused`         | 422 `VALIDATION_FAILED` with reason `derivation_required`, `derivation_unknown`, `derived_from_mirror` or `label_too_wide`: nothing was stored; `namespaces` names what the write read; a subclass of `ValidationError` |
 | `AuthError`            | 401, 403                                                                                                                                                                                                                |
+| `DelegationRequired`   | 401 `AUTH_INVALID` with reason `delegation_required`: `consentLink` is the page to show the person the call acts for, alone; no fresh token is asked and the call is not resent; a subclass of `AuthError`              |
 | `NotFound`             | 404                                                                                                                                                                                                                     |
 | `IdempotentConflict`   | 409 with code `IDEMPOTENT_CONFLICT`; a subclass of `PreconditionFailed`                                                                                                                                                 |
 | `WrongCell`            | 409 with code `WRONG_CELL`: the org lives in another cell and nothing was written; `org` and `cell` (or `""`) name them, and the router's `GET /cells/lookup` gives the cell's host; a subclass of `PreconditionFailed` |

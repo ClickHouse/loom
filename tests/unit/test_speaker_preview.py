@@ -39,11 +39,14 @@ from server.knowledge.store.documents import DocumentRow
 from server.memory.app import entity_key, speaker_decisions
 from server.memory.app import labels as label_state
 from server.memory.app.speaker_decisions import FoundDecision
+from server.memory.domain.decision_verdicts import Judged
+from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.operations.base import Role
 from server.settings import settings
 
 ORG = "acme"
 NOW = datetime(2026, 12, 1, tzinfo=UTC)
+JUDGE_KEYS = speaker_decisions.judge_keys  # the real one, which a test puts back
 RESERVED = "acl-0123456789abcdef01234567"
 MIRROR = "acl-0123456789abcdef0123abcd"
 
@@ -172,6 +175,8 @@ class World:
     holds_fail: bool = False
     tags_fail: bool = False
     decisions: list[FoundDecision] = field(default_factory=list)
+    # A decision's judgement over its versions by its memory key; otherwise its pages' own.
+    judged: dict[str, Judged] = field(default_factory=dict)
     sources: docs.SpeakerSources = field(
         default_factory=lambda: docs.SpeakerSources(ORG, (), {}, frozenset())
     )
@@ -216,6 +221,15 @@ class World:
     # Whether every live process runs a migration, and each one asked
     fleet_ready: bool = True
     fleet_asked: list[int] = field(default_factory=list)
+    # (namespace, origin) -> store id -> the keys of the record a source's identity stream
+    # keyed by it; each read as (namespace, origin, store ids); a failing read
+    linked: dict[tuple[str, str], dict[str, tuple[str, ...]]] = field(default_factory=dict)
+    linked_asked: list[tuple[str, str, list[str]]] = field(default_factory=list)
+    linked_fail: bool = False
+    # namespace -> the decision keys a stored record of which holds the person's keys; the
+    # person keys each people-field read and each judgement took
+    holding: dict[str, list[Any]] = field(default_factory=dict)
+    keys_read: list[frozenset[str]] = field(default_factory=list)
 
     def live(self, ns: str) -> list[Doc]:
         return [d for d in self.docs if d.ns == ns and not d.deleted]
@@ -435,6 +449,17 @@ def install_world(monkeypatch: pytest.MonkeyPatch) -> World:
     async def citing_counts(org: str, ns: str, uris: Any, *, excluding: Any) -> dict[str, int]:
         return {}
 
+    async def judge_keys(org: str, keys: Any, quoted_of: Any, **kw: Any) -> dict[Any, Judged]:
+        w.keys_read.append(frozenset(kw["person_keys"]))
+        out: dict[Any, Judged] = {}
+        for k in keys:
+            found = [f for f in w.decisions if f.key == k]
+            quoting = any(f.quoting for f in found)
+            naming = any(f.naming for f in found)
+            judged = "quoting" if quoting else "naming" if naming else ""
+            out[k] = w.judged.get(k[4], Judged(judged))
+        return out
+
     monkeypatch.setattr(authz, "row_in_scope", row_in_scope)
     monkeypatch.setattr(auth_context, "every_namespace_scope", every_namespace_scope)
     monkeypatch.setattr(speaker_items, "write_preview", write_preview)
@@ -474,6 +499,26 @@ def install_world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(legal_holds.store, "source_tags_of", source_tags_of)
     monkeypatch.setattr(speaker_decisions, "find_decisions", find_decisions)
     monkeypatch.setattr(speaker_decisions, "citing_counts", citing_counts)
+    monkeypatch.setattr(speaker_decisions, "judge_keys", judge_keys)
+
+    async def linked_keys(org: str, scope: Any, store_ids: Any) -> dict[str, tuple[str, ...]]:
+        w.linked_asked.append((scope.namespace, scope.origin, list(store_ids)))
+        if w.linked_fail:
+            raise RuntimeError("the records read failed")
+        found = w.linked.get((scope.namespace, scope.origin), {})
+        return {i: found[i] for i in store_ids if i in found}
+
+    async def holding_pages(org: str, ns: str, person_keys: Any, *, limit: int) -> Any:
+        w.keys_read.append(frozenset(person_keys))
+        if keys := w.holding.get(ns, []):
+            yield keys
+
+    async def served_outcomes(org: str, keys: Any) -> dict[Any, tuple[str, str, str]]:
+        return {k: (k[4].removeprefix("decision."), "the outcome", "") for k in keys}
+
+    monkeypatch.setattr(sp, "linked_keys", linked_keys)
+    monkeypatch.setattr(speaker_decisions, "holding_pages", holding_pages)
+    monkeypatch.setattr(speaker_decisions, "served_outcomes", served_outcomes)
 
     async def no_derived(*_a: Any, **_kw: Any) -> list[Any]:
         # No document or memory records a derived_from link here (test_derived_preview).
@@ -1408,7 +1453,7 @@ async def test_an_empty_selection_lists_the_document_left_out(world: World) -> N
 
 def _decision(memory_id: str, ns: str, *, quoting: bool, frozen_by: str = "") -> FoundDecision:
     return FoundDecision(
-        key=(ns, "agent", "-", "-", f"decision.{memory_id}"),
+        key=(ns, EXTRACTOR_AGENT, "-", "-", f"decision.{memory_id}"),
         memory_id=memory_id,
         outcome="ship on friday",
         source_uri="zoom://1/a",
@@ -1456,6 +1501,82 @@ async def test_a_copied_decision_names_its_class_so_its_outcome_is_fenced(world:
     assert written == answer["decisions_quoting"][1] and count == 2
 
 
+async def test_each_decision_is_listed_once_by_its_judgement_over_its_versions(
+    world: World,
+) -> None:
+    """Fails when a decision whose earlier versions alone quote the person is listed as one
+    an erasure deletes, when a decision linked by its people fields loses `by_field`, or when
+    a decision no version quotes or names is listed at all."""
+    world.docs = [_ana()]
+    world.decisions = [
+        _decision("m1", "eng", quoting=True),
+        _decision("m2", "eng", quoting=True),
+        _decision("m3", "eng", quoting=False),
+        _decision("m4", "eng", quoting=False),
+    ]
+    world.judged = {
+        "decision.m2": Judged("scrub_only", scrub={"r1": (1,)}),
+        "decision.m3": Judged("naming", by_field=True, clear=True),
+        "decision.m4": Judged(""),
+    }
+    block = (await _preview(world)).namespaces[0]
+    assert [(d.memory_id, d.scrub_only) for d in block.decisions_quoting] == [
+        ("m1", False),
+        ("m2", True),
+    ]
+    assert [(d.memory_id, d.by_field) for d in block.decisions_naming] == [("m3", True)]
+
+
+async def test_another_writers_decision_is_listed_as_one_an_erasure_keeps(world: World) -> None:
+    """Only the extractor's decisions are deleted whole: another writer's, judged quoting
+    or naming, is listed as `kept`, so no count deletes it, and a quoting one is not
+    `scrub_only`, since its current version still quotes the person. Fails when the
+    preview counts as deleted a decision the confirmation keeps and changes, or tells a
+    client that a kept decision's current version no longer quotes the person."""
+    world.docs = [_ana()]
+    written = replace(
+        _decision("m1", "eng", quoting=True), key=("eng", "planner", "-", "-", "decision.m1")
+    )
+    world.decisions = [written, _decision("m2", "eng", quoting=True)]
+    world.holding["eng"] = [
+        ("eng", "planner", "-", "-", "decision.m3"),
+        _decision("m4", "eng", quoting=False).key,
+    ]
+    world.judged = {
+        "decision.m3": Judged("naming", by_field=True, clear=True),
+        "decision.m4": Judged("naming", by_field=True, clear=True),
+    }
+    block = (await _preview(world)).namespaces[0]
+    assert [(d.memory_id, d.scrub_only, d.kept) for d in block.decisions_quoting] == [
+        ("m1", False, True),
+        ("m2", False, False),
+    ]
+    assert [(d.memory_id, d.by_field, d.kept) for d in block.decisions_naming] == [
+        ("m3", True, True),
+        ("m4", True, False),
+    ]
+
+
+@pytest.mark.parametrize("documents", [True, False])
+async def test_a_decision_its_people_fields_alone_name_is_listed_by_field(
+    world: World, documents: bool
+) -> None:
+    """A stored record of the decision, of any status, holds the person's keys as its
+    owner: no page finds it, and the block lists it among the naming decisions with
+    `by_field` and records it, also a block no document of which names the person. Fails
+    when a namespace the confirmation reads people fields in lists none, so the naming
+    count leaves out a decision `include_naming_decisions` deletes."""
+    world.docs = [_ana()] if documents else []
+    owned = ("eng", "agent", "-", "-", "decision.m5")
+    world.holding["eng"] = [owned]
+    world.judged = {"decision.m5": Judged("naming", by_field=True, clear=True)}
+    [block] = (await _preview(world)).namespaces
+    assert bool(block.documents) is documents
+    assert [(d.memory_id, d.by_field) for d in block.decisions_naming] == [("m5", True)]
+    derived = _rows(world, speaker_items.PREVIEW_DERIVED)
+    assert derived[("eng", speaker_items.key_text(owned))]["state"] == "listed"
+
+
 async def test_a_decision_naming_on_one_page_and_quoting_on_a_later_one_is_quoting_only(
     world: World,
 ) -> None:
@@ -1466,6 +1587,34 @@ async def test_a_decision_naming_on_one_page_and_quoting_on_a_later_one_is_quoti
     block = (await _preview(world)).namespaces[0]
     assert [d.memory_id for d in block.decisions_quoting] == ["m1"]
     assert block.decisions_naming == []
+
+
+async def test_a_decision_with_no_record_version_is_listed_as_its_pages_judged_it(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Over a decision no record version holds, the real `judge_keys` answers nothing to
+    list: the pages' judgement lists it, quoting when any page found it quoting, also
+    after a page that found it naming."""
+
+    async def no_versions(*_a: Any, **_kw: Any) -> dict[str, Any]:
+        return {}
+
+    async def none_held(*_a: Any, **_kw: Any) -> set[str]:
+        return set()
+
+    monkeypatch.setattr(speaker_decisions, "judge_keys", JUDGE_KEYS)
+    monkeypatch.setattr(speaker_decisions.decision_versions_read, "versions", no_versions)
+    monkeypatch.setattr(speaker_decisions.purge_store, "holding_of", none_held)
+    world.docs = [_ana(uri=f"zoom://1/{i:02d}") for i in range(sp.PAGE + 1)]
+    first, last = "zoom://1/00", f"zoom://1/{sp.PAGE:02d}"
+    world.decisions = [
+        replace(_decision("m1", "eng", quoting=False), versioned=False, source_uri=first),
+        replace(_decision("m1", "eng", quoting=True), versioned=False, source_uri=last),
+        replace(_decision("m2", "eng", quoting=False), versioned=False, source_uri=first),
+    ]
+    block = (await _preview(world)).namespaces[0]
+    assert [d.memory_id for d in block.decisions_quoting] == ["m1"]
+    assert [d.memory_id for d in block.decisions_naming] == ["m2"]
 
 
 async def test_a_decision_outside_the_callers_namespaces_is_only_counted(world: World) -> None:
@@ -1723,15 +1872,19 @@ async def test_a_namespace_answered_with_nothing_listed_keeps_its_marker(world: 
     assert sorted(k[1:] for k in world.record) == [
         (speaker_items.PREVIEW_NAMESPACE, "eng", ""),
         (speaker_items.PREVIEW_PERSON, "", ""),
+        (speaker_items.PREVIEW_PERSON_KEYS, "", ""),
     ]
 
 
-async def test_a_namespace_left_unchecked_writes_only_the_person_row(world: World) -> None:
+async def test_a_namespace_left_unchecked_writes_only_the_person_rows(world: World) -> None:
     world.docs = [_ana()]
     world.owed_too_many = {"eng"}
     out = await _preview(world)
     assert out.unchecked_namespaces == ["eng"]
-    assert [k[1:] for k in world.record] == [(speaker_items.PREVIEW_PERSON, "", "")]
+    assert sorted(k[1:] for k in world.record) == [
+        (speaker_items.PREVIEW_PERSON, "", ""),
+        (speaker_items.PREVIEW_PERSON_KEYS, "", ""),
+    ]
 
 
 async def test_the_record_keeps_every_decision_listed_past_its_cap_or_outside(
@@ -1749,17 +1902,17 @@ async def test_the_record_keeps_every_decision_listed_past_its_cap_or_outside(
     derived = _rows(world, speaker_items.PREVIEW_DERIVED)
     states = {key: (v["state"], v["basis"], v["namespace"]) for (_ns, key), v in derived.items()}
     assert states == {
-        speaker_items.key_text(("eng", "agent", "-", "-", "decision.m1")): (
+        speaker_items.key_text(("eng", EXTRACTOR_AGENT, "-", "-", "decision.m1")): (
             "listed",
             "quotes",
             "eng",
         ),
-        speaker_items.key_text(("eng", "agent", "-", "-", "decision.m2")): (
+        speaker_items.key_text(("eng", EXTRACTOR_AGENT, "-", "-", "decision.m2")): (
             "past_cap",
             "quotes",
             "eng",
         ),
-        speaker_items.key_text(("repo", "agent", "-", "-", "decision.m9")): (
+        speaker_items.key_text(("repo", EXTRACTOR_AGENT, "-", "-", "decision.m9")): (
             "outside",
             "names",
             "repo",

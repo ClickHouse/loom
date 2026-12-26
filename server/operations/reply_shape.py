@@ -21,7 +21,7 @@ from typing import Any, Final, Literal, Self
 
 from pydantic import BaseModel, Field, model_validator
 
-from server.core.read_envelope import NextCall
+from server.core.read_envelope import NextCall, value_at
 from server.operations.base import MCP_HIDDEN
 
 # The most `reply_chars` a request may send: `mcp_reply_max_chars`'s maximum, so every
@@ -72,6 +72,9 @@ class ReplyShape:
     # The input fields a refusal offers to make the reply smaller, each a field of the
     # op's input model.
     narrow: tuple[str, ...] = ()
+    # (a field of `narrow`, the dotted path of the one list whose items it shortens): the
+    # field is offered only for an answer that holds an item there (`narrow_for`).
+    narrow_items: tuple[tuple[str, str], ...] = ()
     # How a cut continues: the op's own hook, or `OFFSET`, a replay of the call that the
     # op's input takes `ReplyResume` for.
     resume: ResumeHook | Literal["offset"] | None = None
@@ -128,6 +131,12 @@ class ReplyShape:
         """The field of `payload` that leads: the first of `lead` that holds text there;
         None when none does."""
         return next((f for f in self.lead if isinstance(v := payload.get(f), str) and v), None)
+
+    def narrow_for(self, payload: Mapping[str, Any]) -> tuple[str, ...]:
+        """The fields of `narrow` that make `payload` smaller: all but one that shortens the
+        items of a list `payload` holds none of (`narrow_items`)."""
+        idle = {field for field, path in self.narrow_items if not value_at(payload, path)}
+        return tuple(field for field in self.narrow if field not in idle)
 
 
 # The shape of a read op that declares none: an `items` shape with no paths, which a fit

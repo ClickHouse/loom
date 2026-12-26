@@ -14,8 +14,9 @@ Two files under `sdk/ruby/lib/clickhouse/loom/generated/`:
   `client.identity_.members_in`).
 - `errors.rb`: one `Error` subclass per server error code (`PINNED_CONFLICT` →
   `ClickHouse::Loom::PinnedConflict`), from the same sources as the errors
-  reference (`docs_reference.py`), and `ERROR_CLASSES`, the code → class map
-  `Error.from_response` reads.
+  reference (`docs_reference.py`), `ERROR_CLASSES`, the code → class map
+  `Error.from_response` reads, and `REASON_CLASSES`, each refusal reason with a class of
+  its own (`server.core.refusals`).
 
 So a new server op or error code reaches the Ruby SDK by regeneration alone.
 
@@ -42,6 +43,7 @@ from scripts.codegen.common import (  # noqa: E402
     every_agent_ops,
     pascal,
     past_time_ops,
+    reason_classes,
     session_content_ops,
     stores_content_ops,
 )
@@ -346,6 +348,13 @@ def build_errors() -> str:
         "    # The Error subclass for each server code; a code not listed raises Error itself.",
         "    ERROR_CLASSES = {",
         *[f"      {json.dumps(code)} => {name}," for code, name, _s, _d in rows],
+        "    }.freeze",
+        "",
+        "    # Each refusal reason with an error class of its own, by the class's name: an",
+        "    # answer whose code is the class's code and whose reason is listed raises that",
+        "    # class (refusals.rb).",
+        "    REASON_CLASSES = {",
+        *[f"      {json.dumps(r)} => {json.dumps(c)}," for r, c in reason_classes().items()],
         "    }.freeze",
         "  end",
         "end",

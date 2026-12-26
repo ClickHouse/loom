@@ -257,6 +257,34 @@ export function memoryDetail(key: string, over: Record<string, unknown> = {}): R
   };
 }
 
+/** `namespace.get`'s answer for `namespace` as a current server gives it to an admin of it:
+ *  registered, with no default answer set, and `over` in place of any field. Routed after
+ *  `installApi`, whose catch-all finds no namespace. */
+export function namespaceInfo(namespace: string, over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    found: true,
+    namespace,
+    owner_email: "e2e@example.com",
+    description: "",
+    tags: [],
+    active: true,
+    visibility: "private",
+    classification: "standard",
+    kind: "memory",
+    consolidation_enabled: false,
+    conflict_threshold: null,
+    archived_on: null,
+    preferred_namespaces: [],
+    archived_down_rank_factor: null,
+    attribution_opt_out: [],
+    assistant_default_namespaces: [],
+    assistant_max_namespaces: 16,
+    created_at: "",
+    updated_at: "",
+    ...over,
+  };
+}
+
 /** A decision mined from a meeting, as memory.get serves it to a person who took part: its
  *  confirmation and the review actions it offers them. */
 export function meetingDecision(key: string, over: Record<string, unknown> = {}): Record<string, unknown> {
@@ -2633,6 +2661,10 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
         if (target) target.member_role = "";
         return json({ left: true, namespace: ns });
       }
+      // Settings → Structure reads the verbs outside the vocabulary for an admin: none
+      // here. The default answer has no `verbs`, which the panel reads at render.
+      case "/v1/namespace.ontology_verbs":
+        return json({ verbs: [], truncated: false, stored_forms: {} });
       case "/v1/namespace.taxonomy":
         return json(options.taxonomy ?? TAXONOMY);
       // The Guardrails page's org panels and Settings → Memory's webhooks, empty.

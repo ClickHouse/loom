@@ -26,14 +26,13 @@ from loom.audience import WITHHELD_FOR_AUDIENCE
 
 from server.core.errors import BackendUnavailableError
 from tests.integration import _in_process
+from tests.integration._document_search import post_op
 from tests.integration._migration_guide import (
     PHRASE,
-    SERVED,
     ConversationWorld,
     Refusing,
     Spy,
     conversation_world,
-    served_call,
 )
 from tests.unit._migration_example import load_example
 
@@ -83,7 +82,7 @@ def _agent(world: ConversationWorld, spy: Spy) -> Agent:
         world.handbook,
         "helper",
         api_key=world.bot_token,
-        base_url=SERVED,
+        base_url=_in_process.BASE_URL,
         auto_run=False,
     )
     agent.transport._client._transport = spy
@@ -145,9 +144,8 @@ async def test_a_group_conversation_withholds_the_restricted_match_from_the_post
     _holds_nothing_withheld(world, post, answer)
     assert (sink.told, sink.logged) == ([WITHHELD_FOR_AUDIENCE], [])
     # The asker's own search finds the document the post left out.
-    own = await served_call(
+    own = await post_op(
         world.client,
-        world.asker_token,
         "search.query",
         {
             "org": world.org,
@@ -155,6 +153,7 @@ async def test_a_group_conversation_withholds_the_restricted_match_from_the_post
             "query": PHRASE,
             "namespace_scope": "all_mine",
         },
+        world.asker_token,
     )
     assert world.uri("restricted") in {hit["source_uri"] for hit in own["knowledge"]["results"]}
 

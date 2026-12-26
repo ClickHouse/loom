@@ -418,6 +418,26 @@ def test_once_a_listing_page_is_stuck_the_turn_asks_each_later_page_once(
     assert world.upserts == []
 
 
+def test_a_turn_that_read_every_repository_starts_the_next_after_the_first_one_stuck(
+    world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for repo in (API, WEB):
+        hub.issue(repo, 1, updated=1)
+    # acme/api's listing keeps failing; acme/web's fails at a full page and answers at half.
+    _failing(hub, monkeypatch, lambda r: API in r.url.path or r.url.params["per_page"] == "100")
+    _sync()
+    states = _repositories(world)
+    # After acme/api's stuck page, acme/web's was asked once.
+    assert states[API]["stuck"]["tries"] == 7 and states[WEB]["stuck"]["tries"] == 1
+    assert _detail(world)["github_next"] == WEB
+    _sync()
+    # acme/web leads the next turn and steps down; acme/api, read last, is stuck still.
+    states = _repositories(world)
+    assert states[WEB]["status"] == "ok" and "stuck" not in states[WEB]
+    assert "stuck" in states[API] and _detail(world)["github_next"] == WEB
+    assert github.address(WEB, 1) in world.docs
+
+
 def test_once_a_comment_page_is_stuck_the_turn_asks_each_later_page_once(
     world: _World, one: FakeGitHub, clock: ManualClock
 ) -> None:

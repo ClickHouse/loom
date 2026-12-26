@@ -17,7 +17,9 @@ LabelerKind = Literal["person", "automation"]
 # An answer's run id, as the native runtime names it (`agent.State.run_id`).
 RUN_ID_PATTERN: Final = r"^assistant-[0-9a-f]{32}$"
 MAX_CITED_ITEMS: Final = 64  # not a setting: bounds one answer row's array
-MAX_NOTE_CHARS: Final = 8000  # the wire bound: the most answer_feedback_note_chars allows
+# not a setting: the request schema's `maxLength` on a note, and the ceiling of
+# answer_feedback_note_chars, the setting that lowers it
+MAX_NOTE_CHARS: Final = 8000
 EPOCH: Final = datetime(1970, 1, 1)  # closed_at of an open label
 
 

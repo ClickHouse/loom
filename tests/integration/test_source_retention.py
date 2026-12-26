@@ -18,6 +18,7 @@ import httpx
 import pytest
 
 from tests.integration._resources import unique_org
+from tests.integration._sources import due_now, live
 
 ORG = unique_org("src-retention")
 NAME = "board-calls"
@@ -77,27 +78,6 @@ async def _write(ns: str, uri: str, at: datetime) -> None:
             source_date=at.isoformat(),
         )
     assert written
-
-
-def _live(url: str, token: str, ns: str, uri: str) -> bool:
-    got = _post(url, token, "knowledge.get", {"org": ORG, "namespace": ns, "source_uri": uri})
-    assert got.status_code == 200, got.text[:300]
-    body = got.json()
-    return bool(body.get("found")) and not body.get("superseded")
-
-
-def _due_now(ch_client: Any, ns: str, change_id: str) -> None:
-    """The change's hour has passed: a newer version of its row, due a minute ago."""
-    rows = ch_client.query(
-        "SELECT * FROM loom.knowledge_source_changes FINAL WHERE org = {org:String} "
-        "AND namespace = {ns:String} AND source_name = {name:String} "
-        "AND change_id = {id:String}",
-        parameters={"org": ORG, "ns": ns, "name": NAME, "id": change_id},
-    )
-    row = dict(zip(rows.column_names, rows.result_rows[0], strict=True))
-    row["deletes_at"] = datetime.now(UTC).replace(tzinfo=None) - timedelta(minutes=1)
-    row["version"] = int(row["version"]) + 1
-    ch_client.insert("loom.knowledge_source_changes", [list(row.values())], column_names=list(row))
 
 
 @pytest.mark.asyncio
@@ -177,12 +157,12 @@ async def test_a_deleting_change_is_previewed_confirmed_cancelled_and_applied(
         url, admin, OP, {**confirm, "preview_sha256": again["would_delete"]["preview_sha256"]}
     )
     assert reopened.status_code == 200, reopened.text[:300]
-    _due_now(ch_client, ns, reopened.json()["pending_change"]["id"])
+    due_now(ch_client, ORG, ns, NAME, reopened.json()["pending_change"]["id"])
     deadline = time.monotonic() + 60
-    while time.monotonic() < deadline and any(_live(url, admin, ns, uri) for uri in old):
+    while time.monotonic() < deadline and any(live(url, admin, ORG, ns, uri) for uri in old):
         await worker.run_pass()
-    assert not any(_live(url, admin, ns, uri) for uri in old)
-    assert _live(url, admin, ns, recent)
+    assert not any(live(url, admin, ORG, ns, uri) for uri in old)
+    assert live(url, admin, ORG, ns, recent)
     after = _post(url, admin, "knowledge.source.inspect", at).json()
     assert (after["retention_days"], after["pending_changes"]) == (30, [])
 

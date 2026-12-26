@@ -2389,7 +2389,10 @@ of `audit.list` and of `memory.verify` by key ask for the namespace the call nam
 the handler of `extraction_policy.get` for an admin of the namespace whose rules it reads
 and the handler of `namespace.register` for an update of a namespace that is registered,
 and the handler of `code.draft_doc` asks for the namespace it writes to: the one the call
-names, else the repository's trunk. A call to such an op whose handler admits the caller
+names, else the repository's trunk. The handler of `assistant.feedback.submit` asks for the
+answer's home namespace once it has admitted the caller to label the run and checked them
+there as a viewer; a run's asker or audience member that check refuses labels it, and the
+call is filed under no namespace. A call to such an op whose handler admits the caller
 on no single namespace is judged by no namespace's rules
 ([history policies](../features/tasks-and-decisions.md#history-policies) lists them). The
 handler of `knowledge.get` with `items` asks for each other namespace an item is read in,
@@ -3965,7 +3968,7 @@ namespace already holds, the narrowest rule first:
 | `public`                 | a namespace granted to the public principal                                                           |
 | `internal`               | a namespace every member of the org reads                                                             |
 | `members`                | any other: the members its grants name                                                                |
-| `unknown`                | any namespace of the reply, when the classification, the grants or the label state could not be read  |
+| `unknown`                | any namespace of a lookup that could not read the classification, the grants or the label state       |
 
 The label comes from where the row is stored, never from the name the reply shows: a
 mirrored copy served under its original namespace reads `item_access`, and a shadow row
@@ -3973,7 +3976,8 @@ served under its target reads `labelled`, since only readers of every namespace 
 label are served it. Read with no audience, it is the namespace's, not the reader's: two
 callers who read one namespace see the same label, and namespaces a caller cannot read
 never change it. A label never refuses a read, and a lookup that fails labels every
-namespace of the reply `unknown`, never a wider audience; `degraded` names
+namespace it looks up `unknown`, never a wider audience; a namespace an earlier lookup
+of the request labelled keeps that label. `degraded` names
 `audience_label: labels_unknown`.
 
 One lookup labels the memory hits an answer serves, one a `search.query` answer's

@@ -43,6 +43,10 @@ from server.core.ch_writes import committed_insert_settings
 from server.core.repo_base import _CHClient, _default_client, _Reads
 from server.core.retention_stamps import STAMP_COLUMNS
 from server.core.vectors.index.domain import COPY_NAMESPACES
+
+# A copy statement stops at the index fill's limit, short of the build's fill limit by
+# the same commit margin, which an erasure's wait for the fills relies on.
+from server.core.vectors.index.domain import FILL_SECONDS as FILL_SECONDS
 from server.core.vectors.search_settings import vector_search_settings
 from server.knowledge.domain.live_chunks import live_chunk_sql, live_copy_sql
 from server.knowledge.domain.vector_copy import COPY_COLUMNS, keyed_copy_sql
@@ -65,10 +69,6 @@ from server.knowledge.store.source_candidates import (
     unranked,
     version_key,
 )
-
-# A copy statement stops at the index fill's limit, short of the build's fill limit by
-# the same commit margin, which an erasure's wait for the fills relies on.
-from server.knowledge.store.vector_index import FILL_SECONDS as FILL_SECONDS
 
 # `vector_copy.TABLE`, spelled out: the statement census of the coded reads and the label
 # scope check read a statement's table from a string of its own module.

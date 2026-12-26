@@ -64,6 +64,7 @@ export {
   IdempotentConflict,
   IdempotentInProgress,
   INVALID_RESPONSE_CODE,
+  LabelRefused,
   Locked,
   LoomError,
   NETWORK_ERROR_CODE,

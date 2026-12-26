@@ -4,6 +4,7 @@
  *  a dry run's counts are read from any preview the answer holds; an opt-out list read back
  *  holds an entry of the list before only as often as that list did. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { onSettingsSaved } from "../../lib/answerSet";
 import { ApiError } from "../../lib/errors";
 import { NotAppliedError } from "../../lib/notApplied";
 import {
@@ -96,6 +97,23 @@ describe("saveFields", () => {
     expect(archive).toBeInstanceOf(NotAppliedError);
     expect((archive as NotAppliedError).governance).toBe(false);
     expect((archive as NotAppliedError).message).toContain("Archived since");
+  });
+
+  // Fails when a view that keeps the settings read is not told of a write, or is told of a
+  // dry run, which changes nothing.
+  it("tells the settings' readers of each write the server answered, never of a dry run", async () => {
+    const saved: string[] = [];
+    const off = onSettingsSaved((org, namespace) => saved.push(`${org}/${namespace}`));
+    try {
+      await saveFields(NAMESPACE, { assistant_default_namespaces: ["docs"] });
+      answer = { namespace: "col-plans", attribution_preview: { meeting_maps: 2, preview_sha256: HASH } };
+      await saveFields(COLLECTION, { attribution_opt_out_add: ["p@example.com"] }, { dryRun: true });
+      answer = { namespace: "col-plans", ignored_args: ["assistant_default_namespaces"] };
+      await saveFields(COLLECTION, { assistant_default_namespaces: ["docs"] }).catch(() => undefined);
+    } finally {
+      off();
+    }
+    expect(saved).toEqual(["acme/team", "acme/col-plans"]);
   });
 });
 

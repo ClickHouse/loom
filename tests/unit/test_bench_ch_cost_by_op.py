@@ -23,13 +23,15 @@ def test_tag_parsing_matches_the_transports_and_workers() -> None:
     assert op_of("") == "<untagged>" and op_of("   ") == "<untagged>"
 
 
-def test_a_digest_a_leg_or_a_slot_mark_in_second_place_is_no_request_id() -> None:
+def test_a_digest_a_site_a_leg_or_a_slot_mark_in_second_place_is_no_request_id() -> None:
     """A step that sets its own one-word tag, as the literal leg does, has no request id:
-    the word after the tag is a digest, a search leg's word or a scan slot's mark."""
+    the word after the tag is a digest, a sequentially consistent statement's site, a
+    search leg's word or a scan slot's mark."""
     for comment in (
         "knowledge.search.literal leg:knowledge_literal:9f3a",
         "knowledge.search.literal scan_slot",
         "knowledge.search.literal sql:1234 SELECT",
+        "knowledge.search.literal seq@knowledge.store.vector_copy.ranked",
     ):
         assert request_of(comment) == "", comment
     tagged = "knowledge.search 3f2a-1 leg:knowledge_vector:9f3a scan_slot"

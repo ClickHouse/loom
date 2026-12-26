@@ -377,6 +377,9 @@ DOCUMENT_MAPS = frozenset(
 # The sync state's end of a source's first full listing that completed, set once: a source
 # without it is still backfilling (mode advice demotes none such).
 FIRST_FULL_KEY = "first_full_at"
+# The sync state's list of the items a source's turns could not read, by name, which
+# `ops.incidents` names beside the failing source: a GitHub source's repositories.
+NO_ACCESS_KEY = "no_access"
 
 
 # The entity kind a source's identity stream records its users as, unless it names
@@ -2683,6 +2686,7 @@ __all__ = [
     "MAX_WORKSPACES",
     "MIRRORED_ACCESS",
     "NAMESPACE_ACCESS",
+    "NO_ACCESS_KEY",
     "NOTION_EXCLUSIONS",
     "NOTION_UNSHARE_MIGRATION",
     "NOTION_WORKSPACE_MIGRATION",

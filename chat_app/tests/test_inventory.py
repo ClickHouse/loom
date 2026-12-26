@@ -212,3 +212,35 @@ async def test_a_post_of_an_entry_the_inventory_lacks_is_refused(
     metadata = {"type": "loom_answer", "run_id": "", "turn_id": "turn-1", "part": "note"}
     with pytest.raises(TypeError):
         await platform.post(Target("channel-1", ""), payload, metadata=metadata)
+
+
+@pytest.mark.parametrize(
+    ("entry", "vars", "text"),
+    [
+        ("question_empty", {}, "Write your question in the same message as the mention."),
+        ("queued_note", {}, "I'll answer this after the current question."),
+        ("dm_cap", {}, "This chat is long; start a new chat to ask more."),
+        ("late_reply", {"n": "3"}, "3 messages were posted since you asked."),
+        ("late_reply_one", {}, "1 message was posted since you asked."),
+        ("late_reply_many", {}, "More than 100 messages were posted since you asked."),
+        (
+            "dm_header",
+            {"question": "When?", "link": "https://chat.example.com/m1"},
+            "> When?\n[Original message](https://chat.example.com/m1)",
+        ),
+    ],
+)
+def test_the_lines_a_question_and_its_thread_add_read_as_written(
+    entry: str, vars: dict[str, str], text: str
+) -> None:
+    assert inventory.render(MemoryPlatform(), entry, vars).text == text
+
+
+def test_a_header_goes_before_the_entry_s_nodes_and_is_sealed_with_it() -> None:
+    header = (ir.Text("> When?"), ir.Context("3 messages were posted since you asked."))
+    rendered = inventory.render(MemoryPlatform(), "answer", ANSWER, header=header)
+    assert rendered.header == header
+    assert rendered.text.startswith(
+        "> When?\n3 messages were posted since you asked.\nDeploys freeze on Fridays [1]."
+    )
+    assert inventory.preview("testing", "answer", ANSWER, header=header) == dict(rendered.body)

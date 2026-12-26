@@ -800,8 +800,11 @@ id; a speaker erasure by the person keys of the emails its confirmed scope store
 its first step, while the directory still ties them: in its ledger row (`detail`), and under
 Postgres in its Postgres ledger row (`person_hashes`) too. `personal.retire` unties them later
 in the saga, and the census, a resume, `loom erasure-re-verify` and a replay after a ClickHouse
-restore key the pinned ones. The plan (`server/memory/app/entity_person_erasure.py`) is read
-again on every run:
+restore key the pinned ones. The recovery pass copies into `person_hashes` a pin only
+ClickHouse's ledger holds, such as that of a row a Postgres restore, or a lost commit, left
+without the pin its saga wrote after recording it, and keeps a pin the row already has. The
+offline switch to Postgres copies each ended request with its pin itself. The plan
+(`server/memory/app/entity_person_erasure.py`) is read again on every run:
 
 - the person's records: every record a version of which held one of the person keys, or that was
   written under the user id, read without `FINAL` so an older version counts;

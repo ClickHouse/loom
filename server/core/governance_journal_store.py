@@ -397,9 +397,20 @@ def _stored(
     except ValueError:
         never = datetime.min.replace(tzinfo=UTC)
         return StoredRecord(
-            seq, record_id or "", note.encode(), prev_hash or b"", key_id, "", "restrictive",
-            "", "", "deployment", never, never, b"",
-        )  # fmt: skip
+            seq=seq,
+            record_id=record_id or "",
+            note=note.encode(),
+            prev_hash=prev_hash or b"",
+            key_id=key_id,
+            kind="",
+            effect="restrictive",
+            org="",
+            namespace="",
+            filed_on="deployment",
+            committed_at=never,
+            appended_at=never,
+            body=b"",
+        )
     rec = parsed.record
     try:
         committed_at = parse_time(str(rec.get("committed_at")))
@@ -954,6 +965,8 @@ class BucketStore:
                 log.info("governance journal: object %d was written by another writer", n)
                 was = head
                 head, theirs = await self._advance(head)
+                # A later append of the same `holds` read asks the store for these.
+                self._last_absent -= theirs
                 pending = [p for p in pending if p.record_id not in theirs]
                 if head == was:  # still being written: a 409 before the object shows
                     refused += 1
@@ -1630,9 +1643,13 @@ def verify_history(history: KeyHistory) -> Verification:
     if not records or records[0].seq != 1 or records[0].kind != "genesis":
         broken = records[0] if records else None
         return Verification(
-            False, 1, 1, broken.seq if broken else 1, broken.record_id if broken else "",
-            "no_genesis",
-        )  # fmt: skip
+            ok=False,
+            first=1,
+            last=1,
+            broken_seq=broken.seq if broken else 1,
+            broken_record=broken.record_id if broken else "",
+            reason="no_genesis",
+        )
     for record in records:
         try:
             parsed = parse_note(record.note.decode("utf-8", "strict"))

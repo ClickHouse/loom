@@ -82,8 +82,12 @@ class CodeClient:
         than the configured commits — treat spans as approximate). Keep
         `trace_run_id` and call `outcome(...)`. `token_budget` / `bodies`
         unset take the deployment's budget and bodies settings;
-        `bodies="none"` returns
-        spans and signatures only (cheapest); `annotate=False` drops the
+        `bodies="none"` returns spans and signatures only.
+        `bodies="paths"` selects up to five distinct files without source.
+        `bodies="preview"` selects up to three files in one namespace with
+        up to three verified numbered lines each. For the full span use
+        `code.read` with the hit's path and line bounds.
+        `annotate=False` drops the
         churn/amp/tested risk annotations. `pattern` (literal, or RE2 with
         `regex=True`) constrains BOTH legs to chunks containing it — one call
         instead of grep-then-search; `abstain_code == "pattern_too_broad"`

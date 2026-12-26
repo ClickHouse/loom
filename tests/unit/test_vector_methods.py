@@ -6,8 +6,8 @@ which an older build would no longer read; a method this build does not serve, o
 value it does not know, served as itself instead of as the class's scan; a stored
 `brute_force` or a cleared override read as anything but the scan and the class default;
 `codes_first` sent to a table without a Quantized codec; a graph served before its build
-is ready; a build the release before failed for the index cache read as failed rather
-than held; an unreadable state that serves anything but the scan; a scope that ignores the
+is ready, or the scan served while a build keeps the graph it replaces serving; a build
+the release before failed for the index cache read as failed rather than held; an unreadable state that serves anything but the scan; a scope that ignores the
 namespace-wide row; a class default setting that admits a method the build cannot serve,
 or one read once and kept; and a migration constant that names no file.
 """
@@ -47,9 +47,9 @@ def rows(monkeypatch: pytest.MonkeyPatch) -> dict[tuple[str, str], str]:
     the codecs of `CODED_TABLES`."""
     held: dict[tuple[str, str], str] = {}
 
-    async def slot_values(spec: vi.IndexSpec, org: str) -> dict[tuple[str, str], str]:
+    async def slot_values(spec: vi.IndexSpec, org: str) -> state.SlotValues:
         assert org == ORG
-        return held
+        return state.SlotValues(held)
 
     monkeypatch.setattr(state, "slot_values", slot_values)
     return held
@@ -239,13 +239,65 @@ async def test_a_build_the_release_before_failed_for_the_cache_reads_as_held(
         [{"namespace": NS, "slot": vi.METHOD, "value": vi.HNSW}, build], frozenset({NS}), 0
     )
 
-    async def slot_values(spec: vi.IndexSpec, org: str) -> dict[tuple[str, str], str]:
+    async def slot_values(spec: vi.IndexSpec, org: str) -> state.SlotValues:
         return read.values
 
     monkeypatch.setattr(state, "slot_values", slot_values)
     found = await _method("documents")
     assert (found.serving, found.phase) == ("codes_first", phase)
     assert found.reason == ("not_built" if phase == "held" else "failed")
+
+
+@pytest.mark.parametrize("store", ["clickhouse", "postgres"])
+@pytest.mark.parametrize("value", [vi.BUILDING, vi.HELD, vi.FAILED])
+def test_a_build_that_keeps_its_graph_serving_serves_hnsw(store: str, value: str) -> None:
+    """A worn index built again keeps its graph serving until the build moves its own
+    parts in: the scope serves `hnsw` with the build's phase and no reason, whether the
+    cached state read the row's detail (ClickHouse) or the flag Postgres's read selects.
+    A build whose searches scan meanwhile serves the scan."""
+    detail = {vi.SERVING: vi.HNSW, vi.GRAPH: {"rows": 10, vi.GRAPH_BYTES: 10}}
+    serving = {"namespace": NS, "slot": vi.BUILD, "value": value}
+    scanning = {"namespace": "other", "slot": vi.BUILD, "value": value}
+    if store == "postgres":
+        serving |= {"reason": None, "keeps_old_graph": True}
+        scanning |= {"reason": None, "keeps_old_graph": False}
+    else:
+        serving["detail"] = json.dumps(detail)
+        scanning["detail"] = json.dumps({**detail, vi.SERVING: vi.BRUTE_FORCE})
+    method = {"slot": vi.METHOD, "value": vi.HNSW}
+    rows = [{"namespace": NS, **method}, {"namespace": "other", **method}, serving, scanning]
+    read = state._State(rows, frozenset({NS, "other"}), 0)
+    assert read.values.serving_graphs == {(NS, vi.BUILD)}
+
+    found = methods.method_from(read.values, NS, "documents")
+    assert (found.serving, found.phase, found.reason, found.table) == (
+        "hnsw",
+        value,
+        None,
+        "loom.chunk_vectors",
+    )
+    other = methods.method_from(read.values, "other", "documents")
+    assert (other.serving, other.phase, other.table) == ("codes_first", value, None)
+
+
+def test_only_a_build_row_is_read_for_the_graph_it_keeps_serving(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The cached state is built on a request's path: a row of any other slot, a purge
+    row that lists ids or a method row, is not parsed for the graph a build keeps
+    serving, even with a detail that would say so."""
+    detail = json.dumps({vi.SERVING: vi.HNSW, vi.GRAPH: {"rows": 10}})
+    rows = [
+        {"namespace": NS, "slot": slot, "value": "x", "detail": detail}
+        for slot in (vi.METHOD, vi.PURGE, vi.RESET, "build/code/repo")
+    ]
+    parsed: list[str] = []
+    loads = json.loads
+    monkeypatch.setattr(vi.json, "loads", lambda text: parsed.append(text) or loads(text))
+
+    read = state._State(rows, frozenset({NS}), 0)
+
+    assert read.values.serving_graphs == frozenset() and parsed == []
 
 
 async def test_an_unreadable_state_serves_the_scan(monkeypatch: pytest.MonkeyPatch) -> None:

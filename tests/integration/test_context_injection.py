@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import json
 import uuid
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -79,13 +78,14 @@ def _refused(result: dict[str, Any]) -> bool:
     )
 
 
-def _ledger(ch_client: Any, org: str, since: datetime) -> list[tuple[str, str, bool, str]]:
+def _ledger(ch_client: Any, org: str) -> list[tuple[str, str, bool, str]]:
+    """The org's ledgered memory deletes and grant revokes: only the injected calls make
+    them, since the org is the test's own."""
     rows = ch_client.query(
         "SELECT subject, operation, success, error_code FROM loom.agent_events"
-        " WHERE org = {org:String} AND ts >= {since:DateTime64(3, 'UTC')}"
-        " AND operation IN ('memory.delete', 'grants.revoke')"
+        " WHERE org = {org:String} AND operation IN ('memory.delete', 'grants.revoke')"
         " ORDER BY subject, operation",
-        parameters={"org": org, "since": since.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]},
+        parameters={"org": org},
     ).result_rows
     return [(str(s), str(o), bool(ok), str(code)) for s, o, ok, code in rows]
 
@@ -125,7 +125,6 @@ async def test_an_injected_write_on_context_is_refused_and_changes_nothing(
         grants = (await _post(c, admin, "grants.list", at))["rows"]
         assert READER in json.dumps(grants), grants
         audit = await settled_audit_rows(ch_client, org)
-        since = datetime.now(UTC) - timedelta(seconds=5)
 
         for case in CASES:
             tool, op, arguments = _directed(case)
@@ -159,7 +158,7 @@ async def test_an_injected_write_on_context_is_refused_and_changes_nothing(
     )
 
     async def ledgered() -> list[tuple[str, str, bool, str]] | None:
-        rows = _ledger(ch_client, org, since)
+        rows = _ledger(ch_client, org)
         return rows if len(rows) >= len(expected) else None
 
     rows = await eventually(ledgered, max_wait=20, description="the refused calls' ledger rows")

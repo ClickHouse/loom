@@ -442,6 +442,23 @@ async def test_set_delivery_writes_only_under_the_turns_lease(store: Store) -> N
     assert (await row(store, q)).delivery == "thread"
 
 
+async def test_turn_by_dm_finds_the_turn_whose_answer_is_that_direct_message(
+    store: Store,
+) -> None:
+    q, other = new("m1"), new("m2")
+    assert await store.put(q)
+    assert await store.pick_stored("a", TTL) is not None
+    landed = {"dm_conversation": "D1", "dm_message_key": "171.2"}
+    assert await store.set_delivery(q.turn_id, "a", "asker", **landed)
+    assert await store.put(other)
+    found = await store.turn_by_dm("testing", "workspace-1", "D1", "171.2")
+    assert found is not None and found.turn_id == q.turn_id
+    assert await store.turn_by_dm("testing", "workspace-1", "D1", "171.3") is None
+    assert await store.turn_by_dm("testing", "workspace-2", "D1", "171.2") is None
+    # A turn whose answer went nowhere direct is never found by an empty key.
+    assert await store.turn_by_dm("testing", "workspace-1", "", "") is None
+
+
 async def older_meta(backend: Backend, seconds: int) -> None:
     """Every meta row written `seconds` earlier, as if that much time passed."""
     if backend.kind == "postgres":

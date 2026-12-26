@@ -751,6 +751,30 @@ def test_rows_another_writer_appended_meanwhile_are_not_counted(env: Env) -> Non
     assert ids.count(rows[0]["record_id"]) == 1
 
 
+def test_rows_another_writer_appended_are_not_appended_by_a_later_call_of_the_same_read(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an append split into several calls over one `holds` read takes the rows
+    of its later calls as absent after its first call read them in another writer's
+    object: those calls would append them a second time, into the locked journal."""
+    monkeypatch.setattr(drainer, "APPEND_BATCH", 1)
+    now = datetime.now(UTC)
+    env.run()
+    rows = [env.box.add(now - timedelta(seconds=s)) for s in (3, 2, 1)]
+    pending = [journal_store.Pending.from_row(r) for r in rows]
+    other = env.st.twin()
+
+    async def race() -> None:
+        assert await env.st.holds([p.record_id for p in pending]) == set()
+        await other.head()
+        await other.append(pending)
+        assert await drainer._append(env.st, pending, drainer._Out()) == []
+
+    asyncio.run(race())
+    ids = [r.record_id for r in env.records(env.st.twin(read_only=True))]
+    assert all(ids.count(r["record_id"]) == 1 for r in rows), ids
+
+
 def test_an_object_whose_answer_was_lost_gets_its_markers(env: Env) -> None:
     """Fails when an append whose create-if-absent write landed but answered a failure
     (the client retried, and the retry was refused) leaves its records unmarked: `holds`

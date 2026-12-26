@@ -16,6 +16,7 @@ a document deleted as its rewrite ran reported done with its deleted head kept.
 
 from __future__ import annotations
 
+import dataclasses
 import inspect
 import re
 from collections.abc import Awaitable, Callable, Sequence
@@ -154,6 +155,21 @@ async def test_a_released_headless_document_has_its_decisions_purged_first(
         assert left == [PLANNING]
         assert f"purge_headless:{PLANNING}" not in world.calls
         assert (NS, PLANNING) in world.versions
+
+
+async def test_a_decision_only_an_earlier_version_quotes_stays_at_the_release(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The release judges a decision on the released document alone and changes no
+    decision it keeps: one whose current version does not quote the person there is never
+    purged for an earlier version's quote."""
+    _entry(monkeypatch, sw.entry_of(_scope()))
+    world.add(sw.meeting(PLANNING, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)]))
+    d = dataclasses.replace(sw.decision("k1", PLANNING), quoting=False, quoted=frozenset({"r1"}))
+    world.quoting[PLANNING] = [d]
+    world.stored_keys.add(d.key)
+    assert await _release(world, PLANNING) == []
+    assert world.purged_keys == []
 
 
 async def test_a_removed_entry_erases_nothing(

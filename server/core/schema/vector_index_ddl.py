@@ -9,16 +9,24 @@ stores when it applies the statement, as it renders the codec width
 new width (`redeclare_statements`). The migration file stays byte-identical:
 its checksum is recorded.
 
-The index tables (`INDEX_TABLES`) are the only tables a migration declares a vector
-index on; `tests/unit/test_schema_baseline.py` holds that.
+The index tables (`INDEX_TABLES`), each graph table and its staging table, are the only
+tables a migration declares a vector index on; `tests/unit/test_schema_baseline.py` holds
+that.
 """
 
 from __future__ import annotations
 
 import re
 
-# Every table that holds a copy of a source table's vectors under the index.
-INDEX_TABLES: tuple[str, ...] = ("chunk_vectors", "memory_vectors")
+# Every table that holds a copy of a source table's vectors under the index: the graph
+# tables a search reads, and the staging table of each, where a build fills and
+# materializes a namespace's graph.
+INDEX_TABLES: tuple[str, ...] = (
+    "chunk_vectors",
+    "memory_vectors",
+    "chunk_vectors_staging",
+    "memory_vectors_staging",
+)
 INDEX_COLUMN = "embedding"
 INDEX_NAME = "embedding_hnsw"
 

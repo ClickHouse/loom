@@ -188,7 +188,11 @@ curl -fsS -X POST "$LOOM_BASE_URL/v1/code.refresh" \
   merge) or another replica's refresh, waits for it first, then runs its own pass; only
   triggers on one replica coalesce. When the lease store does not answer, a call with
   `wait=true` fails with 503 and can be sent again. On a ClickHouse-only deployment a
-  call that finds another replica's refresh running answers `already_running`.
+  call that finds another replica's refresh running answers `already_running`, as does
+  one sent while `loom code backfill` or `loom code reconcile --heal` holds the lease; in
+  Postgres mode such a call runs no pass when that run outlasts its wait. With the poller
+  off, send the trigger again once the run ends: a push that landed during it stays
+  unindexed until the next trigger.
 - A pass that ran to its end is followed by a recheck of the
   [memories linked to the namespace's code](../../concepts/memory.md#memories-linked-to-code),
   so with `wait=true` their link state is that of `head_after` when the call returns. The

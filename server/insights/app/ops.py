@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
+from dataclasses import asdict
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal
 
 from server.core.errors import caller_text
@@ -1051,9 +1053,6 @@ def _governance_bypass_check() -> OpsHealthCheck:
 async def _governance_journal_check() -> OpsHealthCheck:
     """The governance journal's store, drain and recovery target: deployment-wide, so a
     platform admin's alone."""
-    from dataclasses import asdict
-    from datetime import datetime
-
     from server.workers import governance_journal_health
 
     h = await governance_journal_health.health()

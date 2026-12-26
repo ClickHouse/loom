@@ -954,6 +954,35 @@ def redaction_removal_of(
     )
 
 
+def _key_identity(org: str, target: HistoryTarget) -> Identity:
+    return Identity(
+        org=org,
+        namespace=target.namespace,
+        agent=target.agent,
+        user_id=target.user_id,
+        session_id=target.session_id,
+    )
+
+
+async def live_head(org: str, target: HistoryTarget) -> MemoryRow | None:
+    """The live head of `target`'s key, as a redaction reads the head it refuses: the
+    target is found over every version, so the head is too, whatever the caller may read,
+    seen fresh and at its latest version. A head left out here would let a redact hit
+    live data."""
+    import server.memory.store as memory_repo
+
+    return await memory_repo.get_by_key_for_write(
+        _key_identity(org, target), target.memory_key, fresh=True, strong=True
+    )
+
+
+def refuses_head(head: MemoryRow | None, version: int) -> bool:
+    """Whether a redaction of `version` refuses the key's live `head`: all versions of a
+    memory share one memory_id, so it is a version comparison, and scrubbing the head's
+    version would destroy live data."""
+    return head is not None and head.version == version
+
+
 async def redact_version(
     org: str,
     target: HistoryTarget,
@@ -963,6 +992,7 @@ async def redact_version(
     reason: str,
     redacted_by: str,
     gated: bool = True,
+    stated_only: bool = False,
 ) -> MemoryRedactOutput:
     """`redact_version_with_copies`, its answer alone."""
     out, _ = await redact_version_with_copies(
@@ -973,6 +1003,7 @@ async def redact_version(
         reason=reason,
         redacted_by=redacted_by,
         gated=gated,
+        stated_only=stated_only,
     )
     return out
 
@@ -998,13 +1029,14 @@ async def redact_version_with_copies(
     shared_promoted_by: int | None = None,
     shared_kept: Collection[tuple[str, int]] | None = None,
     reason_mark: str = "",
+    stated_only: bool = False,
 ) -> tuple[MemoryRedactOutput, tuple[int, ...]]:
     """`memory.redact` of `target`'s `version` once the caller may: the scrub of the
     version, its copies on the key and the profile versions built from it, their derived
     rows, the link and kind suggestions bound to its text, what agents asked to change on
     the memory, and the caches and precedents quoting them. With `gated` False (`loom
-    reconcile` running a recorded redaction again) no lock refuses it: the redaction was
-    allowed when it was made. The live head is refused, unless `scrub_head`: `loom
+    reconcile` running a recorded redaction again, a person erasure) no lock refuses it:
+    the redaction was allowed when it was made. The live head is refused, unless `scrub_head`: `loom
     restore-carry` in a restored copy whose head is the redacted version again, the write
     that replaced it lost with the restore, scrubs it in place with its derived rows. With
     `announce` False (`loom restore-carry` for every
@@ -1024,32 +1056,21 @@ async def redact_version_with_copies(
     one `reason` and `redacted_by` join, and `requests_through` bounds the change requests
     deleted to those asked by then, less
     the rows the store holds on each key the call purges (`requests_kept`).
+    With `stated_only` (a person erasure's
+    scrub of a version of a decision it keeps, and its replay) only a typed record that
+    states a redacted version's text is purged: the erasure judged each record of the
+    decision by its own texts, emptied those it scrubbed and keeps the others as written,
+    one stamped in the redacted version's span included.
     Returns the answer and the later versions of the key scrubbed with the named one,
     which `loom restore-carry` ends with it."""
     import server.memory.store as memory_repo
 
-    # All versions of a memory share one memory_id, so "is this the live head"
-    # is a VERSION comparison, not a memory_id one. Refuse only when the caller
-    # targets the head's version — scrubbing that would destroy live data.
-    identity = memory_repo.Identity(
-        org=org,
-        namespace=target.namespace,
-        agent=target.agent,
-        user_id=target.user_id,
-        session_id=target.session_id,
-    )
+    identity = _key_identity(org, target)
     # A hashed search row stamped after this is a newer write's, unless it carries the
     # redacted text.
     through = memory_repo.next_version()
-    # The target is found over every version, so the head is too, whatever the caller may
-    # read: a head left out here would let a redact hit live data.
-    head = await memory_repo.get_by_key_for_write(
-        identity,
-        target.memory_key,
-        fresh=True,  # the head must be seen
-        strong=True,  # ... and so must its latest version
-    )
-    if head is not None and head.version == version and not scrub_head:
+    head = await live_head(org, target)
+    if refuses_head(head, version) and not scrub_head:
         return MemoryRedactOutput(redacted=False, refused_head=True), ()
     if head is not None and gated:
         # Scrubbing a historical version of a locked key is a deletion of its
@@ -1092,6 +1113,7 @@ async def redact_version_with_copies(
                 shared_promoted_by=shared_promoted_by,
                 shared_kept=shared_kept,
                 reason_mark=reason_mark,
+                stated_only=stated_only,
             )
 
 
@@ -1118,6 +1140,7 @@ async def _scrub_version(
     shared_promoted_by: int | None,
     shared_kept: Collection[tuple[str, int]] | None,
     reason_mark: str,
+    stated_only: bool,
 ) -> tuple[MemoryRedactOutput, tuple[int, ...]]:
     """`redact_version_with_copies`'s writes, once nothing refuses it."""
     import server.memory.store as memory_repo
@@ -1154,7 +1177,7 @@ async def _scrub_version(
     if head_now is not None and head_now.redacted_at is not None:
         head_now = None
     records = await _purge_kind_records(
-        org, target, [version, *copies], head_now, kept=kept_records
+        org, target, [version, *copies], head_now, kept=kept_records, stated_only=stated_only
     )
     scrubs = await memory_repo.key_derivative_scrubs(
         org,
@@ -1274,14 +1297,15 @@ async def _purge_kind_records(
     head_now: MemoryRow | None,
     *,
     kept: Collection[str] = (),
+    stated_only: bool = False,
 ) -> int:
     """Delete the typed records of the `redacted` versions of a kind's key (a decision,
     requirement, hypothesis or experiment), the named version and its later copies
-    (`redaction_lineage.records_of_versions`), but those `kept` names; returns how many
-    records. A version of any
-    other memory reads no record table, and a key with no record of its writer reads
-    nothing more. A failed read or purge raises: the redaction is not reported as made
-    with a record left."""
+    (`redaction_lineage.records_of_versions`, with `stated_only` those stating their text
+    alone), but those `kept` names; returns how many records. A version of any other
+    memory reads no record table, and a key with no record of its writer reads nothing
+    more. A failed read or purge raises: the redaction is not reported as made with a
+    record left."""
     import server.memory.store as memory_repo
 
     schemas = record_schemas(target)
@@ -1303,7 +1327,7 @@ async def _purge_kind_records(
     if head_now is not None:
         memory_ids.add(str(head_now.memory_id))  # a key written again takes a new id
     history = await memory_repo.key_versions(key, sorted(memory_ids))
-    tied = records_of_versions(history, redacted, records, live=live)
+    tied = records_of_versions(history, redacted, records, live=live, stated_only=stated_only)
     record_ids = [r for r in tied if r not in kept]
     if not record_ids:
         return 0

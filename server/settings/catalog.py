@@ -1960,9 +1960,9 @@ class CodeSettings(BaseModel):
     # Address space (MB) one tree-sitter parse may take; one runs at a time per server process,
     # which holds up to this plus about 170 MB for it. Past it the file is chunks without symbols.
     code_parse_memory_mb: Annotated[int, LIVE] = Field(default=256, ge=128, le=65536)
-    # The ingest pass's own deadline (seconds), kept at the supervisor's cap;
+    # The ingest pass's own deadline (seconds, at least 60), kept at the supervisor's cap;
     # `code_ingest_pass_budget_fraction` keeps a pass under it.
-    code_ingest_max_pass_seconds: int = 900
+    code_ingest_max_pass_seconds: int = Field(default=900, ge=60)
     # Share of the commit phase one oversized commit may take per pass while
     # other entries wait (it is sliced across passes).
     code_ingest_slice_share: float = Field(default=0.5, ge=0.05, le=1.0)
@@ -3491,8 +3491,8 @@ class KnowledgeSettings(BaseModel):
     # loaded the graph, else the allocator's block model. Unset = 80% of the replica's
     # vector_similarity_index_cache_size. 0 turns every index off: no search reads one,
     # no write copies a vector into one and the index workers drop every partition. Set
-    # 0 and wait for loom.chunk_vectors and loom.memory_vectors to empty before a
-    # rollback to a build without the indexes.
+    # 0 and wait for loom.chunk_vectors, loom.memory_vectors and their staging tables
+    # to empty before a rollback to a build without the indexes or the staging tables.
     vector_index_memory_budget_bytes: Annotated[int | None, LIVE] = Field(default=None, ge=0)
     # Share, 0.01 to 1.0, of vector_index_memory_budget_bytes one org's graphs may take;
     # past it the org's own builds are held. 1.0 = no per-org share.

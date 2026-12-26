@@ -145,3 +145,29 @@ async def test_a_name_lookup_whose_compiler_line_left_the_parsers_span_reads_the
     (row,) = await CodeRepo(ch).symbols_by_name("o", "n", "findAll")
     assert (row["tier"], row["start_line"], row["end_line"]) == ("treesitter", 9, 30)
     assert row["symbol_id"] == "m"
+
+
+@pytest.mark.parametrize("candidates", [4000, 4001])
+async def test_prefix_preserves_keyed_lookup_and_scopes_each_cut(candidates: int) -> None:
+    class Rows(_CH):
+        async def query_all(
+            self, sql: str, params: dict[str, Any] | None = None
+        ) -> list[dict[str, Any]]:
+            await super().query_all(sql, params)
+            row = {"tier": "treesitter", "qualified_name": "Type::method", "symbol_id": "z"}
+            if "FROM loom.code_symbol_names" in sql:
+                return [dict(row, symbol_id=str(i)) for i in range(candidates - 1)] + [row]
+            return [row] if "SELECT DISTINCT" in sql else []
+
+    ch = Rows()
+    prefix = "src/public/"
+    await CodeRepo(ch).symbols_by_name("o", "n", "Type::method", path_prefix=prefix, limit=1)
+    assert len(ch.calls) == (3 if candidates > 4000 else 2)
+    assert "FROM loom.code_symbol_names" in ch.calls[0][0]
+    for sql, params in ch.calls[1:]:
+        assert "FROM loom.code_symbols" in sql
+        assert prefix not in sql and params["path_prefix"] == prefix
+        assert "startsWith(path, {path_prefix:String})" in sql
+    live, args = ch.calls[-1]
+    assert live.index("startsWith(path,") < live.index("LIMIT")
+    assert ("treesitter", "Type::method", "z") in args["keys"]

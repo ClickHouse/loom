@@ -19,6 +19,7 @@ import { Agent } from "./agent.js";
 import { canonicalJson } from "./canonical-json.js";
 import {
   BackendUnavailable,
+  DelegationRequired,
   LoomError,
   NotAppliedError,
   RateLimited,
@@ -518,6 +519,24 @@ describe("ToolsetTools", () => {
     const err = await refused(tools.execute("loom_search", { query: "q" }));
     expect((err as LoomError).message).toContain("MCP error -32602");
     expect((err as LoomError).detail.rpc_code).toBe(-32602);
+  });
+
+  it("throws DelegationRequired for a consent refusal, with no message holding its link", async () => {
+    const link = "https://loom.example/consent/abc";
+    const data = { code: "AUTH_INVALID", reason: "delegation_required", consent_link: link, status: 401 };
+    const error = { code: -32000, message: "loom_search failed. AUTH_INVALID", data };
+    const fake = new FakeMcp({
+      onCall: () =>
+        new Response(JSON.stringify({ jsonrpc: "2.0", id: 9, error }), {
+          headers: { "Content-Type": "application/json" },
+        }),
+    });
+    const tools = fake.agent().tools({}, { toolset: "context" });
+    const err = await refused(tools.execute("loom_search", { query: "q" }));
+    expect(err).toBeInstanceOf(DelegationRequired);
+    expect((err as DelegationRequired).consentLink).toBe(link);
+    expect((err as DelegationRequired).reason).toBe("delegation_required");
+    expect((err as DelegationRequired).message).not.toContain(link);
   });
 
   it("throws a Loom code's typed error for a JSON-RPC error that names one", async () => {

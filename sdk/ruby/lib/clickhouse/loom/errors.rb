@@ -79,6 +79,13 @@ module ClickHouse
         @detail = detail
       end
 
+      # The server's detail["reason"]: which refusal of its code this is, the word to branch
+      # on (the errors reference lists each with its next step); "" when it named none.
+      def reason
+        named = detail["reason"]
+        named.is_a?(String) ? named : ""
+      end
+
       def to_s
         text = super
         return text if status.zero?
@@ -86,7 +93,9 @@ module ClickHouse
         code.empty? ? "#{op}: HTTP #{status}: #{text}" : "#{op}: HTTP #{status} #{code}: #{text}"
       end
 
-      # The Error for a non-2xx answer: the subclass of its code, else Error. +idempotent+
+      # The Error for a non-2xx answer: the class of its reason where the reason has one
+      # under its code (DelegationRequired, LabelRefused), else the subclass of its code,
+      # else Error. +idempotent+
       # false (an op the registry does not mark idempotent) makes a 5xx whose body names no
       # +retryable+ not retryable, since the handler may have written before it failed.
       # Nothing of a redirect's body is read: its Error has REDIRECT_MESSAGE and no code,
@@ -102,11 +111,20 @@ module ClickHouse
         retryable = false if !idempotent && !named && status >= 500 && !NEVER_RAN_CODES.include?(code)
         message = redirect ? REDIRECT_MESSAGE : detail["message"].to_s
         message = "HTTP #{status}" if message.empty?
-        klass = ERROR_CLASSES.fetch(code, Error)
+        klass = reason_class(detail["reason"], code) || ERROR_CLASSES.fetch(code, Error)
         klass.new(message, op: op, status: status, code: code, category: category, retryable: retryable,
                            retry_after: seconds(detail["retry_after_s"] || retry_after_header),
                            request_id: request_id.to_s, detail: detail)
       end
+
+      # The class of a refusal reason with one of its own (REASON_CLASSES), when +code+ is
+      # that class's code: a reason under another code is another refusal.
+      def self.reason_class(reason, code)
+        name = REASON_CLASSES[reason]
+        klass = name && Loom.const_get(name)
+        klass if klass && klass::CODE == code
+      end
+      private_class_method :reason_class
 
       # The Error for a call that never got an answer to read.
       def self.network(op, cause)

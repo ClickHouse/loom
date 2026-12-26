@@ -893,6 +893,22 @@ describe("AssistantChat", () => {
     expect(sentText).toHaveLength(MAX_MESSAGE_CHARS);
   });
 
+  it("leads the composer's chip row with the Reads chip, alone or before the page chip", async () => {
+    useDock.setState({ pageOff: true });
+    const view = render(<AssistantChat namespace="team" blocked={null} />);
+    const row = screen.getByTestId("assistant-chip-row");
+    expect(within(row).getByRole("button", { name: /^Reads:/ })).toHaveTextContent("Reads: default set");
+    expect(screen.queryByTestId("assistant-page-chip")).not.toBeInTheDocument();
+    view.unmount();
+
+    useDock.setState({ pageOff: false });
+    render(<AssistantChat namespace="team" blocked={null} />);
+    const [reads, page] = Array.from(screen.getByTestId("assistant-chip-row").children);
+    expect(reads).toHaveTextContent(/^Reads:/);
+    expect(page).toBe(screen.getByTestId("assistant-page-chip"));
+    expect(page).toHaveTextContent(/^Includes: Memories$/);
+  });
+
   it("Enter asks and Shift+Enter adds a line", async () => {
     const s = sse();
     answers.push(() => s);

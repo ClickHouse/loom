@@ -25,7 +25,9 @@ from server.identity.store import namespaces as namespaces_repo
 from server.observability import degradations
 from server.operations.base import Role
 from server.settings import settings
+from tests.unit import test_namespace_get_classification as namespace_get
 from tests.unit._fleet import heartbeats
+from tests.unit.principals import acting_as, principal
 
 NOW = datetime(2026, 9, 28, 12, 0, 0)
 STORED = ["docs-public", "docs-restricted"]
@@ -171,6 +173,33 @@ async def test_an_admin_is_served_the_whole_set_and_no_member_is_checked(
     assert await answer_defaults.served(STORED, shared, admin=True) == STORED
     assert await answer_defaults.served([], shared, admin=False) == []
     assert reach == []
+
+
+@pytest.mark.parametrize("admin", [True, False, ConnectionError("grants unread")])
+async def test_namespace_get_serves_the_opt_out_list_exactly_with_the_whole_set(
+    reach: list[str], monkeypatch: pytest.MonkeyPatch, admin: bool | Exception
+) -> None:
+    """The dashboard's Answers tab (`ChecklistControl` in FieldControl.tsx) lets a caller
+    save the set only when `namespace.get` served them the attribution opt-out list: a set
+    served filtered would lose, on save, every member the caller was not shown. To a request
+    that names no audience, as the dashboard's, one admin check serves both, so the list
+    comes exactly with the whole set, and a check that fails serves neither."""
+
+    async def is_admin(*_a: Any, **_kw: Any) -> bool:
+        if isinstance(admin, Exception):
+            raise admin
+        return admin
+
+    monkeypatch.setattr(h, "_is_admin", is_admin)
+    row = namespace_get._row("standard") | {
+        "assistant_default_namespaces": STORED,
+        "attribution_opt_out": "[]",
+    }
+    with acting_as(principal(org="o", namespaces=("n",))):
+        out = await namespace_get._get(monkeypatch, row)
+    whole = admin is True
+    assert (out.attribution_opt_out is not None) is whole
+    assert out.assistant_default_namespaces == (STORED if whole else ["docs-public"])
 
 
 async def test_a_page_of_collections_reaches_each_member_once(

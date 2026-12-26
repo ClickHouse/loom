@@ -7,17 +7,22 @@
 //   - every write first checks the shared epoch is this tab's, the token is still the
 //     page's person's, and the id has no tombstone, so a write that lands after a
 //     sign-out, another person's sign-in, a Delete all or a Delete cannot bring one back.
+// The namespaces a person chose for an answer to read are kept here too, per owner and home
+// namespace, the newest MAX_CHOSEN, written under the same epoch and token checks; a
+// sign-out clears them with the conversations, and another person's sign-in clears them
+// with theirs (./storedIndex.ts).
 import { isAuthDisabled, isProxyMode, ownsToken, storedToken } from "../../api";
 import {
   CONVERSATION_PREFIX,
   INDEX_KEY,
+  SETS_KEY,
   bumpEpoch,
   readEpoch,
   type IndexEntry,
   type Owner,
   type StoredIndex,
 } from "../../lib/assistantStorage";
-import { readIndex } from "./storedIndex";
+import { isOwner, readIndex, storedSets } from "./storedIndex";
 import {
   amountOf,
   coverageOf,
@@ -68,6 +73,11 @@ export interface Turn {
   /** How the answer ran: its cost and time; absent until it ends, and from a server that
    *  sends none. */
   completion?: Completion;
+  /** How many namespaces of its set the answer did not read, never named; absent when it
+   *  read them all, or from a server that sends no count. */
+  unreadCount?: number;
+  /** Namespaces were sent but a server a release behind answered: it read the home only. */
+  homeOnly?: true;
   /** The card of a starter: Loom's own read, shown above the answer. */
   card?: TurnCard;
   /** Stored only on a turn still answering: its text was complete and its sources were
@@ -106,6 +116,63 @@ export function randomId(): string {
 
 export const sameOwner = (a: Owner, b: Owner) =>
   a.subject === b.subject && a.org === b.org && a.scope === b.scope && a.user === b.user;
+
+/** The namespaces one owner chose for answers on one home namespace. */
+interface ChosenEntry {
+  owner: Owner;
+  home: string;
+  names: string[];
+}
+
+// The chosen sets kept, newest first: a bound on what this browser holds, not a setting.
+const MAX_CHOSEN = 50;
+
+function isChosen(v: unknown): v is ChosenEntry {
+  if (!v || typeof v !== "object") return false;
+  const e = v as Record<string, unknown>;
+  return (
+    isOwner(e.owner) &&
+    typeof e.home === "string" &&
+    Array.isArray(e.names) &&
+    e.names.every((n) => typeof n === "string")
+  );
+}
+
+/** The stored chosen sets, newest first; none when missing, unreadable or refused. */
+const readSets = (): ChosenEntry[] => storedSets().filter(isChosen);
+
+function writeSets(entries: ChosenEntry[]): void {
+  try {
+    localStorage.setItem(SETS_KEY, JSON.stringify(entries));
+  } catch {
+    /* refused: the choice lasts as long as the tab */
+  }
+}
+
+const chosenBy = (owner: Owner, home: string) => (e: ChosenEntry) => e.home === home && sameOwner(e.owner, owner);
+
+/** The namespaces `owner` chose for answers on `home`; null when none is remembered. */
+export function readChosen(owner: Owner, home: string): string[] | null {
+  return readSets().find(chosenBy(owner, home))?.names ?? null;
+}
+
+/** Remember `names` as `owner`'s choice on `home`, the newest MAX_CHOSEN kept; nothing
+ *  when this tab may not write (`mayWrite`). */
+export function saveChosen(owner: Owner, home: string, names: string[]): void {
+  if (!mayWrite(owner)) return;
+  const mine = chosenBy(owner, home);
+  const others = readSets().filter((e) => !mine(e));
+  writeSets([{ owner, home, names }, ...others].slice(0, MAX_CHOSEN));
+}
+
+/** Forget `owner`'s choice on `home` ("Use default"); every other entry stays, and nothing
+ *  changes when this tab may not write. */
+export function forgetChosen(owner: Owner, home: string): void {
+  if (!mayWrite(owner)) return;
+  const mine = chosenBy(owner, home);
+  const entries = readSets();
+  if (entries.some(mine)) writeSets(entries.filter((e) => !mine(e)));
+}
 
 /** The epoch this tab writes under: taken when it first reads, and again when it reloads
  *  its view after another tab bumped it. */

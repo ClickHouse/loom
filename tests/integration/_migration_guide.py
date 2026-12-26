@@ -30,6 +30,7 @@ from typing import Any
 import httpx
 
 from server.core.errors import LoomServerError, classified
+from tests.integration._document_search import post_op
 from tests.integration._resources import past_rate_limit, unique_org
 from tests.integration.fixtures.access import bot_exchange_token, sso_account, sso_group
 from tests.unit._docs_tables import section as page_section
@@ -76,10 +77,11 @@ async def _sent(url: str, **request: Any) -> httpx.Response:
 
 
 async def call(world: GuideWorld, op: str, body: dict[str, Any]) -> dict[str, Any]:
-    """The answer of `op` over HTTP in the world's namespace; any status but 200 fails."""
+    """The answer of `op` over HTTP in the world's namespace, past any rate limit; any
+    status but 200, or a field the server ignored, fails."""
     payload = {"org": world.org, "namespace": world.namespace, **body}
     async with httpx.AsyncClient(base_url=world.base, timeout=120) as client:
-        return await served_call(client, world.token, op, payload)
+        return await post_op(client, op, payload, world.token)
 
 
 async def mcp_tool(
@@ -124,8 +126,6 @@ def report_body() -> str:
     return head + "." * (REPORT_CHARS - len(head))
 
 
-# The audience example's server: the base URL of the server in this process.
-SERVED = "http://test"
 # What every document of the conversation world holds, and so what the query matches.
 PHRASE = "quarterly renewal plan"
 # Each collection's document, by role: its title and address. No digit in either: a post
@@ -175,17 +175,6 @@ async def _bot(org: str, name: str, namespaces: list[str], group: str) -> str:
     return bot_exchange_token(org, name, namespaces)
 
 
-async def served_call(
-    client: httpx.AsyncClient, token: str, op: str, body: dict[str, Any]
-) -> dict[str, Any]:
-    """The answer of `op` on the server `client` reaches, past any rate limit; any status
-    but 200 fails."""
-    headers = {"Authorization": f"Bearer {token}"}
-    r = await past_rate_limit(lambda: client.post(f"/v1/{op}", json=body, headers=headers))
-    assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:400]}"
-    return dict(r.json())
-
-
 async def conversation_world(client: httpx.AsyncClient) -> ConversationWorld:
     """A fresh org, as the module docstring describes, on the server `client` reaches."""
     from server.auth.jwt import mint_token
@@ -211,14 +200,14 @@ async def conversation_world(client: httpx.AsyncClient) -> ConversationWorld:
     # The bot reads each collection by a grant of its own; the group and everyone read one.
     grants = {"shared": group, "handbook": "everyone"}
     for role, ns in names.items():
-        await served_call(client, asker_token, "collection.create", {"org": org, "namespace": ns})
+        await post_op(client, "collection.create", {"org": org, "namespace": ns}, asker_token)
         for subject in (f"sa:{bot}", *([grants[role]] if role in grants else [])):
             grant = {"org": org, "namespace": ns, "subject": subject, "role": "viewer"}
-            await served_call(client, asker_token, "grants.create", grant)
+            await post_op(client, "grants.create", grant, asker_token)
         title, uri = DOCUMENTS[role]
         doc = {"org": org, "namespace": ns, "source_uri": uri, "title": title}
-        await served_call(
-            client, asker_token, "knowledge.upsert", {**doc, "content": f"{title}: {PHRASE}."}
+        await post_op(
+            client, "knowledge.upsert", {**doc, "content": f"{title}: {PHRASE}."}, asker_token
         )
     bot_token = await _bot(org, bot, list(names.values()), group)
     return ConversationWorld(

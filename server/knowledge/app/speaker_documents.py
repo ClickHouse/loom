@@ -419,6 +419,8 @@ class SpeakerSources:
     # whose copies there the switch is retiring.
     retiring: frozenset[tuple[str, str]] = frozenset()
     served: tuple[KnowledgeSource, ...] = ()  # every served source, by namespace and name
+    # every active source, mirrored ones included, whose identity streams name accounts
+    active: tuple[KnowledgeSource, ...] = ()
     # Namespaces whose mirror copies were not counted (MAX_MIRRORS_COUNTED): none of their
     # sources is answered, and they are not searched.
     uncounted: frozenset[str] = frozenset()
@@ -475,6 +477,7 @@ async def sources_of(org: str, namespaces: Sequence[str]) -> SpeakerSources:
         },
         retiring=frozenset((s.namespace, s.name) for s in found if s.source_id in left),
         served=served_,
+        active=tuple(found),
         uncounted=uncounted,
     )
 

@@ -853,6 +853,34 @@ async def test_rows_drop_with_no_continuation():
     assert fitted.payload["cut"]["dropped"] == 30 - len(served)
 
 
+@pytest.mark.parametrize(
+    ("op", "other_hits", "documents"),
+    [
+        (
+            "search.query",
+            {"memory": {"results": _hits(3)}, "knowledge": {"results": []}},
+            {"knowledge": {"results": _hits(3)}},
+        ),
+        ("knowledge.search", {"results": [], "live": {"results": _hits(3)}}, {"results": _hits(3)}),
+    ],
+)
+async def test_a_refusal_offers_snippet_chars_only_for_an_answer_with_document_hits(
+    op, other_hits, documents
+):
+    """Fails when a refusal measured as HTTP sends the reply offers `snippet_chars`, which
+    cuts document hits only, for an answer of other hits alone: a caller who follows the hint
+    is refused again."""
+    shape = OPERATIONS_BY_NAME[op].reply_shape
+    assert shape is not None and "snippet_chars" in shape.narrow
+    for payload, offered in (
+        (other_hits, [field for field in shape.narrow if field != "snippet_chars"]),
+        ({**other_hits, **documents}, list(shape.narrow)),
+    ):
+        with pytest.raises(ReplyBudgetTooSmallError) as refused:
+            await _fit(payload, 50, shape, op=op)
+        assert refused.value.extra["narrow"] == offered
+
+
 async def test_one_row_past_a_connection_budget_is_refused_with_no_larger_reply_chars():
     payload = {"columns": ["a"], "rows": [["v" * 5_000]], "row_count": 1}
     with pytest.raises(ReplyBudgetTooSmallError) as refused:

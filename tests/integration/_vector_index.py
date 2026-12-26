@@ -4,20 +4,24 @@ budget checks; the raw state rows of an org and the
 clock of the store that holds them (ClickHouse's, or Postgres's under the Postgres
 authority); and the build's turns for that one namespace, run in the test's process
 against the test's stores. Each is called inside `tests.integration._in_process`, which
-connects the client and closes the Postgres pool. `audit_due` makes the ready index's
-hourly audit due at its next turn. `ivf_until_ready` runs the `ivf` build's turns for a
-namespace until it is `ready`: as one cluster below the scan threshold, past it once its
-clusters pass their recall check. `ivf_turn` runs one more, and `fills_aged` makes the
-build's last fill batch two hours old, so an erasure waits out none. `copy_counted`
-writes a namespace's `copy/documents` row as the daily count does. `delete_user_copies`
-deletes a user's copy rows as the user step does, without the re-centre around the
-deletes.
+connects the client and closes the Postgres pool. `build_until_ready` runs the build's
+turns until the index is `ready`, `build_until` until the state is as a test needs it.
+`audit_due` makes the ready index's hourly audit due at its next turn. `ivf_until_ready`
+runs the `ivf` build's turns for a namespace until it is `ready`: as one cluster below
+the scan threshold, past it once its clusters pass their recall check. `ivf_turn` runs
+one more, and `fills_aged` makes the build's last fill batch two hours old, so an
+erasure waits out none. `copy_counted` writes a namespace's `copy/documents` row as the
+daily count does. `delete_user_copies` deletes a user's copy rows as the user step does,
+without the re-centre around the deletes.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from typing import Any
 
 from server.core import instances, pg
@@ -82,33 +86,68 @@ def stamp(ms: int) -> str:
     return vi.from_epoch_ms(ms).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
 
 
-async def build_until_ready(org: str, namespace: str, *, model: str) -> vi.IndexState:
-    """The build's turns for the namespace until its index is `ready`: one that begins
-    and one that builds an index of this size, and a few more for a merge or a second
-    catch-up walk. The test is the namespace's only writer and no search holds an
-    older state, so neither the drop nor the catch-up waits."""
-    ch = get_client()
+@contextmanager
+def _no_waits() -> Iterator[None]:
+    """The test is the namespace's only writer and no search holds an older state, so
+    neither the drop nor the catch-up waits, and the build takes the staging table's parts
+    as they are once their count stops falling."""
     whole_after_ms, engine.whole_after_ms = engine.whole_after_ms, lambda: 0
     unread_after_ms, engine.unread_after_ms = engine.unread_after_ms, lambda: 0
+    settle, vi.MERGE_SETTLE_SECONDS = vi.MERGE_SETTLE_SECONDS, 0
     try:
-        outcomes: list[str] = []
-        while vi.READY not in outcomes[-1:] and len(outcomes) < 8:
-            below_age_ms, below_live = await instances.read_below(ch, DOCUMENT_INDEX.migration)
-            env = engine.Pass(
-                plane=build.DOCUMENTS,
-                model=model,
-                width=await index_state.declared_width(DOCUMENT_INDEX),
-                below_age_ms=below_age_ms,
-                below_live=below_live,
-                limit=await budget.limit_bytes(),
-            )
-            state = await index_state.build_state(DOCUMENT_INDEX, org, namespace)
-            outcomes.append(await engine.advance(state, env))
-        assert outcomes[-1] == vi.READY, outcomes
-        return await index_state.build_state(DOCUMENT_INDEX, org, namespace)
+        yield
     finally:
         engine.whole_after_ms = whole_after_ms
         engine.unread_after_ms = unread_after_ms
+        vi.MERGE_SETTLE_SECONDS = settle
+
+
+async def _turn(org: str, namespace: str, *, model: str) -> str:
+    """One turn of the namespace's build, as a pass gives it; what it left the build as."""
+    ch = get_client()
+    below_age_ms, below_live, staging_live = await instances.read_below_both(
+        ch, DOCUMENT_INDEX.migration, DOCUMENT_INDEX.staging_migration
+    )
+    env = engine.Pass(
+        plane=build.DOCUMENTS,
+        model=model,
+        width=await index_state.declared_width(DOCUMENT_INDEX),
+        below_age_ms=below_age_ms,
+        below_live=below_live,
+        staging_live=staging_live,
+        limit=await budget.limit_bytes(),
+    )
+    state = await index_state.build_state(DOCUMENT_INDEX, org, namespace)
+    return await engine.advance(state, env)
+
+
+async def build_until_ready(org: str, namespace: str, *, model: str) -> vi.IndexState:
+    """The build's turns for the namespace until its index is `ready`, half a second apart
+    while the staging table's merges and the mutation that builds its graphs run in the
+    background (`_no_waits`)."""
+    with _no_waits():
+        outcomes: list[str] = []
+        while vi.READY not in outcomes[-1:] and len(outcomes) < 120:
+            if outcomes:
+                await asyncio.sleep(0.5)
+            outcomes.append(await _turn(org, namespace, model=model))
+    assert outcomes[-1] == vi.READY, outcomes[-10:]
+    return await index_state.build_state(DOCUMENT_INDEX, org, namespace)
+
+
+async def build_until(
+    org: str, namespace: str, *, model: str, done: Callable[[vi.IndexState], bool]
+) -> vi.IndexState:
+    """The build's turns for the namespace, as `build_until_ready` runs them, until the
+    state after one is `done`."""
+    with _no_waits():
+        for _ in range(120):
+            await _turn(org, namespace, model=model)
+            state = await index_state.build_state(DOCUMENT_INDEX, org, namespace)
+            if done(state):
+                return state
+            await asyncio.sleep(0.5)
+    raise AssertionError(f"not reached: {state.build} {state.detail.get('phase')}")
 
 
 async def audit_due(org: str, namespace: str) -> None:

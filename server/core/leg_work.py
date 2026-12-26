@@ -53,23 +53,27 @@ class LegWork:
     # What the CPU probe sums one search's statements of the leg by.
     search: str = field(default_factory=_search)
     statements: int = 0
+    # The statements whose summary carried their server time.
+    timed: int = 0
     read_bytes: int = 0
     slowest_ms: float = 0.0
 
     def note(self, summary: Mapping[str, Any]) -> None:
         """Add one statement's `X-ClickHouse-Summary`: its `read_bytes` and its server
-        time, `elapsed_ns`."""
+        time, `elapsed_ns`, when it carries one."""
         self.statements += 1
         self.read_bytes += max(request_work.summary_int(summary.get("read_bytes")) or 0, 0)
-        elapsed_ns = max(request_work.summary_int(summary.get("elapsed_ns")) or 0, 0)
-        self.slowest_ms = max(self.slowest_ms, elapsed_ns / 1e6)
+        elapsed_ns = request_work.summary_int(summary.get("elapsed_ns"))
+        if elapsed_ns is not None:
+            self.timed += 1
+            self.slowest_ms = max(self.slowest_ms, max(elapsed_ns, 0) / 1e6)
 
     def tier(self) -> Tier | None:
         """`cold` once a statement's server time reached `vector_cold_read_ms`, else
-        `warm`; None before any statement answered with a summary."""
+        `warm`; None before any statement answered with its server time."""
         from server.settings import settings
 
-        if not self.statements:
+        if not self.timed:
             return None
         return "cold" if self.slowest_ms >= settings.vector_cold_read_ms else "warm"
 

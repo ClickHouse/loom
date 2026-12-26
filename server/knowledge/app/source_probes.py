@@ -28,11 +28,12 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from server.clients import upstream_draw
 from server.clients._checked_access import CheckedAccess, Credential
-from server.core.errors import BadConfigError
+from server.core.errors import BadConfigError, cut_text
 from server.knowledge.api.models_sources import CHECK_DETAIL_MAX
 from server.knowledge.domain import failures, recording_scope
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.kinds import github
+from server.knowledge.domain.kinds.notion import reads_workspace
 from server.knowledge.domain.sources import (
     SAMPLE_ITEMS,
     include_in,
@@ -469,7 +470,7 @@ async def _probe_notion(
     more = False
     sampled = 0
     with _page_store_errors():
-        if any(i["type"] == "workspace" for i in items):
+        if reads_workspace(items):
             # One page of what is shared with the integration, the latest edit first.
             shared = await notion.search(credential, object_type="page")
             found.extend(shared.results)
@@ -887,7 +888,7 @@ async def _github_installation(
             },
         )
     held = ", ".join(f"{k}: {v}" for k, v in sorted(inst.permissions.items()))
-    checks.append(CheckLine("permissions", "passed", _cut(held)))
+    checks.append(CheckLine("permissions", "passed", cut_text(held, CHECK_DETAIL_MAX)))
     return inst
 
 
@@ -912,7 +913,7 @@ def _require_repositories(
     that did not, with SOURCE_UNREACHABLE (reason repository_unreadable)."""
     if unreadable := [k for k in keys if k not in repos]:
         line = f"{_names(unreadable)} {_verb(unreadable, 'does', 'do')} not answer"
-        checks.append(CheckLine("repositories", "refused", _cut(line)))
+        checks.append(CheckLine("repositories", "refused", cut_text(line, CHECK_DETAIL_MAX)))
         raise SourceUnreachable(
             "repositories not readable with this installation: " + ", ".join(unreadable),
             detail={
@@ -941,10 +942,6 @@ def _wire(checks: list[CheckLine]) -> list[dict[str, str]]:
     return [c.as_dict() for c in checks]
 
 
-def _cut(text: str) -> str:
-    return text if len(text) <= CHECK_DETAIL_MAX else text[: CHECK_DETAIL_MAX - 1] + "…"
-
-
 def _verb(names: Collection[str], one: str, more: str) -> str:
     return one if len(names) == 1 else more
 
@@ -970,8 +967,10 @@ def _permissions_line(names: Collection[str], missing: bool) -> str:
     shown = ", ".join(n.replace(":", ": ", 1) for n in sorted(names))
     verb = _verb(names, "is", "are")
     if missing:
-        return _cut(f"{shown} {verb} missing: Loom reads issues and metadata")
-    return _cut(f"{shown} {verb} refused: Loom reads with a read-only installation")
+        return cut_text(f"{shown} {verb} missing: Loom reads issues and metadata", CHECK_DETAIL_MAX)
+    return cut_text(
+        f"{shown} {verb} refused: Loom reads with a read-only installation", CHECK_DETAIL_MAX
+    )
 
 
 def _private_line(repos: dict[str, InstalledRepo], attested: bool | Collection[int]) -> CheckLine:
@@ -988,7 +987,9 @@ def _private_line(repos: dict[str, InstalledRepo], attested: bool | Collection[i
 
 def private_detail(names: list[str]) -> str:
     """The private repositories' line for `names`, the ones still to attest."""
-    return _cut(f"{_names(names)} {_verb(names, 'is', 'are')} private: {PRIVATE_LINE}")
+    return cut_text(
+        f"{_names(names)} {_verb(names, 'is', 'are')} private: {PRIVATE_LINE}", CHECK_DETAIL_MAX
+    )
 
 
 def _issues_line(count: int, page: IssuePage | None) -> str:

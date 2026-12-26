@@ -702,13 +702,13 @@ class _Store:
     def __init__(self, *, estimate: int = 10, load_error: Exception | None = None) -> None:
         self.estimate, self.load_error = estimate, load_error
 
-    async def sample(self, org: str, namespace: str, *, model: str, vectors: int) -> list[str]:
-        return ["key-1"]
+    async def stored_key(self, org: str, namespace: str, *, model: str) -> str:
+        return "key-1"
 
-    async def load_probe(self, org: str, namespace: str, **_: Any) -> str:
+    async def candidates_of_stored(self, org: str, namespace: str, **_: Any) -> list[Any]:
         if self.load_error is not None:
             raise self.load_error
-        return ""
+        return []
 
     async def parts(self, org: str, namespace: str, *, model: str) -> dict[str, int]:
         return {"estimate": self.estimate}

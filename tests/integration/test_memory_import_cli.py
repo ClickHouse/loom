@@ -14,6 +14,7 @@ import sys
 import time
 import uuid
 from collections.abc import Callable, Iterable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -107,8 +108,10 @@ def test_a_killed_import_resumes_and_stores_each_row_once(
     control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any, tmp_path: Path
 ) -> None:
     ns = _ns()
-    # Each third row ends, so the import sends the first batch as a dry run before any write.
-    end = {"valid_to": "2030-01-01T00:00:00Z"}
+    # Each third row ends a year from now, so the import sends the first batch as a dry run
+    # before any write, and no row has ended by the time it is read back.
+    later = datetime.now(UTC).replace(microsecond=0) + timedelta(days=365)
+    end = {"valid_to": later.strftime("%Y-%m-%dT%H:%M:%SZ")}
     rows = [{**row, **end} if i % 3 == 0 else row for i, row in enumerate(_rows(ROWS))]
     path = _write(tmp_path / "store.jsonl", rows)
     checkpoint = Path(f"{path}.loom-import.json")

@@ -139,7 +139,7 @@ def test_the_table_generic_removals_reach_the_index_too() -> None:
     assert {"loom.memory_embeddings", "loom.memory_vectors"} <= tables
     assert "APPLY DELETED MASK" in inspect.getsource(reclaim.apply_deleted_mask)
     assert "memory_embeddings" in REBUILD_TABLES
-    assert "INDEX_SPECS" in inspect.getsource(provider_index.reset_derived_index)
+    assert "INDEX_TABLES" in inspect.getsource(provider_index.reset_derived_index)
 
 
 def test_a_planted_delete_fails_the_scan(tmp_path: Path) -> None:

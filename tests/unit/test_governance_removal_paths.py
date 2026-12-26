@@ -178,6 +178,8 @@ DELETE_SITES: dict[str, str] = {
     "server.memory.store.decision_purge:delete_heads": "decision.purge",
     "server.memory.store.decision_purge:delete_key_derived": "decision.purge",
     "server.memory.store.decision_purge:delete_links": "decision.purge",
+    # A person erasure's kept decision: its pending proposals that quote or link them.
+    "server.memory.store.decision_purge:delete_proposals": "erasure.request",
     "server.memory.store.decision_purge:delete_rows": "decision.purge",
     "server.memory.store.decision_purge:send_mutations": "decision.purge",
     "server.memory.store.decision_reviews:delete_by_memory_ids": "decision.purge",

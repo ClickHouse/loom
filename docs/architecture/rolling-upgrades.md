@@ -17504,7 +17504,9 @@ in ClickHouse as before.
      listing over it, so N sweeps that repository after the following full listing. N-1
      writes again an issue `ruled` names once no ignore list leaves it out, and moves its
      stamp past it; N keeps each entry with the revision of the issue's copy and drops one
-     whose copy no longer has it, so the stale entry retires nothing. N-1 reads a
+     whose copy no longer has it, so the stale entry retires nothing. N-1 keeps `ruled`
+     when it takes up a change of the ignore lists; N drops it once `cursors_left` shows
+     such a turn, so an entry the lists before it left out retires nothing. N-1 reads a
      repository status of `withdrawn_pending` as a status its sync block shows as `""`,
      and its next read of the repository writes `ok` or `no_access` again, which only
      delays the second listing that retires it. A Rust crate built before this rule has a
@@ -17520,12 +17522,16 @@ in ClickHouse as before.
      (503 `OVERLOADED`, `retry_after_s` 30 until then; a dry run stores nothing and is
      answered), and no N-1 process is live when the first such row exists. The
      `ops.incidents` field `no_access` is additive: N-1 serves none, and an older SDK
-     ignores it. Rolled back to N-1 with a retention stored on a `github` source: that
-     source's turns stop until its retention is set to 0 on N before the rollback or the
-     fleet runs N again. `tests/unit/test_source_set_retention.py` and
+     ignores it. Since an N-1 turn keeps the detail's `no_access`, N's `ops.incidents` can
+     show the list N's last turn left beside a failure a later N-1 turn recorded, naming
+     repositories other than the ones failing now, until N's next turn of the source.
+     Rolled back to N-1 with a retention stored on a `github` source: that source's turns
+     stop until its retention is set to 0 on N before the rollback or the fleet runs N
+     again. `tests/unit/test_source_set_retention.py` and
      `tests/unit/test_source_controls.py` check the gate, and
      `tests/unit/test_knowledge_source_sync_github.py` an entry of `ruled` whose copy
-     another build wrote again; the mixed-version gate does not check this rule.
+     another build wrote again and one kept past a change of the ignore lists another
+     build took up; the mixed-version gate does not check this rule.
 
 742. **The surfaces that say a memory names something of a replaced decision** (no
      migration, nothing stored; wire change: `names_replaced` and `names_replaced_more` on
@@ -17917,15 +17923,20 @@ in ClickHouse as before.
      `ignored_args` and then refuses it for want of a filter, so neither build lists an
      unfiltered corpus. A hit of N's listing says `matched_by: ["filter"]`, a value N-1
      never sends. An N-1 replica that serves a page an N listing parked answers its hits
-     with an empty `matched_by`. When `sources` or `kinds` select no source, N reads no
-     declared field and counts each asked field empty, where N-1, left no source that
-     declares a field, refuses each with `unknown_facet`. A later page of a `search.query`
+     with an empty `matched_by`. When that listing's only listing filters are `facets`,
+     `linked_to` or `not_linked`, N-1 refuses its run past the cursor with
+     `ORDER_RECENT_NEEDS_A_WORD`: the page serves its parked hits, its knowledge leg
+     fails, it names no next page and the listing ends there with its coverage
+     incomplete. When `sources` or `kinds` select no source, N reads no declared field
+     and counts each asked field empty, where N-1, left no source that declares a field,
+     refuses each with `unknown_facet`. A later page of a `search.query`
      listing answers its facet counts at the top level on N, as the first page does, and
      on N-1 inside its knowledge section, or not at all when the page reads no document
      past its cursor. Nothing is stored, so a rollback needs no step and brings the
      refusal back. The mixed-version gate checks the listing by a link filter
-     (`listing_filters_across`), and `tests/unit/test_search_order_recent.py` checks N's
-     side of the rest.
+     (`listing_filters_across`). `tests/unit/test_search_order_recent.py` checks N's side
+     of the rest, `tests/unit/test_parked_recent.py` a later page's counts and
+     `tests/unit/test_facet_filters.py` the counts of a listing that selects no source.
 
 757. **A schema declares a pattern within 1 MiB on N** (no migration; no stored form
      differs). N compiles the `pattern` of a field at `memory_schema.register` and
@@ -21408,8 +21419,9 @@ in ClickHouse as before.
      (`knowledge.source.locate`, migration `440_documents_source_link_index.sql`): the
      migration adds a bloom filter skip index on `loom.documents.source_link`, a metadata
      change N-1 neither reads nor writes around. Inserts and merges on either build write
-     it into every new part, and a part written before it is read whole by the link
-     lookup until a merge rewrites it. The op is new and writes nothing: N-1 answers it
+     it into every new part; in a part written before it the link lookup reads every
+     granule of the namespace, the sort key's `(org, namespace)` prefix, until a merge
+     rewrites it. The op is new and writes nothing: N-1 answers it
      404, which the dashboard shows as a server that does not check links yet, and the
      command line prints as a refusal. Nothing waits for the fleet; the mixed-version
      gate checks that N answers it and that N-1 answers it 404.
@@ -21541,8 +21553,73 @@ in ClickHouse as before.
      `tests/unit/test_document_purge_store.py` check N's side; the mixed-version gate does
      not check this rule.
 
-885. **An erasure's audit rows around its ledger rows** (migration
-     `444_erasure_receipts.sql`, no schema change: its number tells N's heartbeats from
+885. **An assistant answer's quality trail** (no migration): nothing is gated and nothing
+     stored changes. Once the checks of an answer that is not mirrored ran, N's
+     `assistant.ask` rows in `loom.agent_events` carry `out_support`, `out_abstain`,
+     `out_check_failed`, `out_words` and `out_long_sentences`; N-1's never do, and a
+     reader takes an absent arg as unknown. N exports `loom.answer.support`,
+     `loom.answer.feedback` and `loom.config.changed_at_seconds` and N-1 none of them, so
+     while both serve, the share `LoomAnswerQualityShift` compares covers N's answers
+     alone and the change it reads is N's first start. How an answer is checked and
+     graded, and what it answers, are the same on both builds. A rollback leaves the args
+     on the rows already written.
+     `tests/unit/test_native_assistant.py` and `tests/unit/test_answer_metrics.py` check
+     N's side; the mixed-version gate does not check this rule.
+
+886. **A vector index build fills a staging table and moves its parts in once their recall
+     is verified** (`444_vector_staging_tables.sql`: `loom.chunk_vectors_staging` and
+     `loom.memory_vectors_staging`; `IndexSpec.staging_migration`): N fills a build into
+     the staging table, builds its graphs there with a mutation, checks their recall
+     against an exact scan and moves the parts into the index table with
+     `REPLACE PARTITION`; N-1 builds in the index table itself and neither reads nor
+     erases a staging table. So N begins and moves no build while `loom.instances` holds
+     a live process below migration 444: no staging row exists that N-1's erasure would
+     miss, and N writes no phase N-1 does not know. Meanwhile N vouches for a ready index
+     as N-1 does, but begins no rebuild of it: a worn index is built again at its first
+     audit after the gate, and while a purge request waits for the gate the index is
+     vouched for but not audited. A `building` or `held` row, or one failed for the
+     index cache, that N-1 left in the middle of a build in the index table begins again
+     in the staging table once N-1 is gone (the count's reason `staging`); a row N-1
+     failed for the recall check stays failed until a newer reset, and a `ready` index
+     N-1 built keeps serving. N's retention pass gives `loom.memory_vectors_staging` the
+     TTL of `loom.memory_vectors`, which N-1's does not know. Before a rollback, set
+     `vector_index_memory_budget_bytes` to `0` and wait for both staging tables to hold
+     no row as well
+     ([rollback](../operations/upgrades.md#rollback)): the builds drop each namespace's
+     staging rows with its index. `tests/unit/test_vector_index_worker.py` checks the gate
+     and the restart, `tests/unit/test_vector_staging_structure.py` that the gate names
+     the migration that creates the tables, and the mixed-version gate does not check
+     this rule: it runs every build with its background workers off until its last step,
+     where one process of the newest build holds the workers lease, so no build pass of
+     N-1 runs beside N and none leaves a row in the middle of a build for N to restart.
+
+887. **A person erasure judges decisions version by version only once every process
+     does** (`445_person_decision_versions_gate.sql`;
+     `scopes.PERSON_DECISION_MIGRATION`). The migration has no statement. N's preview
+     writes one `preview_person_keys` row in every record, `[]` when no upstream id
+     matched, and N's `erasure.request` stores its keys in the scope as `person_keys`,
+     which N-1's parser refuses as an unknown key. N-1's saga judges a decision by its
+     active record alone and would purge one only an earlier version quotes. So N
+     answers every person erasure confirmation with 503 `OVERLOADED`, reason
+     `rollout_incomplete`, the text `machines.ROLLOUT_INCOMPLETE` and a retry in 30
+     seconds, erasing nothing, until `machines.fleet_at` says every live process runs
+     migration 445 (`speaker_saga.prepare`). A preview record without the row, which
+     N-1 wrote, is refused 409 `preview_stale` before that wait: only the preview holds
+     the upstream ids in clear, so their keys cannot be computed later. A scope N-1
+     stored has no `person_keys`, and N's `speaker.decisions` fails its run
+     `preview_stale` before it reads anything, unless `replay_steps` started the run
+     after a restore: its erasure judged its decisions on N-1, and the replay takes the
+     emails' keys alone. The new answer and status fields (`scrub_only`, `by_field`,
+     `kept`, `decisions_person_removed`) are additions an N-1 client ignores. After a
+     rollback N-1 fails every saga N stored on the unknown key, which N's
+     `loom erasure-re-verify --resume` finishes.
+     `tests/unit/test_speaker_decisions_kept.py` checks the run of a scope N-1 stored,
+     `tests/unit/test_speaker_erasure_request.py` the refusal of a record without the
+     row, and `tests/unit/test_erasure_census_speaker.py` ties the constant to the
+     file; the mixed-version gate does not check this rule.
+
+888. **An erasure's audit rows around its ledger rows** (migration
+     `446_erasure_receipts.sql`, no schema change: its number tells N's heartbeats from
      N-1's): N writes a session saga's `erasure.started` audit row before its
      `in_progress` row and fails the request when the write fails, another before the
      steps of each run again, failing that run, then that run's `in_progress` row, and
@@ -21575,14 +21652,14 @@ in ClickHouse as before.
      request. N-1 writes both after those rows and passes a failed write, so a session
      erasure N-1 ran may have neither once the ledger's 6 days have passed, and the
      export neither carries nor names it. N-1 here is a build from migration
-     `205_session_erasure.sql`, which brought the session scope, to 443: a deployment
+     `205_session_erasure.sql`, which brought the session scope, to 445: a deployment
      upgraded from 1.4 by the full stop ran none before N. Every build before N writes
      any other saga's receipt after its completed row and passes a failed write, so an
      erasure it completed whose request is older than the export's ledger may have no
      receipt once the ledger's TTL drops its row, and the export does not name it. The
      export's file holds erasures from the last beat of a process of any build before N
      in `loom.instances`, plus a live window and the shutdown drain, or from when N's
-     first process applied migration 444 when that is later, or from when the last `loom`
+     first process applied migration 446 when that is later, or from when the last `loom`
      command of a build before N stopped when that is later, which beats into no row and
      which the export refuses to go without (`--older-commands-stopped`) once a process
      of such a build beat (`receipts_from`), and the apply refuses a point before then:
@@ -21615,7 +21692,7 @@ in ClickHouse as before.
      `tests/unit/test_audit_retention.py` and `tests/unit/test_retention_overrides.py`
      check N's side, and the mixed-version gate does not check this rule.
 
-886. **A delete's and a clear's audit rows name the tombstones they wrote** (no migration,
+889. **A delete's and a clear's audit rows name the tombstones they wrote** (no migration,
      no stored form, no statement): N's `memory.delete` answer adds `removed_agent` and
      `removed_session_id`, the identity of the row it tombstoned, and its audit row adds
      them with `tombstoned` and `version`, the tombstone's version as decimal text. N's

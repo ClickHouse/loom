@@ -24,6 +24,7 @@ from core.turns import TTL, put, turn
 
 NOTICE = "You can ask 6 questions every 60 seconds. Ask this one again in a moment."
 BUSY = "I'm busy right now; try again in a minute."
+QUEUED = "I'll answer this after the current question."
 
 
 async def waited(backend: Backend, seconds: float) -> None:
@@ -192,7 +193,8 @@ async def test_a_follow_up_behind_the_asker_s_own_held_answer_is_answered_after_
     states = [(await turn(store, t)).state for t in (first, follow_up, other)]
     assert states == ["posted", "posted", "failed"]
     assert fake_loom.requests == [first, follow_up]
-    assert texts(platform) == [BUSY]
+    # The follow-up was told it waits for the asker's earlier answer.
+    assert texts(platform) == [QUEUED, BUSY]
 
 
 async def test_a_reaped_turn_is_counted_once_and_the_question_after_it_is_limited(
@@ -261,7 +263,8 @@ async def test_past_the_limit_one_notice_then_marks_and_no_late_answer(
         ("rate_limited", "limited_notice"),
         ("rate_limited", "per_person"),
     ]
-    assert texts(platform) == [NOTICE]
+    # Each question admitted while an earlier one was open was told it waits.
+    assert texts(platform) == [QUEUED] * 5 + [NOTICE]
     # Each answered question shows done; each limited one, the hourglass alone.
     assert platform.marks == [
         (MessageRef("dm-1", "m7"), "hourglass"),
@@ -300,7 +303,7 @@ async def test_two_replicas_counting_past_the_limit_at_once_post_one_notice(
         assert picked is not None
         racing.append(picked)
     await asyncio.gather(*(r.run_turn(t) for r, t in zip(replicas, racing, strict=True)))
-    assert texts(platform) == [NOTICE]
+    assert texts(platform) == [QUEUED] * 5 + [NOTICE]
     assert len(limited(platform)) == 2
     reasons = sorted([(await turn(store, t.turn_id)).reason for t in racing])
     assert reasons == ["limited_notice", "per_person"]

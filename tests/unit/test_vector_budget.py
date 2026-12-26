@@ -430,14 +430,16 @@ async def test_an_unread_part_count_raises() -> None:
 
 def test_every_index_spec_is_counted_by_the_budget() -> None:
     """Every `IndexSpec(...)` constructed under server/ is in `INDEX_SPECS`, whose
-    graphs the budget sums, and its table is one the schema declares an index on."""
+    graphs the budget sums, and its table and its staging table are ones the schema
+    declares an index on."""
     built = []
     for path in sorted((ROOT / "server").rglob("*.py")):
         for node in ast.walk(ast.parse(path.read_text())):
             if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "IndexSpec":
                 built.append(path.relative_to(ROOT))
     assert len(built) == len(INDEX_SPECS)
-    assert tuple(s.index_table.removeprefix("loom.") for s in INDEX_SPECS) == INDEX_TABLES
+    names = (*(s.index_name for s in INDEX_SPECS), *(s.staging_name for s in INDEX_SPECS))
+    assert names == INDEX_TABLES
 
 
 def test_a_build_request_counts_against_its_classs_graph_table() -> None:

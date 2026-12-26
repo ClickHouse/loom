@@ -228,7 +228,11 @@ beforeEach(() => {
   localStorage.setItem("loom_token_v1", "session-token");
   vi.stubGlobal(
     "fetch",
-    vi.fn(async (_url: string, init: RequestInit) => {
+    vi.fn(async (url: string, init: RequestInit) => {
+      // The Reads chip's reads: a namespace with no default answer set, and no collections.
+      if (url === "/v1/namespace.get")
+        return Response.json({ found: true, namespace: "team", assistant_default_namespaces: [] });
+      if (url === "/v1/collection.list") return Response.json({ collections: [], next_cursor: null });
       sent.push(JSON.parse(String(init.body)));
       answer = sse();
       return answer.response;

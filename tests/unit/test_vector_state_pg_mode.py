@@ -253,15 +253,15 @@ async def test_a_read_begun_before_a_forget_keeps_nothing(
     if authority == "postgres":
         FakePg(clock=lambda: NOW_MS).install(monkeypatch).put(ORG, "a", vi.METHOD, vi.BRUTE_FORCE)
 
-        async def below(migration: int, *, live_s: float) -> tuple[int, bool]:
-            return 10**9, False  # the fleet's beats are Postgres's under its authority
+        async def below(migration: int, later: int, *, live_s: float) -> tuple[int, bool, bool]:
+            return 10**9, False, False  # the fleet's beats are Postgres's under its authority
 
         monkeypatch.setattr(pg_instances, "below", below)
         target: Any = pg
         name, reads = "fetch", (pg_state.STATE, pg_state.ORG_BUILD_STATES)
     else:
         monkeypatch.setattr(settings, "storage_authority", "clickhouse")
-        ch.on("newest_age_ms", [{"newest_age_ms": 10**9, "live": 0}])
+        ch.on("newest_age_ms", [{"newest_age_ms": 10**9, "live": 0, "later_live": 0}])
         sql = index_state.sql(DOCUMENT_INDEX)
         ch.on(sql.state, lambda *_: [{"namespace": "a", "slot": vi.METHOD, **held_method}])
         ch.on(
@@ -327,6 +327,27 @@ async def test_the_admission_counts_the_graphs_of_both_stores(
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", need + 106)
     refused = await budget.refusal(build, specs=INDEX_SPECS)
     assert refused == "vector_index_memory_budget_bytes"
+    assert _on_state_table(ch, DOCUMENT_INDEX.state_table) == []
+
+
+async def test_a_graph_a_build_keeps_serving_is_read_and_counted_from_postgres(
+    ch: RecordingCH, db: FakePg
+) -> None:
+    """A build that keeps the graph it replaces serving: Postgres's state read flags its
+    row, which the cached state names in `serving_graphs`, and its sums count that
+    graph's figure in place of the build's own. A build whose searches scan meanwhile
+    is neither flagged nor counted."""
+    building = {vi.STAGING: True, "phase": vi.PHASE_MERGE, vi.GRAPH_BYTES: 7}
+    for ns in ("a", "b"):
+        db.put(ORG, ns, vi.METHOD, vi.HNSW)
+    graph = {"rows": 10, vi.GRAPH_BYTES: 30}
+    db.put(ORG, "a", vi.BUILD, vi.BUILDING, {**building, vi.SERVING: vi.HNSW, vi.GRAPH: graph})
+    db.put(ORG, "b", vi.BUILD, vi.BUILDING, {**building, vi.SERVING: vi.BRUTE_FORCE})
+
+    values = await index_state.slot_values(DOCUMENT_INDEX, ORG)
+    assert values is not None and values.serving_graphs == {("a", vi.BUILD)}
+    held = await pg_state.graph_bytes_held(ORG, "a")
+    assert (held.org, held.namespace) == (30, 30)
     assert _on_state_table(ch, DOCUMENT_INDEX.state_table) == []
 
 

@@ -301,6 +301,19 @@ async def test_an_import_takes_the_source_s_room_as_it_writes(w: World) -> None:
     assert RANDOM_DAY2 not in {uri for uri, _ in w.turn.writes}
 
 
+async def test_a_copy_the_import_wrote_before_a_kill_takes_no_room_again(w: World) -> None:
+    job = await _confirmed(w)
+    # The kill came after the write that filled the source, before its day file's save:
+    # the copy carries this job, and the room counted from the stored copies is spent.
+    w.turn.copies[DESIGN_DAY1] = job.job_id
+    w.turn.room_left = 0
+    await _leg(w)
+
+    counts, _ = _run_counts(w, job)
+    assert counts.documents == 1 and w.turn.writes == []
+    assert set(counts.skipped) == {"source_full"}
+
+
 async def test_an_import_takes_the_org_s_room_as_it_writes(w: World) -> None:
     job = await _confirmed(w)
     w.turn.room_left, w.turn.org_room_left = 5, 3
@@ -409,6 +422,8 @@ async def test_a_failing_import_ends_failed_audited_and_measured(
 
     row = w.row(job)
     assert (row.state, row.error) == ("failed", "leg_failed")
+    # The failed turns are the run's: a later undo of the job counts its own from none.
+    assert "failures" not in json.loads(row.checkpoint)
     (subject,) = _ended(w)
     assert (subject["state"], subject["error"]) == ("failed", "leg_failed")
     assert measured.jobs == [{"state": "failed", "seconds": 0.0}]

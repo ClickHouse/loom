@@ -79,7 +79,11 @@ async def fetch_entity(
     out._projection = keep  # before the fresh rows and the graph are measured
     # The live call starts before the walk, which it does not wait on, so it has the whole
     # fresh deadline; the walk runs in the request's own context, where it notes its shape.
-    live = asyncio.ensure_future(_live(input, served)) if input.fresh else None
+    live = (
+        asyncio.create_task(_live(input, served), name="knowledge.get.entity_live")
+        if input.fresh
+        else None
+    )
     try:
         walk = None if item else await _mentions(input, served, out)
     except BaseException:

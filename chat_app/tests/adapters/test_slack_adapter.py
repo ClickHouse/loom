@@ -219,15 +219,18 @@ async def test_message_picks_the_reply_by_its_key_not_its_place() -> None:
     reply = {"ts": "171.5", "user": "U2", "text": "When are deploys frozen?"}
     api = Api(
         **{
+            "auth.test": [ok(bot_id=OWN_BOT, user_id="U-app")],
+            "users.info": [ok(user={"id": "U2", "profile": {"display_name": "Grace"}})],
             "conversations.replies": [
                 ok(messages=[root, reply]),
                 httpx.Response(200, json={"ok": False, "error": "thread_not_found"}),
-            ]
+            ],
         }
     )
     platform = adapter(api)
     found = await platform.message(MessageRef("D1", "171.5"))
     assert found is not None and (found.author, found.text) == ("U2", "When are deploys frozen?")
+    assert (found.author_name, found.is_self, found.from_bot) == ("Grace", False, False)
     [sent] = api.sent("conversations.replies")
     assert (sent["ts"], sent["oldest"], sent["latest"], sent["inclusive"]) == (
         "171.5",
@@ -235,6 +238,7 @@ async def test_message_picks_the_reply_by_its_key_not_its_place() -> None:
         "171.5",
         "true",
     )
+    assert sent["include_all_metadata"] == "true"
     assert await platform.message(MessageRef("D1", "171.5")) is None
 
 
@@ -436,7 +440,8 @@ def test_an_edit_maps_as_an_edit_and_other_events_map_to_nothing() -> None:
         },
     }
     event = events.to_event(edited, "env-3")
-    assert event is not None and (event.kind, event.subtype) == ("edit", "message_changed")
+    assert event is not None and (event.kind, event.subtype) == ("edit", "")
+    assert (event.key, event.requester, event.mention_added) == ("1714813200.000100", "U1", False)
     channel = {**DM, "event": {**DM["event"], "channel_type": "channel"}}
     reaction = {**DM, "event": {"type": "reaction_added", "user": "U1"}}
     assert events.to_event(channel, "env-5") is None

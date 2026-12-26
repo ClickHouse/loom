@@ -10,6 +10,7 @@ from loom_chat_app.adapters.testing.memory import (
     MemoryPost,
     dm_conversation,
     member,
+    message,
     render,
     target_conversation,
 )
@@ -25,6 +26,7 @@ __all__ = [
     "dm_conversation",
     "factory",
     "member",
+    "message",
     "render",
     "target_conversation",
 ]

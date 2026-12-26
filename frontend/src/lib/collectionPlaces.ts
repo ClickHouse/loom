@@ -8,7 +8,7 @@
  */
 import { useEffect, useState } from "react";
 import { listCollections, type CollectionEntry, type CollectionListPage, type MyNamespaceEntry } from "../api";
-import { collectionTitle, looksRepeated, repeatedLooks } from "./collections";
+import { COLLECTIONS_PAGES, collectionTitle, looksRepeated, repeatedLooks, rowTitle } from "./collections";
 import { isCollectionName, isPersonalCollection, type LandingTarget } from "./namespace";
 import { offersCollection } from "./tokenScope";
 import { invalidateShared, shared } from "./sharedReads";
@@ -19,6 +19,56 @@ const COLLECTIONS_KEY = "collections:";
  *  read per org per 30 s, however many views ask. */
 export function sharedCollections(org: string): Promise<CollectionListPage> {
   return shared(`${COLLECTIONS_KEY}${org}`, 30_000, () => listCollections(org));
+}
+
+/** Every collection the caller reads, as far as the Library lists them. */
+export interface EveryCollection {
+  rows: CollectionEntry[];
+  /** More pages follow the Library's bound (`COLLECTIONS_LISTED`). */
+  truncated: boolean;
+}
+
+/** Every collection the caller can read in `org` (`collection.list`), page by page up to
+ *  the Library's bound (`COLLECTIONS_PAGES`), one row per name: pages read from replicas
+ *  that disagree can list one twice. */
+export async function readCollections(
+  org: string,
+  opts: { signal?: AbortSignal; includeDocumentCounts?: boolean } = {},
+): Promise<EveryCollection> {
+  const byName = new Map<string, CollectionEntry>();
+  let cursor: string | null = null;
+  for (let page = 0; page < COLLECTIONS_PAGES; page++) {
+    const r = await listCollections(org, { ...opts, cursor });
+    for (const c of r.collections) if (!byName.has(c.namespace)) byName.set(c.namespace, c);
+    cursor = r.next_cursor;
+    if (!cursor) break;
+  }
+  return { rows: [...byName.values()], truncated: !!cursor };
+}
+
+/** `readCollections` without document counts: one shared read per org per 30 s, however
+ *  many views ask (Ask AI's answer set, the Answers tab). A write to a collection forgets
+ *  it (`invalidateSharedCollections`). No org name holds a colon, so its key never equals
+ *  a `sharedCollections` key. */
+export function sharedEveryCollection(org: string): Promise<EveryCollection> {
+  return shared(`${COLLECTIONS_KEY}${org}:every`, 30_000, () => readCollections(org));
+}
+
+/** `sharedEveryCollection` for a view: the read, null while it is out, or "failed". */
+export function useEveryCollection(org: string): EveryCollection | "failed" | null {
+  // Kept with the org it answers for, so another org's rows never show for this one.
+  const [read, setRead] = useState<{ org: string; every: EveryCollection | "failed" } | null>(null);
+  useEffect(() => {
+    let live = true;
+    sharedEveryCollection(org).then(
+      (every) => live && setRead({ org, every }),
+      () => live && setRead({ org, every: "failed" }),
+    );
+    return () => {
+      live = false;
+    };
+  }, [org]);
+  return read?.org === org ? read.every : null;
 }
 
 /** A collection a write just created, which the Library's lists wait for: its name and org. */
@@ -86,7 +136,8 @@ export function collectionTitleOf(
 ): string {
   const row = rows?.find((c) => c.namespace === namespace);
   if (row) return collectionTitle(row);
-  return mine?.find((m) => m.namespace === namespace)?.title?.trim() || namespace;
+  const listed = mine?.find((m) => m.namespace === namespace);
+  return listed ? rowTitle(listed) : namespace;
 }
 
 /** Where a collection sits, its own title left out: the steps above it from the top of the

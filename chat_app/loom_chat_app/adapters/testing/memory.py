@@ -1,10 +1,12 @@
-"""A chat platform held in memory: conversations and their members, messages, people,
-posts with their payload and metadata, private posts, marks, session statuses, acks, an
-event queue, the scopes the app uses and is granted, and how long its connection has been
-down. Tests drive it through `emit`, `conversations`, `members_of`, `messages`, `people`,
-the `*_error` fields, `fail`, `latency_s`, `scopes`, `granted`, `down_s`, `posts`,
-`updates`, `deleted`, `marks`, `statuses`, `calls` and `lookups`. A person's direct
-conversation with the app is `dm_conversation(user_id)`."""
+"""A chat platform held in memory: conversations and their members, messages and the
+threads they reply in, people, posts with their payload and metadata, private posts,
+marks, session statuses, acks, an event queue, the scopes the app uses and is granted,
+and how long its connection has been down. Tests drive it through `emit`,
+`conversations`, `members_of`, `messages`, `thread_of`, `people`, the `*_error` fields,
+`fail`, `latency_s`, `scopes`, `granted`, `down_s`, `now`, `posts`, `updates`,
+`deleted`, `marks`, `statuses`, `calls` and `lookups`. A person's direct conversation
+with the app is `dm_conversation(user_id)`. Each post of the app is also a message,
+sent at `now()`, which reads of the conversation return."""
 
 from __future__ import annotations
 
@@ -12,12 +14,14 @@ import asyncio
 import dataclasses
 import itertools
 from collections import Counter
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any, ClassVar
 
 from loom_chat_app import inventory
 from loom_chat_app.adapters.base import (
+    THREAD_MAX,
     ConversationInfo,
     ConversationKind,
     ConversationRef,
@@ -47,6 +51,67 @@ def render(doc: ir.Document) -> ir.Payload:
     text = "\n".join(n.text for n in doc.nodes if n.text and not isinstance(n, ir.Button))
     buttons = [[n.action, n.text, n.value] for n in doc.nodes if isinstance(n, ir.Button)]
     return ir.Payload({"text": text, "buttons": buttons} if buttons else {"text": text}, text)
+
+
+def message(
+    ref: MessageRef,
+    author: str,
+    text: str,
+    sent_at: datetime,
+    *,
+    from_bot: bool = False,
+    author_name: str = "",
+    is_self: bool = False,
+    meta_part: str = "",
+) -> ThreadMessage:
+    """A message as the test platforms keep it: its text already in the one rendering."""
+    return ThreadMessage(ref, author, text, from_bot, author_name, is_self, (), meta_part, sent_at)
+
+
+def kept_post(posted: Posted, payload: ir.Rendered, part: str, sent_at: datetime) -> ThreadMessage:
+    """A post of the app as a later read of its conversation returns it."""
+    ref = MessageRef(posted.conversation, posted.key)
+    return message(ref, "app", payload.text, sent_at, from_bot=True, is_self=True, meta_part=part)
+
+
+def in_thread(
+    messages: Mapping[MessageRef, ThreadMessage],
+    thread_of: Mapping[MessageRef, str],
+    ref: ThreadRef,
+) -> list[ThreadMessage]:
+    """The thread's messages, oldest first: its root and the replies in it, at most
+    `THREAD_MAX`."""
+    return sorted(
+        (
+            m
+            for m in messages.values()
+            if m.ref.conversation == ref.conversation
+            and ref.thread_key in (m.ref.key, thread_of.get(m.ref))
+        ),
+        key=lambda m: m.sent_at,
+    )[:THREAD_MAX]
+
+
+def since(
+    messages: Mapping[MessageRef, ThreadMessage],
+    thread_of: Mapping[MessageRef, str],
+    conversation: str,
+    thread_key: str,
+    after: datetime,
+    limit: int,
+) -> tuple[int, bool]:
+    """How many messages anyone but the app posted after `after`, in the thread
+    `thread_key` or at the top of the conversation: at most `limit`, and whether there
+    were more."""
+    n = sum(
+        1
+        for m in messages.values()
+        if m.ref.conversation == conversation
+        and thread_of.get(m.ref, "") == thread_key
+        and m.sent_at > after
+        and not m.is_self
+    )
+    return min(n, limit), n > limit
 
 
 DIRECT = ConversationInfo("direct", external=False)
@@ -80,6 +145,9 @@ class MemoryPlatform:
     GONE: ClassVar[frozenset[str]] = frozenset({"conversation_gone"})
     name: str = "testing"
     messages: dict[MessageRef, ThreadMessage] = field(default_factory=dict)
+    # The thread each reply is in, by its root's key; a message not listed is in none.
+    thread_of: dict[MessageRef, str] = field(default_factory=dict)
+    now: Callable[[], datetime] = lambda: datetime.now(UTC)  # when a post is sent
     # A person not listed is a `member` of the workspace.
     people: dict[str, Person] = field(default_factory=dict)
     person_error: PlatformError | None = None  # raised by every person lookup when set
@@ -131,6 +199,25 @@ class MemoryPlatform:
     async def message(self, ref: MessageRef) -> ThreadMessage | None:
         return self.messages.get(ref)
 
+    async def thread(self, ref: ThreadRef, *, before: datetime, keep: int) -> list[ThreadMessage]:
+        self.lookups["thread"] += 1
+        return in_thread(self.messages, self.thread_of, ref)
+
+    async def count_since(
+        self, conversation: str, thread_key: str, after: datetime, *, limit: int
+    ) -> tuple[int, bool]:
+        return since(self.messages, self.thread_of, conversation, thread_key, after, limit)
+
+    async def permalink(self, ref: MessageRef, thread_key: str = "") -> str:
+        link = f"https://chat.example.com/{ref.conversation}/{ref.key}"
+        return f"{link}?thread={thread_key}" if thread_key else link
+
+    def _keep(self, target: Target, posted: Posted, payload: ir.Rendered, part: str) -> None:
+        ref = MessageRef(posted.conversation, posted.key)
+        self.messages[ref] = kept_post(posted, payload, part, self.now())
+        if target.thread_key:
+            self.thread_of[ref] = target.thread_key
+
     async def person(self, user_id: str) -> Person:
         self.lookups["person"] += 1
         if self.person_error is not None:
@@ -180,6 +267,7 @@ class MemoryPlatform:
         await self._call("post")
         posted = Posted(target_conversation(target), f"post-{next(self._keys)}")
         self.posts.append(MemoryPost(target, payload, dict(metadata), posted))
+        self._keep(target, posted, payload, metadata.get("part", ""))
         return posted
 
     async def post_private(self, target: Target, user_id: str, payload: ir.Rendered) -> None:
@@ -194,10 +282,13 @@ class MemoryPlatform:
         i = self._shown(posted)
         self.posts[i] = dataclasses.replace(self.posts[i], payload=payload)
         self.updates.append(self.posts[i])
+        ref = MessageRef(posted.conversation, posted.key)
+        self.messages[ref] = dataclasses.replace(self.messages[ref], text=payload.text)
 
     async def delete(self, posted: Posted) -> None:
         await self._call("delete")
         del self.posts[self._shown(posted)]
+        self.messages.pop(MessageRef(posted.conversation, posted.key), None)
         self.deleted.append(posted)
 
     async def mark(self, ref: MessageRef, mark: str) -> None:

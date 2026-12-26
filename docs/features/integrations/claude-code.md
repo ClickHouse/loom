@@ -2224,10 +2224,11 @@ Read one in full with loom_memory_get (namespace and key are in the brackets).
   asks for a static path and points at its first call site if the server returns one.
   A code question without a clear target can still run a search with an embedding.
   The search asks for one candidate without a model pick or a cause sentence.
-  The hook omits the test command and drops an answer over 480 UTF-8 bytes.
-  This cap applies to the added code context, excluding hook framing and separate
-  memory recall. Explicit tool calls keep their own budgets. Leave the variable
-  unset for the usual behavior. The existing scope and off switches still apply.
+  The hook omits the test command and drops an answer over 480 UTF-8 bytes or two
+  lines. Both limits apply to the added code context, excluding hook framing and
+  separate memory recall. Explicit tool calls keep their own budgets. Leave the
+  variable unset for the usual behavior. The existing scope and off switches
+  still apply.
 - **Active files in compact searches.** Set `LOOM_PROMPT_FOCUS=on` with
   `LOOM_PROMPT_PLAN=compact` to let recent reads and edits break close ties. Both
   plugins send up to eight repository-relative source paths in `code.search`'s
@@ -2246,11 +2247,12 @@ Read one in full with loom_memory_get (namespace and key are in the brackets).
   calls leave earlier hints alone. A session start, compaction or session end
   clears the list.
   For a bare edit request such as `Fix src/cart.py:80`, the hook can skip its
-  automatic location lookup when the last inline `Read` result contains that
-  line. It checks the numbered range against the unchanged file, its Git blob
-  and the last 128 KiB of the session transcript, including the assistant turn
-  that follows the result. A missing transcript, a cut result, a shell read
-  or a request to check again keeps the lookup. Explicit tools still run.
+  automatic location lookup when the previous turn's last tool result, an
+  inline `Read`, contains that line. It checks the numbered range against the
+  unchanged file, its Git blob and the last 128 KiB of the session transcript,
+  including the assistant turn that follows the result. A missing transcript,
+  a cut result, a shell read or a request to check again keeps the lookup.
+  Explicit tools still run.
 - **Reusing a read across turns.** With `LOOM_PROMPT_PLAN=compact`, set
   `LOOM_PROMPT_REUSE=on` to skip the automatic lookup for a bare edit such
   as `Fix src/cart.py:80` when a completed turn already supplied that line.

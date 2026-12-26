@@ -233,18 +233,22 @@ it with every server and worker of the deployment stopped, `LOOM_CH_DATABASE` se
 source's database (a backup holds each table under the name it was taken under), and the
 settings the migrations shape a table's definition from set as the source had them:
 `LOOM_EMBEDDING_DIM` (the width of the embedding model the source served, which sizes the
-vector tables), `LOOM_KNOWLEDGE_TEXT_INDEX_MERGES` (the merge settings of `loom.chunks`)
-and `LOOM_CH_REPLICATED_MERGETREE` (the table engine). The restore refuses a table whose
-definition differs from the one in the backup, and its message names the table. The target
-is a fresh database, either on another ClickHouse whose Keeper or `keeper_map_path_prefix`
-is its own, or on the same server after `RENAME DATABASE <db> TO <db>_damaged` (where the
-database engine allows it) and a `DROP TABLE` of each KeeperMap table of the renamed copy,
-whose Keeper paths the restored database takes. Keep the damaged copy until the reconcile
-and the census pass. The target server needs the named collection or backup disk that
-`backup_destination` names, defined as on the server the backups were taken on, and,
-where the source tiered its rows, a storage policy with the warm volume its TTLs move rows
-to (`LOOM_TIERING_WARM_VOLUME_NAME`): ClickHouse refuses to create a table whose TTL
-names a volume its policy lacks, and the restore names that volume.
+vector tables), `LOOM_KNOWLEDGE_TEXT_INDEX_MERGES` (the merge settings of `loom.chunks`),
+`LOOM_CH_REPLICATED_MERGETREE` (the table engine) and, for the codec of the vector tables,
+whether the ClickHouse user may turn on `enable_quantized_codec` and
+`allow_suspicious_codecs` ([gated
+settings](../architecture/clickhouse.md#gated-clickhouse-settings)). The restore refuses a
+table whose definition differs from the one in the backup, and its message names the
+table. The target is a fresh database, either on another ClickHouse whose Keeper or
+`keeper_map_path_prefix` is its own, or on the same server after
+`RENAME DATABASE <db> TO <db>_damaged` (where the database engine allows it) and a
+`DROP TABLE` of each KeeperMap table of the renamed copy, whose Keeper paths the restored
+database takes. Keep the damaged copy until the reconcile and the census pass. The target
+server needs the named collection or backup disk that `backup_destination` names, defined
+as on the server the backups were taken on, and, where the source tiered its rows, a
+storage policy with the warm volume its TTLs move rows to (`LOOM_TIERING_WARM_VOLUME_NAME`):
+ClickHouse refuses to create a table whose TTL names a volume its policy lacks, and the
+restore names that volume.
 
 With `--apply` it:
 
@@ -1722,7 +1726,7 @@ the apply does, and while an erasure has not completed, an abandoned one include
 the deployment until the recovery worker completes a queued or running one, run a failed
 one with `loom erasure-re-verify --resume` until it completes, then stop the deployment
 and export again. On a deployment that ever ran a build before migration
-`444_erasure_receipts.sql`, it refuses without `--older-commands-stopped <time>`, when the
+`446_erasure_receipts.sql`, it refuses without `--older-commands-stopped <time>`, when the
 last `loom` command of such a build stopped, or its last server when no such command ran
 after it (the file's `receipts_from`, below), and refuses a time later than now.
 
@@ -1743,7 +1747,7 @@ withdrawn after that read is not listed.
 The file also names each erasure but a session's that the store completed and whose
 request is older than the ledger it reads, with its scope and its latest completion, by
 its `erasure.completed` receipt, which a saga writes before its completed row (a build
-before migration 444 wrote it best effort after), or by its ledger row in the day before
+before migration 446 wrote it best effort after), or by its ledger row in the day before
 the ledger's TTL drops it.
 
 A delete is told by the hash of the value its refusal holds, and a refusal names no key:
@@ -1894,13 +1898,13 @@ unless `--past-erasure-window` is passed.
 
 The session erasures of a deleted org are left out: its deletion erased the sessions, and
 an org a restore brings back is deleted again (the table above). A build from migration
-`205_session_erasure.sql` to 443 wrote both audit rows after the ledger's and passed a
+`205_session_erasure.sql` to 445 wrote both audit rows after the ledger's and passed a
 failed write, so a session it erased may have neither once the ledger drops the saga, and
-every build to 443 wrote any other saga's receipt the same way, so an erasure it completed
+every build to 445 wrote any other saga's receipt the same way, so an erasure it completed
 whose request is older than the ledger the export reads may have no receipt once the
 ledger drops its row. The file holds erasures from the last beat of a process of any build
-to 443 in `loom.instances`, which keeps it for good, plus the time it may have run on
-after it, or from when migration `444_erasure_receipts.sql` was applied when that is later
+to 445 in `loom.instances`, which keeps it for good, plus the time it may have run on
+after it, or from when migration `446_erasure_receipts.sql` was applied when that is later
 (`receipts_from`): this build's recovery worker writes the start row of a session saga it
 requested before running it again, and the receipt of each saga it completes before its
 completed row. A `loom` command of such a build beats into no row, and `loom

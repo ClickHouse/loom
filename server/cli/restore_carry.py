@@ -1207,12 +1207,12 @@ async def _entries(
 ) -> AsyncIterator[dict[str, Any]]:
     from server.core.ch_stream import stream_rows
     from server.erasure.app.label_reach import PLAN_KEY
-    from server.erasure.app.saga_steps import (
+    from server.erasure.domain.receipts import (
+        key_of,
         pinned_address_hashes,
         pinned_person_hashes,
         pinned_spelling_hashes,
     )
-    from server.erasure.domain.receipts import key_of
     from server.memory.domain.delete_marks import RESTORE_CARRY_TRACE, WITHDRAW_VERSION_TRACE
     from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
 
@@ -1421,7 +1421,8 @@ def _kept_records(
     `records_of_versions` does not tie to the version as the key stood when the call
     marked it: by the versions and the records first stamped by the mark's second, under
     the newest of those versions as the key's head. A record stamped after it is a later
-    write's, and stays. Every id, for a version no typed record copies, or with no
+    write's, and stays. A person erasure's scrub deleted those that state the version's
+    text alone (`_stated_only`). Every id, for a version no typed record copies, or with no
     history read."""
     from server.memory.domain.redaction_lineage import records_of_versions
 
@@ -1432,8 +1433,20 @@ def _kept_records(
     then = [v for v in history if v.version <= by]
     head = max((v.version for v in then), default=None)
     typed = [r for r in records if r.schema in schemas and r.first_version <= by]
-    tied = set(records_of_versions(then, [int(entry["version"])], typed, live=head))
+    version, stated = int(entry["version"]), _stated_only(entry)
+    tied = set(records_of_versions(then, [version], typed, live=head, stated_only=stated))
     return [i for i in ids if i not in tied]
+
+
+def _stated_only(e: dict[str, Any]) -> bool:
+    """Whether a redaction entry is a person erasure's scrub of a version of a decision it
+    kept, which deleted only the typed records that state the version's text: the erasure
+    judged each record by its own texts and kept the others, one stamped with the version
+    among them. Its mark's reason is one `memory.redact` refuses from a caller, read as
+    `loom reconcile` reads it (`restore_reconcile.replay_redaction`)."""
+    from server.memory.domain.redaction_lineage import ERASURE_SCRUB_REASON
+
+    return str(e["redaction_reason"]).rpartition("|")[0] == ERASURE_SCRUB_REASON
 
 
 def _second_end_ns(at: datetime) -> int:
@@ -4864,6 +4877,7 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
         shared_promoted_by=_promoted_by(e),
         shared_kept=run.shared_kept.get(_entry_key(e)),
         reason_mark=str(e["redaction_reason"]),
+        stated_only=_stated_only(e),
     )
     _take_requests(run, e)  # the call deleted the key's
     _take_shared(run, used, e)
@@ -5117,7 +5131,8 @@ async def _call_takes(run: _Apply, e: dict[str, Any], held: dict[str, Any]) -> N
     ordered = sorted((v for v in history if v.version >= version), key=lambda v: v.version)
     redacted = [version, *later_copies(ordered, version, live=live)]
     kept = set(e["head_records"])
-    tied = records_of_versions(history, redacted, records, live=live)
+    stated = _stated_only(e)
+    tied = records_of_versions(history, redacted, records, live=live, stated_only=stated)
     run.taken.update(("record", *key, r) for r in tied if r not in kept)
 
 
@@ -5137,12 +5152,9 @@ async def _absent_records(run: _Apply, e: dict[str, Any]) -> bool:
     if not schemas or not (history := run.histories.get(key)):
         return False
     records = await memory_repo.kind_records(key, schemas, ch=run.ch)
-    kept = set(e["head_records"])
-    ids = [
-        r
-        for r in records_of_versions(history, [int(e["version"])], records, live=None)
-        if r not in kept and ("record", *key, r) not in run.taken
-    ]
+    kept, version, stated = set(e["head_records"]), int(e["version"]), _stated_only(e)
+    tied = records_of_versions(history, [version], records, live=None, stated_only=stated)
+    ids = [r for r in tied if r not in kept and ("record", *key, r) not in run.taken]
     run.taken.update(("record", *key, r) for r in ids)
     if ids and run.apply:
         await _purge_records(run, key, ids, schemas)
@@ -5239,7 +5251,9 @@ async def _records_dropped(run: _Apply, e: dict[str, Any], target: HistoryTarget
         return []
     history = await memory_repo.key_versions(key, [memory_id], ch=run.ch)
     kept = set(e["head_records"])
-    return [r for r in records_of_versions(history, [version], records, live=None) if r not in kept]
+    stated = _stated_only(e)
+    tied = records_of_versions(history, [version], records, live=None, stated_only=stated)
+    return [r for r in tied if r not in kept]
 
 
 def _scrub_again(run: _Apply, e: dict[str, Any], held: dict[str, Any]) -> bool:
@@ -6042,8 +6056,7 @@ def _ledger_row(e: dict[str, Any], actor: str, *, detail: str) -> tuple[Any, Any
     step erases nothing."""
     from server.erasure.app.label_reach import PLAN_KEY
     from server.erasure.app.saga import input_from_ledger_row, request_row_template
-    from server.erasure.app.saga_steps import pin_detail
-    from server.erasure.domain.receipts import with_key
+    from server.erasure.domain.receipts import pin_detail, with_key
 
     input_obj = input_from_ledger_row(e)
     requested = _naive(e["requested_at"])

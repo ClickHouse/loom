@@ -1,14 +1,15 @@
-"""A decision key's versions: their order, which one is current, and which lineage edges
-support each (docs/architecture/decision-lineage.md, Versions and their sources). Pure: no
-I/O."""
+"""A decision key's versions: their order, which one is current, which lineage edges
+support each, and a version as the version reader serves it
+(docs/architecture/decision-lineage.md, Versions and their sources). Pure: no I/O."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
-from server.memory.domain.lineage import LineageEdge
+from server.memory.domain.decision_people import People
+from server.memory.domain.lineage import LineageEdge, Quote
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,3 +47,35 @@ def supports(edge: LineageEdge, record_id: str, *, active_id: str | None) -> boo
     if tagged:
         return record_id in tagged
     return record_id == active_id
+
+
+@dataclass(frozen=True, slots=True)
+class EdgeRead:
+    doc_namespace: str
+    source_uri: str
+    origin: str
+    state: str
+    scope: str
+    stance: str
+    said_at: datetime | None
+    speaker: str
+    speaker_keys: tuple[str, ...]
+    quotes: tuple[Quote, ...]  # each with the version it supports, when tagged
+    record_ids: tuple[str, ...]  # () on an edge written before versions were tagged
+
+
+@dataclass(frozen=True, slots=True)
+class VersionRead:
+    version_id: str  # the record id
+    said_at: datetime | None
+    ingested_at: datetime
+    status: str  # active | superseded | pending (a proposal)
+    current: bool
+    texts: Mapping[str, str]  # scenario, reasoning, outcome, alternatives
+    people: People
+    edges: tuple[EdgeRead, ...]
+    # The memory row versions that hold its text; () for a version no row stated.
+    memory_versions: tuple[int, ...]
+    source_gone: bool = False
+    scrubbed: bool = False
+    proposal: bool = False  # a pending proposal, listed after the versions

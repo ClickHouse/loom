@@ -1446,15 +1446,16 @@ def test_set_reports_listing_and_preview_notes_once_on_standard_error(
     server = wired(_term("customer"))
     server.degraded = ["partial listing"]
     server.tried = _preview()
+    # A field the command does not send, so the command prints it as a note and exits 0.
     server.tried[1].update(
-        ignored_args=["aliases"], degraded=["partial listing", "partial preview"]
+        ignored_args=["zz_field"], degraded=["partial listing", "partial preview"]
     )
     flags = ["--json"] if as_json else []
     code, out, err = _run(capsys, "set", "customer", "--add-alias", "client", *flags)
     assert code == 0
     assert err.splitlines() == [
         "degraded: partial listing",
-        "not applied by the server: aliases",
+        "not applied by the server: zz_field",
         "degraded: partial preview",
     ]
     if as_json:

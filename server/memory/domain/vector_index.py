@@ -27,6 +27,8 @@ MEMORY_INDEX: Final = IndexSpec(
     state_table="loom.memory_vector_state",
     migration=174,  # tests/unit/test_memory_vector_writes.py ties it to the file
     worker="memory_vector_index",
+    staging_table="loom.memory_vectors_staging",
+    staging_migration=444,  # tests/unit/test_vector_staging_structure.py ties it to the file
 )
 
 # Every index of the deployment. Their graphs share ClickHouse's vector index cache, so

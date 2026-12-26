@@ -356,7 +356,7 @@ answers, as [the attribution opt-out](#attribution-opt-out) shows.
 | `archived_on`                                           | General    | admin     | no      | `archived_on=2026-01-31`                   |
 | `preferred_namespaces`                                  | General    | admin     | no      | `preferred_namespaces=eng`                 |
 | `archived_down_rank_factor`                             | (none)     | admin     | no      | `archived_down_rank_factor=0.5`            |
-| `assistant_default_namespaces`                          | (none)     | admin     | no      | `assistant_default_namespaces=docs-public` |
+| `assistant_default_namespaces`                          | Answers    | admin     | no      | `assistant_default_namespaces=docs-public` |
 | `facet_person_grouping`                                 | General    | admin     | no      | `facet_person_grouping=deny`               |
 | `attribution_opt_out_add`, `attribution_opt_out_remove` | Governance | admin     | yes     | `attribution_opt_out_add=ana@example.com`  |
 | `default_label`                                         | Governance | org admin | yes     | `default_label=hr`                         |
@@ -1560,16 +1560,19 @@ whether anything of it waits. Every kind above is listed to every viewer, except
 `extractor_audit_due`, `channel_pending_notice` and `channel_proposed`, which are listed
 to an admin.
 
-A server process runs one read of a kind of entries at a time for one namespace, limit
-and read scope (two under the Postgres memory authority, where a call that waited for
-ClickHouse to catch up
+A server process runs one read of a kind of entries at a time for one namespace, limit,
+read scope and label scope (two under the Postgres memory authority, where a call that
+waited for ClickHouse to catch up
 [shares a read only with calls that waited too](../architecture/storage-authority.md)).
-A call that asks while that read runs is answered by the read after it,
-together with every other call that asked meanwhile, whoever made it: forty such calls
-at once, from one member of the namespace or from forty, cost two reads of each kind.
-The `upstream_changed`, `link_suggestion`, `change_request`, `learning`, `question`,
-`correction` and `names_replaced` kinds are the exception: their answers depend on the
-caller, so each one's read is shared only by the calls of one caller under one principal.
+A call that asks while that read runs is answered by the read after it, together with
+every other call that asked meanwhile under the same label scope, whoever made it. A call
+for another audience, or by a caller whose label scope differs, runs a read of its own;
+in a namespace with no labels every caller shares one, so forty such calls at once, from
+one member of the namespace or from forty, cost two reads of each kind.
+The `upstream_changed`, `link_suggestion`, `change_request`, `learning`,
+`misleading_memory`, `question`, `correction` and `names_replaced` kinds are the
+exception: their answers depend on the caller, so each one's read is shared only by the
+calls of one caller under one principal.
 That read starts after the call asked, so the answer holds what the caller wrote before
 the call. Its statements run under the request of the call that asked first, which is
 the caller whose ClickHouse quota they count against. A read that fails is `unavailable`

@@ -448,6 +448,21 @@ async def test_a_search_that_records_no_ranking_still_names_the_tier(settings_ov
     assert ch.comments == [f"leg:knowledge_vector:{work.search}"] * 2
 
 
+async def test_the_literal_leg_names_the_tier_too(settings_override) -> None:
+    """Fails when the literal leg, whose scan ranks rows by distance and whose matches can
+    lead the answer, leaves its run out of the report's tier: a cold literal read would
+    answer warm."""
+    settings_override(vector_cold_read_ms=150)
+    ch = _Timed(150.0, scan=[_scanned("doc://a", 0.4)])
+
+    with vector_index_read.reporting() as report:
+        await search.literal_scan(_q(literals=("parseconfig",)), ch=ch)
+
+    [work] = report.legs
+    assert work.leg == "knowledge_literal" and work.statements
+    assert report.tier() == "cold" and report.vector_methods() == []
+
+
 @pytest.mark.parametrize("codes", [True, False])
 async def test_the_scan_is_named_as_it_reads(monkeypatch: pytest.MonkeyPatch, codes: bool) -> None:
     """The scan reads codes first only where they apply: with the codes switched off it

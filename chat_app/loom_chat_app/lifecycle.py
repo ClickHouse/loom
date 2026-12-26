@@ -20,11 +20,14 @@ thread, or the asker's direct conversation with the app when not everyone in the
 conversation may read it. Under the second, every post of the turn goes there, and the
 conversation gets only a pointer the asker alone sees.
 
-The answering pass asks Loom under the turn's request id and audience, and posts nothing
-until the answer is whole: its citations checked, its completion read, and its echo
-showing it was read for that audience within the answer set. Every post goes through
-`Runner.post`. It fences the lease first, so a replica whose lease another one took
-posts nothing, and it posts only an entry of the message inventory.
+The answering pass reads the thread the question replies in: past
+`threads.dm_message_cap` human messages in a direct conversation it posts the cap note
+and asks nothing, and otherwise it sends the thread's newest messages as the question's
+history (`threads.history`). It asks Loom under the turn's request id and audience, and
+posts nothing until the answer is whole: its citations checked, its completion read, and
+its echo showing it was read for that audience within the answer set. Every post goes
+through `Runner.post`. It fences the lease first, so a replica whose lease another one
+took posts nothing, and it posts only an entry of the message inventory.
 """
 
 from __future__ import annotations
@@ -32,7 +35,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import secrets
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Final, Literal
@@ -47,6 +50,7 @@ from loom_chat_app import (
     logs,
     metrics,
     sources,
+    threads,
 )
 from loom_chat_app.adapters.base import (
     POST_TYPE,
@@ -59,6 +63,7 @@ from loom_chat_app.adapters.base import (
     PlatformError,
     Posted,
     Target,
+    ThreadMessage,
 )
 from loom_chat_app.admission import ConversationFacts, Refused
 from loom_chat_app.audience import Resolution
@@ -105,9 +110,13 @@ DRAINED = "drained"
 # drain does not count its attempt, and `chat-app replay` resets them.
 _RESUMED_REASONS = frozenset({DRAINED, REPLAYED})
 _TOO_LONG: Final = Refused("question_too_long", "too_long", "question_too_long")
+# A question with no text once the app's own mention is removed: Loom is asked nothing.
+_EMPTY: Final = Refused("question_empty", "refused", "question_empty")
 # The outcomes `_refuse` counts in `refusals`: a turn refused for its conversation, its
-# person or its length. The limits count their own refusals.
+# person or its question. The limits count their own refusals.
 _REFUSALS: Final = frozenset({"refused", "too_long"})
+# The event kinds that come only from a direct conversation of the asker and the app.
+_DIRECT_EVENTS: Final = frozenset({"direct", "edit"})
 
 
 @dataclass(frozen=True)
@@ -116,7 +125,7 @@ class TurnContext:
 
     kind: ConversationKind
     asker: Asker
-    question_text: str  # the question as it reads now
+    question: ThreadMessage  # the question as it reads now
     resolution: Resolution  # the audience the answer is read for, and where it goes
 
 
@@ -137,6 +146,7 @@ class Runner:
         *,
         holder: str,
         directory: audience.Directory | None = None,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self.cfg = cfg
         self.store = store
@@ -144,6 +154,7 @@ class Runner:
         self.loom = loom
         self.readiness = readiness  # the replica's readiness now (`Readiness.current`)
         self.holder = holder
+        self.clock = clock  # what the late-reply line measures an answer's delay by
         # The scheduler takes one before it leases a turn for its answering pass.
         self.slots = limits.Slots(cfg.limits.inflight_per_replica)
         self.conversations = admission.ConversationCache()
@@ -223,8 +234,13 @@ class Runner:
         turn = dataclasses.replace(turn, delivery=ctx.resolution.delivery)
         if turn.was == "stored":
             # The admission pass: no slot and no order rule; it never asks for an answer.
-            # The asker sees the first signals before the turn waits for anything.
-            await self.progress.begin(turn, ctx, waiting=await self._waiting(turn))
+            # The asker sees the first signals before the turn waits for anything: a
+            # question behind their earlier one in the thread gets the queued note.
+            waiting = await self._waiting(turn)
+            if waiting == "own_turn":
+                await self._queued_note(turn)
+            title = threads.session_title(ctx.question.text)
+            await self.progress.begin(turn, ctx, title=title, waiting=waiting)
             if await self._stopped(turn):
                 return
             if not await self.store.mark_admitted(turn.turn_id, self.holder):
@@ -238,6 +254,18 @@ class Runner:
         if await self.store.earlier_open(turn):
             return "own_turn"
         return "slot" if self.slots.full else "no"
+
+    async def _queued_note(self, turn: Turn) -> None:
+        """Tell the asker the question is answered after their earlier one, where it was
+        asked: in the thread, or under `asker` delivery to them alone. A signal: the turn
+        goes on without it."""
+        place: ir.Place | None = "private" if turn.delivery == "asker" else None
+        try:
+            await self.post(turn, _thread(turn), "queued_note", {}, part="note", place=place)
+        except PlatformError as e:
+            logs.warning("queued_note_failed", turn_id=turn.turn_id, error=e.code)
+            return
+        metrics.QUEUED_NOTES.add(1)
 
     async def _checks(self, turn: Turn, info: ConversationInfo | None) -> TurnContext | None:
         """The turn's checks, in order, before any answer is asked for, starting from the
@@ -265,6 +293,9 @@ class Runner:
         asked = await self.adapter.message(MessageRef(turn.conversation, turn.message_key))
         if asked is None:  # deleted: the store never holds the question, and nothing is posted
             await self.finish(turn, "failed", "skipped", "question_gone")
+            return None
+        if not asked.text.strip():
+            await self._refuse(turn, _EMPTY, facts.kind)
             return None
         if len(asked.text) > limits.MAX_MESSAGE_CHARS:
             await self._refuse(turn, _TOO_LONG, facts.kind)
@@ -312,7 +343,7 @@ class Runner:
                     )
                 await self._refuse(turn, confirmed, kind)
                 return None
-        return TurnContext(kind, _asker(decision), asked.text, res)
+        return TurnContext(kind, _asker(decision), asked, res)
 
     async def _resolve(
         self, turn: Turn, facts: ConversationFacts, state: ReadinessState
@@ -445,14 +476,35 @@ class Runner:
     async def _answer(self, turn: Turn, ctx: TurnContext) -> None:
         """The answering pass, under a slot, after the requester's earlier turns in the
         thread ended."""
-        await self.progress.begin(turn, ctx)
+        await self.progress.begin(turn, ctx, title=threads.session_title(ctx.question.text))
+        keep = self.cfg.threads.history_messages
+        thread = await threads.replies(self.adapter, turn, ctx.question, keep=keep)
+        if threads.dm_capped(ctx.kind, ctx.question, thread, self.cfg.threads.dm_message_cap):
+            await self._note(turn, "dm_cap", {}, kind=ctx.kind)
+            if await self.finish(turn, "posted", "dm_cap", ""):
+                metrics.DM_CAP.add(1)
+            return
+        origin = None
+        if ctx.kind == "direct" and thread:
+            origin = await self.store.turn_by_dm(
+                turn.platform, turn.workspace, turn.conversation, turn.thread_key
+            )
+        history = await threads.history(
+            self.adapter,
+            turn,
+            ctx.question,
+            thread,
+            origin=origin,
+            limit=keep,
+        )
         res = ctx.resolution
         options: dict[str, Any] = {}
         if self.cfg.loom.namespaces:
             options["namespaces"] = list(self.cfg.loom.namespaces)
         if res.audience is not None:
             options["audience"] = res.audience
-        req = AskRequest(ctx.question_text, (), turn.turn_id, turn.request_id, ctx.asker, options)
+        question = ctx.question.text
+        req = AskRequest(question, history, turn.turn_id, turn.request_id, ctx.asker, options)
         try:
             answer = await self._unless_stopped(turn, req)
         except LoomFailure as f:
@@ -461,6 +513,15 @@ class Runner:
         if not isinstance(answer, AnswerResult):
             await self._end_stopped(turn, answer)
             return
+        if (used := answer.history_used) is not None:
+            logs.info(
+                "history_used",
+                turn_id=turn.turn_id,
+                request_id=turn.request_id,
+                read=used.read,
+                left_out=used.left_out,
+                cut=used.cut,
+            )
         failed = ""
         if not answer.text.strip():
             failed = "empty_answer"
@@ -477,16 +538,19 @@ class Runner:
             return
         text, listed = sources.number(answer.text, answer.citations)
         vars = {"answer": text, "omitted": "", "sources": listed}
-        if inventory.render(self.adapter, "answer", vars).omitted:
+        header = await self._header(turn, ctx)
+        if inventory.render(self.adapter, "answer", vars, header=header).omitted:
             vars["omitted"] = inventory.OMITTED
         withheld = audience.withheld_note_due(answer, res)
         if turn.delivery == "asker":
             noted = await self._deliver(
-                turn, vars, run_id=answer.run_id, withheld=withheld, kind=ctx.kind
+                turn, vars, header, run_id=answer.run_id, withheld=withheld, kind=ctx.kind
             )
         else:
             target = self.answer_target(turn)
-            await self.post(turn, target, "answer", vars, part="answer", run_id=answer.run_id)
+            await self.post(
+                turn, target, "answer", vars, part="answer", run_id=answer.run_id, header=header
+            )
             noted = withheld and await self._withheld_note(turn, target, kind=ctx.kind)
         if await self.finish(turn, "posted", answer.outcome or "ok", "", run_id=answer.run_id):
             if res.fallback:
@@ -496,21 +560,40 @@ class Runner:
         # An answer got through: the next misconfiguration alerts the owner again.
         await alerts.release(self.store, "loom_misconfigured")
 
+    async def _header(self, turn: Turn, ctx: TurnContext) -> tuple[ir.Node, ...]:
+        """What the answer starts with: under `asker` delivery the question it answers
+        and a link to it, then the late-reply line when it comes late. Built once Loom
+        answered, so a failed read leaves its lines out rather than fail the answer."""
+        header: tuple[ir.Node, ...] = ()
+        if turn.delivery == "asker":
+            asked = MessageRef(turn.conversation, turn.message_key)
+            try:
+                link = await self.adapter.permalink(asked, threads.reply_thread(turn))
+            except PlatformError as e:
+                logs.warning("permalink_failed", turn_id=turn.turn_id, error=e.code)
+            else:
+                header = threads.delivery_header(ctx.question.text, link)
+        late = await threads.late_line(
+            self.adapter, turn, now=self.clock(), after_s=self.cfg.ui.late_reply_after_s
+        )
+        return header + late
+
     async def _deliver(
         self,
         turn: Turn,
         vars: Mapping[str, str],
+        header: Sequence[ir.Node],
         *,
         run_id: str,
         withheld: bool,
         kind: ConversationKind,
     ) -> bool:
-        """The answer in the asker's direct conversation, recorded where it landed so a
-        resumed turn finds it, the note beside it when due, and the pointer only the
-        asker sees in the conversation; whether the note was posted."""
+        """The answer in the asker's direct conversation, after its `header`, recorded
+        where it landed so a resumed turn finds it, the note beside it when due, and the
+        pointer only the asker sees in the conversation; whether the note was posted."""
         dm, place = self.answer_target(turn), audience.answer_place(turn.delivery)
         posted = await self.post(
-            turn, dm, "answer", vars, part="answer", run_id=run_id, place=place
+            turn, dm, "answer", vars, part="answer", run_id=run_id, place=place, header=header
         )
         noted = False
         if posted is not None:
@@ -733,17 +816,19 @@ class Runner:
         run_id: str = "",
         kind: ConversationKind | None = None,
         place: ir.Place | None = None,
+        header: Sequence[ir.Node] = (),
     ) -> Posted | None:
         """The one place a running turn posts: the fence, the inventory entry rendered
-        for the adapter, for its own visibility or `place`, the post with the metadata
-        that marks it as the app's, then its record in `marks.posted`. A `private` entry
-        is a reply in the question's thread of a direct conversation (`kind`; when
-        unknown, the turn's event kind tells), and elsewhere a message only the asker
-        sees, which carries no metadata, is not recorded and returns None."""
+        for the adapter after the `header` nodes, for its own visibility or `place`, the
+        post with the metadata that marks it as the app's, then its record in
+        `marks.posted`. A `private` entry is a reply in the question's thread of a direct
+        conversation (`kind`; when unknown, the turn's event kind tells), and elsewhere a
+        message only the asker sees, which carries no metadata, is not recorded and
+        returns None. Only the answer posts carry a header."""
         if not await self.store.fence(turn.turn_id, self.holder, self.cfg.store.lease_ttl_s):
             raise LeaseLost(turn.turn_id)
-        payload = inventory.render(self.adapter, entry_id, vars, place=place)
-        direct = kind == "direct" if kind is not None else turn.event_kind == "direct"
+        payload = inventory.render(self.adapter, entry_id, vars, place=place, header=header)
+        direct = kind == "direct" if kind is not None else turn.event_kind in _DIRECT_EVENTS
         if payload.place == "private" and not direct:
             await self.adapter.post_private(target, turn.requester, payload)
             return None
@@ -907,7 +992,7 @@ def _may_read_target(turn: Turn, info: ConversationInfo | None) -> bool:
     if turn.delivery == "asker":
         return True
     if info is None:
-        return turn.event_kind == "direct"
+        return turn.event_kind in _DIRECT_EVENTS
     return info.kind != "group_direct" and not info.external
 
 

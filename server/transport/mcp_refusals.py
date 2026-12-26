@@ -58,8 +58,10 @@ def _with_retry_after(body: dict[str, Any], headers: dict[str, str]) -> dict[str
 def server_failure(e: BaseException) -> dict[str, Any] | None:
     """A 401 or a 5xx the server raised with a code (a LoomServerError such as OVERLOADED
     or BACKEND_TIMEOUT, or an HTTPException whose detail names one): its wire detail plus
-    `status`, the body HTTP answers with. None for anything else. It stays a JSON-RPC
-    error, but one that names its code and hint instead of reading as an internal error."""
+    `status`, the body HTTP answers with, less a `consent_link`: that link goes to the
+    person the call acts for, never into a model's context. None for anything else. It
+    stays a JSON-RPC error, but one that names its code and hint instead of reading as an
+    internal error."""
     from server.core.errors import NOT_REFUSALS, status_and_detail
 
     got = status_and_detail(e)
@@ -70,18 +72,37 @@ def server_failure(e: BaseException) -> dict[str, Any] | None:
         return None
     if not isinstance(detail, dict) or not detail.get("code"):
         return None
-    return _with_retry_after({**detail, "status": status}, headers)
+    body = {k: v for k, v in detail.items() if k != "consent_link"}
+    return _with_retry_after({**body, "status": status}, headers)
+
+
+def step_of(body: dict[str, Any]) -> str | dict[str, Any] | None:
+    """The next step a refusal names: the body's `next_step`, else its reason's row
+    (`server.core.refusals`), else the sentence or the tool call a rendered `next` or
+    `instead` names; None when it names none, so a caller adds a retry hint of its own."""
+    from server.core.refusals import next_step_for
+
+    nxt = body.get("next_step") or next_step_for(body) or body.get("next") or body.get("instead")
+    if isinstance(nxt, str) and nxt:
+        return nxt
+    if isinstance(nxt, dict) and isinstance(nxt.get("tool"), str):
+        return nxt
+    return None
 
 
 def refusal_text(body: dict[str, Any]) -> str:
-    """One line for the text block: code, message, and the next step, a sentence or the
-    tool call a rendered `next` names."""
-    line = f"{body.get('code')}: {body.get('message') or ''}".strip()
-    nxt = body.get("next") or body.get("instead")
-    if isinstance(nxt, str) and nxt and nxt not in line:
+    """One line for the text block: code, reason, message, and the next step
+    (`step_of`)."""
+    reason = body.get("reason")
+    head = (
+        f"{body.get('code')} ({reason})" if isinstance(reason, str) and reason else body.get("code")
+    )
+    line = f"{head}: {body.get('message') or ''}".strip()
+    nxt = step_of(body)
+    if isinstance(nxt, dict):
+        line += f" Next: call {nxt['tool']} with {json.dumps(nxt.get('arguments') or {})}"
+    elif nxt and nxt not in line:
         line += f" Next: {nxt}"
-    elif isinstance(nxt, dict) and isinstance(tool := nxt.get("tool"), str):
-        line += f" Next: call {tool} with {json.dumps(nxt.get('arguments') or {})}"
     return line
 
 

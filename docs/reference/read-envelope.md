@@ -621,7 +621,7 @@ page. The refusal carries:
 | ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `min_reply_chars` | The least budget that serves the reply with its `next`: a retry with it serves at least one item, whole or clipped, or text through its first non-blank character, or a page of the whitespace before that character. |
 | `bound_by`        | The bound that set the budget: `call`, `connection` or `transport_ceiling`.                                                                                                                                           |
-| `narrow`          | The input fields that make the reply smaller.                                                                                                                                                                         |
+| `narrow`          | The input fields that make the reply smaller. `snippet_chars` is one of them only when the answer holds a document hit.                                                                                               |
 | `next_step`       | What to do. Only a refusal bound by the call offers a larger `reply_chars`: a connection's value or the transport ceiling caps every call on its own.                                                                 |
 
 Over MCP the refusal is an `isError` result with this body in `structuredContent`. A cut

@@ -101,15 +101,17 @@ nothing written or listed since, nothing is sent and the run exits 0.
 A run exits 75 while this instance's entry is not settled (it has no head yet, a heal of
 its rows is recorded, or its extractor stamps are not this build's), while another process
 holds the entry's refresh lease, while a batch it did not send holds every part and waits
-to be applied on the serving entry, when the repository registry could not be read, and
-when this instance's ClickHouse is unreachable, busy or runs a statement past its deadline,
-or git fails. It exits 75 too when the serving deployment stays busy or unreachable after
-five sends of one call, when its batch is gone or takes no more parts (a 404,
-`BATCH_CONFLICT` or `BATCH_NOT_STARTED`; the spool is cleared and the next run cuts a new
-batch), and when a batch is not applied within the hour. A call is sent again after the
-`retry_after_s` the answer names, up to 300 seconds, or after 5 seconds, when its error is
-`retryable` ([the error envelope](../../reference/errors.md#the-error-envelope-over-http)),
-and when no Loom error came: no answer, or a 408, 429, 502, 503 or 504 status.
+to be applied on the serving entry, when the repository registry could not be read, when
+this instance's Postgres does not answer (under the Postgres authority, at the start of the
+run or for the lease), and when this instance's ClickHouse is unreachable, busy or runs a
+statement past its deadline, or git fails. It exits 75 too when the serving deployment
+stays busy or unreachable after five sends of one call, when its batch is gone or takes no
+more parts (a 404, `BATCH_CONFLICT` or `BATCH_NOT_STARTED`; the spool is cleared and the
+next run cuts a new batch), and when a batch is not applied within the hour. A call is sent
+again after the `retry_after_s` the answer names, up to 300 seconds, or after 5 seconds,
+when its error is `retryable`
+([the error envelope](../../reference/errors.md#the-error-envelope-over-http)), and when no
+Loom error came: no answer, or a 408, 429, 502, 503 or 504 status.
 
 A run exits 2 when the token is missing or refused, when `--to` is not an address the CLI
 sends to, when a line of `--paths-file` is not a repository-relative path (no leading `./`

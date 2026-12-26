@@ -612,7 +612,10 @@ version of a row matches alike; once it reads a label column (`LabelScope.reads_
 merges versions first. A cache of a read's answer keys on the scope beside the read's
 arguments (`LabelScope.cache_key`): a grant change moves the scope and leaves the rows and
 their namespace version as they were, so one reader's `memory.list` counts, query spellings
-or code search directories are never served to another. The mentor's read of an agent
+or code search directories are never served to another. The conflicts review counts are
+the exception: they key on the caller's credential and principal set
+(`context.principal_of`), not on the scope, so a grant change shows in them after at most
+`LOOM_MEMORY_CONFLICTS_COUNT_TTL_S`. The mentor's read of an agent
 (`mentor._agent_read`) runs bound to no caller, so the scope of its caller, for the
 token's audience claim or, without one, the audience its request reads for, is
 resolved first and handed to its statements. The read keys on that scope's
@@ -1507,16 +1510,17 @@ every reader of that namespace lists it. So the audit row of a write, a removal 
 a row stored in a shadow, or of one that carries a removal, holds the row's label in its
 subject under `row_labels`: the name the row is stored under and its `input_namespaces`,
 `label_set_id` and `reach_removed`, one entry for each such row it names
-(`server/core/audit_label.py`). A row with a label set is named by its shadow, whatever
-name a read presented it under. A receipt that names its rows sets the entries itself:
-`memory.set`'s, the `knowledge.upsert` row, `memory.bulk_set`'s, a revision's
-(`memory.update`, `memory.update_by_id`, and the `memory.revision` row of a Postgres
-commit), `memory.unsupersede`'s, `knowledge.restore`'s, a document's protection and
-hidden-text rows, and the `memory.sensitive_read` row of a key, version, history, evidence
-or chunk read or of an export. `erasure.export` reads no shadow (every export read leaves
-the reserved names out), but it reads the label columns of the memory rows it exports, so
-its row carries the entry of each `high` row there that carries a removal. A subject whose
-rows carry no label stores no `row_labels`.
+(`server/core/audit_label.py`). A row with a label set is named by its shadow, whatever name
+a read presented it under. A receipt that names its rows sets the entries itself:
+`memory.set`'s, `memory.set.verdict`'s (the row and each peer it names), the
+`knowledge.upsert` row, `memory.bulk_set`'s, a revision's (`memory.update`,
+`memory.update_by_id`, and the `memory.revision` row of a Postgres commit),
+`memory.unsupersede`'s, `knowledge.restore`'s, a document's protection and hidden-text rows,
+and the `memory.sensitive_read` row of a key, version, history, evidence or chunk read or of
+an export. `erasure.export` reads no shadow (every export read leaves the reserved names
+out), but it reads the label columns of the memory rows it exports, so its row carries the
+entry of each `high` row there that carries a removal. A subject whose rows carry no label
+stores no `row_labels`.
 
 Every other audit row of a request or a worker pass, the transport's row of an audited op
 among them, takes the entries of the rows the request noted that its subject names. The

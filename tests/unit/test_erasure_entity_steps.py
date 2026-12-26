@@ -28,6 +28,7 @@ from server.core import keyed_hash
 from server.core.errors import BackendUnavailableError, LoomServerError
 from server.core.leases import LeaseUnavailable
 from server.erasure.app import saga_steps
+from server.erasure.domain import receipts
 from server.erasure.domain.person_hash import person_hash
 from server.erasure.store import census
 from server.erasure.store import steps_entities as steps
@@ -721,19 +722,19 @@ async def test_a_user_saga_pins_its_keys_so_its_census_counts_a_record_left_afte
 
     assert await run({"id": "e1", "org": ORG, "actor": "human:t", "detail": ""}, set()) == "failed"
     assert erased == [keys] and counted == [keys]
-    assert saga_steps.pinned_person_hashes(rows[-1]) == pinned
+    assert receipts.pinned_person_hashes(rows[-1]) == pinned
     assert await run(dict(rows[-1]), {"entity.erase_person", "personal.retire"}) == "failed"
     assert counted[-1] == keys
-    assert saga_steps.pinned_spelling_hashes(rows[-1]) == [person_hash(ORG, "form", "ana")]
+    assert receipts.pinned_spelling_hashes(rows[-1]) == [person_hash(ORG, "form", "ana")]
     ledger = {**rows[-1], "scope_type": "user_id"}
     assert await hygiene._census_values_or_none(ledger, "user_id", "ana") == (["ana"], keys)
-    assert saga_steps.pinned_person_hashes(ledger) == pinned  # the count wrote nothing
+    assert receipts.pinned_person_hashes(ledger) == pinned  # the count wrote nothing
     unpinned = {**ledger, "detail": ""}
     assert await hygiene._census_values_or_none(unpinned, "user_id", "ana") == (["ana"], [])
     # A row an older build began, resumed past its retire: the directory no longer ties the
     # user's other spellings, so the run pins none.
     await run({"id": "e1", "org": ORG, "actor": "human:t", "detail": ""}, {"personal.retire"})
-    assert saga_steps.pinned_spelling_hashes(rows[-1]) is None
+    assert receipts.pinned_spelling_hashes(rows[-1]) is None
 
 
 async def test_the_saga_pins_once_and_records_the_pin_in_its_postgres_ledger_row(
@@ -766,10 +767,10 @@ async def test_the_saga_pins_once_and_records_the_pin_in_its_postgres_ledger_row
     # `personal.retire` untied the email, and the claimed address left the account.
     directory.verified, directory.claimed = [], []
     await saga_steps.pin_person_hashes(ORG, "ana", row)  # type: ignore[arg-type]
-    assert saga_steps.pinned_person_hashes(row) == pinned
-    assert saga_steps.pinned_spelling_hashes(row) == spelled
+    assert receipts.pinned_person_hashes(row) == pinned
+    assert receipts.pinned_spelling_hashes(row) == spelled
     addressed = [person_hash(ORG, "form", "ana@acme.com")]
-    assert saga_steps.pinned_address_hashes(row) == addressed
+    assert receipts.pinned_address_hashes(row) == addressed
     assert "ana@" not in row["detail"]
     assert recorded == [("e1", pinned)] * 2
     with saga_steps.pinning_in(row):
@@ -795,13 +796,13 @@ async def test_a_run_after_a_step_that_untied_the_spellings_pins_none(
     directory.claimed = []  # untied
     row: dict[str, Any] = {"id": "e1", "detail": ""}
     await saga_steps.pin_person_hashes(ORG, "ana", row, {"memory.tombstone", untied})  # type: ignore[arg-type]
-    assert saga_steps.pinned_person_hashes(row) == []
-    assert saga_steps.pinned_spelling_hashes(row) is saga_steps.pinned_address_hashes(row) is None
+    assert receipts.pinned_person_hashes(row) == []
+    assert receipts.pinned_spelling_hashes(row) is receipts.pinned_address_hashes(row) is None
     directory.claimed = ["ana@claimed.example.com"]  # before the retire, still tied
     early: dict[str, Any] = {"id": "e2", "detail": ""}
     await saga_steps.pin_person_hashes(ORG, "ana", early, {"memory.tombstone"})  # type: ignore[arg-type]
     spelled = sorted(person_hash(ORG, "form", s) for s in ("ana", "ana@claimed.example.com"))
-    assert saga_steps.pinned_spelling_hashes(early) == spelled
+    assert receipts.pinned_spelling_hashes(early) == spelled
 
 
 def test_a_pin_keeps_the_other_keys_of_the_ledger_detail() -> None:
@@ -809,27 +810,25 @@ def test_a_pin_keeps_the_other_keys_of_the_ledger_detail() -> None:
     pin: a saga that an earlier build's run left with such a record keeps it when pinned."""
     from datetime import datetime
 
-    from server.erasure.domain import receipts
-
     detail = receipts.with_reach("", [], datetime(2026, 1, 2))
-    pinned = saga_steps.pin_detail(["h1"], detail)
-    assert json.loads(pinned) == {**json.loads(detail), saga_steps.PINNED_PERSON_HASHES: ["h1"]}
-    assert saga_steps.pinned_person_hashes({"detail": pinned}) == ["h1"]
+    pinned = receipts.pin_detail(["h1"], detail)
+    assert json.loads(pinned) == {**json.loads(detail), receipts.PINNED_PERSON_HASHES: ["h1"]}
+    assert receipts.pinned_person_hashes({"detail": pinned}) == ["h1"]
     # written as every other writer of the row's `detail` writes it, which reads it back
     assert receipts.with_reach(pinned, [], datetime(2026, 1, 2)) == pinned
-    assert saga_steps.pin_detail(None, detail) == detail
-    assert saga_steps.pin_detail(None) == ""
+    assert receipts.pin_detail(None, detail) == detail
+    assert receipts.pin_detail(None) == ""
     # The spellings' and addresses' hashes beside the person hashes, each keeping the others.
-    both = saga_steps.pin_detail(None, pinned, spelling_hashes=["s1", "s2"], address_hashes=["s2"])
-    assert saga_steps.pinned_person_hashes({"detail": both}) == ["h1"]
-    assert saga_steps.pinned_spelling_hashes({"detail": both}) == ["s1", "s2"]
-    assert saga_steps.pinned_address_hashes({"detail": both}) == ["s2"]
-    assert saga_steps.pinned_spelling_hashes({"detail": pinned}) is None
+    both = receipts.pin_detail(None, pinned, spelling_hashes=["s1", "s2"], address_hashes=["s2"])
+    assert receipts.pinned_person_hashes({"detail": both}) == ["h1"]
+    assert receipts.pinned_spelling_hashes({"detail": both}) == ["s1", "s2"]
+    assert receipts.pinned_address_hashes({"detail": both}) == ["s2"]
+    assert receipts.pinned_spelling_hashes({"detail": pinned}) is None
     # a `detail` that is no JSON object is kept as it is, by the pin as by the record
     for kept in ("[1]", "not json"):
-        assert saga_steps.pin_detail(["h1"], kept, spelling_hashes=["s1"]) == kept
-        assert saga_steps.pinned_person_hashes({"detail": kept}) is None
-        assert saga_steps.pinned_spelling_hashes({"detail": kept}) is None
+        assert receipts.pin_detail(["h1"], kept, spelling_hashes=["s1"]) == kept
+        assert receipts.pinned_person_hashes({"detail": kept}) is None
+        assert receipts.pinned_spelling_hashes({"detail": kept}) is None
         assert receipts.with_reach(kept, [], datetime(2026, 1, 2)) == kept
 
 
@@ -888,9 +887,9 @@ async def test_a_replay_after_a_clickhouse_restore_keys_the_hashes_the_saga_pinn
     point = datetime(2026, 1, 1, 12)
     assert await replay.replay(entry, "clickhouse", point) == "completed"
     assert erased == [keyed_hash.contact_keys(pinned)]
-    assert saga_steps.pinned_person_hashes(checkpoints[-1]) == pinned
+    assert receipts.pinned_person_hashes(checkpoints[-1]) == pinned
     await replay.requeue({**entry, "completed_at": None}, "clickhouse", point)
-    assert saga_steps.pinned_person_hashes(checkpoints[-1]) == pinned
+    assert receipts.pinned_person_hashes(checkpoints[-1]) == pinned
     await replay.replay({**entry, "person_hashes": None}, "clickhouse", point)
     assert erased[-1] == []
 

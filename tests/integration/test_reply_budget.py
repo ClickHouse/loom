@@ -147,6 +147,11 @@ async def test_an_http_read_is_cut_to_the_calls_budget_and_a_refusal_names_the_l
         assert retried.status_code == 200, retried.text
         assert _compact(retried.json()) <= least
 
+        # `snippet_chars` cuts document hits only, and this answer holds memories alone.
+        unified = await http.post("/v1/search.query", json=_search(me, reply_chars=50))
+        assert unified.status_code == 422, unified.text
+        assert unified.json()["detail"]["narrow"] == ["top_k", "sections", "bodies", "fields"]
+
 
 async def test_a_cut_http_search_carries_no_reader_block_of_a_hit_it_left_out(
     control_plane_url: str, mint_test_token: Callable[..., str]

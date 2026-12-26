@@ -1,6 +1,7 @@
 """An erasure receipt: the codes of one whose counts include a mirror, the record of
 every store its saga reached (`copies_reached`), kept in the ledger row's `detail`, and
-the reach of a person receipt."""
+the reach of a person receipt. Also the person hashes a user saga pins in that `detail`
+(`pin_detail`, `pinned_person_hashes`)."""
 
 from __future__ import annotations
 
@@ -220,6 +221,59 @@ def key_of(detail: str, key: str) -> Any:
     JSON object."""
     parsed = _object(detail)
     return None if parsed is None else parsed.get(key)
+
+
+# The keys of a user saga's ledger row `detail` that pin the person hashes of the user's
+# verified emails, the hashes of the user's spellings, and of those the hashes of the
+# addresses the alias steps take as the user's (`saga_steps.pin_person_hashes`).
+PINNED_PERSON_HASHES: Final = "person_hashes"
+PINNED_SPELLING_HASHES: Final = "spelling_hashes"
+PINNED_ADDRESS_HASHES: Final = "address_hashes"
+
+
+def pin_detail(
+    hashes: Sequence[str] | None,
+    detail: str = "",
+    *,
+    spelling_hashes: Sequence[str] | None = None,
+    address_hashes: Sequence[str] | None = None,
+) -> str:
+    """The ledger row `detail` of a user saga that pins `hashes`, `spelling_hashes` and
+    `address_hashes`, with every other key of `detail` kept (`with_key`), such as a run's
+    record of the copies it reached; each None pins nothing, and `detail` stays as it is
+    for one that is no JSON object."""
+    pins = (
+        (PINNED_PERSON_HASHES, hashes),
+        (PINNED_SPELLING_HASHES, spelling_hashes),
+        (PINNED_ADDRESS_HASHES, address_hashes),
+    )
+    for key, pinned in pins:
+        if pinned is not None:
+            detail = with_key(detail, key, list(pinned))
+    return detail
+
+
+def pinned_person_hashes(row: Mapping[str, Any]) -> list[str] | None:
+    """The person hashes a user saga's ledger row pins in its `detail`; None while it
+    pins none, as a row an older build wrote."""
+    return _pinned(row, PINNED_PERSON_HASHES)
+
+
+def pinned_spelling_hashes(row: Mapping[str, Any]) -> list[str] | None:
+    """The hashes of the user's spellings a user saga's ledger row pins in its `detail`;
+    None while it pins none, as a row an older build wrote."""
+    return _pinned(row, PINNED_SPELLING_HASHES)
+
+
+def pinned_address_hashes(row: Mapping[str, Any]) -> list[str] | None:
+    """The hashes of the addresses among them that the alias steps take as the user's, as a
+    user saga's ledger row pins them; None while it pins none."""
+    return _pinned(row, PINNED_ADDRESS_HASHES)
+
+
+def _pinned(row: Mapping[str, Any], key: str) -> list[str] | None:
+    hashes = key_of(str(row.get("detail") or ""), key)
+    return [str(h) for h in hashes] if isinstance(hashes, list) else None
 
 
 def _object(detail: str) -> dict[str, Any] | None:

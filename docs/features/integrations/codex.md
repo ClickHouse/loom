@@ -272,7 +272,8 @@ searches by connections. Set `LOOM_PROMPT_OVERLAP=on` independently to let
 a verified read break a close tie locally. Only single-file `cat` or `sed`
 results with a successful exit in a completed turn qualify. The hook compares
 inline output with the unchanged file and its indexed Git blob. A shell read
-never suppresses a later lookup.
+suppresses a later lookup only with `LOOM_PROMPT_REUSE=on`, for a bare edit
+such as `Fix src/cart.py:80` at a line the read holds.
 `LOOM_PROMPT_RECALL_FORMAT=pointers` prints each recalled record as one line, and the
 `recall format` line of `$loom-status` says that it is set. `LOOM_RECALL_HOLDOUT=10`,
 set in the environment Codex starts from, gives one session in ten

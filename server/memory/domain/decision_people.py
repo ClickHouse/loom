@@ -10,12 +10,12 @@ person key (`people_tags`), which the people read finds decisions by. Pure: no I
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from typing import Any, Final
 
-from server.memory.domain.decision_schema import BASES, MAKER_TAG, OWNER_TAG
+from server.memory.domain.decision_schema import BASES, MAKER_TAG, OWNER_TAG, PEOPLE_FAMILY
 from server.memory.domain.decision_schema import Basis as Basis  # re-exported: a people type
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 
@@ -134,11 +134,15 @@ def to_record(people: People) -> dict[str, Any]:
     return out
 
 
+def key_tags(person_keys: Sequence[str], prefixes: Sequence[str] = PEOPLE_FAMILY) -> list[str]:
+    """The people tags that name `person_keys` in the fields of `prefixes` (`OWNER_TAG`,
+    `MAKER_TAG`): prefix by prefix, the keys in their order, each tag once."""
+    return list(dict.fromkeys(f"{prefix}{k}" for prefix in prefixes for k in person_keys))
+
+
 def people_tags(people: People) -> list[str]:
     """The people tags of a decision's memory row: `decision:owner:<key>` per person key of
     its owner, then `decision:maker:<key>` per person key of its decision maker, each once."""
-    tags = [f"{OWNER_TAG}{k}" for k in (people.owner.keys if people.owner else ())]
-    tags += [
-        f"{MAKER_TAG}{k}" for k in (people.decision_maker.keys if people.decision_maker else ())
-    ]
-    return list(dict.fromkeys(tags))
+    owner = people.owner.keys if people.owner else ()
+    maker = people.decision_maker.keys if people.decision_maker else ()
+    return key_tags(owner, (OWNER_TAG,)) + key_tags(maker, (MAKER_TAG,))

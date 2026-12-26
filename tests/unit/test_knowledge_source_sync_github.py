@@ -1458,6 +1458,33 @@ def test_an_ignored_issue_another_build_wrote_again_is_left_out_no_longer(
     assert "ruled" not in _repositories(world)[API]
 
 
+def test_an_ignore_list_change_another_build_took_up_drops_the_issues_kept_before_it(
+    world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch, upstream_budgets: FakeBudgets
+) -> None:
+    address = _ruled_by_a_cut_turn(world, hub, monkeypatch)
+    # The lists change to leave the issue in. A build that does not read `ruled` records
+    # their digest and starts a full listing, keeping the key, and stops before it names the
+    # issue again: its copy keeps the revision the entry holds.
+    items = [_item(API, ignore_labels=["duplicate"]), _item(WEB)]
+    world.sources = [dataclasses.replace(world.sources[0], items=items)]
+    digest = github.ignore_digest(items[0])
+    _set_repository_state(world, API, ignore_digest=digest, phase="list", full_since="")
+    # This build's listing of changes reaches its end; its full listing is rate limited.
+    served = hub.answer
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        if request.url.path == f"/repos/{API}/issues" and "since" not in request.url.params:
+            hub.requests.append(request)
+            return httpx.Response(429, headers={"retry-after": "30"})
+        return served(request)
+
+    monkeypatch.setattr(hub, "answer", answer)
+    _sync()
+    assert _listings(hub, API) == ["2026-01-01T00:29:00.000Z", ""]
+    assert address in world.docs and _removals(world) == {}
+    assert "ruled" not in _repositories(world)[API]
+
+
 @pytest.mark.parametrize(
     ("answer", "status"),
     [

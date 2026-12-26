@@ -1214,9 +1214,11 @@ def test_a_table_that_differs_from_its_definition_in_the_backup_names_it_and_the
         f"(CANNOT_RESTORE_TABLE): the definition of loom.memory_vectors in the backup differs "
         f"from the one this build's migrations create at head {HEAD}. They shape it from "
         "LOOM_EMBEDDING_DIM (the width of the vector tables), LOOM_KNOWLEDGE_TEXT_INDEX_MERGES "
-        "(the merge settings of loom.chunks) and LOOM_CH_REPLICATED_MERGETREE (the table "
-        f"engine): set each as the source had it, DROP DATABASE {database()} SYNC, and run "
-        "the restore again. Otherwise restore with the Loom build that took the backup"
+        "(the merge settings of loom.chunks), LOOM_CH_REPLICATED_MERGETREE (the table "
+        "engine) and whether the ClickHouse user may turn on enable_quantized_codec and "
+        "allow_suspicious_codecs (the codec of the vector tables): set each as the source "
+        f"had it, DROP DATABASE {database()} SYNC, and run the restore again. Otherwise "
+        "restore with the Loom build that took the backup"
     ) in err
     assert "migrate None" not in offline.ch.sent
 
@@ -1275,6 +1277,23 @@ def test_a_table_kept_without_the_block_number_columns_restores_under_its_backup
     ]
     (names,) = ch.layout_reads
     assert _shown(names) == ["_restore_<id>_memory", "_restore_<id>_memory_versions"]
+
+
+def test_copies_of_tables_no_migration_sets_the_block_number_columns_on_are_not_read(
+    offline: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a group whose copies are all of tables the retention settings give a
+    TTL reads their layout: a statement over no table, which answers nothing."""
+    ch = offline.ch
+
+    async def existing(ch: Any) -> dict[str, str]:
+        return {**ENGINES, "loom.audit_log": "MergeTree"}
+
+    monkeypatch.setattr(backup, "_existing_tables", existing)
+    ch.ttls = {"audit_log": "ts + toIntervalDay(7)"}
+    assert backup.restore_groups([("governance", _path("governance", 10))], apply=True) == 0
+    assert f"ALTER TABLE loom.audit_log MODIFY TTL {ch.ttls['audit_log']}" in _shown(ch.sent)
+    assert ch.layout_reads == []
 
 
 def test_the_dry_run_prints_the_statements_and_connects_to_nothing(

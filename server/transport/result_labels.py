@@ -28,8 +28,8 @@ _SECTIONS = frozenset({_DOCUMENT_SECTION, *LABELLED_SECTIONS})
 # The list of items a section serves that carry no label: the live section's rows of
 # live sources' operations.
 _UNLABELLED_LIST = "op_results"
-# The label of a document that carries none, as an answer a build that does not label
-# stored: unknown, never a default audience.
+# The label of a document that carries none, as in an answer stored by a build that does
+# not label documents: unknown, never a default audience.
 _UNLABELLED = {"source_class": UNKNOWN, "audience_label": UNKNOWN, "machine_authored": False}
 # The fields that name a hit, the first one it holds: a document's or a turn's ref, a
 # memory's key, an issue's or a live item's link, a profile section's label. An issue

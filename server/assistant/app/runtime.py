@@ -50,6 +50,7 @@ from server.assistant.app import (
     turn_keys,
 )
 from server.assistant.app import answer_set as answer_set_app
+from server.assistant.domain import trail
 from server.assistant.domain.answer_set import (
     AnswerSet,
     HomeLeftOut,
@@ -59,7 +60,7 @@ from server.assistant.domain.answer_set import (
 from server.assistant.domain.limits import MAX_HISTORY, MAX_MESSAGE_CHARS
 from server.assistant.domain.searched import coverage_union, searched
 from server.assistant.domain.steps import host_step, step_of
-from server.assistant.domain.support import UNCHECKED
+from server.assistant.domain.support import UNCHECKED, is_abstention
 from server.auth import fail_closed, reach, sharing
 from server.auth.answer_tokens import ANSWER_JTI_PREFIX, is_answer_token
 from server.auth.authz import CachedGate, check_authorized
@@ -1021,7 +1022,8 @@ async def _checked(ticket: Ticket, answer: Answer) -> bytes:
     not read, or whose provider span quotes text its result does not hold, is marked with
     the reason, and leaves the answer unsupported unless another citation verified; a name
     the build neither serves nor documents, and that no receipt's result holds verbatim,
-    is listed and makes it unsupported. Neither withholds its text."""
+    is listed and makes it unsupported. Neither withholds its text. The checks' outcome is
+    the answer's quality trail (`_note_trail`)."""
     text = "".join(answer.text)
     receipts = answer.state.receipts if answer.state else []
     spans = answer.state.spans if answer.state else []
@@ -1031,6 +1033,7 @@ async def _checked(ticket: Ticket, answer: Answer) -> bytes:
     answer.support = evidence.support(
         text, receipts, answer.citations, unknown_names=answer.unknown_names
     )
+    _note_trail(text, answer)
     if answer.state is not None:
         answer.wrapped_up = answer.state.wrapped
         answer.not_checked = _not_checked(answer.state)
@@ -1049,6 +1052,26 @@ async def _checked(ticket: Ticket, answer: Answer) -> bytes:
         **read_echo(answer),
         **steps,
     )
+
+
+def _note_trail(text: str, answer: Answer) -> None:
+    """Put the checked answer's quality trail on its ledger row and count it in
+    `loom.answer.support`: a citation or a name failed its check when a citation is
+    unverified or a name unknown. A mirrored answer's checks run as private work, which
+    notes and counts nothing. Never raises."""
+    try:
+        abstained = is_abstention(text)
+        failed_check = bool(answer.unknown_names) or any(not c.verified for c in answer.citations)
+        request_work.note_answer_trail(
+            trail.trail_args(
+                text, support=answer.support, abstained=abstained, check_failed=failed_check
+            )
+        )
+        metrics.record_answer_support(
+            grade=answer.support, check_failed=failed_check, abstain=abstained
+        )
+    except Exception as e:  # noqa: BLE001 — the trail must not fail an answer
+        log.warning("assistant answer: trail not recorded: %s", type(e).__name__)
 
 
 async def _record(ticket: Ticket, answer: Answer) -> bool:

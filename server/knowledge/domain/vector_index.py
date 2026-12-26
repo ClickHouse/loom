@@ -18,6 +18,8 @@ DOCUMENT_INDEX: Final = IndexSpec(
     migration=155,  # tests/unit/test_vector_index_state.py ties it to the file
     worker="knowledge_vector_index",
     state_in_postgres=True,
+    staging_table="loom.chunk_vectors_staging",
+    staging_migration=444,  # tests/unit/test_vector_staging_structure.py ties it to the file
 )
 
 # Provisional, until a measurement on a corpus of production size pins them.

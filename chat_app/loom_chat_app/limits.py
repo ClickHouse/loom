@@ -1,5 +1,5 @@
 """The protective limits: answer slots per replica, questions per person, the wait for a
-slot, and the longest question.
+slot, the longest question, and the history a follow-up sends.
 
 A limit makes a turn wait, go back to wait again, or end with the app's own sentence;
 none answers past it. The store holds what replicas share: `Store.per_person` counts a
@@ -12,8 +12,17 @@ from __future__ import annotations
 
 from typing import Final
 
-# The longest question the app asks, in characters.
+# The longest question the app asks, and the longest message of its history, in
+# characters: Loom's bound on one message.
 MAX_MESSAGE_CHARS: Final = 20_000
+# The most thread messages a follow-up sends before its question: Loom's history bound.
+MAX_HISTORY: Final = 50
+# A session's title: the first this many characters of its first question.
+SESSION_TITLE_CHARS: Final = 60
+# The characters of the question the delivery header quotes.
+DM_HEADER_CHARS: Final = 300
+# The most messages the late-reply line counts; past them it says there were more.
+LATE_COUNT_LIMIT: Final = 100
 
 
 class Slots:

@@ -135,7 +135,7 @@ describe("a GitHub add", () => {
       "Issues: Passed",
       "Mode: Passed",
     ]);
-    expect(checklist()).toHaveAttribute("aria-live", "polite");
+    expect(checklist().parentElement).toHaveAttribute("aria-live", "polite");
     // Each line's icon; its own drawing is nested in it.
     const icons = checklist().querySelectorAll("li > div > svg");
     expect(icons).toHaveLength(6);
@@ -184,6 +184,39 @@ describe("a GitHub add", () => {
     const refused = await screen.findByText("Permissions: Refused.");
     expect(refused.closest("li")).toHaveTextContent("issues: write is refused");
     expect(screen.getByRole("button", { name: "Add source" })).toBeDisabled();
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("shows a refused add's checklist in place of the passing check's", async () => {
+    // The installation gained a write permission between the check and the add.
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => {
+      if (dryRun) return answer(true);
+      throw new ApiError({
+        status: 400,
+        code: "CREDENTIAL_REFUSED",
+        message: "the installation must hold read-only access to issues and metadata, and nothing more: issues:write",
+        detail: {
+          reason: "permission_refused",
+          permissions: ["issues:write"],
+          checks: [
+            PASSED[0],
+            {
+              name: "permissions",
+              outcome: "refused",
+              detail: "issues: write is refused: Loom reads with a read-only installation",
+            },
+          ],
+        },
+      });
+    });
+    const { container } = open();
+    fill();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    expect(await screen.findByText("Permissions: Passed.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    expect(await screen.findByText("Permissions: Refused.")).toBeInTheDocument();
+    expect(screen.getAllByRole("list", { name: "Checks" })).toHaveLength(1);
+    expect(screen.queryByText("Permissions: Passed.")).toBeNull();
     expect(await axeViolations(container)).toEqual([]);
   });
 

@@ -65,12 +65,14 @@ _RECENT = (
     "FROM loom.instances WHERE heartbeat_at + make_interval(secs => $3) "
     "> coalesce($4::timestamptz, clock_timestamp())"
 )
+_BEATING = "heartbeat_at > clock_timestamp() - make_interval(secs => $1) AND NOT stopped"
 # With no such row the newest beat is the epoch, as ClickHouse's max over no row is.
 _BELOW = (
-    "SELECT (extract(epoch FROM clock_timestamp() - coalesce(max(heartbeat_at), 'epoch')) "
-    "* 1000)::bigint AS newest_age_ms, count(*) FILTER (WHERE heartbeat_at > "
-    "clock_timestamp() - make_interval(secs => $1) AND NOT stopped) AS live "
-    "FROM loom.instances WHERE schema_version < $2"
+    "SELECT (extract(epoch FROM clock_timestamp() - coalesce(max(heartbeat_at) "
+    "FILTER (WHERE schema_version < $2), 'epoch')) * 1000)::bigint AS newest_age_ms, "
+    f"count(*) FILTER (WHERE {_BEATING} AND schema_version < $2) AS live, "
+    f"count(*) FILTER (WHERE {_BEATING}) AS later_live "
+    "FROM loom.instances WHERE schema_version < $3"
 )
 _PRUNE = (
     "DELETE FROM loom.instances "
@@ -113,11 +115,14 @@ async def recent(
     return [dict(r) for r in rows]
 
 
-async def below(migration: int, *, live_s: float) -> tuple[int, bool]:
+async def below(migration: int, later: int, *, live_s: float) -> tuple[int, bool, bool]:
     """The milliseconds since the newest beat of a process below `migration`, stopped ones
-    included, and whether one of them beats inside `live_s` and is not stopped."""
-    row = await pg.fetchrow(_BELOW, live_s, migration)
-    return int(row["newest_age_ms"]), bool(row["live"])
+    included, whether one of them beats inside `live_s` and is not stopped, and whether
+    one below `later`, a migration no earlier than `migration`, does: the read keeps only
+    the processes below `later`, and `instances.read_below_both`, its caller, refuses a
+    `later` before `migration`."""
+    row = await pg.fetchrow(_BELOW, live_s, migration, later)
+    return int(row["newest_age_ms"]), bool(row["live"]), bool(row["later_live"])
 
 
 async def prune(after_s: int) -> None:

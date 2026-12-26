@@ -2370,7 +2370,7 @@ PYTHONPATH=$PWD .venv/bin/python bench/baseline_replay.py \
 | ----------- | ---------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
 | 1 coverage  | `knowledge.get` of each mapped address, once per token, namespace, address and time                                                | per principal and class: present, missing by state, the map's reasons, gaps, unmapped, deleted upstream, stale map rows         |
 | 2 retrieval | `knowledge.search` of each query (`search.query` under `--op search.query`), once per namespace it names, hits folded to documents | recall@k, overlap@k and RBO against the recorded ranking; identifier misses and decoys; reach loss; the gaps the searches named |
-| checks      | `ops.capabilities` once, then each check row's read                                                                                | one comparison row per check and a summary per signal, beside the gates                                                         |
+| checks      | `ops.capabilities`, read to its end, then each check row's read                                                                    | one comparison row per check and a summary per signal, beside the gates                                                         |
 
 **Recording.** JSONL, one recorded query or check a line; unknown keys are ignored. At most
 100,000 queries, 10,000 checks, and 1 MiB a line.
@@ -2434,7 +2434,9 @@ present: on `knowledge.get`, `links`, `explain`, `items`, `fresh`, `include_turn
 `live_sources`, `glossary`, `sources`, `kinds`, `date: "created"` or
 `recheck_permissions`. Such a check, and a check of any other op, such as `live.query`,
 reads the present, and its row says `as_of: "live"`, since its figure may differ by time.
-A `knowledge.search` check sends `rerank: "none"`, so no check calls a model.
+A `knowledge.search` check sends `rerank: "none"`, so no check calls a model, and
+`namespace_scope: "this"` unless it sets the field, so it reads the namespace it names
+alone whether or not it is timed, as phase 2 does.
 `search.query` is not among the ops: it takes no `rerank`, and its legs rerank and expand
 the query as the deployment's defaults say.
 
@@ -2442,9 +2444,10 @@ A figure under a `knowledge.get` graph (`/graph/...`) cut at the node cap or the
 budget is read on: the graph's `cut.next` is followed, up to 10 pages, each sent the
 check's `audience`; the figure's lists from several pages are concatenated, less a node
 an earlier page listed (a graph lists its item on every page), and counts summed. No
-other cut is read on. The answer's own `cut.next` reads on through the text and
-would read the figure again, and a `live.query` call's `next` reads a stored handle's page
-or reads every group again under a wider limit, so such a figure is `incomplete`. Leave
+other cut is read on. The answer's own `truncated` and `cut.next` say its text was cut,
+so a graph figure reads past them, since the graph names its own cut; on any other figure
+they mean `incomplete`. A `live.query` call's `next` reads a stored handle's page or reads
+every group again under a wider limit, so such a figure is `incomplete`. Leave
 `links.limit` unset in a check: a node cut on its own, past the limit or as a hub, is not
 read on, so the figure of a graph that lists one is `incomplete`.
 

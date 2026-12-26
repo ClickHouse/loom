@@ -41,6 +41,10 @@ EMBEDDING_SURFACES = (
     # index of one width. It gets no twin and no re-embedding: publication empties it
     # and declares its index for the new width.
     EmbeddingSurface("chunk_vectors", "embedding", "derive_index"),
+    # The staging table a build of that index fills before it moves the parts in: the
+    # index table's structure, emptied and declared for the new width with it. A build
+    # in flight begins again under the new model.
+    EmbeddingSurface("chunk_vectors_staging", "embedding", "derive_index"),
     EmbeddingSurface("chunks", "embedding", "reembed"),
     EmbeddingSurface("code_answers", "question_embedding", "reembed"),
     EmbeddingSurface("code_chunks", "embedding", "reembed"),
@@ -61,6 +65,7 @@ EMBEDDING_SURFACES = (
     EmbeddingSurface("memory_embeddings", "memory_key_embedding", "reembed"),
     # The index table for memory search vectors, as `chunk_vectors` is for chunks.
     EmbeddingSurface("memory_vectors", "embedding", "derive_index"),
+    EmbeddingSurface("memory_vectors_staging", "embedding", "derive_index"),
     EmbeddingSurface("qa_item_embeddings", "embedding", "reembed"),
     EmbeddingSurface("query_nodes", "embedding", "reembed"),
     EmbeddingSurface("session_summaries", "summary_embedding", "reembed"),

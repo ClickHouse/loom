@@ -53,6 +53,10 @@ POSTGRES_LIMITATION: Final = (
     "covers restores of ClickHouse only; a restore of this Postgres to an earlier point "
     "replays no journal"
 )
+# Each reason's repair, keyed by the reason where it is one fixed text, else by a word:
+# "unreachable" and "fault" for a failed store read, whose reason quotes the failure
+# (`_store_failure`; "fault" also for STORE_FAULT), "no_pass" for NO_PASS and
+# UNREAD_PASS, and "waiting" for a row waiting, whose reason counts its seconds.
 REPAIRS: Final = {
     NO_STORE: "set governance_journal_store, or configure the document bucket "
     f"(document_object_store) so the journal can use it; see {STORE_DOCS}",

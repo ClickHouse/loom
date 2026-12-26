@@ -129,3 +129,13 @@ def test_people_tags_name_each_key_once_owner_first() -> None:
         "decision:maker:k2",
     ]
     assert dp.people_tags(People(owner=PersonRef("Ana"))) == []
+
+
+def test_key_tags_name_each_key_once_in_each_field_asked() -> None:
+    assert dp.key_tags(["k1", "k2", "k1"]) == [
+        "decision:owner:k1",
+        "decision:owner:k2",
+        "decision:maker:k1",
+        "decision:maker:k2",
+    ]
+    assert dp.key_tags(["k1"], ("decision:maker:",)) == ["decision:maker:k1"]

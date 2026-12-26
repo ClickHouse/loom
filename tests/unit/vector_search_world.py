@@ -72,6 +72,8 @@ class World:
             "part_rows": [],
             "partitions": 0,
         }
+        # The rows of the documents namespace in the staging table.
+        self.staged = 0
         # The rows `index_state.read_slots` reads: the generation, maintenance, table
         # and copy rows of the documents namespace.
         self.generation: list[dict[str, Any]] = []
@@ -112,6 +114,16 @@ class World:
         own = {(NS, vi.METHOD): self.row.get("method") or "", (NS, vi.BUILD): build}
         return {**self.slots, **{k: v for k, v in own.items() if v}}
 
+    def serving_graphs(self, spec: vi.IndexSpec) -> list[tuple[str, str]]:
+        """The documents namespace's `build` slot while its build keeps the graph it
+        replaces serving."""
+        row = {
+            "slot": vi.BUILD,
+            "value": self.row.get("build"),
+            "detail": self.row.get("build_detail"),
+        }
+        return [(NS, vi.BUILD)] if spec != MEMORY_INDEX and vi.keeps_old_graph(row) else []
+
     def wrote(self) -> list[tuple[str, str, str]]:
         """(namespace, slot, value) of each row written, in order."""
         return [(ns, slot, value) for _, ns, slot, value, _, _ in self.written]
@@ -142,8 +154,8 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
     async def build_state(spec: vi.IndexSpec, org: str, namespace: str, **_: Any) -> vi.IndexState:
         return vi.index_state(w.row if namespace == NS else {"org": org, "namespace": namespace})
 
-    async def slot_values(spec: vi.IndexSpec, org: str, **_: Any) -> dict[tuple[str, str], str]:
-        return w.values(spec)
+    async def slot_values(spec: vi.IndexSpec, org: str, **_: Any) -> index_state.SlotValues:
+        return index_state.SlotValues(w.values(spec), w.serving_graphs(spec))
 
     async def namespace_slots(spec: vi.IndexSpec, org: str, namespace: str) -> dict[str, str]:
         return {slot: v for (ns, slot), v in w.values(spec).items() if ns == namespace}
@@ -224,6 +236,7 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(repo, "live_chunks", live_chunks)
     monkeypatch.setattr(repo, "written_7d", written_7d)
     monkeypatch.setattr(repo, "parts", lambda *a, **k: _value(w.parts))
+    monkeypatch.setattr(repo, "staged_rows", lambda *a, **k: _value(w.staged))
     monkeypatch.setattr(preflight, "oldest_replica_version", lambda ch: _value(w.version))
     monkeypatch.setattr(methods, "classes_present", classes_present)
     monkeypatch.setattr(authz, "row_reach", row_reach)

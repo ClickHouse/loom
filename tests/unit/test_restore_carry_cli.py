@@ -1962,8 +1962,8 @@ def test_a_user_erasure_runs_and_counts_by_the_person_hashes_its_saga_pinned(
     emails to the user: a run in the copy, a request sent again among them, misses those
     emails' records."""
     from server.core import keyed_hash
-    from server.erasure.app.saga_steps import pinned_person_hashes
     from server.erasure.domain.person_hash import person_hash
+    from server.erasure.domain.receipts import pinned_person_hashes
 
     monkeypatch.setattr(keyed_hash, "_label_keys", {})
     keyed_hash.set_entity_key(b"k" * keyed_hash.ENTITY_KEY_BYTES)
@@ -2038,7 +2038,7 @@ def test_a_user_erasure_is_not_carried_where_the_copy_ties_no_spelling_its_saga_
     erasure once both tie the same. The run's last line says so too, and not to send
     `erasure.request` for it, which would delete what the store kept."""
     from server.core.paths import REPO_ROOT
-    from server.erasure.app.saga_steps import pinned_spelling_hashes
+    from server.erasure.domain.receipts import pinned_spelling_hashes
 
     first = (POINT - timedelta(minutes=2)).replace(tzinfo=None)
     trusted: list[dict[str, Any]] = []
@@ -2177,7 +2177,7 @@ def test_a_user_erasure_is_not_carried_where_the_copy_counts_other_addresses_as_
     the run would delete it. Either is not carried, dry run included, until the copy counts
     the same. A copy that holds no alias at such an address has none to leave or delete:
     the erasure runs."""
-    from server.erasure.app.saga_steps import pinned_address_hashes
+    from server.erasure.domain.receipts import pinned_address_hashes
 
     ch = RecordingCH().on("AND (last_checkpoint_at < {before:DateTime}", trusted := [])
     copy = _Copy(monkeypatch, _copy(ch.on("SELECT mirror, namespace FROM", [])))
@@ -4794,6 +4794,7 @@ def test_a_carried_redaction_scrubs_a_version_the_copy_serves_unscrubbed(
             "shared_promoted_by": restore_carry._second_end_ns(AFTER + restore_carry.clock_skew()),
             "shared_kept": None,  # the record names none
             "reason_mark": "leak|human:erin",  # the store's mark, as it is
+            "stated_only": False,
         }
         (audit,) = [a for op, a in copy.audits if op == "memory.redact"]
         assert audit["subject"]["redacted_by"] == "human:erin" and audit["namespace"] == "n"
@@ -5091,6 +5092,7 @@ def test_a_redaction_that_stopped_kept_what_the_key_held_since_its_mark() -> Non
         for i, (s, o) in enumerate(texts, start=1)
     ]
     entry = {"version": base + 5 * 10**9, "at": "2000-01-01T00:00:10+00:00", "ended_at": ""}
+    entry |= {"redaction_reason": "pii|bob"}
     kept = restore_carry._kept_records(records, ["decision"], history, entry)
     assert kept == ["R2", "R3", "R4"]
     ended = entry | {"ended_at": "2000-01-01T00:00:11+00:00"}
@@ -5100,6 +5102,77 @@ def test_a_redaction_that_stopped_kept_what_the_key_held_since_its_mark() -> Non
         "R3",
         "R4",
     ]
+
+
+def test_a_person_erasure_s_scrub_deleted_the_records_that_state_its_text_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A person erasure keeps a decision and scrubs its v10 (A), whose record it emptied
+    (R1 states B now) or, where its text stayed, deleted. Its mark's reason is one
+    `memory.redact` refuses from a caller, and no `memory.redact` row ends it: the export
+    says it kept R1, and the apply, over a copy that holds a record of each, takes the one
+    that states A and leaves the one stamped with the version alone, on every path that
+    judges records. Another redaction of v10 takes both."""
+    import server.memory.store as memory_repo
+    from server.core.hashing import sha256_value
+    from server.memory.app import curation
+    from server.memory.domain.decision_statement import memory_value
+    from server.memory.domain.redaction_lineage import (
+        ERASURE_SCRUB_REASON,
+        RecordStamp,
+        Version,
+    )
+
+    def sha(outcome: str) -> str:
+        return sha256_value(memory_value(json.loads(_decision(outcome))))
+
+    history = [Version(10, sha("A")), Version(20, sha("C"))]
+    records = [
+        RecordStamp("emptied", 11, _decision("B"), "decision"),
+        RecordStamp("stating", 12, _decision("A"), "decision"),
+    ]
+
+    async def held(*_: Any, **__: Any) -> list[RecordStamp]:
+        return records
+
+    async def versions(*_: Any, **__: Any) -> list[Version]:
+        return history
+
+    async def heads(*_: Any, **__: Any) -> dict[Any, Any]:
+        return {}
+
+    monkeypatch.setattr(memory_repo, "kind_records", held)
+    monkeypatch.setattr(memory_repo, "key_versions", versions)
+    monkeypatch.setattr(memory_repo, "memory_rows_by_identity_keys", heads)
+    monkeypatch.setattr(curation, "record_schemas", lambda _target: ["decision"])
+    target = SimpleNamespace(namespace="n", agent="a", user_id="u1", session_id="-", memory_key="k")
+
+    def taken(reason: str) -> list[set[str]]:
+        entry = _redaction(AFTER) | {"version": 10, "record_schemas": ["decision"]}
+        entry |= {"redaction_reason": reason, "ended_at": ""}
+        key = restore_carry._entry_key(entry)
+
+        def run() -> Any:
+            return SimpleNamespace(
+                ch=None, shared={}, taken=set(), histories={key: history}, apply=False
+            )
+
+        ids = {r.record_id for r in records}
+        kept = restore_carry._kept_records(records, ["decision"], history, entry)
+        beside = asyncio.run(
+            restore_carry._records_dropped(run(), entry, target)  # type: ignore[arg-type]
+        )
+        absent, call = run(), run()
+        asyncio.run(restore_carry._absent_records(absent, entry))
+        asyncio.run(restore_carry._call_takes(call, entry, {"head": False}))
+        return [
+            ids - set(kept),
+            set(beside),
+            *({t[-1] for t in r.taken if t[0] == "record"} for r in (absent, call)),
+        ]
+
+    assert taken(f"{ERASURE_SCRUB_REASON}|human:t") == [{"stating"}] * 4
+    assert taken("pii|human:t") == [{"emptied", "stating"}] * 4
 
 
 def test_a_dry_run_takes_what_a_held_version_s_call_would(

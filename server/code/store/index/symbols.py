@@ -424,7 +424,14 @@ class SymbolsMixin(CodeRepoBase):
         return calls, reads
 
     async def symbols_by_name(
-        self, org: str, ns: str, name: str, *, limit: int = NAME_ROWS, path: str = ""
+        self,
+        org: str,
+        ns: str,
+        name: str,
+        *,
+        limit: int = NAME_ROWS,
+        path: str = "",
+        path_prefix: str = "",
     ) -> list[dict[str, Any]]:
         """Exact/suffix symbol lookup, both tiers. `name` may be bare
         (`insert`), qualified (`DB::IColumn::insert`), or partially
@@ -437,8 +444,9 @@ class SymbolsMixin(CodeRepoBase):
         # scopes contain dots INSIDE one component
         # (tests.integration.x.test::f), so this is a query-side
         # convenience only and never applied to stored names.
-        candidate_table = "loom.code_symbols" if path else "loom.code_symbol_names"
         path_filter = "AND path = {path:String}\n" if path else ""
+        if path_prefix:
+            path_filter += "AND startsWith(path, {path_prefix:String})\n"
         written = name
         if "." in name and "::" not in name:
             name = name.replace(".", "::")
@@ -454,6 +462,7 @@ class SymbolsMixin(CodeRepoBase):
         # `test.xml_dictionary_table` on `::test.xml_dictionary_table` — the
         # dotted form the caller typed, before the Python normalisation above.
         sql_clause = "OR endsWith(qualified_name, {dot_suffix:String})" if "::" not in name else ""
+
         # Source before test/example/fuzzer paths, then compiler tier, then
         # types over functions, then span. A Markdown section whose heading
         # is a bare symbol name is not a definition of it (a doc section
@@ -470,35 +479,45 @@ class SymbolsMixin(CodeRepoBase):
         # Key discovery from the name-keyed side table (code_symbol_names,
         # a point read by (org, namespace, name)), or the main table
         # when a filename constrains discovery, then the live read by full key.
-        cand = await self._ch.query_all(
-            f"""
-            SELECT DISTINCT tier, qualified_name, symbol_id
-            FROM {candidate_table}
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND name IN {{names:Array(String)}}
-              {path_filter}
-              AND (qualified_name = {{full:String}}
-                   OR endsWith(qualified_name, {{suffix:String}})
-                   OR endsWith(qualified_name, {{sql_suffix:String}})
-                   {bare_clause} {sql_clause})
-            """,
-            # `names`: the bare name after the dot normalisation AND the
-            # written last component — a symbol whose OWN name carries dots
-            # (a Helm define `chart.fullname`; a dbt model
-            # `schema.model`) is stored under that dotted name, and the
-            # normalisation above would otherwise look it up as `fullname`
-            {
-                "org": org,
-                "ns": ns,
-                "names": sorted({bare, written.split("::")[-1]}),
-                "bare": bare,
-                "full": name,
-                "suffix": "::" + name,
-                "sql_suffix": "::" + written,
-                "dot_suffix": "." + bare,
-                "path": path,
-            },
-        )
+        async def candidates(condition: str) -> list[dict[str, Any]]:
+            candidate_table = "loom.code_symbols" if condition else "loom.code_symbol_names"
+            return await self._ch.query_all(
+                f"""
+                SELECT DISTINCT tier, qualified_name, symbol_id
+                FROM {candidate_table}
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND name IN {{names:Array(String)}}
+                  {condition}
+                  AND (qualified_name = {{full:String}}
+                       OR endsWith(qualified_name, {{suffix:String}})
+                       OR endsWith(qualified_name, {{sql_suffix:String}})
+                       {bare_clause} {sql_clause})
+                """,
+                # `names`: the bare name after the dot normalisation AND the
+                # written last component — a symbol whose OWN name carries dots
+                # (a Helm define `chart.fullname`; a dbt model
+                # `schema.model`) is stored under that dotted name, and the
+                # normalisation above would otherwise look it up as `fullname`
+                {
+                    "org": org,
+                    "ns": ns,
+                    "names": sorted({bare, written.split("::")[-1]}),
+                    "bare": bare,
+                    "full": name,
+                    "suffix": "::" + name,
+                    "sql_suffix": "::" + written,
+                    "dot_suffix": "." + bare,
+                    "path": path,
+                    "path_prefix": path_prefix,
+                },
+            )
+
+        # The name index has no path. Only names that would overflow the
+        # keyed read need a path-constrained lookup before the key cut.
+        key_limit = 4000
+        cand = await candidates(path_filter if path else "")
+        if path_prefix and not path and len(cand) > key_limit:
+            cand = await candidates(path_filter)
         # The candidates come in no order and the read takes 4,000 keys. Sorted, the cut
         # keeps the compiler tier's keys first, the tier the ranking prefers, then the
         # parser tier's, each in qualified-name order: a name with more keys than that
@@ -528,9 +547,10 @@ class SymbolsMixin(CodeRepoBase):
             {
                 "org": org,
                 "ns": ns,
-                "keys": keys[:4000],
+                "keys": keys[:key_limit],
                 "limit": limit,
                 "path": path,
+                "path_prefix": path_prefix,
                 "noise": SYMBOL_NOISE_PATH_RE,
                 "generated": SYMBOL_GENERATED_PATH_RE,
             },

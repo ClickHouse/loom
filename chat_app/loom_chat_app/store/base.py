@@ -174,6 +174,12 @@ class Store(Protocol):
     async def stops_for(self, holder: str) -> list[str]:
         """The running turns this holder leases whose Stop was asked for."""
 
+    async def turn_by_dm(
+        self, platform: str, workspace: str, dm_conversation: str, dm_message_key: str
+    ) -> Turn | None:
+        """The turn whose answer was delivered to the asker's direct conversation as the
+        message `dm_message_key`: a reply under it there is a follow-up of that turn."""
+
     async def open_in_session(
         self, platform: str, workspace: str, conversation: str, thread: str, requester: str
     ) -> Turn | None:

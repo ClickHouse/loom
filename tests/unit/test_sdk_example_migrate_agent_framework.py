@@ -296,7 +296,10 @@ async def _cite(stored: dict[str, Any], sent: Sent) -> Any:
 
 
 def _links(sent: Sent) -> list[tuple[str, str, str]]:
-    return [(b["from_key"], b["to_key"], b["relation"]) for op, b in sent if op == "memory.link"]
+    """The links sent, sorted: a key's links are sent side by side."""
+    return sorted(
+        (b["from_key"], b["to_key"], b["relation"]) for op, b in sent if op == "memory.link"
+    )
 
 
 async def test_an_answer_is_linked_to_what_it_cites_before_it_is_stored() -> None:
@@ -304,7 +307,7 @@ async def test_an_answer_is_linked_to_what_it_cites_before_it_is_stored() -> Non
     sent: Sent = []
     assert await _cite(stored, sent) == stored
     assert [op for op, _ in sent] == ["memory.link", "memory.link", "memory.set"]
-    assert _links(sent) == [(KEY, uri, "derived_from") for _, uri in CITED]
+    assert _links(sent) == sorted((KEY, uri, "derived_from") for _, uri in CITED)
     refs = ["knowledge:support/threads/t-1", "knowledge:support/threads/t-2"]
     assert sent[-1][1]["derived_from"] == refs
 
@@ -313,7 +316,7 @@ async def test_an_answer_merged_into_another_key_links_that_key_too() -> None:
     sent: Sent = []
     await _cite({"memory_key": KEY, "merged_into_key": HELD, "label_checked": True}, sent)
     assert [op for op, _ in sent] == ["memory.link"] * 2 + ["memory.set"] + ["memory.link"] * 2
-    assert _links(sent) == [(k, uri, "derived_from") for k in (KEY, HELD) for _, uri in CITED]
+    assert _links(sent) == sorted((k, uri, "derived_from") for k in (KEY, HELD) for _, uri in CITED)
 
 
 async def test_an_unchecked_answer_is_refused_with_its_links_in_place() -> None:

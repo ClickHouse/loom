@@ -32,6 +32,7 @@ from pydantic import (
 from pydantic_core import PydanticCustomError
 
 from loom_chat_app import adapters
+from loom_chat_app.limits import MAX_HISTORY
 
 ConfigCode = Literal[
     "unreadable",
@@ -55,6 +56,7 @@ ConfigCode = Literal[
     "owner_contact_required",
     "personal_namespace",
     "marks_not_distinct",
+    "history_messages_over_cap",
 ]
 
 DEFAULT_PATH = Path("/etc/loom-chat-app/config.yaml")
@@ -65,6 +67,9 @@ BOT_TOKEN_S: Final = 3600
 # token is renewed. Loom refuses an answer whose token ends sooner than an answer may
 # run, so the token is renewed before readiness would call it expiring.
 RENEW_AHEAD_S: Final = 60
+# In a direct conversation, an edit that adds a mention of the app within this many
+# seconds of the message asks it (`ui.edit_window_s`).
+EDIT_WINDOW_S: Final = 240
 
 # pydantic's error types, by the code a refusal names; any other type is invalid_value.
 _CODES: dict[str, ConfigCode] = {
@@ -305,6 +310,26 @@ class PerPersonConfig(_Strict):
     window_s: int = Field(default=60, ge=10, le=3600)
 
 
+class ThreadsConfig(_Strict):
+    # The newest thread messages a follow-up sends before its question, at most Loom's
+    # history bound.
+    history_messages: int = Field(default=MAX_HISTORY, ge=1)
+    # The human messages a thread of a direct conversation takes; the next one gets the
+    # cap note and is not asked.
+    dm_message_cap: int = Field(default=50, ge=1, le=500)
+
+    @field_validator("history_messages")
+    @classmethod
+    def _within_loom_s_bound(cls, count: int) -> int:
+        if count > MAX_HISTORY:
+            raise PydanticCustomError(
+                "history_messages_over_cap",
+                "at most {most}, the history Loom takes",
+                {"most": MAX_HISTORY},
+            )
+        return count
+
+
 class LimitsConfig(_Strict):
     # Answers one replica runs at once; the admission pass of as many turns runs beside.
     inflight_per_replica: int = Field(default=8, ge=1, le=256)
@@ -349,6 +374,10 @@ class UiConfig(_Strict):
     marks: MarksConfig = MarksConfig()
     # A Stop button on the progress message, which only the asker may use.
     stop_button: bool = True
+    # An answer posted this long after its question starts with the count of the
+    # messages posted since.
+    late_reply_after_s: int = Field(default=60, ge=10, le=3600)
+    edit_window_s: int = Field(default=EDIT_WINDOW_S, ge=10, le=3600)
 
     @field_validator("help_pointer")
     @classmethod
@@ -446,6 +475,7 @@ class ChatAppConfig(_Strict):
     identity: IdentityConfig
     store: StoreConfig = StoreConfig()
     limits: LimitsConfig = LimitsConfig()
+    threads: ThreadsConfig = ThreadsConfig()
     ui: UiConfig = UiConfig()
     readiness: ReadinessConfig = ReadinessConfig()
     telemetry: TelemetryConfig = TelemetryConfig()

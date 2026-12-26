@@ -7,6 +7,7 @@ import { Icon } from "@clickhouse/click-ui/Icon";
 import { Alert } from "../../components/ui/Alert";
 import { useDock } from "../../lib/assistantDock";
 import { SHORT_REASON } from "../../lib/assistantLayout";
+import { ANSWER_SET_UNREAD } from "../../lib/answerSetWords";
 import { useStore } from "../../lib/state";
 import { citationKey, citationNumbers, inline, numberedCitations, parseBlocks } from "./AnswerText";
 import { Sources } from "./Sources";
@@ -18,10 +19,11 @@ import { pageContext } from "./pageContext";
  * Ask `question` as the panel's Ask would: in the conversation shown when it is about the
  * header's namespace, else in a new one (the other stays in History, and the panel says
  * so). It carries the page line (none when the person removed the panel's page chip), not
- * an item "Ask about this" set for the panel's own field, and leaves what is typed in the
- * panel's field alone, unless that is this question, given back there earlier. False when
- * an answer is still coming in, which nothing interrupts: the question then waits in the
- * panel's empty field.
+ * an item "Ask about this" set for the panel's own field, and no namespace set: the card
+ * shows no Reads chip, so the answer reads the namespace's default set. It leaves what is
+ * typed in the panel's field alone, unless that is this question, given back there earlier.
+ * False when an answer is still coming in, which nothing interrupts: the question then waits
+ * in the panel's empty field.
  */
 export function askFromSearch(question: string, onTurn: (turnId: string) => void): boolean {
   const st = useStore.getState();
@@ -39,7 +41,12 @@ export function askFromSearch(question: string, onTurn: (turnId: string) => void
   // leaves the field, so the panel does not ask it again.
   if (useDock.getState().draft === question) useDock.setState({ draft: "" });
   const context = pageContext(st.view, null, useDock.getState().pageOff);
-  ask(question, header, { context, item: null }, null, { fromField: false, keepChip: true, shown: onTurn });
+  ask(question, header, { context, item: null }, null, {
+    fromField: false,
+    keepChip: true,
+    defaultSet: true,
+    shown: onTurn,
+  });
   // Said as the panel's Ask about this says it (ask() clears the notice as it starts).
   if (line) {
     useChat.setState({ notice: line });
@@ -160,6 +167,8 @@ export function SearchAnswer({
             namespace={about}
           />
         )}
+        {/* What the namespace's default set left unread, as the panel says it. */}
+        {listed && (turn.unreadCount ?? 0) > 0 && <p className="text-xs text-text-muted">{ANSWER_SET_UNREAD}</p>}
         {turn.state === "done" && read > 0 && (
           <p className="text-xs text-text-muted">{`What it read (${read}${turn.stepsCut ? "+" : ""})`}</p>
         )}

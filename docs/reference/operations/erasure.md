@@ -218,6 +218,7 @@ Check the status of an in-flight erasure request (queued, running, completed, fa
 | `titles_kept` | `int \| None` |  |
 | `decisions_purged` | `int \| None` |  |
 | `decisions_outside_scope` | `int \| None` |  |
+| `decisions_person_removed` | `int \| None` | kept decisions this erasure removed the person from (an earlier version scrubbed, a proposal deleted or the person's keys cleared), each counted once |
 | `found_after_preview` | `int \| None` |  |
 | `name_only_not_erased` | `int \| None` |  |
 | `deleted_documents_purged` | `int \| None` |  |

@@ -53,8 +53,9 @@ ONCE = StepPolicy(floor=1, retries=0)
 
 
 def policy_from_settings(*, until: float = math.inf) -> StepPolicy:
-    """The operator's step-down, read at each listing's start (both settings are live), with
-    no try starting past `until`."""
+    """The operator's step-down, read at each call (both settings are live), with no try
+    starting past `until`: a caller that asks for a policy before each page takes a change
+    from its next page."""
     return StepPolicy(
         settings.knowledge_page_size_floor, settings.knowledge_page_retries, until=until
     )

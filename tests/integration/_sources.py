@@ -1,17 +1,20 @@
 """A document source registry row seeded where the server keeps it (an add needs a
-reachable store to probe), and the retirement state read back. ClickHouse fills the columns
-a seed leaves out; under the Postgres authority the registry is a Postgres head
+reachable store to probe), the retirement state read back, whether a document is still
+served, and a pending change of a source made due. ClickHouse fills the columns a seed
+leaves out; under the Postgres authority the registry is a Postgres head
 (`server/knowledge/store/pg_sources.py`), so the row ClickHouse stored is copied there."""
 
 from __future__ import annotations
 
 import json
 import uuid
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from server.core import pg
 from server.knowledge.app.sources_boot import SOURCES
 from server.knowledge.store import pg_sources
+from tests.integration._payloads import _post
 from tests.integration._resources import in_postgres
 
 NAME = "design-decks"
@@ -87,3 +90,25 @@ def retirement(
             parameters={"org": org, "ns": ns},
         ).result_rows
     return [tuple(r) for r in rows]
+
+
+def live(url: str, token: str, org: str, ns: str, uri: str) -> bool:
+    """Whether `knowledge.get` still serves the document at `uri`, unsuperseded."""
+    got = _post(url, token, "knowledge.get", {"org": org, "namespace": ns, "source_uri": uri})
+    assert got.status_code == 200, got.text[:300]
+    body = got.json()
+    return bool(body.get("found")) and not body.get("superseded")
+
+
+def due_now(ch: Any, org: str, ns: str, name: str, change_id: str) -> None:
+    """The change's hour has passed: a newer version of its row, due a minute ago."""
+    rows = ch.query(
+        "SELECT * FROM loom.knowledge_source_changes FINAL WHERE org = {org:String} "
+        "AND namespace = {ns:String} AND source_name = {name:String} "
+        "AND change_id = {id:String}",
+        parameters={"org": org, "ns": ns, "name": name, "id": change_id},
+    )
+    row = dict(zip(rows.column_names, rows.result_rows[0], strict=True))
+    row["deletes_at"] = datetime.now(UTC).replace(tzinfo=None) - timedelta(minutes=1)
+    row["version"] = int(row["version"]) + 1
+    ch.insert("loom.knowledge_source_changes", [list(row.values())], column_names=list(row))

@@ -1,7 +1,7 @@
 import { type CSSProperties, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Select } from "@clickhouse/click-ui/Select";
-import { deleteCollection, listCollections, type CollectionEntry } from "../api";
+import { deleteCollection, type CollectionEntry } from "../api";
 import { RowMenu, type RowMenuItem } from "../components/ui/RowMenu";
 import { IconButton } from "../components/IconButton";
 import { Popover } from "@clickhouse/click-ui/Popover";
@@ -13,7 +13,6 @@ import { MoveCollectionDialog } from "../flows/MoveCollectionDialog";
 import { CollectionBack, CollectionChips, CollectionPath, cycleStart } from "./LibraryHierarchy";
 import {
   COLLECTIONS_LISTED,
-  COLLECTIONS_PAGES,
   canHold,
   collectionOrder,
   collectionsBelow,
@@ -28,7 +27,7 @@ import { useAbortableEffect } from "../lib/hooks";
 import { wait } from "../lib/wait";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
 import { PLACE_PICKER_LABEL } from "../lib/useTreeFocusHandoff";
-import { invalidateSharedCollections, onCollectionsChanged } from "../lib/collectionPlaces";
+import { invalidateSharedCollections, onCollectionsChanged, readCollections } from "../lib/collectionPlaces";
 import { ALL_DOCUMENTS } from "../lib/libraryPlace";
 import { needsRole, NO_NAMESPACE_PICKED } from "../lib/namespaceRole";
 import { hasPlatformAdminClaim } from "../lib/role";
@@ -179,18 +178,9 @@ export function useReadableCollections(org: string, showing: string | null = nul
       setError(null);
       void (async () => {
         for (let attempt = 0; ; attempt++) {
-          // Pages read from replicas that disagree can list a collection twice: once here.
-          const byName = new Map<string, CollectionEntry>();
-          let cursor: string | null = null;
-          for (let page = 0; page < COLLECTIONS_PAGES; page++) {
-            const r = await listCollections(org, { cursor, signal, includeDocumentCounts: true });
-            for (const c of r.collections) if (!byName.has(c.namespace)) byName.set(c.namespace, c);
-            cursor = r.next_cursor;
-            if (!cursor) break;
-          }
-          const rows = [...byName.values()];
-          const caughtUp = [expected, hold].every((name) => !name || byName.has(name));
-          if (caughtUp || attempt >= REFRESH_TRIES - 1) return { rows, truncated: !!cursor };
+          const read = await readCollections(org, { signal, includeDocumentCounts: true });
+          const caughtUp = [expected, hold].every((name) => !name || read.rows.some((c) => c.namespace === name));
+          if (caughtUp || attempt >= REFRESH_TRIES - 1) return read;
           await wait(REFRESH_WAIT_MS, signal);
         }
       })()
