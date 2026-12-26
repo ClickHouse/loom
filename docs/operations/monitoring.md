@@ -739,16 +739,18 @@ by default). Above four hours, `LoomAuditVerifyBehind` fires:
 Under the Postgres memory authority the lease holder's `retention_restamp` worker reports,
 per table, `loom.retention.restamp_oldest_change_time_seconds`, when the oldest retention
 change the table has not restamped was made, once that change is older than two of the
-table's restamp intervals (0 until then, and with none), and the `retention_reconcile`
-pass reports `loom.retention.hold_unapplied_namespaces`, the lengthened namespaces and org
-defaults the table's installed TTL lacks. A table's restamp interval is
+table's restamp intervals (0 until then, and with none:
+`loom.retention.restamp_pending_pairs` counts the changes a table has not restamped), and
+the `retention_reconcile` pass reports `loom.retention.hold_unapplied_namespaces`, the
+lengthened namespaces and org defaults the table's installed TTL lacks. A ClickHouse-only
+deployment reports none of the three. A table's restamp interval is
 `LOOM_RETENTION_RESTAMP_INTERVAL_S` (a day by default), or
 `LOOM_RETENTION_RESTAMP_REWRITE_INTERVAL_S` (a week) where a restamp rewrites the table's
-parts, as it does on ClickHouse 26.12 and later. A ClickHouse-only deployment reports
-neither. In both modes the pass reports `loom.retention.ttl_unapplied`, 1 for a table
-whose planned TTL it could not install. `LoomRetentionRestampBehind` fires when a reported
-change is two days old, `LoomRetentionHoldUnapplied` when an entry stays out of the TTL
-for two passes, `LoomRetentionTtlUnapplied` when a table's TTL stays out for 30 minutes:
+parts, as it does on ClickHouse 26.12 and later. In both modes the pass reports
+`loom.retention.ttl_unapplied`, 1 for a table whose planned TTL it could not install.
+`LoomRetentionRestampBehind` fires when a reported change is two days old,
+`LoomRetentionHoldUnapplied` when an entry stays out of the TTL for two passes,
+`LoomRetentionTtlUnapplied` when a table's TTL stays out for 30 minutes:
 
 1. In `/v1/admin/workers.status`, the last passes of `retention_restamp`,
    `retention_backfill` and `retention_reconcile`. `waiting` means a live process runs an

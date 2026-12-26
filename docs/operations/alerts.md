@@ -1248,10 +1248,10 @@ of the newest round, with the answer's status and refusal code or why it did not
 
 ## LoomRetentionRestampBehind
 
-A table's oldest retention change is not on the rows written before it after two days and
-two of the table's restamp intervals: by default a day each, or a week each where a
-restamp rewrites the table's parts, as it does on ClickHouse 26.12 and later. The runbook
-is in [monitoring](monitoring.md#retention-restamp-behind).
+A table's oldest retention change is not on the rows written before it after the later of
+two days and two of the table's restamp intervals: by default a day each, or a week each
+where a restamp rewrites the table's parts, as it does on ClickHouse 26.12 and later. The
+runbook is in [monitoring](monitoring.md#retention-restamp-behind).
 
 ## LoomRetentionHoldUnapplied
 

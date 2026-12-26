@@ -422,6 +422,14 @@ def rewrite_path(table: str, lightweight: frozenset[str]) -> bool:
     return table not in lightweight or table in REWRITE_TABLES
 
 
+def restamp_interval(rewrite: bool) -> timedelta:
+    """The time between two runs that take every change of a table: its one run where a
+    restamp rewrites its parts (`rewrite_path`), else its daily run."""
+    if rewrite:
+        return timedelta(seconds=settings.retention_restamp_rewrite_interval_s)
+    return timedelta(seconds=settings.retention_restamp_interval_s)
+
+
 # Readings of the retention and patch fold workers, for the state gauges:
 # {name: {table: value}}, and the time (monotonic) until which each worker's readings are
 # current: three of its own passes. A process that stops running the workers, or loses the

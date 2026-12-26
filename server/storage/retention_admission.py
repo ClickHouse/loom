@@ -170,11 +170,7 @@ async def applies_by(ch: Any, org: str, *, lowers: bool, lengthens: bool) -> dat
     for table in tables:
         state = states.get(table, retention_state.TableState(table))
         rewrite = retention_state.rewrite_path(table, lightweight)
-        every = timedelta(
-            seconds=settings.retention_restamp_rewrite_interval_s
-            if rewrite
-            else settings.retention_restamp_interval_s
-        )
+        every = retention_state.restamp_interval(rewrite)
         first = max(now + delay, state.daily_at + every)
         share = settings.retention_restamp_pairs_per_org
         extra_runs = max(0, math.ceil(backlog.get(table, 1) / share) - 1)

@@ -186,14 +186,6 @@ async def restamp_table(
     return await _run_lightweight(ch, table, statements, columns, now)
 
 
-def _interval(rewrite: bool) -> timedelta:
-    """The time between two runs that take every change of a table: its one run where a
-    restamp rewrites its parts, else its daily run."""
-    if rewrite:
-        return timedelta(seconds=settings.retention_restamp_rewrite_interval_s)
-    return timedelta(seconds=settings.retention_restamp_interval_s)
-
-
 def _measure(
     table: str,
     entries: list[Entry],
@@ -210,7 +202,7 @@ def _measure(
     gauges["restamp_pending_pairs"][key] = len(entries)
     gauges["restamp_orgs_waiting"][key] = len({e.org for e in entries})
     oldest = min((e.changed_at for e in entries), default=now)
-    behind = now - oldest > 2 * _interval(rewrite)
+    behind = now - oldest > 2 * retention_state.restamp_interval(rewrite)
     gauges["restamp_oldest_change_time_seconds"][key] = (
         (oldest - EPOCH).total_seconds() if behind else 0.0
     )
@@ -227,7 +219,7 @@ def _choose(
     per_org = settings.retention_restamp_pairs_per_org
     held = [e for e in ready if e.held]
     chosen: list[Entry] = []
-    due = now >= state.daily_at + _interval(rewrite)
+    due = now >= state.daily_at + retention_state.restamp_interval(rewrite)
     if rewrite:
         if due:
             # One run does the daily and the hold work: every held entry, and the rest by

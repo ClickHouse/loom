@@ -400,11 +400,13 @@ directory; the clause then has the same size for any number of namespaces. There
   26.12 and later refuses a lightweight `UPDATE` of a column a TTL reads, so there the
   worker rewrites the table's parts instead, one run per
   `LOOM_RETENTION_RESTAMP_REWRITE_INTERVAL_S` per table. The recalculation below follows
-  the restamp, and the rows leave at the TTL merge it schedules: at the defaults about 49
-  hours on `agent_events` and `agent_events_private` and about 29 on the other tables, or
-  about 8 days and about 7 where the worker rewrites. `namespace.register` and
-  `org.set_retention` answer the estimate as `retention_applies_by`. Rows written after
-  the change follow it within the cache TTL.
+  a lightweight restamp, and the rows leave at the TTL merge it schedules: at the
+  defaults about 49 hours on `agent_events` and `agent_events_private` and about 29 on
+  the other tables. A rewrite records each part's expiry itself, so no recalculation
+  follows it, and the rows leave at the next TTL merge: about 8 days on those two tables
+  and about 7 on the others. `namespace.register` and `org.set_retention` answer the
+  estimate as `retention_applies_by`. Rows written after the change follow it within the
+  cache TTL.
 
 After a namespace's window is shortened and its TTL is on the table, the
 `retention_recalc` worker runs
