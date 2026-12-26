@@ -1832,10 +1832,13 @@ one item `*`:
 loom knowledge source assign --namespace handbook --name pages \
   --worker-subject sa:handbook-push --reader push --ref push --generation 1 \
   --profile-digest 496002fa3640d826b415861a8df681f4efbd74b85c29cbcf9c63dcceae4e8ed6 \
-  --selection listed --item '*'
+  --selection listed --item '*' --max-documents 100000
 ```
 
-Another digest, selection or item is refused `BAD_CONFIG` naming the field. A push
+Another digest, selection or item is refused `BAD_CONFIG` naming the field.
+`--max-documents` is the most documents the source keeps: 2000 when the assignment
+leaves it out, and at most the deployment's `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` and
+200,000. A new document past it is not stored and is counted `over_cap`. A push
 source is assigned only once every live replica runs the build that serves the push
 contract: until then the assignment answers `OVERLOADED` with
 `reason: "rollout_incomplete"`, since an older build would read an incremental session's
@@ -1978,7 +1981,9 @@ async with PushSession(agent, namespace="handbook", source="pages", full=True) a
 
 The full session sends ids alone for the kept documents, so it fits one turn, and it
 retires the copies whose documents the set no longer holds. The source's `max_documents`
-bounds its copies as any source's: a new document past it is counted `over_cap`.
+bounds its copies as any source's: assign the source with a `--max-documents` that holds
+the whole set ([register a push source](#register-a-push-source)), since a new document
+past it is counted `over_cap`.
 
 On a mirrored source, a kept document whose stored list is older than half the source's
 `permission_lag_bound_s` needs its list sent again: `keep()` returns those ids, which
