@@ -474,19 +474,10 @@ def preview_hashes(org: str, person: sm.ClearPerson) -> list[str]:
     return person_hashes(HashedPerson.of_clear(org, person))
 
 
-async def readable_labels(org: str, target: str) -> frozenset[int] | None:
-    """The label sets of `target`'s derived shadow whose every namespace the caller
-    reads: a shadow row is listed only under one of them. None: no caller, which hides
-    nothing."""
-    if auth_context.current_auth() is None:
-        return None
-    scope = await label_scope.scope(org, [target])
-    return frozenset(scope.shadows.get(shadow_of(target), ()))
-
-
 class ReadableLabels:
     """The label sets of each target's derived shadow whose every namespace the caller
-    reads, read once a target: `readable_labels`, which a subclass narrows in `load`."""
+    reads, read once a target: a shadow row is listed only under one of them. A subclass
+    narrows them in `load`."""
 
     def __init__(self, org: str) -> None:
         self.org = org
@@ -501,8 +492,11 @@ class ReadableLabels:
         return ids is None or ids.issuperset(label_set_ids)
 
     async def load(self, target: str) -> frozenset[int] | None:
-        """`target`'s readable label sets; None: every one."""
-        return await readable_labels(self.org, target)
+        """`target`'s readable label sets; None: no caller, which hides nothing."""
+        if auth_context.current_auth() is None:
+            return None
+        scope = await label_scope.scope(self.org, [target])
+        return frozenset(scope.shadows.get(shadow_of(target), ()))
 
 
 @dataclass(frozen=True, slots=True)
@@ -592,7 +586,6 @@ __all__ = [
     "person_hashes",
     "preview",
     "preview_hashes",
-    "readable_labels",
     "record",
     "restore",
 ]

@@ -601,9 +601,9 @@ class _Labels(speaker_outside.ReadableLabels):
     """Whether the export serves a row by where it is stored and its label set. A shadow
     row's set must be one the requester reads in the target's shadow, read once a target:
     with a caller, one whose every namespace the caller reads, as the label scope's
-    per-item check narrows them (`speaker_outside.readable_labels`); with no caller, one
-    that carries no items, since the per-item check admits no item to a request with no
-    caller and the preview leaves such a row out as per-item."""
+    per-item check narrows them (`speaker_outside.ReadableLabels.load`); with no caller,
+    one that carries no items, since the per-item check admits no item to a request with
+    no caller and the preview leaves such a row out as per-item."""
 
     async def serves(self, namespace: str, label_set_id: int) -> bool:
         """Whether the export serves a row stored in `namespace` with `label_set_id`: never
