@@ -237,7 +237,7 @@ async def _guard_existing_row(
         except protection.MemoryProtectedError as e:
             if not input.dry_run:
                 raise
-            blocker = str(e.extra["memory_id"])
+            blocker: str = e.extra["memory_id"]
             return False, _pinned_dry_run_output(
                 input, blocker, retyped_from, e.message, e.to_detail()
             )
