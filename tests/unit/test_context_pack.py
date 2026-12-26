@@ -883,16 +883,18 @@ async def test_the_pack_knowledge_leg_reads_partial_only_for_what_its_own_reads_
 
     install_pack_stack(monkeypatch, stack)
     install_pack_knowledge(monkeypatch, knowledge_read)
-    out = await handle_context_pack(
-        ContextPackInput(
-            org="o",
-            namespace="ns",
-            agent="a",
-            query="deploy",
-            include_knowledge=True,
-            only_sections=["memory_stack", "knowledge"],
+    # Bound as a request is, so a mark that every leg of the request reads would land.
+    with reach.bound(reach.Reach(org="o")):
+        out = await handle_context_pack(
+            ContextPackInput(
+                org="o",
+                namespace="ns",
+                agent="a",
+                query="deploy",
+                include_knowledge=True,
+                only_sections=["memory_stack", "knowledge"],
+            )
         )
-    )
     assert out.coverage is not None
     legs = {leg.leg: (leg.state, leg.reason) for leg in out.coverage.legs}
     assert legs["knowledge"] == knowledge

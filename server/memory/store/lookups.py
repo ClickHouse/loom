@@ -286,7 +286,7 @@ async def find_chunks_by_identifier(
     params: dict[str, Any] = {"org": org, "lim": int(limit)}
     for i, v in enumerate(ids):
         params[f"id{i}"] = v
-    names, key = await label_scope.terms(params, org=org, targets=[namespace])
+    condition, names = await label_scope.terms(params, org=org, targets=[namespace])
     where = ["tombstoned_at IS NULL", "embedding_dim > 0"]
     if scope == "private" and agent not in ("*", "-"):
         where.append("agent = {agent:String}")
@@ -314,8 +314,8 @@ async def find_chunks_by_identifier(
     # wide columns) by the namespace's names alone, and the outer read re-applies the
     # predicate to those keys only, with the whole namespace condition, where the
     # tombstone of a retired chunk wins.
-    where_sql = " AND ".join(["org = {org:String}", names, *where])
-    keyed_sql = " AND ".join(["org = {org:String}", key, *where])
+    where_sql = " AND ".join(["org = {org:String}", condition, *where])
+    keyed_sql = " AND ".join(["org = {org:String}", names, *where])
     return await ch.query_all(
         f"""
         SELECT concat('chunk:', session_id, ':', toString(chunk_index)) AS memory_key,

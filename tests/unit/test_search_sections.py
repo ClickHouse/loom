@@ -850,7 +850,9 @@ async def test_the_label_scope_of_the_memory_hits_marks_no_other_leg(
     plan = await search_plan(org=ORG, namespace=HOME, query="deploy day", namespace_scope="this")
     monkeypatch.setattr(label_scope, "scope", scope)
     monkeypatch.setattr(audience_label, "audience_labels", labels)
-    _, cov = await fanout.search_sections(plan, NO_DEADLINE)
+    # Bound as a request is, so a mark that every leg of the request reads would land.
+    with reach.bound(reach.Reach(org=ORG)):
+        _, cov = await fanout.search_sections(plan, NO_DEADLINE)
     assert hit.audience_label == "internal"
     assert _legs(cov)["knowledge"] == ("searched", None)
     assert finish_coverage(cov, empty=True, view="full").withheld == {"unverified_copy": 1}

@@ -626,8 +626,9 @@ async def test_a_keep_stands_and_reads_every_replaced_rows_standing_when_its_lab
     desk: _Bench, keep: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a label scope that cannot be read after the keep landed fails the call,
-    passes unrecorded, or lets the keep retire a replaced row without reading its
-    standing: which rows the decider was shown is unknown, so none counts as shown."""
+    passes unrecorded, notes the error's text, which reads as a failed call beside an
+    answered one, or lets the keep retire a replaced row without reading its standing:
+    which rows the label scope admits is unknown, so none counts as admitted."""
     from server.core import label_scope
     from server.memory.app import proposals
 
@@ -641,8 +642,8 @@ async def test_a_keep_stands_and_reads_every_replaced_rows_standing_when_its_lab
         await surface(*args)
         monkeypatch.setattr(label_scope, "_loader", unread)
 
-    noted: list[tuple[str, str]] = []
-    monkeypatch.setattr(degradations, "partial", lambda p, effect, *_: noted.append((p, effect)))
+    noted: list[tuple[str, str, object]] = []
+    monkeypatch.setattr(degradations, "partial", lambda *note: noted.append(note))
     monkeypatch.setattr(proposals, "_surface_conflicts", stored)
     own_namespace(monkeypatch, True)
     await _seed(
@@ -651,7 +652,7 @@ async def test_a_keep_stands_and_reads_every_replaced_rows_standing_when_its_lab
     [out] = await _keep(desk, AGENT, {SIBLING: NEW})
 
     assert (out.decided, out.status) == (True, "active")
-    assert ("memory", "label_scope_unread") in noted
+    assert ("memory", "label_scope_unread", "RuntimeError") in noted
     [kw] = keep
     assert [p.memory_id for p in kw["refined_peers"]] == [_id(1)]
     assert kw["decided"] == []
