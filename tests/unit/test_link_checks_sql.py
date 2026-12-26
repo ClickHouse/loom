@@ -555,7 +555,8 @@ async def test_a_missing_target_and_one_held_out_of_reach_report_alike_after_a_r
 
     assert await report("miss") == await report("held")
     assert [(r["unresolved"], r["samples"]) for r in await report("miss")] == [(1, ["kb://x/1.md"])]
-    assert "checked_at" not in store.REPORT
+    sent = await _every_statement()
+    assert "checked_at" not in sent["report"][0] + sent["report_hiding"][0]
 
 
 async def test_the_report_bounds_samples_and_groups_and_its_totals_count_every_group(

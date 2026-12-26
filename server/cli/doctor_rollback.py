@@ -26,12 +26,14 @@ purged document, and under the Postgres memory authority its erasures and retent
 leave every item read, so the check warns while any exists; that build also refuses the
 tokens of a bot that keeps contexts apart, so the check names each such bot with the
 command that restores it. Below the release whose link target checks carry removals
-(`link_checks.LINK_CHECK_LABELS_MIGRATION`) a build rewrites a check row without them and
-its unresolved report counts links some admins may not see, so the check refuses while a
-check row carries a removal. Every line reads with the deployment's credentials: ClickHouse,
-and the registered bots, the working-memory blocks, the thread heads, the label sets and
-the item reads from Postgres under the Postgres authority, which holds them there. It
-needs no running server (docs/operations/upgrades.md).
+(`link_checks.LINK_CHECK_LABELS_MIGRATION`) a build that has the table
+(`link_checks.LINK_CHECKS_MIGRATION`) rewrites a check row without them and its unresolved
+report counts links some admins may not see, so the check refuses while a check row
+carries a removal; a rollback to a build without the table truncates it instead. Every
+line reads with the deployment's credentials: ClickHouse, and the registered bots, the
+working-memory blocks, the thread heads, the label sets and the item reads from Postgres
+under the Postgres authority, which holds them there. It needs no running server
+(docs/operations/upgrades.md).
 """
 
 from __future__ import annotations
@@ -57,7 +59,7 @@ from server.core.label_scope import (
     WRITE_LABELS_MIGRATION,
 )
 from server.knowledge.domain.item_links import ENDS_TABLE
-from server.knowledge.domain.link_checks import LINK_CHECK_LABELS_MIGRATION
+from server.knowledge.domain.link_checks import LINK_CHECK_LABELS_MIGRATION, LINK_CHECKS_MIGRATION
 from server.memory.domain.trust import subject_of
 from server.settings import settings
 
@@ -691,5 +693,8 @@ def rollback_checks(
         if target_schema < PER_ITEM_MIGRATION:
             lines.append(_item_reads_line(scan, pg_read))
             lines.append(_isolating_line(registry, pg_read))
-        lines.append(_check_removals_line(scan))
+        # A build without the table neither rewrites nor reports a check row: a rollback
+        # to it truncates the table (docs/operations/upgrades.md).
+        if target_schema >= LINK_CHECKS_MIGRATION:
+            lines.append(_check_removals_line(scan))
     return lines

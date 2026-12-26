@@ -530,14 +530,15 @@ async def test_a_scope_that_hides_check_rows_reads_and_keeps_neither_cache(
 ) -> None:
     checks.holders = ["ops"]
     checks.rows = [_row("tracker_a", "issue://example/app")]
-    await _fill([_source("tracker_a")])  # a plain caller fills both caches
     _scope(monkeypatch, unheld, unread=unread)
     await _fill([_source("tracker_a")])
-    await _fill([_source("tracker_a")])
-    assert len(checks.holder_reads) == 3 and len(checks.reports) == 3
     monkeypatch.setattr(label_scope, "_loader", None)
     await _fill([_source("tracker_a")])  # nothing the hiding scope read was kept
-    assert len(checks.holder_reads) == 3 and len(checks.reports) == 3
+    assert len(checks.holder_reads) == 2 and len(checks.reports) == 2
+    _scope(monkeypatch, unheld, unread=unread)
+    await _fill([_source("tracker_a")])  # nor is what the plain caller kept served
+    await _fill([_source("tracker_a")])
+    assert len(checks.holder_reads) == 4 and len(checks.reports) == 4
 
 
 async def test_an_entry_hidden_on_a_holder_alone_reads_the_holders_but_no_cached_report(

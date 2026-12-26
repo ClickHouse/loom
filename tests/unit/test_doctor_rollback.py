@@ -33,7 +33,7 @@ from server.core.label_scope import (
     WRITE_LABELS_MIGRATION,
 )
 from server.identity.app import account_admin
-from server.knowledge.domain.link_checks import LINK_CHECK_LABELS_MIGRATION
+from server.knowledge.domain.link_checks import LINK_CHECK_LABELS_MIGRATION, LINK_CHECKS_MIGRATION
 from server.settings import settings
 from tests.unit import clickhouse_local
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
@@ -145,7 +145,9 @@ def test_a_target_whose_writes_keep_items_checks_only_the_link_checks() -> None:
     assert lines["rollback_link_check_labels"] == (PASS, "no link target check carries removals")
 
 
-@pytest.mark.parametrize("target", [BELOW, PER_ITEM_MIGRATION, LINK_CHECK_LABELS_MIGRATION - 1])
+@pytest.mark.parametrize(
+    "target", [LINK_CHECKS_MIGRATION, PER_ITEM_MIGRATION, LINK_CHECK_LABELS_MIGRATION - 1]
+)
 def test_below_the_link_check_release_a_check_that_carries_removals_fails(target: int) -> None:
     """An older build rewrites a check row without its removals, and its report counts the
     link for every admin."""
@@ -156,6 +158,15 @@ def test_below_the_link_check_release_a_check_that_carries_removals_fails(target
     assert "Roll forward instead." in detail
     [sql] = [q for q in ch.sent if "holder_removed" in q]
     assert "notEmpty(reach_removed) OR notEmpty(holder_removed)" in sql and "LIMIT 1" in sql
+
+
+def test_a_target_without_link_target_checks_reads_none() -> None:
+    """A build without the table neither rewrites nor reports a check row: a rollback to it
+    truncates the table, so no line reads it."""
+    ch = FakeCH(check_removals=3)
+    lines = _lines(LINK_CHECKS_MIGRATION - 1, ch)
+    assert "rollback_link_check_labels" not in lines
+    assert not [q for q in ch.sent if "holder_removed" in q]
 
 
 def test_an_unread_link_check_store_fails() -> None:
@@ -800,8 +811,11 @@ def test_an_unread_label_state_fails() -> None:
     assert grade == FAIL
 
 
+# Below the label reader every label line reads; the link target checks' line reads only
+# for a target that has the table.
+@pytest.mark.parametrize("target", [BELOW, LINK_CHECKS_MIGRATION])
 def test_each_statement_asks_clickhouse_for_rows_it_can_parse(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, target: int
 ) -> None:
     """Fails when a statement goes to ClickHouse without `FORMAT JSONEachRow`: its answer is
     tab-separated, and every line reads 'could not read'."""
@@ -819,7 +833,7 @@ def test_each_statement_asks_clickhouse_for_rows_it_can_parse(
     monkeypatch.setattr(doctor_rollback, "_doctor_ch_query", answer)
     monkeypatch.setattr(pg, "enabled", lambda: False)
     monkeypatch.setattr(settings, "doctor_rollback_scan_timeout_s", 1234.0)
-    lines = doctor_rollback.rollback_checks(BELOW)
+    lines = doctor_rollback.rollback_checks(target)
     assert sent and all(sql.endswith(" FORMAT JSONEachRow") for sql in sent)
     assert not [line for line in lines if "could not read" in line[2]]
     # The bot writers' reads cover weeks of the ledger and the audit rows, and the labelled

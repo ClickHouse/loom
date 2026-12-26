@@ -509,22 +509,24 @@ def _derivable(links: Sequence[LinkEnd], *, tail: bool) -> list[LinkEnd]:
     its row's removals (`labels.removals_of`). A link row in a shadow or carrying a label
     set derives none, and is counted in `loom.labels.derivation_skipped`: the tail handles
     it as a retracted link, whose tombstone withdraws a row an earlier version derived, and
-    the backfill leaves it out. The pass visits no shadow, so none is left out today."""
-    rows = [
-        {"namespace": e.namespace, "label_set_id": e.label_set_id, "reach_removed": e.reach_removed}
-        for e in links
-    ]
-    kept, skipped = labels.derivable(rows, gated=True)
-    if skipped:
-        metrics.count_labels_derivation_skipped(WORKER, skipped)
-    held = {id(r) for r in kept}
+    the backfill leaves it out. The pass visits no shadow, so it leaves none out."""
     out: list[LinkEnd] = []
-    for e, r in zip(links, rows, strict=True):
-        carried = replace(e, reach_removed=labels.removals_of([r]))
-        if id(r) in held:
+    skipped = 0
+    for e in links:
+        row = {
+            "namespace": e.namespace,
+            "label_set_id": e.label_set_id,
+            "reach_removed": e.reach_removed,
+        }
+        carried = replace(e, reach_removed=labels.removals_of([row]))
+        kept, dropped = labels.derivable([row], gated=True)
+        skipped += dropped
+        if kept:
             out.append(carried)
         elif tail:
             out.append(replace(carried, removed=True))
+    if skipped:
+        metrics.count_labels_derivation_skipped(WORKER, skipped)
     return out
 
 
@@ -760,11 +762,11 @@ async def fill_unresolved(
         return None
     note_budget_shape("unresolved")
     # Hides no check row of the namespace, so its holder candidates are every caller's.
-    plain = not (await label_scope.scope(org, [namespace])).leaves_out(namespace)
+    shared = not (await label_scope.scope(org, [namespace])).leaves_out(namespace)
     # Uncached, so `complete` turns true on the first list after the first walk ends, or
     # the walk after an older build's (`walked`).
     cur: Cursor[dict[str, Any]] = Cursor(cursor_key(org, namespace), {}, namespace=CURSOR_NS)
-    readable, state = await asyncio.gather(_readable(org, namespace, shared=plain), cur.read())
+    readable, state = await asyncio.gather(_readable(org, namespace, shared=shared), cur.read())
     held = await label_scope.scope(org, readable)
     hidden = tuple(sorted({e for h in readable for e in held.unheld.get(h, ())}))
     strict = held.summary_unread
@@ -778,7 +780,7 @@ async def fill_unresolved(
         complete=walked(state),
         lap=lapped_at(state),
     )
-    if plain and not hidden and not strict:
+    if shared and not hidden and not strict:
         reports = await _reports(key)
     else:
         reports = (await _read_reports(key, hidden=hidden, strict=strict))[1]

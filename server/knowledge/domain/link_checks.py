@@ -20,7 +20,6 @@ Pure: no I/O.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 from collections.abc import Iterable, Mapping, Sequence
@@ -30,6 +29,7 @@ from typing import Any, Final, Literal
 from urllib.parse import urlsplit
 
 from server.core.errors import ValidationError
+from server.core.hashing import sha256_value
 from server.knowledge.domain.addresses import PERSON_KIND, parse_entity
 
 # The migration that adds the table (schemas/migrations/381_link_target_checks.sql). No
@@ -320,8 +320,7 @@ def stamp(state: Mapping[str, Any]) -> str:
     """The digest of a namespace's cursor state that each cursor write of the check worker
     stores in it (`STAMP`). A build without the check rows' label columns rewrites the
     state and keeps the digest it found, so the state reads `stale` here after."""
-    body = json.dumps({k: v for k, v in state.items() if k != STAMP}, sort_keys=True)
-    return hashlib.sha256(body.encode()).hexdigest()[:16]
+    return sha256_value({k: v for k, v in state.items() if k != STAMP})[:16]
 
 
 def stale(state: Mapping[str, Any]) -> bool:

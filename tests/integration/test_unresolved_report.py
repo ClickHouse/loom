@@ -10,7 +10,9 @@ admin who reads `ops` and is unresolved for one who does not, and its link to a 
 mirror holds is unresolved for both; no answer names a holder namespace or the held
 document's title. A link whose row carries a removal that lapsed gives a check row that
 carries it: an admin who does not read the removed namespace gets no count and no sample
-of it, and one who reads it gets both.
+of it, and one who reads it gets both. A target held only by a document that carries the
+removal is unresolved for the first admin and resolved for the second, and a target a plain
+document holds is resolved for both.
 
 A defect these fail on: a statement the server refuses, a report read without FINAL or
 outside the admin's reach, a holder namespace or title in the answer, a report for a
@@ -31,6 +33,7 @@ import pytest
 from server.knowledge.api.models_sources import KnowledgeSourceListOutput
 from server.knowledge.app import link_checks
 from tests.fixtures import linked_corpus as corpus
+from tests.integration import _mirrored_copy
 from tests.integration._in_process import stores
 from tests.integration._older_notes import lapsed_removal
 from tests.integration._payloads import _post
@@ -164,7 +167,9 @@ async def test_a_lapsed_removal_hides_links_from_an_admin_without_it(
 ) -> None:
     base, org = control_plane_url, unique_org("unresolved-lapsed")
     removed = f"x-{uuid.uuid4().hex[:6]}"
-    hidden = "issue://example/app/404"
+    # a missing target linked by a row that carries the removal; a target only a document
+    # that carries it holds; a target a plain document holds
+    hidden, held, plain = "issue://example/app/404", "issue://example/app/405", corpus.ISSUES[1]
     _scoped(monkeypatch, org)
     admin = mint_test_token(org=org, namespaces=[corpus.ENG], roles=["admin"], subject="ada")
     holder = mint_test_token(
@@ -175,31 +180,43 @@ async def test_a_lapsed_removal_hides_links_from_an_admin_without_it(
         await _declare(org, ["legacy"])
         entry = lapsed_removal(ch_client, org, corpus.ENG, removed)
         removed_at = time.monotonic()
-        carried = corpus.link(
-            org, corpus.TRACKER_B_ITEMS[0], hidden, source=corpus.TRACKER_B, version=c.version
+        await _mirrored_copy.document(
+            org, corpus.ENG, held, "The derived item.", title=held, reach_removed=(entry,)
         )
-        corpus.insert(ch_client, "loom.item_links", [carried | {"reach_removed": [entry]}])
+        carried, *links = (
+            corpus.link(
+                org, corpus.TRACKER_B_ITEMS[0], to, source=corpus.TRACKER_B, version=c.version
+            )
+            for to in (hidden, held, plain)
+        )
+        corpus.insert(ch_client, "loom.item_links", [carried | {"reach_removed": [entry]}, *links])
         await link_checks.run_pass()
-    [row] = ch_client.query(
-        "SELECT reach_removed, label_set_id FROM loom.link_target_checks FINAL "
-        "WHERE org = {org:String} AND to_address = {to:String}",
-        parameters={"org": org, "to": hidden},
+    rows = ch_client.query(
+        "SELECT to_address, state, label_set_id, reach_removed, holder_removed "
+        "FROM loom.link_target_checks FINAL WHERE org = {org:String} "
+        "AND to_address IN {to:Array(String)} ORDER BY to_address",
+        parameters={"org": org, "to": [hidden, held, plain]},
     ).result_rows
-    assert row == ([entry], 0)
+    # the link's own removals in `reach_removed`, its target holders' in `holder_removed`
+    assert rows == [
+        (plain, "resolved", 0, [], []),
+        (hidden, "unresolved", 0, [entry], []),
+        (held, "resolved", 0, [], [entry]),
+    ]
     # a list may reach any process, and each holds the org's removals for one cache life
     await asyncio.sleep(max(0.0, removed_at + _REMOVALS_ADOPTED_S - time.monotonic()))
 
     out, raw = listed(base, admin, org)
     b = reports(out)[corpus.TRACKER_B]
-    assert (b["links"], b["unresolved"], b["unresolvable"]) == (35, 5, 30)
-    assert groups(b)[("references", "issue://example/app")] == (5, 5, 0, [corpus.MISSING])
+    assert (b["links"], b["unresolved"], b["unresolvable"]) == (37, 6, 30)
+    assert groups(b)[("references", "issue://example/app")] == (7, 6, 0, [held, corpus.MISSING])
     assert hidden not in raw and removed not in raw
 
     inside, _ = listed(base, holder, org)
     known = reports(inside)[corpus.TRACKER_B]
-    assert (known["links"], known["unresolved"], known["unresolvable"]) == (36, 6, 30)
+    assert (known["links"], known["unresolved"], known["unresolvable"]) == (38, 6, 30)
     assert groups(known)[("references", "issue://example/app")] == (
-        6,
+        8,
         6,
         0,
         [hidden, corpus.MISSING],

@@ -400,6 +400,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.lexical:ranked_sql",
             "server.knowledge.store.lexical:ranked",
             "server.knowledge.store.lexical:tie_group",
+            "server.knowledge.store.link_checks:_report",
             "server.knowledge.store.near_duplicates:_checked_out",
             "server.knowledge.store.near_duplicates:_page_chunks",
             "server.knowledge.store.near_duplicates:_page_keys",

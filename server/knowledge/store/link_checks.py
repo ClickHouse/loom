@@ -326,10 +326,7 @@ async def holder_namespaces(
     return [str(r["h"]) for r in rows]
 
 
-# A link counts unresolved when its scheme is not declared unresolvable and no namespace
-# the caller reads holds its target (`/*held*/`): a target held only in a mirror has no
-# holder.
-_UNRESOLVED: Final = "state != 'unresolvable' AND NOT /*held*/"
+# A namespace the caller reads holds the target.
 _HELD: Final = "hasAny(holders, {readable:Array(String)})"
 # Under a scope that hides rows of a readable holder (`hidden`, its entries the caller does
 # not hold), a holder resolves a link only when no row holding the target carries one of
@@ -339,30 +336,36 @@ _HELD_UNHIDDEN: Final = (
     f"({_HELD} AND (empty(holder_removed) "
     "OR (NOT {strict:Bool} AND NOT hasAny(holder_removed, {hidden:Array(String)}))))"
 )
-# The window totals count every group of a source, those LIMIT BY leaves out too. The
-# samples' parametric bound must be a literal: the code's ceiling, never a caller's value.
-# It keeps the first distinct addresses the read meets, and `arraySlice` applies the
-# setting to them sorted, so a group with more than the ceiling lists any of its addresses
-# and can list others on the next read. No check time is read: the worker looks up again
-# only the rows no namespace holds, so a row's `checked_at` moves for a target missing
-# everywhere and stays for one held only outside the caller's reach.
-_REPORT: Final = (
-    "SELECT source_name, relation, scheme, container, links, unresolved, unresolvable, "
-    "samples, sum(links) OVER s AS s_links, sum(unresolved) OVER s AS s_unresolved, "
-    "sum(unresolvable) OVER s AS s_unresolvable, count() OVER s AS s_groups FROM ("
-    "SELECT source_name, relation, scheme, container, count() AS links, "
-    "countIf(state = 'unresolvable') AS unresolvable, "
-    f"countIf({_UNRESOLVED}) AS unresolved, arraySlice(arraySort(groupUniqArrayIf("
-    f"{int(UNRESOLVED_SAMPLES_CEILING)})(to_address, {_UNRESOLVED})), 1, {{samples:UInt32}}) "
-    f"AS samples FROM {TABLE} FINAL WHERE {_NS} AND removed = 0 "
-    "AND source_name IN {sources:Array(String)} "
-    "GROUP BY source_name, relation, scheme, container) "
-    "WINDOW s AS (PARTITION BY source_name) "
-    "ORDER BY source_name, unresolved DESC, unresolvable DESC, relation, scheme, container "
-    "LIMIT {groups:UInt32} BY source_name"
-)
-REPORT: Final = _REPORT.replace("/*held*/", _HELD)
-REPORT_HIDING: Final = _REPORT.replace("/*held*/", _HELD_UNHIDDEN)
+
+
+def _report(held: str) -> str:
+    """The report statement, a target counting as held where `held` is true.
+
+    A link counts unresolved when its scheme is not declared unresolvable and its target is
+    not held: a target held only in a mirror has no holder. The window totals count every
+    group of a source, those LIMIT BY leaves out too. The samples' parametric bound must be
+    a literal: the code's ceiling, never a caller's value. It keeps the first distinct
+    addresses the read meets, and `arraySlice` applies the setting to them sorted, so a
+    group with more than the ceiling lists any of its addresses and can list others on the
+    next read. No check time is read: the worker looks up again only the rows no namespace
+    holds, so a row's `checked_at` moves for a target missing everywhere and stays for one
+    held only outside the caller's reach."""
+    unresolved = f"state != 'unresolvable' AND NOT {held}"
+    return (
+        "SELECT source_name, relation, scheme, container, links, unresolved, unresolvable, "
+        "samples, sum(links) OVER s AS s_links, sum(unresolved) OVER s AS s_unresolved, "
+        "sum(unresolvable) OVER s AS s_unresolvable, count() OVER s AS s_groups FROM ("
+        "SELECT source_name, relation, scheme, container, count() AS links, "
+        "countIf(state = 'unresolvable') AS unresolvable, "
+        f"countIf({unresolved}) AS unresolved, arraySlice(arraySort(groupUniqArrayIf("
+        f"{int(UNRESOLVED_SAMPLES_CEILING)})(to_address, {unresolved})), 1, {{samples:UInt32}}) "
+        f"AS samples FROM {TABLE} FINAL WHERE {_NS} AND removed = 0 "
+        "AND source_name IN {sources:Array(String)} "
+        "GROUP BY source_name, relation, scheme, container) "
+        "WINDOW s AS (PARTITION BY source_name) "
+        "ORDER BY source_name, unresolved DESC, unresolvable DESC, relation, scheme, container "
+        "LIMIT {groups:UInt32} BY source_name"
+    )
 
 
 async def report(
@@ -391,10 +394,10 @@ async def report(
         "samples": samples,
         "groups": groups,
     }
-    statement = REPORT
+    held = _HELD
     if hidden or strict:
-        statement = REPORT_HIDING
+        held = _HELD_UNHIDDEN
         params |= {"hidden": sorted(hidden), "strict": strict}
-    sql = await _filled(statement, params, org, namespace)
+    sql = await _filled(_report(held), params, org, namespace)
     rows = await (ch or _default_client()).query_all(sql, params=params)
     return [dict(r) for r in rows]
