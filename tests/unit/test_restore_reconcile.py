@@ -2211,23 +2211,30 @@ def test_a_clickhouse_reconcile_names_the_erasures_the_worker_resumes_no_longer(
 ) -> None:
     """Of the erasures a ClickHouse restore left unended, the open list holds the two
     requested within the days the recovery worker resumes, one of them abandoned since
-    the point. The two requested before those days, one abandoned since the point and one
-    with no terminal state, are in the ledger's other list: each is printed, in the
-    list's order, under a line of their own that counts both and the abandoned one, to
-    request again. An applied run requeues the open list alone and counts it in its
+    the point. The three requested before those days, one abandoned since the point and
+    two with no terminal state, are in the ledger's other list: each is printed, in the
+    list's order, under a line of their own that counts the three and the abandoned one,
+    to request again. One of them is a namespace erasure whose reserved name is printed
+    as `-`. An applied run requeues the open list alone and counts it in its
     `open_erasures` step; the `list` step counts both lists, and the run exits 0."""
     from server.erasure.store import pg_ledger
 
     point = _now()
     _timed_steps(monkeypatch, ManualClock(t=100.0))
     session = json.dumps({"namespace": "a", "session_id": "s1"})
+    store = "crs-0123456789abcdef01234567"  # a reserved name
     user = {"id": "e2", "org": "org-a", "scope_type": "user_id", "scope_value": "u1"}
     namespace = {"id": "e3", "org": "org-b", "scope_type": "namespace", "scope_value": "a"}
     older = {"id": "e4", "org": "org-a", "scope_type": "session", "scope_value": session}
     unended = {"id": "e5", "org": "org-b", "scope_type": "user_id", "scope_value": "u2"}
+    reserved = {"id": "e6", "org": "org-a", "scope_type": "namespace", "scope_value": store}
     ledger_rows = {
         "open": [{**user, "abandoned_at": point}, {**namespace, "abandoned_at": None}],
-        "past recovery": [{**older, "abandoned_at": point}, {**unended, "abandoned_at": None}],
+        "past recovery": [
+            {**older, "abandoned_at": point},
+            {**unended, "abandoned_at": None},
+            {**reserved, "abandoned_at": None},
+        ],
     }
     asked: list[tuple[str, datetime]] = []
     requeued: list[str] = []
@@ -2252,22 +2259,69 @@ def test_a_clickhouse_reconcile_names_the_erasures_the_worker_resumes_no_longer(
     steps: list[cli_restore.StepTime] = []
     rc = asyncio.run(cli_restore.reconcile("clickhouse", point, apply=apply, ch=_CH(), steps=steps))
     assert rc == 0
+    out = capsys.readouterr().out
     assert (
         "  erasures still open: 2, 1 of them abandoned since the point, left to the recovery "
         "worker unless the restored ledger shows them ended\n"
-        "  erasures requested before the days the recovery worker resumes: 2, 1 of them "
+        "  erasures requested before the days the recovery worker resumes: 3, 1 of them "
         "abandoned since the point, each to request again\n"
         f"    erasure e4: org org-a, session {session}\n"
         "    erasure e5: org org-b, user_id u2\n"
+        "    erasure e6: org org-a, namespace -\n"
         "  redactions to run again: 1\n"
-    ) in capsys.readouterr().out
+    ) in out
+    assert store not in out
     assert asked == [("open", point), ("past recovery", point)]
     assert requeued == (["e2", "e3"] if apply else [])
     rows = {step.step: step.rows for step in steps}
-    # One completed erasure, the two open ones, the two named and one redaction.
-    assert rows["list"] == 6
+    # One completed erasure, the two open ones, the three named and one redaction.
+    assert rows["list"] == 7
     if apply:
         assert rows["open_erasures"] == 2
+
+
+@pytest.mark.parametrize("apply", [False, True])
+def test_an_erasure_both_lists_of_a_clickhouse_reconcile_answer_is_requeued_once_and_named(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], apply: bool
+) -> None:
+    """An erasure whose request crosses a bound between the two reads of a ClickHouse
+    reconcile is in the open list and in the ledger's other list. Each of the two lines
+    counts it, and it is named under the second. An applied run requeues it once and
+    counts it in its `open_erasures` step; a dry run requeues none, and the run exits 0."""
+    from server.erasure.store import pg_ledger
+
+    point = _now()
+    _timed_steps(monkeypatch, ManualClock(t=100.0))
+    user = {"id": "e2", "org": "org-a", "scope_type": "user_id", "scope_value": "u1"}
+    requeued: list[str] = []
+
+    async def both(since: datetime) -> list[dict[str, Any]]:
+        return [{**user, "abandoned_at": None}]
+
+    async def still_open(restored: str, since: datetime) -> list[dict[str, Any]]:
+        return await pg_ledger.still_open(since)
+
+    async def requeue(entry: Any, restored: str, at: datetime) -> None:
+        requeued.append(entry["id"])
+
+    monkeypatch.setattr(pg_ledger, "still_open", both)
+    monkeypatch.setattr(pg_ledger, "past_recovery", both)
+    monkeypatch.setattr(replay, "still_open", still_open)
+    monkeypatch.setattr(replay, "requeue", requeue)
+    steps: list[cli_restore.StepTime] = []
+    rc = asyncio.run(cli_restore.reconcile("clickhouse", point, apply=apply, ch=_CH(), steps=steps))
+    assert rc == 0
+    assert (
+        "  erasures still open: 1, 0 of them abandoned since the point, left to the recovery "
+        "worker unless the restored ledger shows them ended\n"
+        "  erasures requested before the days the recovery worker resumes: 1, 0 of them "
+        "abandoned since the point, each to request again\n"
+        "    erasure e2: org org-a, user_id u1\n"
+    ) in capsys.readouterr().out
+    assert requeued == (["e2"] if apply else [])
+    if apply:
+        (open_step,) = [step for step in steps if step.step == "open_erasures"]
+        assert open_step.rows == 1
 
 
 @pytest.mark.parametrize("apply", [False, True])
