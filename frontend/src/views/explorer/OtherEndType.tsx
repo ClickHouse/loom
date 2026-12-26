@@ -1,17 +1,8 @@
 import { useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Select } from "@clickhouse/click-ui/Select";
-import type { EntityTypeOption } from "../../api";
-import { NO_TYPES } from "./Facets";
 import { OpenStructure } from "./FollowRelation";
-import { useEntityTypes } from "./useEntityTypes";
-
-export const TYPES_UNREAD = "Could not read the entity types.";
-
-/** An option's words: "microservice, a kind of service", or the name of a top-level type. */
-export function typeOptionText(t: EntityTypeOption): string {
-  return t.parent_type ? `${t.name}, a kind of ${t.parent_type}` : t.name;
-}
+import { NO_TYPES, TYPES_UNREAD, typeOptionText, useEntityTypes } from "./useEntityTypes";
 
 /**
  * OtherEndType — the Inspector's "Other end's type" select over a node's typed facts: the
@@ -41,10 +32,11 @@ export function OtherEndType({
         }}
       >
         <Select.Item value="">Any type</Select.Item>
+        {/* A line, not an item: an item's value could be a type's name. */}
         {opened && read === null && error === null && (
-          <Select.Item value="loading" disabled>
+          <p role="status" className="px-3 py-1 text-text-muted">
             Loading types…
-          </Select.Item>
+          </p>
         )}
         {read?.types.map((t) => (
           <Select.Item key={t.name} value={t.name}>

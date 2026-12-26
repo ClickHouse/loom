@@ -14,7 +14,7 @@ from server.core.listed_names import quoted_name
 from server.core.tag_sql import TagFilter, exact_tag_filter, tag_where
 from server.memory.domain.fact_scope import same_repository_sql
 from server.memory.domain.record_kinds import private_where
-from server.memory.domain.search_types import SearchQuery
+from server.memory.domain.search_types import SearchQuery, TypeNames
 from server.memory.domain.temporal_sql import served_status_sql
 
 
@@ -58,6 +58,19 @@ def hard_tag_where(q: Any, params: dict[str, Any], alias: str = "e") -> list[str
         params["repo_tags"] = list(repo_tags)
     private_tag = getattr(q, "private_tag", getattr(q, "_private_tag", None))
     return where + private_where(private_tag, params, f"{dot}tags")
+
+
+def entity_type_where(
+    names: TypeNames | None, params: dict[str, Any], alias: str = "e"
+) -> list[str]:
+    """The predicate that keeps a leg's rows naming one of a typed search's entity names
+    (`SearchQuery.entity_names`), [] without a type. `params` gains the names it binds.
+    `alias=""` renders the bare column."""
+    if names is None:
+        return []
+    term, bound = names.term(f"{alias}.entities" if alias else "entities")
+    params |= bound
+    return [term]
 
 
 def agent_filter(agent: Any) -> str:
@@ -266,6 +279,7 @@ def _build_where(q: SearchQuery, *, ranked: bool = True) -> tuple[list[str], dic
     # always a hard gate, tags_soft or not.
     where += hard_tag_where(q, params)
     where += read_bounds(q, params)
+    where += entity_type_where(q.entity_names, params)
     if q.category and not q.category_soft:
         # Hard-filter to memory_keys linked to a category with this name;
         # subquery resolves name → id then joins through memory_categories.
