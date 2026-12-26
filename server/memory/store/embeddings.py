@@ -501,7 +501,8 @@ async def reemit_embedding_rows_for_keys(
     'high'); a key listed twice takes the last. A key in `of_content` re-emits only
     the rows of that content hash, so a copy never carries another version's text; the
     caller names only a real hash (`is_content_hash`), since a placeholder is shared by
-    every version written before hashes. Returns the rows re-emitted."""
+    every version written before hashes. Returns the rows re-emitted, with the newer ones a
+    tombstone retired."""
     ch = ch or _default_client()
     by_key: dict[IdentityKey, dict[str, Any]] = {k: dict(o) for k, o in items}
     keys = list(by_key)
@@ -525,8 +526,11 @@ async def reemit_embedding_rows_for_keys(
                 above.append(r)
         if out or above:
             out = await insert_embedding_rows(out, ch=ch) if out else []
-            await retire_copies_under_unembedded_heads([*out, *above], ch=ch, sequential=deletion)
-            written += len(out)
+            retired = await retire_copies_under_unembedded_heads(
+                [*out, *above], ch=ch, sequential=deletion
+            )
+            # A live copy retired at once is counted among `out`; a tombstone never is.
+            written += len(out) + (retired if deletion else 0)
     return written
 
 

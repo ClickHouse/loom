@@ -299,4 +299,8 @@ async def lift_after_insert(
     ]
     if lifted_vectors:
         await memory_repo.insert_embedding_rows(lifted_vectors, ch=ch)
+        # The same for a deletion of the row written again, before these were in.
+        await memory_repo.retire_copies_under_unembedded_heads(
+            lifted_vectors, ch=ch, sequential=True
+        )
     return lifted

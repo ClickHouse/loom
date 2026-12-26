@@ -1261,7 +1261,8 @@ async def test_a_deletion_reads_whose_a_vector_above_its_version_is(
     monkeypatch.setattr("server.memory.store.sql.read_your_writes_enabled", lambda: False)
     ch = _RMTCH()
     ch.emb.append({**_LIVE, "version": 50})
-    assert await deletion(ch, 30) == 0  # nothing under its version to retire
+    # Nothing under its version; `memory.clear` answers this count, the vector retired too.
+    assert await deletion(ch, 30) == (0 if deletion is _delete_by_mirror else 1 - left)
     assert len(ch.live_emb()) == left
     assert sequential == [True]
 

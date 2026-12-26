@@ -1358,7 +1358,7 @@ async def _insert_revision(
         version = int(memory_row["version"])
         writes.append(memory_repo.tombstone_vectors_of(existing, version=version, ch=ch))
     done = [None, *await asyncio.gather(*writes, return_exceptions=True)]
-    if emb_rows and not retire_vectors:
+    if emb_rows:
         # A deletion after the version row can have read the key's vectors before these.
         await memory_repo.retire_copies_under_unembedded_heads(emb_rows, ch=ch, sequential=True)
     return done

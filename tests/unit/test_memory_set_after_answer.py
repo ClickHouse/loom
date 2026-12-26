@@ -855,7 +855,10 @@ async def test_an_attestation_of_a_value_served_in_another_form_keeps_what_the_r
 @pytest.mark.asyncio
 @pytest.mark.copy_head_check
 async def test_a_row_deleted_while_its_document_is_written_leaves_none_live(monkeypatch) -> None:
-    """The delete lands after the insert's own read of the row and finds no document."""
+    """The delete lands after the insert's own read of the row and finds no document. Fails
+    also when the check needs `LOOM_CH_READ_YOUR_WRITES`: without it a head that is not
+    found says nothing."""
+    monkeypatch.setattr("server.memory.store.sql.read_your_writes_enabled", lambda: False)
     ch, calls = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
     insert = ch.insert
 

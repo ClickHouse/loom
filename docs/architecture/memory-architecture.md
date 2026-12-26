@@ -2524,10 +2524,16 @@ row is in. A vector row can hold a higher version: a verdict or a metadata chang
 it at a version drawn later, and a newer write brings its own. So a deletion that finds a
 live vector row above its version reads the key's head
 (`retire_copies_under_unembedded_heads` in `memory/store/embeddings.py`): under a deleted
-head it retires the row two versions above, under a live one it leaves it. A copy, and a
-write whose memory was deleted since its vector's insert read the head, make the same read
-after their own insert, and both sides read with sequential consistency, so whichever lands
-last retires the vector. A deletion that finds nothing above it reads no head.
+head, or a live one of `high` sensitivity, which has no vector, it retires the row two
+versions above, and under any other live one it leaves it. A copy makes the same read after
+its own insert, as do a `memory.set`, a `memory.bulk_set` entry and an update whose memory
+was deleted before their vector was in, so whichever lands last retires the vector. Both
+sides read with sequential consistency
+([what it covers](clickhouse.md#read-your-writes)); with `LOOM_CH_READ_YOUR_WRITES` off,
+the read by which a set finds its row deleted does not. A deletion that finds nothing above
+it reads no head. A restore and a move check nothing after their insert: a vector they land
+beside a deletion, and one of an expiry whose vector retirement failed and is sent again,
+stay until `orphan_vector_reconcile` retires them.
 `orphan_vector_reconcile` retires what a crash between two of these statements leaves, and
 the vectors of a summary deleted with its source, whose retirement makes no such read.
 

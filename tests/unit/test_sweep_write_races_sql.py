@@ -21,6 +21,7 @@ from server.memory import store as memory_repo
 from server.memory.api.models_bulk import MemoryBulkSetInput
 from server.memory.api.models_crud import (
     MemoryDeleteInput,
+    MemoryDeleteVersionInput,
     MemorySetInput,
     MemoryUpdateByIdInput,
 )
@@ -33,6 +34,7 @@ from server.memory.app import (
     set_commit,
     update,
     write,
+    write_fence,
 )
 from server.memory.app import handlers as hm
 from server.memory.store import blacklist as blacklist_repo
@@ -766,3 +768,39 @@ async def test_a_writes_own_vector_that_lands_after_the_sweeps_mirror_is_retired
     assert [v["memory_key"] for v in await _live_vectors(ch)] == (
         ["other"] if write_op == "memory.bulk_set" else []
     )
+
+
+@pytest.mark.copy_head_check
+@pytest.mark.usefixtures("no_blacklisted_values")
+async def test_a_lifted_writes_vector_that_lands_after_a_sweeps_mirror_is_retired(
+    ch: KeptCH,  # noqa: F811
+    world: _World,
+) -> None:
+    """Fails when a write moved above the tombstone of an older version leaves a live vector
+    of a row a sweep deleted between the two inserts of the move."""
+    drawn = time.time_ns() - 10 * S
+    await ch.insert("loom.memory", [_row("Mondays", drawn - S)])
+    old = MemoryDeleteVersionInput(**_ID, memory_key=_KEY, version=drawn - S)
+    await hm.handle_memory_delete_version(old)
+    written, vector = _row("Thursdays", drawn), _vector(drawn, "Thursdays")
+    await ch.insert("loom.memory", [written])
+    # That deletion retired the write's first vector too, so the sweep finds none.
+    retired = {"version": (await _head(ch)).version, "tombstoned_at": datetime(2026, 9, 12)}
+    await ch.insert("loom.memory_embeddings", [vector, {**vector, **retired}])
+    insert = ch.insert
+    swept: list[int] = []
+
+    async def sweep() -> None:
+        swept.append((await world.sweep(pattern="thursdays")).tombstoned)
+
+    sweeps = _once(sweep)
+
+    async def sweep_first(table: str, rows: Any, **kw: Any) -> Any:
+        if table == "loom.memory_embeddings":
+            await sweeps()
+        return await insert(table, rows, **kw)
+
+    world.monkeypatch.setattr(ch, "insert", sweep_first)
+    assert await write_fence.lift_after_insert("o", "n", [written], [vector], ch=ch)
+    assert swept == [1] and (await _head(ch)).tombstoned_at is not None
+    assert await _live_vectors(ch) == []
