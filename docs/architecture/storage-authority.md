@@ -3172,7 +3172,7 @@ Cloud and a single server; a replicated cluster sends every Loom process to one 
 reads of the facts of a head, `revision_heads` and `document_heads`, do not confirm it
 and answer such a head. A write of its source is refused with 409, one that names a
 revision (`expected_revision`) answers `conflict`, and a delete of it, alone or in a
-list, answers the same and deletes and records nothing, until
+list, answers the same and deletes and records nothing, but for one case below, until
 `loom reconcile --restored clickhouse --point <time> --apply` publishes the head again
 ([restoring one store](../operations/backup-and-recovery.md#restoring-one-store)). The
 409 of a text write (`knowledge.add`, `knowledge.upsert`, `knowledge.bulk_add`, a
@@ -3185,7 +3185,11 @@ after it; a list delete, and a single delete of a source with no live row served
 it where the same two reads around a read of the document find the head, and the 409 of
 a moved head where a write committed while the delete read; a single delete of an older
 live row is refused at the commit of its tombstone and answers the same 409 with the
-reason, or that of a moved head, by the same reads. Another writer of the source (the
+reason, or that of a moved head, by the same reads. The one case: a `knowledge.delete`
+at an address that holds a served document under each name
+([labels](labels.md#one-current-version-per-key)) deletes and records the one it is
+served, and answers that 409 when the commit refuses the tombstone of the other, which
+stays live, and a read of the address serves it next. Another writer of the source (the
 row of a metadata edit, an ingest's publish, a source worker's batch, a move, a restore)
 is refused at its commit with the 409 of a moved head: there a 409 that repeats after a
 fresh read of the source is a head not yet published, and the caller does not retry it.

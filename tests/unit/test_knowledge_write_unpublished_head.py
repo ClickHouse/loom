@@ -160,6 +160,15 @@ def _replaced_after_its_first_read(store: _Kept, monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(documents_repo, "head_versions", replaced_after_the_first)
 
 
+def _head_reads_fail(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every read of the heads' versions fails from here on."""
+
+    async def fails(org: str, namespace: str, uris: Any) -> dict[str, int]:
+        raise RuntimeError("made-up")
+
+    monkeypatch.setattr(documents_repo, "head_versions", fails)
+
+
 def _refusal(run: Coroutine[Any, Any, Any]) -> HeadMoved:
     with pytest.raises(HeadMoved) as refused:
         asyncio.run(run)
@@ -419,17 +428,30 @@ def test_a_head_read_that_fails_raises_out_of_the_call_and_nothing_is_stored(
     """Fails when a write or a delete goes on, or answers, after its read of the head's
     version failed: a write reads it first, a delete to choose its refusal."""
     store.kept[ONE] = HEAD
-
-    async def fails(org: str, namespace: str, uris: Any) -> dict[str, int]:
-        raise RuntimeError("made-up")
-
-    monkeypatch.setattr(documents_repo, "head_versions", fails)
+    _head_reads_fail(monkeypatch)
     before, commits = store.counts(), store.commits
     with pytest.raises(RuntimeError, match="made-up"):
         asyncio.run(call())
     assert store.counts() == before and store.commits == commits
     assert store.documents == {}
     assert store.retired == set() and records == []
+
+
+def test_a_head_read_that_fails_after_a_refused_tombstone_leaves_no_removal_record(
+    store: _Kept, monkeypatch: pytest.MonkeyPatch, records: list[dict[str, Any]]
+) -> None:
+    """Fails when a single delete whose tombstone the commit refused keeps the record of
+    its removal while it reads the head's version to choose its refusal: that read runs
+    inside the removal, which writes on its way out the record a failed read left."""
+    _leaves_out_a_head(store, older=True)
+    _head_reads_fail(monkeypatch)
+    served, commits = store.documents[ONE], store.commits
+    with pytest.raises(RuntimeError, match="made-up"):
+        asyncio.run(_delete())
+    assert store.commits == commits + 1  # the tombstone's, refused
+    assert store.documents == {ONE: served}
+    assert store.retired == set() and store.own_retirements == []
+    assert records == []
 
 
 def test_a_guarded_write_under_a_label_scope_names_the_row_the_scope_admits(store: _Kept) -> None:

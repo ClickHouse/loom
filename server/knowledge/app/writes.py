@@ -2864,16 +2864,16 @@ async def handle_knowledge_delete(
     caller is served there is judged first, as the delete of it (`_judge_removed`), so a
     protected one refuses the call, and one left once the served one is deleted fails it,
     since reads would serve it next: a hold placed since the check (423), holds that cannot
-    be read (503), a head that moved (409). With none served it removes the ones it is not
-    served, a hold on one of those keeping it, and then runs as for a missing document: the
-    namespace's orphan chunks at the address go, unless a hidden document there holds them.
-    A failure removing a document the caller is not served is logged and leaves it
-    (`_remove_hidden`), so no answer tells it from none. The namespace's legal holds cover
-    the address under both names. They are checked before the claim on the address and the
-    namespace's own head, read through the request's label scope, so a head the caller is
-    not served reads as none and no refusal says more of it than of none; a served document
-    under the shadow, deleted or removed with the one deleted, is checked again under the
-    claim on its own source tags.
+    be read (503), a head that moved, or one ClickHouse does not hold (409). With none
+    served it removes the ones it is not served, a hold on one of those keeping it, and then
+    runs as for a missing document: the namespace's orphan chunks at the address go, unless
+    a hidden document there holds them. A failure removing a document the caller is not
+    served is logged and leaves it (`_remove_hidden`), so no answer tells it from none. The
+    namespace's legal holds cover the address under both names. They are checked before the
+    claim on the address and the namespace's own head, read through the request's label
+    scope, so a head the caller is not served reads as none and no refusal says more of it
+    than of none; a served document under the shadow, deleted or removed with the one
+    deleted, is checked again under the claim on its own source tags.
     """
     require_live_card_writer(input.source_uri, writer_actor())
     org, uri = input.org, input.source_uri
