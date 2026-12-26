@@ -507,8 +507,8 @@ async def test_a_hidden_pinned_peer_is_no_peer(
         await ch.execute(
             "INSERT INTO loom.memory (memory_id, org, namespace, agent, user_id, session_id,"
             " memory_key, memory_type, value, version, pinned, label_set_id, input_namespaces)"
-            " VALUES ({id:UUID}, {org:String}, {ns:String}, 'bot', {user:String}, '-', {key:String},"
-            " 'semantic', 'deploys run on fridays', 1, 1, {set_id:UInt64},"
+            " VALUES ({id:UUID}, {org:String}, {ns:String}, 'bot', {user:String}, '-',"
+            " {key:String}, 'semantic', 'deploys run on fridays', 1, 1, {set_id:UInt64},"
             " {entries:Array(String)})",
             seed,
         )
