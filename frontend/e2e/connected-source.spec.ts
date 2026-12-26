@@ -531,6 +531,24 @@ for (const width of [1400, 375]) {
   test.describe(`${width} px connected source`, () => {
     test.use({ viewport: { width, height: 900 }, hasTouch: width === 375 });
 
+    test("Manage connection focuses the settings link and Escape returns to the row", async ({ page }) => {
+      const state = await installConnectedSource(page);
+      state.added = true;
+      state.complete = true;
+      await page.goto(`/documents?collection=${DESTINATION}`);
+      await page.getByRole("button", { name: "Sources (1)", exact: true }).click();
+      // Opening the panel returns focus to the toggle before it announces the destination.
+      await expect(page.locator("#loom-nav-status")).toHaveText("Document sources");
+      const actions = page.getByRole("button", { name: "Actions for selected-reading", exact: true });
+      const manage = page.getByRole("menuitem", { name: "Manage connection", exact: true });
+      await actions.press("Enter");
+      await manage.press("Enter");
+      await expect(page.getByRole("link", { name: /Manage your connection/ })).toBeFocused();
+      await actions.press("Enter");
+      await manage.press("Escape");
+      await expect(actions).toBeFocused();
+    });
+
     test("an ordinary writer checks selected content, preserves a refused draft and adds to the chosen collection", async ({
       page,
     }, testInfo) => {

@@ -471,13 +471,19 @@ describe("SourcesList", () => {
     expect(screen.queryByText(/Join the repository/)).not.toBeInTheDocument();
   });
 
-  it("moves the focus to the connection note each time Manage connection is picked", async () => {
+  it("moves the focus to the connection note each time Manage connection is picked", async ({ onTestFinished }) => {
     writer();
     sources.listKnowledgeSources.mockResolvedValue({
       enabled: true,
       sources: [{ ...connectedSource("own-pages", "alice"), kind: "notion" }],
     });
     render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} connectedManageable />);
+    // A frame can run before the closing menu returns focus to its trigger.
+    const frame = vi.spyOn(window, "requestAnimationFrame").mockImplementation((next) => {
+      queueMicrotask(() => next(performance.now()));
+      return 1;
+    });
+    onTestFinished(() => frame.mockRestore());
     for (let pick = 0; pick < 2; pick++) {
       await userEvent.click(await screen.findByRole("button", { name: "Actions for own-pages" }));
       const menu = await screen.findByRole("menu", { name: "Actions for own-pages" });
