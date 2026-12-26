@@ -862,7 +862,6 @@ def test_a_pass_whose_owed_step_waits_still_fails_its_tier_with_the_backlog_kind
     """The re-chunk's wait records nothing of its own: the reconciliation's retry of the
     owed step that finds the scan record full still fails the ingest tier, and the record
     reads as `dependents_backlog`."""
-    from datetime import UTC, datetime
     from unittest.mock import AsyncMock
 
     from server.code.app.index import ingest_pass as w
@@ -904,8 +903,7 @@ def test_a_pass_whose_owed_step_waits_still_fails_its_tier_with_the_backlog_kind
     heal.assert_not_called()
     error = result.tier_outcomes[("o", "n", "ingest")]
     assert error == "reconcile: ScanQueueFull"
-    at = datetime(2026, 9, 8, 10, tzinfo=UTC)
-    assert tier_health.failed(None, "ingest", error, at).kind == "dependents_backlog"
+    assert tier_health.classify(error) == "dependents_backlog"
 
 
 def test_an_edge_move_heals_chunk_edge_and_guard_and_a_parse_move_heals_everything() -> None:

@@ -646,17 +646,20 @@ each changed module. This can revisit an importer after a body-only edit. It can
 find an import that never resolved to a file.
 
 `server/code/app/index/dependent_pages.py` looks up the paths of live edges for up to 1,000
-targets at a time. A file that calls a target thousands of times takes one place on the
-page. When the closure pass fills its site limit, the same walk checks the remaining
-declined sites for the names it considered. The commit makes up to eight lookups on 5,000
-paths, with one path of lookahead per lookup. Each read has limits of 10 seconds, 2 million
-rows, 256 MiB each for input and memory, and 16 MiB for the result. A read past its row,
-input or memory limit reads each half of its targets instead, down to reads of one target: a
-batch whose rows pass the limit k times over takes at most about 20k reads, two for each
-refused read in at most ten halvings. A target whose read alone passes the limit stays a
-saved lookup in `dependents_scans`, which the drain reads again in turn, so graph answers
-stay lower bounds until its read fits. A read past its time limit fails the step and leaves
-the work owed.
+targets at a time. The ambiguous targets, every definition of a name the commit adds that
+has more than one, come from the live name table, which a compiler tier keeps writing. A
+batch of them also ends at a target whose hash is a multiple of 512, so a definition added
+or removed changes its own batch, and the next only while batches end at 1,000 targets. A
+file that calls a target thousands of times takes one place on the page. When the closure
+pass fills its site limit, the same walk checks the remaining declined sites for the names
+it considered. The commit makes up to eight lookups on 5,000 paths, with one path of
+lookahead per lookup. Each read has limits of 10 seconds, 2 million rows, 256 MiB each for
+input and memory, and 16 MiB for the result. A read past its row, input or memory limit
+reads each half of its targets instead, down to reads of one target: a batch whose rows pass
+the limit k times over takes at most about 20k reads, two for each refused read in at most
+ten halvings. A target whose read alone passes the limit stays a saved lookup in
+`dependents_scans`, which the drain reads again in turn, so graph answers stay lower bounds
+until its read fits. A read past its time limit fails the step and leaves the work owed.
 
 `server/code/app/index/dependents.py` re-extracts the affected files' edges at the same
 commit, up to `LOOM_CODE_INGEST_DEPENDENTS_MAX_FILES`. The overflow waits in
@@ -686,17 +689,18 @@ first batch fits, the commit waits for the drain to free room, which is why the 
 leg of its own: inside the walk, which the next pass starts at the entry the last one was
 cut in, one entry's drain could take the rest of every pass. The record names the step by
 the revision it runs at and the files it covers, and lists the batches the step has saved
-and how many it listed. A retry lists the step's batches again, from rows a drain can
-rewrite and through reads a deadline or a ceiling cuts, so a batch can come back with other
-targets or in another place. After a drain, the retry skips each batch it saved wherever it
-now falls and saves the others while they fit, a changed batch as a new one, and the record
-keeps only the batches still listed. A step that completes clears the list, and a retry of
-another step starts at its first batch. The extractor re-chunk waits while a step is owed,
-since it would rewrite the symbols and name table the retry reads its batches from, and
-`code.index_status` says it is paused, with how many of the step's batches are saved.
-`code.index_status` warns while repairs remain. The value of `dependents_scans` counts
-pending lookups and retry batches. Its `since` records when the backlog began in Unix
-seconds.
+and how many it listed. A retry lists the step's batches again, from rows a drain or a
+compiler tier can rewrite and through reads a deadline or a ceiling cuts, so a batch can
+come back with other targets or in another place. After a drain, the retry skips each batch
+it saved wherever it now falls and saves the others while they fit, a changed batch as a new
+one, and the checkpoint keeps only the batches still listed. A step that completes by saving
+its last batches clears the list. One whose retry reads every batch leaves the record as it
+was, and settling its last owed path clears the list then. A retry of another step starts at
+its first batch. The extractor re-chunk waits while a step is owed, since it would rewrite
+the symbols and name table the retry reads its batches from, and `code.index_status` says it
+is paused, with how many of the step's batches are saved. `code.index_status` warns while
+repairs remain. The value of `dependents_scans` counts pending lookups and retry batches.
+Its `since` records when the backlog began in Unix seconds.
 
 A graph read checks the counts in `dependents_owed`, `dependents_pending` and
 `dependents_scans` together. Any outstanding work makes caller and callee lists

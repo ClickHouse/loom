@@ -209,8 +209,10 @@ in ClickHouse as before.
    lookups, which never equals N's name, so each build starts a step the other checkpointed
    at its first lookup, repeating lookups and skipping none. N-1's extractor re-chunk does
    not wait while a step is owed, so until the rollout completes a lookup whose targets its
-   writes change is saved again. N's `code.index_status` says that its re-chunk is paused
-   and counts the saved lookups only from a checkpoint N wrote; N-1's says neither.
+   writes change is saved again. N cuts a step's ambiguous targets into other batches than
+   N-1 does, and a cursor either build saves is drained by the other as it is. N's
+   `code.index_status` says that its re-chunk is paused and counts the saved lookups only
+   from a checkpoint N wrote for the owed step; N-1's says neither.
    A worker state key of an org whose name holds `/` or `%` is new in N, which writes it
    at once and takes none of N-1's keys as that org's: rule 655 states what restarts.
 5. **Signing keys:** rotate with `--activate-in` of at least twice the slowest keyring

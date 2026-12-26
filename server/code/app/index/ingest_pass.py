@@ -845,11 +845,11 @@ async def _settle_retired_dependents(
     keep: Any,
     after: str,
 ) -> bool:
-    """The dependents step of the retirement scan; False when it failed and the scan
-    stops for this pass. A held model call stops it: the owed record stays in storage,
-    `keep` saves `after`, the position of the page the scan was on, and the hold is
-    raised so the repository waits. Any other failure, including the read of the
-    current symbol keys, is recorded here in `result.errors`, leaves the record in
+    """The dependents step of the retirement scan; False when it failed and the scan stops
+    for this pass. A held model call stops it: the owed record stays in storage, `keep`
+    saves `after`, the position of the page the scan was on, and the hold is raised so the
+    repository waits. Any other failure, including the read of the current symbol keys, is
+    recorded here in `result.errors` and as the ingest tier's failure, leaves the record in
     storage for the next pass, and saves `after` as a hold does."""
     try:
         await _retry_owed(repo, cfg, head, owed, result, budget)
@@ -860,6 +860,7 @@ async def _settle_retired_dependents(
         result.errors.append(
             f"{cfg.label}: retire: dependents: {type(e).__name__}: {caller_text(e)}"
         )
+        result.tier_failed(cfg, "ingest", f"retire: dependents: {caller_text(e)}")
         logger.warning("code_ingest: retirement dependents failed for %s: %s", cfg.label, e)
         await keep(after)
         return False
@@ -1535,10 +1536,7 @@ async def _maybe_rechunk(
         if action != "heal":
             return  # converged
         if owed_in(prev):
-            # A dependents step waits for room in its record. Each retry lists its lookups
-            # from these rows again, so the re-chunk waits as the reconcile's heal does:
-            # rewriting them would change the lookups under the step's checkpoint.
-            return
+            return  # an owed step lists its lookups from the rows a heal rewrites
         # Only the files whose language family's modules moved
         langs = _heal_languages(detail, recorded_langs, current_langs)
         hashes = await repo.live_file_hashes(cfg.org, cfg.namespace)

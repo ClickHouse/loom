@@ -46,7 +46,6 @@ import hashlib
 import json
 import logging
 import time
-from collections.abc import Collection
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -59,17 +58,19 @@ from server.code.domain.extract.edges_treesitter import (
     candidates_for_call,
 )
 from server.code.domain.extract.lang_typescript import IMPORT_EXTS
+from server.code.domain.index.compiler_tiers import state_value
 from server.code.domain.index.state import (
     DEPENDENTS_OWED_KEY,
     DEPENDENTS_PENDING_KEY,
     DEPENDENTS_SCANS_KEY,
+    IndexState,
 )
 from server.code.store.index import CodeRepo, build_row
 from server.core import leases
 from server.core.ch import own_write_reads
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable, Mapping
+    from collections.abc import AsyncIterator, Callable, Collection, Mapping
 
     from server.code.app.index.denylist import Denylist
 
@@ -273,6 +274,15 @@ def _earliest(scans: list[Scan]) -> list[Scan]:
     return list(kept.values())
 
 
+def _step_name(head: str, touched: Collection[str]) -> str:
+    """A dependents step as its checkpoint names it: the revision it runs at and the paths
+    it covers."""
+    digest = hashlib.sha256(head.encode())
+    for path in sorted(touched):
+        digest.update(b"\0" + path.encode())
+    return digest.hexdigest()
+
+
 def _lookup_id(scan: Scan) -> str:
     """A lookup as a step's checkpoint lists it: 128 bits of its kind and targets."""
     return hashlib.sha256(json.dumps((scan.kind, scan.keys)).encode()).hexdigest()[:32]
@@ -299,10 +309,7 @@ def _admit_scans(
     place in the list. A retry skips each lookup the step saved before, wherever it now
     falls, and saves a changed one as new; the checkpoint keeps only the lookups still
     listed. Another step starts at its first lookup."""
-    digest = hashlib.sha256(head.encode())
-    for path in sorted(touched):
-        digest.update(b"\0" + path.encode())
-    step = digest.hexdigest()
+    step = _step_name(head, touched)
     resume = detail["resume"]
     listed = [_lookup_id(page.scan) for page in pages]
     saved = set(resume[1]).intersection(listed) if resume and resume[0] == step else set()
@@ -397,18 +404,27 @@ def owed_in(state: Mapping[str, Any]) -> dict[str, Any]:
     return dict(_owed_detail(state).get("paths") or {})
 
 
-def checkpoint_progress(state: Mapping[str, Any]) -> tuple[int, int] | None:
-    """How far the step that last checkpointed the scan record has got, from the namespace's
-    state rows (`all_state`): the lookups it saved and those it listed. None without a
-    checkpoint, or for one an earlier build wrote, which counts neither."""
+def checkpoint_progress(state: IndexState) -> tuple[int, int] | None:
+    """How far the owed step has got, from the namespace's state rows (`all_state`): the
+    lookups its checkpoint saved and those it listed. A retry runs the step at the record's
+    revision, or at the indexed head for a record without one. None when the scan record
+    holds no checkpoint of that step: none, another step's, or an earlier build's."""
+    resume = _checkpoint(state)
+    owed = owed_in(state)
+    head = owed_revision(state) or state_value(state, "git_head")
+    if not (resume and owed and resume[0] == _step_name(head, owed)):
+        return None
+    return len(resume[1]), int(resume[2])
+
+
+def _checkpoint(state: Mapping[str, Any]) -> list[Any] | None:
+    """The scan record's checkpoint as this build writes it (`_admit_scans`), or None."""
     row = state.get(DEPENDENTS_SCANS_KEY) or {}
     try:
         resume = json.loads(str(row.get("detail") or "{}")).get("resume")
     except ValueError:
         return None
-    if not (isinstance(resume, list) and len(resume) == 3):
-        return None
-    return len(resume[1]), int(resume[2])
+    return resume if isinstance(resume, list) and len(resume) == 3 else None
 
 
 def owed_revision(state: Mapping[str, Any]) -> str:
@@ -434,13 +450,21 @@ async def owe(repo: Any, org: str, ns: str, owed: Mapping[str, Any], *, sha: str
 
 async def settle_owed(repo: Any, org: str, ns: str, resolved: Mapping[str, Any]) -> None:
     """Drop from the record the paths whose dependents step has run over `resolved`. A
-    path the row owes under another record stays for the reconcile that wrote it."""
-    await _rewrite_owed(
+    path the row owes under another record stays for the reconcile that wrote it. Once no
+    path is owed, a checkpoint the scan record still holds is cleared: a retry that reads
+    every lookup completes without rewriting the record, and a later step at the same
+    revision over the same paths must read all its lookups."""
+    record, state = await _rewrite_owed(
         repo,
         org,
         ns,
         lambda record: {p: keys for p, keys in record.items() if resolved.get(p) != keys},
     )
+    if not record and _checkpoint(state):
+        async with _record_claim(org, ns, PENDING_KEY):
+            _paths, detail = await read_pending(repo, org, ns)
+            if detail["resume"]:
+                await _write_scans(repo, org, ns, detail["scans"], detail["since"], None)
 
 
 @asynccontextmanager
@@ -461,7 +485,8 @@ async def _rewrite_owed(
     change: Callable[[dict[str, Any]], dict[str, Any]],
     *,
     sha: str = "",
-) -> None:
+) -> tuple[dict[str, Any], Mapping[str, Any]]:
+    """Rewrite the record; returns it and the state rows it was read from."""
     async with _record_claim(org, ns, OWED_KEY):
         with own_write_reads():  # the previous holder's row may sit on another replica
             state = await repo.all_state(org, ns)
@@ -472,6 +497,7 @@ async def _rewrite_owed(
         if revision:
             detail["sha"] = revision
         await repo.rewrite_state(org, ns, OWED_KEY, str(len(record)), detail=json.dumps(detail))
+    return record, state
 
 
 async def enqueue_pending(
