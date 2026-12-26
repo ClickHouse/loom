@@ -24360,3 +24360,132 @@ async def test_a_content_move_target_holding_another_orgs_ids_is_refused(
             await content_placement.check_target_shard(target, entry)
     with pytest.raises(ShardRefused, match="dedicated to another org"):
         await content_placement.check_target_shard(content_shards.dedicated, entry)
+
+
+# -- the content shards' keys --------------------------------------------------------------
+# Rows on a content shard are sealed under document keys wrapped by their namespace's source
+# keys, and bound to their (org_id, ns_id): another org's keys open none of them.
+
+_SEAL_DOC = bytes(range(16))
+_SEAL_VERSION = 1_700_000_000_000_000_000
+
+
+async def _content_seal_rows(
+    client: Any, entry: Any, version: int, key_no: int, wrapped: bytes, enc: str
+) -> None:
+    """A version's head and its one segment in `entry`'s namespace, as its writer stores
+    them: the document key `wrapped` under the source key numbered `key_no`, the segment
+    sealed as `enc`."""
+    ids = {
+        "org_id": entry.org_id,
+        "ns_id": entry.ns_id,
+        "doc_key": _SEAL_DOC,
+        "content_version": version,
+        "org": entry.org,
+        "namespace": entry.namespace,
+    }
+    head = {
+        **ids,
+        "head_version": 1,
+        "state": "live",
+        "writer_bucket": 0,
+        "source_uri": "doc://board",
+        "access_group": bytes(16),
+        "wrapped_key": wrapped,
+        "key_no": key_no,
+    }
+    await client.insert("heads", [head])
+    await client.insert("segments", [{**ids, "chunk": 0, "enc": enc}])
+
+
+def _content_sealed(entry: Any, key: Any) -> tuple[Any, bytes, str]:
+    """A document key for `entry`'s namespace, drawn as its writer draws one: the key, the
+    key wrapped under the source key `key`, and a segment sealed under it at its own place."""
+    from server.knowledge.domain import content_seal as cs
+
+    wrap_key, _ = cs.subkeys(key)
+    document = cs.new_document_key()
+    at = cs.place("segments", "enc", entry.org_id, entry.ns_id, _SEAL_DOC, _SEAL_VERSION, 0)
+    enc = cs.seal("the board approved the merger", document, at)
+    return document, cs.wrap(wrap_key, document), enc
+
+
+async def _content_opened(client: Any, entry: Any) -> list[Any]:
+    """Each version of `entry`'s namespace opened as a reader opens it: its source key read
+    by the number its head names, its document key unwrapped, its segment opened at its own
+    place; the `SealBroken` raised in place of a version that does not open."""
+    from server.core import pg
+    from server.knowledge.domain import content_seal as cs
+    from server.knowledge.store import source_keys
+
+    rows = await client.query_all(
+        "SELECT hex(h.wrapped_key) AS wrapped, h.key_no AS key_no, s.enc AS enc, "
+        "h.content_version AS version FROM heads AS h INNER JOIN segments AS s "
+        "ON s.org_id = h.org_id AND s.ns_id = h.ns_id AND s.doc_key = h.doc_key "
+        "AND s.content_version = h.content_version "
+        "WHERE h.org_id = {org_id:UInt64} AND h.ns_id = {ns_id:UInt64} ORDER BY version",
+        {"org_id": entry.org_id, "ns_id": entry.ns_id},
+    )
+    async with pg.transaction() as conn:
+        keys = await source_keys.read_keys(
+            conn, entry.org, [(entry.namespace, cs.DIRECT, int(r["key_no"])) for r in rows]
+        )
+    out: list[Any] = []
+    for r in rows:
+        version = int(r["version"])
+        at = cs.place("segments", "enc", entry.org_id, entry.ns_id, _SEAL_DOC, version, 0)
+        wrap_key, _ = cs.subkeys(keys[(entry.namespace, cs.DIRECT, int(r["key_no"]))])
+        try:
+            document = cs.unwrap(wrap_key, bytes.fromhex(r["wrapped"]))
+            out.append(cs.unseal(r["enc"], document, at))
+        except cs.SealBroken as e:
+            out.append(e)
+    return out
+
+
+async def test_a_content_row_of_one_org_opens_under_no_other_orgs_keys(
+    content_shards: _content_shards.Shards | None,
+) -> None:
+    """Two orgs with the same text on one pooled shard: a row of org A copied into org B's
+    namespace does not open under org B's keys, and org B's key statement returns no key of
+    org A."""
+    if content_shards is None:
+        return
+    from server.core import content_directory, pg
+    from server.knowledge.domain import content_seal as cs
+    from server.knowledge.store import source_keys
+
+    a, b = unique_org("leak-seal-a"), unique_org("leak-seal-b")
+    shard = content_shards.pooled[0]
+    entries = {org: await _content_place(org, "team", shard) for org in (a, b)}
+    await _content_place(a, "private", shard)
+    made = {}
+    for org, names in ((a, ("team", "private")), (b, ("team",))):
+        async with pg.transaction() as conn:
+            made[org] = await source_keys.writer_keys(conn, org, [(n, cs.DIRECT) for n in names])
+    client = await content_directory.client(shard)
+    sealed = {}
+    for org in (a, b):
+        key_no, key = made[org][("team", cs.DIRECT)]
+        assert key_no == 1
+        sealed[org] = _content_sealed(entries[org], key)
+        _, wrapped, enc = sealed[org]
+        await _content_seal_rows(client, entries[org], _SEAL_VERSION, key_no, wrapped, enc)
+    assert made[a][("team", cs.DIRECT)][1] != made[b][("team", cs.DIRECT)][1]
+    # Org A's version, as stored, written into org B's namespace as its next version.
+    ea, eb = entries[a], entries[b]
+    _, wrapped, enc = sealed[a]
+    await _content_seal_rows(client, eb, _SEAL_VERSION + 1, 1, wrapped, enc)
+    assert await _content_opened(client, ea) == ["the board approved the merger"]
+    own, copied = await _content_opened(client, eb)
+    assert own == "the board approved the merger" and isinstance(copied, cs.SealBroken)
+    # Even org A's document key opens its text nowhere but at A's own place.
+    document, _, enc = sealed[a]
+    at = cs.place("segments", "enc", eb.org_id, eb.ns_id, _SEAL_DOC, _SEAL_VERSION, 0)
+    with pytest.raises(cs.SealBroken):
+        cs.unseal(enc, document, at)
+    async with pg.transaction() as conn:
+        theirs = await source_keys.read_keys(
+            conn, b, [("private", cs.DIRECT, 1), ("team", cs.DIRECT, 1)]
+        )
+    assert theirs == {("team", cs.DIRECT, 1): made[b][("team", cs.DIRECT)][1]}

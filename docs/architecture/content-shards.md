@@ -168,6 +168,30 @@ which the driver would otherwise send in their place. So every statement and ins
 through it carries them, and none can be sent without them
 (`tests/unit/test_content_statement_settings.py`).
 
+## Sealing
+
+A shard holds a document's text sealed: `segments.enc`, the head's metadata `enc`, the
+parses, the text and participant columns of `discussion_turns`, and the facet values and
+anchors that carry text (`server/knowledge/domain/content_seal.py`). Each sealed value is
+AES-256-GCM over compressed JSON under the version's document key, with associated data
+naming its table and column, `(org_id, ns_id, doc_key, content_version)` and the rest of its
+row's key (a segment's chunk, a facet item's field and value, a turn's revision), each part
+prefixed by its length, so a value copied to another column, row, namespace or org does not
+open. The head stores the document key wrapped by AES key wrap under its source key's wrap
+subkey, 40 bytes, with the source key's `key_no`; the source keys are in Postgres ([storage
+authority](storage-authority.md#content-shard-keys)).
+
+A reader reads the source keys its heads name by number in one statement, unwraps each
+document key it needs and opens the rows, holding the keys for that request alone. A number
+the statement does not return was erased: its rows answer as missing. A key wrap or a tag
+that does not check is an internal error, logged without key or content.
+
+The vectors of record, their codes and the centres are plaintext, since ClickHouse computes
+their distances in the search statement; the erasure passes remove them as they remove
+postings. `discussion_turns.speaker_keys` holds HMAC-SHA-256 values under the org's speaker
+key, so a speaker erasure finds its turns with `hasAny`, and the same person in another org
+matches nothing.
+
 ## Registries
 
 The shard tables are named `content.<table>` in the registries:

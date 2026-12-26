@@ -431,7 +431,11 @@ async def test_a_finish_whose_row_no_longer_retires_its_generation_deletes_nothi
     async def key_page(r: Retirement) -> tuple[Cost, None]:
         return Cost(), None
 
+    async def table_page(r: Retirement) -> key_retirement.TablePage:
+        return key_retirement.TablePage(Cost())
+
     monkeypatch.setattr(key_retirement, "key_page", key_page)
+    monkeypatch.setattr(key_retirement, "table_page", table_page)
     monkeypatch.setattr(content_key_retire, "_resume_at", 0.0)
     outcome = Counter[str]()
     await content_key_retire._step(Retirement("o", 1, 0, None, None, None), outcome, set())
@@ -513,6 +517,9 @@ class _Store:
         self.row_waits -= 1
         raise key_retirement.LockWaited("a lock wait past 1s")
 
+    async def table_page(self, r: Retirement) -> key_retirement.TablePage:
+        return key_retirement.TablePage(Cost())
+
     async def finish(self, r: Retirement) -> bool:
         del self.claimed[r.org]
         self.calls.append(f"finish {r.org}")
@@ -535,6 +542,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
     ):
         monkeypatch.setattr(key_retirement, name, getattr(s, name))
     monkeypatch.setattr(key_retirement, "rewrap_held", s.rewrap_held)
+    monkeypatch.setattr(key_retirement, "table_page", s.table_page)
     monkeypatch.setattr(key_retirement, "finish", s.finish)
     monkeypatch.setattr(org_registry, "takes_work", lambda org, refused: org not in refused)
     monkeypatch.setattr(content_key_retire, "_resume_at", 0.0)

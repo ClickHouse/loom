@@ -5055,6 +5055,15 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "hold it, its placement state and generation; no content."
     ),
     "loom.content_orgs": "an org's name and the numeric id its content shard rows lead with.",
+    "loom.content_source_keys": (
+        "wrapped key material: the keys of a content namespace's sources, which its shard "
+        "rows are sealed under, stored wrapped under the org's wrap key; no content; an "
+        "address whose keys were deleted keeps its last row keyless as its count."
+    ),
+    "loom.content_speaker_keys": (
+        "wrapped key material: the org's speaker key, which keys the HMACs of the speaker "
+        "keys on its content shards, stored wrapped under the org's wrap key; no content."
+    ),
     "loom.content_shards": (
         "a content shard's kind, warehouse, database, state and target size, and for a "
         "dedicated shard its one org's name; no content."

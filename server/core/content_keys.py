@@ -13,7 +13,10 @@ erasure deleted.
 A writer holds the content key lock of each org it inserts keys of, shared, so a
 retirement's claim, which takes it alone, waits out every insert under the wrap it retires
 (`server/erasure/store/key_retirement.py`). A transaction that deletes keys marks their org
-owed a retirement, last (`mark_deleted`).
+owed a retirement, last (`mark_deleted`). The other tables of keys Postgres wraps under an
+org's wrap key, the content shards' source keys and the org's speaker key
+(`make_speaker_key`), are made under the same lock (`lock_for_keys`) and re-wrapped by the
+same retirement (`RETIRED_KEY_TABLES`).
 
 A boot that finds no mark in `loom.content_seal` seals the rows an earlier build,
 `loom authority migrate`, migration 137's journal copies or the boot's copy of the shared
@@ -28,6 +31,7 @@ import logging
 import math
 import time
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from server.core import pg
@@ -68,6 +72,23 @@ INSERT INTO loom.content_key_wraps (org, generation, key)
 SELECT org, 1, gen_random_bytes(32) FROM new
 """
 
+
+def newest_wrap_sql(org_sql: str) -> str:
+    """The generation and key of the newest wrap of org `org_sql`, a sub-select to join
+    laterally: a new key is wrapped under it."""
+    return (
+        "(SELECT n.generation, n.key FROM loom.content_key_wraps n "
+        f"WHERE n.org = {org_sql} ORDER BY n.generation DESC LIMIT 1)"
+    )
+
+
+async def lock_for_keys(conn: Any, orgs: Sequence[str]) -> None:
+    """Before a transaction makes keys of `orgs` (sorted): their content key locks, shared,
+    then the retirement row and first wrap of each org with none."""
+    await conn.execute(_LOCK_ORGS, list(orgs))
+    await conn.execute(_FIRST_WRAPS, list(orgs))
+
+
 # A key for each ref that has none in the statement's snapshot, wrapped under its org's
 # newest generation. The NOT EXISTS keeps a ref with a key from the conflict check, which
 # would wait for a retirement's page holding that row. A delete of the key is never in
@@ -78,10 +99,7 @@ INSERT INTO loom.content_keys (org, namespace, key_id, wrap, key)
 SELECT m.org, m.namespace, m.key_id, w.generation,
        encrypt(gen_random_bytes(32), w.key, '{WRAP_MODE}')
 FROM unnest($1::text[], $2::text[], $3::uuid[]) AS m(org, namespace, key_id)
-CROSS JOIN LATERAL (
-    SELECT n.generation, n.key FROM loom.content_key_wraps n WHERE n.org = m.org
-    ORDER BY n.generation DESC LIMIT 1
-) AS w
+CROSS JOIN LATERAL {newest_wrap_sql("m.org")} AS w
 WHERE NOT EXISTS (
     SELECT 1 FROM loom.content_keys k
     WHERE k.org = m.org AND k.namespace = m.namespace AND k.key_id = m.key_id
@@ -93,7 +111,8 @@ ON CONFLICT DO NOTHING
 # Each key unwrapped under its wrap, read apart by the wraps' primary key (`wrap_key_sql`):
 # NULL when the wrap is gone.
 _READ_KEYS = f"""
-SELECT k.org, k.namespace, k.key_id, decrypt(k.key, {wrap_key_sql("k")}, '{WRAP_MODE}') AS key
+SELECT k.org, k.namespace, k.key_id,
+       decrypt(k.key, {wrap_key_sql("k", "wrap")}, '{WRAP_MODE}') AS key
 FROM unnest($1::text[], $2::text[], $3::uuid[]) AS m(org, namespace, key_id)
 JOIN loom.content_keys k
   ON k.org = m.org AND k.namespace = m.namespace AND k.key_id = m.key_id
@@ -111,9 +130,7 @@ async def keys_for(conn: Any, refs: Iterable[KeyRef]) -> dict[KeyRef, bytes]:
     wanted = sorted(set(refs))
     if not wanted:
         return {}
-    orgs = sorted({r[0] for r in wanted})
-    await conn.execute(_LOCK_ORGS, orgs)
-    await conn.execute(_FIRST_WRAPS, orgs)
+    await lock_for_keys(conn, sorted({r[0] for r in wanted}))
     await conn.execute(_INSERT_KEYS, *_columns(wanted))
     keys = await stored_keys(conn, wanted)
     if len(keys) != len(wanted):
@@ -134,6 +151,45 @@ async def stored_keys(conn: Any, refs: Iterable[KeyRef]) -> dict[KeyRef, bytes]:
         for r in await conn.fetch(_READ_KEYS, *_columns(wanted))
         if r["key"] is not None
     }
+
+
+@dataclass(frozen=True)
+class RetiredKeyTable:
+    """A table of keys, beside `loom.content_keys`, that Postgres wraps under the org's wrap
+    key: the retirement of the org's wrap re-wraps its rows before it deletes the wrap. Each
+    row holds its key in `wrapped`, under the wrap its `generation` names, both NULL in a
+    row that holds none."""
+
+    # The table, schema-qualified, with an `org` column.
+    table: str
+    # The primary key's columns after `org`.
+    ids: tuple[str, ...]
+
+
+# Every table of keys under an org's wrap key but `loom.content_keys`, which the retirement
+# walks apart: a table left out stops opening once a retirement deletes the wrap its keys
+# are under (tests/unit/test_content_source_keys.py checks the statements that make keys
+# against it).
+RETIRED_KEY_TABLES: tuple[RetiredKeyTable, ...] = (
+    RetiredKeyTable("loom.content_source_keys", ("namespace", "source_id", "key_no")),
+    RetiredKeyTable("loom.content_speaker_keys", ()),
+)
+
+# The org's speaker key, wrapped under its newest wrap.
+_INSERT_SPEAKER_KEY = f"""
+INSERT INTO loom.content_speaker_keys (org, generation, wrapped)
+SELECT $1, w.generation, encrypt(gen_random_bytes(32), w.key, '{WRAP_MODE}')
+FROM {newest_wrap_sql("$1")} AS w
+ON CONFLICT (org) DO NOTHING
+"""
+
+
+async def make_speaker_key(conn: Any, org: str) -> None:
+    """Make `org`'s speaker key, which keys the HMACs of the speaker keys on its content
+    shards, in the transaction `conn` holds that makes the org's content directory row:
+    Postgres draws it and wraps it under the org's newest wrap, as it makes a content key."""
+    await lock_for_keys(conn, [org])
+    await conn.execute(_INSERT_SPEAKER_KEY, org)
 
 
 # The mark of org $1 after a transaction deleted its keys: owed a retirement where it is not

@@ -533,6 +533,8 @@ _PG_OUTSIDE: dict[str, frozenset[str]] = {
             "loom.content_key_retirements",
             "loom.content_key_wraps",
             "loom.content_keys",
+            "loom.content_source_keys",
+            "loom.content_speaker_keys",
         }
     ),
     "the source deployment's own record of an org: its cell row, sign-in connections, SCIM "
