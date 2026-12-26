@@ -64,6 +64,7 @@ OpName = Literal[
     "admin.users",
     "agents.connected",
     "assistant.ask",
+    "assistant.feedback.close",
     "assistant.feedback.list",
     "assistant.feedback.submit",
     "audit.list",
@@ -687,6 +688,7 @@ OP_NAMES: tuple[str, ...] = (
     "admin.users",
     "agents.connected",
     "assistant.ask",
+    "assistant.feedback.close",
     "assistant.feedback.list",
     "assistant.feedback.submit",
     "audit.list",
@@ -1345,6 +1347,18 @@ OPS: dict[str, OpSpec] = {
         False,
         contract=1,
         replays=False,
+    ),
+    "assistant.feedback.close": OpSpec(
+        "assistant.feedback.close",
+        "AssistantFeedbackCloseInput",
+        "AssistantFeedbackCloseBody",
+        "AssistantFeedbackCloseOutput",
+        True,
+        "admin",
+        "experimental",
+        400,
+        False,
+        False,
     ),
     "assistant.feedback.list": OpSpec(
         "assistant.feedback.list",
@@ -10478,6 +10492,7 @@ class AssistantCitation(TypedDict, total=False):
     parameter_digest: NotRequired[str]
     fetched_at: NotRequired[Optional[str]]
     row_count: NotRequired[Optional[int]]
+    decision: NotRequired[Optional["CitationDecision"]]
 
 
 class CitationDocSet(TypedDict, total=False):
@@ -10505,6 +10520,27 @@ class DocSetWindow(TypedDict, total=False):
     since: NotRequired[str]
     until: NotRequired[str]
     date: NotRequired[Literal["modified", "created"]]
+
+
+class CitationDecision(TypedDict, total=False):
+    "The decision a verified memory citation names, as the read it matched served it."
+
+    origin: Required[Literal["meeting", "chat", "document", "recorded"]]
+    source_title: NotRequired[str]
+    speaker: NotRequired[str]
+    said_at: NotRequired[str]
+    offset_ms: NotRequired[Optional[int]]
+    recording_file: NotRequired[int]
+    decision_maker: NotRequired[str]
+    decision_maker_basis: NotRequired[
+        Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]
+    ]
+    decision_maker_resolved: NotRequired[bool]
+    owner: NotRequired[str]
+    owner_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
+    owner_resolved: NotRequired[bool]
+    version: NotRequired[str]
+    line: NotRequired[str]
 
 
 class Coverage(TypedDict, total=False):
@@ -10761,6 +10797,22 @@ class AssistantUsage(TypedDict, total=False):
     reasoning: NotRequired[Optional[int]]
 
 
+class AssistantFeedbackCloseInput(TypedDict, total=False):
+    org: Required[str]
+    run_id: Required[str]
+    labeler: Required[str]
+
+
+class AssistantFeedbackCloseBody(TypedDict, total=False):
+    org: NotRequired[str]
+    run_id: NotRequired[str]
+    labeler: Required[str]
+
+
+class AssistantFeedbackCloseOutput(TypedDict, total=False):
+    closed: Required[bool]
+
+
 class AssistantFeedbackListInput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     org: Required[str]
@@ -10771,6 +10823,7 @@ class AssistantFeedbackListInput(TypedDict, total=False):
     labeler_kind: NotRequired[Optional[Literal["person", "automation", "judge"]]]
     run_id: NotRequired[str]
     include_notes: NotRequired[bool]
+    open_only: NotRequired[bool]
     limit: NotRequired[int]
     cursor: NotRequired[str]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
@@ -10786,6 +10839,7 @@ class AssistantFeedbackListBody(TypedDict, total=False):
     labeler_kind: NotRequired[Optional[Literal["person", "automation", "judge"]]]
     run_id: NotRequired[str]
     include_notes: NotRequired[bool]
+    open_only: NotRequired[bool]
     limit: NotRequired[int]
     cursor: NotRequired[str]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
@@ -10821,6 +10875,7 @@ class AnswerLabelItem(TypedDict, total=False):
     note: NotRequired[str]
     note_withheld: NotRequired[bool]
     closed: NotRequired[bool]
+    waiting: NotRequired[bool]
 
 
 class AnswerCitedItem(TypedDict, total=False):
@@ -10849,6 +10904,8 @@ class AssistantFeedbackSubmitOutput(TypedDict, total=False):
     label: Required[Literal["correct", "partly_correct", "wrong", "unsure", "retracted"]]
     labeler_kind: Required[Literal["person", "automation"]]
     recorded_at: Required[str]  # date-time as ISO-8601 text
+    drafts_opened: NotRequired[int]
+    answer_report: NotRequired[bool]
 
 
 class AuditListInput(TypedDict, total=False):

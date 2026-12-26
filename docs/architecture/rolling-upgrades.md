@@ -21538,16 +21538,18 @@ in ClickHouse as before.
      saga has no step for the table, so N writes no row while any live replica has a
      schema version below 442, or no heartbeat has been read. Until then an answer streams
      with no record (its completion's `feedback_recorded` false, counted in
-     `loom.answer.record_failures`), and `assistant.feedback.submit` answers 503 `OVERLOADED`
-     (`reason: "rollout_incomplete"`, `retry_after_s` 30) before it reads the run. N-1
-     answers the operation as unknown (404), and a label on a run N-1 answered answers
-     404, since that run has no record. N-1 neither reads nor erases the rows, so before a
-     rollback delete them, and again once every N process has exited
-     ([assistant](assistant.md#rolling-upgrades)). `tests/unit/test_answer_record.py` and
-     `tests/unit/test_answer_feedback_ops.py` check the gate. The mixed-version gate runs
-     N's offline assistant: while N-1 serves it checks N's unrecorded answer, N's 503 and
-     N-1's 404; once N-1 stops, N's next answer recorded and labelled and N's 404 for the
-     run it left unrecorded; beside an N-1 with the table, an answer recorded at once.
+     `loom.answer.record_failures`), and `assistant.feedback.submit` and
+     `assistant.feedback.close` answer 503 `OVERLOADED` (`reason: "rollout_incomplete"`,
+     `retry_after_s` 30) before they read the run or the label. N-1 answers both
+     operations as unknown (404), and a label on a run N-1 answered answers 404, since
+     that run has no record. N-1 neither reads nor erases the rows, so before a rollback
+     delete them, and again once every N process has exited
+     ([assistant](assistant.md#rolling-upgrades)). `tests/unit/test_answer_record.py`,
+     `tests/unit/test_answer_feedback_ops.py` and
+     `tests/unit/test_answer_feedback_close.py` check the gate. The mixed-version gate
+     runs N's offline assistant: while N-1 serves it checks N's unrecorded answer, N's 503
+     and N-1's 404; once N-1 stops, N's next answer recorded and labelled and N's 404 for
+     the run it left unrecorded; beside an N-1 with the table, an answer recorded at once.
 
 883. **A namespace's default answer set** (`443_namespace_answer_defaults.sql`, and the
      namespace registry's `173_namespace_answer_defaults.sql` under the Postgres
@@ -22125,6 +22127,47 @@ in ClickHouse as before.
      rollback keeps the extractor's type rows, which N-1 serves.
      `tests/unit/test_extraction_offer.py` and `tests/unit/test_entity_extractor_typed.py`
      check N's side; the mixed-version gate does not check this rule.
+907. **The namespaces' label settings are backed up with the governance group too, under
+     backup layout 1** (no migration; the path tag `-g1`; `backup_groups.MOVES`): N's
+     `loom backup run` backs up `loom.namespace_label_settings` with the governance group
+     as well as the content group, and writes `-g1` after `-m<head>` in every path
+     ([backup layouts](../operations/backup-and-recovery.md#backup-layouts)). N-1 running
+     `loom backup run` on N's schema writes N's head with no tag, and its governance backup
+     lacks the table, which is what a path with no tag means to N's restore: the table
+     comes from the set's governance path where that path is tagged, else from its content
+     path. The tag is the writing build's own, not keyed to a migration head: the head in a
+     path is read from the database, and N-1 on N's schema writes N's, so a head could not
+     tell a restore which lists a backup holds. Every content backup of either build keeps
+     the table, so N restores it from every set of paths of one head, whichever build wrote
+     each. N-1's `loom backup restore` and `loom restore-drill` refuse a tagged path before
+     any statement, since its path pattern does not match it: restore a set that holds one
+     with N or later, also after a rollback, where the database keeps N's schema. N-1's run
+     reads no tagged backup as its base, and takes an older full one or a full backup
+     instead. Until every `loom backup run` is N's, the table's recovery point stays the
+     content group's 24 hours. N's `loom reconcile` replays the table's restrictive records
+     from the earlier of the governance and content points, since `--point` names no layout.
+     N-1's reconcile replays them from the content point alone, which misses a change made
+     after an earlier governance point, so the `loom reconcile` a restore prints runs with a
+     build that reads every restored path: the build that ran the restore, or, after its
+     final migrate was refused, such a build whose newest migration is the backup's head. A
+     rollback leaves the tagged backups, which N restores.
+     `tests/unit/test_backup_groups.py` and `tests/unit/test_backup_cli.py` check N's side
+     and that N-1's path pattern refuses a tagged path; the mixed-version gate does not
+     check this rule.
+
+908. **A verified decision citation carries `decision`** (no migration, nothing stored):
+     N's `assistant.ask` output, whole chat response and `loom.citations` event give a
+     citation of a decision `decision`, with its origin, its source title, its quote's
+     speaker, said time and offset, its decision maker and owner with their bases and the
+     line to show, and take the citation's `title` and `link` from the quote and its
+     `date` from that `said_at`. An N-1 replica's citations lack `decision`, and its
+     citation of a decision has no title or link and is dated by the row's `created_at`.
+     A client reads an answer as the replica that served it wrote it: the Python and
+     TypeScript SDK readers of N read a missing `decision` as none, and older readers
+     ignore it. Which citations verify is the same on both builds. A rollback
+     needs no step. `tests/unit/test_sdk_assistant_client.py` and
+     `sdk/typescript/src/assistant.test.ts` check N's readers against both shapes; the
+     mixed-version gate does not check this rule.
 
 ## What checks them
 

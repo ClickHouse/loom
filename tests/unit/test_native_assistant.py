@@ -30,7 +30,8 @@ from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from server.transport import mcp_call
 from server.transport.reply_budget import HTTP_MEASURE, fit_reply, shape_of
-from tests.unit._assistant_script import tool_call, unlabelled
+from tests.unit import _decision_reads as decision_reads
+from tests.unit._assistant_script import ScriptedModel, Turn, run_answer, tool_call, unlabelled
 
 # The set of an answer that reads the namespace `ns` alone.
 ALONE = AnswerSet("ns", ("ns",))
@@ -2889,3 +2890,122 @@ def test_a_worklist_answer_completes_when_it_names_its_rows_in_plain_words(
     assert [(s["op"], s["origin"], s["phase"], s["label"]) for s in checked[0]["steps"]] == [
         ("namespace.worklist", "host_context", "reading", "Reading the worklist")
     ]
+
+
+DECISION_KEY = "decision:0a1b2c"
+RECORDING = "https://media.example.com/r/planning"
+SAID = "2026-03-04T10:12:34+00:00"
+
+
+def _cited_decision(
+    monkeypatch: pytest.MonkeyPatch,
+    row: dict[str, Any],
+    searched: dict[str, Any] | None = None,
+    *,
+    question: str = "When does the rollout ship?",
+    answer: str = "It ships on Monday",
+) -> tuple[dict[str, Any], str]:
+    """The one checked citation of an answer to `question` that reads the decision `row`
+    with loom_memory_get and cites its version 7 after `answer`, as the stream's citations
+    event sends it, and the system block the model was sent. The planned
+    loom_memory_search before it answers `searched`, else no results."""
+
+    def tools_answer(name: str, _arguments: dict[str, Any]) -> dict[str, Any]:
+        if name == "loom_memory_get":
+            return row
+        return searched if name == "loom_memory_search" and searched else {"results": []}
+
+    played = ScriptedModel(
+        [
+            Turn(calls=[("loom_memory_get", {"memory_key": DECISION_KEY})]),
+            Turn(f"{answer} [memory:{DECISION_KEY}@v7]."),
+        ]
+    )
+    _, events = run_answer(
+        monkeypatch, question, agent_model=played, tools_answer=tools_answer, progress=True
+    )
+    (cited,) = next(
+        e for e in events if isinstance(e, dict) and e.get("object") == "loom.citations"
+    )["citations"]
+    assert cited["verified"]
+    return cited, played.requests[0][0]["content"]
+
+
+def test_a_decision_citation_carries_its_quote_and_opens_the_recording_there(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The citation of the decision row read carries the quote's speaker, said time and
+    offset, and its link opens the recording there, though the planned search found the
+    decision first and served no quote."""
+    quote = decision_reads.quote(
+        text="We ship the rollout on Monday.",
+        speaker="Ana Diaz",
+        said_at=SAID,
+        offset_start_ms=754_000,
+        link=RECORDING,
+        link_kind="recording",
+        time_precision="turn",
+    )
+    row = decision_reads.got(
+        version=7, value="Ship the rollout on Monday.", origin="meeting", quote=quote
+    )
+    hit = decision_reads.search_hit(
+        memory_key=DECISION_KEY, version=7, origin="meeting", valid_at="2026-03-09T08:00:00Z"
+    )
+    for searched in (None, {"results": [hit]}):
+        cited, _ = _cited_decision(monkeypatch, row, searched)
+        decision = cited["decision"]
+        assert (cited["link"], cited["date"]) == (f"{RECORDING}#t=754", SAID)
+        assert {k: decision[k] for k in ("origin", "speaker", "said_at", "offset_ms")} == {
+            "origin": "meeting",
+            "speaker": "Ana Diaz",
+            "said_at": SAID,
+            "offset_ms": 754_000,
+        }
+        assert decision["line"] == (
+            'Decision, meeting, said by "Ana Diaz" on 4 Mar 2026 (at 12:34)'
+        )
+
+
+def test_a_decision_whose_quote_the_read_left_out_still_cites_with_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    row = decision_reads.got(
+        version=7, value="Ship the rollout on Monday.", origin="meeting", quote=None
+    )
+    cited, _ = _cited_decision(monkeypatch, row)
+    assert (cited["decision"]["speaker"], cited["link"]) == ("", "")
+    assert cited["decision"]["line"] == "Decision, meeting"
+
+
+def test_who_owns_a_decision_is_cited_with_the_owner_and_basis_its_row_gives(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The instructions say to name an owner as the row gives it; the citation of the row
+    carries the row's owner and basis, and its line marks an owner a source's own field
+    named unconfirmed."""
+    quote = decision_reads.quote(text="Bo takes the rollout.", speaker="Ana Diaz", said_at=SAID)
+    row = decision_reads.got(
+        version=7,
+        value="Bo Chen owns the rollout.",
+        origin="meeting",
+        quote=quote,
+        owner="Bo Chen",
+        owner_basis="field",
+    )
+    cited, system = _cited_decision(
+        monkeypatch,
+        row,
+        question="Who owns the rollout?",
+        answer='Bo Chen owns it (unconfirmed): "Bo takes the rollout."',
+    )
+    assert "Name a decision maker or owner only as a loom_memory_get row gives them" in " ".join(
+        system.split()
+    )
+    decision = cited["decision"]
+    assert (decision["owner"], decision["owner_basis"], decision["owner_resolved"]) == (
+        "Bo Chen",
+        "field",
+        False,
+    )
+    assert decision["line"].endswith('; owner "Bo Chen" (unconfirmed)')
