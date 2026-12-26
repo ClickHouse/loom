@@ -1096,6 +1096,9 @@ class AuthSettings(BaseModel):
     # continued (`run.begin` `parent_run`), and an older one reads as unknown. Rows carry
     # their expiry from the write, so a change applies to rows written after it.
     run_reads_retention_days: Annotated[int, LIVE] = Field(default=30, ge=1, le=365)
+    # Seconds a per-item read counts toward the writes of its reader's sign-in session, bot
+    # or token outside the runs that read it. A run counts its reads while it lasts.
+    labels_token_run_window_s: Annotated[int, LIVE] = Field(default=28_800, ge=600, le=604_800)
     # Namespaces one write's label may name after its removals (the target, its default
     # label, what the public or everyone in the org reaches). A wider label is refused
     # (label_too_wide) rather than stored for almost nobody.
@@ -9108,6 +9111,13 @@ def receipt_retention_cap_days() -> int:
     chain outlives it, so a retention raised after an erasure or a revocation purge still
     finds the marker."""
     return upper_bound(StorageSettings, "retention_read_receipts_days")
+
+
+def token_run_window_cap_s() -> int:
+    """The longest a per-item read counts outside the runs that read it: the upper bound of
+    `labels_token_run_window_s`, whatever its value now. A writer identity's rows expire by
+    it, so a window raised after a read still finds them."""
+    return upper_bound(AuthSettings, "labels_token_run_window_s")
 
 
 def alias_max_cap() -> int:

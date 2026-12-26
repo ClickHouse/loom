@@ -46,6 +46,7 @@ def _args(key: Path) -> argparse.Namespace:
         dry_run=False,
         companion_writer="",
         declares_derivation=False,
+        isolates_contexts=False,
         replace=False,
         clear_flags=False,
     )
@@ -629,3 +630,31 @@ def test_bot_list_says_a_bot_reads_as_consenting_people(monkeypatch, capsys) -> 
     monkeypatch.setattr(machines, "listed", listed)
     assert bots._cmd_list(argparse.Namespace()) == 0
     assert capsys.readouterr().out.rstrip().endswith(" key  reads as consenting people")
+
+
+@pytest.mark.usefixtures("enforced")
+def test_a_bot_that_keeps_contexts_apart_is_told_what_it_costs(
+    monkeypatch, saved, tmp_path, capsys
+) -> None:
+    from server.auth import machines
+
+    async def at(client: Any, migration: int) -> bool:
+        return True
+
+    monkeypatch.setattr(machines, "fleet_at", at)
+    args = _args(tmp_path / "bot.pem")
+    args.isolates_contexts = True
+    assert bots._cmd_create(args) == 0
+    [row] = saved.writes
+    assert row["isolates_contexts"] is True
+    out = capsys.readouterr().out.splitlines()
+    assert "  flags: keeps contexts apart" in out
+    assert f"  ! isolates_contexts: {bots.ISOLATES_CONTEXTS_COST}" in out
+
+
+def test_the_cli_takes_the_context_flag() -> None:
+    parser = argparse.ArgumentParser()
+    bots.register_bot_cli(parser.add_subparsers())
+    base = ["bot", "create", "--name", "triage", "--org", "acme"]
+    assert parser.parse_args([*base, "--isolates-contexts"]).isolates_contexts is True
+    assert parser.parse_args(base).isolates_contexts is False

@@ -836,7 +836,8 @@ _RECALL_TOOLSETS = frozenset({"core", "atomic", "readonly", "all"})
 # What the recall may add to the handshake, its gates included.
 _RECALL_WAIT_S = 1.5  # not a setting: the pack's deadline_ms above is sized under it
 # What the activation pack may add to a `loom_activate` reply, its gates included.
-_ACTIVATION_WAIT_S = 4.0  # not a setting: its pack's deadline_ms (3000) is sized under it
+# not a setting: the deadline_ms of the pack in _with_activation_context is sized under it
+_ACTIVATION_WAIT_S = 4.0
 # (org, subject, token, agent, default namespace) of the recalls this process answered
 # lately: a client that opens a session for every tool call pays one pack, not one per
 # call, while the agent of another client or a token of another read scope is another

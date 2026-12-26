@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 from server.erasure.app import speaker_entries
-from server.knowledge.app import attribution_optout, source_gate
+from server.knowledge.app import attribution_optout, source_gate, source_unread
 from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.app.source_gate import PER_REASON, TOTAL, Blocked, Gate, _iso
 from server.knowledge.domain.attribution_optout import OptOut
@@ -27,7 +27,7 @@ from server.knowledge.domain.source_rules import (
     RulesUnreadable,
     parse_rule,
 )
-from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
+from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource, mirror_uri
 
 NOW = datetime(2026, 12, 13, 13, 0, tzinfo=UTC)
 SID = "11111111-2222-4333-8444-555555555555"
@@ -633,3 +633,31 @@ class TestOpen:
         monkeypatch.setattr(source_gate.store, "read_kept_items", broken)
         gate = await source_gate.open_gate(_src("gdrive"), {"state_value": "", "detail": "{}"})
         assert gate.known == {}
+
+
+def test_a_kept_item_is_noted_excluded_with_its_rule_for_the_listings_unread_record() -> None:
+    gate = _gate("gdrive")
+    meta = dataclasses.replace(_meta("d1", 1), address="https://docs.example.com/d1")
+    gate.kept("r_1", meta)  # outside a listing's collector: nothing is noted, nothing fails
+    with source_unread.collecting(gate.src) as col:
+        gate.kept("r_1", dataclasses.replace(meta, item_id="d2"))
+        gate.kept("r_1", dataclasses.replace(meta, item_id="d2"))  # once per item
+        gate.kept("retention", _meta("d3", 40), prior={"source_uri": "https://docs.example.com/d3"})
+    assert col.shared.counts == {"excluded": 2}
+    assert [(e.address, e.rule_id) for e in col.shared.per_reason["excluded"]] == [
+        ("https://docs.example.com/d1", "r_1"),
+        ("https://docs.example.com/d3", "retention"),
+    ]
+    assert not col.private.counts
+
+
+def test_a_mirrored_chat_thread_kept_out_is_noted_once_at_its_stored_address() -> None:
+    src = dataclasses.replace(_src("slack"), access=MIRRORED_ACCESS, mirror="acl-" + "1" * 24)
+    gate = dataclasses.replace(_gate("slack"), src=src)
+    stored = mirror_uri("slack://T1/C1/1700000000.000100", SID)
+    meta = dataclasses.replace(_meta("t1", 1), address=stored)
+    with source_unread.collecting(src) as col:
+        gate.kept("r_1", meta)
+    (entry,) = col.private.per_reason["excluded"]
+    assert entry.address == stored and entry.address.count(f"#{SID}") == 1
+    assert entry.item_private and not col.shared.counts

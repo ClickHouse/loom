@@ -306,6 +306,7 @@ CACHE_NAMES = frozenset(
         "memory.review_counts",
         "memory.review_drops",
         "memory.run_reads_families",
+        "memory.run_reads_items_seen",
         "memory.run_reads_seen",
         "memory.scan_counts",
         "memory.scope_ended_runs",

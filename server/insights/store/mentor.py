@@ -283,8 +283,8 @@ class ProfileReads:
         """The agent's writes in the window answered `pending` whose rows their check then
         marked a duplicate, matched by session and key. A key a write answered `duplicate`
         on the request is left to the ledger's `duplicate_of` count. The rows take the label
-        condition; the profile's agent read (`mentor._agent_read`) binds no caller, so there
-        the condition is the plain namespace filter."""
+        condition; the profile's agent read (`insights.app.mentor._agent_read`) binds no
+        caller, so there the condition is the plain namespace filter."""
         # The rows take the whole condition after FINAL; the ledger beside them holds no
         # label column, so its calls take the names alone.
         names, key = await label_scope.terms(self.params, org=self.org, targets=[self.namespace])
