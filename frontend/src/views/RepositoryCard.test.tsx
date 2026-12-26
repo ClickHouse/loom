@@ -1697,19 +1697,6 @@ describe("RepositoryCard — two remotes under one name", () => {
     expect(screen.getAllByRole("group", { name: /^Docs/ })).toHaveLength(2);
   });
 
-  it("the page's Open Documents goes to the remote whose documents are in a collection", () => {
-    const [trunk, ...rest] = ROWS.fork;
-    const placed = { ...trunk, documents: { ...DOCUMENTS, namespace: "handbook", collection: "handbook" } };
-    const { code, record, rerender, card } = mount([...ROWS.original, placed, ...rest], []);
-    rerender(<RepositoryCard card={card} busy={null} code={code} record={record} defaultOpen openDocuments={1} />);
-    const docs = within(screen.getByRole("group", { name: "Docs · code-fork" }));
-    expect(docs.getByRole("region", { name: "Markdown files as documents" })).toHaveFocus();
-    // Out of the collection, the other remote's section does not take the focus.
-    const [moved] = buildCards([...ROWS.original, ...ROWS.fork], []);
-    rerender(<RepositoryCard card={moved} busy={null} code={code} record={record} defaultOpen openDocuments={1} />);
-    expect(docs.getByRole("region", { name: "Markdown files as documents" })).toHaveFocus();
-  });
-
   it("the switches of the one remote a person maintains say whose they are", async () => {
     const user = userEvent.setup();
     const read = ROWS.original.map((b) => ({ ...b, my_role: "viewer" as const, pr_decisions: undefined }));

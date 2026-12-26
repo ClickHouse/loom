@@ -130,4 +130,26 @@ describe("a removal refused because the documents are in a collection", () => {
     await vi.waitFor(() => placedToast());
     await openDocuments(placedToast());
   });
+
+  const original: CodeRepoSummary = { ...row, namespace: "code-shop", docs_namespace: "code-shop" };
+  const fork: CodeRepoSummary = { ...row, namespace: "code-fork", docs_namespace: "code-fork" };
+  it.each([
+    ["the original", "the original first", "code-shop", [original, fork]],
+    ["the original", "the fork first", "code-shop", [fork, original]],
+    ["the fork", "the original first", "code-fork", [original, fork]],
+    ["the fork", "the fork first", "code-fork", [fork, original]],
+  ])("of two remotes under one name, opens the documents of %s where it refused, %s", async (_a, _b, refused, rows) => {
+    stubCodeFetch(() => rows, { "/v1/tracker.source.list": { sources: [], self_service: true } });
+    vi.mocked(removeCodeRepoAll).mockResolvedValue({
+      org: "dev",
+      repo: "acme/app",
+      removed: [],
+      refused: [{ namespace: refused, branch: "main", code: "DOCUMENTS_PLACED", message: "", retired: false }],
+    });
+    await removeRepository();
+    await vi.waitFor(() => placedToast());
+    act(() => must(placedToast().action, "the toast's action").run());
+    const docs = within(await screen.findByRole("group", { name: `Docs · ${refused}` }));
+    expect(docs.getByRole("region", { name: "Markdown files as documents" })).toHaveFocus();
+  });
 });

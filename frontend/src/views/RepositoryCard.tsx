@@ -991,7 +991,7 @@ export const RepositoryCard = memo(function RepositoryCard({
   adminOpsPresent = false,
   defaultOpen = false,
   trackerNote,
-  openDocuments = 0,
+  openDocuments = null,
 }: {
   card: CardModel;
   busy: string | null;
@@ -1002,10 +1002,13 @@ export const RepositoryCard = memo(function RepositoryCard({
   defaultOpen?: boolean;
   /** Why no tracker can be shown here (the deployment serves none, or the read failed). */
   trackerNote?: string;
-  /** Changes each time the page asks to open the row at its Documents panel. */
-  openDocuments?: number;
+  /** Changes each time the page asks to open the row at the Documents panel of `namespace`. */
+  openDocuments?: { namespace: string; at: number } | null;
 }) {
   const [open, setOpen] = useState(defaultOpen);
+  useEffect(() => {
+    if (openDocuments) setOpen(true);
+  }, [openDocuments]);
   const bodyId = useId();
   const anyBusy = busy !== null;
   const health = card.code ? worstHealth(card.code.branches) : null;
@@ -1031,15 +1034,6 @@ export const RepositoryCard = memo(function RepositoryCard({
   });
   // Several remotes are configured under the card's name: each section says which it is of.
   const several = new Set(card.code?.branches.map((b) => b.docs_namespace).filter(Boolean)).size > 1;
-  // The page asks after a removal refused for documents in a collection: the section of that
-  // remote, kept while its option changes.
-  const [asked, setAsked] = useState({ at: 0, namespace: "" });
-  useEffect(() => {
-    if (!openDocuments) return;
-    setOpen(true);
-    const of = docsOf.find((d) => d.row?.collection) ?? docsOf[0];
-    setAsked({ at: openDocuments, namespace: of?.docs.namespace ?? "" });
-  }, [openDocuments]);
   const overtaken = docsOf.find((d) => d.overtaken)?.docs.namespace;
   useEffect(() => {
     if (overtaken) setStored(({ [overtaken]: _, ...rest }) => rest);
@@ -1154,7 +1148,7 @@ export const RepositoryCard = memo(function RepositoryCard({
                         entry={documents}
                         editable={canCallOn("code.repo.set_documents", docs, whoami)}
                         busy={anyBusy}
-                        focus={docs.namespace === asked.namespace ? asked.at : 0}
+                        focus={openDocuments?.namespace === docs.namespace ? openDocuments.at : 0}
                         onSaved={(answer) => {
                           // What the save replaced: the row, and the answer the card showed over it.
                           if (row)
