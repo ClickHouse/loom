@@ -22267,7 +22267,7 @@ in ClickHouse as before.
      checks N's sweep and `tests/unit/test_vector_methods.py` its reading of N-1's row;
      the mixed-version gate does not check this rule.
 
-912. **The vector classes code, conversations, entities, tracker and other take a graph
+913. **The vector classes code, conversations, entities, tracker and other take a graph
      index** (`454_class_index_tables.sql`: `loom.<class>_hnsw`,
      `loom.<class>_hnsw_staging` and `loom.<class>_vector_state` for each;
      `classes.CLASS_INDEX_MIGRATION`, every class's `IndexSpec.migration` and

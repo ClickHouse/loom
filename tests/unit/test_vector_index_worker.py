@@ -76,6 +76,7 @@ from server.knowledge.app import vector_method_move
 from server.knowledge.domain import vector_index as docs
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_index as repo
+from server.memory.app import class_index_build
 from server.memory.app import vector_index_build as memory_build
 from server.memory.domain.vector_index import MEMORY_INDEX
 from server.settings import settings
@@ -3619,18 +3620,47 @@ async def test_the_sweep_drops_the_graph_rows_an_earlier_release_left_under_an_i
     assert len(ch.statements(repo.INDEXED_NAMED)) == 4
 
 
-@pytest.mark.parametrize("method", ["exact", "codes_first"])
+@pytest.mark.parametrize("method", [vi.EXACT, vi.CODES_FIRST])
 async def test_a_class_scan_word_turns_the_index_off(
-    ch: _CH, monkeypatch: pytest.MonkeyPatch, method: str
+    monkeypatch: pytest.MonkeyPatch, method: str
 ) -> None:
-    """A class's scan words take its namespace off the graph as `brute_force` does."""
-    monkeypatch.setattr(engine, "whole_after_ms", lambda: 0)
-    ch.add(1)
-    ch.ready()
-    ch.method(method, age_s=vi.SEARCH_HOLD_SECONDS)
+    """A class's scan words take its namespace off the graph as `brute_force` does: the
+    class build checks no move, so once every writer and search read the method, the
+    pass drops the ready graph's partitions and writes `off`."""
+    plane = class_index_build.PLANES["code"]
+    held = vi.IndexState(
+        ORG, NS, method, 3_600_000, 0, False, vi.READY, 3_600_000, {}, {vi.READY_AT: 3_600_000}
+    )
+    dropped: list[tuple[str, str]] = []
+    written: list[tuple[str, str]] = []
 
-    await build.run_once()
-    assert _drops(ch) == 1 and ch.builds == [(vi.OFF, {}, [])]
+    async def build_states(spec: vi.IndexSpec, **_: Any) -> list[vi.IndexState]:
+        assert spec == plane.spec
+        return [held]
+
+    async def fill_wait_seconds(*_: Any, **__: Any) -> int:
+        return 0
+
+    async def write_build(spec: vi.IndexSpec, org: str, ns: str, value: str, **kw: Any) -> None:
+        written.append((value, kw["detail"]))
+
+    async def drop(org: str, ns: str) -> int:
+        dropped.append((org, ns))
+        return 1
+
+    async def no_org_refused() -> list[str]:
+        return []
+
+    monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", None)
+    monkeypatch.setattr(index_state, "build_states", build_states)
+    monkeypatch.setattr(index_state, "fill_wait_seconds", fill_wait_seconds)
+    monkeypatch.setattr(index_state, "write_build", write_build)
+    monkeypatch.setattr(engine.org_registry, "work_refused", no_org_refused)
+    hooks = replace(plane.hooks, drop=drop, check_stop=lambda: None)
+    plane = replace(plane, hooks=replace(hooks, resume_cursor=lambda: "9e99"))
+
+    assert await engine.run_once(plane) == {vi.OFF: 1}
+    assert dropped == [(ORG, NS)] and written == [(vi.OFF, "{}")]
 
 
 async def test_an_erased_writes_reset_rebuilds_an_index_turned_on_again_before_its_drop(

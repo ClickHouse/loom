@@ -410,7 +410,7 @@ vector classes `code`, `conversations`, `entities`, `tracker` and `other`
 ([the class graph tables](../architecture/clickhouse.md#the-class-graph-tables)). They
 start empty, and every search of those classes reads the scan it read before. No
 class build begins while a process below migration 454 is live
-([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 912).
+([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 913).
 
 A namespace admin moves a namespace's class to a graph with `knowledge.vector_search_set`,
 as for documents, here the code class of the namespace that indexes the branch `main` of

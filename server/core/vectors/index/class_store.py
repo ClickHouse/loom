@@ -310,11 +310,13 @@ class Statements:
             "AND scope = {scope:String} ORDER BY distance ASC LIMIT {c:UInt32}) "
             "GROUP BY item_key ORDER BY distance ASC, item_key"
         )
-        # The namespaces that hold a row of the graph table and no `method` row.
-        self.orphans = (
-            f"SELECT org, namespace FROM (SELECT org, namespace FROM {self.index} "
-            "GROUP BY org, namespace) WHERE (org, namespace) NOT IN (SELECT org, namespace "
-            f"FROM {spec.state_table} FINAL WHERE slot = '{METHOD}') ORDER BY org, namespace"
+        # The namespaces that hold a row of the graph table, each with whether it holds a
+        # `method` row.
+        self.indexed_named = (
+            "SELECT org, namespace, (org, namespace) IN (SELECT org, namespace FROM "
+            f"{spec.state_table} FINAL WHERE slot = '{METHOD}') AS named FROM "
+            f"(SELECT org, namespace FROM {self.index} GROUP BY org, namespace) "
+            "ORDER BY org, namespace"
         )
 
 
@@ -631,11 +633,12 @@ class ClassIndexStore:
                 read_settings=graph_read_settings(count, candidate_list, seconds),
             )
 
-    async def orphans(self) -> list[tuple[str, str]]:
-        """Every (org, namespace) that holds a row of the graph table and no `method`
-        row. The class's state is ClickHouse's under either authority."""
-        rows = await self.client.query_all(self.sql.orphans)
-        return [(str(r["org"]), str(r["namespace"])) for r in rows]
+    async def indexed(self) -> dict[tuple[str, str], bool]:
+        """Every (org, namespace) that holds a row of the graph table, in order, and
+        whether it holds a `method` row. The class's state is ClickHouse's under either
+        authority."""
+        rows = await self.client.query_all(self.sql.indexed_named)
+        return {(str(r["org"]), str(r["namespace"])): bool(r["named"]) for r in rows}
 
     async def staging_load_probe(
         self,

@@ -2717,7 +2717,7 @@ fills every agent's partition of the namespace. The builds take build slots and 
 against the vector index memory budget beside the document and memory indexes, and a
 budget of `0` turns them off and drops every partition. No class build begins, and no
 set queues one, while a process below migration 454 is live
-([rolling upgrades rule 912](rolling-upgrades.md#the-rules)).
+([rolling upgrades rule 913](rolling-upgrades.md#the-rules)).
 
 ## Text indexes and lexical search
 
