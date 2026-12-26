@@ -187,8 +187,8 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // The object open on a page rides its URL, so a deep link, a reload and Back reopen it:
   // the memory in the drawer, the document in the preview, the thread and the run in
   // their replays. Memories also carries the Status a link sets (`stage=proposed` is
-  // Undecided) and its tag filter (`tag`).
-  memories: ["memory", "stage", "tag"],
+  // Undecided), its tag filter (`tag`) and its Entity type (`entity_type`).
+  memories: ["memory", "stage", "tag", "entity_type"],
   // The memory a worklist link opens Clean up at, by its key and its id, which the page
   // drops once it has found the row or read the whole list. Not `key`: the Review queue owns
   // that one, and a navigation keeps the keys its destination owns.
@@ -468,8 +468,9 @@ export const SWITCH_CLEARS = [
   "request",
   ...STEWARDSHIP_ITEM_KEYS,
   "candidate",
-  // A disputed name is one namespace's.
+  // A disputed name is one namespace's, and so is an accepted entity type.
   "term",
+  "entity_type",
   // The Library's open Checks list one namespace's findings, and how a connection of a
   // worker account ended is about one namespace's collection. Its Sources panel stays open
   // across a switch and lists the new namespace's sources.

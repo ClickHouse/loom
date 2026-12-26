@@ -100,15 +100,18 @@ ChangeKind = Literal[
 
 
 def flatten(model: type[BaseModel], *, side: Side) -> Flat:
-    """`model`'s validation schema as one entry per path: `$` for the model, `a.b` for a
+    """`model`'s validation schema flattened (`flatten_schema`). Validation mode for both
+    sides: a model with a wrap serializer has no properties in serialization mode."""
+    return flatten_schema(model.model_json_schema(mode="validation"), side=side)
+
+
+def flatten_schema(schema: dict[str, Any], *, side: Side) -> Flat:
+    """A model's JSON schema as one entry per path: `$` for the model, `a.b` for a
     property, `a[]` for a list's items, `a[0]` for a tuple's first, `a{}` for a map's
     values and `a|<type>` for each branch of a union of several types. A nullable value
     has `null` among its types, and a value of any type has no types: an open object
     (`dict[str, Any]`) is a map whose `{}` holds any value. A model met again inside
-    itself is cut: the path records the path where it began instead of expanding it.
-    Validation mode for both sides: a model with a wrap serializer has no properties in
-    serialization mode."""
-    schema = model.model_json_schema(mode="validation")
+    itself is cut: the path records the path where it began instead of expanding it."""
     defs: dict[str, Any] = schema.get("$defs", {})
     out: Flat = {}
 
@@ -630,6 +633,7 @@ __all__ = [
     "entry_name",
     "envelope_conformance",
     "flatten",
+    "flatten_schema",
     "op_contract",
     "route_entry",
     "row_field",

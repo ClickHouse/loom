@@ -44,7 +44,8 @@ _LISTED = frozenset({"loom.code_repos", "loom.knowledge_sources"})
 
 # The tables that hold an org's rows and that the export leaves out, by why.
 _OUTSIDE: dict[str, frozenset[str]] = {
-    "search state the target builds again as it embeds and indexes what it holds": frozenset(
+    "search state the target builds again as it embeds and indexes what it holds, a graph "
+    "index build's staging partitions among it": frozenset(
         {
             "loom.chunk_ivf",
             "loom.chunk_supersessions",
@@ -52,6 +53,7 @@ _OUTSIDE: dict[str, frozenset[str]] = {
             "loom.chunk_terms",
             "loom.chunk_vector_state",
             "loom.chunk_vectors",
+            "loom.chunk_vectors_staging",
             "loom.chunks",
             "loom.conversation_embeddings",
             "loom.knowledge_catalog_index",
@@ -61,6 +63,7 @@ _OUTSIDE: dict[str, frozenset[str]] = {
             "loom.memory_term_freq",
             "loom.memory_vector_state",
             "loom.memory_vectors",
+            "loom.memory_vectors_staging",
             "loom.namespace_calibration_result",
             "loom.session_term_freq",
             "loom.vector_centroids",
@@ -465,6 +468,7 @@ _PG_TWINS = {
     "loom.record_schemas": "loom.memory_schemas",
     "loom.records": "loom.memory_records",
     "loom.run_claims": "loom.agent_run_claims",
+    "loom.run_read_items": "loom.run_reads",
     "loom.shared_current": "loom.shared",
     "loom.suite_drafts": "loom.knowledge_suite_drafts",
     "loom.suite_result_sets": "loom.knowledge_suite_results",

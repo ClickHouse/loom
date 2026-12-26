@@ -34,7 +34,8 @@ network:
   # The Pod's literal resolver addresses (IPv4); DNS goes only to them, and to
   # resolver Pods `pods` selects by namespace and nonempty matchLabels.
   dns: { nameservers: [], pods: [] }
-  # HTTPS destinations as [{cidr, port}]: the platform, Loom and the OTLP collector.
+  # HTTPS destinations as [{cidr, port}]: the platform's API and its file upload host,
+  # Loom and the OTLP collector.
   # At least one of httpsCidrs and httpsPods.
   httpsCidrs: []
   # In-cluster HTTPS destinations as [{namespace, matchLabels, port}], such as Loom.

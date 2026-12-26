@@ -39,6 +39,7 @@ from server.assistant.api.models import (
     AssistantNotChecked,
     ChartDropped,
 )
+from server.assistant.api.models_chat import MirroredEvent
 from server.assistant.app import (
     agent,
     answer_record,
@@ -59,7 +60,7 @@ from server.assistant.domain.answer_set import (
     assemble,
     names_to_check,
 )
-from server.assistant.domain.limits import MAX_HISTORY, MAX_MESSAGE_CHARS
+from server.assistant.domain.limits import MAX_CHAT_MESSAGES, MAX_MESSAGE_CHARS
 from server.assistant.domain.searched import coverage_union, searched
 from server.assistant.domain.steps import host_step, step_of
 from server.assistant.domain.support import UNCHECKED, is_abstention
@@ -110,13 +111,12 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 ASSISTANT_OP = "assistant.ask"
-# What a request may carry, as assistant.ask's input model bounds it: its history and
-# the question.
-_MAX_MESSAGES = MAX_HISTORY + 1
 # A refused share check (the cap is spent) is retried after this: the cap is a rolling day.
 _CAP_RETRY_S = 3600  # not a setting: a hint; the cap's own window is the setting
 # How long an answer's last event waits for its record (`_record`).
 ANSWER_RECORD_TIMEOUT_S: Final = 2.0  # not a setting: bounds the wait before the last event
+# The first frame of a stream private to the caller's protected session, ahead of all.
+_MIRRORED_HEAD: Final = f"data: {MirroredEvent(mirrored=True).model_dump_json()}\n\n".encode()
 
 # The answers this web process runs per (org, namespace), by slot id: a replica with
 # several web workers runs that many times LOOM_ASSISTANT_CONCURRENT_ANSWERS.
@@ -268,10 +268,10 @@ def admitted_messages(messages: Any) -> list[dict[str, Any]]:
     or labels `AssistantMessage` refuses are the caller's `history_invalid`, named by the
     message's index in `messages`."""
     if not isinstance(messages, list):
-        raise ValidationError(f"messages must be a list of at most {_MAX_MESSAGES}")
-    if len(messages) > _MAX_MESSAGES:
+        raise ValidationError(f"messages must be a list of at most {MAX_CHAT_MESSAGES}")
+    if len(messages) > MAX_CHAT_MESSAGES:
         raise ValidationError(
-            f"messages must be a list of at most {_MAX_MESSAGES}", reason="history_invalid"
+            f"messages must be a list of at most {MAX_CHAT_MESSAGES}", reason="history_invalid"
         )
     # Each kept message with its index in `messages`, which an error names.
     kept: list[tuple[int, dict[str, Any]]] = []
@@ -821,7 +821,7 @@ async def stream(
     answer.mirrored, answer.live = ticket.mirrored, options.live
     answer.audience = ticket.answer_reach.audience.echo() if ticket.answer_reach else None
     if ticket.mirrored:
-        yield b'data: {"mirrored":true}\n\n'
+        yield _MIRRORED_HEAD
     chunks = _stream(ticket, messages, answer, progress=progress, options=options)
     try:
         while True:
