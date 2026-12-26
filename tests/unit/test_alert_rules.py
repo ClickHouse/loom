@@ -75,7 +75,7 @@ CLOSED = {
     "grade",
     "check_failed",
     # An `after_write.schedule` step's name: a fixed one, or an op's name with a fixed
-    # suffix (`<op>.follow`).
+    # suffix, such as `<op>.follow` or `<op>.drop-undeclared`.
     "step",
 }
 JOB = 'job="__JOB__"'
