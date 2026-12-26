@@ -6,7 +6,6 @@ authenticated `tools/call`.
 
 from __future__ import annotations
 
-import functools
 from typing import TYPE_CHECKING, Any
 
 from fastapi import Request, Response
@@ -275,10 +274,10 @@ async def _plane_namespace(
     async def unknown(unverified: bool, unchecked: set[str]) -> tuple[dict[str, Any] | None, bool]:
         if registry_unread():
             return None, False  # a code name not listed yet is no unknown name: refuse as before
-        named = functools.partial(authz.names_namespace, auth)
+        naming = await authz.naming_predicate(auth, org)
         names = [
             s
-            for s in nr.suggestable(org, named, trackers=not code_read)
+            for s in nr.suggestable(org, naming, trackers=not code_read)
             if s not in unchecked and s not in kept
         ]
         # A code read of a repository no index holds must not be sent to another one: it

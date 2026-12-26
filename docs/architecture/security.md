@@ -648,35 +648,35 @@ until the row is read again. The MCP namespace screen keeps a closed namespace f
 a caller as it keeps a restricted one, unless the token's claim names it, which the
 gate's refusal answers (`namespace_membership.kept_from`): a near name or a branch
 spelling resolves past it. A missing name's suggestions leave a closed or restricted
-namespace out unless the claim names it, for its members too, who find it in `code.repos`
-(`namespace_resolve.suggestable`), and past that staleness limit they leave
-out every namespace the claim does not name. Only a code read of a missing name that is
-near no suggestion is offered such a namespace: the repository of its own connection
-(`X-Loom-Code-Scope`, else `X-Loom-Repo`), where the caller is told of it
-(`source.resolve_code_source`). A code call that names no namespace,
-where the deployment sets no default one, is refused naming the code namespaces the
-caller reads in the org the call acts in: the entries `code.repos` lists to it as
-readable (`repos.readable_namespaces`), never one it lists request-only or leaves out.
-The directory is read for that org's entries alone: no statement of the lookup names
-another org's. A call that names no namespace draws no rate-limit bucket, so the lookup
-draws `code.repos`' buckets itself before it reads anything, from a slot of its own per
-caller and in that org (`source.code_names_rate_limit`). With those empty, or the
-limiter failing, nothing is read: the refusal points to `code.repos` and carries no
-`namespaces`, where an empty list says the caller reads none. For an MCP connection that
-says nothing of its checkout the same lookup, under the same buckets, also gives the
-repositories its startup instructions name and the only readable one, which answers its
-code reads (`source.readable_code`). It is kept for 60 seconds per org, token and
-subject, never when it is empty or a read of it failed, and decides no access: the gate
-authorizes each call on the namespace it gives, so a grant revoked since is refused. What
-is kept is the caller's own. A default of the deployment that such a connection's caller
-cannot read is passed over: its only readable repository answers, or the refusal names
-those it reads (`gates._default_not_read`), and a caller that reads none is refused on the
-default. A call with no token gets a repository this way only on a single-user server,
-where it reads them all; a server that signs its callers in gives it none, its MCP
-endpoint in `open` mode included. A call for an audience is never answered from the only
-readable repository, and its refusal looks up the namespaces both the caller and the
-audience read. A token bound to an audience, and a bot that must name one, are told of no
-repository at startup.
+namespace out unless the claim names it or the caller's own sign-in holds a live grant there
+(`authz.naming_predicate`), for a member's other tokens too, which find it in `code.repos`
+(`namespace_resolve.suggestable`), and past that staleness limit they leave out every
+namespace the claim does not name and the caller's sign-in holds no live grant on. Only a
+code read of a missing name that is near no suggestion is offered such a namespace: the
+repository of its own connection (`X-Loom-Code-Scope`, else `X-Loom-Repo`), where the caller
+is told of it (`source.resolve_code_source`). A code call that names no namespace, where the
+deployment sets no default one, is refused naming the code namespaces the caller reads in
+the org the call acts in: the entries `code.repos` lists to it as readable
+(`repos.readable_namespaces`), never one it lists request-only or leaves out. The directory
+is read for that org's entries alone: no statement of the lookup names another org's. A call
+that names no namespace draws no rate-limit bucket, so the lookup draws `code.repos`'
+buckets itself before it reads anything, from a slot of its own per caller and in that org
+(`source.code_names_rate_limit`). With those empty, or the limiter failing, nothing is read:
+the refusal points to `code.repos` and carries no `namespaces`, where an empty list says the
+caller reads none. For an MCP connection that says nothing of its checkout the same lookup,
+under the same buckets, also gives the repositories its startup instructions name and the
+only readable one, which answers its code reads (`source.readable_code`). It is kept for 60
+seconds per org, token and subject, never when it is empty or a read of it failed, and
+decides no access: the gate authorizes each call on the namespace it gives, so a grant
+revoked since is refused. What is kept is the caller's own. A default of the deployment that
+such a connection's caller cannot read is passed over: its only readable repository answers,
+or the refusal names those it reads (`gates._default_not_read`), and a caller that reads
+none is refused on the default. A call with no token gets a repository this way only on a
+single-user server, where it reads them all; a server that signs its callers in gives it
+none, its MCP endpoint in `open` mode included. A call for an audience is never answered
+from the only readable repository, and its refusal looks up the namespaces both the caller
+and the audience read. A token bound to an audience, and a bot that must name one, are told
+of no repository at startup.
 
 So no refusal offers a remedy that would not admit the call, with three windows. The note
 and the join hint read a namespace's kind from this process's snapshot
@@ -820,12 +820,12 @@ each such act on a restricted namespace writes its `namespace.restricted_access`
 beside the op's own audit row and the governance journal's grant rows, and a classification
 that cannot be read refuses. That is the audited self-grant: reading stays a grant's, and
 after `grants.create` to itself the org admin reads a restricted namespace as any grantee
-does, from a token that names it, such as a new sign-in. A personal collection is one
-person's, and no org admin grants itself into it. Every other token, a delegated or
-third-party session of an org admin's included, keeps the gate as it is. Why: no namespace
-is ever left without anyone who can administer it, and reading is gated exactly as for
-anyone else. `grants.pending_for_me` lists an org admin the requests on every namespace of
-its org with no admin, the ones `grants.approve` admits it to decide.
+does, from its own sign-in once the grant cache hears the grant, or from a token that names
+it. A personal collection is one person's, and no org admin grants itself into it. Every
+other token, a delegated or third-party session of an org admin's included, keeps the gate
+as it is. Why: no namespace is ever left without anyone who can administer it, and reading
+is gated exactly as for anyone else. `grants.pending_for_me` lists an org admin the requests
+on every namespace of its org with no admin, the ones `grants.approve` admits it to decide.
 
 The org-wide rollups read the same reach (`context.reads_every_namespace`,
 `context.every_namespace_scope`): `audit.list` and `learnings.quality` with no namespace,
@@ -1616,7 +1616,8 @@ restricts) uses `_check_restricted` in `server/auth/authz.py`. Except for the re
 read authority below, a call passes only when all of these hold:
 
 - the token's org is the namespace's (`*` does not count);
-- the token names the namespace literally;
+- the token names the namespace literally, or is its person's own sign-in, which counts as
+  naming it (below);
 - the token's own role reaches the op's, a delegated token's (one with a `creator`,
   which a strict trusted caller acting for a person also carries) counting as `writer` at
   most (`restricted_own_role`), so no such token administers a restricted namespace; a
@@ -1701,12 +1702,17 @@ patched by name from its notices, under the same limit
 A caller who may not read a restricted namespace is answered as for a name that does not
 exist:
 
-- The gate refuses a token whose claim does not cover it in the words a name that does
-  not exist gets (`authz._unnamed_message`: the uncovered claim's, a scoped token's or a
-  delegated token's). One whose claim covers it, by name or `*`, gets the generic
-  "cannot access". An org admin's own token of the org gets the generic words, then that
-  the namespace is restricted and that a role it gives itself with `grants.create` opens
-  it (`authz.ORG_ADMIN_GRANTS_ITSELF`).
+- The gate refuses a token whose claim does not cover it in the words a name that does not
+  exist gets (`authz._unnamed_message`: the uncovered claim's, a scoped token's or a
+  delegated token's). One whose claim covers it, by name or `*`, and a sign-in whose person
+  holds a grant there get the generic "cannot access". An org admin's own token of the org
+  gets the generic words, then that the namespace is restricted and the way in it has: a
+  role it gives itself with `grants.create` where it holds none there
+  (`authz.ORG_ADMIN_GRANTS_ITSELF`), raising its grant with `grants.create` where that grant
+  is what refuses (`authz.ORG_ADMIN_RAISES_GRANT`, and `authz.ORG_ADMIN_RAISES_TO_ADMIN` for
+  a sign-in on a soft-deleted namespace), or the tokens that reach a grant this one does not
+  (`authz.ORG_ADMIN_OTHER_TOKENS_REACH`). Where the token reaches its grant and its own
+  claim or role refuses, the generic words stand alone.
 - The listings (`code.repos`, `namespace.browse`) leave it out unless it is a repository
   whose rule resolves to approval (`join_policy.listed_when_restricted`). `code.repos`
   also lists it to a caller who holds a grant or a request there, when its directory row
@@ -1883,34 +1889,53 @@ earlier tokens, delegation tokens included, and is refused when it would drop a 
 row attribute the bot carries unless it names it again or clears the flags
 (`clear_flags`).
 
-A person's sign-in names, besides their own namespaces, each restricted namespace they hold
-a live direct grant on (`login.widen_with_restricted_grants`), so its maintainers and
-approved readers need no second token. A soft-deleted one is named only where the grant is
-`admin`: its admins decide whether it comes back, and a sign-in after the delete names it
-to none of its readers and writers. Every op that brings a soft-deleted namespace back (`namespace.register` with
-`active: true`, `code.repo.add`, `code.repo.add_branch`, `tracker.source.add`) asks this
-gate at admin, so of those sign-ins an org admin's or platform admin's can; a `writer`
-sign-in's own role stays below admin there, as on a live restricted namespace, and a
-delegated token never holds a grant above `writer` on one
-(`token_grants.restricted_grant_role`). The name follows the grant alone, never the role:
-an OAuth refresh or a dashboard sign-in re-reads the role after the claim was resolved, and
-a role change alone never changes the names. The name serves calls that address it: no `all_mine`
-fan-out or `tracker.duplicate_check` sweep reads a soft-deleted namespace, no call that
-names none lands in one (the default namespace, `memory.instructions_sync` without
-namespaces, an op addressed by a memory id alone), and `namespace.list_mine` does not
-list one,
-so once that list answers the
-dashboard neither offers it nor lands on it unless a link names it. Its admin can review it and bring it back
-without its memories reaching an agent's recall. These read the namespace-kind directory
-(`namespace_kinds.deleted`), which fails open: while it cannot be read and no snapshot is
-cached, nothing counts as deleted. An op addressed by a memory id alone reads it failing
-closed
+A person's own sign-in reaches each restricted namespace of its org they hold a live direct
+grant on, without naming it (`AuthorizationClaims.own_sign_in`): the dashboard's token (its
+`cl` claim) or a token of a sign-in session (`sid`: `loom login`, the dashboard, or a client
+the person signed in to through OAuth, such as an MCP client), with no `ns_roles`,
+`ns_write`, impersonation, creator or parents. The gate counts it as naming the namespace,
+and as writable there; its own role and the live direct grant then decide as for any token.
+So a grant made after the sign-in reaches from it once the grant cache hears the grant (at
+once on the process that wrote it, on the others within `acl_watermark_poll_seconds`: see
+[tokens](#tokens)), and a revoked one ends it. The sign-in itself names only the person's
+own namespaces, so no name on a 365-day token outlives a grant. A third-party client's
+session counts as Loom's own do, since it reads with the person's grants: what stays out of
+it is platform and org admin reach over other people's namespaces (`principal_own`). A
+minted, scoped, delegated or impersonated token still has to name the namespace. A sign-in
+whose person holds a grant there is refused in the generic "cannot access", one with none in
+the words a missing name gets.
+
+The gate reads where the person holds a live grant from their cached grant map
+(`grant_cache.grant_map`), so a fan-out or listing that asks it about every restricted
+namespace of the org reads no grant where they hold none; where the map holds a live one and
+the caller passed no map, it reads that grant again as for a token that names the namespace.
+While the grant map cannot be read, a sign-in is refused on every restricted namespace it
+does not name, as the server's failure.
+
+On a soft-deleted restricted namespace a sign-in counts only where the grant is `admin`: its
+admins decide whether it comes back, and its readers and writers reach it only through a
+token that names it. The gate reads that from the namespace-kind directory
+(`NamespaceDirectory.is_deleted`), and refuses while it cannot be read. Every op that brings
+a soft-deleted namespace back (`namespace.register` with `active: true`, `code.repo.add`,
+`code.repo.add_branch`, `tracker.source.add`) asks this gate at admin, so of those sign-ins
+an org admin's or platform admin's can; a `writer` sign-in's own role stays below admin
+there, as on a live restricted namespace, and a delegated token never holds a grant above
+`writer` on one (`token_grants.restricted_grant_role`). A call reaches a soft-deleted
+namespace only by addressing it: no `all_mine` fan-out or `tracker.duplicate_check` sweep
+reads one, no call that names none lands in one (the default namespace,
+`memory.instructions_sync` without namespaces, an op addressed by a memory id alone), and
+`namespace.list_mine` does not list one, so once that list answers the dashboard neither
+offers it nor lands on it unless a link names it. Its admin can review it and bring it back
+without its memories reaching an agent's recall. Those fan-outs and listings read the
+namespace-kind directory (`namespace_kinds.deleted`), which fails open there: while it
+cannot be read and no snapshot is cached, nothing counts as deleted. An op addressed by a
+memory id alone reads it failing closed
 ([row-scoped operations](#row-scoped-operations)): a holder kept on a guess could be a
 deleted namespace, which only a call that names it reads, so while the read fails the id
 answers as a missing one and the request counts as the server's failure. A delete or a
-claim release reaches the server process
-that served it at once and every other process within 30 seconds, as a namespace that
-`namespace.register` or `namespace.restore` brings back or soft-deletes does.
+claim release reaches the server process that served it at once and every other process
+within 30 seconds, as a namespace that `namespace.register` or `namespace.restore` brings
+back or soft-deletes does.
 `code.search`'s tie-break still reads the file paths of the caller's recent memories in
 every namespace they may read.
 
