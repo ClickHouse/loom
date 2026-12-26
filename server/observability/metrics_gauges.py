@@ -42,6 +42,9 @@ _repair_walk_started: dict[str, float] = {}
 # request's answer, that have not ended, each by its task with its step's name and when it
 # was queued (monotonic seconds); a step that falls behind shows as a growing age.
 _steps_running: dict[object, tuple[str, float]] = {}
+# The names of the steps this process has queued: one with none running reads 0, since a
+# pushed series that stops keeps its last age.
+_steps_seen: set[str] = set()
 # The age of the oldest privacy removal not yet purged and when it was read (Unix
 # seconds), set at each pass of `knowledge_document_purge`
 # (`server/knowledge/workers/document_purge.py`).
@@ -1523,8 +1526,8 @@ def _register_worker_gauges(meter: Any) -> None:
         name="loom.after_write.oldest_step_seconds",
         callbacks=[_oldest_steps],
         description="Age of this process's oldest unfinished step of each kind that "
-        "after_write.schedule queued (not detached), from its queueing; no point for a step "
-        "with none running.",
+        "after_write.schedule queued (not detached), from its queueing; 0 for a step it "
+        "queued before with none running.",
         unit="s",
     )
 
@@ -2470,7 +2473,9 @@ def note_step_queued(task: object, step: str) -> None:
     queued it. Never raises."""
     try:
         with _worker_failure_lock:
-            _steps_running[task] = (_short_label(step), time.monotonic())
+            name = _short_label(step)
+            _steps_running[task] = (name, time.monotonic())
+            _steps_seen.add(name)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -2848,13 +2853,13 @@ def _live_probe_failing_reading(_options: Any) -> Any:
 def _oldest_steps(_options: Any) -> Any:
     from opentelemetry.metrics import Observation
 
+    now = time.monotonic()
     with _worker_failure_lock:
         running = list(_steps_running.values())
-    oldest: dict[str, float] = {}
+        ages = dict.fromkeys(_steps_seen, 0.0)
     for step, queued in running:
-        oldest[step] = min(queued, oldest.get(step, queued))
-    now = time.monotonic()
-    return [Observation(now - queued, attributes={"step": s}) for s, queued in oldest.items()]
+        ages[step] = max(now - queued, ages.get(step, 0.0))
+    return [Observation(age, attributes={"step": s}) for s, age in ages.items()]
 
 
 def _repair_walk_ages(_options: Any) -> Any:

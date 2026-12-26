@@ -652,7 +652,7 @@ tests:
     interval: 1m
     input_series:
       - series: loom_after_write_oldest_step_seconds{job="loom/loom.loom",instance="loom-web-1:12",step="loom-set-verdict"}
-        values: 400x20
+        values: 400+60x20
       - series: loom_after_write_oldest_step_seconds{job="loom/loom.loom",instance="loom-web-2:12",step="loom-set-verdict"}
         values: 20x20
     alert_rule_test:
@@ -671,6 +671,15 @@ tests:
               summary: A loom-set-verdict step on loom-web-1:12 has not ended five minutes after it was queued
               description: "A step that after_write.schedule queued has not ended five minutes after it was queued, for 10 minutes: what it writes (a vector, a search document, a verdict, a graph row, a read's trace) is late, and a search may not find a write until it lands."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomafterwritestepbehind
+  - name: a step that ends twelve minutes after it was queued
+    interval: 1m
+    input_series:
+      - series: loom_after_write_oldest_step_seconds{job="loom/loom.loom",instance="loom-web-1:12",step="loom-set-verdict"}
+        values: 0+60x12 0x8
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: LoomAfterWriteStepBehind
+        exp_alerts: []
   - name: steps that end within a minute
     interval: 1m
     input_series:

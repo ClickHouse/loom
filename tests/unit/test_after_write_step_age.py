@@ -16,16 +16,21 @@ from server.operations.registry import ALL_OPERATIONS
 from tests.unit.clock_fake import ManualClock
 
 
+@pytest.fixture(autouse=True)
+def _no_steps(monkeypatch) -> None:
+    monkeypatch.setattr(metrics_gauges, "_steps_running", {})
+    monkeypatch.setattr(metrics_gauges, "_steps_seen", set())
+
+
 def _ages() -> dict[str, float]:
     return {obs.attributes["step"]: obs.value for obs in metrics_gauges._oldest_steps(None)}
 
 
 def test_each_step_reports_its_oldest_unfinished_task(monkeypatch) -> None:
     """Two tasks of one step report the older one's age, another step its own, and a step
-    whose tasks all ended reports nothing."""
+    whose tasks all ended reads 0, so its last age does not stand in a pushed series."""
     clock = ManualClock(t=1000.0)
     monkeypatch.setattr(metrics_gauges.time, "monotonic", clock.monotonic)
-    monkeypatch.setattr(metrics_gauges, "_steps_running", {})
     first, second, other = object(), object(), object()
     metrics_gauges.note_step_queued(first, "loom-set-verdict")
     clock.advance(30)
@@ -37,13 +42,12 @@ def test_each_step_reports_its_oldest_unfinished_task(monkeypatch) -> None:
     assert _ages() == {"loom-set-verdict": 10.0, "loom-conversation-embed": 10.0}
     metrics_gauges.note_step_ended(second)
     metrics_gauges.note_step_ended(other)
-    assert _ages() == {}
+    assert _ages() == {"loom-set-verdict": 0.0, "loom-conversation-embed": 0.0}
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fails", [False, True], ids=["ends", "raises"])
-async def test_a_scheduled_step_is_reported_until_it_ends(monkeypatch, fails: bool) -> None:
-    monkeypatch.setattr(metrics_gauges, "_steps_running", {})
+async def test_a_scheduled_step_is_reported_until_it_ends(fails: bool) -> None:
     release = asyncio.Event()
 
     async def step() -> None:
@@ -56,14 +60,13 @@ async def test_a_scheduled_step_is_reported_until_it_ends(monkeypatch, fails: bo
     assert list(_ages()) == ["loom-set-verdict"]
     release.set()
     await after_write.drain(timeout_s=1.0)
-    assert _ages() == {}
+    assert _ages() == {"loom-set-verdict": 0.0}
 
 
 @pytest.mark.asyncio
-async def test_a_detached_task_reports_no_age(monkeypatch) -> None:
+async def test_a_detached_task_reports_no_age() -> None:
     """A detached task, such as the read batch's sender, can drain its queue for as long as
     rows keep coming: it is no step of a request, and its age says nothing of one."""
-    monkeypatch.setattr(metrics_gauges, "_steps_running", {})
     release = asyncio.Event()
     task = after_write.schedule(release.wait(), name="memory.read_batch", detached=True)
     assert task is not None and _ages() == {}
@@ -72,10 +75,9 @@ async def test_a_detached_task_reports_no_age(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_step_queued_under_private_work_reports_no_age(monkeypatch) -> None:
+async def test_a_step_queued_under_private_work_reports_no_age() -> None:
     """Private work's statements carry no tag and its steps leave no trace row: its steps
     are not counted either."""
-    monkeypatch.setattr(metrics_gauges, "_steps_running", {})
     release = asyncio.Event()
     with diagnostics.private_work():
         task = after_write.schedule(release.wait(), name="memory.ask.cited_used")
@@ -86,8 +88,7 @@ async def test_a_step_queued_under_private_work_reports_no_age(monkeypatch) -> N
 
 def test_a_step_of_a_closed_loop_is_dropped_when_the_next_is_scheduled(monkeypatch) -> None:
     """A task left on a loop that closed never ends: the next `schedule` forgets it, and its
-    age goes with it."""
-    monkeypatch.setattr(metrics_gauges, "_steps_running", {})
+    step reads 0."""
     # The left task never ends, so the process's registry of deferred tasks would keep it
     # and every later drain would report work on another loop.
     monkeypatch.setattr(background, "_registered_tasks", set())
@@ -104,12 +105,12 @@ def test_a_step_of_a_closed_loop_is_dropped_when_the_next_is_scheduled(monkeypat
 
     async def schedule_next() -> None:
         task = after_write.schedule(asyncio.sleep(0), name="loom-set-entities")
-        assert list(_ages()) == ["loom-set-entities"]
+        assert _ages()["loom-set-verdict"] == 0.0
         assert task is not None
         await task
 
     asyncio.run(schedule_next())
-    assert _ages() == {}
+    assert _ages() == {"loom-set-verdict": 0.0, "loom-set-entities": 0.0}
 
 
 @pytest.mark.asyncio
