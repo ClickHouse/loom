@@ -1426,9 +1426,11 @@ that differ only in case are one term. A host that posts text itself (a bot, a
 connector) checks it first with `content.screen`, naming where the text goes: it answers
 `pass`, `redact` with the redacted text, or `block`, with each span's place and kind. The
 answer is never cut to a [reply budget](../../reference/read-envelope.md#reply-budget):
-one that does not fit is refused with `reply_budget_too_small`. No screen answer names the
-term that matched, and no refusal, log line or audit row quotes a term or the screened
-text.
+one that does not fit is refused with `reply_budget_too_small`. Over MCP the budget is
+always set, by `mcp_reply_max_chars`, and a `pass` or `redact` answer repeats the whole
+text, so an MCP host screens a long text in parts, split between paragraphs. No screen
+answer names the term that matched, and no refusal, log line or audit row quotes a term
+or the screened text.
 
 A change that would grow the list past `outbound_screen_terms_max` is refused. After the
 setting is lowered under a stored list, removes and action changes still pass, so `set
