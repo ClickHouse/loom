@@ -241,6 +241,28 @@ describe("the Stewardship tab's weekly reminder", () => {
     expect(await axeViolations(container)).toEqual([]);
   });
 
+  it("keeps the reminder status in view and opens setup on request on a phone", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query === "(max-width: 639px)",
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }));
+    try {
+      await open({ reminder_inbox: "" }, []);
+      const reminder = screen.getByText("Weekly reminder: Off");
+      expect(reminder).toBeVisible();
+      const setup = reminder.closest("details");
+      expect(setup).toBeInTheDocument();
+      expect(setup).not.toHaveAttribute("open");
+      expect(screen.getByText("This namespace owns no inbox.")).not.toBeVisible();
+      await userEvent.click(reminder);
+      expect(setup).toHaveAttribute("open");
+      expect(screen.getByRole("button", { name: "Register an inbox on the Tasks page" })).toBeVisible();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   // Fails when a namespace without an inbox offers an empty selector, or no way to register one.
   it("a namespace with no inbox says so and links to the Tasks page", async () => {
     await open({}, []);

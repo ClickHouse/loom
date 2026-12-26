@@ -281,6 +281,33 @@ describe("the Stewardship tab", () => {
     );
   });
 
+  it("keeps each owner, review action and history under the item on a phone", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query === "(max-width: 639px)",
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }));
+    try {
+      seed("writer");
+      const { container } = render(<StewardshipPanel />);
+      const table = await screen.findByRole("table", { name: "Owners & review dates" });
+      const rows = within(table).getAllByRole("row").slice(1);
+      expect(rows).toHaveLength(4);
+      const cells = within(rows[1]).getAllByRole("cell");
+      expect(cells).toHaveLength(2);
+      expect(cells[0]).toHaveTextContent("on-call-rota");
+      expect(cells[0]).toHaveTextContent("Only lead@example.com sees this under Mine.");
+      expect(within(cells[0]).getByRole("button", { name: /Review memory on-call-rota/ })).toBeVisible();
+      expect(within(cells[0]).getByRole("button", { name: "Review history" })).toBeVisible();
+      expect(within(rows[0]).getByText("No steward")).toBeVisible();
+      expect(within(rows[2]).getByText("Item unavailable")).toBeVisible();
+      expect(within(rows[2]).queryByRole("button", { name: /Review memory/ })).toBeNull();
+      expect(await axeViolations(container)).toEqual([]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   // Fails when the tab draws from anything but its own read, or drops a column of it.
   it("reads on open", async () => {
     seed("admin");
@@ -291,7 +318,7 @@ describe("the Stewardship tab", () => {
     expect(vi.mocked(listStewardship).mock.calls[0][1]).toMatchObject({ mine: false, problemsOnly: false, limit: 500 });
     // The counts cover the namespace, whatever is listed.
     expect(
-      screen.getByText("4 items tracked for review. No review recorded 3 · Item unavailable 1 · No steward 1"),
+      screen.getByText("4 items tracked for review. 3 unreviewed · 1 unavailable · 1 without an owner"),
     ).toBeVisible();
     expect(screen.getByText("Backup owner: lead@example.com")).toBeVisible();
     const rows = within(table).getAllByRole("row").slice(1);
@@ -446,7 +473,7 @@ describe("the Stewardship tab", () => {
     render(<StewardshipPanel />);
     expect(
       await screen.findByText(
-        "4 items tracked for review. Overdue 4 · Steward has no writer grant 2 · Nobody to act 2",
+        "4 items tracked for review. 4 overdue · 2 where the owner lacks write access · 2 without an owner who can act",
       ),
     ).toBeVisible();
     cleanup();
@@ -457,7 +484,7 @@ describe("the Stewardship tab", () => {
     });
     seed("admin");
     render(<StewardshipPanel />);
-    expect(await screen.findByText("4 items tracked for review. Overdue 4")).toBeVisible();
+    expect(await screen.findByText("4 items tracked for review. 4 overdue")).toBeVisible();
   });
 
   // Fails when a write made from the memory drawer over the tab leaves the register as it

@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
-import { Table } from "@clickhouse/click-ui/Table";
+import { Table, type TableRowType } from "@clickhouse/click-ui/Table";
 import {
   assignStewardship,
   listStewardship,
@@ -44,6 +44,7 @@ import {
   stewardName,
   UNAVAILABLE_WHY,
 } from "../../lib/stewardship";
+import { PHONE_QUERY, useMedia } from "../../lib/useMedia";
 import { useOpReason } from "../../lib/useOpReason";
 import { useRowNav } from "../../lib/useRowNav";
 import { useUrlParam } from "../../lib/useUrlParam";
@@ -70,6 +71,41 @@ const HEADERS = [
   { label: "Problems" },
   { label: <span className="sr-only">Actions</span>, width: "56px" },
 ];
+
+const PHONE_HEADERS = [{ label: "Item and review" }, HEADERS[6]];
+
+// Keep the item, review and history in the same cell so a phone needs no horizontal scroll.
+function reviewCells(phone: boolean, item: StewardshipItem, cells: TableRowType["items"]): TableRowType["items"] {
+  if (!phone) return cells;
+  const [target, owner, state, last, next, problem, menu] = cells;
+  return [
+    {
+      overflowMode: "wrap",
+      label: (
+        <div className="flex min-w-0 flex-col gap-2 py-1 text-sm wrap-anywhere">
+          {target.label}
+          {item.state && item.state !== "missing" && state.label}
+          {item.problem && problem.label}
+          {item.state !== "missing" && (
+            <div>
+              <div className="text-xs text-text-muted">Next review</div>
+              {next.label}
+            </div>
+          )}
+          <div>
+            <div className="text-xs text-text-muted">Review owner</div>
+            {owner.label}
+          </div>
+          <div>
+            <div className="text-xs text-text-muted">Last review</div>
+            {last.label}
+          </div>
+        </div>
+      ),
+    },
+    menu,
+  ];
+}
 
 // One empty list for every render before the first answer.
 const NONE: StewardshipItem[] = [];
@@ -100,15 +136,30 @@ const NONE_YET = <span className="text-text-muted">—</span>;
 
 const GONE = "That item is not under stewardship any more.";
 
+const COUNT_LABELS: Record<string, string> = {
+  missing: "unavailable",
+  never_reviewed: "unreviewed",
+  correction_requested: "awaiting correction",
+  needs_evidence: "awaiting evidence",
+  unassigned: "without an owner",
+  steward_no_grant: "where the owner lacks write access",
+  steward_revoked: "with a revoked owner account",
+  group_inactive: "with an inactive group",
+};
+
 /** The counts over every item of the namespace, whatever the filters: the total, then each
  *  state and each problem that holds an item, then the items nobody can act on. */
 function countsLine(list: StewardshipList): string {
   const counts = list.counts ?? {};
   const nobody = counts.nobody_to_act ?? 0;
   const parts = [
-    ...Object.entries(counts.by_state ?? {}).map(([state, n]) => `${stateLabel(state)} ${fmtInt(n)}`),
-    ...Object.entries(counts.by_problem ?? {}).map(([problem, n]) => `${problemLabel(problem)} ${fmtInt(n)}`),
-    ...(nobody > 0 ? [`Nobody to act ${fmtInt(nobody)}`] : []),
+    ...Object.entries(counts.by_state ?? {}).map(
+      ([state, n]) => `${fmtInt(n)} ${COUNT_LABELS[state] ?? stateLabel(state).toLowerCase()}`,
+    ),
+    ...Object.entries(counts.by_problem ?? {}).map(
+      ([problem, n]) => `${fmtInt(n)} ${COUNT_LABELS[problem] ?? problemLabel(problem).toLowerCase()}`,
+    ),
+    ...(nobody > 0 ? [`${fmtInt(nobody)} without an owner who can act`] : []),
   ];
   const total = counts.total ?? 0;
   const lead = `${fmtInt(total)} ${total === 1 ? "item" : "items"} tracked for review`;
@@ -136,6 +187,7 @@ function countsLine(list: StewardshipList): string {
  * says so over the list.
  */
 export function StewardshipPanel() {
+  const phone = useMedia(PHONE_QUERY);
   const identity = useIdentity();
   const inspectedMemoryKey = useStore((s) => s.inspectedMemoryKey);
   // Bumped by every write the memory drawer makes, an assignment among them: the register
@@ -320,7 +372,7 @@ export function StewardshipPanel() {
             </Button>
           </Unavailable>
         </div>
-        <NamespaceReminderInbox org={identity.org} namespace={identity.namespace} />
+        <NamespaceReminderInbox org={identity.org} namespace={identity.namespace} phone={phone} />
       </div>
       {!empty && (
         <div className="flex flex-wrap items-center gap-2">
@@ -368,11 +420,11 @@ export function StewardshipPanel() {
                 aria-label="Owners & review dates"
                 aria-busy={answered !== asked || undefined}
                 size="sm"
-                headers={HEADERS}
+                headers={phone ? PHONE_HEADERS : HEADERS}
                 rows={shown.map((item) => ({
                   id: rowKey(item),
                   "aria-current": item === selected ? ("true" as const) : undefined,
-                  items: [
+                  items: reviewCells(phone, item, [
                     {
                       label: (
                         <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -552,7 +604,7 @@ export function StewardshipPanel() {
                         />
                       ),
                     },
-                  ],
+                  ]),
                 }))}
               />
             </div>

@@ -551,13 +551,15 @@ const waits = (w: ReturnType<typeof tabWork> | undefined): w is KindCount =>
 function countNotice(
   work: Work,
   wholeNamespace: boolean,
-  tabs: readonly { tab: QueueTab; kinds: readonly string[] }[],
+  tabs: readonly { tab: QueueTab; kinds: readonly string[]; work: ReturnType<typeof tabWork> }[],
   reports: ReturnType<typeof tabWork>,
   corrections: ReturnType<typeof tabWork>,
 ): string | null {
   if (!wholeNamespace) return "This token can read only part of the namespace. Queue counts are unavailable.";
   if (work === "failed") return "Queue counts are unavailable. Open a list to check for work.";
   const unknown = tabs.flatMap((d) => {
+    // The sidebar supplies the Labelled outputs count separately.
+    if (d.tab === "labelled") return d.work === "unknown" ? [QUEUE_TABS.labelled] : [];
     // A known count for one list can mask a missing count on another.
     if (d.tab !== "reports") {
       const missing = d.kinds.filter((k) => tabWork(work, [k]) === "unknown");
@@ -998,27 +1000,31 @@ export function ReviewQueue() {
         title="Review queue"
         tab={view ? QUEUE_TABS[view] : undefined}
         description={
-          help
-            ? undefined
-            : "Use To decide for pending decisions. Browse shows past decisions, review assignments and checks on shared knowledge."
+          !memory
+            ? "Only labelled outputs can be reviewed in this namespace."
+            : help
+              ? undefined
+              : "Use To decide for pending decisions. Browse shows past decisions, review assignments and checks on shared knowledge."
         }
       >
         <ScopeBadge kind="namespace" value={identity.namespace} />
       </PageHeader>
-      <div className="mb-4 flex flex-wrap items-center gap-x-2 gap-y-2 sm:gap-x-5">
-        <ButtonGroup
-          aria-label="Review queue"
-          options={GROUPS}
-          selected={group}
-          onClick={(v) => {
-            if (v !== group) pick(v === "browse" ? (browse[0]?.tab ?? "stewardship") : first);
-          }}
-        />
-        <ReviewTasks key={scopeKey} onPick={pick} access={access} />
-        <p className="sr-only" aria-live="polite">
-          {moved}
-        </p>
-      </div>
+      {memory && (
+        <div className="mb-4 flex flex-wrap items-center gap-x-2 gap-y-2 sm:gap-x-5">
+          <ButtonGroup
+            aria-label="Review queue"
+            options={GROUPS}
+            selected={group}
+            onClick={(v) => {
+              if (v !== group) pick(v === "browse" ? (browse[0]?.tab ?? "stewardship") : first);
+            }}
+          />
+          <ReviewTasks key={scopeKey} onPick={pick} access={access} />
+          <p className="sr-only" aria-live="polite">
+            {moved}
+          </p>
+        </div>
+      )}
       {notice && (
         <p className="mt-0 mb-3 text-sm text-text-muted" role="note">
           {notice}

@@ -1,13 +1,12 @@
 // The Runs rail badge's read: how many of the viewer's own runs need them, across the
 // namespaces every person surface reads. Shell code, beside the sidebar that draws it.
 import { useCallback, useEffect, useRef } from "react";
-import { storedToken } from "../api";
+import type { Identity, MyNamespaceEntry } from "../api";
 import { runsNeedingYou } from "../api/runsNeedYou";
 import { readSession, useAfterPaint, writeSession } from "../lib/afterPaint";
 import { fleetView } from "../lib/fleet";
 import { useVisiblePoll } from "../lib/hooks";
 import { isOpAbsent } from "../lib/opAbsent";
-import { memoryReadLimits } from "../lib/readScope";
 import { useStore } from "../lib/state";
 
 // A remembered count is shown until the refresh replaces it: two poll intervals.
@@ -18,15 +17,9 @@ const POLL_MS = 60_000;
  *  the store (`runsNeedYou`). Nothing is read until the fleet is known and holds a namespace
  *  (`fleetView`). A server without the op shows no badge; any other failure keeps the last
  *  count; an answer for a fleet the shell has left, or that a newer read overtook, is dropped. */
-export function useRunsBadge(): void {
-  const identity = useStore((s) => s.identity);
-  const whoami = useStore((s) => s.whoami);
-  const myNamespaces = useStore((s) => s.myNamespaces);
+export function useRunsBadge(identity: Identity | null, myNamespaces: MyNamespaceEntry[] | null): void {
   const membershipSettled = useStore((s) => s.membershipSettled);
-  // The fleet count covers a whole namespace even when it asks for this person's runs.
-  const wholeNamespace = !memoryReadLimits(storedToken(), whoami).readScope;
-  const view =
-    identity && whoami && wholeNamespace ? fleetView(myNamespaces, membershipSettled, identity.namespace) : null;
+  const view = identity ? fleetView(myNamespaces, membershipSettled, identity.namespace) : null;
   const org = identity?.org ?? "";
   // The read's whole identity as one string: names hold no comma (NAMESPACE_NAME). In
   // code-point order: the fleet puts the selected namespace first, and a switch that keeps

@@ -594,7 +594,10 @@ describe("Sidebar admin drawer", () => {
     act(() => reviewDecided());
     await painted();
     expect(readReviewWork).toHaveBeenCalledTimes(3);
-    expect(readReviewWork).toHaveBeenLastCalledWith({ org: "dev", namespace: "team-b", agent: "loom-ui" }, { fresh: true });
+    expect(readReviewWork).toHaveBeenLastCalledWith(
+      { org: "dev", namespace: "team-b", agent: "loom-ui" },
+      { fresh: true },
+    );
     expect(screen.getByRole("link", { name: /Review queue/ })).toHaveTextContent("2");
   });
 

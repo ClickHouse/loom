@@ -2247,7 +2247,7 @@ describe("ReviewQueue", () => {
     expect(
       await screen.findByText("Counts unavailable for Corrections. Open the list to check for work.", {}, WAIT),
     ).toBeVisible();
-    expect(screen.getByRole("button", { name: "Corrections", pressed: true })).toBeVisible();
+    expect(await screen.findByRole("button", { name: "Corrections", pressed: true }, WAIT)).toBeVisible();
   });
 
   it("keeps the lists open when the namespace counts fail", async () => {
@@ -2464,6 +2464,9 @@ describe("ReviewQueue", () => {
     render(<ReviewQueue />);
     await waitFor(() => expect(tabNames()).toEqual(["Labelled outputs2"]), WAIT);
     selected(/Labelled outputs/);
+    expect(screen.queryByText("Find a queue by task")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Browse" })).toBeNull();
+    expect(screen.queryByText(/Counts unavailable for/)).toBeNull();
     expect(readReviewWork).not.toHaveBeenCalled();
     expect(countSuggestions).not.toHaveBeenCalled();
   });
@@ -2482,6 +2485,7 @@ describe("ReviewQueue", () => {
     render(<ReviewQueue />);
     await waitFor(() => selected(/Labelled outputs/), WAIT);
     expect(tabNames()).toEqual(["Labelled outputs3"]);
+    expect(screen.queryByText(/Counts unavailable for/)).toBeNull();
   });
 
   // Fails if the tab is offered to a caller who neither reviews labelled outputs nor
@@ -2490,7 +2494,9 @@ describe("ReviewQueue", () => {
     vi.mocked(readReviewWork).mockResolvedValue(counted({}));
     seed("ns-a", "writer");
     render(<ReviewQueue />);
-    expect(await screen.findByText("Nothing waits for a decision in ns-a.", {}, WAIT)).toBeVisible();
+    expect(
+      await screen.findByText("No decisions are waiting in the queues you can see in ns-a.", {}, WAIT),
+    ).toBeVisible();
     await userEvent.click(screen.getByRole("button", { name: "Browse" }));
     expect(tabNames()).not.toContain("Labelled outputs");
   });

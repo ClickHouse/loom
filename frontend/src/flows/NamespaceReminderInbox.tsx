@@ -42,7 +42,7 @@ const Muted = ({ children }: { children: ReactNode }) => <p className="m-0 text-
  * It reads `namespace.get` and `inbox.list` when the tab opens and after each save. A
  * server that does not serve the setting draws no line.
  */
-export function NamespaceReminderInbox({ org, namespace }: { org: string; namespace: string }) {
+export function NamespaceReminderInbox({ org, namespace, phone }: { org: string; namespace: string; phone: boolean }) {
   const whoami = useStore((s) => s.whoami);
   const navigate = useStore((s) => s.navigate);
   const grants = useGrantRows(org, true);
@@ -162,10 +162,13 @@ export function NamespaceReminderInbox({ org, namespace }: { org: string; namesp
     ...names.map((name) => ({ value: name, label: name })),
   ];
 
-  return (
+  const status = <span className="wrap-anywhere">Weekly reminder: {inbox || "Off"}</span>;
+  // Keep a failed read or a reminder that will not be sent in view.
+  const compact = phone && !foreign && owned !== "failed" && !refused && !dropped;
+  const setup = (
     <div className="space-y-1.5 text-sm">
       <div className="flex flex-wrap items-center gap-2">
-        <span>Weekly reminder: {inbox || "Off"}</span>
+        {!compact && status}
         {owned === null ? (
           <Loading layout="inline" label="Loading the namespace's inboxes" />
         ) : owned === "failed" ? (
@@ -234,5 +237,12 @@ export function NamespaceReminderInbox({ org, namespace }: { org: string; namesp
         </p>
       )}
     </div>
+  );
+  if (!compact) return setup;
+  return (
+    <details className="min-w-0 space-y-2 text-sm">
+      <summary className="cursor-pointer py-1">{status}</summary>
+      {setup}
+    </details>
   );
 }
