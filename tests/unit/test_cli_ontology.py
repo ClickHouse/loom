@@ -20,6 +20,7 @@ import pytest
 from loom import cli, cli_ontology, cli_output
 from loom.cli_apply import APPLY_HINT
 
+from server.identity.domain import ontology_doc
 from server.identity.domain.vocabulary_fold import key_text
 from tests.unit.test_cli_curator import _wired
 
@@ -2430,6 +2431,27 @@ def test_export_to_a_file_names_one_hidden_ref_and_the_terms_left_out(
         "2 terms this server cannot read were left out (relation_verb/owns, attribute/region).",
     ]
     assert _sent(server.bodies(EXPORT)[-1]) == {"format": "json", "with_meta": True}
+
+
+def test_export_past_the_bytes_a_plan_reads_says_it_applies_in_parts(
+    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = wired()
+    # at the bound, in UTF-8 bytes: a character past ASCII counts for its bytes
+    at = DOCUMENT + "#" * (ontology_doc.MAX_BYTES - len(DOCUMENT) - 2) + "\u00e9"
+    server.exported = (200, _exported(at))
+    code, _, err = _run(capsys, "export")
+    assert (code, err.splitlines()) == (0, ["Exported 40 terms."])
+    server.exported = (200, _exported(at + "#"))
+    code, _, err = _run(capsys, "export")
+    assert (code, err.splitlines()) == (
+        0,
+        [
+            "Exported 40 terms.",
+            # rounded up: one byte past 2 MiB never reads as 2.0
+            "The file is 2.1 MiB, past the 2 MiB a plan reads: apply it in parts.",
+        ],
+    )
 
 
 def test_export_json_prints_the_answer_and_an_older_server_is_named(

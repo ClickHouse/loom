@@ -86624,6 +86624,10 @@ pub struct KnowledgeSourceWorkerBatchResult {
     pub error_code: String,
     #[serde(default = "default_knowledge_source_worker_batch_result_retry_after_s")]
     pub retry_after_s: Integer,
+    #[serde(default = "default_knowledge_source_worker_batch_result_category")]
+    pub category: String,
+    #[serde(default = "default_knowledge_source_worker_batch_result_retryable")]
+    pub retryable: bool,
     #[serde(default = "default_knowledge_source_worker_batch_result_links_invalid")]
     pub links_invalid: Integer,
     #[serde(default = "default_knowledge_source_worker_batch_result_facets_invalid")]
@@ -178061,6 +178065,12 @@ fn default_knowledge_source_worker_batch_result_error_code() -> String {
 }
 fn default_knowledge_source_worker_batch_result_retry_after_s() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_worker_batch_result_category() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_worker_batch_result_retryable() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_knowledge_source_worker_batch_result_links_invalid() -> Integer {
     serde_json::from_str("0").expect("schema default")
