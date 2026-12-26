@@ -51,13 +51,16 @@ import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from functools import cache
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from server.core import jobs, leases, readiness
 from server.core.background import detached_task
 from server.core.ch import set_query_tag
 from server.settings import settings
 from server.workers import leader
+
+if TYPE_CHECKING:
+    from server.code.domain.index.repos import RepoConfig
 
 logger = logging.getLogger("loom.code_index.shards")
 
@@ -189,7 +192,7 @@ async def owned_namespaces(pairs: Sequence[tuple[str, str]]) -> list[tuple[str, 
     return await owned(pairs, key=lambda p: keys.get(p) or "/".join(p), namespace=lambda p: p[1])
 
 
-async def kept[T](entries: Sequence[T]) -> list[T]:
+async def kept(entries: Sequence[RepoConfig]) -> list[RepoConfig]:
     """The entries whose mirror this pod keeps: the ones it would win were it a member;
     elsewhere every entry."""
     return await _won(entries, mirror_key, _entry_namespace, joined=True)
@@ -228,7 +231,7 @@ def running(entries: Iterable[Any]) -> Iterator[None]:
                 _unkept_since[key] = time.monotonic()  # its grace starts now
 
 
-async def long_unkept[T](entries: Sequence[T]) -> list[T]:
+async def long_unkept(entries: Sequence[RepoConfig]) -> list[RepoConfig]:
     """The entries whose mirror this pod has not kept for `code_shard_grace_s`, counted in
     this process from the end of the last run of them here: the mirror sweep removes their
     mirrors and checkouts. Nothing outside a workers pod, with no statement."""
