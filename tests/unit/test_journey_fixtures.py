@@ -30,9 +30,9 @@ def _takes(annotation: Any, value: Any) -> bool:
 
 
 def _unknown(annotation: Any, value: Any, at: str) -> list[str]:
-    """The keys of `value`, at any depth, that no model `annotation` types it with names. A
-    union holds a value one of its arms takes whole: the arm with the fewest unknown keys
-    names them."""
+    """The keys of `value`, at any depth, that the model fields reached through `annotation`
+    do not name. For a union, the arms that validate `value` are tried, and the one with the
+    fewest unknown keys answers."""
     if isinstance(annotation, type) and issubclass(annotation, BaseModel):
         return _unknown_keys(annotation, value, at)
     origin = typing.get_origin(annotation)
