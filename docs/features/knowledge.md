@@ -3821,11 +3821,13 @@ A mirrored copy shared with a whole domain or with anyone who holds its link is 
 every reader its list admits, and found in search and listing only by a reader the list
 names: its owner, a verified email it lists or a member of a group it lists. A copy
 shared so anyone may find it is found by every reader the list admits. `knowledge.get`
-of the copy's address serves it either way, so a shared link keeps working. A source
-worker states how each document is shared in the upload's `access.discoverability`
-(`owner`, `named`, `group`, `org`, `link` or `public`); a list without it is classed by
-its widest entry, `anyone` reading as `link` on a source a worker uploads and as
-`public` on one Loom reads itself
+of the copy's address serves it either way, so a shared link keeps working. The links
+of another item, and a search's `expand.links`, list such a copy to the readers who
+find it in search; `knowledge.get` of the copy's own address with `links` reads its
+links for every reader its list admits. A source worker states how each document is
+shared in the upload's `access.discoverability` (`owner`, `named`, `group`, `org`,
+`link` or `public`); a list without it is classed by its widest entry, `anyone`
+reading as `link` on a source a worker uploads and as `public` on one Loom reads itself
 ([who discovers a copy](../architecture/access-lists.md#who-discovers-a-copy)).
 
 A namespace admin shows a source's org-wide and link-shared copies in search and

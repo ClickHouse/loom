@@ -4,7 +4,9 @@ A links read takes the rows of `item_link_ends` at the address keys of each seed
 at a time in each key's order, under the one authority rule (`authority_terms`). It
 keeps a row only when the reader reads the item that asserts it and the item at its
 other end, which is resolved at read through aliases and document heads (`resolve`,
-`visible`), and makes one logical link of the rows left (`collapse`, `merge_forms`). An
+`visible`), and makes one logical link of the rows left (`collapse`, `merge_forms`). A
+mirrored copy the read did not start from is read only where search and listing show it
+to the reader; the items a read starts from are found by address (`seed_refs`). An
 entity end resolves to its records once an answer's links are served, in one
 `entity_read.resolve_links` call per answer, as the item of the node that lists its link
 mentions it, and a node one record answers carries that record's live call, which no
@@ -398,12 +400,14 @@ async def seed_refs(
     """The seeds of the items `(namespace, source_uri)` of `items` that the reader may
     read live, in the order named: the namespace's own document, else a mirrored copy of
     a source registered there that the scope admits; and the admission of each copy, the
-    proof an answer that lists it retains. An item missing, deleted or unreadable is
-    absent. One node, one seed: of the items at one address, or at one address key
-    (spellings that differ by a web fragment or the case of a host), the first named."""
+    proof an answer that lists it retains. The caller names these items, so a copy is
+    found as a read by address finds it, by the read check alone (`visible` with
+    `named`). An item missing, deleted or unreadable is absent. One node, one seed: of
+    the items at one address, or at one address key (spellings that differ by a web
+    fragment or the case of a host), the first named."""
     candidates = {item: _seed_candidates(scope, item) for item in dict.fromkeys(items)}
     heads = await head_rows(scope.org, {a for found in candidates.values() for a in found})
-    seen = await visible(scope.org, scope, heads.values())
+    seen = await visible(scope.org, scope, heads.values(), named=True)
     found: dict[str, SeedRef] = {}  # by the address its node shows
     for item, where in candidates.items():
         if (at := next((a for a in where if a in seen), None)) is None:
@@ -583,14 +587,23 @@ def _address(row: HeadRow) -> Address:
 
 
 async def visible(
-    org: str, scope: LinkScope, owners: Iterable[HeadRow], ends: Iterable[HeadRow] = ()
+    org: str,
+    scope: LinkScope,
+    owners: Iterable[HeadRow],
+    ends: Iterable[HeadRow] = (),
+    *,
+    named: bool = False,
 ) -> dict[Address, Admitted | None]:
     """The head rows the reader may read, by `(namespace, source_uri)`: a live owner, a
     live end, or a deleted end in an ordinary namespace it reads. An ordinary row needs
     the caller's reach (`link_targets.readable`) and its label scope's admission, and
     maps to None; a mirrored copy needs the plan's check of its access list, which admits
     nothing when the plan could not be read, and maps to its admission, the proof an
-    answer that serves the copy retains. A deleted copy is never read."""
+    answer that serves the copy retains. A copy the caller did not name is kept only
+    where search and listing show it to the reader (`ReadPlan.discoverable`); with
+    `named`, the rows are items the caller names by address, and a copy among them needs
+    the read check alone, as a read by address does. The plan confirms the copies kept
+    and asks no source about another. A deleted copy is never read."""
     rows = [r for r in owners if _live(r)] + [
         r for r in ends if _live(r) or r["namespace"] not in scope.mirrors
     ]
@@ -606,7 +619,11 @@ async def visible(
         }
     for part in batched(copies, _CHECK_BATCH):
         candidates = [{"namespace": ns, "source_uri": uri} for ns, uri in part]
-        admitted = await scope.plan.check(candidates)
+        # A copy the caller did not name is listed as search and listing list it, before
+        # any source is asked about it.
+        checked = await scope.plan.check(candidates, live=False)
+        kept = checked if named else [a for a in checked if scope.plan.discoverable(a)]
+        admitted = await scope.plan.confirm(kept)
         out |= {(a.candidate["namespace"], a.candidate["source_uri"]): a for a in admitted}
     return out
 
@@ -678,7 +695,9 @@ async def resolve[K: Hashable](
     readable: Collection[Address] = (),
 ) -> tuple[dict[K, Resolved], dict[Address, Admitted | None]]:
     """What each of `ends` names now, and which of `owners` the reader may read, each with
-    its admission when it is a mirrored copy (`visible`), in the same head reads. An
+    its admission when it is a mirrored copy (`visible`), in the same head reads. A
+    mirrored copy among them is one the caller did not name: it is an end, an owner or
+    the asserter of an alias only where search and listing show it to the reader. An
     entity is `unresolved` until the answer that serves its link resolves it
     (`_with_entities`), and so is a board (`github_boards.board_at`), of kind `board`,
     which no item stands for. An item is found through its alias, then by its stored forms
@@ -2226,8 +2245,9 @@ async def _placed(
     """Where each hit's item is stored: the first of its candidates with a live head the
     reader may read, in one head read per namespace, with the admission of each such
     head (`visible`). A seed's own rows are read unchecked, so an item the reader may not
-    read is never one, whatever item the search served at its address. None for a hit
-    placed nowhere."""
+    read is never one, whatever item the search served at its address. A hit is an item
+    the search drew, not one the caller named, so a mirrored copy is placed only where
+    search and listing show it to the reader. None for a hit placed nowhere."""
     candidates = [_hit_candidates(scope, hit) for hit in hits]
     heads = await head_rows(scope.org, {at for found in candidates for at in found})
     seen = await visible(scope.org, scope, heads.values())
