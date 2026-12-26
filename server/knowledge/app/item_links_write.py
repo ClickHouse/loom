@@ -1367,9 +1367,9 @@ async def _contribute_beside[T](
 
     def one(i: DeriveInput, q: DeriveInput | None) -> Contribution:
         own = _merged([c.run(i) for c in run])
-        if q is None or not readers:
-            return own
-        return _with_quoted(own, _merged([c.run(q) for c in readers]), i.item.org)
+        if q is not None and readers:
+            own = _with_quoted(own, _merged([c.run(q) for c in readers]), i.item.org)
+        return _without_self_links(own, i.owner_address)
 
     def every() -> tuple[list[Contribution], list[T]]:
         read = [_with_blocks(i) for i in inputs]
@@ -1399,6 +1399,29 @@ def _with_quoted(own: Contribution, quoted: Contribution, org: str) -> Contribut
     counts = Counter(own.counts)
     counts["untrusted_links"] += len(leads)
     return replace(own, links=own.links + leads, counts=dict(counts))
+
+
+def _without_self_links(made: Contribution, owner: str) -> Contribution:
+    """`made` without the links between its owner and an address its own aliases name the
+    owner by, such as a pull request's text naming one of its own commits: each would
+    link the item to itself, so each is counted `self_link` as the registry counts a link
+    whose two ends are one address."""
+    names = {a.alias_address for a in made.aliases if a.canonical_address == owner}
+    if not names:
+        return made
+    kept = tuple(
+        a
+        for a in made.links
+        if not (
+            (a.from_address == owner and a.to_address in names)
+            or (a.to_address == owner and a.from_address in names)
+        )
+    )
+    if len(kept) == len(made.links):
+        return made
+    counts = Counter(made.counts)
+    counts["self_link"] += len(made.links) - len(kept)
+    return replace(made, links=kept, counts=dict(counts))
 
 
 def _worker_profile(stored: StoredProfile | None) -> StoredProfile:
@@ -1668,15 +1691,16 @@ async def _derive(
     # sync wrote, and each kind's gate read once, its one answer for both
     rows = {d.source: d.row for d in items}
     kind_of = {s: source_fields.origin_kind(json_object(rows[s].metadata)) for s in named}
-    gates = await source_profile.kind_gates(kind_of[s] for s in named - workers)
-    if None in gates.values():
+    answered = await source_profile.kind_gates(kind_of[s] for s in named - workers)
+    if None in answered.values():
         # a derive under either answer would retract what the other asserts
         raise rollout_refusal()
+    gates = {kind: bool(gate) for kind, gate in answered.items()}  # each read open or shut
     rules = {
         s: source_profile.KindRules(_worker_profile(stored.get(s)))
         if s in workers
         else source_profile.kind_rules(
-            stored.get(s, _DEFAULT_PROFILE), kind_of[s], links=gates[kind_of[s]] is True
+            stored.get(s, _DEFAULT_PROFILE), kind_of[s], links=gates[kind_of[s]]
         )
         for s in named
     }

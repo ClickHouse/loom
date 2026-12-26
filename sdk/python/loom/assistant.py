@@ -14,6 +14,9 @@ what that reader may also read.
 
 The answer's `completion` says how it ran: its cost (None when unknown, never 0 for
 unknown), time, usage, ids and the client's outcome.
+
+`feedback` labels an answer's run (`AssistantAnswer.run_id`) once its completion says it
+takes one (`AssistantCompletion.feedback_recorded`).
 """
 
 from __future__ import annotations
@@ -39,6 +42,7 @@ DEFAULT_READ_TIMEOUT_S = 300.0
 _APPLIED = {"namespaces": "namespaces_read", "audience": "audience"}
 # What the answer's last event echoes of what it read.
 _ECHO = ("namespaces_read", "namespaces_unread_count", "audience")
+FEEDBACK_ROUTE = "/v1/assistant.feedback.submit"
 
 
 @dataclass(frozen=True)
@@ -141,7 +145,10 @@ class AssistantCompletion:
     `turn_key_checked` is whether the request's turn key was checked: False when the
     server could not check it and answered anyway, None when the request sent no key or
     the server does not read keys. `effort_applied` is whether a model turn was sent with a
-    reasoning effort (False from an older server)."""
+    reasoning effort (False from an older server). `feedback_recorded` is whether the run
+    takes a label (`AssistantClient.feedback`): None from a server that does not say, which
+    predates answer feedback; `feedback_note_chars` the characters a label's note may hold
+    then, 0 when the run takes none."""
 
     cost_usd: float | None
     cost_status: str
@@ -156,6 +163,8 @@ class AssistantCompletion:
     outcome: str
     turn_key_checked: bool | None = None
     effort_applied: bool = False
+    feedback_recorded: bool | None = None
+    feedback_note_chars: int = 0
 
 
 @dataclass(frozen=True)
@@ -389,7 +398,7 @@ def _completion(raw: Any) -> AssistantCompletion | None:
     ):
         cost_usd = float(cost)
     reasoning = usage.get("reasoning")
-    checked = raw.get("turn_key_checked")
+    checked, recorded = raw.get("turn_key_checked"), raw.get("feedback_recorded")
     return AssistantCompletion(
         cost_usd=cost_usd,
         cost_status=str(status) if cost_usd is not None else "unknown",
@@ -410,6 +419,8 @@ def _completion(raw: Any) -> AssistantCompletion | None:
         outcome=str(raw.get("outcome") or ""),
         turn_key_checked=checked if isinstance(checked, bool) else None,
         effort_applied=raw.get("effort_applied") is True,
+        feedback_recorded=recorded if isinstance(recorded, bool) else None,
+        feedback_note_chars=_int(raw.get("feedback_note_chars")),
     )
 
 
@@ -621,6 +632,17 @@ class AssistantClient:
             if isinstance(event, AssistantAnswer):
                 return event
         raise AssertionError("unreachable: stream ends with an answer or raises")
+
+    async def feedback(self, run_id: str, label: str, *, note: str | None = None) -> dict[str, Any]:
+        """Label one answer by its run id: `correct`, `partly_correct`, `wrong`, `unsure`, or
+        `retracted` to withdraw your label. The label is stored under the person the token
+        stands for (or acts for), replaces your earlier label on the run, and answers 404 for
+        a run you cannot read."""
+        body: dict[str, Any] = {"org": self._agent.org, "run_id": run_id, "label": label}
+        if note:
+            body["note"] = note
+        out: dict[str, Any] = await self._agent.transport.post(FEEDBACK_ROUTE, body)
+        return out
 
 
 def _read(event: dict[str, Any], reading: _Reading) -> str:

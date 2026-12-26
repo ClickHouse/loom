@@ -2,7 +2,7 @@
 // OpenAI's chat request and its streamed chunks. Loom stores no conversation, so each turn
 // sends every earlier message. A refusal before the stream starts is the request's ApiError;
 // one after it starts is an error event, thrown here as an ApiError too.
-import { request } from "../api";
+import { post, request } from "../api";
 import type { ReadCoverage } from "./knowledge";
 import { ApiError } from "../lib/errors";
 import { isRecord } from "../lib/guards";
@@ -180,6 +180,12 @@ export interface Completion {
   costUsd: number | null;
   costStatus: "reported" | "estimated" | "unknown";
   durationMs: number;
+  /** Whether the answer's run takes a label (`submitAnswerFeedback`); absent from a server
+   *  that does not say, which predates answer feedback. */
+  feedbackRecorded?: boolean;
+  /** The characters a label's note may hold then, 0 when the run takes none; absent with
+   *  `feedbackRecorded`. */
+  feedbackNoteChars?: number;
 }
 
 /** `v` when it is a finite number of zero or more, else null. */
@@ -194,9 +200,27 @@ export function completionOf(raw: unknown): Completion | null {
   if (durationMs === null) return null;
   const cost = amountOf(raw.cost_usd);
   const status = raw.cost_status === "reported" || raw.cost_status === "estimated" ? raw.cost_status : null;
+  const feedback =
+    typeof raw.feedback_recorded === "boolean"
+      ? { feedbackRecorded: raw.feedback_recorded, feedbackNoteChars: amountOf(raw.feedback_note_chars) ?? 0 }
+      : {};
   return cost !== null && status
-    ? { costUsd: cost, costStatus: status, durationMs }
-    : { costUsd: null, costStatus: "unknown", durationMs };
+    ? { costUsd: cost, costStatus: status, durationMs, ...feedback }
+    : { costUsd: null, costStatus: "unknown", durationMs, ...feedback };
+}
+
+/** A label an answer's run can hold; a submit also takes `retracted`, which withdraws the
+ *  caller's label. */
+export type AnswerLabel = "correct" | "partly_correct" | "wrong" | "unsure";
+
+/** POST /v1/assistant.feedback.submit (viewer): label one answer's run, or withdraw your
+ *  label with `retracted`. The label is stored under the person the session stands for and
+ *  replaces their earlier one; a run the caller cannot read answers as missing. */
+export async function submitAnswerFeedback(
+  body: { org: string; run_id: string; label: AnswerLabel | "retracted"; note?: string },
+  signal?: AbortSignal,
+): Promise<{ run_id: string; label: AnswerLabel | "retracted"; labeler_kind: string; recorded_at: string }> {
+  return post("/v1/assistant.feedback.submit", body, signal);
 }
 
 export interface ChatHandlers {

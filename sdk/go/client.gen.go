@@ -179,6 +179,12 @@ type AssistantCitation = wire.AssistantCitation
 // AssistantCompletion is a model used by Loom operations.
 type AssistantCompletion = wire.AssistantCompletion
 
+// AssistantFeedbackSubmitInput is the request to assistant.feedback.submit.
+type AssistantFeedbackSubmitInput = wire.AssistantFeedbackSubmitInput
+
+// AssistantFeedbackSubmitOutput is the response from assistant.feedback.submit.
+type AssistantFeedbackSubmitOutput = wire.AssistantFeedbackSubmitOutput
+
 // AssistantHistoryUsed is a model used by Loom operations.
 type AssistantHistoryUsed = wire.AssistantHistoryUsed
 
@@ -7892,6 +7898,14 @@ func (s AssistantService) Ask(ctx context.Context, question string, opts ...Opti
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[AssistantAskOutput](s.client, ctx, "assistant.ask", in)
+}
+
+// FeedbackSubmit calls assistant.feedback.submit.
+func (s AssistantService) FeedbackSubmit(ctx context.Context, in AssistantFeedbackSubmitInput) (*AssistantFeedbackSubmitOutput, error) {
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[AssistantFeedbackSubmitOutput](s.client, ctx, "assistant.feedback.submit", in)
 }
 
 // List calls audit.list.
@@ -16026,6 +16040,7 @@ var operationPolicies = map[string]operationPolicy{
 	"admin.users":                            {idempotent: true, readOnly: false, replays: false},
 	"agents.connected":                       {idempotent: true, readOnly: true, replays: true},
 	"assistant.ask":                          {idempotent: false, readOnly: false, replays: false},
+	"assistant.feedback.submit":              {idempotent: true, readOnly: false, replays: true},
 	"audit.list":                             {idempotent: true, readOnly: true, replays: true},
 	"audit.reads":                            {idempotent: true, readOnly: true, replays: true},
 	"blacklist.add":                          {idempotent: true, readOnly: false, replays: true},

@@ -809,10 +809,10 @@ def derive_pull(
     aliases (`commit_aliases`, at most `commits_max`) and, while `link_edges` is on, its
     backport link (`backport_links` under `backports`). Nothing for an issue, or for an
     item no sync wrote: no other writer may claim a commit."""
-    found = document_id(inp.owner_address, inp.metadata)
-    if not inp.writer_is_sync or found is None or not is_pull(inp.owner_address):
+    found = _ADDRESS_RE.fullmatch(inp.owner_address)
+    if not inp.writer_is_sync or found is None or found[3] != PULL_SEGMENT:
         return Contribution()
-    owner, repo, number = found["owner"], found["repo"], int(found["number"])
+    owner, repo, number = found[1], found[2], int(found[4])
     aliases, omitted = commit_aliases(inp, f"{owner}/{repo}", commits_max)
     made = (
         backport_links(inp, backports, owner, repo, number)

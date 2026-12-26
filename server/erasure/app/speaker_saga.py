@@ -1683,10 +1683,12 @@ async def step_added(run: SpeakerRun) -> int:
 
 
 def entity_reach(scope: SpeakerScope) -> tuple[str, ...] | None:
-    """The namespaces the person's entity rows are erased in: every namespace of the org
-    (None) under an org-wide confirmation, as for decisions (`in_reach`), the stored
-    scope's under a namespace admin's."""
-    return None if scope.decisions_reach == "org" else scope.namespaces
+    """The namespaces the person's entity rows are erased in, as for decisions
+    (`in_reach`): every namespace of the org (None) under an org-wide confirmation, the
+    stored scope's and the mirrors it includes under a namespace admin's."""
+    if scope.decisions_reach == "org":
+        return None
+    return (*scope.namespaces, *scope.included_mirrors)
 
 
 async def step_entities(run: SpeakerRun) -> int:

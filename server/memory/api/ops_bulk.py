@@ -59,6 +59,7 @@ memory_bulk_set = Operation(
     required_role=Role.WRITER,
     audit=False,
     stores_content=True,
+    contract=1,
     criticality="batch",
 )
 
