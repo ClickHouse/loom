@@ -432,7 +432,7 @@ and `explain=true` says the same in `score_explanation`. `taken_up_results` and
 itself, and `type_check` names those of them not searched or checked on their ranked
 hits alone; the caller's home is named only to its owner, as their private notes are. A
 request that combines the field with `scope: "shared"` answers 422 `entity_type_scope`
-(shared rows have no type rows), and one with `recent_first`, `anchor_first`,
+(a shared row carries no type rows), and one with `recent_first`, `anchor_first`,
 `as_of` or `known_as_of` answers 422 naming the field. Every page of a typed search
 serves the rows its first call kept, with the `type_check` of the search's own pass, not
 of the taken-up or private-note reads beside it, less any namespace the caller no longer
