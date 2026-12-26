@@ -759,14 +759,9 @@ export function ReviewQueue() {
   // reopen it. With none, the page opens the first To decide tab that holds something once
   // the counts are read (`choose`), and null says nothing waits.
   const [requested, setTab] = useState<QueueTab | null>(readTab);
-  // A link can carry a memory tab into a collection. Never mount that reader here.
-  // An explicit link checks current access even if the initial permission lookup failed.
-  const view =
-    memory || requested === "labelled"
-      ? requested
-      : roleKnown && (declassifies || role === "admin")
-        ? "labelled"
-        : null;
+  // A link into a code or tracker namespace can only open labelled outputs.
+  // Check current access for an explicit link even if the initial lookup failed.
+  const view = memory ? requested : requested || (roleKnown && (declassifies || role === "admin")) ? "labelled" : null;
   const tab = parentTab(view);
   const [choose, setChoose] = useState(() => readTab() === null);
   // A link or browser history can change the tab without remounting the page. An address
@@ -776,20 +771,13 @@ export function ReviewQueue() {
     const sync = () => {
       // Settings owns `tab` too, and a navigation carries it between the two pages.
       if (urlParam("tab") !== null && !isQueueTab(urlParam("tab"))) setViewParam("tab", null);
-      const next = readTab();
-      if (!next) return;
-      if (!memory) {
-        if (next !== "labelled") setViewParam("tab", "labelled");
-        else {
-          setChoose(false);
-          setTab(next);
-        }
-        return;
-      }
+      const linked = readTab();
+      if (!linked) return;
+      const next = memory ? linked : "labelled";
       // An address that names a tab while the first count is read keeps it.
       setChoose(false);
-      // A tab opened for a `correction` alone is written, so it outlives that correction.
-      if (next === "corrections" && urlParam("tab") === null) setViewParam("tab", next);
+      // Keep Back and reload on the same panel, including a link with only a correction.
+      if (next !== linked || (next === "corrections" && urlParam("tab") === null)) setViewParam("tab", next);
       setTab(next);
     };
     sync();
@@ -976,6 +964,16 @@ export function ReviewQueue() {
   const describedBy = decider ? deciderId : undefined;
   const narrowAccess = view && !wholeNamespace ? narrowTasks[view] : null;
   const help = narrowAccess || (view && TAB_HELP[view]);
+  const panelIntro = (
+    <>
+      {help && <p className="mt-0 mb-3 max-w-2xl text-sm text-text-muted">{help}</p>}
+      {decider && (
+        <p id={deciderId} className="mt-0 mb-4 text-sm text-text-muted">
+          {decider}
+        </p>
+      )}
+    </>
+  );
 
   // Each task opens a panel with the full reason. Keep pending membership
   // and uncertain access distinct from a known role requirement.
@@ -1122,13 +1120,8 @@ export function ReviewQueue() {
                   ))}
             </Tabs.TriggersList>
           </div>
-          {help && <p className="mt-0 mb-3 max-w-2xl text-sm text-text-muted">{help}</p>}
-          {decider && (
-            <p id={deciderId} className="mt-0 mb-4 text-sm text-text-muted">
-              {decider}
-            </p>
-          )}
           <Tabs.Content value="conflicts" aria-describedby={describedBy}>
+            {panelIntro}
             <div className="mb-4">
               <ButtonGroup
                 aria-label="Conflict views"
@@ -1154,6 +1147,7 @@ export function ReviewQueue() {
               : readsMemory && <ConflictsPanel key={String(wholeNamespace)} wholeNamespace={wholeNamespace} />}
           </Tabs.Content>
           <Tabs.Content value="meetings_chat" aria-describedby={describedBy}>
+            {panelIntro}
             {/* Keyed by namespace: another namespace's decisions are a new panel. */}
             {wholeNamespace && (
               <Suspense fallback={<TableSkeleton label="Loading decisions" />}>
@@ -1169,17 +1163,20 @@ export function ReviewQueue() {
             )}
           </Tabs.Content>
           <Tabs.Content value="learnings" aria-describedby={describedBy}>
+            {panelIntro}
             {wholeNamespace && <LearningsPanel resolves={resolves} onDecided={reviewDecided} />}
           </Tabs.Content>
-          {readsMemory && autoReason && (
+          {(!readsMemory || autoReason) && (
             <Tabs.Content value="auto">
-              <p className="m-0 text-sm text-text-muted">{autoReason}</p>
+              {panelIntro}
+              {readsMemory && <p className="m-0 text-sm text-text-muted">{autoReason}</p>}
             </Tabs.Content>
           )}
-          {readsMemory && !autoReason && autoOpened && (
+          {readsMemory && !autoReason && (autoOpened || tab === "auto") && (
             // Kept mounted once opened, so its loaded pages and Undo outcomes survive a tab
             // switch; a namespace switch drops it.
             <Tabs.Content value="auto" forceMount className="data-[state=inactive]:hidden">
+              {tab === "auto" && panelIntro}
               {/* Keyed by namespace: another namespace's rows are a new panel. */}
               <AutoResolvedPanel
                 key={`${scopeKey}/${wholeNamespace}`}
@@ -1189,6 +1186,7 @@ export function ReviewQueue() {
             </Tabs.Content>
           )}
           <Tabs.Content value="proposals" aria-describedby={describedBy}>
+            {panelIntro}
             {/* Keyed by namespace: another namespace's proposals are a new panel. */}
             {readsMemory &&
               (proposalsReason ? (
@@ -1201,6 +1199,7 @@ export function ReviewQueue() {
               ))}
           </Tabs.Content>
           <Tabs.Content value="suggestions" aria-describedby={describedBy}>
+            {panelIntro}
             {/* Keyed by namespace: another namespace's suggestions are a new panel. It reads
                 each time the tab opens. */}
             {readsMemory && (
@@ -1210,6 +1209,7 @@ export function ReviewQueue() {
             )}
           </Tabs.Content>
           <Tabs.Content value="skills" aria-describedby={describedBy}>
+            {panelIntro}
             {/* Keyed by namespace: another namespace's drafts are a new panel. The panel lists
                 for a role that decides on a draft, and tells any other what it needs. It
                 reads each time the tab opens. */}
@@ -1220,6 +1220,7 @@ export function ReviewQueue() {
             )}
           </Tabs.Content>
           <Tabs.Content value="document_drafts" aria-describedby={describedBy}>
+            {panelIntro}
             {/* Keyed by namespace: another namespace's drafts are a new panel. The panel reads
                 for a writer, and tells any other what it needs. It reads each time the tab
                 opens. */}
@@ -1228,6 +1229,7 @@ export function ReviewQueue() {
             </Suspense>
           </Tabs.Content>
           <Tabs.Content value="duplicates" aria-describedby={describedBy}>
+            {panelIntro}
             {duplicatesReason ? (
               <p className="m-0 text-sm text-text-muted">{duplicatesReason}</p>
             ) : (
@@ -1235,6 +1237,7 @@ export function ReviewQueue() {
             )}
           </Tabs.Content>
           <Tabs.Content value="definitions" aria-describedby={describedBy}>
+            {panelIntro}
             {wholeNamespace && (
               <>
                 <ReviewGuide view="definitions" />
@@ -1256,6 +1259,7 @@ export function ReviewQueue() {
             )}
           </Tabs.Content>
           <Tabs.Content value="stewardship">
+            {panelIntro}
             {wholeNamespace && (
               <>
                 <ReviewGuide view="stewardship" />
@@ -1268,6 +1272,7 @@ export function ReviewQueue() {
             )}
           </Tabs.Content>
           <Tabs.Content value="schema_checks">
+            {panelIntro}
             {wholeNamespace && (
               <>
                 <ReviewGuide view="schema_checks" />
@@ -1280,6 +1285,7 @@ export function ReviewQueue() {
             )}
           </Tabs.Content>
           <Tabs.Content value="reports" aria-describedby={describedBy}>
+            {panelIntro}
             <div className="mb-4">
               <ButtonGroup
                 aria-label="Report views"
@@ -1319,11 +1325,13 @@ export function ReviewQueue() {
             )}
           </Tabs.Content>
           <Tabs.Content value="curator">
+            {panelIntro}
             {/* Keyed by namespace: another namespace's findings are a new panel. It reads each
                 time the tab opens, and tells a role that cannot read the report what it needs. */}
             {wholeNamespace && <CuratorPanel key={scopeKey} />}
           </Tabs.Content>
           <Tabs.Content value="upstream" aria-describedby={describedBy}>
+            {panelIntro}
             {/* Keyed by namespace: another namespace's notes are a new panel. It reads each
                 time the tab opens. */}
             {wholeNamespace && (
@@ -1333,6 +1341,7 @@ export function ReviewQueue() {
             )}
           </Tabs.Content>
           <Tabs.Content value="link_audits" aria-describedby={describedBy}>
+            {panelIntro}
             {/* Keyed by namespace: another namespace's extractors are a new panel. */}
             {linkAuditsReason ? (
               <p className="m-0 text-sm text-text-muted">{linkAuditsReason}</p>
@@ -1343,6 +1352,7 @@ export function ReviewQueue() {
             )}
           </Tabs.Content>
           <Tabs.Content value="entity_suggestions" aria-describedby={describedBy}>
+            {panelIntro}
             {/* Keyed by namespace: another namespace's pairs are a new panel. The panel lists
                 for a namespace admin, and tells any other role what it needs. */}
             {wholeNamespace && (
@@ -1352,6 +1362,7 @@ export function ReviewQueue() {
             )}
           </Tabs.Content>
           <Tabs.Content value="labelled" aria-describedby={describedBy}>
+            {panelIntro}
             {/* Keyed by namespace: another namespace's labelled outputs are a new panel. It
                 reads each time the tab opens. */}
             {wholeNamespace && (
@@ -1361,6 +1372,7 @@ export function ReviewQueue() {
             )}
           </Tabs.Content>
           <Tabs.Content value="other">
+            {panelIntro}
             {/* Keyed by namespace: another namespace's kinds are a new panel. */}
             {wholeNamespace && (
               <Suspense fallback={<TableSkeleton label="Loading what else waits" />}>

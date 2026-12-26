@@ -2454,31 +2454,39 @@ describe("ReviewQueue", () => {
   });
 
   it.each([
-    ["stewardship", 2],
-    ["proposals", 0],
-  ] as const)("a collection replaces a memory link to %s on open and on Back", async (tab, labelled) => {
-    window.history.replaceState(null, "", `${QUEUE}?tab=${tab}`);
-    act(() =>
-      useStore.setState({
-        identity: { org: ORG, namespace: "col-x", agent: "loom-ui" },
-        whoami: { ...person, declassifies: true },
-        myNamespaces: [{ ...member("col-x", "viewer"), kind: "collection" }],
-        adminBadges: { overCap: false, newAgents: 0, labelled },
-      }),
-    );
-    onTestFinished(() => useStore.setState({ adminBadges: null }));
-    render(<ReviewQueue />);
-    await waitFor(() => selected(/Labelled outputs/), WAIT);
-    expect(tabNames()).toHaveLength(1);
-    expect(new URLSearchParams(window.location.search).get("tab")).toBe("labelled");
-    window.history.replaceState(null, "", `${QUEUE}?tab=duplicates`);
-    act(() => void window.dispatchEvent(new PopStateEvent("popstate")));
-    await waitFor(() => selected(/Labelled outputs/), WAIT);
-    expect(tabNames()).toHaveLength(1);
-    expect(new URLSearchParams(window.location.search).get("tab")).toBe("labelled");
-    expect(readReviewWork).not.toHaveBeenCalled();
-    expect(listDocumentDuplicates).not.toHaveBeenCalled();
-  });
+    ["code", "stewardship", 2, true],
+    ["code", "proposals", 0, false],
+    ["qa", "proposals", 0, true],
+    ["qa", "conflicts", 0, false],
+  ] as const)(
+    "a %s namespace replaces a memory link to %s on open and on Back (%i labelled, hint %s)",
+    async (kind, tab, labelled, declassifies) => {
+      const namespace = kind === "code" ? "code-forms" : "qa-forms";
+      window.history.replaceState(null, "", `${QUEUE}?namespace=${namespace}&tab=${tab}`);
+      act(() =>
+        useStore.setState({
+          identity: { org: ORG, namespace, agent: "loom-ui" },
+          whoami: { ...person, declassifies },
+          myNamespaces: [{ ...member(namespace, "viewer"), kind }],
+          adminBadges: { overCap: false, newAgents: 0, labelled },
+        }),
+      );
+      onTestFinished(() => useStore.setState({ adminBadges: null }));
+      vi.mocked(labelledList).mockClear();
+      render(<ReviewQueue />);
+      await waitFor(() => selected(/Labelled outputs/), WAIT);
+      await waitFor(() => expect(labelledList).toHaveBeenCalled(), WAIT);
+      expect(tabNames()).toHaveLength(1);
+      expect(new URLSearchParams(window.location.search).get("tab")).toBe("labelled");
+      window.history.replaceState(null, "", `${QUEUE}?namespace=${namespace}&tab=duplicates`);
+      act(() => void window.dispatchEvent(new PopStateEvent("popstate")));
+      await waitFor(() => selected(/Labelled outputs/), WAIT);
+      expect(tabNames()).toHaveLength(1);
+      expect(new URLSearchParams(window.location.search).get("tab")).toBe("labelled");
+      expect(readReviewWork).not.toHaveBeenCalled();
+      expect(listDocumentDuplicates).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["labelled", "upstream", "entity_suggestions", "meetings_chat", "learnings", "other"])(
     "a narrowed link to %s explains the scope before mounting the reader",
@@ -2531,7 +2539,12 @@ describe("ReviewQueue", () => {
         seed("ns-a", "admin");
         act(() => useStore.setState({ whoami: { ...person, read_scope, read_user_pinned } }));
         const mounted = render(<ReviewQueue />);
-        expect(await screen.findByText(/token for one specific user/i, {}, WAIT)).toBeVisible();
+        const note = await screen.findByText(/token for one specific user/i, {}, WAIT);
+        const selected = screen.getByRole("tab", { selected: true });
+        const panel = screen.getByRole("tabpanel");
+        expect(selected).toHaveAttribute("aria-controls", panel.id);
+        expect(panel).toBeVisible();
+        expect(panel).toContainElement(note);
         expect(listConflicts).not.toHaveBeenCalled();
         expect(listAutoResolved).not.toHaveBeenCalled();
         expect(listProposals).not.toHaveBeenCalled();
@@ -2563,13 +2576,13 @@ describe("ReviewQueue", () => {
     },
   );
 
-  it("checks a collection's explicit labelled link even with a missing access hint", async () => {
-    window.history.replaceState(null, "", `${QUEUE}?tab=labelled`);
+  it("checks a code namespace's explicit labelled link even with a missing access hint", async () => {
+    window.history.replaceState(null, "", `${QUEUE}?namespace=code-forms&tab=labelled`);
     act(() =>
       useStore.setState({
-        identity: { org: ORG, namespace: "col-x", agent: "loom-ui" },
+        identity: { org: ORG, namespace: "code-forms", agent: "loom-ui" },
         whoami: { ...person, declassifies: false },
-        myNamespaces: [{ ...member("col-x", "viewer"), kind: "collection" }],
+        myNamespaces: [{ ...member("code-forms", "viewer"), kind: "code" }],
       }),
     );
     vi.mocked(labelledList).mockClear();
@@ -2579,12 +2592,12 @@ describe("ReviewQueue", () => {
     expect(listConflicts).not.toHaveBeenCalled();
   });
 
-  it("opens a collection on Labelled outputs for a caller who declassifies, with no memory tab", async () => {
+  it("opens a tracker namespace on Labelled outputs for a caller who declassifies, with no memory tab", async () => {
     act(() =>
       useStore.setState({
-        identity: { org: ORG, namespace: "col-x", agent: "loom-ui" },
+        identity: { org: ORG, namespace: "qa-forms", agent: "loom-ui" },
         whoami: { ...person, declassifies: true },
-        myNamespaces: [{ ...member("col-x", "viewer"), kind: "collection" }],
+        myNamespaces: [{ ...member("qa-forms", "viewer"), kind: "qa" }],
         adminBadges: { overCap: false, newAgents: 0, labelled: 2 },
       }),
     );
