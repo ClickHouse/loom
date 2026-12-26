@@ -374,3 +374,148 @@ def test_overlapping_names_keep_the_order_of_whole_identifiers():
         "Can pkg.parser::read_frame_header use read_frame twice, then read_frame?",
         expected_commit=_HEAD,
     ) == ("pkg/parser.py", "pkg/reader.py")
+
+
+def test_both_words_of_a_short_topic_must_have_evidence():
+    owner = _file("src/billing.py", _symbol("TaxReceipt", "src.billing::TaxReceipt", kind="class"))
+    catalog = _catalog(owner)
+    for q in ("billing receipts", "receipt billing"):
+        assert catalog.shortlist(q, expected_commit=_HEAD) == ("src/billing.py",)
+    for q in ("billing", "billing event", "how billing uses receipts", "billing with"):
+        assert not catalog.shortlist(q, expected_commit=_HEAD)
+    for name in ("billing_receipts", "list_billing_receipts", "ReceiptForBilling"):
+        alternative = _file("lib/tax.py", _symbol(name))
+        assert not _catalog(owner, alternative).shortlist("billing receipts", expected_commit=_HEAD)
+        assert not _catalog(owner, alternative).shortlist("receipt billing", expected_commit=_HEAD)
+    for competitor in (
+        "pkg/receipt.py",
+        "pkg/receipt/core.ts",
+        "pkg/billing.go",
+        "pkg/list_billing_receipts.py",
+    ):
+        assert not _catalog(owner, _file(competitor)).shortlist(
+            "billing receipts", expected_commit=_HEAD
+        )
+
+
+def _packet_methods(path: str, *methods: str, include_type: bool = True, owner: str = "Packet"):
+    scope = path.rsplit(".", 1)[0].replace("/", ".") + "::" + owner
+    rows = [_symbol(m, scope + "::" + m, kind="method") for m in methods]
+    if include_type:
+        rows.append(_symbol(owner, scope, kind="class"))
+    return _file(path, *rows)
+
+
+def test_variants_of_an_action_need_one_declared_type():
+    query = "How does packet validation work?"
+    methods = ("validHeader", "validLength", "validChecksum")
+    parser = _packet_methods("lib/decode.py", *methods)
+    assert _catalog(parser).shortlist(query, expected_commit=_HEAD) == ("lib/decode.py",)
+    for item in (
+        _packet_methods("lib/decode.py", *methods, include_type=False),
+        _packet_methods("lib/decode.py", *methods[:2], methods[1]),
+        _packet_methods("lib/decode.py", *methods[:2], "_valid_secret"),
+        _packet_methods("lib/decode.py", *methods[:2], "validate_other"),
+    ):
+        assert not _catalog(item).shortlist(query, expected_commit=_HEAD)
+    for competitor in (
+        _packet_methods("lib/open.py", "valid_header", "valid_length", "valid_value"),
+        _packet_methods("lib/other.py", "valid_name"),
+        _file("lib/protect.py", _symbol("packet_validation")),
+        _file("lib/protect.py", _symbol("run_packet_validation")),
+        _file("lib/packet_validation.py"),
+        _file("lib/packetValidation.ts"),
+        _file("lib/packet_valid.py"),
+        _file("lib/check.py", _symbol("is_packet_valid")),
+        _file("lib/packet-validation.go"),
+        _file("lib/validation.py"),
+        _file("pkg/packet/process.py"),
+    ):
+        assert not _catalog(parser, competitor).shortlist(query, expected_commit=_HEAD)
+    assert not _catalog(parser).shortlist("how a packet invalidates work", expected_commit=_HEAD)
+
+
+def test_a_longer_name_must_cover_the_action_as_well_as_the_type():
+    query = "How does packet validation work over streams?"
+    parser = _packet_methods("lib/decode.py", "validHeader", "validLength", "validChecksum")
+    other = _file("lib/remote.py", _symbol("read_packet_stream"))
+    assert _catalog(parser, other).shortlist(query, expected_commit=_HEAD) == ("lib/decode.py",)
+    rival = _file("lib/remote.py", _symbol("check_packet_stream_validation"))
+    assert not _catalog(parser, rival).shortlist(query, expected_commit=_HEAD)
+
+
+def test_a_short_module_name_also_counts_in_a_rival_declaration():
+    api = _file("src/api.py", _symbol("fetchToken"))
+    assert _catalog(api).shortlist("api token", expected_commit=_HEAD) == ("src/api.py",)
+    for rival in (
+        _file("lib/get_api_token.py"),
+        _file("lib/fetch.py", _symbol("get_api_token")),
+        _file("lib/fetch.py", _symbol("apiToken")),
+    ):
+        assert not _catalog(api, rival).shortlist("api token", expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "kind", ["class", "struct", "interface", "type", "trait", "record", "enum"]
+)
+@pytest.mark.parametrize("owner", ["Packet", "WorkPacket"])
+def test_other_type_kinds_can_own_the_same_name(kind, owner):
+    parser = _packet_methods(
+        "lib/decode.py", "validHeader", "validLength", "validChecksum", owner=owner
+    )
+    duplicate = _file("lib/remote.ts", _symbol(owner, "pkg.remote::" + owner, kind=kind))
+    query = f"How does {owner.lower()} validation work?"
+    assert _catalog(parser).shortlist(query, expected_commit=_HEAD) == ("lib/decode.py",)
+    assert not _catalog(parser, duplicate).shortlist(query, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize("owner", ["Packet", "WorkPacket"])
+@pytest.mark.parametrize("query", ["Is the {} valid?", "How does {} validation work?"])
+def test_short_action_can_have_a_longer_rival(owner, query):
+    parser = _packet_methods(
+        "lib/decode.py", "validHeader", "validLength", "validChecksum", owner=owner
+    )
+    query = query.format(owner.lower())
+    assert _catalog(parser).shortlist(query, expected_commit=_HEAD) == ("lib/decode.py",)
+    for rival in (
+        _file("lib/run_work_packet_validation.py"),
+        _file("lib/service.py", _symbol("run_work_packet_validation")),
+        _file("lib/service.go", _symbol("RunWorkPacketValidation")),
+        _file("lib/service.py", _symbol("run_" + owner.lower() + "_validation")),
+    ):
+        assert not _catalog(parser, rival).shortlist(query, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    ("query", "path", "name"),
+    [
+        ("packet validation", "lib/validation.py", "send_packet"),
+        ("packet valid", "lib/packet.py", "is_valid"),
+    ],
+)
+def test_a_type_and_its_actions_can_compete_with_a_filename(query, path, name):
+    parser = _packet_methods("lib/decode.py", "validHeader", "validLength", "validChecksum")
+    module = _file(path, _symbol(name))
+    assert _catalog(module).shortlist(query, expected_commit=_HEAD) == (path,)
+    assert _catalog(parser).shortlist(query, expected_commit=_HEAD) == ("lib/decode.py",)
+    for rows in ((parser, module), (module, parser)):
+        assert not _catalog(*rows).shortlist(query, expected_commit=_HEAD)
+
+
+def test_a_method_on_a_different_type_is_not_a_compound_name():
+    parser = _packet_methods("lib/decode.py", "validHeader", "validLength", "validChecksum")
+    other = _packet_methods("lib/imports.py", "valid", owner="PacketReader")
+    query = "How does packet validation work?"
+    assert _catalog(parser, other).shortlist(query, expected_commit=_HEAD) == ("lib/decode.py",)
+    rival = _file("lib/imports.py", _symbol("PacketReaderValid"))
+    assert not _catalog(parser, rival).shortlist(query, expected_commit=_HEAD)
+
+
+def test_a_group_of_methods_does_not_hide_a_full_match_in_two_declarations():
+    query = "How does packet validation work over streams?"
+    parser = _packet_methods("lib/decode.py", "validHeader", "validLength", "validChecksum")
+    rival = _file("lib/rpc.py", _symbol("read_packet_stream"), _symbol("write_validation_stream"))
+    assert _catalog(rival).shortlist(query, expected_commit=_HEAD) == ("lib/rpc.py",)
+    assert _catalog(parser).shortlist(query, expected_commit=_HEAD) == ("lib/decode.py",)
+    for rows in ((parser, rival), (rival, parser)):
+        assert not _catalog(*rows).shortlist(query, expected_commit=_HEAD)
