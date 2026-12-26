@@ -1,0 +1,6 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- reads a github repository item's `boards` and the kind's `board_rules` option
+-- (`GITHUB_BOARDS_MIGRATION` in server/knowledge/domain/sources.py).
+-- knowledge.source.add and .update write either only once every live process runs this
+-- version (`machines.fleet_at`): an older build refuses the item field and keeps no board
+-- state or board link.

@@ -1248,8 +1248,10 @@ of the newest round, with the answer's status and refusal code or why it did not
 
 ## LoomRetentionRestampBehind
 
-A table's oldest retention change is not on the rows written before it after two days.
-The runbook is in [monitoring](monitoring.md#retention-restamp-behind).
+A table's oldest retention change is not on the rows written before it after the later of
+two days and two of the table's restamp intervals: by default a day each, or a week each
+where a restamp rewrites the table's parts, as it does on ClickHouse 26.12 and later. The
+runbook is in [monitoring](monitoring.md#retention-restamp-behind).
 
 ## LoomRetentionHoldUnapplied
 
@@ -2352,7 +2354,7 @@ Then, for the source it names:
 
 - Check its worker's last turn: `loom knowledge source inspect` shows its sync block, and
   `withheld_n1` counts the documents the worker kept back because the server stored no
-  lists, which a server upgrade ends.
+  lists or took no files, which a server upgrade ends.
 - Upgrade the worker: a worker that reads each list again on every turn sends a list
   younger than the bound.
 - For a `table` source whose profile sets `access: per_document`, the worker sends only

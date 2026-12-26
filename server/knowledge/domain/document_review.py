@@ -21,6 +21,7 @@ from datetime import datetime
 from typing import Literal
 
 from server.core.errors import ValidationError
+from server.knowledge.domain.addresses import parse_entity
 from server.knowledge.domain.catalog_card import CARD_URI_SCHEME
 from server.knowledge.domain.sources import (
     LIVE_CARDS_REVIEW_ROUTE,
@@ -46,7 +47,8 @@ TEXT_OUTCOMES = frozenset({"text_write", "create", "per_entry", "job", "always_d
 # the outcomes whose text an agent's write under Agent drafts holds as a draft
 DRAFT_OUTCOMES = frozenset({"text_write", "per_entry"})
 # the outcomes of the routes that store a caller's text (`knowledge.add`, `.upsert`,
-# `.bulk_add`, `.ingest`): none stores a new document at a catalogue card's address
+# `.bulk_add`, `.ingest`): none stores a new document at a catalogue card's address or
+# an entity record's
 CALLER_TEXT_OUTCOMES = frozenset({"text_write", "per_entry", "job"})
 # the outcomes whose act over a live document needs a person under Agent drafts: a draft
 # holds no original for a job, and a promotion held as one would answer as published
@@ -240,6 +242,7 @@ NO_DOCUMENT_CHANGE: Mapping[str, str] = {
             "knowledge.source.worker_preview",
             "knowledge.source.worker_assign_preview",
             "knowledge.source.list_org",
+            "knowledge.source.locate",
             "knowledge.legal_hold.list",
             "knowledge.legal_hold.get",
         ),
@@ -362,19 +365,28 @@ def needs_rules(route_name: str, *, actor: str, owner_kind: str) -> bool:
     return not (owner_kind == "repository" and route(route_name).outcome in TEXT_OUTCOMES)
 
 
-def refuse_card_address(route_name: str, uri: str, *, exists: bool) -> None:
-    """ValidationError 422 `card_address` when a write through `route_name` that stores a
-    caller's text would store a new document at a `catalog://` address, which
-    `knowledge.get` reads as a catalogue card: one where no live document is (`exists`).
-    A write over a live document there, which an earlier release stored, is not refused,
-    nor is an internal writer's, such as a speaker erasure's rewrite or a reindex."""
-    if exists or not uri.startswith(CARD_URI_SCHEME):
+def refuse_reserved_address(route_name: str, uri: str, *, exists: bool) -> None:
+    """ValidationError 422 when a write through `route_name` that stores a caller's text
+    would store a new document where no live document is (`exists`) at an address
+    `knowledge.get` reads as something else: `card_address` at a `catalog://` address, a
+    catalogue card's, and `entity_address` at an `entity:<kind>/<key>` address, an entity
+    record's. A write over a live document there, which an earlier release stored, is not
+    refused, nor is an internal writer's, such as a speaker erasure's rewrite or a
+    reindex."""
+    if exists or route(route_name).outcome not in CALLER_TEXT_OUTCOMES:
         return
-    if route(route_name).outcome in CALLER_TEXT_OUTCOMES:
+    if uri.startswith(CARD_URI_SCHEME):
         raise ValidationError(
             f"A {CARD_URI_SCHEME} address names a catalogue card, which knowledge.get reads: "
             "store the document at another source_uri.",
             reason="card_address",
+            field="source_uri",
+        )
+    if parse_entity(uri) is not None:
+        raise ValidationError(
+            "An entity:<kind>/<key> address names an entity record, which knowledge.get "
+            "reads: store the document at another source_uri.",
+            reason="entity_address",
             field="source_uri",
         )
 

@@ -62,7 +62,7 @@ import { useNamespaceRoleRead } from "../lib/namespaceRole";
 import { confirmAction } from "../components/ConfirmDialog";
 import { toast, toastError } from "../components/Toast";
 import { PastTimeControl, timeChosen, usePastTime } from "../components/PastTimeControl";
-import { NO_STATED_DATE, NOT_ANSWERED, RECORDED, SINCE } from "../lib/pastTimeWords";
+import { NO_STATED_DATE, NOT_ANSWERED, pastCoverage, RECORDED, SINCE } from "../lib/pastTimeWords";
 import { ListState } from "../components/ui/ListState";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { EmptyState } from "../components/EmptyState";
@@ -405,7 +405,7 @@ const CARD_WIDE = "[@media(max-width:768px)]:min-w-0 [@media(max-width:768px)]:b
  *  each with when its version was recorded, a mark where it states no date and what
  *  happened to it since; and the fields where a newer record disagreed with the one it
  *  superseded, where a disagreement opens the superseded record's versions. The two times
- *  are kept in the address. An answer for a time that carries no coverage is not shown:
+ *  are kept in the address. An answer for a time that carries no coverage of it is not shown:
  *  it is today's. */
 function RecordsDialog({ schema, onClose }: { schema: RecordSchema; onClose: () => void }) {
   const identity = useIdentity();
@@ -418,7 +418,7 @@ function RecordsDialog({ schema, onClose }: { schema: RecordSchema; onClose: () 
         known_as_of: time.knownAsOf,
         as_of: time.asOf,
       });
-      if (then && !answer.coverage) throw new Error(NOT_ANSWERED);
+      if (then && !pastCoverage(answer.coverage)) throw new Error(NOT_ANSWERED);
       return answer;
     },
     `${time.knownAsOf ?? ""}|${time.asOf ?? ""}`,
@@ -455,7 +455,7 @@ function RecordsDialog({ schema, onClose }: { schema: RecordSchema; onClose: () 
       className="w-full max-w-[880px]"
     >
       <div className="mb-3">
-        <PastTimeControl time={time} onChange={setTime} coverage={then ? rows?.coverage : null} />
+        <PastTimeControl time={time} onChange={setTime} coverage={then ? pastCoverage(rows?.coverage) : null} />
       </div>
       <SectionState error={records.error} loading={rows === null} things="records" onRetry={records.refresh} />
       {rows?.rows.length === 0 && (

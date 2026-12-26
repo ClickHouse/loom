@@ -687,14 +687,11 @@ def section_spans(p: Prepared, names: Sequence[str]) -> list[tuple[int, int]]:
 
 def _hidden(p: Prepared) -> _Hidden:
     """Fenced blocks, code spans and HTML comments, read in one pass where whichever
-    opens first wins, as `server.code.domain.markdown_code` reads them: a fence or a
-    backtick inside a comment hides nothing, and a `<!--` inside code opens no comment.
-    A fence opens and closes as CommonMark and `section_split` read it, and an unclosed
-    one runs to the end of the text. `markdown_code` reads fences more loosely (any
-    indent, text after a closing fence), and this reading is the one reference rules
-    keep. A comment ends as HTML ends it (`server.core.html_comments`); one that nothing
-    ends hides nothing, and no later `<!--` is read, since none of them has an end
-    either."""
+    opens first wins: a fence or a backtick inside a comment hides nothing, and a `<!--`
+    inside code opens no comment. A fence opens and closes as CommonMark and
+    `section_split` read it, and an unclosed one runs to the end of the text. A comment
+    ends as HTML ends it (`server.core.html_comments`); one that nothing ends hides
+    nothing, and no later `<!--` is read, since none of them has an end either."""
     if p._hidden is not None:
         return p._hidden
     text = p.text

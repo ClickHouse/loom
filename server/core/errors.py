@@ -115,12 +115,17 @@ class ValidationError(LoomServerError):
     first cause only).
     `namespace.confirm_ontology` answers it with `reason` `ontology_not_accepted` for an
     entry that is not accepted. The assistant answers it with `reason` `question_too_long`
-    for a question over 20,000 characters. `delegation.grant` answers it with `reason`
-    `nothing_to_approve` when the bot holds no namespace the person can read, or none of
-    those shown any more, and nothing was written; `delegation.consent_link` with `reason`
-    `link_too_long` for a `platform_user_hint`, return URL, client state and audiences
-    that make a link longer than a sign-in carries, with `field` `audiences` when the link
-    fits without them and `return_url` otherwise, and with `field` `audiences` and
+    for a question over 20,000 characters, and `namespaces_over_limit` for a request naming
+    more namespaces, the home namespace included, than `assistant_max_namespaces` (with
+    `count` and `limit`), or a list of more than 100. `assistant.feedback.submit` answers it
+    with `reason` `note_too_long` (with `limit`) for a note longer than
+    `answer_feedback_note_chars`, and `note_on_retracted` for a note sent with the label
+    `retracted`; nothing was written. `delegation.grant` answers it with
+    `reason` `nothing_to_approve` when the bot holds no namespace the person can read, or
+    none of those shown any more, and nothing was written; `delegation.consent_link` with
+    `reason` `link_too_long` for a `platform_user_hint`, return URL, client state and
+    audiences that make a link longer than a sign-in carries, with `field` `audiences` when
+    the link fits without them and `return_url` otherwise, and with `field` `audiences` and
     `reason` `consent_audience_kind` for a person audience, which a consent never binds, or
     `audience_unresolved` for an audience that is no group of the org, `everyone` or
     `public`, or for a group with no member.
@@ -212,7 +217,10 @@ class ValidationError(LoomServerError):
     admin raise the setting.
     `knowledge.get` with `links` answers it with `reason` `relation_unknown` and `field`
     `links.relations` for a relation the namespace does not register, naming the ones it
-    does; nothing was read. `knowledge.links.audit` answers it with `reason` `audit_args`
+    does; nothing was read. `knowledge.get` of an entity address answers it with `reason`
+    `entity_option` and `fields` for the fields of a document's read it was sent (`lines`,
+    `chars`, `revision` and the like), which an entity record has none of; nothing was
+    read. `knowledge.links.audit` answers it with `reason` `audit_args`
     for `sample_id` or `label` sent with an action other than `label`, and for action
     `label` sent without both; nothing was written.
     `knowledge.suites.publish` answers it with `field` and `case_id` for a case's pin:
@@ -882,11 +890,12 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     """A public 403 that remains catchable as ``PermissionError`` internally.
 
     Domain callers handle authorization failures as ``PermissionError``
-    while the transport receives the stable structured error code. A knowledge report
-    or a correction answers it when the directory ties the token to two accounts: the
-    record needs one person. `knowledge.corrections.checkpoint` and
-    `knowledge.corrections.close` answer it to an admin of the namespace who did not open
-    the correction: its opener records the stages and the result. A document's
+    while the transport receives the stable structured error code. A knowledge report,
+    a correction or an answer's label (`assistant.feedback.submit`) answers it when the
+    directory ties the token to two accounts: the record needs one person.
+    `knowledge.corrections.checkpoint` and `knowledge.corrections.close` answer it to an
+    admin of the namespace who did not open the correction: its opener records the stages
+    and the result. A document's
     protection and a namespace's protected prefixes are changed only by a person over
     HTTP (`reason: person_only`, with `refused_action`), which is also the answer to an
     agent's setting change that would close marks on protected documents in a namespace
@@ -940,13 +949,7 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     audience, and a route outside the op endpoint called with an audience-bound token or
     `X-Loom-Audience` (an MCP request with the header among them), answer
     `reason: audience_unsupported`: send it without an audience, or read through an op
-    that takes one. `assistant.ask` and the chat route answer
-    `reason: assistant_audience_unsupported` while `ops.capabilities.assistant_audience`
-    reads `unsupported`, for an audience that narrows, an audience-bound token, and on
-    the chat route any `X-Loom-Audience` header; an audience naming the caller is
-    served, but to a bot registered with `require_audience`, refused whatever it names
-    (`assistant.ask` refuses such a bot that names none 400 `audience_required` first).
-    Ask without one; such a bot cannot ask yet.
+    that takes one.
     `knowledge.download` answers `reason: field_class_not_granted` for an original file
     whose item holds a value of a field class the request does not read: its
     bytes cannot be masked, and `knowledge.get` serves the masked text. `knowledge.query`,
@@ -1772,9 +1775,11 @@ class OrgNotFoundError(LoomServerError):
 class OrgExistsError(LoomServerError):
     """409 — `org.create` names an org the org directory holds from another create request,
     an org placed before the directory registered it, or another spelling of a placed org's
-    name; with no router, a sign-up names an org already in use (docs/architecture/cells.md,
-    "The org directory"). Nothing was written; `org.get` reads the org, or create it under
-    another name."""
+    name; with no router, a sign-up names an org already in use. Any create or sign-up
+    also refuses an org that an absorb begun here and not landed brings
+    (docs/architecture/cells.md, "The org directory"; docs/architecture/deployment-moves.md).
+    Nothing was written: `org.get` reads an org the directory holds, though not one an
+    absorb brings until it lands; or create the org under another name."""
 
     code = "ORG_EXISTS"
     status_code = 409
@@ -2087,7 +2092,9 @@ class OverloadedError(LoomServerError):
     (`retry_after_s` 30) or while another open of the same inputs by the same opener holds
     their claim, and a checkpoint, a close or a cancel of a correction likewise; a service
     account's `memory.copy_rule.run` while a live replica lacks the copy rule run table
-    (`retry_after_s` 30), or while another run of the rule is writing; a retention
+    (`retry_after_s` 30), or while another run of the rule is writing;
+    `assistant.feedback.submit` while a live replica lacks the answer feedback table
+    (`reason: "rollout_incomplete"`, `retry_after_s` 30); a retention
     lengthening (`namespace.register`, `org.set_retention`) a table's full hold list cannot
     take, until its next hold restamp; `namespace.register` turning a namespace's review
     rule on while a live replica lacks the rule's column (`retry_after_s` 30); a write the
@@ -2124,7 +2131,9 @@ class OverloadedError(LoomServerError):
     replica lacks the composite reads table (`reason: "rollout_incomplete"`,
     `retry_after_s` 30; nothing was written); the
     assistant while this web process already runs its limit of answers in the namespace
-    (`reason: "answer_slots"`, `retry_after_s` 5); the fleet
+    (`reason: "answer_slots"`, `retry_after_s` 5), or under an audience while a live replica
+    runs a build that does not read an answer token's audience (`reason:
+    "rollout_incomplete"`, `retry_after_s` 30); the fleet
     gate of a workstream brief's close (`session.brief_close`) while a live replica lacks
     the workstream marks table (`retry_after_s` 30); a `memory.move` of a requirement,
     hypothesis, experiment or decision row that holds kind status or set-aside tags while a
@@ -2170,9 +2179,10 @@ class OverloadedError(LoomServerError):
     30; nothing was written); a write
     that waits until every live replica runs its build (`reason: "rollout_incomplete"`,
     `retry_after_s` 30, the text `machines.ROLLOUT_INCOMPLETE`; nothing was written): a
-    source rule or control, a source card, a legal hold on a mirrored source or a
-    repository's documents, a repository documents option with a collection, link rules,
-    path facets or `{doc_path}` (`code.repo.set_documents`), a `namespace.register` or
+    source rule or control, a source card, a `github` source's repository item `boards`
+    or kind option `board_rules`, a legal hold on a mirrored source or a repository's
+    documents, a repository documents option with a collection, link rules, path facets
+    or `{doc_path}` (`code.repo.set_documents`), a `namespace.register` or
     `collection.settings_set` that sets an archive field (`archived_on`,
     `preferred_namespaces`, `archived_down_rank_factor`), turns `memory_protection` on,
     changes the attribution opt-out list (its dry run too) or changes
@@ -2242,9 +2252,12 @@ class OverloadedError(LoomServerError):
     of its finding held the finding's lease past the 5 s wait (`reason: "finding_busy"`)
     or when the link store failed or refused its link (`reason: "finding_unlinked"`),
     `retry_after_s` 1, the text saying the record is stored: write it again to link it, or
-    to read the refusal; and a `knowledge.links.confirm` while another write of the
+    to read the refusal; a `knowledge.links.confirm` while another write of the
     finding held its lease (`reason: "finding_busy"`, `retry_after_s` 1; nothing was
-    confirmed).
+    confirmed); and a `knowledge.source.worker_assign`, its preview or a
+    `knowledge.source.update` that sends mail fields while a store of people's addresses
+    the personal-mailbox guard reads cannot be read (`reason: "person_stores_unread"`,
+    `retry_after_s` 5; nothing was written).
     Safe to resend on an idempotent op, or when it came before the handler ran;
     `retry_after_s` is the wait."""
 
@@ -2462,6 +2475,9 @@ class BackendUnavailableError(LoomServerError):
     unwrapped the sealing root (LOOM_SEALING_KMS_KEY): resend once it answers. A signer of
     audit notes answers it with `reason: "audit_key_unavailable"` and a 5 s wait while no
     audit key is active or its private part does not open there.
+    `knowledge.source.locate` answers it when a stored row, a keep-out entry, an exclusion
+    list, a listing's unread row or the caller's access plan that decides its answer could
+    not be read: nothing partial is answered; resend the call.
 
     The proof is not read when it runs past its deadline, when the store could not answer
     one of its statements (no connection, every pooled connection in use, or a state of
@@ -2928,6 +2944,8 @@ UpstreamReason = Literal[
     "model_failed",
     # The model asked for a call outside the answer's plan, and nothing was sent for it.
     "tool_outside_plan",
+    # A tool call named a namespace outside what the answer may read with that tool.
+    "namespace_not_in_set",
     # The model provider refused the request itself: only a configuration change ends it.
     "provider_refused",
 ]
@@ -2951,10 +2969,11 @@ class AssistantUpstreamError(LoomServerError):
     past its deadline (`deadline`), its sources or names could not be checked
     (`unverified_citation`, `unknown_name`), a tool call or the model failed
     (`tool_failed`, `model_failed`), the model asked for a call outside the answer's plan,
-    which nothing was sent for (`tool_outside_plan`), or the model provider refused the
-    request itself (`provider_refused`). `retryable` follows the reason: false for a bound
-    and for a provider's refusal (category `configuration`), true otherwise, with
-    `retry_after_s` 5.
+    which nothing was sent for (`tool_outside_plan`), a tool call named a namespace outside
+    what the answer reads with that tool (`namespace_not_in_set`), or the model provider
+    refused the request itself (`provider_refused`). `retryable` follows the reason: false
+    for a bound and for a provider's refusal (category `configuration`), true otherwise,
+    with `retry_after_s` 5.
     Each answer spends model budget, so clients ask again explicitly rather than retrying
     it."""
 

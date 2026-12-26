@@ -4,8 +4,11 @@ The admission pass (`pick_stored`) leases a `stored` turn with no order rule and
 `admitted`. The answering pass (`pick`) leases an `admitted` turn only once every earlier
 open turn of the same requester in the same thread has ended, and settles it. A row holds
 platform ids, enums, counts and times, never message, question or answer text. Beside the
-turns the store keeps a person's delegation grant and PKCE verifier, and when each private
-line last went to them.
+turns the store keeps a person's delegation grant and PKCE verifier, when each private
+line last went to them, and in `chat_app_meta` what the replicas share: the owner alerts
+sent, the periodic jobs' leases, the audience groups' counts and the public conversations
+`audience.map` lists, by key. A meta key holds conversation ids, group names, counts,
+times and reasons, never a person's name or email.
 """
 
 from __future__ import annotations
@@ -30,6 +33,9 @@ REPLAYED = "replayed"
 # verifier for a day after a consent link last used it: a link lives an hour at most.
 PROMPT_KEEP = timedelta(days=90)
 VERIFIER_KEEP = timedelta(days=1)
+# The period of a daily job's lease (`claim_daily`): an hour under a day, so each day's
+# run starts no later than the last day's did.
+DAILY_LEASE_S = 23 * 3600
 
 
 def turn_id(platform: str, workspace: str, conversation: str, message_key: str) -> str:
@@ -144,6 +150,19 @@ class Store(Protocol):
     async def set_request_id(self, turn_id: str, request_id: str) -> str:
         """Give the turn `request_id` unless it has one; the id the turn holds."""
 
+    async def set_delivery(
+        self,
+        turn_id: str,
+        holder: str,
+        delivery: Delivery,
+        *,
+        dm_conversation: str = "",
+        dm_message_key: str = "",
+    ) -> bool:
+        """Record where the turn's answer goes, and once it went to the asker's direct
+        conversation, where it landed; an empty `dm_*` keeps the one recorded. False
+        unless `holder` runs the turn."""
+
     async def renew(self, turn_ids: Sequence[str], holder: str, ttl_s: int) -> set[str]:
         """Extend the leases this holder still has; the ids renewed."""
 
@@ -219,6 +238,39 @@ class Store(Protocol):
 
     async def claim_daily(self, name: str, holder: str) -> bool:
         """True for one holder per 23 hours: the replica that runs a daily job."""
+
+    async def meta_claim(self, key: str) -> bool:
+        """Write `key` unless it exists: True for exactly one of any claims made at once."""
+
+    async def meta_delete(self, keys: Collection[str]) -> None:
+        """Delete each of `keys`."""
+
+    async def meta_release(
+        self, prefix: str, keep: Collection[str] = (), *, older_than_s: float = 0
+    ) -> None:
+        """Delete every key starting with `prefix` but those in `keep`, of those last
+        written at least `older_than_s` ago."""
+
+    async def meta_lease(self, key: str, holder: str, period_s: int) -> bool:
+        """True for one holder per `period_s`: the replica that runs a periodic job."""
+
+    async def meta_renew(self, key: str, holder: str) -> bool:
+        """Start the period of the lease `holder` holds again; False once another holder
+        took it."""
+
+    async def meta_lease_held(self, key: str, period_s: int) -> bool:
+        """Whether a holder took or renewed the lease within `period_s`, so no other
+        holder may take it yet."""
+
+    async def meta_release_lease(self, key: str, holder: str) -> None:
+        """End the lease `holder` holds, so any holder may take it; a lease another
+        holder took is left alone."""
+
+    async def meta_get(self, key: str) -> str | None:
+        """The key's value; None when it is not stored."""
+
+    async def meta_put(self, key: str, value: str) -> None:
+        """Write the key's value, replacing any it held."""
 
     async def sweep(self, retention_days: int, batch: int = 1000) -> tuple[int, int, int, int]:
         """Delete turns and fallback feedback rows older than the retention, prompts older

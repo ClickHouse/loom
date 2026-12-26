@@ -7,8 +7,9 @@ A defect this fails on: a fourth function that asks the gate, or a third that bu
 `CallContext`, with labels of its own choosing. A call judged under other labels than its
 ledger row is filed under is not related to the caller's other calls by a rule keyed by
 agent, user or session. The handlers that ask through `gate_row` are listed with their ops
-in `tests/unit/test_ledger_row_handler_namespace.py`; `gate_row` and the handler of a
-`knowledge.get` of several documents ask through `gate_namespace`.
+in `tests/unit/test_ledger_row_handler_namespace.py`; `gate_row`, the handler of a
+`knowledge.get` of several documents and that of a `knowledge.get` of an entity address
+ask through `gate_namespace`.
 """
 
 from __future__ import annotations
@@ -46,7 +47,10 @@ NAMESPACE_ASKS: dict[tuple[str, str], str] = {
     (GATE_FILE, "gate_row"): "the namespace of the row the call acts on, which the handler noted",
     ("server/knowledge/app/fetch_items.py", "authorize_items"): (
         "each other namespace an item of a `knowledge.get` of several documents is read in, "
-        "once the caller passed its viewer check there"
+        "once the caller passed its viewer check there, and the namespace that holds the "
+        "entity record a `knowledge.get` of an entity address serves, once the record is "
+        "found: for a read of one address before the record is served, for an entity item "
+        "before any item of the call is read"
     ),
 }
 # (file, function) of each `CallContext` built, and the labels it holds.

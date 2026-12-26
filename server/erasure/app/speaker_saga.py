@@ -310,8 +310,9 @@ class SpeakerRun:
     save: Callable[[], Awaitable[None]] = _no_save
     on_progress: Callable[[], None] = lambda: None
     # The scope's namespaces, then each mirror the request includes: what the rewrite, the
-    # purge and the census cover. A mirror holds no preview record: every strong match in
-    # it is erased.
+    # purge and the census cover. A mirror holds no selection: every strong match in it is
+    # erased. Of a mirror's record the saga holds only the runs of the person's words in
+    # the copies the preview matched, which a row built from one is judged on (`Runs`).
     namespaces: tuple[str, ...] = field(default=())
     # The person's code-host logins, lower-cased, as the code rows of `code_namespaces`
     # write them: read once a run from the stored upstream-id hashes (`logins`).
@@ -868,10 +869,12 @@ async def _copy_preview(run: SpeakerRun) -> None:
     share inserts. Written again by a resume (the rows are keyed). A namespace's record is
     copied only while it is younger than PREVIEW_COPYABLE, so no merge has removed part of
     it; its marker is added last and lands in the insert of its other rows or a later one,
-    so a saga that holds the marker holds the namespace's whole record. Copies nothing for
-    a scope an earlier build stored, whose selection names every document it erases.
-    PreconditionFailedError when neither a record young enough nor the saga's copy holds
-    a namespace, since the saga would erase only the edits there."""
+    so a saga that holds the marker holds the namespace's whole record. Before the first
+    marker it copies, of each mirror the request includes, the run rows of the person's
+    copies there, never their `preview_doc` rows, so a mirror keeps no selection. Copies
+    nothing for a scope an earlier build stored, whose selection names every document it
+    erases. PreconditionFailedError when neither a record young enough nor the saga's copy
+    holds a namespace, since the saga would erase only the edits there."""
     preview_id = run.scope.preview_id
     if not preview_id:
         return
@@ -882,6 +885,7 @@ async def _copy_preview(run: SpeakerRun) -> None:
     # reads: the person row found decides the copy, and a short page ends it.
     with decision_reads():
         await speaker_added.copy_rows(run, batch)
+    mirrors = run.scope.included_mirrors
     for ns in run.scope.namespaces:
         held, marker = await _preview_held(run.org, preview_id, run.erasure_id, ns)
         if not held:
@@ -892,19 +896,28 @@ async def _copy_preview(run: SpeakerRun) -> None:
         # namespace's rows makes every step erase by a record without the documents that
         # page left out.
         with decision_reads():
+            for mirror in mirrors:  # once, before the first marker
+                await _copy_kind(run, batch, speaker_items.PREVIEW_RUNS, mirror)
+            mirrors = ()
             for kind in speaker_items.PREVIEW_ROWS:
-                limit = speaker_items.RUNS_PAGE if kind == speaker_items.PREVIEW_RUNS else ITEM_PAGE
-                after: str | None = None
-                while rows := await speaker_items.preview_page(
-                    run.org, preview_id, kind, ns, after, limit
-                ):
-                    await batch.add(rows)
-                    if len(rows) < limit:
-                        break
-                    after = rows[-1][2]
+                await _copy_kind(run, batch, kind, ns)
         await batch.add([marker])
     await batch.close()
     run.chosen = None
+
+
+async def _copy_kind(run: SpeakerRun, batch: speaker_items.ItemBatch, kind: str, ns: str) -> None:
+    """The preview record's rows of `kind` in `ns` added to `batch`, a page at a time (run
+    rows RUNS_PAGE a read)."""
+    limit = speaker_items.RUNS_PAGE if kind == speaker_items.PREVIEW_RUNS else ITEM_PAGE
+    after: str | None = None
+    while rows := await speaker_items.preview_page(
+        run.org, run.scope.preview_id, kind, ns, after, limit
+    ):
+        await batch.add(rows)
+        if len(rows) < limit:
+            return
+        after = rows[-1][2]
 
 
 async def _preview_held(
@@ -1228,25 +1241,33 @@ Source = tuple[str, str]  # (namespace, address): an item a derived row or decis
 
 class Runs:
     """One page's sources: which of them the request erases (a listed item of one of its
-    namespaces with a label it removes, never a copy behind a mirror line) and the keyed
-    runs of the person's words in each under the labels it removes, as the preview
-    recorded them and as the item reads now: what a derived row or a decision is judged
-    on (`speaker_derived`, `speaker_outside`). Dropped with the page."""
+    namespaces with a label it removes, or one of the person's copies behind a mirror line
+    it includes that ties them by more than a name, never one behind a line it leaves) and
+    the keyed runs of the person's words in each under the labels it removes, as the
+    preview recorded them and as the item reads now: what a derived row or a decision is
+    judged on (`speaker_derived`, `speaker_outside`). Dropped with the page."""
 
     def __init__(self, run: SpeakerRun) -> None:
         self.run = run
         self.selected: dict[str, dict[str, tuple[str, ...]]] = {}  # ns -> address -> labels
+        self.copies: set[Source] = set()
         self.runs: dict[Source, frozenset[str]] = {}
 
     async def load(self, sources: Iterable[Source]) -> None:
-        """The selection and runs of those of `sources` in a scope namespace, one read of
+        """The selection and runs of those of `sources` in a scope namespace, and the runs
+        of those that are copies behind a mirror line the request includes (a source with
+        an address: one with none stands for copies past a search's bound), one read of
         each a namespace."""
         by_ns: dict[str, set[str]] = defaultdict(set)
+        mirrors = self.run.scope.included_mirrors
         for ns, uri in sources:
-            if ns in self.run.scope.namespaces:
+            if ns in self.run.scope.namespaces or (uri and ns in mirrors):
                 by_ns[ns].add(uri)
         for ns, uris in sorted(by_ns.items()):
             wanted = sorted(uris)
+            if self.run.mirror(ns):
+                await self._read(ns, wanted, {}, {})
+                continue
             listed = await self.run.values(speaker_items.PREVIEW_DOC, ns, wanted)
             sel = self.selected.setdefault(ns, {})
             sel.update(_selected(self.run, ns, listed, wanted))
@@ -1254,7 +1275,9 @@ class Runs:
 
     def erased(self, sources: Iterable[Source]) -> list[Source]:
         """Those of the loaded `sources` the request erases."""
-        return sorted(s for s in sources if self.selected.get(s[0], {}).get(s[1]))
+        return sorted(
+            s for s in sources if s in self.copies or self.selected.get(s[0], {}).get(s[1])
+        )
 
     def of(self, sources: Iterable[Source]) -> frozenset[str]:
         """The runs of the loaded `sources`."""
@@ -1270,8 +1293,15 @@ class Runs:
         """The runs of each of `uris`: those the preview recorded under the labels the
         request removes there (`listed`, the preview record's rows), so a passage the
         source removed since still counts and a label the narrowing left adds none, and
-        those of the person's turns under those labels in the source as stored now."""
+        those of the person's turns under those labels in the source as stored now. A copy
+        behind a mirror line has no labels: every run the preview recorded of the person's
+        words there, and every turn of theirs (`plan_document` with no selection). The
+        request erases a copy only when the preview recorded its runs or it ties the person
+        by an email or an id now: one that names them by a name alone holds a namesake's
+        words as far as the erasure knows, as in a record an earlier build wrote, which
+        lists such a copy among a row's sources."""
         run = self.run
+        copies = run.mirror(ns)
         for page in pages(uris):
             recorded = await run.values(speaker_items.PREVIEW_RUNS, ns, page)
             loaded = await speaker_documents.load_current(run.org, ns, page)
@@ -1282,10 +1312,16 @@ class Runs:
             )
             for uri in page:
                 hashes = set(
-                    sm.selected_runs(loads(listed.get(uri)), loads(recorded.get(uri)), sel[uri])
+                    (loads(recorded.get(uri)).get("runs") or ())
+                    if copies
+                    else sm.selected_runs(
+                        loads(listed.get(uri)), loads(recorded.get(uri)), sel[uri]
+                    )
                 )
                 d = loaded.get(uri)
                 p = plan_document(run, ns, d, sel) if d is not None else None
+                if copies and (uri in recorded or (p is not None and p.m.basis in sm.STRONG_BASES)):
+                    self.copies.add((ns, uri))
                 if d is not None and p is not None and p.m.turn_ids:
                     mine = set(p.m.turn_ids)
                     bodies = [
@@ -1647,10 +1683,12 @@ async def step_added(run: SpeakerRun) -> int:
 
 
 def entity_reach(scope: SpeakerScope) -> tuple[str, ...] | None:
-    """The namespaces the person's entity rows are erased in: every namespace of the org
-    (None) under an org-wide confirmation, as for decisions (`in_reach`), the stored
-    scope's under a namespace admin's."""
-    return None if scope.decisions_reach == "org" else scope.namespaces
+    """The namespaces the person's entity rows are erased in, as for decisions
+    (`in_reach`): every namespace of the org (None) under an org-wide confirmation, the
+    stored scope's and the mirrors it includes under a namespace admin's."""
+    if scope.decisions_reach == "org":
+        return None
+    return (*scope.namespaces, *scope.included_mirrors)
 
 
 async def step_entities(run: SpeakerRun) -> int:

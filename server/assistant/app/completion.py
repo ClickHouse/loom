@@ -1,7 +1,8 @@
 """What an answer that ended reports about itself (`AssistantCompletion`): its cost and how
 sure that cost is, its time, usage, steps, tool calls, ids, whether its model turns were
 sent with a reasoning effort, and the client's outcome. The stream sends it as `loom.done`;
-`assistant.ask` and the whole chat response carry it as `completion`."""
+`assistant.ask` and the whole chat response carry it as `completion`. Whether its run takes
+a label is set once its record was written (`runtime._ended`)."""
 
 from __future__ import annotations
 

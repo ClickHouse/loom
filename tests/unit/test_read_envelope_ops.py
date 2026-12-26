@@ -25,8 +25,17 @@ ENVELOPE_OPS = (
     "knowledge.search",
     "knowledge.get",
     "knowledge.list",
+    "knowledge.query",
     "insights.query",
+    "insights.catalog",
+    "stewardship.get",
     "memory.search",
+    "memory.get",
+    "memory.get_by_id",
+    "memory.list",
+    "memory.history",
+    "memory.record.query",
+    "memory.record.history",
     "memory.for_file",
     "context.pack",
     "conversation.search",
@@ -113,6 +122,15 @@ LEGACY: dict[tuple[str, str], str] = {
     ),
     ("context.pack", "partial_reason"): "stable; why `partial` is set",
     ("skill.list", "next_cursor"): "experimental; cursor paging until the list adopts `cut.next`",
+    ("memory.get", "next"): "stable; on a miss, where the key is live and how to read it, in words",
+    ("memory.get", "withheld"): (
+        "stable; why a version read at another time has no text, a word and not a count"
+    ),
+    ("memory.get_by_id", "withheld"): (
+        "stable; why a version read at another time has no text, a word and not a count"
+    ),
+    ("memory.list", "next_cursor"): "stable; the cursor of a list at another time",
+    ("memory.history", "next_cursor"): "experimental; cursor paging over older revisions",
 }
 
 
@@ -318,3 +336,52 @@ def test_knowledge_hits_below_the_floor_are_trimmed_apart_from_weak_memory_hits(
     assert af.held_back_note(coverage, payload["memory"], knowledge) == (
         " Withheld 3 memory hit(s): too weak to be an answer (explain=true shows them)."
     )
+
+
+def _sparse_answers() -> dict[str, BaseModel]:
+    """An answer of each read that leaves an envelope field out while it holds its
+    default, each with its required fields and no envelope field set: the four
+    `SparseEnvelope` outputs, a `knowledge.synthesize` calculation, which is a
+    `knowledge.query` answer, and `search.query`'s, which applies the same rule."""
+    from server.insights.api.models_analysis import InsightsCatalogOutput, InsightsQueryOutput
+    from server.knowledge.api.models_knowledge import SynthesizeCalculation
+    from server.knowledge.api.models_query import KnowledgeQueryOutput, QueryReceipt
+    from server.memory.api.models_loom_search import SearchOutput
+    from server.memory.api.models_stewardship import StewardshipGetOutput
+
+    receipt = QueryReceipt(snapshots=[], plan={}, sql="SELECT 1", params={})
+    result = {"columns": [], "rows": [], "complete": True, "receipt": receipt}
+    limits = {"max_result_rows": 1, "max_execution_s": 1.0, "max_rows_to_read": 1}
+    return {
+        "knowledge.query": KnowledgeQueryOutput(**result),
+        "knowledge.synthesize calculation": SynthesizeCalculation(**result, citation="[1]"),
+        "insights.query": InsightsQueryOutput(),
+        "insights.catalog": InsightsCatalogOutput(tables=[], **limits),
+        "stewardship.get": StewardshipGetOutput(found=False),
+        "search.query": SearchOutput(),
+    }
+
+
+# A value of each envelope field other than its default, `set_changed: false` among them.
+ENVELOPE_SET: dict[str, Any] = {
+    "coverage": Coverage(complete=True, summary="Read 1 row."),
+    "applied": [Applied(field="limit", requested=500, served=100)],
+    "truncated": True,
+    "cut": Cut(reason="limit"),
+    "ignored_args": ["since"],
+    "namespaces_unread_count": 1,
+    "set_changed": False,
+}
+
+
+def test_a_sparse_answer_sends_an_envelope_field_only_while_it_is_set() -> None:
+    """Fails when an answer sends an unset envelope field (`truncated: false`, a null
+    `coverage`, an empty `applied`), or leaves out one that is set: a serializer of the
+    output's own replaces the one that leaves them out."""
+    assert sorted(ENVELOPE_SET) == sorted(Envelope.model_fields)
+    for op, answer in _sparse_answers().items():
+        assert Envelope.model_fields.keys().isdisjoint(answer.model_dump(mode="json")), op
+        for name, value in ENVELOPE_SET.items():
+            dumped = answer.model_copy(update={name: value}).model_dump(mode="json")
+            sent = Envelope(**{name: value}).model_dump(mode="json")[name]
+            assert dumped.get(name, "absent") == sent, (op, name)

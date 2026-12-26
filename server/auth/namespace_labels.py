@@ -58,7 +58,7 @@ from itertools import batched
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 
-from server.auth import reach
+from server.auth import fail_closed, reach
 from server.auth.directory import code_entries_once
 from server.core import ch, ch_params, grant_cache, label_scope, naming, pg, request_work, set_ids
 from server.core.background import gather_or_cancel
@@ -293,14 +293,23 @@ Holding = Literal["yes", "audience", "no", "unverified"]
 # The holdings that refuse, in the order one decides a label's: a namespace refused for
 # sure, then one unverified, then an audience cut.
 _REFUSALS: Final[tuple[Holding, ...]] = ("no", "unverified", "audience")
-# Whether the current request's caller reads each (org, namespace) a default label names,
-# by its own check, kept with the principal it was read for: binding a principal binds a
-# new, empty one (`context.set_current_auth`), which every task the request spawns shares,
-# and a principal bound another way starts its own. The audience is asked at each check,
-# since the gate binds it after a first check may run.
-reads_memo: ContextVar[tuple[AuthorizationClaims, dict[tuple[str, str], bool]] | None] = ContextVar(
-    "loom_label_reads", default=None
-)
+
+
+class _Read(NamedTuple):
+    """A shared check's answer (None: unverified), and whether a read it needed failed."""
+
+    reads: bool | None
+    unreadable: bool
+
+
+# The current request's caller's own check of each (org, namespace) a default label names,
+# in flight or done (`_caller_reads`), kept with the principal it was read for: binding a
+# principal binds a new, empty one (`context.set_current_auth`), which every task the
+# request spawns shares, and a principal bound another way starts its own. The audience is
+# asked at each check, since the gate binds it after a first check may run.
+reads_memo: ContextVar[
+    tuple[AuthorizationClaims, dict[tuple[str, str], asyncio.Future[_Read]]] | None
+] = ContextVar("loom_label_reads", default=None)
 
 
 async def default_label(org: str, namespace: str) -> frozenset[str]:
@@ -388,24 +397,48 @@ async def _held(auth: AuthorizationClaims, org: str, namespace: str) -> Holding:
 async def _caller_reads(auth: AuthorizationClaims, org: str, namespace: str) -> bool | None:
     """Whether the caller reads `namespace` by its own check (None: unverified), which
     takes no label step (`authz.claims_reach`): a label namespace's own default label is
-    not applied, so a cycle refuses no one. An unverified answer is not kept: it is asked
+    not applied, so a cycle refuses no one. The request's principal checks each namespace
+    once: checks that overlap await the one in flight, and each notes a read it needed
+    that failed, as its own check would. An unverified answer is not kept: it is asked
     again, so each check it refuses is marked."""
     from server.auth import authz
     from server.auth.context import current_auth
 
-    memo = None
-    if auth is current_auth():
-        kept = reads_memo.get()
-        if kept is None or kept[0] is not auth:
-            kept = (auth, {})
-            reads_memo.set(kept)
-        memo = kept[1]
-        if (found := memo.get((org, namespace))) is not None:
-            return found
-    reads = await authz.claims_reach(auth, org, namespace)
-    if memo is not None and reads is not None:
-        memo[(org, namespace)] = reads
-    return reads
+    if auth is not current_auth():
+        return await authz.claims_reach(auth, org, namespace)
+    kept = reads_memo.get()
+    if kept is None or kept[0] is not auth:
+        kept = (auth, {})
+        reads_memo.set(kept)
+    memo, key = kept[1], (org, namespace)
+    if (read := memo.get(key)) is None:
+        read = memo[key] = asyncio.ensure_future(_shared_read(auth, org, namespace))
+        read.add_done_callback(lambda done: _keep_verified(memo, key, done))
+    # Shielded: a sibling check may still await the read when this one is cancelled.
+    shared = await asyncio.shield(read)
+    if shared.unreadable:
+        fail_closed.note_unreadable()
+    return shared.reads
+
+
+async def _shared_read(auth: AuthorizationClaims, org: str, namespace: str) -> _Read:
+    """`authz.claims_reach` in a task of its own, whose copy of the context starts with no
+    failed read noted, so it reports only its own."""
+    from server.auth import authz
+
+    fail_closed.reset()
+    return _Read(await authz.claims_reach(auth, org, namespace), fail_closed.unreadable())
+
+
+def _keep_verified(
+    memo: dict[tuple[str, str], asyncio.Future[_Read]],
+    key: tuple[str, str],
+    done: asyncio.Future[_Read],
+) -> None:
+    """Forget a read that raised or answered unverified, so the next check asks again. Its
+    failure is retrieved here, so the loop never logs it unretrieved."""
+    if done.cancelled() or done.exception() is not None or done.result().reads is None:
+        memo.pop(key, None)
 
 
 async def has_default_label(org: str, namespace: str) -> bool:
@@ -700,6 +733,13 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
 
 # The orgs whose removals this process last failed to read, each with when (monotonic).
 _unread_at: dict[str, float] = {}
+
+
+def removals_unread(org: str) -> bool:
+    """Whether this process's last read of the org's removals failed, so a scope reads
+    them as unread (`summary_unread`) for that and not because the org holds more than
+    `label_removals_max`."""
+    return org in _unread_at
 
 
 async def _removals(org: str) -> tuple[Removal, ...] | None:

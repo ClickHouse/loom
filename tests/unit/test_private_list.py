@@ -23,6 +23,7 @@ from server.memory.api.models_crud import (
     _MemoryListEntry,
 )
 from server.memory.app import handlers, private_notes, query, restore_marks
+from server.memory.app.read_coverage import present_read_coverage
 from server.observability import degradations
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
 from server.operations.base import Role
@@ -87,9 +88,10 @@ async def test_a_stalled_home_gives_the_page_inside_its_budget_with_its_note(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     out = await _Lists(monkeypatch).read()
-    assert (
-        out.model_dump() == MemoryListOutput(entries=[RULE], total=7, truncated=True).model_dump()
+    team = MemoryListOutput(
+        entries=[RULE], total=7, truncated=True, coverage=present_read_coverage(1)
     )
+    assert out.model_dump() == team.model_dump()
     assert degradations.current() == ["memory.list: private_notes_unread (TimeoutError)"]
     assert current_budget_shape() == "private"
     budget_ms = OP_SHAPE_BUDGETS_P99_MS["memory.list"]["private"]

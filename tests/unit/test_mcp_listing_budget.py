@@ -24,6 +24,7 @@ from server.operations.toolsets import (
     _MCP_CONTEXT_OPS,
     _MCP_CORE_OPS,
     _MCP_HIDDEN_OPS,
+    SYNTHETIC_TOOL_OPS,
 )
 from server.settings import settings
 from server.transport import mcp_op
@@ -757,11 +758,12 @@ def test_roster_sizes_derive_from_the_registry():
     # `context` lists its ops and `loom_op`, with no code tools and no `loom_activate`:
     # search.query is `loom_search`.
     assert len(_listing("context", True)) == len(_MCP_CONTEXT_OPS) + 1
-    # `all` lists the stable surface plus every curated-tier op.
+    # `all` lists the stable surface plus every curated-tier op; a synthetic tool's op
+    # (`search.query`, `loom_search`) is counted among the synthetic tools.
     visible_all = [
         op
         for op in ALL_OPERATIONS
-        if op.name not in _MCP_HIDDEN_OPS
+        if op.name not in _MCP_HIDDEN_OPS | SYNTHETIC_TOOL_OPS
         and not op.name.startswith("code.")
         and (op.maturity == "stable" or op.name in _MCP_CORE_OPS | _MCP_ATOMIC_OPS)
     ]
@@ -804,8 +806,10 @@ CORE_CODE_CEILING = 9_168
 # `context` and 1,788 on `core+context` (76 of them its `linked_to` and `not_linked`
 # options, each listed as an object alone with a sentence that names its options, and 93
 # its `facets`, listed the same way, and `facet_counts`),
-# `loom_fetch` at 680 (41 of them its `links` option, listed the same way, its sentence
-# naming `derived` too, and 4 the items its LIMITS line admits with `links`), `loom_query`
+# `loom_fetch` at 695 (41 of them its `links` option, listed the same way, its sentence
+# naming `derived` too, 4 the items its LIMITS line admits with `links`, 6 the entity
+# address its `source_uri` reads too, which a graph's entity node names, and 9 the live
+# operation its `fresh` runs on such an address), `loom_query`
 # at 887 and `loom_op` at 232 and 230.
 CONTEXT_CEILING_END = 3_550
 CONTEXT_SEARCH_END = 1_600
@@ -816,14 +820,14 @@ UNION_SEARCH_END = 1_800
 CORE_CONTEXT_END = CORE_CEILING - 1_242 - 223 + CONTEXT_CEILING_END + 200
 CORE_CODE_CONTEXT_END = CORE_CODE_CEILING - 1_242 - 223 + CONTEXT_CEILING_END + 200
 CODING_CONTEXT_END = CODING_CEILING_END - 877 - 216 + CONTEXT_CEILING_END + 200
-CONTEXT_CEILING = 3_204
-CORE_CONTEXT_CEILING = 7_617
-CORE_CODE_CONTEXT_CEILING = 11_087
-CODING_CONTEXT_CEILING = 12_978
+CONTEXT_CEILING = 3_220
+CORE_CONTEXT_CEILING = 7_632
+CORE_CODE_CONTEXT_CEILING = 11_100
+CODING_CONTEXT_CEILING = 12_993
 # The `coding+context` listing of a plugin that loads on demand, with no repository
 # header: the `coding` plugin listing, `loom_fetch`, `loom_query` and the `context` texts
-# in the compact shapes, measured at 9,176 tokens.
-CODING_CONTEXT_PLUGIN_CEILING = 9_186
+# in the compact shapes, measured at 9,191 tokens.
+CODING_CONTEXT_PLUGIN_CEILING = 9_201
 
 
 def test_the_working_ceilings_stay_within_the_end_state():

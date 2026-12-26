@@ -41,8 +41,10 @@ for _name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
     os.environ.pop(_name, None)
 
 # The unit suite runs as CI does: no dotenv, no LOOM_* or provider keys from
-# the developer's shell, and no PYTHON_DOTENV_DISABLED, which turns the CLI's
-# dotenv copy off. Set before `server.settings` builds its singleton.
+# the developer's shell, none of the libpq variables a Postgres address is read with
+# (PGHOST, PGPORT, PGDATABASE, PGUSER, PGSERVICE), and no PYTHON_DOTENV_DISABLED,
+# which turns the CLI's dotenv copy off. Set before `server.settings` builds its
+# singleton.
 # LOOM_UPDATE_* are the snapshot tests' regenerate switches and LOOM_TEST_* other
 # test switches (LOOM_TEST_REQUIRE_SANDBOX), not settings.
 _TEST_SWITCH_PREFIX = ("LOOM_UPDATE_", "LOOM_TEST_")
@@ -53,6 +55,11 @@ for _name in [
     "ANTHROPIC_API_KEY",
     "GEMINI_API_KEY",
     "GOOGLE_API_KEY",
+    "PGHOST",
+    "PGPORT",
+    "PGDATABASE",
+    "PGUSER",
+    "PGSERVICE",
     "PYTHON_DOTENV_DISABLED",
 ]:
     os.environ.pop(_name, None)
@@ -260,29 +267,57 @@ def _served_text_closed() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
-def _no_vector_copy_state() -> Iterator[None]:
-    """A chunk write asks whether every replica runs the vector copy's migration, reading
-    the replica list where its process holds none, and when not, whether its namespace's
-    copy has started. A unit test has no replica list and no connected client: here the
-    gate is closed, no copy has started, both with no read, and the process has not seen
-    the gate open. A test of the gate replaces them with
-    `monkeypatch.setattr(chunk_writes, "_replicas_at_copy", ...)` and `"_copy_slot"`.
-    (Not `monkeypatch`, as `_no_usage_meter_state` says.)"""
+def _vectors_kept_in_chunks() -> Iterator[None]:
+    """A chunk write asks whether every replica of every deployment stores no chunk vector
+    (`chunk_writes.vectors_dropped`), reading the heartbeats: a unit test has none, so here
+    the answer is no, with no read. A test of the gate replaces
+    `chunk_writes.vectors_dropped`. (Not `monkeypatch`, as `_no_usage_meter_state` says.)"""
     from server.knowledge.app import chunk_writes
 
-    async def closed() -> bool:
+    async def kept() -> bool:
         return False
 
-    async def not_started(org: str, namespace: str) -> str:
-        return ""
-
-    real = chunk_writes._replicas_at_copy, chunk_writes._copy_slot
-    chunk_writes._replicas_at_copy = closed  # type: ignore[assignment]
-    chunk_writes._copy_slot = not_started  # type: ignore[assignment]
-    chunk_writes._copy_seen_open = False
+    real = chunk_writes.vectors_dropped
+    chunk_writes.vectors_dropped = kept  # type: ignore[assignment]
     yield
-    chunk_writes._replicas_at_copy, chunk_writes._copy_slot = real  # type: ignore[assignment]
-    chunk_writes._copy_seen_open = False
+    chunk_writes.vectors_dropped = real  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
+def _copy_rows_need_a_client(request: pytest.FixtureRequest) -> Iterator[None]:
+    """Every chunk write inserts its copy rows first (`chunk_writes.insert_chunks`), on the
+    store's default client. A unit test has no ClickHouse there, so here that insert is
+    dropped, with no statement, unless the test is marked `copy_rows` and installs the
+    client it reads them from. An insert on a client its caller passes always runs. A test
+    of the insert itself replaces `vector_copy.insert_copy_rows`. (Not `monkeypatch`, as
+    `_no_usage_meter_state` says.)"""
+    from server.knowledge.store import vector_copy
+
+    real = vector_copy.insert_copy_rows
+    if not request.node.get_closest_marker("copy_rows"):
+
+        async def insert(rows: list[dict[str, Any]], *, ch: Any = None) -> None:
+            if ch is not None:
+                await real(rows, ch=ch)
+
+        vector_copy.insert_copy_rows = insert  # type: ignore[assignment]
+    yield
+    vector_copy.insert_copy_rows = real  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
+def _copy_count_not_due() -> Iterator[None]:
+    """The index worker's pass counts the live chunk rows of every namespace whose vectors
+    are in the copy once a day, the first time in a process's first pass
+    (`vector_copy_state.run_once`): here it is never due, so no test's statements depend
+    on which test of the process ran a pass first. A test of the count calls
+    `vector_copy_state.reset()`. (Not `monkeypatch`, as `_no_usage_meter_state` says.)"""
+    from server.knowledge.app import vector_copy_state
+
+    due = vector_copy_state._due
+    vector_copy_state._due = math.inf
+    yield
+    vector_copy_state._due = due
 
 
 @pytest.fixture(autouse=True)
@@ -817,6 +852,29 @@ def draw_scope() -> Iterator[DrawScope]:
 
 
 @pytest.fixture(autouse=True)
+def _no_address_history(request: pytest.FixtureRequest) -> Iterator[None]:
+    """A provisioning write records each address it drops from its user row in
+    `loom.person_address_history` (`person_addresses.record`), and a mail source's guard
+    reads it (`held`). The unit fakes hold no history: each record is dropped and each read
+    finds none, unless a test is marked `address_history`. No `monkeypatch`, as above."""
+    from server.knowledge.store import person_addresses
+
+    before = (person_addresses.record, person_addresses.held)
+    if not request.node.get_closest_marker("address_history"):
+
+        async def _dropped(*_args: Any, **_kwargs: Any) -> int:
+            return 0
+
+        async def _none(*_args: Any, **_kwargs: Any) -> set[Any]:
+            return set()
+
+        person_addresses.record = _dropped  # type: ignore[assignment]
+        person_addresses.held = _none  # type: ignore[assignment]
+    yield
+    person_addresses.record, person_addresses.held = before
+
+
+@pytest.fixture(autouse=True)
 def _no_removal_requests() -> Iterator[None]:
     """A document removal record that changes state and a speaker erasure that finishes
     look for the removal requests waiting on them (`removal_requests.after_removals`,
@@ -1071,6 +1129,7 @@ def _no_source_controls(request: pytest.FixtureRequest) -> Iterator[None]:
             "write_card": _none,
             "delete_namespaces": _none,
             "source_link_hosts": _no_rows,
+            "read_mail": _no_map,
         },
         unread: {
             "insert": _none,

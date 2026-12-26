@@ -913,7 +913,8 @@ class SaveUnfinished(Exception):
     """`create_bot` failed once its save had begun: the bot is saved, or may be, and with
     `tokens_left` the tokens of the bot it replaced may not be cut off yet
     (`unfinished_state`). The failure is its `__cause__`. Anything else `create_bot`
-    raises came before the save, so nothing of the bot was written."""
+    raises came before the save, or is machines.Moved, which the save raises having
+    written nothing, so nothing of the bot was written."""
 
     def __init__(self, name: str, cause: Exception, *, tokens_left: bool) -> None:
         self.tokens_left = tokens_left
@@ -930,13 +931,13 @@ async def create_bot(
     clear_flags: bool = False,
 ) -> machines.Machine | None:
     """Save `bot`, over the one of its name when `replace` (or a disabled one), and end the
-    tokens the one it replaces holds; return that bot, None for a new name. SaveUnfinished
-    for a failure from the save on, which a caller tells apart by type, not by the
-    failure's own. `admitted`, the orgs `admit_bot_move` admitted (the host CLI passes
-    none), is checked under the bot's lock against the org of the bot saved under the
-    name: GrantBusyError (retry) when a replace moved it to another org since. `may_name`
-    says whether a refusal may name a trust of an org the create does not act in
-    (`_shown`).
+    tokens the one it replaces holds; return that bot, None for a new name. A failure from
+    the save on raises SaveUnfinished, which a caller tells apart by type, not by the
+    failure's own, except machines.Moved, which the save raises having written nothing.
+    `admitted`, the orgs `admit_bot_move` admitted (the host CLI passes none), is checked
+    under the bot's lock against the org of the bot saved under the name: GrantBusyError
+    (retry) when a replace moved it to another org since. `may_name` says whether a
+    refusal may name a trust of an org the create does not act in (`_shown`).
 
     A narrowing flag is set only once every replica enforces it (`bot_flags.state`, and
     for `require_audience` every replica past `bot_flags.REQUIRE_AUDIENCE_MIGRATION`). A
@@ -1011,20 +1012,20 @@ async def _save_checked(
     clear_flags: bool,
 ) -> machines.Machine | None:
     """Save `bot` under the claims its checks need, and return the bot of its name it
-    replaces, active or disabled. SaveUnfinished for a failure once the save began. The
-    save runs to its end within the claims, so a cancellation cannot hide that it landed,
-    and the change's bound running out once it answered is no failure. A cancellation once
-    it answered, or a save that raised (it may have landed), is finished here, failing
-    closed: the old tokens cut off whatever the save did, the rows written for a save that
-    answered."""
+    replaces, active or disabled. SaveUnfinished for a failure once the save began, but
+    machines.Moved, raised as itself, as the save wrote nothing. The save runs to its end
+    within the claims, so a cancellation cannot hide that it landed, and the change's
+    bound running out once it answered is no failure. A cancellation once it answered, or
+    a save that raised (it may have landed), is finished here, failing closed: the old
+    tokens cut off whatever the save did, the rows written for a save that answered."""
     from server.identity.store import namespaces
 
     name, org = bot["name"], bot["org"]
     saving = saved = False
 
-    async def save() -> None:
+    async def save(replaces: str | None) -> None:
         nonlocal saved
-        await machines.save(bot, by=by, active=True)
+        await machines.save(bot, by=by, active=True, replaces=replaces)
         saved = True
 
     try:
@@ -1058,11 +1059,12 @@ async def _save_checked(
             if bot["issuer"]:
                 await _refuse_shared_tokens(bot, may_name)
             saving = True
-            await to_its_end_within_claims(save(), name=f"bot-save {name}")
+            replaces = existing["org"] if existing else None
+            await to_its_end_within_claims(save(replaces), name=f"bot-save {name}")
     except BaseException as e:  # a cancellation too
         if saved and isinstance(e, Exception):  # only the bound ran out once the save answered
             return existing
-        if not saving:
+        if not saving or isinstance(e, machines.Moved):  # a Moved save wrote nothing
             raise
         tokens_left = False
         try:

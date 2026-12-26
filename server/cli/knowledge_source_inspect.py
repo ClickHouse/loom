@@ -119,7 +119,18 @@ INSPECT_SECTIONS = (
     (
         "repositories",
         "sync",
-        ("repository", "status", "reason", "reset_at", "last_synced_at", "stamp", "documents"),
+        (
+            "repository",
+            "status",
+            "reason",
+            "reset_at",
+            "last_synced_at",
+            "stamp",
+            "documents",
+            "pulls_status",
+            "pull_documents",
+            "backfill_stamp",
+        ),
     ),
     ("documents", "", ("source_uri", "title", "ingested_at", "time_precision", "item_time")),
     ("exclusions", "", ("source_uri", "title")),
@@ -128,6 +139,7 @@ INSPECT_SECTIONS = (
     ("missing_scopes", "", ("feature", "scope")),
     # A chat source's archive import jobs, newest first, answered to a namespace admin.
     ("archive_imports", "", ("job_id", "state", "error", "paused_reason", "created_at")),
+    ("mailboxes", "", ("address", "text", "scope_text")),
 )
 CHECK_SECTIONS = (
     ("sample", "", ()),

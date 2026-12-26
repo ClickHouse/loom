@@ -4,6 +4,7 @@ refusals it answers on its own, before any request."""
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import shlex
 from datetime import UTC, datetime, timedelta
@@ -12,6 +13,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from loom import _person_only
 
 from server.cli import knowledge_source as cli
 from server.core.hashing import sha256_text
@@ -54,6 +56,8 @@ def _args(**kw: Any) -> SimpleNamespace:
     base |= {"declared_rps": None, "burst": None, "class_rps": [], "no_rate_budget": None}
     base |= {"recheck_after_s": None, "tier": None, "tier_override_reason": None}
     base |= {"profile_file": None, "apply": False, "json": False, "derivation": None}
+    base |= {"mailbox": None, "attest_mailbox": [], "withdraw_attestation": []}
+    base |= {"acknowledge_wide_credential": None}
     base |= {"unfurl_host": [], "unfurl_per_item": None, "unfurl_timeout_s": None}
     base |= {"unfurl_max_chars": None, "unfurl_key_pattern": [], "no_unfurl_key_patterns": None}
     base |= {"no_unfurl": None}
@@ -279,6 +283,10 @@ def test_assign_sends_each_id_as_an_item_and_no_credential(calls: list[Any]) -> 
         identity_kind=None,
         owner_webhook=None,
         derived=None,
+        mailbox=None,
+        attest_mailbox=[],
+        withdraw_attestation=[],
+        acknowledge_wide_credential=None,
         preview_sha256="",
         dry_run=False,
     )
@@ -2808,6 +2816,239 @@ def test_card_advice_hidden_texts_and_a_refusals_findings_are_printed(
     _answers(monkeypatch, 422, {"detail": refusal})
     assert _run([*UPDATE, "--description", "You must cite it"]) == 1
     assert capsys.readouterr().err.splitlines()[-1] == "description: agent_phrase you must"
+
+
+# ---- mail sources ----------------------------------------------------------------------------
+
+ASSIGN_MAIL = ["assign", "--namespace", "docs", "--name", "help", "--worker-subject", "sa:w"]
+ASSIGN_MAIL += ["--reader", "pages", "--ref", "help-1", "--generation", "1"]
+ASSIGN_MAIL += ["--profile-digest", "ab" * 32, "--selection", "selected", "--item", "inbox"]
+
+
+class _Terminal:
+    """A person at the terminal, who answers every question with `answer`; each question
+    asked is kept. Made in the test's body, whose standard output is the one asked whether
+    it is a terminal: a fixture's is replaced before the test runs."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.answer = "y"
+        self.asked: list[str] = []
+        monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+        monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+        monkeypatch.setattr("builtins.input", self._ask)
+
+    def _ask(self, prompt: str) -> str:
+        self.asked.append(prompt)
+        return self.answer
+
+
+def test_assign_sends_the_mail_fields_as_given(
+    calls: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a mailbox is sent twice, an attestation's three values are split or
+    merged with another's, or a run without a mail flag sends one."""
+    _Terminal(monkeypatch)
+    assert _run(ASSIGN_MAIL) == 0
+    assert not {"shape", "mailboxes", "mailbox_attestations"} & set(calls[-1][1])
+    mail = ["--shape", "email_thread", "--mailbox", "help@example.com"]
+    mail += ["--mailbox", "news@example.com", "--mailbox", "help@example.com"]
+    mail += ["--attest-mailbox", "help@example.com", "support queue", "support team"]
+    mail += ["--attest-mailbox", "news@example.com", "newsletter", "communications"]
+    mail += ["--acknowledge-wide-credential"]
+    assert _run([*ASSIGN_MAIL, *mail]) == 0
+    sent = calls[-1][1]
+    assert sent["shape"] == "email_thread"
+    assert sent["mailboxes"] == ["help@example.com", "news@example.com"]
+    assert sent["mailbox_attestations"] == [
+        {"address": "help@example.com", "purpose": "support queue", "owner": "support team"},
+        {"address": "news@example.com", "purpose": "newsletter", "owner": "communications"},
+    ]
+    assert sent["mailbox_credential_ack"] is True
+
+
+def test_the_mail_card_options_are_sent_alone(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a withdrawal or a cleared acknowledgement is not a card run of its own,
+    or when the mailboxes an answer names are not printed."""
+    _Terminal(monkeypatch)
+    shown = {
+        "card": {"tags": []},
+        "mailboxes": [
+            {
+                "address": "help@example.com",
+                "text": "Reading: attested (support queue)",
+                "scope_text": "Credential scope unverified",
+            }
+        ],
+    }
+    sent = _inspect_answers(monkeypatch, {"card": {"tags": []}}, shown)
+    assert _run([*UPDATE, "--withdraw-attestation", "news@example.com"]) == 0
+    assert _run([*UPDATE, "--no-acknowledge-wide-credential"]) == 0
+    assert _run([*UPDATE, "--mailbox", "help@example.com", "--description", "The queue"]) == 0
+    assert _updates(sent) == [
+        {"mailbox_attestations": [{"address": "news@example.com", "withdraw": True}]},
+        {"mailbox_credential_ack": False},
+        {"description": "The queue", "mailboxes": ["help@example.com"]},
+    ]
+    err = capsys.readouterr().err.splitlines()
+    assert "mailbox help@example.com: Reading: attested (support queue)" in err
+    assert "  Credential scope unverified" in err
+    assert _run([*UPDATE, "--no-acknowledge-wide-credential", "--pause"]) == 2
+
+
+def test_a_refused_mailbox_prints_each_refusal(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a 422 of the guard prints its first message alone, not the text of each
+    refused mailbox."""
+    texts = [
+        "Mailbox kim@example.com is refused: its address is or was a person's address or alias. "
+        "Use a mailbox address no person holds.",
+        "Mailbox lee@example.com is refused: the directory reports it as a user mailbox. "
+        "Shared, group, list and resource mailboxes can be read.",
+    ]
+    refusal = {
+        "code": "VALIDATION_FAILED",
+        "message": texts[0],
+        "reason": "personal_mailbox",
+        "mailboxes": [
+            {"address": "kim@example.com", "rule": "person_address", "text": texts[0]},
+            {"address": "lee@example.com", "rule": "user_mailbox", "text": texts[1]},
+        ],
+    }
+    _answers(monkeypatch, 422, {"detail": refusal})
+    assert _run([*UPDATE, "--mailbox", "kim@example.com", "--mailbox", "lee@example.com"]) == 1
+    assert capsys.readouterr().err.splitlines()[-2:] == texts
+    _answers(monkeypatch, 422, {"detail": refusal})
+    assert _run([*ASSIGN_MAIL, "--org", "acme", "--mailbox", "kim@example.com"]) == 1
+    assert capsys.readouterr().err.splitlines()[-2:] == texts
+
+
+ATTEST = ["--attest-mailbox", "help@example.com", "support queue", "support team"]
+
+
+@pytest.mark.parametrize(
+    "act",
+    [ATTEST, ["--withdraw-attestation", "help@example.com"], ["--no-acknowledge-wide-credential"]],
+)
+def test_a_persons_mail_act_is_sent_only_from_a_persons_terminal(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], act: list[str]
+) -> None:
+    """Fails when `assign` or `update` sends an attestation, a withdrawal or the
+    acknowledgement from a shell without a terminal, which may be an agent's holding the
+    person's session, or when a preview or a mailbox list is asked about: the preview
+    writes nothing and takes them from anyone."""
+    sent = _inspect_answers(monkeypatch, {"card": {"tags": []}})
+    assign = [*ASSIGN_MAIL, "--org", "acme", "--shape", "email_thread"]
+    assign += ["--mailbox", "help@example.com", *act]
+    assert _run(assign) == 2
+    assert _run([*UPDATE, *act]) == 2
+    assert sent == []
+    err = capsys.readouterr().err.splitlines()
+    assert err[0].startswith("loom knowledge source assign (it sets mailbox_")
+    assert err[1].startswith("loom knowledge source update (it sets mailbox_")
+    assert all(
+        line.endswith("a person must run this in their own terminal; agents: tell the user")
+        for line in err
+    )
+    assert _run([*assign, "--dry-run"]) == 0
+    assert [s["op"] for s in sent] == ["knowledge.source.worker_assign_preview"]
+    # A mailbox list alone is no person's act.
+    assert _run([*UPDATE, "--mailbox", "help@example.com"]) == 0
+    assert _updates(sent) == [{"mailboxes": ["help@example.com"]}]
+
+
+def test_a_person_who_says_no_sends_nothing(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the person at the terminal is not asked, or a no sends the act anyway."""
+    terminal = _Terminal(monkeypatch)
+    sent = _inspect_answers(monkeypatch, {"card": {"tags": []}})
+    terminal.answer = "n"
+    assert _run([*UPDATE, *ATTEST, "--acknowledge-wide-credential"]) == 1
+    assert sent == []
+    assert terminal.asked == [
+        "loom knowledge source update: it sets mailbox_attestations, mailbox_credential_ack. "
+        "Send it as you? [y/N] "
+    ]
+    assert capsys.readouterr().err.splitlines()[-1] == "nothing was changed"
+    terminal.answer = "yes"
+    assert _run([*UPDATE, *ATTEST]) == 0
+    assert _updates(sent) == [
+        {
+            "mailbox_attestations": [
+                {"address": "help@example.com", "purpose": "support queue", "owner": "support team"}
+            ]
+        }
+    ]
+
+
+# A token as a sign-in or `loom login` gives one: a JWT whose payload names its org.
+SIGNED_IN = "e30." + base64.urlsafe_b64encode(b'{"org":"acme"}').decode().rstrip("=") + ".sig"
+
+
+@pytest.mark.parametrize("tokenless", [False, True])
+@pytest.mark.parametrize(("terminal", "answer"), [(False, ""), (True, "n"), (True, "y")])
+def test_a_persons_mail_act_is_asked_about_in_the_words_of_loom_call(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    terminal: bool,
+    answer: str,
+    tokenless: bool,
+) -> None:
+    """Fails when `assign` or `update` refuses or asks about a person's act in other words
+    than `loom call` (the SDK's `require_terminal`), whose texts they copy, with a token or
+    with none as on a single-user server, or ends with another exit code."""
+    asked: list[str] = []
+
+    def ask(prompt: str) -> str:
+        asked.append(prompt)
+        return answer
+
+    monkeypatch.setattr("sys.stdin.isatty", lambda: terminal)
+    monkeypatch.setattr("sys.stdout.isatty", lambda: terminal)
+    monkeypatch.setattr("builtins.input", ask)
+    token = "" if tokenless else SIGNED_IN
+    monkeypatch.setattr(cli, "connect", lambda args: (token, "flag" if token else "none"))
+    cmd = "loom knowledge source update"
+    code = cli._person_refusal(_args(), cmd, {"mailbox_credential_ack": True})
+    ours = (code, capsys.readouterr().err, list(asked))
+    asked.clear()
+    try:
+        _person_only.require_terminal(cmd, "it sets mailbox_credential_ack", tokenless=tokenless)
+        sdk_code: Any = None
+    except SystemExit as e:
+        sdk_code = e.code
+    assert ours == (sdk_code, capsys.readouterr().err, asked)
+    assert (_person_only.SINGLE_USER_TEXT in ours[1]) == (terminal and tokenless)
+
+
+def test_a_refusal_that_names_no_mailbox_is_printed_after_its_address(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the credential's refusal, whose text names no mailbox, is printed for each
+    refused mailbox without the address it is for: the lines would read as one sentence
+    said twice."""
+    text = "The credential reaches more than the named mailboxes; scope it to them."
+    boxes = ["help@example.com", "news@example.com"]
+    refusal = {
+        "code": "VALIDATION_FAILED",
+        "message": text,
+        "reason": "credential_too_wide",
+        "mailboxes": [{"address": b, "rule": "credential_too_wide", "text": text} for b in boxes],
+    }
+    _answers(monkeypatch, 422, {"detail": refusal})
+    assert _run([*UPDATE, "--mailbox", boxes[0], "--mailbox", boxes[1]]) == 1
+    assert capsys.readouterr().err.splitlines()[-2:] == [f"{b}: {text}" for b in boxes]
+
+
+def test_the_attestation_flag_names_its_three_values(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        _run(["update", "--help"])
+    out = " ".join(capsys.readouterr().out.split())
+    assert "--attest-mailbox ADDRESS PURPOSE OWNER" in out
+    assert "--withdraw-attestation ADDRESS" in out
 
 
 # ---- --item and --kind-option -------------------------------------------------------------

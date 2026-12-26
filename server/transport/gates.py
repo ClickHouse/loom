@@ -1111,9 +1111,9 @@ def read_scope(op: Operation, auth: AuthInfo | None, input_obj: Any) -> Any:
     return with_read_identity(input_obj, result)
 
 
-# Ops that refuse an audience that narrows themselves, with a next step of their own: the
-# assistant (`server.assistant.app.runtime.authorize`, `assistant_audience_unsupported`).
-_REFUSES_AUDIENCE_ITSELF: Final = frozenset({"assistant.ask"})
+# Ops that keep their answer to an audience themselves: the assistant, whose answer token
+# carries the audience to every read it makes (`server.assistant.app.runtime.answer_token`).
+_KEEPS_AUDIENCE_ITSELF: Final = frozenset({"assistant.ask"})
 
 
 def _audience_read_scope(op: Operation, auth: AuthInfo | None, input_obj: Any, result: Any) -> Any:
@@ -1138,7 +1138,7 @@ def _audience_read_scope(op: Operation, auth: AuthInfo | None, input_obj: Any, r
         )
     if isinstance(result, Exception):
         raise result
-    if not keeps_audience(op.name) and op.name not in _REFUSES_AUDIENCE_ITSELF:
+    if not keeps_audience(op.name) and op.name not in _KEEPS_AUDIENCE_ITSELF:
         raise AuthInsufficientError(
             f"{op.name} cannot keep its answer to an audience; call it without one",
             reason="audience_unsupported",

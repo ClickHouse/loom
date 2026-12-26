@@ -12,7 +12,7 @@ from datetime import datetime
 from typing import Any, NamedTuple
 
 from server.core import governance_journal
-from server.core.ch import sequential_reads
+from server.core.ch import decision_reads, sequential_reads
 from server.core.datetimes import naive_utc_now_ms
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store.mutations import delete_scoped
@@ -184,6 +184,55 @@ async def entries_erased_whole_among(
             f" SELECT entry_id FROM {TABLE} FINAL WHERE org = {{org:String}}"
             " AND namespace = {ns:String} AND state = 'active'"
             " AND hasAny(added_sha256, {at:Array(String)}))"
+            " ORDER BY created_at, entry_id LIMIT {cap:UInt32}",
+            {"org": org, "ns": namespace, "at": sorted(set(address_sha256s)), "cap": limit},
+        )
+
+
+async def email_hashes_held(
+    org: str, hashes: Sequence[str], *, ch: _CHClient | None = None
+) -> set[str]:
+    """Of `hashes` (`person_hash(org, "email", ...)`), those an entry of any namespace of
+    the org holds, in any state: an erased person's addresses, which a mail source's
+    personal-mailbox guard refuses. Every version of an entry holds the same hashes, so the
+    answer needs no latest one. One decision statement, read past every committed write."""
+    wanted = sorted(set(hashes))
+    if not wanted:
+        return set()
+    with sequential_reads(), decision_reads():
+        rows = await (ch or _default_client()).query_all(
+            "SELECT DISTINCT arrayJoin(arrayIntersect(email_sha256, {h:Array(String)})) AS h"
+            f" FROM {TABLE} WHERE org = {{org:String}}"
+            " AND hasAny(email_sha256, {h:Array(String)})",
+            {"org": org, "h": wanted},
+        )
+    return {str(r["h"]) for r in rows}
+
+
+async def entries_holding(
+    org: str,
+    namespace: str,
+    address_sha256s: Sequence[str],
+    *,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The namespace's active entries that hold any of the documents at
+    `address_sha256s`, oldest first, at most `limit`: each with the hashes its
+    `added_sha256` holds (`whole_hits`, the document kept out whole) and those its
+    `unit_sha256` holds (`unit_hits`, the person's turns kept out of it). Never a hash of
+    the person."""
+    if not address_sha256s:
+        return []
+    with sequential_reads():
+        return await (ch or _default_client()).query_all(
+            "SELECT entry_id, created_at,"
+            " arrayFilter(h -> has(added_sha256, h), {at:Array(String)}) AS whole_hits,"
+            " arrayFilter(h -> has(unit_sha256, h), {at:Array(String)}) AS unit_hits"
+            f" FROM {TABLE} FINAL WHERE org = {{org:String}}"
+            " AND namespace = {ns:String} AND state = 'active'"
+            " AND (hasAny(added_sha256, {at:Array(String)})"
+            " OR hasAny(unit_sha256, {at:Array(String)}))"
             " ORDER BY created_at, entry_id LIMIT {cap:UInt32}",
             {"org": org, "ns": namespace, "at": sorted(set(address_sha256s)), "cap": limit},
         )

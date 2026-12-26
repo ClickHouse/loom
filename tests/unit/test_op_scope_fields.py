@@ -96,6 +96,9 @@ AUTHORIZED: dict[tuple[str, str], str] = {
     ("run.reliance", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
     # an unreadable name is left out of the read, never refused
     ("run.active", "namespaces"): "server.knowledge.app.readable.readable_subset",
+    # an answer's set: an unreadable name is left out and counted, and the answer's
+    # token holds only what its delegation carries (`runtime.answer_token`)
+    ("assistant.ask", "namespaces"): "server.knowledge.app.readable.readable_subset",
     ("run.revision_runs", "run_namespaces"): "server.knowledge.app.readable.readable_namespaces",
     (
         "run.compare_revisions",
@@ -154,6 +157,8 @@ AUTHORIZED: dict[tuple[str, str], str] = {
     # A token that wields platform_admin reaches every org; no other reaches the op
     ("instance.export", "orgs"): "server.identity.app.instance_transfers._admin",
     ("instance.export", "namespaces"): "server.identity.app.instance_transfers._admin",
+    # the source deployment's orgs, which the absorb refuses where this one holds one
+    ("instance.absorb", "orgs"): "server.identity.app.instance_transfers._admin",
     ("usage.month", "orgs"): "server.auth.authz.require_platform_admin",
     ("code.coverage.watch", "inbox"): "server.code.app.coverage_watch._authorize",
     ("code.coverage.unwatch", "inbox"): "server.code.app.coverage_watch._authorize",

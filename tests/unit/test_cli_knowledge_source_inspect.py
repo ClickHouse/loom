@@ -1292,3 +1292,62 @@ def test_a_repository_stuck_at_a_page_prints_stuck_since_when_and_the_command_to
     assert _run(argv) == 0
     out, err = capsys.readouterr()
     assert "stuck" not in out and "stuck" not in err
+
+
+def test_a_repository_s_pull_requests_print_their_status_count_and_listing_stamp(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the text form leaves out a repository's pull request cells, so an
+    operator never reads that the App lacks the pull request permission."""
+    from server.knowledge.api.models_sources import KnowledgeSourceRepositoryState
+
+    refused = KnowledgeSourceRepositoryState(
+        repository="acme/api", status="ok", documents=12, pulls_status="missing_permission"
+    )
+    listing = KnowledgeSourceRepositoryState(
+        repository="acme/web",
+        status="ok",
+        documents=3,
+        pulls_status="backfilling",
+        pull_documents=4,
+        backfill_stamp="2026-11-02T10:00:00Z",
+    )
+    sync = KnowledgeSourceSync(status="ok", repositories=[refused, listing])
+    _answers(monkeypatch, 200, _plain(kind="github", name="issues", sync=sync))
+    argv = ["inspect", "--namespace", "team-a", "--org", "acme", "--name", "issues"]
+    assert _run(argv) == 0
+    lines = capsys.readouterr().out.split("\n")
+    at = lines.index("repositories: 2")
+    assert lines[at + 1 : at + 3] == [
+        "  acme/api\tok\t\t\t\t\t12\tmissing_permission",
+        "  acme/web\tok\t\t\t\t\t3\tbackfilling\t4\t2026-11-02T10:00:00Z",
+    ]
+
+
+def test_a_mail_sources_mailboxes_print_with_their_lines() -> None:
+    """Fails when inspect leaves out a mail source's mailboxes, or prints a mailbox's
+    refusal or evidence in place of the card's lines."""
+    out = {
+        "name": "help",
+        "mailboxes": [
+            {
+                "address": "help@example.com",
+                "verdict": "ok",
+                "text": "Reading: attested (support queue)",
+                "scope_text": "Credential scope unverified",
+                "evidence": {"type": "", "credential_scope": "unscoped"},
+            },
+            {
+                "address": "news@example.com",
+                "verdict": "pending",
+                "text": "Waiting for the worker's evidence",
+                "scope_text": "",
+            },
+        ],
+    }
+    lines = inspect_cli._text(out, (), inspect_cli.INSPECT_SECTIONS, ())
+    assert lines[-3:] == [
+        "mailboxes: 2",
+        "  help@example.com\tReading: attested (support queue)\tCredential scope unverified",
+        "  news@example.com\tWaiting for the worker's evidence",
+    ]

@@ -227,11 +227,11 @@ whether it got it: the SDKs' toolset helper refuses a connection whose echo diff
 
 `LOOM_MCP_AUTH_MODE` decides which methods need a bearer:
 
-| Mode                 | Bearer required on                                                                                                                                           |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `required` (default) | every method except the `notifications/…` methods; a message with no `id` needs the bearer its method needs                                                  |
-| `discovery_only`     | `tools/call` only; every other method is open                                                                                                                |
-| `open`               | nothing; a bearer that fails verification is ignored (trusted networks only), except an assistant answer's token or one delegated from one, which is refused |
+| Mode                 | Bearer required on                                                                                                                                                                                                       |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `required` (default) | every method except the `notifications/…` methods; a message with no `id` needs the bearer its method needs                                                                                                              |
+| `discovery_only`     | `tools/call` only; every other method is open                                                                                                                                                                            |
+| `open`               | nothing; a bearer that fails verification is ignored (trusted networks only), except an assistant answer's token or one delegated from one, and a bot's token whose flags the server does not enforce, which are refused |
 
 A server on a non-loopback `LOOM_BIND_HOST` refuses to start with `open` unless
 `LOOM_ALLOW_INSECURE=1`. A deployment with auth off (`LOOM_AUTH_REQUIRED=false`)
@@ -1099,7 +1099,7 @@ The default listing is 9 tools, 22,497 bytes (22.5 KB) and 5,624 tokens. The bud
 | --- | ---: | ---: | ---: | ---: |
 | Default: `core`, `standard` | 9 | 22,497 | 22.5 | 5,624 |
 | `core`, `compact` | 9 | 14,062 | 14.1 | 3,515 |
-| `core`, `full` | 9 | 106,176 | 106.2 | 26,544 |
+| `core`, `full` | 9 | 106,838 | 106.8 | 26,709 |
 | `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 17 | 36,361 | 36.4 | 9,090 |
 | `coding`, `standard` | 24 | 42,499 | 42.5 | 10,624 |
 | `coding`, `compact` | 24 | 29,728 | 29.7 | 7,432 |
@@ -1110,12 +1110,12 @@ The default listing is 9 tools, 22,497 bytes (22.5 KB) and 5,624 tokens. The bud
 | `atomic`, `standard` | 11 | 24,792 | 24.8 | 6,198 |
 | `tasks`, `standard` | 16 | 19,254 | 19.3 | 4,813 |
 | `tracker`, `standard` | 16 | 24,804 | 24.8 | 6,201 |
-| `readonly`, `standard` | 47 | 58,884 | 58.9 | 14,721 |
+| `readonly`, `standard` | 51 | 67,377 | 67.4 | 16,844 |
 | `assistant`, `standard` | 37 | 67,927 | 67.9 | 16,981 |
-| `all`, `standard` | 80 | 126,548 | 126.5 | 31,637 |
-| `context`, `standard` | 4 | 12,809 | 12.8 | 3,202 |
-| `core+context`, `standard` | 11 | 30,202 | 30.2 | 7,550 |
-| `coding+context`, `standard` | 26 | 51,638 | 51.6 | 12,909 |
+| `all`, `standard` | 84 | 135,177 | 135.2 | 33,794 |
+| `context`, `standard` | 4 | 12,868 | 12.9 | 3,217 |
+| `core+context`, `standard` | 11 | 30,261 | 30.3 | 7,565 |
+| `coding+context`, `standard` | 26 | 51,697 | 51.7 | 12,924 |
 
 Other combinations of the selectors:
 
@@ -1124,18 +1124,18 @@ Other combinations of the selectors:
 | `atomic`, `compact` | 11 | 19,548 | 19.5 | 4,887 |
 | `tasks`, `compact` | 16 | 14,148 | 14.1 | 3,537 |
 | `tracker`, `compact` | 16 | 14,914 | 14.9 | 3,728 |
-| `readonly`, `compact` | 47 | 45,931 | 45.9 | 11,482 |
+| `readonly`, `compact` | 51 | 52,344 | 52.3 | 13,086 |
 | `assistant`, `compact` | 37 | 54,496 | 54.5 | 13,624 |
-| `all`, `compact` | 80 | 93,418 | 93.4 | 23,354 |
-| `context`, `compact` | 4 | 10,908 | 10.9 | 2,727 |
-| `core+context`, `compact` | 11 | 21,713 | 21.7 | 5,428 |
-| `coding+context`, `compact` | 26 | 39,524 | 39.5 | 9,881 |
-| `all`, `full` | 80 | 546,877 | 546.9 | 136,719 |
+| `all`, `compact` | 84 | 99,830 | 99.8 | 24,957 |
+| `context`, `compact` | 4 | 10,967 | 11.0 | 2,741 |
+| `core+context`, `compact` | 11 | 21,772 | 21.8 | 5,443 |
+| `coding+context`, `compact` | 26 | 39,583 | 39.6 | 9,895 |
+| `all`, `full` | 84 | 603,867 | 603.9 | 150,966 |
 | `coding+tracker`, `standard` | 34 | 53,557 | 53.6 | 13,389 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 97 | 149,420 | 149.4 | 37,355 |
-| `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 64 | 81,756 | 81.8 | 20,439 |
-| `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 44,066 | 44.1 | 11,016 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 99 | 150,455 | 150.5 | 37,613 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 101 | 158,049 | 158.0 | 39,512 |
+| `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 68 | 90,249 | 90.2 | 22,562 |
+| `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 44,125 | 44.1 | 11,031 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 103 | 159,084 | 159.1 | 39,771 |
 | `coding`, `plugin`, `X-Loom-Tool-Loading: on-demand` | 21 | 26,707 | 26.7 | 6,676 |
 | `coding`, `plugin`, `mode=code`, `X-Loom-Tool-Loading: on-demand` | 14 | 15,964 | 16.0 | 3,991 |
 

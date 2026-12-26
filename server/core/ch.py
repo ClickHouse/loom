@@ -21,7 +21,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Set
 from contextlib import AbstractContextManager, asynccontextmanager, contextmanager
 from contextvars import Context, ContextVar, copy_context
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC
 from importlib.metadata import PackageNotFoundError, version
 from types import FrameType
 from typing import Any, Final, cast
@@ -66,6 +66,7 @@ from server.core.ch_schema_guard import guard_pending_schema
 from server.core.ch_statement_text import capture_statement, statement_digest, statement_shape
 from server.core.ch_target import connection_kwargs
 from server.core.ch_writes import dedup_settings, insert_dedup_token
+from server.core.datetimes import as_utc_instant
 from server.core.errors import BackendUnavailableError, OverloadedError, ValidationError
 from server.core.slots import acquire_slot
 from server.core.sql_comments import LEADING_COMMENTS
@@ -1514,24 +1515,8 @@ def _insert_data(
         timed = [i for i, t in enumerate(type_names) if "DateTime" in t]
     for i in timed:
         for values in data:
-            values[i] = _as_utc_instant(values[i])
+            values[i] = as_utc_instant(values[i])
     return data
-
-
-# What a list or tuple must hold before it is rebuilt: a datetime, or a container
-# that may hold one. A vector (a long list of floats) is passed through as it is.
-_NESTED = (datetime, list, tuple, dict)
-
-
-def _as_utc_instant(value: Any) -> Any:
-    if isinstance(value, datetime):
-        return value if value.tzinfo else value.replace(tzinfo=UTC)
-    if isinstance(value, list | tuple) and any(isinstance(v, _NESTED) for v in value):
-        marked = [_as_utc_instant(v) for v in value]
-        return marked if isinstance(value, list) else tuple(marked)
-    if isinstance(value, dict):
-        return {_as_utc_instant(k): _as_utc_instant(v) for k, v in value.items()}
-    return value
 
 
 class QueryVector(list[float]):
@@ -2543,10 +2528,14 @@ class CHClient:
         sized = {c: len(rows[i][c]) for i, c in padded}
         placeholders.unpad(rows, padded)
         await codes_state.refuse_on_fresh_widths(table, rows, since=refused_at)
-        placeholders.pad_rows(table, rows)
+        again = placeholders.pad_rows(table, rows)
         # Compare with the lengths the refused attempt sent, not the reading
-        # before it: a background probe may have published the new width mid-insert.
-        if all(codes_state.stored_width(table, c) == n for c, n in sized.items()):
+        # before it: a background probe may have published the new width mid-insert. A
+        # table padded only once its coded width is read (`placeholders.PAD_WHEN_CODED`)
+        # sent its empty vectors unpadded before that reading.
+        if len(again) <= len(padded) and all(
+            codes_state.stored_width(table, c) == n for c, n in sized.items()
+        ):
             raise refused  # the fresh reading does not explain it
         await self._insert_rows(table, rows, settings, required_columns)
 

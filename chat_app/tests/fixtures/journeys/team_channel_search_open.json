@@ -1,0 +1,23 @@
+{
+  "op": "search.query",
+  "answer": {
+    "audience": "everyone",
+    "knowledge": {
+      "results": [
+        {
+          "namespace": "handbook",
+          "source_uri": "docs/renewal-handbook.md",
+          "title": "Renewal handbook",
+          "content": "Renewal handbook: the quarterly renewal plan.",
+          "audience_label": "internal"
+        }
+      ]
+    },
+    "coverage": {
+      "complete": false,
+      "legs": [],
+      "withheld": { "audience": 1 },
+      "summary": "Searched memories and documents in every namespace you read."
+    }
+  }
+}

@@ -4713,9 +4713,9 @@ PG_NAMESPACE_ONLY = frozenset(
     )
 )
 # The substrates of PG_CENSUS a session scope counts: its thread head, its message heads,
-# its extraction jobs and its runs' reads, since its other rows are ClickHouse's under
-# either authority, and its projection_repair jobs are the user and namespace scopes'
-# (`_FENCE_SESSION`).
+# its extraction jobs, its runs' reads and their item entries, since its other rows are
+# ClickHouse's under either authority, and its projection_repair jobs are the user and
+# namespace scopes' (`_FENCE_SESSION`).
 PG_SESSION = frozenset(
     {
         "pg:loom.conversation_threads",
@@ -4778,6 +4778,10 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "the id of the pre-copy this Postgres holds, the epoch of its freeze, and the "
         "fence on Loom's ClickHouse user (its name, host lists and lock time); no tenant "
         "data."
+    ),
+    "loom.absorb_copies": (
+        "the orgs an absorb's Postgres copy brought, the bot names other orgs held here, "
+        "and per table the count and hash sum of the source's rows of them; no content."
     ),
     "loom.cell_first": "whether this cell is the deployment's first, and its name; no tenant data.",
     "loom.tenancy_mode": "the cell's tenancy mode (recording or enforced); no tenant data.",
@@ -5628,7 +5632,7 @@ async def pg_residue(
     has no catalog row (`_lone_records`). A user's memory rows naming them as a writer or
     a resolver are counted on the memories `named`, read here unless the caller read them
     (`memory_names.named_memories`). A session scope counts its thread head, its message
-    heads, its extraction jobs and its runs' reads (`PG_SESSION`)."""
+    heads, its extraction jobs, its runs' reads and their item entries (`PG_SESSION`)."""
     if not pg.enabled():
         return {}
     if scope_type == "session":
@@ -6140,7 +6144,7 @@ async def pg_session_written_after(
 ) -> int:
     """The session's rows written after `after` that `steps`, run again, would delete: its
     extraction jobs enqueued since, its thread and message heads written since, and its run
-    reads recorded since."""
+    reads and their item entries recorded since."""
     named = (org, namespace, session_id)
     if pg.unstorable(named):
         return 0  # no row holds what Postgres cannot store

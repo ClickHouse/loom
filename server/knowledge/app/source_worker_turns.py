@@ -158,6 +158,7 @@ from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerCommitOutput,
     KnowledgeSourceWorkerDocument,
     KnowledgeSourceWorkerItem,
+    KnowledgeSourceWorkerMailbox,
     KnowledgeSourceWorkerPutInput,
     KnowledgeSourceWorkerPutOutput,
     KnowledgeSourceWorkerQualify,
@@ -185,6 +186,7 @@ from server.knowledge.app import (
     item_links_write,
     leak_probe,
     legal_holds,
+    mail_guard,
     mirrors,
     private_sync,
     removal_audit,
@@ -233,6 +235,11 @@ from server.knowledge.domain.document_gate import HeldDocument
 from server.knowledge.domain.facets import UNDECLARED_COUNT
 from server.knowledge.domain.item_links import HELD_BACK, WriteCounts
 from server.knowledge.domain.legal_holds import source_names_of, unreadable_message
+from server.knowledge.domain.mail_guard import (
+    MAIL_SOURCES_MIGRATION,
+    MAIL_UNREADABLE,
+    MailUnreadable,
+)
 from server.knowledge.domain.source_contract import WORDS, WordResult, check_link_pattern
 from server.knowledge.domain.source_controls import (
     HOLDS_UNREADABLE,
@@ -246,6 +253,7 @@ from server.knowledge.domain.source_controls import (
 from server.knowledge.domain.source_fields import (
     BYTES_KEY,
     DATE_KEY,
+    DOCUMENT_ID_KEY,
     stamped,
     stored_date,
     stored_link,
@@ -564,6 +572,8 @@ async def handle_knowledge_source_worker_claim(
         features.append(UPSTREAM_DISABLED_FEATURE)
     if await machines.fleet_at_cached(WORKER_ORIGINALS_MIGRATION):
         features.append(ORIGINALS)
+    if await machines.fleet_at_cached(MAIL_SOURCES_MIGRATION):
+        features.append(mail_guard.FEATURE)
     answer.server_features = [*WORKER_FEATURES, *features]
     return answer
 
@@ -804,6 +814,8 @@ class _Started(NamedTuple):
     # The spec the turn binds: the assigned one, or the revision it qualifies.
     digest: str
     floor: str
+    # Of a mail source, each mailbox with why the turn withholds it; None for another.
+    mailboxes: list[KnowledgeSourceWorkerMailbox] | None = None
 
 
 async def _under_lease(
@@ -817,13 +829,14 @@ async def _under_lease(
 ) -> _Started | None:
     """What the turn `claim` just took the lease of starts from: `found` with the sync
     state read under that lease, how many copies the source holds once those of
-    excluded documents are retired, the upstream ids of the exclusion list read here,
-    the share of `want_rps` reserved for the turn, the turn's item floor, and the
-    qualification it runs and the spec it binds, which the worker's `features` and the
-    digests it `held` decide; None when that state is not `claimable`, for a source whose
-    exclusion list or controls cannot be read, or whose stale access probe unread legal
-    holds or a hold placed since the read keep back, which joins `waiting`, and once the
-    claim no longer holds the lease.
+    excluded documents are retired, the upstream ids of the exclusion list read here, a
+    mail source's mailboxes, the share of `want_rps` reserved for the turn after every
+    read that can fail, the turn's item floor, and the qualification it runs and the
+    spec it binds, which the worker's `features` and the digests it `held` decide; None
+    when that state is not `claimable`, for a source whose exclusion list, controls or
+    mail fields cannot be read, or whose stale access probe unread legal holds or a hold
+    placed since the read keep back, which joins `waiting`, and once the claim no longer
+    holds the lease.
     The qualification is judged at the lease's taking, the instant the turn's last commit
     records as its claim, so a request made since waits for the next turn there too. A
     qualification with an access probe or bound to a revision is recorded in the sync
@@ -876,13 +889,21 @@ async def _under_lease(
         with sequential_reads():  # a replica behind the last turn's uploads
             home = await mirrors.assigned_home(src)
             copies = await store.count_assigned_copies(src.org, home, src.source_id) if home else 0
+        # Each pass decides a mail source's mailboxes again, on fresh facts: a person found
+        # since the last pass withholds their mailbox from this one. Before the budget's
+        # share, which a read that fails here would hold until its lease ends.
+        try:
+            mailboxes = await mail_guard.claim_mailboxes(src, detail)
+        except MailUnreadable:
+            waiting.append(_blocked(src, MAIL_UNREADABLE))
+            return None
         if passes.running_turn(detail) is not None:
             await _fold_lapsed(fresh, home)
         budget = None
         if want_rps is not None:
             budget = await TurnBudget.of(src, _holder(claim), detail).lease(want_rps)
         excluded = exclusions.upstream_ids(src.source_id, listed)
-        return _Started(fresh, copies, excluded, budget, qualify, digest, floor)
+        return _Started(fresh, copies, excluded, budget, qualify, digest, floor, mailboxes)
     except BaseException:
         await finish_cleanup(
             _release(domain.turn_lease_name(src.org, src.namespace, src.name), _holder(claim)),
@@ -1095,9 +1116,10 @@ async def _write_identities(
 
 def _blocked(src: KnowledgeSource, reason: str) -> KnowledgeSourceWorkerAttention:
     """A source this claim starts no turn on, named with `reason`: what could not be read
-    (its exclusion list, its controls, or legal holds unread or a hold placed since the
-    read) is read again at the next claim, and a tier hold lasts until a namespace admin
-    sets the source's tier, or an override for that tier and this deployment's."""
+    (its exclusion list, its controls, its mail fields, or legal holds unread or a hold
+    placed since the read) is read again at the next claim, and a tier hold lasts until a
+    namespace admin sets the source's tier, or an override for that tier and this
+    deployment's."""
     return KnowledgeSourceWorkerAttention(
         namespace=src.namespace, name=src.name, status=schedule.BLOCKED, reason=reason
     )
@@ -1258,6 +1280,7 @@ def _claimed(
             if same
             else schedule.CURSOR_HOLD_PASSES,
             item_floor=started.floor,
+            mailboxes=started.mailboxes,
         ),
         budget=started.budget,
     )
@@ -1567,6 +1590,9 @@ async def _commit(
         _refuse_absence_cut(
             turn, input, full=full, absent_before=state.absent_seen if same_turn else 0
         )
+        # Before anything is written: a card a later build wrote refuses the commit. A
+        # revoked one stores no evidence, so no mail read keeps its copies served.
+        mail_state = {} if revoked else await _mailboxes_reported(src, detail, input)
         whole = _whole_listing(turn, input, full=full)
         # Whether every copy the listing did not name was judged: a listing whose
         # absence check did not run, as one resumed from a checkpoint, judged none.
@@ -1634,6 +1660,7 @@ async def _commit(
             ),
             **report,
             **_contract_report(input, turn.config.profile_digest, now),
+            **mail_state,
             **_unread(src, input, full=full, turn_id=turn_id),
         )
         recorded = _turn_progress(
@@ -1891,6 +1918,20 @@ def _api_version_noted(
         reported=input.observed_api_version,
         now=now,
     )
+
+
+async def _mailboxes_reported(
+    src: KnowledgeSource, detail: Mapping[str, Any], input: KnowledgeSourceWorkerCommitInput
+) -> dict[str, Any]:
+    """The sync state's mailbox entries of a mail source, decided on the evidence a turn's
+    last commit reports (`mail_guard.reported`); {} for another commit or source. A card
+    a later build wrote answers 503 `rollout_incomplete`, so `_commit` reads it before
+    any write: the refused commit leaves the turn, its lease and its copies as they
+    were."""
+    if not input.done or input.mailbox_evidence is None:
+        return {}
+    entries = await mail_guard.reported(src, detail, input.mailbox_evidence)
+    return {} if entries is None else {mail_guard.STATE_KEY: entries}
 
 
 def _unread(
@@ -3128,7 +3169,7 @@ def upload_fields(
         "source_reader": turn.config.reader,
         "source_name": src.name,
         "source_revision": upload.revision,
-        "source_document_id": upload.document_id,
+        DOCUMENT_ID_KEY: upload.document_id,
         "source_link": checked.link,
         "ingested_from": upload.document_id,
         "ingested_format": ingested_format,
