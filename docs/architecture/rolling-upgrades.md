@@ -22394,7 +22394,7 @@ in ClickHouse as before.
      `tests/unit/test_nesting.py` and `tests/integration/test_structured_value_strings.py`
      check N; the mixed-version gate does not check this rule.
 
-919. **A failed entry of a put batch answers the class of its error** (no migration; two
+920. **A failed entry of a put batch answers the class of its error** (no migration; two
      answer fields added). N answers `category` and `retryable` on a `failed` entry of
      `knowledge.source.worker.put_batch`: the class the body of a call refused with that
      error carries over HTTP, and `dependency`, to be sent again, for a dependency's
