@@ -605,7 +605,7 @@ async def test_under_postgres_a_matched_head_and_an_unbacked_head_share_one_sequ
 
 
 @pytest.mark.asyncio
-async def test_under_postgres_a_matched_head_and_a_source_with_no_head_share_one_sequential_statement(
+async def test_under_postgres_a_matched_head_and_a_headless_source_share_one_sequential_statement(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """An own-write read of a matched head still owed, with no row of its address, and of a
@@ -827,6 +827,7 @@ async def test_under_postgres_an_own_write_read_whose_removal_records_cannot_be_
     assert raised.value is world.error
     assert world.asked_once_for(_ONE)
     assert len(world.compared) == (fails != "records")
+    assert world.head_reads == [(), ("source_uri", "version")][: 1 + (fails == "second heads read")]
     assert world.statements == [([_ONE], False), ([_ONE], True)]
     assert world.texts == [] and world.ch.insert_calls == []
 
@@ -837,13 +838,17 @@ async def test_under_postgres_an_own_write_read_asks_no_record_for_a_head_that_o
 ) -> None:
     """An own-write read whose first statement shows a row above a head that owes nothing
     reads the source again with sequential consistency, asks for no removal record and
-    sends no Postgres statement after the heads read."""
+    sends no Postgres statement after the heads read. That statement shows no row: the
+    head's text is asked for and not found, the source is read once more, and the read
+    answers no document."""
     from server.knowledge.store import pg_documents
 
     heads = {_ONE: pg_documents.Head(_made_up(_ONE, 3), owed=False)}
     world = _Removals(monkeypatch, heads, first=(_made_up(_ONE, 4),), fails="records")
-    await get_one("org-a", "a", _ONE, include_superseded=True, own_write=True, ch=world.ch)
-    assert world.statements[:2] == [([_ONE], False), ([_ONE], True)]
+    out = await get_one("org-a", "a", _ONE, include_superseded=True, own_write=True, ch=world.ch)
+    assert out is None
+    assert world.statements == [([_ONE], False), ([_ONE], True), ([_ONE], True)]
+    assert world.texts == [_ONE]
     assert world.asked == [] and world.compared == [] and world.head_reads == [()]
 
 
