@@ -2,16 +2,19 @@
 under sequential consistency: each one joins `placement` or reads heads, holds, access
 groups or the rows a check or a pass relies on (docs/architecture/content-shards.md). The
 shard's client sets both when it connects and over each statement's own settings and its
-traffic class's, so no statement on a shard is sent without them. CH-free."""
+traffic class's, so no statement on a shard is sent without them. The governance guard
+names the tables of a statement it sends `content.<table>`, as the erasure census names a
+shard's tables. CH-free."""
 
 from __future__ import annotations
 
+from collections import Counter
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from server.core import ch
+from server.core import ch, governance_journal
 from server.observability import traffic_class
 
 _SHARD_SETTINGS = {"use_query_condition_cache": 0, "select_sequential_consistency": 1}
@@ -30,6 +33,10 @@ class _Driver:
     async def query(self, sql: str, settings: dict[str, Any], **_: Any) -> Any:
         self.sent.append(settings)
         return SimpleNamespace(column_names=["n"], result_rows=[(0,)], summary={})
+
+    async def command(self, sql: str, settings: dict[str, Any], **_: Any) -> Any:
+        self.sent.append(settings)
+        return SimpleNamespace(summary={})
 
 
 async def _shard_client(monkeypatch: pytest.MonkeyPatch) -> tuple[ch.ContentShardClient, _Driver]:
@@ -76,3 +83,15 @@ async def test_neither_a_traffic_class_nor_a_caller_turns_them_off(
         assert sent["priority"] == 3  # the class's other settings still apply
     # The cell's client is unchanged: the class's settings reach its reads.
     assert ch.statement_settings("SELECT 1")["use_query_condition_cache"] == 1
+
+
+async def test_the_guard_names_a_shards_table_as_the_census_does(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The cell holds a `datasets` table too: the guard counts the shard's, not the cell's.
+    client, _ = await _shard_client(monkeypatch)
+    census = frozenset({"loom.datasets", "content.datasets"})
+    monkeypatch.setattr(governance_journal, "_census", census)
+    monkeypatch.setattr(governance_journal, "_BYPASS", Counter())
+    await client.execute("DELETE FROM datasets WHERE ns_id = 1")
+    assert [b["table"] for b in governance_journal.bypasses()] == ["content.datasets"]

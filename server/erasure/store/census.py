@@ -1351,10 +1351,11 @@ _CENSUS: tuple[Substrate, ...] = (
 # numeric ids, and counted on the namespace's shards by the content erasure steps, never by
 # this module's cell census (docs/architecture/content-shards.md). A namespace's rows
 # leave with its shards' drop of the namespace (`content.drop`); a user's versions are
-# deleted by key by the masking pass (`content.mask`). A row derived from a document
-# (postings, vectors, vector codes) carries no identity: a user's are those of the user's
-# heads, read within the org's range of them, since tenants share a shard. Term counts,
-# centres and access bitmaps hold no document, so no user count finds one in them.
+# deleted by key by the masking pass (`content.mask`). A user's rows of a table keyed by
+# version are those of the user's heads, read within the org's range of them, since tenants
+# share a shard: postings, vectors and vector codes carry no identity, and a read of
+# segments names the versions it reads, as its key leads with them. Term counts, centres
+# and access bitmaps hold no document, so no user count finds one in them.
 CONTENT_NS = "ns_id = {ns_id:UInt64}"
 CONTENT_DROP = "content.drop"
 CONTENT_MASK = "content.mask"
@@ -1402,42 +1403,40 @@ def _content_row(table: str, user_pred: str | None, speaker_step: str = "") -> S
 
 
 def _moved_row(cell: Substrate) -> Substrate:
-    ns_pred = re.sub(r"\bnamespace = \{ns:String\}", CONTENT_NS, cell.ns_pred or CONTENT_NS)
-    row = _content_row(cell.table.removeprefix("loom."), cell.user_pred, cell.speaker_step)
-    return dataclasses.replace(row, ns_pred=ns_pred)
+    """A cell row's table on the shards, with the row's predicates and other fields, the
+    namespace scoped by id."""
+    return dataclasses.replace(
+        cell,
+        table=f"content.{cell.table.removeprefix('loom.')}",
+        ns_step=CONTENT_DROP,
+        user_step=CONTENT_MASK if cell.user_pred else None,
+        ns_pred=re.sub(r"\bnamespace = \{ns:String\}", CONTENT_NS, cell.ns_pred or CONTENT_NS),
+        sequential=True,
+        pg_only=True,
+    )
 
 
 CONTENT_SHARD_SUBSTRATES: tuple[Substrate, ...] = (
     _content_row("heads", f"({UID} OR {DOCUMENT_PERSON})", speaker_step="speaker.rewrite"),
-    _content_row("segments", UID),
+    *(_content_row(t, _OF_USER_HEADS) for t in ("segments", "postings", "vectors", "vector_codes")),
     # Sealed originals, whose rows every upload of the same bytes shares, so no user
     # predicate: the uploader is in the cell's upload records, as for `loom.document_blobs`.
     _content_row("document_blobs", None),
-    *(_content_row(t, _OF_USER_HEADS) for t in ("postings", "vectors", "vector_codes")),
     *(_content_row(t, None) for t in ("term_df", "vector_centres", "access_principal_groups")),
     *(_content_row(t, None) for t in ("access_groups", "access_members")),
     *(_content_row(t, UID) for t in ("sync_entries", "embed_queue", "held_keys")),
+    # A namespace's drop keeps its `placement` row, `dropped` with its names cleared, so its
+    # ids are never issued again (docs/architecture/content-directory.md#ids). Its rows of
+    # every other table go with the drop, its usage counts and writer epochs too: they
+    # count under an id no namespace takes again.
+    dataclasses.replace(_content_row("placement", None), not_residue="state = 'dropped'"),
     *(
         _content_row(t, None)
-        for t in (
-            "placement",
-            "metering",
-            "writer_epochs",
-            "pass_marks",
-            "hold_waits",
-            "pass_sets",
-        )
+        for t in ("metering", "writer_epochs", "pass_marks", "hold_waits", "pass_sets")
     ),
     *(_moved_row(s) for s in _CENSUS if s.table.removeprefix("loom.") in CONTENT_MOVED),
 )
 
-# The content tables that hold text's derivatives with no person column: a version's rows
-# go with its heads, and the compaction pass recomputes centres without an erased one.
-CONTENT_DERIVED: dict[str, str] = dict.fromkeys(
-    ("content.vectors", "content.vector_codes", "content.vector_centres"),
-    "derived from a document's text: vectors, their sign codes and the lists' centres, "
-    "with no person or identity column",
-)
 # The content tables that hold no memory content: ids, states, marks and counts.
 CONTENT_NO_MEMORY_CONTENT: dict[str, str] = {
     "content.placement": (

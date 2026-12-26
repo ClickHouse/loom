@@ -1719,6 +1719,8 @@ class CHClient:
     _reconnect_lock: asyncio.Lock
     _coordination_idle: list[_CoordinationTransport]
     _disconnecting: bool
+    # The database the governance guard names an unqualified table of a statement in.
+    journal_database = "loom"
 
     def __init__(self) -> None:
         self._client: AsyncClient | None = None
@@ -2402,7 +2404,7 @@ class CHClient:
         settings = await _guard_statement(sql, None, settings)
         from server.core import governance_journal
 
-        governance_journal.observe_statement(sql)
+        governance_journal.observe_statement(sql, self.journal_database)
         cls = statement_class(sql)
         inserts = _leading_keyword(sql) == "INSERT"
         extra: dict[str, Any] | None = dict(settings) if settings else None
@@ -2484,7 +2486,7 @@ class CHClient:
         settings = await _guard_statement("", table, settings)
         from server.core import governance_journal
 
-        governance_journal.observe_insert(table, rows)
+        governance_journal.observe_insert(table, rows, self.journal_database)
         # Refused before the reads and the bookkeeping it makes for the rows; each attempt
         # checks again.
         write_deadline.check("a ClickHouse insert")
@@ -3041,6 +3043,9 @@ class ContentShardClient(CHClient):
     read serves, so each runs with the decision settings and under sequential consistency,
     whatever its own settings or its traffic class's say
     (docs/architecture/content-shards.md)."""
+
+    # The census names a shard's tables `content.<table>`, whichever shard holds them.
+    journal_database = "content"
 
     def __init__(self, host: str, port: int, database: str) -> None:
         super().__init__()

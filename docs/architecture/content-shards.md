@@ -21,13 +21,13 @@ that database's own `_migrations` ledger, under the rules of the cell's
 edited. Table names are unqualified: the runner connects to the shard's database, so a
 warehouse holds several shards, each with its tables and ledger.
 
-Before it makes any table, the runner reads the member's database engine, the replicas
-`system.clusters` lists for the database and the merge pool's size. A self-managed
-`Replicated` database with more than one replica is refused (`ContentShardReplicated`):
-there `select_sequential_consistency` covers only quorum inserts, and every `placement` and
-head read relies on it. Every listed replica counts, an inactive one too, since it comes
-back. On ClickHouse Cloud the tables are SharedMergeTree, where a sequential read sees every
-acknowledged insert.
+Before it makes any table, the runner reads the member's database engine, the hosts
+`system.clusters` lists for the database (a row for each replica of each shard of its
+cluster) and the merge pool's size. A self-managed `Replicated` database on more than one
+host is refused (`ContentShardReplicated`): there `select_sequential_consistency` covers
+only quorum inserts, and every `placement` and head read relies on it. Every listed host
+counts, an inactive one too, since it comes back. On ClickHouse Cloud the tables are
+SharedMergeTree, where a sequential read sees every acknowledged insert.
 
 ## Keys and identity
 
@@ -75,12 +75,18 @@ marks, derivations, held items, item links, address aliases and audit labels of 
 document (`census.CONTENT_MOVED`). Each keeps the cell table's columns, adds `doc_key` and
 `content_version`, and seals a column that holds the document's text or a participant under
 the document key: the sealed column takes the cell column's name with `_enc`, and no key or
-skip index reads it. `discussion_turns.speaker_keys` holds a per-org keyed HMAC of each
-normalised speaker key, plain, under its bloom filter index, so a speaker erasure finds its
-rows in SQL. Its `person_keys` stay plain under their bloom filter too: they are keyed
-hashes already (`keyed_hash.person_key`), and a speaker preview finds the turn maps that
-name a person with `hasAny(person_keys, …)`. A facet's `value` holds the typed value, or a
-keyed HMAC of a text value, which `value_enc` holds sealed.
+skip index reads it. The four that carry removals on the cell (`document_facets`,
+`item_derivations`, `item_links` and `item_link_ends`, `label_scope.CARRYING_DERIVED`) leave
+out `label_set_id` and `reach_removed`: a shard serves their rows only through their head,
+which carries the label. A table whose key puts other columns ahead of `doc_key` indexes
+`doc_key` with a bloom filter, so a document's rows are found without reading the
+namespace's range; no skip index reads the document's address.
+`discussion_turns.speaker_keys` holds a per-org keyed HMAC of each normalised speaker key,
+plain, under its bloom filter index, so a speaker erasure finds its rows in SQL. Its
+`person_keys` stay plain under their bloom filter too: they are keyed hashes already
+(`keyed_hash.person_key`), and a speaker preview finds the turn maps that name a person with
+`hasAny(person_keys, …)`. A facet's `value` holds the typed value, or a keyed HMAC of a text
+value, which `value_enc` holds sealed.
 
 Hidden passages are per chunk: `segments`, `postings` and `vectors` carry the chunk's
 `hidden` flag and `hidden_passage`, the passage's id (the first 8 bytes of the SHA-256 of
@@ -174,19 +180,27 @@ The shard tables are named `content.<table>` in the registries:
 
 - The erasure census lists every one in `CONTENT_SHARD_SUBSTRATES`
   (`server/erasure/store/census.py`) with its namespace predicate on `ns_id`, its user and
-  speaker predicates, and no session step. A derived row's user is its head's, read within
-  the org's range of `heads`, since tenants share a shard. The cell's residue census never
-  reads them. `CONTENT_DERIVED` names the vectors, codes and centres, derived from text with
-  no person column; `CONTENT_NO_MEMORY_CONTENT` names the tables that hold ids, marks and
-  counts only, `hold_waits` and `pass_sets` among them. `content_tables()` takes the rest.
-  `document_blobs` takes the predicates of the cell's `loom.document_blobs`: an original's
-  sealed rows are shared by every upload of the same bytes, so they have no user predicate,
-  and the uploader is in the cell's upload records (`loom.blob_uploads`, or Postgres
-  `document_uploaders`).
+  speaker predicates, and no session step. A user's rows of `segments`, `postings`,
+  `vectors` and `vector_codes` are those of the user's heads, read within the org's range of
+  `heads`, since tenants share a shard: the derived rows carry no identity, and a count of
+  `segments` so names the versions its key leads with. The cell's residue census never reads
+  them. A namespace's drop deletes its rows from every table but `placement`, whose
+  `dropped` row is not residue: it keeps the namespace's ids from being issued again
+  ([content directory](content-directory.md#ids)). `CONTENT_NO_MEMORY_CONTENT` names the
+  tables that hold ids, marks and counts only, `hold_waits` and `pass_sets` among them.
+  `content_tables()` takes the rest. `document_blobs` takes the predicates of the cell's
+  `loom.document_blobs`: an original's sealed rows are shared by every upload of the same
+  bytes, so they have no user predicate, and the uploader is in the cell's upload records
+  (`loom.blob_uploads`, or Postgres `document_uploaders`).
 - `PERSON_ID_TABLES` names `heads` and `discussion_turns` with the speaker rewrite, and the
   access tables with the reason a person erasure removes words, not access.
 - `label_scope.CONTENT_HEAD_TABLES` holds `heads`, which carries the four head columns;
   every other content table is in `UNLABELLED_TABLES`, read only through its head.
-- The governance journal's document paths name every content table (`_CONTENT_SHARD`).
+- The governance guard names a table of a statement sent through a shard's client
+  `content.<table>` (`ContentShardClient.journal_database`), and so does the removal-path
+  scan for a bare table in a module that names the client
+  (`tests/unit/test_governance_removal_paths.py`). The guard watches the content tables
+  among them through `content_tables()`; a path that deletes on a shard names the tables it
+  deletes from in its rule.
 - The fault gate's census (`scripts/gates/testsupport/fault_gate/census.py`) names each
   table with the change whose fault cases will cover it.

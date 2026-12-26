@@ -2,9 +2,15 @@
 -- shard (docs/architecture/content-shards.md), each with the cell table's columns, keyed
 -- by the directory's numeric (org_id, ns_id) in place of (org, namespace) and by
 -- `doc_key` in place of the document's address, and carrying the document key and content
--- version (`doc_key`, `content_version`) the erasure passes delete a version's rows by.
--- A column that holds the document's text or a participant is sealed under the document
--- key: it takes the cell column's name with `_enc`, and no key or skip index reads it.
+-- version (`doc_key`, `content_version`) the erasure passes delete a version's rows by. A
+-- table whose key puts other columns ahead of `doc_key` indexes `doc_key` with a bloom
+-- filter, so a document's rows are found without reading the namespace's range; no skip
+-- index reads the address. The tables that carry removals on the cell (facets,
+-- derivation records, item links and their ends) leave out `label_set_id` and
+-- `reach_removed`: a shard serves their rows only through their head, which carries the
+-- label. A column that holds the document's text or a participant is sealed under the
+-- document key: it takes the cell column's name with `_enc`, and no key or skip index
+-- reads it.
 -- `discussion_turns.speaker_keys` holds a per-org keyed HMAC of each normalised speaker
 -- key, so a speaker erasure still finds its rows in SQL; its `person_keys`, already keyed
 -- hashes of the people a turn map names, stay plain under their bloom filter, so a speaker
@@ -313,7 +319,7 @@ CREATE TABLE IF NOT EXISTS document_anchors
     `tombstoned_at` Nullable(DateTime64(3)) DEFAULT NULL,
     `version` UInt64,
     `ins_time` DateTime64(3) DEFAULT now64(3),
-    INDEX idx_doc_anchors_doc source_uri TYPE bloom_filter GRANULARITY 1,
+    INDEX idx_doc_anchors_doc doc_key TYPE bloom_filter GRANULARITY 1,
     INDEX idx_doc_anchors_former former.path TYPE bloom_filter GRANULARITY 1,
     INDEX idx_doc_anchors_anchored anchored_path TYPE bloom_filter GRANULARITY 1
 )
@@ -351,7 +357,7 @@ CREATE TABLE IF NOT EXISTS document_facets
     `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
     `ins_time` DateTime64(3) DEFAULT now64(3),
     INDEX user_bloom lowerUTF8(user_id) TYPE bloom_filter(0.01) GRANULARITY 4,
-    INDEX uri_bloom source_uri TYPE bloom_filter(0.01) GRANULARITY 4,
+    INDEX doc_key_bloom doc_key TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX person_value value TYPE bloom_filter(0.01) GRANULARITY 4
 )
 ENGINE = ReplacingMergeTree(version)
@@ -447,7 +453,8 @@ CREATE TABLE IF NOT EXISTS document_link_targets
     `target_user_id` String DEFAULT '',
     `tombstoned_at` Nullable(DateTime64(3)) DEFAULT NULL,
     `version` UInt64,
-    `ins_time` DateTime64(3) DEFAULT now64(3)
+    `ins_time` DateTime64(3) DEFAULT now64(3),
+    INDEX doc_key_bloom doc_key TYPE bloom_filter(0.01) GRANULARITY 4
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org_id, ns_id, target_namespace, target_key, kind, doc_key, edge_id)
@@ -524,7 +531,8 @@ CREATE TABLE IF NOT EXISTS document_mark_events
     `closer` LowCardinality(String) DEFAULT '',
     `expected_revision_predates_mark` UInt8 DEFAULT 0,
     `format_only` UInt8 DEFAULT 0,
-    `ins_time` DateTime64(3) DEFAULT now64(3)
+    `ins_time` DateTime64(3) DEFAULT now64(3),
+    INDEX doc_key_bloom doc_key TYPE bloom_filter(0.01) GRANULARITY 4
 )
 ENGINE = MergeTree
 ORDER BY (org_id, ns_id, repo_id, day, doc_key, mark_id)
@@ -719,7 +727,7 @@ CREATE TABLE IF NOT EXISTS item_link_ends
     `version` UInt64,
     `ins_time` DateTime64(3) DEFAULT now64(3),
     INDEX user_bloom lowerUTF8(user_id) TYPE bloom_filter(0.01) GRANULARITY 4,
-    INDEX owner_bloom owner_uri TYPE bloom_filter(0.01) GRANULARITY 4,
+    INDEX doc_key_bloom doc_key TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX other_key_bloom other_key TYPE bloom_filter(0.01) GRANULARITY 4
 )
 ENGINE = ReplacingMergeTree(version)
@@ -752,7 +760,7 @@ CREATE TABLE IF NOT EXISTS address_aliases
     `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
     `ins_time` DateTime64(3) DEFAULT now64(3),
     INDEX user_bloom lowerUTF8(user_id) TYPE bloom_filter(0.01) GRANULARITY 4,
-    INDEX owner_bloom owner_uri TYPE bloom_filter(0.01) GRANULARITY 4
+    INDEX doc_key_bloom doc_key TYPE bloom_filter(0.01) GRANULARITY 4
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org_id, ns_id, alias_key, canonical_address, doc_key)
@@ -818,7 +826,8 @@ CREATE TABLE IF NOT EXISTS link_audit_labels
     `actor` String,
     `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
     `ins_time` DateTime64(3) DEFAULT now64(3),
-    INDEX user_bloom lowerUTF8(user_id) TYPE bloom_filter(0.01) GRANULARITY 4
+    INDEX user_bloom lowerUTF8(user_id) TYPE bloom_filter(0.01) GRANULARITY 4,
+    INDEX doc_key_bloom doc_key TYPE bloom_filter(0.01) GRANULARITY 4
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org_id, ns_id, source_name, extractor_id, extractor_version, sample_id)

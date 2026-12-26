@@ -12,7 +12,7 @@ import pytest
 
 from scripts.codegen import content_schema
 from scripts.gates.testsupport.fault_gate import census as fault_census
-from server.core import governance_journal, label_scope
+from server.core import label_scope
 from server.core.schema import content_migrate
 from server.erasure.store import census
 from tests.unit.schema_ddl import columns as cell_columns
@@ -32,6 +32,15 @@ PARTITIONED = {"heads", "segments", "vectors", "vector_codes", "postings"} | {
 WRITE_ORDERED = {"segments", "vectors"}
 # The cell's per-document tables whose content documents' rows live on the shards.
 MOVED = set(census.CONTENT_MOVED)
+# The columns a moved table adds to the cell table's, besides a sealed column's `_enc`.
+MOVED_ADDS = {"org_id", "ns_id", "doc_key", "content_version", "ins_time"}
+# The cell's label columns that a moved table which carries removals on the cell
+# (`label_scope.CARRYING_DERIVED`) leaves out: a shard serves its rows only through their
+# head, which carries the label.
+DROPPED = dict.fromkeys(
+    ("document_facets", "item_derivations", "item_links", "item_link_ends"),
+    {"label_set_id", "reach_removed"},
+)
 # The tables the cell keeps (drafts, ingestions, uploads, decisions, removal records, kept
 # items, the catalogue index).
 KEPT = {
@@ -333,6 +342,30 @@ def test_discussion_turns_keep_speaker_keys_plain_and_seal_the_rest() -> None:
         assert [c for c in TABLES[name].columns if _sealed(c)], name
 
 
+def test_a_moved_table_keeps_the_cell_tables_columns() -> None:
+    assert set(DROPPED) == {t for t in MOVED if f"loom.{t}" in label_scope.CARRYING_DERIVED}
+    assert {c for cols in DROPPED.values() for c in cols} == set(label_scope.DEPENDENT_COLUMNS)
+    for name in MOVED:
+        cell, shard = cell_columns(name), TABLES[name].columns
+        kept = {c for c in cell if c in shard}
+        sealed = {c for c in cell if c not in shard and f"{c}_enc" in shard}
+        assert set(cell) - kept - sealed == DROPPED.get(name, set()), name
+        assert {c: shard[c] for c in kept} == {c: cell[c] for c in kept}, name
+        added = set(shard) - kept - MOVED_ADDS - {f"{c}_enc" for c in sealed}
+        # A facet's text value is also held sealed beside its keyed HMAC in `value`.
+        assert added == ({"value_enc"} if name.startswith("document_facet") else set()), name
+
+
+def test_a_documents_rows_are_found_by_its_key_not_its_address() -> None:
+    # A moved table whose key puts other columns ahead of `doc_key` indexes it, so a
+    # by-document read or delete does not read the namespace's whole range.
+    for name in MOVED:
+        indexed = {e.split(" TYPE ")[0] for e in TABLES[name].indexes.values()}
+        if _key(name)[2] != "doc_key":
+            assert "doc_key" in indexed, name
+        assert not {"source_uri", "owner_uri"} & indexed, name
+
+
 def test_content_schema_is_generated() -> None:
     assert content_schema.TARGET.is_current(content_schema.render()), (
         f"run {content_schema.COMMAND}"
@@ -361,12 +394,20 @@ def test_every_table_is_in_the_erasure_census() -> None:
     members = census.PERSON_ID_TABLES["loom.knowledge_group_members"]
     for name in ("access_members", "access_principal_groups"):
         assert census.PERSON_ID_TABLES[f"content.{name}"] == members
-    assert set(census.CONTENT_DERIVED) == {
-        "content.vectors",
-        "content.vector_codes",
-        "content.vector_centres",
-    }
+    # Derived from a document's text, with no person column: content, which no person
+    # erasure step names.
+    for name in ("vectors", "vector_codes", "vector_centres"):
+        assert f"content.{name}" in census.content_tables(), name
+        assert f"content.{name}" not in census.PERSON_ID_TABLES, name
     assert {"content.hold_waits", "content.pass_sets"} <= set(census.CONTENT_NO_MEMORY_CONTENT)
+    # A user's rows of a table keyed by version are counted by the versions of their heads.
+    for name in ("segments", "postings", "vectors", "vector_codes"):
+        assert rows[f"content.{name}"].user_pred == census._OF_USER_HEADS, name
+    # Every table's rows go with a namespace's drop, but the `dropped` placement row, which
+    # keeps the ids from being issued again: no residue.
+    assert {row.ns_step for row in rows.values()} == {census.CONTENT_DROP}
+    assert [t for t, row in rows.items() if row.not_residue] == ["content.placement"]
+    assert rows["content.placement"].not_residue == "state = 'dropped'"
     # Sealed originals, classified as the cell's.
     [cell_blobs] = [s for s in census._CENSUS if s.table == "loom.document_blobs"]
     assert rows["content.document_blobs"].user_pred == cell_blobs.user_pred
@@ -380,13 +421,11 @@ def test_a_new_table_fails_until_classified() -> None:
     assert _unregistered({*TABLES, "planted"}) == ["content.planted"]
 
 
-def test_the_label_and_governance_registries_name_every_content_table() -> None:
+def test_the_label_registry_names_every_content_table() -> None:
     held = {
         t for t in census.content_tables() if t.startswith("content.")
     }  # the tables that hold content
     assert held == {f"content.{n}" for n in TABLES} - set(census.CONTENT_NO_MEMORY_CONTENT)
-    assert governance_journal._CONTENT_SHARD == held
-    assert held <= governance_journal._DOCUMENTS
     assert label_scope.CONTENT_HEAD_TABLES == {"content.heads"}
     unlabelled = {t for t in label_scope.UNLABELLED_TABLES if t.startswith("content.")}
     assert unlabelled == held - label_scope.CONTENT_HEAD_TABLES
@@ -396,8 +435,8 @@ def test_the_label_and_governance_registries_name_every_content_table() -> None:
 # -- the runner -------------------------------------------------------------------------
 
 
-def _member(engine: str, replicas: int, pool: int, cloud: int = 0) -> dict[str, object]:
-    return {"cloud": cloud, "engine": engine, "replicas": replicas, "pool": pool}
+def _member(engine: str, hosts: int, pool: int, cloud: int = 0) -> dict[str, object]:
+    return {"cloud": cloud, "engine": engine, "hosts": hosts, "pool": pool}
 
 
 def test_the_pool_figure_is_the_members_entries_less_the_merges_at_the_ceiling() -> None:
@@ -444,9 +483,10 @@ async def test_every_run_sets_the_figure_again_where_it_differs() -> None:
 
 
 def test_a_self_managed_replicated_database_is_refused() -> None:
-    with pytest.raises(content_migrate.ContentShardReplicated, match="2 replicas"):
+    # Two shards of one replica each are two hosts.
+    with pytest.raises(content_migrate.ContentShardReplicated, match="on 2 hosts"):
         content_migrate.refuse_replicated(_member("Replicated", 2, 16), "s")
-    # One replica, a database of another engine, and Cloud's services pass.
+    # One host, a database of another engine, and Cloud's services pass.
     for member in (
         _member("Replicated", 1, 16),
         _member("Atomic", 0, 16),

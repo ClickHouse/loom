@@ -1,15 +1,16 @@
 """The content shards' tables on a ClickHouse of the test's own (LOOM_CH_*), each shard a
 database the test makes and drops (docs/architecture/content-shards.md): the runner applies
 the set once per database under that database's ledger and leaves the cell's tables alone,
-refuses a self-managed database with two replicas before it makes any table, and sets each
+refuses a self-managed database on two hosts before it makes any table, and sets each
 table's merge figure again on every run; every statement on a shard runs with the condition
 cache off and under sequential consistency; `heads` and `vectors` write compact parts whose
 forced lightweight deletes write patch parts; a pass run's `pass_sets` partition drops with
 no mutation and a done `hold_waits` row is deleted by key; an original is kept in parts of
-at most 64 MiB and streams back whole; and a namespace's reads open only its partition, a
-keyed `vectors` read reads one range of its granule, and over a stream of merged batches a
-key of an old version falls in at most two parts of `segments` or `vectors`. Under the
-ClickHouse-only authority no content database exists."""
+at most 64 MiB and streams back whole; a moved table whose key puts other columns ahead of
+`doc_key` reads a document's rows through its skip index on `doc_key`; and a namespace's
+reads open only its partition, a keyed `vectors` read reads one range of its granule, and
+over a stream of merged batches a key of an old version falls in at most two parts of
+`segments` or `vectors`. Under the ClickHouse-only authority no content database exists."""
 
 from __future__ import annotations
 
@@ -22,6 +23,7 @@ from typing import Any
 
 import pytest
 
+from scripts.codegen import content_schema
 from server.core import ch, pg
 from server.core.schema import content_migrate
 from server.settings import settings
@@ -37,8 +39,19 @@ pytestmark = [
 _FORCED = {"lightweight_delete_mode": "lightweight_update_force"}
 # A document key from a number, as `heads.doc_key` holds one.
 _DOC_KEY = "reinterpretAsFixedString(sipHash128({n}))"
-_PARTITIONED = ("heads", "segments", "vectors", "vector_codes", "postings")
+_PARTITIONED = sorted(
+    name
+    for name, table in content_schema.tables().items()
+    if table.clause("PARTITION BY") == "ns_id % 64"
+)
 _MOVED_NAMES = ("discussion_turns", "document_links", "datasets", "item_links")
+# The moved tables whose key puts other columns ahead of `doc_key`, by their skip index on it.
+_BY_DOC_KEY = {
+    name: index
+    for name, table in content_schema.tables().items()
+    for index, expression in table.indexes.items()
+    if expression.startswith("doc_key TYPE ")
+}
 
 
 async def _migrate(database: str) -> list[str]:
@@ -147,20 +160,27 @@ async def test_every_statement_on_a_shard_runs_as_a_decision(ch_client: Any, sha
     assert {(cache, consistency) for _, cache, consistency in rows} == {("0", "1")}
 
 
-async def test_a_self_managed_database_with_two_replicas_is_refused(ch_client: Any) -> None:
+@pytest.mark.parametrize(
+    "hosts",
+    [(("s1", "r0"), ("s1", "r1")), (("s1", "r0"), ("s2", "r0"))],
+    ids=["replicas", "shards"],
+)
+async def test_a_self_managed_database_on_two_hosts_is_refused(
+    ch_client: Any, hosts: tuple[tuple[str, str], ...]
+) -> None:
     path = f"/loom_test/content/{uuid.uuid4().hex[:12]}"
-    replicas = [f"cs_{uuid.uuid4().hex[:12]}" for _ in range(2)]
+    databases = [f"cs_{uuid.uuid4().hex[:12]}" for _ in hosts]
     try:
-        for n, database in enumerate(replicas):
+        for database, (shard, replica) in zip(databases, hosts, strict=True):
             ch_client.command(
-                f"CREATE DATABASE {database} ENGINE = Replicated('{path}', 's1', 'r{n}')"
+                f"CREATE DATABASE {database} ENGINE = Replicated('{path}', '{shard}', '{replica}')"
             )
-        with pytest.raises(content_migrate.ContentShardReplicated, match="2 replicas"):
-            await _migrate(replicas[0])
-        assert _tables(ch_client, replicas[0]) == set()
-        assert _tables(ch_client, replicas[1]) == set()
+        with pytest.raises(content_migrate.ContentShardReplicated, match="on 2 hosts"):
+            await _migrate(databases[0])
+        assert _tables(ch_client, databases[0]) == set()
+        assert _tables(ch_client, databases[1]) == set()
     finally:
-        for database in replicas:
+        for database in databases:
             ch_client.command(f"DROP DATABASE IF EXISTS {database} SYNC")
         await ch.disconnect_content_shard_clients()
 
@@ -378,9 +398,8 @@ def test_a_namespaces_read_opens_only_its_partition(ch_client: Any, shard: str, 
     # One block of 64 namespaces and namespace 69, which shares 5's partition: one part
     # in each partition.
     ch_client.command(
-        f"INSERT INTO {shard}.{table} (org_id, ns_id, doc_key) "
-        f"SELECT 1, ns, {_DOC_KEY.format(n='number')} FROM numbers(650) "
-        "ARRAY JOIN [toUInt64(number % 64), 69] AS ns"
+        f"INSERT INTO {shard}.{table} (org_id, ns_id) "
+        "SELECT 1, ns FROM numbers(650) ARRAY JOIN [toUInt64(number % 64), 69] AS ns"
     )
     assert len(_active_parts(ch_client, shard, table)) == 64
     for where, partitions in (
@@ -391,6 +410,26 @@ def test_a_namespaces_read_opens_only_its_partition(ch_client: Any, shard: str, 
     ):
         found = _indexes(ch_client, f"SELECT count() FROM {shard}.{table} WHERE {where}")
         assert found["Partition"]["Selected Parts"] == partitions, (table, where)
+
+
+@pytest.mark.parametrize("table", sorted(_BY_DOC_KEY))
+def test_a_documents_rows_are_read_through_the_index_on_its_key(
+    ch_client: Any, shard: str, table: str
+) -> None:
+    # One row a document, ordered by the key column after (org_id, ns_id), so a document's
+    # row may sit in any granule of the namespace's range.
+    after = content_schema.tables()[table].clause("ORDER BY").strip("()").split(",")[2].strip()
+    ch_client.command(
+        f"INSERT INTO {shard}.{table} (org_id, ns_id, doc_key, {after}) "
+        f"SELECT 1, 5, {_DOC_KEY.format(n='number')}, number % 1000 FROM numbers(400000)"
+    )
+    found = _indexes(
+        ch_client,
+        f"SELECT count() FROM {shard}.{table} WHERE org_id = 1 AND ns_id = 5 "
+        f"AND doc_key = {_DOC_KEY.format(n='toUInt64(4242)')}",
+    )
+    index = found[_BY_DOC_KEY[table]]
+    assert index["Selected Granules"] * 4 <= index["Initial Granules"], (table, index)
 
 
 def _candidate(shard: str, version: int, chunk: int) -> str:

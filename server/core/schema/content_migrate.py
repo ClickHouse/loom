@@ -5,7 +5,7 @@ to each shard's database on its warehouse's inserting member, against that datab
 The rules are the journal's (docs/development/migrations.md): additive only, and an applied
 file never edited; a ledger row whose checksum no longer matches its file refuses.
 
-The runner refuses a self-managed database with more than one replica before it makes any
+The runner refuses a self-managed database on more than one host before it makes any
 table, since there sequential consistency covers only quorum inserts
 (docs/architecture/content-shards.md). It fills in `{free_entries_to_lower_merges}` with the
 member's merge pool entries less `MERGES_AT_CEILING`, so that ClickHouse lowers the largest
@@ -41,7 +41,7 @@ _LEDGER = (
 _MEMBER = (
     "SELECT toUInt8(getSettingOrDefault('cloud_mode', false)) AS cloud, "
     "(SELECT any(engine) FROM system.databases WHERE name = {database:String}) AS engine, "
-    "(SELECT count() FROM system.clusters WHERE cluster = {database:String}) AS replicas, "
+    "(SELECT count() FROM system.clusters WHERE cluster = {database:String}) AS hosts, "
     "(SELECT toUInt64(any(value)) FROM system.metrics "
     "WHERE metric = 'BackgroundMergesAndMutationsPoolSize') AS pool"
 )
@@ -64,7 +64,7 @@ class ContentMigrationDrift(RuntimeError):
 
 
 class ContentShardReplicated(RuntimeError):
-    """A self-managed shard database with more than one replica."""
+    """A self-managed shard database on more than one host."""
 
 
 def migration_files(mig_dir: Path = CONTENT_MIGRATIONS_DIR) -> list[Path]:
@@ -81,13 +81,14 @@ def plan(applied: dict[str, str], files: list[Path]) -> list[Path]:
 
 
 def refuse_replicated(member: Mapping[str, Any], database: str) -> None:
-    """Raise ContentShardReplicated for a self-managed `database` with more than one
-    replica, on a member whose `_MEMBER` row is `member`. Every listed replica counts, an
-    inactive one too: it comes back."""
+    """Raise ContentShardReplicated for a self-managed `database` on more than one host, on
+    a member whose `_MEMBER` row is `member`. A host is a replica of a shard of the
+    database's cluster, so every replica and every shard counts, an inactive one too: it
+    comes back."""
     cloud = int(member["cloud"]) == 1 or member["engine"] == "Shared"
-    if not cloud and member["engine"] == "Replicated" and int(member["replicas"]) > 1:
+    if not cloud and member["engine"] == "Replicated" and int(member["hosts"]) > 1:
         raise ContentShardReplicated(
-            f"content shard database {database} has {int(member['replicas'])} replicas; "
+            f"content shard database {database} is on {int(member['hosts'])} hosts; "
             "a self-managed shard takes one"
         )
 
@@ -115,8 +116,8 @@ async def set_figure(c: ch.ContentShardClient, free: int) -> list[str]:
 
 async def apply(host: str, port: int, database: str, files: list[Path] | None = None) -> list[str]:
     """Create `database` on the member at `host:port`, set every table's merge figure to the
-    member's pool and apply the files it lacks. A self-managed database with more than one
-    replica raises ContentShardReplicated before any table is made. The names applied."""
+    member's pool and apply the files it lacks. A self-managed database on more than one
+    host raises ContentShardReplicated before any table is made. The names applied."""
     # The `default` database only for these statements: its client is closed after them.
     admin = ch.ContentShardClient(host, port, "default")
     await admin.connect_once()

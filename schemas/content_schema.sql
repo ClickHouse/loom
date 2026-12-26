@@ -112,7 +112,7 @@ CREATE TABLE address_aliases
     `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
     `ins_time` DateTime64(3) DEFAULT now64(3),
     INDEX user_bloom lowerUTF8(user_id) TYPE bloom_filter(0.01) GRANULARITY 4,
-    INDEX owner_bloom owner_uri TYPE bloom_filter(0.01) GRANULARITY 4
+    INDEX doc_key_bloom doc_key TYPE bloom_filter(0.01) GRANULARITY 4
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org_id, ns_id, alias_key, canonical_address, doc_key)
@@ -374,7 +374,7 @@ CREATE TABLE document_anchors
     `tombstoned_at` Nullable(DateTime64(3)) DEFAULT NULL,
     `version` UInt64,
     `ins_time` DateTime64(3) DEFAULT now64(3),
-    INDEX idx_doc_anchors_doc source_uri TYPE bloom_filter GRANULARITY 1,
+    INDEX idx_doc_anchors_doc doc_key TYPE bloom_filter GRANULARITY 1,
     INDEX idx_doc_anchors_former former.path TYPE bloom_filter GRANULARITY 1,
     INDEX idx_doc_anchors_anchored anchored_path TYPE bloom_filter GRANULARITY 1
 )
@@ -470,7 +470,7 @@ CREATE TABLE document_facets
     `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
     `ins_time` DateTime64(3) DEFAULT now64(3),
     INDEX user_bloom lowerUTF8(user_id) TYPE bloom_filter(0.01) GRANULARITY 4,
-    INDEX uri_bloom source_uri TYPE bloom_filter(0.01) GRANULARITY 4,
+    INDEX doc_key_bloom doc_key TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX person_value value TYPE bloom_filter(0.01) GRANULARITY 4
 )
 ENGINE = ReplacingMergeTree(version)
@@ -497,7 +497,8 @@ CREATE TABLE document_link_targets
     `target_user_id` String DEFAULT '',
     `tombstoned_at` Nullable(DateTime64(3)) DEFAULT NULL,
     `version` UInt64,
-    `ins_time` DateTime64(3) DEFAULT now64(3)
+    `ins_time` DateTime64(3) DEFAULT now64(3),
+    INDEX doc_key_bloom doc_key TYPE bloom_filter(0.01) GRANULARITY 4
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org_id, ns_id, target_namespace, target_key, kind, doc_key, edge_id)
@@ -566,7 +567,8 @@ CREATE TABLE document_mark_events
     `closer` LowCardinality(String) DEFAULT '',
     `expected_revision_predates_mark` UInt8 DEFAULT 0,
     `format_only` UInt8 DEFAULT 0,
-    `ins_time` DateTime64(3) DEFAULT now64(3)
+    `ins_time` DateTime64(3) DEFAULT now64(3),
+    INDEX doc_key_bloom doc_key TYPE bloom_filter(0.01) GRANULARITY 4
 )
 ENGINE = MergeTree
 ORDER BY (org_id, ns_id, repo_id, day, doc_key, mark_id)
@@ -879,7 +881,7 @@ CREATE TABLE item_link_ends
     `version` UInt64,
     `ins_time` DateTime64(3) DEFAULT now64(3),
     INDEX user_bloom lowerUTF8(user_id) TYPE bloom_filter(0.01) GRANULARITY 4,
-    INDEX owner_bloom owner_uri TYPE bloom_filter(0.01) GRANULARITY 4,
+    INDEX doc_key_bloom doc_key TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX other_key_bloom other_key TYPE bloom_filter(0.01) GRANULARITY 4
 )
 ENGINE = ReplacingMergeTree(version)
@@ -993,7 +995,8 @@ CREATE TABLE link_audit_labels
     `actor` String,
     `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
     `ins_time` DateTime64(3) DEFAULT now64(3),
-    INDEX user_bloom lowerUTF8(user_id) TYPE bloom_filter(0.01) GRANULARITY 4
+    INDEX user_bloom lowerUTF8(user_id) TYPE bloom_filter(0.01) GRANULARITY 4,
+    INDEX doc_key_bloom doc_key TYPE bloom_filter(0.01) GRANULARITY 4
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org_id, ns_id, source_name, extractor_id, extractor_version, sample_id)

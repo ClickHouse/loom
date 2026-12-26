@@ -215,56 +215,15 @@ _MEMORY = frozenset(
 )
 # A memory's delete retires what it derived too: a procedure's run ledger.
 _MEMORY_RETIRE = _MEMORY | {"loom.procedure_runs"}
-# A content shard's tables that hold a document's content (docs/architecture/content-shards.md):
-# the erasure census's `content.<table>` tables (`tests/unit/test_content_shard_schema.py`).
-_CONTENT_SHARD = frozenset(
+_DOCUMENTS = frozenset(
     {
-        "content.heads",
-        "content.segments",
-        "content.document_blobs",
-        "content.postings",
-        "content.term_df",
-        "content.vectors",
-        "content.vector_codes",
-        "content.vector_centres",
-        "content.access_principal_groups",
-        "content.access_groups",
-        "content.access_members",
-        "content.sync_entries",
-        "content.held_keys",
-        "content.datasets",
-        "content.dataset_rows",
-        "content.discussion_turns",
-        "content.document_parses",
-        "content.document_anchors",
-        "content.document_facets",
-        "content.document_facet_items",
-        "content.document_links",
-        "content.document_link_targets",
-        "content.document_marks",
-        "content.document_mark_events",
-        "content.document_open_marks",
-        "content.item_derivations",
-        "content.knowledge_held_items",
-        "content.item_links",
-        "content.item_link_ends",
-        "content.address_aliases",
-        "content.address_alias_owners",
-        "content.link_audit_labels",
+        "loom.documents",
+        "loom.chunks",
+        "loom.chunk_vectors",
+        "loom.chunk_terms",
+        "loom.chunk_ivf",
+        "pg:loom.knowledge_heads",
     }
-)
-_DOCUMENTS = (
-    frozenset(
-        {
-            "loom.documents",
-            "loom.chunks",
-            "loom.chunk_vectors",
-            "loom.chunk_terms",
-            "loom.chunk_ivf",
-            "pg:loom.knowledge_heads",
-        }
-    )
-    | _CONTENT_SHARD
 )
 _CONVERSATIONS = frozenset(
     {
@@ -2019,14 +1978,16 @@ def _check(table: str) -> None:
         raise GovernanceBypass(table, site)
 
 
-def _qualified(table: str) -> str:
+def _qualified(table: str, database: str) -> str:
     table = table.strip("`")
-    return table if "." in table else f"loom.{table}"
+    return table if "." in table else f"{database}.{table}"
 
 
-def observe_insert(table: str, rows: Sequence[Mapping[str, Any]]) -> None:
-    """`CHClient.insert`: a governance table's rows, or a content table's removal rows."""
-    t = _qualified(table)
+def observe_insert(table: str, rows: Sequence[Mapping[str, Any]], database: str = "loom") -> None:
+    """`CHClient.insert`: a governance table's rows, or a content table's removal rows. An
+    unqualified table is `database`'s: `content` for a content shard's client, whose tables
+    the census names `content.<table>`."""
+    t = _qualified(table, database)
     if t in GOVERNANCE_TABLES or ((tomb := TOMBSTONES.get(t)) and any(tomb(r) for r in rows)):
         _check(t)
 
@@ -2042,9 +2003,10 @@ _CH_WRITE = re.compile(
 
 
 @functools.lru_cache(maxsize=4096)
-def _ch_target(sql: str) -> tuple[str, bool] | None:
-    """The table a ClickHouse write statement writes and whether it removes rows; None for
-    any other statement (a read, DDL, an ALTER that changes no row)."""
+def _ch_target(sql: str, database: str = "loom") -> tuple[str, bool] | None:
+    """The table a ClickHouse write statement writes, an unqualified one in `database`, and
+    whether it removes rows; None for any other statement (a read, DDL, an ALTER that
+    changes no row)."""
     m = _CH_WRITE.match(sql)
     if m is None:
         return None
@@ -2053,12 +2015,13 @@ def _ch_target(sql: str) -> tuple[str, bool] | None:
     if is_alter and not alter:
         return None
     removes = bool(m["delete"] or m["truncate"]) or alter.startswith(("DELETE", "DROP"))
-    return _qualified(m["t"]), removes
+    return _qualified(m["t"], database), removes
 
 
-def observe_statement(sql: str) -> None:
-    """`CHClient.execute`: an `INSERT … SELECT`, a mutation, a lightweight delete or update."""
-    found = _ch_target(sql)
+def observe_statement(sql: str, database: str = "loom") -> None:
+    """`CHClient.execute`: an `INSERT … SELECT`, a mutation, a lightweight delete or update,
+    an unqualified table in `database` (`observe_insert`)."""
+    found = _ch_target(sql, database)
     if found is not None:
         table, removes = found
         if table in GOVERNANCE_TABLES or (removes and table in _census):
