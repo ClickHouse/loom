@@ -281,6 +281,21 @@ def _checked_files(namespace: str, preview: Mapping[str, Any]) -> dict[str, str]
     return _preview_files(rows, namespace, commit)
 
 
+def _locations(query: str, paths: tuple[str, ...]) -> tuple[str, ...]:
+    """Hold back a short list when the query asks for more locations."""
+    # Count question phrases so a SQL keyword or Query.where cannot add a question.
+    questions = re.finditer(
+        r"(?<!\.)(?<!::)\bwhere\s+(?:is|are|was|were|do|does|did|can|could|should|would|will|"
+        r"may|might|has|have|to)\b",
+        query,
+        re.IGNORECASE,
+    )
+    for count, _ in enumerate(questions, start=1):
+        if count > len(paths):
+            return ()
+    return paths
+
+
 def _choices(query: str, rows: list[Any], files: dict[str, str]) -> tuple[str, ...]:
     anchors = _anchors(query)
     chosen = _declarations(query, anchors, rows, files)
@@ -288,7 +303,7 @@ def _choices(query: str, rows: list[Any], files: dict[str, str]) -> tuple[str, .
         chosen = _named_files(anchors, files) if anchors else _file_match(query, files)
     if any(r["path"] in chosen and r.get("via") != "both" for r in rows):
         return ()
-    return chosen
+    return _locations(query, chosen)
 
 
 def _root(word: str) -> str:
@@ -484,7 +499,7 @@ def shortlist(query: str, namespace: str, preview: Mapping[str, Any]) -> tuple[s
         proposed = _prose_files(query, rows, files)
     if any(r["path"] in proposed and r.get("via") != "both" for r in rows):
         return choices
-    return proposed or choices
+    return _locations(query, proposed or choices)
 
 
 def _first_file(
