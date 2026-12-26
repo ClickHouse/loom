@@ -904,8 +904,8 @@ def test_list_progress_prints_a_row_a_source(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when a source's complete listings, its progress, its rate or its newest good
-    pass leaves its row, a listing that ended reads as running, a mirrored source's
-    admitted documents read as the listing's, or an older server's answer is printed as a
+    pass leaves its row, a listing that ended reads as running, a source whose counts the
+    caller is not shown prints a figure, or an older server's answer is printed as a
     table of dashes."""
     progress = {
         "engine": "table",
@@ -937,7 +937,7 @@ def test_list_progress_prints_a_row_a_source(
         "orders   table   2026-02-01T08:00:00+00:00  2026-02-27T08:00:00+00:00  "
         "40 of ~120,000 documents, 2 pages so far  1,210      2026-03-01T12:00:00+00:00",
         "private  native  —                          —                          "
-        "7 documents you can read                  —          —",
+        "—                                         —          —",
         "wiki     native  2026-02-01T08:00:00+00:00  2026-02-27T08:00:00+00:00  "
         "1,204 documents                           —          —",
     ]
@@ -957,7 +957,7 @@ def test_progress_words_take_the_singular_for_one() -> None:
     estimated = {"documents_done": 0, "documents_total_estimate": 1}
     assert cli._progress_words(estimated) == "0 of ~1 document so far"
     admitted = {"scope": "admitted", "documents_done": 1}
-    assert cli._progress_words(admitted) == "1 document you can read"
+    assert cli._progress_words(admitted) == "—"
     finished = {"documents_done": 5000, "listing_ended_at": "2026-03-01T12:30:00+00:00"}
     assert cli._progress_words(finished | {"rate_per_hour": 12}) == "5,000 documents"
 

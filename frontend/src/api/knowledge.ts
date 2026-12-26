@@ -8,6 +8,7 @@ import { ApiError } from "../lib/errors";
 import type { Finding } from "../lib/findings";
 import type { Locator } from "../lib/locator";
 import type { HitLifecycle } from "../lib/sourceArchive";
+import type { LabelView } from "./labels";
 
 /** POST a file's bytes as the body (`/v1/knowledge.upload?...`), parsed as JSON. Pass a
  *  `signal` for a large file: without one the call is bounded like any other. */
@@ -1026,6 +1027,9 @@ export interface ReplyCut {
 export interface KnowledgeDocument {
   found: boolean;
   source_uri: string;
+  /** Who else the document is hidden from; absent from an unlabelled document and from a
+   *  server a release behind. */
+  label?: LabelView;
   /** The namespace the document is read in (for a mirrored copy, the reader's); absent
    *  from an older server. */
   namespace?: string | null;

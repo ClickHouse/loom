@@ -88,15 +88,24 @@ _PICKED = (
 )
 
 
-def _revision_copy(*, namespace: str, version: str, hidden: str, pick: str, addresses: str) -> str:
+def _revision_copy(
+    *,
+    namespace: str,
+    version: str,
+    hidden: str,
+    pick: str,
+    addresses: str,
+    labels: str = "k.label_set_id, k.reach_removed",
+) -> str:
     """The copy rows of the chunk rows of `{ns:String}` that `pick` selects, their vectors
     read from their own copy rows at `addresses` (`vector_copy.keyed_copy_sql`). A stub
-    (`embedding_dim` 0) holds no vector and gets none. `namespace`, `version` and `hidden`
-    are the SQL expressions of the copied row's own; `set_id`, `cid` and `band` are 0."""
+    (`embedding_dim` 0) holds no vector and gets none. `namespace`, `version`, `hidden`
+    and `labels` are the SQL expressions of the copied row's own; `set_id`, `cid` and
+    `band` are 0."""
     return _INSERT + keyed_copy_sql(
         f"k.org, {namespace}, k.embedding_model, 0, 0, 0, k.source_uri, k.chunk_idx, "
-        f"{version}, k.flag, k.agent, k.user_id, k.session_id, k.label_set_id, "
-        f"k.reach_removed, c.embed_input_sha256, c.embedding, {_STAMPS}",
+        f"{version}, k.flag, k.agent, k.user_id, k.session_id, {labels}, "
+        f"c.embed_input_sha256, c.embedding, {_STAMPS}",
         f"SELECT {_PICKED}, {hidden} AS flag FROM loom.chunks "
         f"WHERE org = {{org:String}} AND {pick} AND embedding_dim > 0",
         namespace="{ns:String}",
@@ -105,7 +114,8 @@ def _revision_copy(*, namespace: str, version: str, hidden: str, pick: str, addr
 
 
 # The copy rows of the chunks `chunks.copy_revision` copies into `{to_ns:String}` at
-# `{to_v:UInt64}`, and of a re-flag's, whose hidden flag is its flags' (`FLAGGED_HIDDEN`).
+# `{to_v:UInt64}`, of a re-flag's, whose hidden flag is its flags' (`FLAGGED_HIDDEN`),
+# and of a relabel's, whose label columns are the bound label's.
 _REVISION = {
     "namespace": "{to_ns:String}",
     "version": "{to_v:UInt64}",
@@ -114,6 +124,9 @@ _REVISION = {
 }
 COPY_REVISION: Final = _revision_copy(**_REVISION, hidden="hidden")
 COPY_REVISION_FLAGGED: Final = _revision_copy(**_REVISION, hidden=FLAGGED_HIDDEN)
+COPY_REVISION_RELABELLED: Final = _revision_copy(
+    **_REVISION, hidden="hidden", labels="{l_set:UInt64}, {l_removed:Array(String)}"
+)
 
 # The copy rows of the chunks `chunks.copy_revisions` copies, in place, each at its
 # document's new version.
@@ -142,24 +155,31 @@ async def copy_revision_rows(
     to_version: int,
     stamp: tuple[int, int, int],
     flags: ChunkFlags | None = None,
+    labels: tuple[int, Sequence[str]] | None = None,
     ch: _CHClient | None = None,
 ) -> None:
     """The copy rows of the chunks `chunks.copy_revision` copies into `to_namespace` at
-    `to_version`, with the target's retention `stamp`."""
+    `to_version`, with the target's retention `stamp`: re-flagged with `flags`, or
+    relabelled with `labels` (a label set id and removal entries), as the chunks are."""
+    if flags is not None and labels is not None:
+        raise ValueError("a revision copy re-flags or relabels, not both")
+    params = revision_params(
+        org,
+        namespace,
+        source_uri,
+        revision=revision,
+        upto_version=upto_version,
+        to_namespace=to_namespace,
+        to_version=to_version,
+        stamp=stamp,
+        flags=flags,
+    )
+    statement = COPY_REVISION if flags is None else COPY_REVISION_FLAGGED
+    if labels is not None:
+        statement = COPY_REVISION_RELABELLED
+        params |= {"l_set": labels[0], "l_removed": list(labels[1])}
     await (ch or _default_client()).execute(
-        COPY_REVISION if flags is None else COPY_REVISION_FLAGGED,
-        params=revision_params(
-            org,
-            namespace,
-            source_uri,
-            revision=revision,
-            upto_version=upto_version,
-            to_namespace=to_namespace,
-            to_version=to_version,
-            stamp=stamp,
-            flags=flags,
-        ),
-        settings=committed_insert_settings(),
+        statement, params=params, settings=committed_insert_settings()
     )
 
 

@@ -45,6 +45,7 @@ from server.memory.api.models_common import (
     without_past_time_fields,
     without_unscoped_fields,
 )
+from server.memory.api.models_declassify import LabelView
 from server.memory.api.models_instructions import InstructionRef
 from server.memory.api.models_kinds import KindStateOptional
 from server.memory.api.models_labels import DerivedFrom, LabelFields, LabelReply
@@ -396,6 +397,9 @@ class MemoryGetOutput(
     # How the writer knows the fact: firsthand | reported | inferred; left out when the
     # writer stated none.
     evidence_class: str = ""
+    # The row's label, to a reader of the row: the namespaces it is hidden from readers
+    # without, and the removals that lapsed. Absent for an unlabelled row.
+    label: LabelView | None = Field(default=None, exclude_if=lambda value: value is None)
     # The writer's provenance pointer, e.g. "conversation:<thread_id>"; '' when none.
     # A read-then-write sends it back to keep it on the new version, unless it starts
     # with a prefix `source_trace` refuses. Free text its writer sent.
@@ -847,6 +851,12 @@ class MemorySetInput(LabelFields, _Identity, PerItemInput, AudienceInput):
     # Not on the wire: where the verdict's check leaves the identities and similarities of its
     # nearest candidates, for `older_notes`; None notes nothing.
     _near: list[Any] | None = PrivateAttr(default=None)
+
+    @property
+    def input_namespaces(self) -> tuple[str, ...]:
+        """The namespaces the write's label names, under a row's own name for them, so a
+        refusal reads them of an input as of a version row."""
+        return self._label.entries if self._label is not None else ()
 
     @field_validator("expire_reason")
     @classmethod
@@ -1600,6 +1610,9 @@ class _MemoryListEntry(
     actor: str = ""
     source_class: str = ""
     valid_to: datetime | None = None
+    # The row's label, to a reader of the row: the namespaces it is hidden from readers
+    # without, and the removals that lapsed. Absent for an unlabelled row.
+    label: LabelView | None = Field(default=None, exclude_if=lambda value: value is None)
     # The repositories whose instruction files carry this memory, or whose review declined
     # or kept its line, as on memory.get. Comes with every entry, projected or not, and is
     # left out when there is none.
@@ -1823,6 +1836,9 @@ class MemoryGetByIdOutput(
     # imported | external; `imported` for a row that stores no class or an unknown one
     # (`provenance.fenced_class`); '' when not found.
     source_class: str = ""
+    # The row's label, to a reader of the row: the namespaces it is hidden from readers
+    # without, and the removals that lapsed. Absent for an unlabelled row.
+    label: LabelView | None = Field(default=None, exclude_if=lambda value: value is None)
     # Lock in force and expiry post-action.
     lock_mode: str = ""
     # Why the lock was set; '' when unlocked or lapsed.

@@ -47,13 +47,19 @@ A namespace another org holds, such as a tracker a code scope names, never reads
 audience, which was resolved in the request's org, and with an audience or without one
 its `internal` reads `members`: the members of that org are no audience of the
 request's org, inside which a client posts `internal` to any audience.
+
+A refined `labelled` reads as the audience the gate read its target for, not as every
+namespace of its rows' label, which only the read checked. A caller that checks the
+served labels again watches which namespaces read so (`watch_refined_labelled`).
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Iterator
+from contextvars import ContextVar
 from typing import Final, NamedTuple
 
 from server.auth import namespace_labels, reach, sharing
@@ -86,6 +92,9 @@ _KIND_TARGETS: Final[dict[str, str | None]] = {
     "everyone": INTERNAL,
     "public": PUBLIC,
 }
+# The namespaces whose `labelled` label a request made inside `watch_refined_labelled`
+# refined for its audience; None outside a watch.
+_refined_labelled: ContextVar[set[str] | None] = ContextVar("loom_refined_labelled", default=None)
 
 
 class _Lookup(NamedTuple):
@@ -119,6 +128,39 @@ def row_label(label: str, user_id: str) -> str:
     return label if user_id in naming.ANONYMOUS_IDS else PERSONAL
 
 
+@contextlib.contextmanager
+def watch_refined_labelled() -> Iterator[set[str]]:
+    """The namespaces whose `labelled` label the requests made inside read as their
+    audience (`refine`): a derived shadow's target, as a reply names its rows, or a
+    namespace whose settings carry a default label. For a caller that checks the served
+    labels again, as an assistant answer's tool results are: such a label names the
+    audience, not every namespace of the rows' label."""
+    seen: set[str] = set()
+    token = _refined_labelled.set(seen)
+    try:
+        yield seen
+    finally:
+        _refined_labelled.reset(token)
+
+
+def note_refined_labelled(targets: Iterable[str]) -> None:
+    """Note `targets`, namespaces whose `labelled` label a read refined for its audience,
+    for the caller watching (`watch_refined_labelled`); nothing outside a watch."""
+    if (seen := _refined_labelled.get()) is not None:
+        seen.update(targets)
+
+
+def _noted(labels: dict[str, str], refined: dict[str, str]) -> dict[str, str]:
+    """`refined`, the refinement of `labels`, once the target of each namespace it read
+    `labelled` as the audience is noted (`note_refined_labelled`)."""
+    note_refined_labelled(
+        naming.target_of(ns)
+        for ns, label in labels.items()
+        if label == LABELLED and refined[ns] != LABELLED
+    )
+    return refined
+
+
 async def audience_labels(org: str, namespaces: Iterable[str]) -> dict[str, str]:
     """The audience label of each of `namespaces` in `org` as the bound request reads
     them (`_refined`): one restricted set, one lookup per audience kind and the org's
@@ -146,13 +188,16 @@ async def _refined(org: str, labels: dict[str, str]) -> dict[str, str]:
     if audience_target(audience) is None:
         return labels
     if not bound.narrowed:
-        return {ns: refine(label, audience) for ns, label in labels.items()}
+        return _noted(labels, {ns: refine(label, audience) for ns, label in labels.items()})
     targets = {ns: naming.target_of(ns) for ns in labels}
     admitted = await reach.audience_allows(org, frozenset(targets.values()), audience)
-    return {
-        ns: refine(label, audience) if targets[ns] in admitted else label
-        for ns, label in labels.items()
-    }
+    return _noted(
+        labels,
+        {
+            ns: refine(label, audience) if targets[ns] in admitted else label
+            for ns, label in labels.items()
+        },
+    )
 
 
 async def audience_label(org: str, namespace: str) -> str:
@@ -219,6 +264,8 @@ __all__ = [
     "audience_labels",
     "audience_target",
     "look_up",
+    "note_refined_labelled",
     "refine",
     "row_label",
+    "watch_refined_labelled",
 ]

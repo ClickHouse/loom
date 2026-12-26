@@ -4,8 +4,9 @@ metadata kept beside the posts rather than on them, error codes of its own and n
 status anywhere. The core suite runs on both.
 
 Tests drive it as they drive the first: `messages`, `thread_of`, `people`,
-`person_error`, `conversations`, `members_of`, `now`, `posts`, `updates`, `deleted`,
-`marks`, `statuses`, `calls`, `fail` and `acks`. Its links name a message its own way.
+`person_error`, `conversations`, `members_of`, `members_error`, `now`, `posts`,
+`updates`, `deleted`, `marks`, `statuses`, `homes`, `prompts`, `calls`, `fail` and
+`acks`. Its links name a message its own way.
 Importing the module registers it under its name.
 """
 
@@ -15,7 +16,7 @@ import asyncio
 import dataclasses
 import itertools
 import re
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import ClassVar
@@ -31,6 +32,7 @@ from loom_chat_app.adapters.base import (
     PlatformError,
     PlatformEvent,
     Posted,
+    Prompt,
     SessionState,
     Target,
     ThreadMessage,
@@ -88,11 +90,14 @@ class SecondPlatform:
     person_error: PlatformError | None = None
     conversations: dict[str, ConversationInfo] = field(default_factory=dict)
     members_of: dict[str, list[str]] = field(default_factory=dict)
+    members_error: PlatformError | None = None
     posts: list[MemoryPost] = field(default_factory=list)  # what the test reads
     updates: list[MemoryPost] = field(default_factory=list)
     deleted: list[Posted] = field(default_factory=list)
     marks: list[tuple[MessageRef, str]] = field(default_factory=list)
     statuses: list[tuple[ThreadRef, SessionState, str]] = field(default_factory=list)
+    homes: list[tuple[str, ir.Rendered]] = field(default_factory=list)
+    prompts: list[tuple[ThreadRef, tuple[Prompt, ...]]] = field(default_factory=list)
     calls: list[str] = field(default_factory=list)
     fail: dict[str, list[PlatformError]] = field(default_factory=dict)
     acks: list[PlatformEvent] = field(default_factory=list)
@@ -143,6 +148,8 @@ class SecondPlatform:
         return self.conversations.get(ref.conversation, DIRECT)
 
     async def members(self, ref: ConversationRef) -> list[str]:
+        if self.members_error is not None:
+            raise self.members_error
         return list(self.members_of.get(ref.conversation, ()))
 
     async def everyone(self) -> list[Person]:
@@ -222,6 +229,17 @@ class SecondPlatform:
     ) -> None:
         self._call("set_status")
         self.statuses.append((ref, state, title))
+
+    async def publish_home(self, user_id: str, view: ir.Rendered) -> None:
+        inventory.check_payload(view)
+        if view.place != "home":
+            raise ValueError("a Home view is an entry rendered for home")
+        self._call("publish_home")
+        self.homes.append((user_id, view))
+
+    async def set_prompts(self, ref: ThreadRef, prompts: Sequence[Prompt]) -> None:
+        self._call("set_prompts")
+        self.prompts.append((ref, tuple(prompts)))
 
     async def find_post(self, target: Target, turn_id: str) -> list[FoundPost]:
         if not target.conversation:

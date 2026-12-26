@@ -38,7 +38,15 @@ from server.memory.domain import prompt_fence
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import ASSISTANT_FORCED_ARGS, ASSISTANT_OP_INPUTS
 from server.settings import settings
-from tests.unit._assistant_script import NAMESPACE, ORG, ScriptedModel, Turn, run_answer, tool_call
+from tests.unit._assistant_script import (
+    NAMESPACE,
+    ORG,
+    ScriptedModel,
+    Turn,
+    run_answer,
+    tool_call,
+    unlabelled,
+)
 
 SOURCE = {"type": "source", "namespace": NAMESPACE, "name": "handbook", "kind": "web"}
 # The tools every corpus answer is offered; the facet query tool joins them.
@@ -267,7 +275,7 @@ def test_a_facet_query_is_sent_the_row_bound_whatever_the_model_names(
         sent.append(args)
         return FACET_ROWS
 
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     call = {**PLAN, "limit": 1_000}
     asyncio.run(tool_call(_tools(), "loom_knowledge_query", call, origin="model_tool"))
     (args,) = sent

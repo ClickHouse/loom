@@ -12419,6 +12419,64 @@
       "string"
      ]
     },
+    "items[].label": {
+     "required": false,
+     "type": [
+      "null",
+      "object"
+     ]
+    },
+    "items[].label.lapsed": {
+     "required": false,
+     "type": [
+      "array"
+     ]
+    },
+    "items[].label.lapsed[]": {
+     "required": true,
+     "type": [
+      "object"
+     ]
+    },
+    "items[].label.lapsed[].namespace": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "items[].label.lapsed[].reason": {
+     "enum": [
+      "namespace_erased",
+      "default_label_narrowed",
+      "audience_public_dropped",
+      "public_revoked",
+      "target_public",
+      "everyone_revoked",
+      "org_readable_cleared"
+     ],
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "items[].label.namespaces": {
+     "required": false,
+     "type": [
+      "array"
+     ]
+    },
+    "items[].label.namespaces[]": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "items[].label.person_only": {
+     "required": false,
+     "type": [
+      "boolean"
+     ]
+    },
     "items[].line_count": {
      "minimum": 0,
      "required": false,
@@ -14551,6 +14609,64 @@
      "required": true,
      "type": [
       "string"
+     ]
+    },
+    "label": {
+     "required": false,
+     "type": [
+      "null",
+      "object"
+     ]
+    },
+    "label.lapsed": {
+     "required": false,
+     "type": [
+      "array"
+     ]
+    },
+    "label.lapsed[]": {
+     "required": true,
+     "type": [
+      "object"
+     ]
+    },
+    "label.lapsed[].namespace": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "label.lapsed[].reason": {
+     "enum": [
+      "namespace_erased",
+      "default_label_narrowed",
+      "audience_public_dropped",
+      "public_revoked",
+      "target_public",
+      "everyone_revoked",
+      "org_readable_cleared"
+     ],
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "label.namespaces": {
+     "required": false,
+     "type": [
+      "array"
+     ]
+    },
+    "label.namespaces[]": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "label.person_only": {
+     "required": false,
+     "type": [
+      "boolean"
      ]
     },
     "line_count": {
@@ -26741,6 +26857,12 @@
      "type": [
       "null",
       "string"
+     ]
+    },
+    "declassifies": {
+     "required": false,
+     "type": [
+      "boolean"
      ]
     },
     "delegated": {

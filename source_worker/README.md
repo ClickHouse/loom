@@ -1434,7 +1434,7 @@ request; an administrator passes that digest as `--profile-digest` when
 assigning a source. A profile with a field profile (`fields`) adds how many
 paths it keeps and redacts: `<digest>  wiki.json  fields keep=3 redact=1`. The
 worker claims only a source whose digest it holds. What a reader reaches comes
-from its profile alone: a claim names no address, root or credential. Two keys
+from its profile alone: a claim names no address, root or credential. Three keys
 are the same for every reader:
 
 - `origin`: the upstream's `https://host[:port]`, or `http://address[:port]` where
@@ -1442,6 +1442,11 @@ are the same for every reader:
 - `credential_file`: an absolute path to a file that holds a bearer credential,
   under the rules of the token file. It needs an `https` `origin`. The worker reads
   it before each request and sends it only to `origin`, following no redirect.
+- `credential`: in place of `credential_file`, the OAuth client credentials the
+  worker mints its bearer token with, a block that names the token endpoint, the
+  client id and the absolute path of its secret or private key, never a secret
+  itself. It needs an `https` `origin`
+  ([client credentials](../docs/guides/document-worker-as-a-service.md#client-credentials)).
 
 A `table` profile that reads a manifest of bucket objects (`body_format: object`) names
 a second file in its `objects` block: the bucket's credential, a JSON object with
@@ -1536,11 +1541,12 @@ endpoint: a source's status is read in Loom.
 A process runs `turn_concurrency` lanes, one turn at a time each, and each lane
 claims a source of its own: the turn lease a claim takes holds a source to one
 turn. Each lane waits with its own jitter, and the turns share the namespace's
-rate limits and each upstream's budget. The turns of one mapped profile also share
-its mapping's `pacing`: its rate and its `concurrency` hold across them. Each turn holds its own uploads waiting
-for a batch, up to 16 MiB, and the answer its reader is reading, so the memory a
-process needs grows with its lanes. For more throughput beyond that run more
-processes under more service accounts.
+rate limits and each upstream's budget. The turns of one mapped profile also
+share its mapping's `pacing`: its rate and its `concurrency` hold across them.
+Each turn holds its own uploads waiting for a batch, up to 16 MiB, and the
+answer its reader is reading, so the memory a process needs grows with its
+lanes. For more throughput beyond that run more processes under more service
+accounts.
 
 In `compose.yaml` the `source-sync` profile starts the sync worker alone. Place
 `config.json`, and the CA roots when `loom_ca_file` names them, under

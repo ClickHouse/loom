@@ -1899,9 +1899,7 @@ async def _end_turn(
     # Every turn checked the tier, so a resolved mismatch clears at the next one.
     if TIER_MISMATCH not in turn.block_checked:
         turn.block_checked = (*turn.block_checked, TIER_MISMATCH)
-    summary = None
-    if await _ended_full_listing(src, state, turn):
-        summary = await _record_unread(unread, turn)
+    summary = await _record_unread(src, state, unread, turn)
     recorded = await _write_state(src, state, turn, wait_s=wait_s)
     if summary is not None and recorded:
         source_unread.recorded(summary)
@@ -1931,11 +1929,19 @@ async def _ended_full_listing(
     return _ends_full_listing(turn, json_object(row.get("detail", "")))
 
 
-async def _record_unread(unread: source_unread.Collector, turn: TurnResult) -> Summary | None:
-    """The summary of what the turn's complete full listing did not read, into the kind
-    state its sync state is written with: before the sources lease, so a slow insert holds
-    none. A record that fails leaves the summary the state had (None)."""
+async def _record_unread(
+    src: KnowledgeSource,
+    state: dict[str, str],
+    unread: source_unread.Collector,
+    turn: TurnResult,
+) -> Summary | None:
+    """The summary of what the turn did not read when it ended a complete full listing
+    (`_ended_full_listing`), into the kind state its sync state is written with: before
+    the sources lease, so a slow insert holds none. A read or a record that fails leaves
+    the summary the state had (None)."""
     try:
+        if not await _ended_full_listing(src, state, turn):
+            return None
         summary = await source_unread.flush(unread, listing_id=turn.pass_id, mirror=turn.mirror)
     except Exception as e:  # noqa: BLE001 — the unread record must not fail the turn
         log.warning(

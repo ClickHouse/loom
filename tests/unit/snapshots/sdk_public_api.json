@@ -252,6 +252,7 @@
           "source_id",
           "item",
           "request_id",
+          "run",
           "limit"
         ],
         "reads_page": [
@@ -264,6 +265,7 @@
           "source_id",
           "item",
           "request_id",
+          "run",
           "limit",
           "cursor"
         ]
@@ -1113,6 +1115,19 @@
               "options"
             ],
             "traverse": [
+              "body",
+              "options"
+            ]
+          }
+        },
+        "governance": {
+          "class": "GovernanceOps",
+          "methods": {
+            "declassify": [
+              "body",
+              "options"
+            ],
+            "labelled_list": [
               "body",
               "options"
             ]

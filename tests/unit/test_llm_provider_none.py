@@ -130,6 +130,8 @@ _OVERRIDES: dict[str, dict[str, Any]] = {
     "memory.append_batch": {"entries": [{"memory_key": "k", "value": "v"}]},
     "memory.import": {"entries": [{"value": "v"}]},
     "knowledge.bulk_add": {"entries": [{"content": "c", "source_uri": "https://example.com/a"}]},
+    # A declassification names the rows it selects and the namespaces it drops.
+    "governance.declassify": {"run": "r", "drop_namespaces": ["legal"]},
 }
 
 

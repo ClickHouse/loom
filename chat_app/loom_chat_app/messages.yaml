@@ -2,10 +2,11 @@
 # adapter, and adapters post nothing that does not come from here. Each entry:
 #   id          ^[a-z][a-z0-9_]{0,47}$, unique
 #   trigger     when the app posts it
-#   visibility  thread | private | dm | owner
-#   template    one node per item: text (a paragraph) or context (small print), escaped so
-#               it writes no mention or link, though the platform may read style marks in it;
-#               a node whose text fills in empty is left out
+#   visibility  thread | private | dm | owner | home (a person's Home view)
+#   template    one node per item: text (a paragraph), lines (one block a line) or context
+#               (small print), escaped so it writes no mention or link, though the platform
+#               may read style marks in it; or markdown (the operator's own text, its links
+#               kept: it fills {welcome} alone); a node whose text fills in empty is left out
 #   buttons     optional, after the nodes: each names its text, the action a click asks for,
 #               the value the click carries and optionally its style (danger); a button
 #               whose value fills in empty is left out
@@ -420,3 +421,148 @@
   visibility: thread
   template:
     - context: "More than 100 messages were posted since you asked."
+- id: welcome_default
+  trigger: "Not posted on its own: the welcome text when ui.home_markdown_file names no file"
+  visibility: thread
+  template:
+    - text: "Ask me about your organisation's sources. I answer with dated citations."
+- id: welcome
+  trigger: A person started a new conversation with the app in the platform's agent view
+  visibility: thread
+  template:
+    - markdown: "{welcome}"
+  example: { welcome: "Ask me about your organisation's sources. I answer with dated citations." }
+- id: command_help
+  trigger: The asker sent the help command's word alone in a direct conversation
+  visibility: thread
+  template:
+    - markdown: "{welcome}"
+    - context: "{commands}{help}"
+  example:
+    welcome: "Ask me about your organisation's sources. I answer with dated citations."
+    commands: "Commands: help, sources, status."
+    help: " For help: #help."
+- id: command_words
+  trigger: "Part of the help command's reply: the command words that are on"
+  visibility: thread
+  template:
+    - text: "Commands: {words}."
+  example: { words: "help, sources, status" }
+- id: command_sources
+  trigger: The asker sent the sources command's word alone in a direct conversation, and their catalogue lists a source
+  visibility: thread
+  template:
+    - text: "Sources you can search:"
+    - lines: "{sources}"
+    - text: "{more}"
+    - lines: "{waiting}"
+  example:
+    sources: "• Team wiki — Runbooks and decisions of the platform team.\n• Tickets"
+    more: "And 4 more: https://loom.example.com"
+    waiting: "Waiting for confirmation before Loom reads them:\n• #design, waiting 3 days"
+- id: command_sources_none
+  trigger: The asker sent the sources command's word, and their catalogue lists no source
+  visibility: thread
+  template:
+    - text: "You have no sources to search here yet.{help}"
+  example: { help: " For help: #help." }
+- id: command_sources_unavailable
+  trigger: The asker sent the sources command's word, and Loom did not answer the catalogue read
+  visibility: thread
+  template:
+    - text: "I couldn't list your sources right now; try again in a minute."
+    - context: "Request {request_id}"
+  example: { request_id: "chat-0123456789abcdef01234567" }
+- id: command_status
+  trigger: The asker sent the status command's word alone in a direct conversation
+  visibility: thread
+  template:
+    - text: "{state}"
+    - context: "{answer_set}"
+  words:
+    normal: "Answering normally."
+    slow: "Answers are slow right now."
+    unavailable: "Answers are unavailable right now."
+  example: { state: "Answering normally.", answer_set: "I answer from: handbook, policies." }
+- id: status_answer_set
+  trigger: "Part of the status command's reply: the namespaces of the answer set the asker's catalogue lists a source of"
+  visibility: thread
+  template:
+    - text: "I answer from: {namespaces}."
+  example: { namespaces: "handbook, policies" }
+- id: status_answer_set_unread
+  trigger: "Part of the status command's reply: the asker's catalogue lists no source of the answer set, or could not be read"
+  visibility: thread
+  template:
+    - text: "I answer from the sources set up for this workspace."
+- id: sources_card
+  trigger: "Part of a sources list: one source the asker can search, with the first sentence of its description after a dash and, when the list spans several namespaces, its namespace in parentheses, both pieces punctuated by the code as the example shows"
+  visibility: thread
+  template:
+    - text: "• {name}{sentence}{namespace}"
+  example: { name: "Team wiki", sentence: " — Runbooks and decisions of the platform team.", namespace: " (handbook)" }
+- id: sources_more
+  trigger: "Part of a sources list: how many more sources the catalogue lists, with the dashboard's address under ui.dashboard_url"
+  visibility: thread
+  template:
+    - text: "And {n} more: {url}"
+  example: { n: "4", url: "https://loom.example.com" }
+- id: sources_more_nolink
+  trigger: "Part of a sources list: how many more sources the catalogue lists, when ui.dashboard_url is not set"
+  visibility: thread
+  template:
+    - text: "And {n} more."
+  example: { n: "4" }
+- id: sources_waiting
+  trigger: "Part of a sources list: the heading of the public channels the asker is in that wait for confirmation before Loom reads them"
+  visibility: thread
+  template:
+    - text: "Waiting for confirmation before Loom reads them:"
+- id: sources_waiting_channel
+  trigger: "Part of a sources list: one channel that waits for confirmation, with how long it has waited in whole days"
+  visibility: thread
+  template:
+    - text: "• #{name}, waiting {age}"
+  words:
+    today: "since today"
+    one_day: "1 day"
+  example: { name: "design", age: "3 days" }
+- id: sources_waiting_days
+  trigger: "Part of a waiting channel's line: how many whole days it has waited, when that is two or more"
+  visibility: thread
+  template:
+    - text: "{n} days"
+  example: { n: "3" }
+- id: sources_waiting_channel_undated
+  trigger: "Part of a sources list: one channel that waits for confirmation, when Loom recorded no start of its wait"
+  visibility: thread
+  template:
+    - text: "• #{name}, waiting"
+  example: { name: "design" }
+- id: home
+  trigger: A person opened the app's Home, Loom confirmed whom it reads for and their catalogue lists a source
+  visibility: home
+  template:
+    - markdown: "{welcome}"
+    - text: "Sources you can search:"
+    - lines: "{sources}"
+    - text: "{more}"
+    - lines: "{waiting}"
+  example:
+    welcome: "Ask me about your organisation's sources. I answer with dated citations."
+    sources: "• Team wiki — Runbooks and decisions of the platform team.\n• Tickets"
+    more: "And 4 more: https://loom.example.com"
+    waiting: "Waiting for confirmation before Loom reads them:\n• #design, waiting 3 days"
+- id: home_limited
+  trigger: A person opened the app's Home while the app cannot list their sources, with why; or their catalogue lists none
+  visibility: home
+  template:
+    - markdown: "{welcome}"
+    - text: "{note}"
+  words:
+    unavailable: "Answers are unavailable right now."
+    unread: "I couldn't list your sources right now."
+    none: "You have no sources to search here yet."
+  example:
+    welcome: "Ask me about your organisation's sources. I answer with dated citations."
+    note: "I can't tell who you are, so I can't answer. For help: #help."

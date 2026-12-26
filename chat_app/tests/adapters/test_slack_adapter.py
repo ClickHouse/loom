@@ -18,6 +18,7 @@ from loom_chat_app.adapters.base import (
     MessageRef,
     PlatformRateLimited,
     Posted,
+    Prompt,
     Target,
     ThreadRef,
 )
@@ -889,3 +890,66 @@ async def test_the_connection_yields_the_app_s_button_clicks(
     seen = [event async for event in connection._connection()]
     assert [(e.kind, e.action, e.delivery_tag) for e in seen] == [("action", "stop", "env-1")]
     assert socket.sent == [{"envelope_id": "env-2"}]
+
+
+@pytest.mark.parametrize(("tab", "kind"), [("home", "home_opened"), ("messages", None)])
+def test_opening_the_home_tab_maps_to_a_home_open_and_another_tab_to_nothing(
+    tab: str, kind: str | None
+) -> None:
+    opened = {"type": "app_home_opened", "user": "U1", "channel": "D1", "tab": tab}
+    event = events.to_event({"team_id": "T1", "event": opened}, "env-1")
+    if kind is None:
+        assert event is None
+        return
+    assert event is not None
+    assert (event.kind, event.workspace, event.requester, event.conversation) == (
+        kind,
+        "T1",
+        "U1",
+        "",
+    )
+    assert event.delivery_tag == "env-1"
+
+
+def test_a_new_conversation_in_the_agent_view_maps_to_its_thread_and_who_started_it() -> None:
+    started = {
+        "type": "assistant_thread_started",
+        "assistant_thread": {"user_id": "U1", "channel_id": "D1", "thread_ts": "171.1"},
+    }
+    event = events.to_event({"team_id": "T1", "event": started}, "env-1")
+    assert event is not None
+    assert (event.kind, event.conversation, event.thread_key, event.requester) == (
+        "conversation_started",
+        "D1",
+        "171.1",
+        "U1",
+    )
+    nameless = {"type": "assistant_thread_started", "assistant_thread": {"user_id": "U1"}}
+    assert events.to_event({"team_id": "T1", "event": nameless}, "env-2") is None
+
+
+async def test_a_home_view_is_published_for_its_person_with_no_text_fallback() -> None:
+    api = Api(**{"views.publish": [ok()]})
+    platform = adapter(api)
+    vars = {"welcome": "Ask *me*.", "note": "Answers are unavailable right now."}
+    await platform.publish_home("U1", inventory.render(platform, "home_limited", vars))
+    [body] = api.sent("views.publish")
+    assert body["user_id"] == "U1"
+    assert body["view"]["type"] == "home"
+    assert set(body["view"]) == {"type", "blocks"}
+    assert "Answers are unavailable right now." in json.dumps(body["view"]["blocks"])
+    with pytest.raises(ValueError, match="rendered for home"):
+        await platform.publish_home("U1", inventory.render(platform, "welcome", vars))
+
+
+async def test_the_suggested_prompts_go_to_the_new_conversation_s_thread() -> None:
+    api = Api(**{"assistant.threads.setSuggestedPrompts": [ok()]})
+    prompts = [Prompt(title=f"Prompt {n}", message=f"Question {n}?") for n in range(4)]
+    await adapter(api).set_prompts(ThreadRef("D1", "171.1"), prompts)
+    assert api.sent("assistant.threads.setSuggestedPrompts") == [
+        {
+            "channel_id": "D1",
+            "thread_ts": "171.1",
+            "prompts": [{"title": f"Prompt {n}", "message": f"Question {n}?"} for n in range(4)],
+        }
+    ]

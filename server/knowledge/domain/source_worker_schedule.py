@@ -121,14 +121,14 @@ DROPPED_KINDS = frozenset(
         "table_in_cell",
     }
 )
-# The turns in a row that may keep the cursor on a page where a document failed for a
-# reason the next pass may not meet (`upstream_unavailable`, `timeout`); the turn after
-# them moves on, the document counted failed.
+# The turns that may keep the cursor on a page where a document failed for a reason the
+# next pass may not meet (`upstream_unavailable`, `timeout`), counted until a commit moves
+# it; the turn after them moves on, the document counted failed.
 CURSOR_HOLD_PASSES = 3  # not a setting: the claim op's wire contract
 # not a setting: how long after a turn that kept its cursor the next one starts, so an
 # upstream that failed for a moment can recover before the page is listed again.
 CURSOR_HOLD_WAIT_SECONDS = 60
-# The turns in a row that kept the stored cursor, until a commit moves it.
+# The turns that kept the stored cursor since a commit last moved it.
 _CURSOR_HELD = "cursor_held"
 # Why a turn counted a document `failed`: its fetch's code, a follow-up of its fetch that
 # failed, a text that is not UTF-8, or the server's refusal of its upload. A commit that
@@ -472,8 +472,8 @@ def fields_read(
 
 
 def _held_passes(detail: Mapping[str, Any]) -> int:
-    """The turns in a row that kept the stored cursor, CURSOR_HOLD_PASSES at most; a count
-    that does not read is none."""
+    """The turns that kept the stored cursor since it last moved, CURSOR_HOLD_PASSES at
+    most; a count that does not read is none."""
     return min(max(_number(detail.get(_CURSOR_HELD)), 0), CURSOR_HOLD_PASSES)
 
 
@@ -508,11 +508,6 @@ def _whole_counts(detail: dict[str, Any], key: str) -> dict[str, int]:
         for name, count in counts.items()
         if isinstance(name, str) and type(count) is int and count >= 0
     }
-
-
-def failed_reasons(detail: dict[str, Any]) -> dict[str, int]:
-    """Why the last turn's documents failed, by reason, as its commits counted them."""
-    return _whole_counts(detail, "failed_reasons")
 
 
 def _mark_read_under(detail: dict[str, Any], claimed_at: datetime) -> dict[str, Any] | None:
@@ -780,7 +775,7 @@ def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime)
         "removed": state.retired,
         "unconverted": sum(refused.values()),
         "unconverted_reasons": refused,
-        "failed_reasons": failed_reasons(detail),
+        "failed_reasons": _whole_counts(detail, "failed_reasons"),
         "reader_stats": reader_stats(detail),
         "dropped_elements": _whole_counts(detail, "dropped_elements"),
         "profile_changed": isinstance(detail.get(_PROFILE_CHANGED), dict),
@@ -1197,7 +1192,6 @@ __all__ = [
     "due_at",
     "ended",
     "expired_within",
-    "failed_reasons",
     "fields_read",
     "full",
     "gap_seconds",

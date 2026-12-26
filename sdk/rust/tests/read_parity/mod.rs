@@ -54,6 +54,7 @@ parity! {
     "entity.suggestions" => entity_suggestions(EntitySuggestionsInput),
     "erasure.list" => erasure_list(ErasureListInput),
     "erasure.status" => erasure_status(ErasureStatusInput),
+    "governance.labelled_list" => governance_labelled_list(GovernanceLabelledListInput),
     "identity.members_in" => identity_members_in(IdentityMembersInInput),
     "insights.query" => insights_query(InsightsQueryInput),
     "knowledge.access.explain" => knowledge_access_explain(KnowledgeAccessExplainInput),

@@ -61,11 +61,11 @@ async def test_a_mapped_conversation_whose_members_are_in_its_group_is_answered_
     assert (done.state, done.outcome, done.delivery) == ("posted", "ok", "thread")
     assert placed(platform) == [("answer", THREAD, "")]
     assert fake_loom.options[-1]["audience"] == "group:eng"
-    # One check, kept for both passes and the check before the answer is posted, and one
-    # read of the members, which the read for guests finds kept.
-    [asked] = fake_loom.members_asked
-    assert asked["persons"] == ["member-1@example.com", "member-2@example.com"]
-    assert len(reads) == 1
+    # One check, kept for both passes, and one made again just before the answer is
+    # posted, each reading the members once: the read for guests finds them kept.
+    persons = ["member-1@example.com", "member-2@example.com"]
+    assert [asked["persons"] for asked in fake_loom.members_asked] == [persons, persons]
+    assert len(reads) == 2
 
 
 async def test_a_mapped_conversation_with_a_member_outside_its_group_answers_the_asker(

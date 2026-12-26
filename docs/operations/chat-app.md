@@ -40,14 +40,17 @@ error line naming the check.
 1. Create the app from its manifest,
    `chat_app/loom_chat_app/adapters/slack/manifest.yaml`, in the platform's app
    settings ("from a manifest"). The manifest asks for exactly the scopes the adapter
-   uses: `app_mentions:read`, `channels:history`, `channels:read`, `chat:write`,
-   `groups:history`, `groups:read`, `im:history`, `im:read`, `mpim:read`,
+   uses: `app_mentions:read`, `assistant:write`, `channels:history`, `channels:read`,
+   `chat:write`, `groups:history`, `groups:read`, `im:history`, `im:read`, `mpim:read`,
    `reactions:write`, `users:read` and `users:read.email`. It subscribes to direct
-   messages (`message.im`), mentions of the app (`app_mention`) and a person stopping
-   the app's session (`agent_session_stopped`), turns on interactivity for the Stop
-   button, and turns on socket mode, so the chat app opens an outbound connection, and
-   the button's clicks come over it: the app takes no inbound traffic from the platform.
-   An installed app gets a scope the manifest adds only once it is installed again.
+   messages (`message.im`), mentions of the app (`app_mention`), a person stopping the
+   app's session (`agent_session_stopped`), opening the app's Home tab
+   (`app_home_opened`) and starting a conversation in the agent view
+   (`assistant_thread_started`). It turns on the Home tab, the agent view, interactivity
+   for the Stop button and socket mode, so the chat app opens an outbound connection,
+   and the button's clicks come over it: the app takes no inbound traffic from the
+   platform. An installed app gets a scope the manifest adds only once it is installed
+   again.
 2. Install the app to the workspace and copy its bot token.
 3. Create an app-level token with the `connections:write` scope, which opens the event
    connection.
@@ -481,6 +484,86 @@ under `Sources`:
 Both URLs must be http or https with no user name, query, fragment or white space, or
 the config is refused with `invalid_value`; a trailing `/` is dropped.
 
+## Commands and Home
+
+```yaml
+ui:
+  commands:
+    help: help
+    sources: sources
+    status: status
+  suggested_prompts:
+    - title: Deploys
+      message: When are deploys frozen?
+```
+
+A direct message that holds one command word alone, in any case, gets the app's own
+reply, with no model call. Like a question it passes every check first and counts
+against `limits.per_person`, and a replica that is not ready answers it with the
+unavailable note. A message with more text, or the word in a channel mention, is a
+question, and a direct conversation of several people refuses the word as it refuses a
+question. `loom.chat_app.answers{outcome="command"}` counts the commands, by command as
+the reason.
+
+- `help` replies with the welcome text, the command words that are on, and
+  `ui.help_pointer`.
+- `sources` lists the sources the asker can search, read with `knowledge.catalog` acting
+  for them: the first 20, each with the first sentence of its description, and how many
+  more, with the address in `ui.dashboard_url` when it is set. Under them it lists the
+  public channels the asker is in that wait for an admin's confirmation before Loom
+  reads them, with how many days each has waited, or no age when Loom did not record
+  when the wait began; a channel whose membership the platform does not answer is left
+  out until it does. A person Loom does not let read the home namespace has no source
+  to list.
+- `status` says "Answering normally.", "Answers are slow right now." while a question
+  has waited for a slot over half of `limits.queue_wait_s` or Loom refused a request of
+  the replica for want of room in the last 5 minutes, or "Answers are unavailable right
+  now.", then the namespaces the asker's sources are in. A follow-up waiting for the
+  asker's earlier answer in its thread is not waiting for a slot.
+
+A person Loom refuses to act for, revoked or deprovisioned, reads "Your account can't
+use this app." in reply to `sources` or `status`, as in reply to a question.
+
+Each word is one word of at most 32 characters, and `""` turns its command off; a word
+with a space is refused with `command_word_space`, and two commands with one word with
+`command_word_duplicate`.
+
+Opening the app's Home shows the welcome text and the person's sources as `sources`
+lists them; a person the app does not answer reads why instead, as a question of theirs
+would, and a replica that is not ready, or a catalogue Loom did not answer, says so. A
+bot gets no Home. `loom.chat_app.home_views{result}` counts the views: `published`,
+`refused`, `unavailable`, or `failed` when Loom or the platform did not answer. A person
+starting a conversation with the app in the agent view gets `ui.suggested_prompts`, at
+most four, each a title of at most 40 characters and a message of at most 300, and the
+welcome text, once per conversation. The prompts and the welcome ask Loom nothing.
+
+The welcome text is `ui.home_markdown_file`, read once at start: Markdown, UTF-8, at
+most 3,000 characters, its links kept. Without it the app says "Ask me about your
+organisation's sources. I answer with dated citations." The help command posts the text
+in one message with one line more, so it holds one block fewer than a message of the
+platform takes, 49 paragraphs, headings, lists, quotes and the like on the first
+platform, and at most one table, of at most 20 rows and 20 columns there. A file that
+cannot be read is refused with `home_markdown_unreadable`, a longer one, or one that
+does not fit one message, with `home_markdown_too_long`.
+
+With the chart, the values' `homeMarkdown` holds the text: the chart mounts it beside
+the config file, sets `ui.home_markdown_file` to it, and refuses a `config` that sets
+the key. A new text rolls the Pods.
+
+```yaml
+homeMarkdown: |
+  Ask me about the **handbook** and the runbooks. I answer with dated citations.
+```
+
+A replica keeps each person's sources for 10 minutes and never shows them to anyone
+else, so a source a person gains or loses, or a channel an admin confirms, shows within
+10 minutes. `chat-app forget` runs as a process of its own and cannot clear what a
+serving replica keeps: those views end within the same 10 minutes.
+
+The app needs `assistant:write` for the agent view: install the app again from the
+current manifest before the build rolls out ([the platform app](#the-platform-app)). A
+build whose install lacks it fails readiness with `missing_scope:assistant:write`.
+
 ## Checking what it posts
 
 `chat-app preview` prints the payload the adapter posts for an entry of the message
@@ -603,7 +686,9 @@ chat-app --config /etc/loom-chat-app/config.yaml forget --person U0123456789
 ```
 
 It prints what it deleted, such as `forgot 3 turns, 0 feedback rows, 1 grant row and
-0 prompt rows`. The chat app keeps no question or answer. A delegation row names the
-person by email, and is stored under the member id that asked, which `forget` deletes it
-by, so its own rows are all there is to delete. Erasing what Loom holds for the person is
-a separate request to Loom.
+0 prompt rows`. A serving replica's copy of the person's sources is in its memory, which
+`forget` does not reach; it ends within 10 minutes
+([Commands and Home](#commands-and-home)). The chat app keeps no question or answer. A
+delegation row names the person by email, and is stored under the member id that asked,
+which `forget` deletes it by, so its own rows are all there is to delete. Erasing what
+Loom holds for the person is a separate request to Loom.
