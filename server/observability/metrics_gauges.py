@@ -1465,7 +1465,8 @@ def _register_code_plane_gauges(meter: Any, series: Callable[[str], Callable[[An
 
 
 def _register_worker_gauges(meter: Any) -> None:
-    """Supervised worker failures and the Langfuse breaker; no store is touched."""
+    """Supervised worker failures and walks, what the workers' passes last read, and the
+    Langfuse breaker; no store is touched."""
 
     def _streaks(_options: Any) -> Any:
         from opentelemetry.metrics import Observation
@@ -1498,6 +1499,48 @@ def _register_worker_gauges(meter: Any) -> None:
         "0 = the last pass was clean.",
         unit="1",
     )
+
+    meter.create_observable_gauge(
+        name="loom.repair.walk_age_seconds",
+        callbacks=[_repair_walk_ages],
+        description="Seconds since the current walk of a repair scan over loom.memory "
+        "began, per worker (embedding_worker, entity_extractor). It grows past the "
+        "walk's usual length when the walk stalls.",
+        unit="s",
+    )
+
+    _register_pass_reading_gauges(meter)
+    _register_governance_gauges(meter)
+    _register_decision_cascade_gauges(meter)
+    _register_erasure_gauges(meter)
+    _register_lease_holder_gauges(meter)
+
+    # Breaker state needs no CH round-trip, so it gets its own callback.
+    def _breaker(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        try:
+            from server.observability.langfuse_scores import circuit_status
+
+            state = circuit_status().get("state", "CLOSED")
+        except Exception:  # noqa: BLE001 — breaker read must not fail export
+            return []
+        # 0 CLOSED (healthy) / 1 HALF_OPEN (probing) / 2 OPEN (dropping)
+        code = {"CLOSED": 0, "HALF_OPEN": 1, "OPEN": 2}.get(state, 0)
+        return [Observation(code)]
+
+    meter.create_observable_gauge(
+        name="loom.langfuse.breaker",
+        callbacks=[_breaker],
+        description="Langfuse score-POST breaker: 0=closed 1=half-open 2=open",
+        unit="1",
+    )
+
+
+def _register_pass_reading_gauges(meter: Any) -> None:
+    """What the `label_upkeep`, `knowledge_document_purge`, `knowledge_transcribe`,
+    `conversation_embed_repair` and `org_usage_recount` passes last read, each reported by
+    that pass's process for a while after it."""
 
     meter.create_observable_gauge(
         name="loom.governance.labelled_awaiting_review",
@@ -1548,18 +1591,6 @@ def _register_worker_gauges(meter: Any) -> None:
         unit="s",
     )
 
-    _register_governance_gauges(meter)
-
-    meter.create_observable_gauge(
-        name="loom.extractors.below_floor",
-        callbacks=[_extractors_below_floor_versions],
-        description="Current source extractor versions whose audited precision's Wilson "
-        "lower bound is below knowledge_extractor_precision_floor, so their links serve as "
-        "leads, as the knowledge_source_governance pass last counted them. Reported for an "
-        "hour after that pass, by its process.",
-        unit="{version}",
-    )
-
     meter.create_observable_gauge(
         name="loom.quota.orgs_near",
         callbacks=[_quota_near_orgs],
@@ -1567,111 +1598,6 @@ def _register_worker_gauges(meter: Any) -> None:
         "Postgres authority, by unit, as the org_usage_recount pass last counted them. "
         "Reported for an hour after that pass, by its process.",
         unit="{org}",
-    )
-
-    meter.create_observable_gauge(
-        name=CASCADE_LAG,
-        callbacks=[_lineage_lag(CASCADE_LAG)],
-        description="Seconds the decision cascade is behind: the oldest document that left "
-        "every read while a decision mined from it is still served unjudged, a namespace "
-        "left with work since, or a namespace a pass did not reach since its last visit. "
-        "As the decision_cascade pass last read it, aged since; 0 with none.",
-        unit="s",
-    )
-
-    meter.create_observable_gauge(
-        name=DECISION_PURGE_LAG,
-        callbacks=[_lineage_lag(DECISION_PURGE_LAG)],
-        description="Seconds the oldest mined decision removed for privacy has waited for its "
-        "purge since it left every read, as the decision_cascade pass last read it, aged "
-        "since. 0 with none.",
-        unit="s",
-    )
-
-    meter.create_observable_gauge(
-        name="loom.repair.walk_age_seconds",
-        callbacks=[_repair_walk_ages],
-        description="Seconds since the current walk of a repair scan over loom.memory "
-        "began, per worker (embedding_worker, entity_extractor). It grows past the "
-        "walk's usual length when the walk stalls.",
-        unit="s",
-    )
-
-    # Set by the compaction pass in the lease holder; past two hours, a table's mask keeps
-    # failing or passes fail before the end of their tables, so masked rows, erased ones
-    # among them, may outlive the pass in the tables' parts.
-    meter.create_observable_gauge(
-        name="loom.erasure.compaction_overdue_seconds",
-        callbacks=[_compaction_overdue],
-        description="Seconds past erasure_compaction_interval_hours since the start of the "
-        "last compaction pass in which no table's mask failed, or since the first look "
-        "before any pass went through its tables; 0 while on time",
-        unit="s",
-    )
-
-    # Set by the erasure_recovery pass in the lease holder: a saga recorded failed waits
-    # for an operator (or its next attempt), and one in progress past a day is overdue.
-    meter.create_observable_gauge(
-        name="loom.erasure.sagas",
-        callbacks=[_erasure_saga_counts],
-        description="Erasure sagas of the last 89 days recorded failed or in progress, by "
-        "scope type and state, as the erasure_recovery pass last read them. Reported for "
-        "an hour after that pass, by its process while it holds the workers' lease.",
-        unit="1",
-    )
-    meter.create_observable_gauge(
-        name="loom.erasure.saga_oldest_in_flight_seconds",
-        callbacks=[_erasure_oldest_in_flight],
-        description="Seconds since the request of the oldest erasure saga still in "
-        "progress, by scope type, as the erasure_recovery pass last read it, aged since; "
-        "0 with none. Reported for an hour after that pass, by its process while it "
-        "holds the workers' lease.",
-        unit="s",
-    )
-
-    # Set by the live_registration_check pass in the lease holder; an annotation unit, so
-    # the series keeps its name.
-    meter.create_observable_gauge(
-        name="loom.live.probe_failing_operations",
-        callbacks=[_live_probe_failing_reading],
-        description="Approved live operations of ready live sources whose last "
-        "golden-parameter probe failed, as the live_registration_check pass last counted "
-        "them. Reported for ten minutes after that pass, by the workers-lease holder.",
-        unit="{operation}",
-    )
-
-    # Set by the credential_upkeep pass in the lease holder, each hour.
-    from server.observability import credential_age
-
-    meter.create_observable_gauge(
-        name="loom.credentials.overdue",
-        callbacks=[credential_age.reading],
-        description="Stored credentials older than credential_max_age_days, by kind, as "
-        "the credential_upkeep pass last counted them; the age counts from the owning "
-        "scope's last rotation, which a reseal keeps. Reported for two hours after that "
-        "pass, by the workers-lease holder; 0 for every kind while the setting is 0",
-        unit="{credential}",
-    )
-
-    # Breaker state needs no CH round-trip, so it gets its own callback.
-    def _breaker(_options: Any) -> Any:
-        from opentelemetry.metrics import Observation
-
-        try:
-            from server.observability.langfuse_scores import circuit_status
-
-            state = circuit_status().get("state", "CLOSED")
-        except Exception:  # noqa: BLE001 — breaker read must not fail export
-            return []
-        # 0 CLOSED (healthy) / 1 HALF_OPEN (probing) / 2 OPEN (dropping)
-        code = {"CLOSED": 0, "HALF_OPEN": 1, "OPEN": 2}.get(state, 0)
-        return [Observation(code)]
-
-    meter.create_observable_gauge(
-        name="loom.langfuse.breaker",
-        callbacks=[_breaker],
-        description="Langfuse score-POST breaker: 0=closed 1=half-open 2=open",
-        unit="1",
     )
 
 
@@ -1716,6 +1642,105 @@ def _register_governance_gauges(meter: Any) -> None:
         "removed at its window less a day. Reported for an hour after that pass, by its "
         "process.",
         unit="{source}",
+    )
+
+    meter.create_observable_gauge(
+        name="loom.extractors.below_floor",
+        callbacks=[_extractors_below_floor_versions],
+        description="Current source extractor versions whose audited precision's Wilson "
+        "lower bound is below knowledge_extractor_precision_floor, so their links serve as "
+        "leads, as the knowledge_source_governance pass last counted them. Reported for an "
+        "hour after that pass, by its process.",
+        unit="{version}",
+    )
+
+
+def _register_decision_cascade_gauges(meter: Any) -> None:
+    """The `decision_cascade` pass's lags as it last read them, aged since."""
+
+    meter.create_observable_gauge(
+        name=CASCADE_LAG,
+        callbacks=[_lineage_lag(CASCADE_LAG)],
+        description="Seconds the decision cascade is behind: the oldest document that left "
+        "every read while a decision mined from it is still served unjudged, a namespace "
+        "left with work since, or a namespace a pass did not reach since its last visit. "
+        "As the decision_cascade pass last read it, aged since; 0 with none.",
+        unit="s",
+    )
+
+    meter.create_observable_gauge(
+        name=DECISION_PURGE_LAG,
+        callbacks=[_lineage_lag(DECISION_PURGE_LAG)],
+        description="Seconds the oldest mined decision removed for privacy has waited for its "
+        "purge since it left every read, as the decision_cascade pass last read it, aged "
+        "since. 0 with none.",
+        unit="s",
+    )
+
+
+def _register_erasure_gauges(meter: Any) -> None:
+    """What the compaction and `erasure_recovery` passes in the workers-lease holder last
+    left."""
+
+    # Set by the compaction pass in the lease holder; past two hours, a table's mask keeps
+    # failing or passes fail before the end of their tables, so masked rows, erased ones
+    # among them, may outlive the pass in the tables' parts.
+    meter.create_observable_gauge(
+        name="loom.erasure.compaction_overdue_seconds",
+        callbacks=[_compaction_overdue],
+        description="Seconds past erasure_compaction_interval_hours since the start of the "
+        "last compaction pass in which no table's mask failed, or since the first look "
+        "before any pass went through its tables; 0 while on time",
+        unit="s",
+    )
+
+    # Set by the erasure_recovery pass in the lease holder: a saga recorded failed waits
+    # for an operator (or its next attempt), and one in progress past a day is overdue.
+    meter.create_observable_gauge(
+        name="loom.erasure.sagas",
+        callbacks=[_erasure_saga_counts],
+        description="Erasure sagas of the last 89 days recorded failed or in progress, by "
+        "scope type and state, as the erasure_recovery pass last read them. Reported for "
+        "an hour after that pass, by its process while it holds the workers' lease.",
+        unit="1",
+    )
+    meter.create_observable_gauge(
+        name="loom.erasure.saga_oldest_in_flight_seconds",
+        callbacks=[_erasure_oldest_in_flight],
+        description="Seconds since the request of the oldest erasure saga still in "
+        "progress, by scope type, as the erasure_recovery pass last read it, aged since; "
+        "0 with none. Reported for an hour after that pass, by its process while it "
+        "holds the workers' lease.",
+        unit="s",
+    )
+
+
+def _register_lease_holder_gauges(meter: Any) -> None:
+    """What the `live_registration_check` and `credential_upkeep` passes in the
+    workers-lease holder last counted."""
+
+    # Set by the live_registration_check pass in the lease holder; an annotation unit, so
+    # the series keeps its name.
+    meter.create_observable_gauge(
+        name="loom.live.probe_failing_operations",
+        callbacks=[_live_probe_failing_reading],
+        description="Approved live operations of ready live sources whose last "
+        "golden-parameter probe failed, as the live_registration_check pass last counted "
+        "them. Reported for ten minutes after that pass, by the workers-lease holder.",
+        unit="{operation}",
+    )
+
+    # Set by the credential_upkeep pass in the lease holder, each hour.
+    from server.observability import credential_age
+
+    meter.create_observable_gauge(
+        name="loom.credentials.overdue",
+        callbacks=[credential_age.reading],
+        description="Stored credentials older than credential_max_age_days, by kind, as "
+        "the credential_upkeep pass last counted them; the age counts from the owning "
+        "scope's last rotation, which a reseal keeps. Reported for two hours after that "
+        "pass, by the workers-lease holder; 0 for every kind while the setting is 0",
+        unit="{credential}",
     )
 
 

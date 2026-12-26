@@ -130,6 +130,21 @@ def test_an_error_is_classified_into_its_kind(text: str, kind: str) -> None:
     assert tier_health.classify(text) == kind
 
 
+def test_a_full_dependents_queue_is_its_own_kind_whose_fix_is_the_drain() -> None:
+    """The record keeps the error's class name (`caller_text`), so the class the dependents
+    step raises is what the kind's pattern reads."""
+    from server.code.app.index.dependents import ScanQueueFull
+    from server.core.errors import caller_text
+
+    error = f"commit {'c' * 12}: {caller_text(ScanQueueFull(19, 57))}"
+    record = tier_health.failed(None, "ingest", error, T0)
+    assert record.kind == "dependents_backlog"
+    assert "LOOM_CODE_RECONCILE_HEAL_PER_PASS" in record.fix
+    assert tier_health.owner(record.kind) == "operator"
+    assert tier_health.reason(record.kind) == "repair queue full"
+    assert tier_health.error_line(record.kind, record.error) == error
+
+
 def test_an_egress_fix_names_the_proxy_that_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     """Git prints the same words for the sandbox's egress proxy and for an operator's
     git proxy; with LOOM_CODE_GIT_PROXY_URL set only the operator's can have answered."""
@@ -941,6 +956,55 @@ async def test_a_failed_commit_records_the_ingest_tier(monkeypatch: pytest.Monke
     assert await stream.step(None) is False
     error = result.tier_outcomes[("o", "code-x", "ingest")]
     assert error == f"commit {'c' * 12}: RuntimeError"
+
+
+@pytest.mark.asyncio
+async def test_a_commit_that_waits_on_a_full_scan_record_records_the_backlog_kind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.app.index import pass_stream
+    from server.code.app.index.dependents import ScanQueueFull
+    from server.code.app.index.pass_budget import CodeIngestResult
+
+    async def full(*_: Any, **__: Any) -> int:
+        raise ScanQueueFull(19, 57)
+
+    async def nothing(*_: Any, **__: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(pass_stream, "_ingest_commit", full)
+    monkeypatch.setattr(pass_stream, "_slice_done", nothing)
+    result = CodeIngestResult()
+    stream = pass_stream.CommitStream(_Cfg(), _StateRepo(), "b" * 40, "a" * 40, ["c" * 40], result)
+    stream._ctx = {}
+    assert await stream.step(None) is False
+    error = result.tier_outcomes[("o", "code-x", "ingest")]
+    assert tier_health.failed(None, "ingest", error, T0).kind == "dependents_backlog"
+    assert result.errors == [
+        f"{'c' * 12}: ScanQueueFull: dependents scan queue full at lookup 20 of 57, "
+        "retry after drain"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_first_index_slice_that_waits_on_a_full_scan_record_records_the_backlog_kind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.app.index import bootstrap, ingest_pass
+    from server.code.app.index.dependents import ScanQueueFull
+    from server.code.app.index.pass_budget import CodeIngestResult, PassBudget, RepoPass
+
+    async def full(*_: Any, **__: Any) -> Any:
+        raise ScanQueueFull(0, 3)
+
+    monkeypatch.setattr(bootstrap, "index_slice", full)
+    plan = RepoPass(_Cfg(), _StateRepo(), "c" * 40, "", True, bootstrap=True)
+    result = CodeIngestResult()
+    fresh = PassBudget(started=time.monotonic(), stop_after=time.monotonic() + 600)
+    await ingest_pass._run_leg(result, fresh, [plan], "bootstrap", ingest_pass._bootstrap_leg)
+    error = result.tier_outcomes[("o", "code-x", "ingest")]
+    assert error == "bootstrap: ScanQueueFull"
+    assert tier_health.failed(None, "ingest", error, T0).kind == "dependents_backlog"
 
 
 class _FullArgs:

@@ -23,7 +23,7 @@ import json
 import math
 import re
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -158,6 +158,21 @@ class TrustThresholds:
     self_agreement: float = 0.9
     min_j: float = 0.6
     cohorts: tuple[str, ...] = ()  # the main cohorts; () reads every cohort present
+
+
+def tier_coverage(
+    counts: Iterable[Mapping[str, int]],
+) -> tuple[float, tuple[tuple[str, float], ...]]:
+    """(coverage, coverage_by_tier) of an abstaining judge from its operative claims'
+    counts by deciding tier: the share some tier decided, and each tier's share in TIERS
+    order, rounded to 4 places. (1.0, ()) when no claim was counted."""
+    totals: Counter[str] = Counter()
+    for c in counts:
+        totals.update({t: c.get(t, 0) for t in TIERS})
+    n = sum(totals.values())
+    if not n:
+        return 1.0, ()
+    return round(1 - totals["undecided"] / n, 4), tuple((t, round(totals[t] / n, 4)) for t in TIERS)
 
 
 def passes(s: TrustSnapshot, t: TrustThresholds | None = None) -> tuple[bool, tuple[str, ...]]:

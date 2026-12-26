@@ -42,6 +42,7 @@ Each harness keeps its source's category labels, so a result reads per category.
 | Labelled by use                 | `relied_on_set.py` → `bench/datasets/relied_on/`                                                     | A search whose returned keys an agent later relied on (`used` / `used_cited` events) inside a short window                         | Joined by time, not id; favours what the current ranking already surfaced      |
 | Mined from merged PRs           | `bench/fixtures/code_intel_mined_*.jsonl`, `code_intel_history.jsonl`, `code_plane_ablation.py mine` | Query = issue or PR title; gold = changed `src/` files. Rows whose text names a gold path stem are dropped, and the share reported | The index contains every fix: absolutes are an upper bound, read paired deltas |
 | Model-authored, model-verified  | `bench/fixtures/code_intel_oss.jsonl`                                                                | A third-party corpus whose queries and paths a model wrote and a model judge checked                                               | A miss may be the label's; `secondary` paths are never credited                |
+| Quote-position decision gold    | `bench/datasets/decision_strata/`                                                                    | Synthetic items and their decisions written together; a gold decision is spans of its item, counted only once a person verifies it | Invented text; an origin scores nothing until people verify its rows           |
 
 Structural code gold (`symbol_def`, `callers`) is exact but was written from knowledge of
 the upstream repository. After every fresh backfill, run once without gates, read the
@@ -164,16 +165,20 @@ A fingerprint says which judge graded; a trust snapshot says how well it grades.
 labels ([judge calibration](#judge-calibration)) and writes the snapshot
 (`server/observability/judge_trust.py`):
 
-| Figure                                     | What it counts                                                                                |
-| ------------------------------------------ | --------------------------------------------------------------------------------------------- |
-| `labels`, `labels_by_cohort`               | Answers with a people majority and a usable judgment, overall and per cohort                  |
-| `agreement`, `agreement_lower`             | The judge's label equals the people majority, over answers it decided; Wilson 95% lower bound |
-| `wrong_recall`, `wrong_recall_lower`       | Of the answers people called wrong, the share the judge called wrong                          |
-| `undecided_rate`                           | Labelled answers the judge left undecided                                                     |
-| `self_agreement`                           | Answers whose repeat labels all agree                                                         |
-| `tpr`, `fpr`, `youden_j`, `n_pos`, `n_neg` | The judge's rates against people, and J = TPR − FPR                                           |
-| `cost_ratio`, `judge_usd_per_item`         | What judging cost against its budget, and per answer                                          |
-| `broken`                                   | Labelled answers the judge could not judge, left out of every rate                            |
+| Figure                                     | What it counts                                                                                   |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------ |
+| `labels`, `labels_by_cohort`               | Answers with a people majority and a usable judgment, overall and per cohort                     |
+| `agreement`, `agreement_lower`             | The judge's label equals the people majority, over answers it decided; Wilson 95% lower bound    |
+| `wrong_recall`, `wrong_recall_lower`       | Of the answers people called wrong, the share the judge called wrong                             |
+| `undecided_rate`                           | Labelled answers the judge left undecided                                                        |
+| `self_agreement`                           | Answers whose repeat labels all agree                                                            |
+| `tpr`, `fpr`, `youden_j`, `n_pos`, `n_neg` | The judge's rates against people, and J = TPR − FPR                                              |
+| `cost_ratio`, `judge_usd_per_item`         | What judging cost against its budget, and per answer                                             |
+| `broken`                                   | Labelled answers the judge could not judge, left out of every rate                               |
+| `alpha`                                    | The risk level an abstaining judge's thresholds were chosen at; null for one that never abstains |
+| `coverage`, `coverage_by_tier`             | The share of operative claims some tier decided, and each tier's share                           |
+| `grounding_agreement`                      | Of the claims the grounding checker supported, the share the verifier also verified              |
+| `grounding_human_agreement`                | Of the answers the checker alone verified, the share people called correct                       |
 
 A gate that reads a snapshot of its own judge's fingerprint takes the snapshot's TPR and
 FPR as its [calibration](#judge-calibration), so the Δ/J correction and the J the trust
@@ -259,15 +264,18 @@ words whole is taken for their echo. The rubric tells the verifier so.
 | `error`        | `judge_failure`            | a model request failed, the run read nothing and a call failed in Loom, or a reply could not be read |
 | `error`        | `budget_cut`               | the run's tool calls or turns ran out before a decision, or the item or run budget did               |
 
-An answer is `ERROR` when any decision errored, `CORRECT` when every operative claim is
-verified, and `WRONG` otherwise; supporting claims never move the label, and refuted ones
-are counted (`supporting_refuted`). An answer that declines to answer is `CORRECT` on an
-item whose gold has `no_answer` and `WRONG` on any other. Repeats combine by the
-[majority label](#repeats-and-the-majority-label), and the gate counts an `ERROR` answer as
-a broken run of its arm ([run health](#run-health)), never as wrong.
+An answer is `ERROR` when any decision errored. Over its operative claims it is then
+`WRONG` when one is refuted, `UNDECIDED` when one is [undecided](#abstention), `WRONG`
+when one is unverifiable, and `CORRECT` when all are verified. Supporting claims never
+move the label, and refuted ones are counted (`supporting_refuted`). An answer that
+declines to answer is `CORRECT` on an item whose gold has `no_answer` and `WRONG` on any
+other. Repeats combine by the [majority label](#repeats-and-the-majority-label), and the
+gate counts an `ERROR` answer as a broken run of its arm ([run health](#run-health)),
+never as wrong.
 
-The judge spec (`bench/fixtures/judge_trust/judge_spec.json` is the example) holds both
-models, the budgets and the digest of the three tools' definitions. Each claim's run has
+The judge spec (`bench/fixtures/judge_trust/judge_spec.json` is the example) holds the
+models, the budgets, the tiers of the [cascade](#the-cascade) and the digest of the three
+tools' definitions. Each claim's run has
 `tool_calls_per_claim`, `model_turns`, `max_tokens` and `result_chars`; each answer and
 repeat reserves `cost_micro_usd_per_item` of the run's `--max-spend-usd` before it starts.
 A run past its tool calls or turns is made to answer, and a reply with no decision is a
@@ -277,21 +285,136 @@ request is sent again after a 429, a 5xx or a transport error, as the tool loop'
 that still fails, or that the API refuses, is a `judge_failure` of its claim alone, and
 the turns paid before it count against the cap. A run whose every call failed or was
 refused, one of them with a transport, HTTP or JSON-RPC error, is a `judge_failure`
-(`loom_unavailable`), never an unverifiable claim.
+(`loom_unavailable`), never an unverifiable claim. The budget is checked before each claim
+and not within a claim's cascade, because one cascade serves every answer to the item that
+makes the claim in that repeat. An answer can therefore pass its budget by one claim's
+whole cascade: the tool loop, up to `decision_repeats − 1` more verifier decisions and
+`decision_repeats` second-family decisions, each carrying every result the loop read. A
+run's spend can pass `--max-spend-usd` by that much for each answer in flight
+(`--concurrency`), and the preflight's high estimate, one budget per answer and repeat,
+does not count it.
 
-The fingerprint covers the two models, the prompt files under `bench/rubrics/claim_verifier/`,
-the rubric, every budget, the scoring file with the reply schemas, and the tools' digest.
-It also covers the code and constants the `claim_verifier` entry of `SPEC_JUDGES` in
+The fingerprint covers the models in tier order, the prompt files under
+`bench/rubrics/claim_verifier/`, the rubric, every budget and `decision_repeats`, the
+scoring file (its risk level, thresholds, checker windows and held-out half) with the reply
+schemas, the tools' digest, and the identity the grounding checker reports. It also covers
+the code and constants the `claim_verifier` entry of `SPEC_JUDGES` in
 `bench/judge_configs.py` names: every function from filling the prompts and sending the
-requests (`bench/judges.py`'s request and the tool loop's) to reading the replies and
-labelling the answer, the result cut that makes the text an excerpt is checked against
-included, with the effort, the retry counts, the refusal rules and the patterns they read.
-The spec's `reach` and where the files sit do not count.
-`bench/fixtures/judge_fingerprints.json` pins the example spec's fingerprint as
-`claim_verifier`; a run writes its own on every row.
+requests (`bench/judges.py`'s request and the tool loop's) to reading the replies, running
+the cascade and labelling the answer, the result cut that makes the text an excerpt is
+checked against included, with the effort, the retry counts, the refusal rules and the
+patterns they read, and the grounding checker's calls with the page limit of a gold
+document read, the checker's timeout and the word pattern that picks a citation. The
+spec's `reach`, the two families `second_family` declares (only the preflight reads them)
+and where the files sit do not count. `bench/fixtures/judge_fingerprints.json` pins the
+example spec's fingerprint as `claim_verifier`; a run writes its own on every row.
 
 The gate prints each arm's mean answer length and cost, the judge's spend, its errors by
-reason and the verifier's refusals beside the verdict. None of them is scored.
+reason, the verifier's refusals and the cascade's coverage beside the verdict. None of them
+is scored.
+
+#### The cascade
+
+A claim goes through up to three tiers, and the first that decides it stands:
+
+1. The **grounding checker**, when the spec names one (`grounding_checker`), for an
+   assertion: it scores the claim against passages of the item's gold evidence.
+2. The **verifier**: the tool loop above, then more decisions over what it read.
+3. The **second family**, when the spec names one (`second_family`): a model of another
+   family deciding over the same results.
+
+A claim no tier decided is `undecided` (`abstained`). An error in any tier ends the
+cascade, and the claim errs unless a tier before it already decided the claim, which can
+happen only on the [runs that measure the judge](#abstention): that decision stands.
+
+The grounding checker is the operator's local endpoint, run as a service beside the run:
+
+```text
+POST <url>  {"pairs": [{"id": "w0", "claim": "...", "passage": "..."}, ...]}
+200         {"checker": "<identity>", "scores": [{"id": "w0", "support": 0.93}, ...]}
+```
+
+The spec names only the identity the checker reports, such as `checker:example@1`, never a
+model: the operator's endpoint names its checker, and the fingerprint covers that
+identity. The preflight asks it with `{"pairs": []}` and refuses a run whose checker
+reports another identity, cannot be read, or has no URL. It also refuses an item whose
+gold evidence the checker could not read or cite: evidence that is not a list of objects,
+each with a `namespace`, a `source_uri` of at most 256 characters and, when it names one,
+a `revision` from 1. The run reads each gold evidence document with `loom_fetch` under the
+verifier's token, a page at a time as the server's reply budget cuts it, following each
+page's `cut.next` for at most 8 pages; the text past them is not scored, and a page of a
+document changed since the first ends the read. It sends the text in windows of the
+scoring file's `checker.window_chars` characters overlapping by `checker.window_overlap`,
+at most `checker.batch_pairs` pairs a request. A support at or above `checker.support_min`
+verifies the claim, citing the slice of the best window that holds the most of the claim's
+words. The checker never refutes and never decides an absence: a support below the bar
+sends the claim on to the verifier, and so does a checker that fails (an HTTP error, a
+timeout, an answer that is not JSON, an answer that names another checker than the spec's,
+a missing id, a support outside 0 to 1). Each row counts its claims whose checker failed
+(`checker_failed`), and `run.json` counts each failure once, though answers with an equal
+claim share it. Its requests carry claim text and gold passages, so it runs where the
+corpus may be read.
+
+The verifier tier takes the tool loop's decision and `decision_repeats − 1` more (3 in all
+by default), each over the results the loop read and checked against them as the loop's
+own is. The decisions run at temperature 0, and one prompt asked again gives one answer
+again, so each reads the results in another order, shuffled by a seed of the item and the
+claim: a re-run asks the same prompts. A run that read too few results for that many
+orders (one result has one order, two have two) asks each order once and counts its
+decision for every repeat that comes back to it. Such a confidence carries less
+information: over one result the second family always reads 1, and the verifier 1 or 2/3.
+The tier's decision is the outcome most decisions reached, and its confidence the share
+that reached it; a tie has confidence 0 and keeps `refuted`, else `unverifiable`. The
+second family makes `decision_repeats` decisions over the same results and is read the
+same way. Its `family` and `verifier_family` are declared, and the preflight refuses a
+spec where they are equal or where both model names run on one provider: a declared family
+cannot hide one provider.
+
+#### Abstention
+
+The scoring file's `abstain_thresholds` holds a threshold per tier (`verifier`,
+`second_family`): a tier left out never abstains, one set to null decides nothing, and one
+set to a value from 0.5 to 1 decides a claim at or above that confidence and passes it on
+below. Thresholds come with the risk level `alpha` they were chosen at and the held-out
+half (`holdout`) that did not choose them, and the scoring file refuses thresholds without
+both. `judge_calibration.py --mode thresholds` chooses them on labelled answers
+([judge calibration](#judge-calibration)). The bound it gives is per tier, over answers
+like the ones it read: with probability at least 1 − `delta`, an answer whose every
+operative claim the tier decided at or above its threshold gets a label from that tier
+that disagrees with people at a rate of at most `alpha`. It does not bound the cascade as
+it runs. There a tier decides only the claims the tiers before it passed on, a harder set
+than the one its threshold was tested on, and the claims of one answer can be decided by
+different tiers, a label neither tier's test covers. The held-out snapshot measures the
+cascade as it runs.
+
+Each judgments row counts its operative claims by the tier that decided them (`tiers`).
+**Coverage** is the share some tier decided: `run` prints it with each tier's share, and
+the gate prints it per arm. An answer whose majority label is `UNDECIDED` leaves the
+comparison and counts against the [undecided cap](#run-health), which reads final labels
+after the whole cascade, never a tier's abstention.
+
+Two kinds of run measure the judge itself:
+
+- `--full-cascade` also runs the verifier on each claim the checker supported, keeping the
+  checker's decision. Each such claim records the verifier's (`verifier`), and the row
+  counts the claims both decided and those both verified (`grounding`).
+- `--record-confidence` judges the answers outside the held-out half (below), runs every
+  tier on every claim and records each tier's decision and confidence (`tier_outcomes`).
+  Its rows carry no verdict: the gate refuses them, and `--mode thresholds` reads them.
+
+Thresholds are chosen on one part of the labelled answers and trust is measured on the
+rest. The scoring file's `holdout` names the split: an answer is held out when the first 8
+bytes of sha256(`<seed>:<answer_id>`), as a share of 2⁶⁴, fall below `share`. It is set
+before the confidence run, which refuses a scoring file without it and judges only the
+answers outside it; `--mode thresholds` chooses on those, `run --held-out` judges only the
+held-out ones, and `--mode snapshot` reads only those. Each labelled answer is judged
+once, and measuring trust on the answers that chose the thresholds, which would inflate
+agreement, cannot happen.
+
+A snapshot of a judge with a grounding checker holds two agreement figures, read from a
+`--full-cascade` run: `grounding_agreement`, the checker against the verifier on the
+claims the checker supported, and `grounding_human_agreement`, people against the checker
+on the answers it alone verified.
 
 ## Metrics
 
@@ -524,7 +647,9 @@ signed-rank test over per-task means across seeds.
 
 The reader re-rolls even at temperature 0, and retrieval inside synthesis re-decomposes
 the query. `--repeats N` asks and judges each item N times on the same retrieval and keeps
-the **majority** label. A tie is WRONG; an item is ERROR only when every run errored.
+the **majority** label, the one most runs reached of CORRECT, WRONG and, from a judge that
+abstains, UNDECIDED. A tie is WRONG, or UNDECIDED when UNDECIDED is in it; an item is ERROR
+only when every run errored.
 Gate runs use three repeats (`GATE_REPEATS`). `identical_share` over the repeats'
 `top_keys` shows whether a flip was the reader's or the retrieval's. Repeats cut label
 noise ([simulation](./results.md#majority-voting-on-simulated-reader-noise)); only more
@@ -594,6 +719,9 @@ and every key with a failure receipt. In each arm an item is one of:
 - **Usable**: at least one judged label. One judged repeat outvotes errored
   repeats. Label disagreement is a repeat-stability reading, not a broken run,
   and a wrong answer or an abstention is not a failure receipt.
+- **Undecided**: a majority label of UNDECIDED, from a judge that
+  [abstains](#abstention). The judge ran and did not decide: the item is neither
+  broken nor paired.
 
 A harness that knows its plan passes it as `expected`, so an item absent from
 both arms is unfinished. Without a plan the inventory is the union of the two
@@ -668,6 +796,14 @@ at the limit is allowed; a share above it withholds the comparison. No value
 allows an unfinished item or a pair with no usable item, and no flag overrides a
 withheld verdict.
 
+`--gate-undecided-limit` is the largest share of an arm's expected items the judge
+may leave undecided, from 0 to 1, **0.10 (10%) per arm** by default. An undecided
+item leaves both denominators, as an unusable one does; a share above the cap
+withholds the comparison, since the paired items would be the ones the judge found
+easy. An arm with an undecided item prints `undecided=<n> (<share>)` on its health
+line and records `undecided` and `undecided_share`, and the result then prints and
+records the cap it applied (`undecided_limit`).
+
 #### Failure-limit evidence
 
 The default is a policy value. Stored outputs bracket it and do not fix it, and
@@ -730,13 +866,13 @@ PY
 `paired_gate` returns one of five verdicts. For a pair that passes run health it runs
 the bootstrap over the arms' majority labels:
 
-| Verdict      | Condition                                                                                                                            |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `withheld`   | run health fails: an unfinished item, a broken share above `--gate-failure-limit`, or no usable item. No interval is computed        |
-| `pass`       | the 95% lower bound clears `--gate-min-delta` (0 by default; a negative value is a non-inferiority gate)                             |
-| `fail`       | the 95% upper bound is below the threshold                                                                                           |
-| `unresolved` | the interval straddles it. Inside a measured null band (`--gate-band`) that is the noise floor; outside it the run is under-powered  |
-| `advisory`   | the comparison ran, but its judge is not trusted ([the judge's trust](#the-judges-trust)); the statistical verdict is kept beside it |
+| Verdict      | Condition                                                                                                                                                                        |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `withheld`   | run health fails: an unfinished item, a broken share above `--gate-failure-limit`, an undecided share above `--gate-undecided-limit`, or no usable item. No interval is computed |
+| `pass`       | the 95% lower bound clears `--gate-min-delta` (0 by default; a negative value is a non-inferiority gate)                                                                         |
+| `fail`       | the 95% upper bound is below the threshold                                                                                                                                       |
+| `unresolved` | the interval straddles it. Inside a measured null band (`--gate-band`) that is the noise floor; outside it the run is under-powered                                              |
+| `advisory`   | the comparison ran, but its judge is not trusted ([the judge's trust](#the-judges-trust)); the statistical verdict is kept beside it                                             |
 
 A verdict of several parts is the worst of theirs, in the order withheld, fail, advisory,
 unresolved, pass.
@@ -849,15 +985,45 @@ per answer with a label per repeat (`--judgments`), and people's labels, from a 
   last label of an answer counts once: `correct` votes CORRECT, `wrong` and
   `partly_correct` vote WRONG, and `unsure` withdraws the person's vote. The side most
   people voted for is the majority; an answer whose people tie has none and is left out.
-- The judge's label of an answer is the majority of its repeats that decided (CORRECT or
-  WRONG). An answer none of whose repeats decided is UNDECIDED when one repeat left it
-  undecided, and broken when every repeat errored. An answer with one repeat is refused
-  (self-agreement needs two), and so are rows of two fingerprints and an answer with two
-  rows. A broken share above `--failure-limit` (5% by default) is refused.
+- The judge's label of an answer is the [majority label](#repeats-and-the-majority-label)
+  of its repeats, the label the gate scores: an answer whose majority label is UNDECIDED
+  counts in `undecided_rate` and not in agreement, and one whose every repeat errored is
+  broken. An answer with one repeat is refused (self-agreement needs two), and so are
+  rows of two fingerprints and an answer with two rows. A broken share above
+  `--failure-limit` (5% by default) is refused.
 - A refusal exits 2 and writes nothing. A snapshot is written whether it passes or not,
   and the line after it says `PASSING`, or `FAILING` with each figure that misses.
   `--cohorts` names the main cohorts the check reads. No labeler key reaches the
   snapshot or the output.
+- Rows of the claim verifier's cascade (rows with `tiers`) need `--spec` and `--scoring`,
+  which must describe the rows' fingerprint. The snapshot then reads only the scoring
+  file's held-out answers, takes `alpha` from the scoring file and the coverage from the
+  rows, and, for a judge with a grounding checker, refuses rows that are not of a
+  `--full-cascade` run.
+
+`--mode thresholds` chooses the claim verifier's [abstention](#abstention) thresholds from
+the rows of a `run --record-confidence` (`--judgments`) and people's labels. Its `--spec`
+and `--scoring` must describe the rows' fingerprint, so the thresholds bound the judge
+that is run: another number of decisions, another second family or other prompts would
+read confidence differently. Each answer gives one point per tier: that tier's label of
+the answer, from its decisions on the operative claims of the first repeat, the lowest of
+their confidences, and whether the label equals the people majority. An answer a tier did
+not decide in full gives that tier no point. An answer whose first repeat erred gives
+none: one cut at its budget holds only the claims decided before the cut, and its label
+would read them as the whole answer. A share of such answers above `--failure-limit` (5%
+by default) is refused. The answers in the scoring file's held-out half give no point
+either: the confidence run leaves them to measure trust on. Walking the grid down from 1.0
+in steps of 0.05 (`--grid`), a threshold is accepted when at least `--min-kept` points
+(30) sit at or above it and so few of them disagree that a disagreement rate above
+`alpha` would give that few with probability at most `delta`, by the exact binomial tail.
+The walk stops at the first threshold it does not accept, since testing on past a failure
+loses the guarantee, and the tier's threshold is the last accepted, or null when the
+first fails. The new scoring file
+(`--scoring-out`) holds `alpha` (`--alpha`, else the scoring file's), the thresholds and
+the same held-out split. Its bytes are new, so its fingerprint is a new judge's: judge the
+held-out answers with it (`run --held-out`) before measuring the snapshot. The mode exits
+1, writing nothing, when no tier decides at that risk level and the judge has no grounding
+checker.
 
 ## Raw sessions vs extracted memory
 
@@ -1453,6 +1619,22 @@ document items; the server mines a chat, email or issue thread under its origin 
 source of that kind reads it from its upstream, so those origins read `not_run`.
 `gate --write` writes the origins that passed into `server/core/decision_origins.py` as the
 released default origins, and a unit test keeps that list equal to the committed result.
+
+**The public stratum.** `bench/datasets/decision_strata/` holds synthetic meetings, chat,
+email and issue threads, and documents of an invented company, written for the stratum,
+with more than 110 gold decisions per origin. Each gold decision names its decision maker,
+owner and due date where the item states them. Same-decision groups join linked items: a
+design document with the meeting that restates or changes its decisions, a meeting with the
+chat thread and issue that restate it, a meeting with its follow-up email thread, and a
+design document with the chat thread or issue that changes it, so the meeting and document
+items a run loads hold at least 30 same-decision item pairs of their own. Every row reads
+`unverified` until a person reads it against its item, so no origin passes before people
+verify at least 100 of its rows. The dataset's
+[README](../../bench/datasets/decision_strata/README.md) holds its people, how the gold was
+written and how to verify it. `tests/unit/test_decision_strata_gold.py` checks the set on
+every change: its schema, at least 100 gold decisions, 30 that name an owner and 30
+same-decision item pairs per origin, and that every item reference and `same_as` pointer
+resolves.
 
 **Gold holds references only.** A gold decision names its item and up to eight support
 spans, where the item states or confirms the decision. A span counts in the item's own
