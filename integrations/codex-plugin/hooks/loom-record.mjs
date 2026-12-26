@@ -418,12 +418,10 @@ function withRefusalNotice(sessionId, lines) {
 
 /** A prompt's `lines` with the session rule's line after each, once per session:
  *  at the prompt whose recall flagged it, or the first after a Loom tool's answer
- *  did, unless the switch (`switched`) answered with it. The agent reads it too:
- *  the person may ask it to save something. */
-function withProtectionNotice(payload, switched, lines) {
-  const notice = protectedPromptNotice(offView(payload), payload.session_id, switched.person, {
-    systemMessage: true,
-  })?.systemMessage;
+ *  did, unless a switch already answered with it. The agent reads it too: the
+ *  person may ask it to save something. */
+function withProtectionNotice(payload, lines) {
+  const notice = protectedPromptNotice(offView(payload), payload.session_id, { systemMessage: true })?.systemMessage;
   const join = (line) => [line, notice].filter(Boolean).join(" ");
   return notice ? { ...lines, person: join(lines.person), agent: join(lines.agent) } : lines;
 }
@@ -593,7 +591,7 @@ async function hook(script, event, client) {
   const maxBytes = lines.briefs?.length ? (await import("../lib/session-start.mjs")).PRIMER_TEXT_MAX : Infinity;
   const results = waited ? await waited : [];
   // After the scripts: the recall this prompt ran may have flagged the session.
-  const shown = prompt ? withProtectionNotice(payload, switched, lines) : lines;
+  const shown = prompt ? withProtectionNotice(payload, lines) : lines;
   const answer = mergedAnswer(event, results, shown, { maxBytes });
   // Exits itself: a host that never closes stdin would hold the process open.
   if (answer) printHookAnswer(answer, () => process.exit(0));

@@ -396,29 +396,35 @@ be written ([Cline hooks](../../cline/README.md#off-the-record)).
 
 ## Per-item content in automatic reads
 
-Every request a hook process sends goes through `requestJson`, which marks a
-read the plugin makes on its own (`lib/automatic-reads.mjs`): a process
-started under `hooks/`, or one that reads a hook payload. A read op whose body
-names no `include_per_item` gets the value `automatic_per_item` says
-(`LOOM_AUTOMATIC_PER_ITEM`, then `automatic_per_item` in `~/.loom/config.json`,
-then the install option, else `own`), and every read gets
-`X-Loom-Read: automatic`. `decision.pr_block` and `memory.instructions_plan`
-render a block and get the header alone. The run ledger's marks and the
-captures that answer no content (`run.begin`, `run.complete`, `run.progress`,
-`observe.crystallize`, `conversation.append`, `working_memory.*`,
-`cost.record_turns`, `code.outcome`, `code.hook_events` and the like) get
-neither, as does SessionStart's `GET /v1/health`, which has no body. A script
-under `bin/` that the agent runs sends neither; the MCP
+Every request a hook process sends goes through `requestJson`, which marks
+what the plugin posts on its own (`lib/automatic-reads.mjs`): a process
+started under `hooks/`, or one that reads a hook payload. Every op such a
+process posts whose body names no `include_per_item`, the writes included
+(`memory.set`, `memory.set_from_messages`, `observe.record`,
+`session.brief_save`, `decision.record`), gets the value `automatic_per_item`
+says (`LOOM_AUTOMATIC_PER_ITEM`, then `automatic_per_item` in
+`~/.loom/config.json`, then the install option, else `own`), and every op
+gets `X-Loom-Read: automatic`. `decision.pr_block` and
+`memory.instructions_plan` render a block and get the header alone. The
+run ledger's marks and the captures that answer no content (`run.begin`,
+`run.complete`, `run.progress`, `observe.crystallize`, `conversation.append`,
+`working_memory.*`, `cost.record_turns`, `code.outcome`, `code.hook_events`
+and the like) get neither, as does SessionStart's `GET /v1/health`, which has
+no body. A script under `bin/` that the agent runs sends neither; the MCP
 headers helper, which Claude Code runs, and SessionStart's detached
-`loom-instructions offer-refresh` mark their reads as the hooks do
+`loom-instructions offer-refresh` mark their requests as the hooks do
 (`hostRunsThisProcess`).
 
 - **The session rule.** An answer with `mirrored: true` served per-item
-  content. When one reaches an automatic read, `requestJson` flags the
+  content. When one reaches an automatic request, `requestJson` flags the
   session (`flagSession` in `lib/session-protection.mjs`) and sets
   `LOOM_GATE_OFF=protected` in its process, so every later request leaves as
   it does off the record, the run's mark alone; any other request answers
-  `SESSION_PROTECTED` without a send. A PostToolUse payload whose Loom tool
+  `SESSION_PROTECTED` without a send. One that reaches a script under `bin/`
+  the agent runs from a shell that names the session's root
+  (`LOOM_SESSION_PROTECTION_ROOT`, as Claude Code's shell commands get it)
+  flags the session too, since the transcript keeps what the script prints;
+  the script's own later requests go on. A PostToolUse payload whose Loom tool
   answer is mirrored flags the session the same way, in `attributeHook`: any
   object the answer holds (`resultObjects` in `lib/mentor-hint.mjs`) with
   `mirrored: true` at its top.

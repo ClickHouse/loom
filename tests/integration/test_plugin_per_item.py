@@ -1,13 +1,16 @@
 """A coding plugin's session against a server holding a mirrored copy, played by
 `integrations/claude-code-plugin/tests/e2e/run-ledger-session.mjs` (scenario `per-item`)
-under a person's sign-in token, with `automatic_per_item` set to `true`.
+under a person's sign-in token.
 
-Every content read the hooks make on their own names `include_per_item: true` with the
-header `X-Loom-Read: automatic`, and the server takes it. The agent then reads the
-namespace that holds the copy with `loom_search`, whose answer the server marks
-`mirrored: true`. From that call's PostToolUse on, the hooks send nothing but the run's
-mark, and the next prompt says that Loom keeps nothing from the session. The same session
-whose search reads a namespace with no mirrored source goes on sending.
+Every content op the hooks post on their own names the `automatic_per_item` setting as
+`include_per_item` (`own`, `false` or `true`) with the header `X-Loom-Read: automatic`,
+and the server takes it. Under `true`, the agent then reads the namespace that holds the
+copy with `loom_search`, whose answer the server marks `mirrored: true`. From that call's
+PostToolUse on, the hooks send nothing but the run's mark, and the next prompt says that
+Loom keeps nothing from the session. A fork of that session starts flagged, says so once,
+sends only the run's mark and names the session's run as its begin's `parent_run`, which
+the server takes. A session whose search reads a namespace with no mirrored source goes
+on sending under each setting.
 
 `notes` is also read by a teammate whom the copy's list does not name, so a write of the
 person's token after its search of the copy is kept in the person's own scope: the
@@ -18,7 +21,9 @@ so after its key.
 
 No hook's own read asks for documents (their packs name no `include_knowledge`), so this
 server serves no automatic read a mirrored copy: the flag that a hook's own read sets is
-covered by the plugin's unit tests (`tests/automatic-reads.test.mjs`).
+covered by the plugin's unit tests (`tests/automatic-reads.test.mjs`). Which stored rows
+each setting serves (a row kept in the person's own scope, another principal's row
+labelled with the copy) is the server's to say, and its read cases check it.
 
 Runs against a real control plane and ClickHouse (LOOM_BASE_URL, LOOM_CH_*) that require
 sign-in, with node and git on PATH.
@@ -132,9 +137,17 @@ def world(control_plane_url: str) -> dict[str, Any]:
     return {**world, "searches": searches}
 
 
-def _session(world: dict[str, Any], plugin: str, searched: str, tmp: Path) -> dict[str, Any]:
-    """The `per-item` session of `plugin` under `automatic_per_item: true`, its hooks
-    writing to `notes` and its agent's search the one of `searched`; its report."""
+def _session(
+    world: dict[str, Any],
+    plugin: str,
+    searched: str,
+    tmp: Path,
+    peritem: str = "true",
+    fork: bool = False,
+) -> dict[str, Any]:
+    """The `per-item` session of `plugin` under `automatic_per_item: peritem`, its hooks
+    writing to `notes` and its agent's search the one of `searched`, followed by a fork of
+    it with `fork`; its report."""
     node = shutil.which("node")
     assert node
     result, report = tmp / "search.json", tmp / "report.json"
@@ -143,8 +156,10 @@ def _session(world: dict[str, Any], plugin: str, searched: str, tmp: Path) -> di
     if "SystemRoot" in os.environ:
         env["SystemRoot"] = os.environ["SystemRoot"]
     args = ["--plugin", plugin, "--server", world["url"], "--org", world["org"]]
-    args += ["--namespace", NOTES, "--scenario", "per-item", "--peritem", "true"]
+    args += ["--namespace", NOTES, "--scenario", "per-item", "--peritem", peritem]
     args += ["--toolresult", str(result), "--report", str(report)]
+    if fork:
+        args += ["--fork", "1"]
     done = subprocess.run(
         [node, str(DRIVER), *args], env=env, capture_output=True, text=True, timeout=300
     )
@@ -175,49 +190,104 @@ def _said(printed: list[dict[str, str]]) -> int:
     return sum(PROTECTED_LINE in hook["stdout"] for hook in printed)
 
 
-@pytest.mark.parametrize("plugin", ["claude-code", "codex"])
-def test_a_search_that_served_a_mirrored_copy_leaves_only_the_runs_mark_to_send(
-    world: dict[str, Any], plugin: str, tmp_path: Path
-) -> None:
-    """Fails when a content read the hooks make on their own names another
-    `include_per_item` than the setting or no `X-Loom-Read` mark, when the server refuses
-    one, when a request after the search's PostToolUse is anything but the run's mark, or
-    when the next prompt does not say that Loom keeps nothing from the session."""
+def _sent_the_setting(requests: list[dict[str, Any]], value: bool | str) -> None:
+    """Fails when a content op of `requests` names another `include_per_item` than
+    `value`, a rendered block names one, one lacks the `X-Loom-Read` mark, or the server
+    refuses one; or when no `context.pack` was sent and answered."""
     from server.core.per_item_scope import CensusClass
     from server.operations.content import CENSUS
 
-    search = world["searches"][ARCHIVE]
-    assert search["structuredContent"]["mirrored"] is True, search
-    session = _session(world, plugin, ARCHIVE, tmp_path)
-    requests, read_at = session["requests"], session["read_at"]
-    reads = [r for r in requests[:read_at] if _op(r) in CENSUS]
-    assert "context.pack" in {_op(r) for r in reads}, [_op(r) for r in requests[:read_at]]
+    reads = [r for r in requests if _op(r) in CENSUS]
+    assert "context.pack" in {_op(r) for r in reads}, [_op(r) for r in requests]
     for r in reads:
         sent = json.loads(r["body"] or "{}")
         named = sent.get("include_per_item", "absent")
         rendered = CENSUS[_op(r)] is CensusClass.RENDERED
-        assert named == ("absent" if rendered else True), f"{_op(r)}: {named}"
+        assert named == ("absent" if rendered else value), f"{_op(r)}: {named}"
         assert r["read"] == "automatic", _op(r)
         status = r.get("status", 0)
         assert status < 500 and status != 422, f"{_op(r)}: {status} {r.get('answer')}"
     assert all(r.get("status") == 200 for r in reads if _op(r) == "context.pack"), reads
+
+
+@pytest.mark.parametrize("plugin", ["claude-code", "codex"])
+def test_a_search_that_served_a_mirrored_copy_leaves_only_the_runs_mark_to_send(
+    world: dict[str, Any], plugin: str, tmp_path: Path
+) -> None:
+    """Fails when a content op the hooks post on their own names another
+    `include_per_item` than the setting or no `X-Loom-Read` mark, when the server refuses
+    one, when a request after the search's PostToolUse is anything but the run's mark, or
+    when the next prompt does not say that Loom keeps nothing from the session."""
+    search = world["searches"][ARCHIVE]
+    assert search["structuredContent"]["mirrored"] is True, search
+    session = _session(world, plugin, ARCHIVE, tmp_path)
+    requests, read_at = session["requests"], session["read_at"]
+    _sent_the_setting(requests[:read_at], True)
     for r in requests[read_at:]:
         assert not _op(r) or _is_mark(r), f"{_op(r)} sent after the read: {r['body'][:300]}"
     first, second = session["prompts"]
     assert (_said(first), bool(_said(second))) == (0, True), second
 
 
-def test_a_search_of_no_mirrored_source_leaves_the_session_sending(
-    world: dict[str, Any], tmp_path: Path
+@pytest.mark.parametrize(
+    ("plugin", "peritem", "value"),
+    [
+        ("claude-code", "own", "own"),
+        ("codex", "own", "own"),
+        ("claude-code", "false", False),
+        ("codex", "false", False),
+        ("claude-code", "true", True),
+    ],
+)
+def test_a_session_that_reads_no_mirrored_source_sends_the_setting_and_goes_on_sending(
+    world: dict[str, Any], plugin: str, peritem: str, value: bool | str, tmp_path: Path
 ) -> None:
-    """Fails when a Loom tool's answer that served no mirrored copy flags the session: the
-    hooks send only the run's mark after it, or a prompt says that Loom keeps nothing."""
+    """Fails when a content op the hooks post on their own names another
+    `include_per_item` than the setting (`true` at `own` or `false` included) or no
+    `X-Loom-Read` mark, when the server refuses one, or when a Loom tool's answer that
+    served no mirrored copy flags the session: the hooks send only the run's mark after
+    it, or a prompt says that Loom keeps nothing."""
     search = world["searches"][NOTES]
     assert search.get("structuredContent", {}).get("mirrored") is not True, search
-    session = _session(world, "claude-code", NOTES, tmp_path)
+    session = _session(world, plugin, NOTES, tmp_path, peritem)
+    _sent_the_setting(session["requests"], value)
     after = [r for r in session["requests"][session["read_at"] :] if _op(r)]
     assert [r for r in after if not _is_mark(r)], [_op(r) for r in after]
     assert [_said(printed) for printed in session["prompts"]] == [0, 0]
+
+
+def test_a_fork_of_a_flagged_session_continues_its_run_and_keeps_the_agents_write(
+    world: dict[str, Any], tmp_path: Path
+) -> None:
+    """Fails when a fork of a Claude Code session whose search served the copy sends
+    anything but the run's mark, does not say once that Loom keeps nothing from it, does
+    not name the session's run as its begin's `parent_run`, or the server does not take
+    that link; or when the agent's own `memory.set` in the fork, under the fork's run, is
+    stored for every reader of `notes` and not kept under the person's user id."""
+    session = _session(world, "claude-code", ARCHIVE, tmp_path, fork=True)
+    fork, parent = session["fork"], session["run_id"]
+    assert parent and fork["run_id"] and fork["run_id"] != parent, (parent, fork)
+    sent = [r for r in session["requests"][fork["at"] :] if _op(r)]
+    for r in sent:
+        assert _is_mark(r), f"{_op(r)} sent from the fork: {r['body'][:300]}"
+    [begin] = [r for r in sent if _op(r) == "run.begin"]
+    assert json.loads(begin["body"])["parent_run"] == parent, begin["body"][:300]
+    assert begin["status"] == 200, begin.get("answer")
+    assert json.loads(begin["answer"])["parent_run"] == parent, begin["answer"][:300]
+    assert sum(_said(printed) for printed in fork["printed"]) == 1, fork["printed"]
+    body = {
+        "org": world["org"],
+        "namespace": NOTES,
+        "agent": "claude-code",
+        "memory_key": f"vault-fork-{uuid.uuid4().hex[:8]}",
+        "value": "The east door of the vault opens from the inside only.",
+        "wait_for_verdict": True,
+    }
+    headers = {"Authorization": f"Bearer {world['token']}", "X-Loom-Run-Id": fork["run_id"]}
+    with httpx.Client(base_url=world["url"], timeout=60, trust_env=False) as c:
+        r = past_rate_limit_sync(lambda: c.post("/v1/memory.set", json=body, headers=headers))
+    assert r.status_code == 200, r.text[:400]
+    assert _kept_for(world, r.json()), r.json()
 
 
 def _save(world: dict[str, Any], scenario: str, peritem: str, tmp: Path) -> dict[str, Any]:
@@ -275,9 +345,10 @@ def test_a_saves_report_counts_what_it_kept_in_the_persons_own_scope(
     world: dict[str, Any], peritem: str, tmp_path: Path
 ) -> None:
     """Fails when the report of a `loom: save` whose memories the server kept in the
-    person's own scope does not say so: at `own` its list returns them and the report
-    names them; at `false` its list leaves them out and the report counts them from the
-    write's answer."""
+    person's own scope does not say so, or counts them twice: the rows its list returns
+    are named in the kept line, and those it leaves out are counted apart from the
+    write's answer. Which rows the list returns under each setting is the server's to
+    say."""
     session = _save(world, "save", peritem, tmp_path)
     [post] = [r for r in session["requests"] if r["path"] == "/v1/memory.set_from_messages"]
     written = (post.get("answer") or {}).get("written") or []
@@ -289,11 +360,8 @@ def test_a_saves_report_counts_what_it_kept_in_the_persons_own_scope(
     counted = (
         f"Loom kept {n} {'memory' if n == 1 else 'memories'} from your save in your own memories"
     )
-    if peritem == "own":
-        assert re.search(r"Loom kept (?:1 memory|\d+ memories) from your save: ", line), line
-        assert counted not in line, line
-    else:
-        assert counted in line, line
+    listed = re.search(r"Loom kept (?:1 memory|\d+ memories) from your save: ", line)
+    assert bool(listed) != (counted in line), line
 
 
 def test_a_verbatim_save_kept_in_the_persons_own_scope_says_so_after_its_key(

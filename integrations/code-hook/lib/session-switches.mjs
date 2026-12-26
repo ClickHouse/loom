@@ -584,12 +584,10 @@ export function protectedView(view, flagged) {
 }
 
 /** The session rule's once-said line at a prompt of a session `view` reads flagged,
- *  as onceNotice gives it (`options`), else null. A switch whose answer (`person`,
- *  applyPromptSwitch's) is that line has said it: the notice is marked said, and null. */
-export function protectedPromptNotice(view, sessionId, person, options) {
-  if (!view.protected) return null;
-  const notice = onceNotice(protectedNotice(sessionId), options);
-  return String(person ?? "").startsWith(PROTECTED_LINE) ? null : notice;
+ *  as onceNotice gives it (`options`), else null. A switch that answered with that
+ *  line marked it said (applyPromptSwitch), so it is null then too. */
+export function protectedPromptNotice(view, sessionId, options) {
+  return view.protected ? onceNotice(protectedNotice(sessionId), options) : null;
 }
 
 /** "" for blank text, else the first 16 hex of sha1 of it with whitespace folded. */
@@ -933,6 +931,9 @@ export function applyPromptSwitch(
   // A hook that runs no action (Cline's) holds nothing: its model has the whole prompt and nothing was kept.
   const held = runsActions && (sw.mode === "verbatim" || sw.usage === "save-long");
   const person = confirmationText(outcome, ctx);
+  // An answer that is the session rule's line says it: marked said here, so no later
+  // prompt says it again, also where the prompt was only the switch and nothing else runs.
+  if (person === PROTECTED_LINE) onceNotice(protectedNotice(sid));
   return {
     sw,
     view: offView(payload, { env, now }),

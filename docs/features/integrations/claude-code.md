@@ -555,13 +555,15 @@ Loom's line alone.
 
 Per-item content is a document Loom reads through its own access list
 ([which reads serve it](../../architecture/access-lists.md#which-reads-serve-per-item-content)).
-Every read the plugin makes on its own (the SessionStart primer, prompt and subagent
-recall, the file lookups, the prompt rows, the brief lookups, capture review, the lists of
-what a save kept and the code hook's lookups) sends `include_per_item` as the
-`automatic_per_item` option says, with the header `X-Loom-Read: automatic`. The two
-rendered blocks, `decision.pr_block` and the count-only `memory.instructions_plan`, carry
-the header and no field; the run ledger's marks, the captures that answer no content and
-the round-trip probe of `/v1/health` carry neither. A Loom tool the agent calls and a
+Every content op the plugin posts on its own sends `include_per_item` as the
+`automatic_per_item` option says, with the header `X-Loom-Read: automatic`: its reads (the
+SessionStart primer, prompt and subagent recall, the file lookups, the prompt rows, the
+brief lookups, capture review, the lists of what a save kept and the code hook's lookups)
+and its writes (`observe.record` captures, saves, the session brief, recorded decisions and
+the repository rows) alike. The two rendered blocks, `decision.pr_block` and the count-only
+`memory.instructions_plan`, carry the header and no field; the run ledger's marks, the ops
+that answer no content (transcript appends and working-memory notes among them) and the
+round-trip probe of `/v1/health` carry neither. A Loom tool the agent calls and a
 command it runs from its shell carry neither, so the server's defaults apply to them.
 
 | `automatic_per_item` | What the automatic reads return                                                                             |
@@ -580,7 +582,8 @@ primer says so.
 
 **The session rule.** An answer that served per-item content carries `mirrored: true`, and
 one that served only your own rows does not. Once a session has seen such an answer, from
-one of its hooks' reads or from a Loom tool the agent called, no hook sends anything more
+one of its hooks' reads, from a Loom tool the agent called or from a plugin command the
+agent ran from the session's shell, no hook sends anything more
 from it but the run's mark, as for a session [off the record](#off-the-record): the begin
 with its goal withheld, the turn and wait, and the close with no final text. The session
 says once: "Loom keeps nothing from this session automatically. Ask the agent to save a
