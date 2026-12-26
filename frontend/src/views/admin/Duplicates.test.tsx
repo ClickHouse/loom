@@ -190,7 +190,7 @@ describe("DuplicatesPanel", () => {
   });
 
   // Fails if an original the server kept, for it changed meanwhile, counts as a deleted copy.
-  it("says that an original that changed meanwhile was not deleted", async () => {
+  it("counts an original that changed meanwhile apart from the deleted copies", async () => {
     vi.mocked(api.listMemoryDuplicates)
       .mockResolvedValueOnce({ clusters: [datedGroup] })
       .mockResolvedValueOnce({ clusters: [datedGroup] });
@@ -202,7 +202,7 @@ describe("DuplicatesPanel", () => {
     await userEvent.click(screen.getByRole("radio", { name: "Keep newest in each group" }));
     await userEvent.click(screen.getByRole("button", { name: "Delete 2 copies" }));
     await waitFor(() =>
-      expect(toast).toHaveBeenCalledWith("1 copy deleted · 1 changed meanwhile and not deleted", "error"),
+      expect(toast).toHaveBeenCalledWith("1 copy deleted · 1 changed or gone meanwhile", "error"),
     );
   });
 
@@ -445,7 +445,9 @@ describe("DuplicatesPanel", () => {
     render(<DuplicatesPanel />);
     await userEvent.click(await screen.findByRole("button", { name: "Actions for user_city" }));
     await userEvent.click(await screen.findByRole("menuitem", { name: "Keep this one, delete home_city" }));
-    await waitFor(() => expect(toast).toHaveBeenCalledWith("home_city changed meanwhile and was not deleted", "error"));
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith("home_city changed or was deleted meanwhile; this did not delete it", "error"),
+    );
     expect(toast).not.toHaveBeenCalledWith("Resolved", "ok");
   });
 

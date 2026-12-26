@@ -2519,6 +2519,33 @@ mirror leaves it alone, for the caller to reconcile once the head is seen; with 
 `on_unconfirmed` it is mirrored, since it most likely landed. `on_written` runs before
 the mirror, so a caller knows what changed even when the mirror then raises.
 
+A deletion tombstones the memory's vector rows at the memory row's version, after that
+row is in. A vector row can hold a higher version: a verdict or a metadata change copies
+it at a version drawn later, and a newer write brings its own. So a deletion that finds a
+live vector row above its version reads the key's head
+(`retire_copies_under_unembedded_heads` in `memory/store/embeddings.py`): under a deleted
+head, or a live one of `high` sensitivity, which has no vector, it retires the row two
+versions above, and under any other live one it leaves it. A copy makes the same read after
+its own insert, as do a `memory.set`, a `memory.bulk_set` entry and an update whose memory
+was deleted before their vector was in, so whichever lands last retires the vector. Both
+sides read with sequential consistency
+([what it covers](clickhouse.md#read-your-writes)); with `LOOM_CH_READ_YOUR_WRITES` off,
+the read by which a set finds its row deleted does not, and the check of a metadata copy
+or of the embedding worker's fill retires nothing under a deleted head. A deletion that
+finds nothing above it reads no head.
+
+These make no such read, so a vector they leave beside a deletion stays until
+`orphan_vector_reconcile` retires it, as does what a crash between two of the statements
+leaves:
+
+- the writes that land a row and its vector together without a check: `memory.restore`,
+  `memory.move_to_team`, `memory.copy_to`, `memory.cross_promote`, the summary of
+  `memory.consolidate`, the period digest and `loom import-clickgap`, and `loom reembed`,
+  which copies vectors;
+- the deletions that send the vector's tombstone without looking above it: a
+  `namespace.rollback` that removes a memory, a summary deleted with its source, and an
+  expiry whose vector retirement failed and is sent again.
+
 A version is a wall-clock nanosecond, and `memory.set` and `memory.bulk_set` draw it
 before their slow work (the embed). A delete of the key that commits in that window draws
 a higher version, and its tombstone would hide the write that finished after it. Right
@@ -3612,15 +3639,28 @@ through `guidance_heads`, which reads Postgres heads there.
   authority). Removals and rewrites rest only on facts about the memory, never on who asks;
   a memory filed under another user, or outside the read scope, is never located and its
   line is left alone. The read by key holds no label condition, so the plan judges each head
-  by the request's label scope (`label_scope.admits`): a memory whose head the scope leaves
-  out is not found by name, becomes no rule, and its line is left alone too. The text match
-  that marks a stated rule is one way and admits only a few filler words around the rule's
-  words; an embedding match lists the pair as close and never adds or marks, since a cosine
-  cannot tell a paraphrase from a contradiction. A block `loom instructions sync` generated
-  is read and never edited: its lines state rules and its markers count, and the learned
-  section ends at its header or is added above it, so a plan leaves the copy current and
-  below the lesson lines. The pure line logic (parse, restatement, edits, diff) is
-  `server/memory/domain/instruction_lines.py`; file text is never logged or stored.
+  by the request's label scope (`label_scope.admits`). The locate judges a key's newest
+  tagged version, and under a scope that reads a label column its head can be a later one the
+  scope leaves out: there the plan first reads the label columns alone of every located key,
+  and of every memory a marker names (`label_heads_by_identity_keys`, one form field of keys
+  a statement), and forgets the ones left out before it resolves a name, counts or ranks.
+  Such a memory answers as one the locate did not return: it is not found by name, counts
+  nowhere, becomes no rule, and its line is left alone too. A head read in full that the
+  scope leaves out changed after it was judged: the plan starts over from the locate once,
+  and when the second pass reads such a head too it answers 503 `BACKEND_UNAVAILABLE`, for
+  the call to be sent again. The equivalence ends at the ceilings that count a memory the
+  scope leaves out. A forgotten key took a place among the locate's 20,000 keys, so the key
+  just past the cap is not scanned, `scanned.repo_tagged` is lower by one, and
+  `scanned.truncated` is set. The locate's row ceiling, the cap on a repository's refs and
+  the cap on the event refs of the out-of-date check count rows and refs the request may not
+  read too. The text match that marks a stated rule is one way and admits only a few filler
+  words around the rule's words; an embedding match lists the pair as close and never adds or
+  marks, since a cosine cannot tell a paraphrase from a contradiction. A block
+  `loom instructions sync` generated is read and never edited: its lines state rules and its
+  markers count, and the learned section ends at its header or is added above it, so a plan
+  leaves the copy current and below the lesson lines. The pure line logic (parse,
+  restatement, edits, diff) is `server/memory/domain/instruction_lines.py`; file text is
+  never logged or stored.
 - **Rolling upgrade.** The migration is additive. N-1 answers the op with the unknown-op
   error and serves `memory.get` without `instruction_refs`. N-1 ignores `X-Loom-Repo` and
   `X-Loom-Client`, so a session it serves receives a memory beside the file's line that

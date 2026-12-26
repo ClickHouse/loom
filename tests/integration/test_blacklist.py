@@ -9,7 +9,8 @@ Covered:
   - observe.record stores a matching step without its content once the check interval
     passed, and under Postgres neither request touches loom.blacklist_version
   - a write, a copy or a delete that lands inside a sweep, and a write in flight across one:
-    the sweep counts the rows it deleted, and no clean value is lost
+    the sweep counts the rows it deleted, no clean value is lost, and no vector outlives
+    its memory
 
 Live-verified at the SDK layer so transport + auth + cache invalidation
 are all exercised. Blacklist write/remove require ADMIN; list is VIEWER. Each write is a
@@ -36,6 +37,7 @@ sys.path.insert(0, str(ROOT))
 
 
 from server.core import pg  # noqa: E402
+from server.core.ch import get_client  # noqa: E402
 from server.memory.api.models_bulk import MemoryBulkSetInput  # noqa: E402
 from server.memory.api.models_crud import MemorySetInput  # noqa: E402
 from server.memory.app import blacklist_sweep, bulk_set, drops, write  # noqa: E402
@@ -158,8 +160,6 @@ async def test_restore_cannot_revive_a_value_blacklisted_after_delete(
 ) -> None:
     from loom import Agent
     from loom.errors import LoomError
-
-    from server.core.ch import get_client
 
     ns = f"bl-restore-{uuid.uuid4().hex[:10]}"
     token = mint_test_token(org=ORG, namespaces=[ns], roles=["admin"])
@@ -485,3 +485,48 @@ async def test_a_write_in_flight_across_a_sweep_is_checked_again(
             assert stored and stored != first["memory_id"], "a write after a delete is new"
         else:
             assert await _live_text(call) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(pg.enabled(), reason="under Postgres the publication sends row and vector")
+@pytest.mark.parametrize("op", ["memory.set", "memory.bulk_set"])
+async def test_a_write_swept_between_its_row_and_its_vector_leaves_no_vector(
+    control_plane_url: str,
+    mint_test_token: Any,
+    ch_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    op: str,
+) -> None:
+    """Another process sweeps the row a write of a new key has just inserted, after the
+    vector's insert read the head and before it is sent, so the sweep's read of the key's
+    vectors misses it. Fails when that vector stays live under the deleted memory."""
+    word = f"tok-{uuid.uuid4().hex[:10]}"
+    value = f"the {word} opens it"
+    async with _server(control_plane_url, mint_test_token) as (ns, call):
+        client, swept = get_client(), []
+        insert = client.insert
+
+        async def after_a_sweep(table: str, *args: Any, **kw: Any) -> Any:
+            if table == "loom.memory_embeddings" and not swept:
+                swept.append((await call("blacklist.add", pattern=word, sweep=True))["swept"])
+            return await insert(table, *args, **kw)
+
+        monkeypatch.setattr(client, "insert", after_a_sweep)
+        scope = {"org": ORG, "namespace": ns, "agent": "t"}
+        entry = {"memory_key": "k", "value": value, "memory_type": "semantic"}
+        if op == "memory.set":
+            await write.handle_memory_set(
+                MemorySetInput.model_validate({**scope, **entry, "wait_for_verdict": True})
+            )
+        else:
+            await bulk_set.handle_memory_bulk_set(
+                MemoryBulkSetInput.model_validate({**scope, "entries": [entry]})
+            )
+        assert swept == [1]
+        assert await _live_text(call) is None
+        live = ch_client.query(
+            "SELECT version FROM loom.memory_embeddings FINAL WHERE org = {o:String} "
+            "AND namespace = {n:String} AND memory_key = 'k' AND tombstoned_at IS NULL",
+            parameters={"o": ORG, "n": ns},
+        ).result_rows
+        assert live == []
