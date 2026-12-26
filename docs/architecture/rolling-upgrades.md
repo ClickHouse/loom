@@ -22307,6 +22307,7 @@ in ClickHouse as before.
      leave their copies. `tests/unit/test_class_index_keys.py` checks that the gate names
      the migration that creates the tables, and the mixed-version gate does not check
      this rule.
+
 914. **A person's own sign-in reaches every restricted namespace they hold a live direct
      grant on** (no migration and no wire field; an authorization answer changes). On N the
      restricted gate counts a person's own sign-in, the dashboard's or a token of a sign-in
@@ -22325,45 +22326,6 @@ in ClickHouse as before.
      `tests/unit/test_authz_restricted_namespace.py` and
      `tests/integration/test_sign_in_reaches_restricted.py` check N's side; the
      mixed-version gate does not check this rule.
-915. **A large document namespace serves its graph once its coded copy is clustered, and
-     a namespace admin chooses what a search reads while its graph cannot serve** (no
-     migration; the `fallback` and `clusters` rows of `loom.chunk_vector_state`; wire
-     change: `knowledge.vector_search_set` takes `fallback` and no longer needs
-     `method`, and its status and dry run answer `fallback` and `fallback_cost`): N
-     serves the graph of a namespace set to `hnsw` whose copy counts
-     `vector_method_threshold_documents` rows only once a generation of its clusters
-     passed its recall check. The clusters build keeps its progress in the `clusters`
-     row, since the graph build holds the `build` row, and names its generation in the
-     `generation` row as for an `ivf` namespace. Such a namespace's graph that served on
-     N-1 has no generation, so N serves it the class's scan of the copy, codes first,
-     from N's first search until its clusters pass their check: answers stay correct,
-     and each search costs CPU in proportion to the copy's rows. Every such build begins
-     in N's first index pass and takes a slot of `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT`
-     (2) and of `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT_PER_ORG` (1), the queued ones oldest
-     first; one lasts a training, a rewrite of every copy row in batches of at most
-     4,096 rows and 4,194,304 vector values (about 540 batches for the default
-     threshold's 2.2 million rows at 1,024 dimensions, 1,600 at 3,072) with at most 8 of
-     its deletes unapplied, and the recall check, and a failed check leaves the scan
-     serving for a day before the build begins again. Operator step for a deployment with
-     such namespaces: before the upgrade raise both bounds so the builds run side by
-     side, keep `LOOM_VECTOR_GRAPH_FALLBACK` at `copy`, the cheaper scan, and lower the
-     bounds once no namespace's status answers reason `copy_not_clustered`. N-1 reads
-     neither the `clusters` nor the `fallback` row: it serves such a graph once it is
-     ready and reads the whole copy where the graph cannot serve, which answers the same
-     rows more slowly. N files a graph namespace's new copy rows into its clusters; N-1's
-     writers put them in the fresh tier, which every clustered read probes and the upkeep
-     assigns. An erasure through N-1 resets the namespace, which begins N's clusters
-     build again, and re-centres a generation the clusters serve, since it reads every
-     `generation` row whatever the method; it does not delete the generation of a
-     clusters build under way, which stays until that build's next serve prunes it, and
-     waits out the fill batches of the `build` row alone: a clusters batch N began before
-     the reset may finish after it, and the next one stops at the reset. N-1 names
-     `fallback` in `ignored_args` and refuses a set without `method`; N's CLI and
-     dashboard send no change after a dry run whose answer names `fallback` ignored. A
-     rollback needs no step: the rows and generations stay, and N-1 reads none of them
-     but the `generation` row. `tests/unit/test_vector_methods_gate.py` checks N's
-     reading of the rows, and the mixed-version gate does not check this rule.
-
 915. **`knowledge.get` serves turn ranges in the text it serves** (no migration, nothing
      stored): N's read with `include_turns` serves each turn's `char_start` and
      `char_end`, and each low-confidence span's, in the `content` it answers, which leaves
@@ -22597,6 +22559,45 @@ in ClickHouse as before.
      `tests/unit/test_assistant_correction.py`, `tests/unit/test_assistant_contract.py`,
      `tests/unit/test_sdk_assistant_client.py` and `sdk/typescript/src/assistant.test.ts`
      check N's side; the mixed-version gate does not check this rule.
+
+927. **A large document namespace serves its graph once its coded copy is clustered, and
+     a namespace admin chooses what a search reads while its graph cannot serve** (no
+     migration; the `fallback` and `clusters` rows of `loom.chunk_vector_state`; wire
+     change: `knowledge.vector_search_set` takes `fallback` and no longer needs
+     `method`, and its status and dry run answer `fallback` and `fallback_cost`): N
+     serves the graph of a namespace set to `hnsw` whose copy counts
+     `vector_method_threshold_documents` rows only once a generation of its clusters
+     passed its recall check. The clusters build keeps its progress in the `clusters`
+     row, since the graph build holds the `build` row, and names its generation in the
+     `generation` row as for an `ivf` namespace. Such a namespace's graph that served on
+     N-1 has no generation, so N serves it the class's scan of the copy, codes first,
+     from N's first search until its clusters pass their check: answers stay correct,
+     and each search costs CPU in proportion to the copy's rows. Every such build begins
+     in N's first index pass and takes a slot of `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT`
+     (2) and of `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT_PER_ORG` (1), the queued ones oldest
+     first; one lasts a training, a rewrite of every copy row in batches of at most
+     4,096 rows and 4,194,304 vector values (about 540 batches for the default
+     threshold's 2.2 million rows at 1,024 dimensions, 1,600 at 3,072) with at most 8 of
+     its deletes unapplied, and the recall check, and a failed check leaves the scan
+     serving for a day before the build begins again. Operator step for a deployment with
+     such namespaces: before the upgrade raise both bounds so the builds run side by
+     side, keep `LOOM_VECTOR_GRAPH_FALLBACK` at `copy`, the cheaper scan, and lower the
+     bounds once no namespace's status answers reason `copy_not_clustered`. N-1 reads
+     neither the `clusters` nor the `fallback` row: it serves such a graph once it is
+     ready and reads the whole copy where the graph cannot serve, which answers the same
+     rows more slowly. N files a graph namespace's new copy rows into its clusters; N-1's
+     writers put them in the fresh tier, which every clustered read probes and the upkeep
+     assigns. An erasure through N-1 resets the namespace, which begins N's clusters
+     build again, and re-centres a generation the clusters serve, since it reads every
+     `generation` row whatever the method; it does not delete the generation of a
+     clusters build under way, which stays until that build's next serve prunes it, and
+     waits out the fill batches of the `build` row alone: a clusters batch N began before
+     the reset may finish after it, and the next one stops at the reset. N-1 names
+     `fallback` in `ignored_args` and refuses a set without `method`; N's CLI and
+     dashboard send no change after a dry run whose answer names `fallback` ignored. A
+     rollback needs no step: the rows and generations stay, and N-1 reads none of them
+     but the `generation` row. `tests/unit/test_vector_methods_gate.py` checks N's
+     reading of the rows, and the mixed-version gate does not check this rule.
 
 ## What checks them
 
