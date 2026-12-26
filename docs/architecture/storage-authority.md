@@ -2548,8 +2548,14 @@ each such value that lowercases to one of them: for `josé@x.io`, a writer `huma
 adds `josÉ@x.io` (`server/erasure/store/pg_spellings.py`). A marker naming the user is
 matched by the spellings as given, under the database's locale, so under C a marker's
 capital beyond ASCII is not matched. The count of what a user erasure leaves
-(`memories_written_left`) groups such writers in its own statement and lowercases them in
-Python instead, so the polled `erasure.status` reads the heads once.
+(`memories_written_left`), which each `erasure.status` poll reads, first reads only the
+writers longer in bytes than in characters whose `"C"` fold matches a LIKE pattern of a
+spelling or a token, each once, and lowercases them in Python. In a pattern a character
+stands for itself, or for any one character where another lowercases to it: a letter whose
+capital is beyond ASCII, and `k`, which the Kelvin sign lowercases to. The `i̇` that `İ`
+lowercases to stands for any run. The count then matches the writers that are the user's
+and reads at most one namespace past the list's bound, however many such writers the
+organization holds.
 
 The principal step first reads whose memory each one is, and which memories carry a
 marker naming the user, from the heads, the journal and ClickHouse's history

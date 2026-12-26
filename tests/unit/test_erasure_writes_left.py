@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import re
+import sys
 from datetime import UTC, datetime
 from typing import Any
 
@@ -17,6 +19,7 @@ import pytest
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core import mode_steps, pg
+from server.core.ascii_case import ascii_lower
 from server.erasure.api.erasure import (
     ErasureRequestInput,
     ErasureRequestOutput,
@@ -131,9 +134,10 @@ def test_under_postgres_the_read_counts_the_authoritys_heads(monkeypatch) -> Non
     column the server lowers and each lineage lowered in Python, as lowerUTF8 lowers them,
     then the heads are counted by the writer in their stored row, with the same visibility:
     a writer folded under "C", and one longer in bytes than in characters, which that fold
-    may leave a capital in, grouped by its writer and lowered in Python, so a writer is
-    matched as lowerUTF8 matches it whatever the database's locale; a user id Postgres
-    cannot store sends nothing."""
+    may leave a capital in, read once if its fold matches a pattern of a spelling or a token
+    and lowered in Python, so a writer is matched as lowerUTF8 matches it whatever the
+    database's locale. The count binds the writers Python matched and reads at most one
+    namespace past the list's bound; a user id Postgres cannot store sends nothing."""
     seen: list[tuple[str, tuple[object, ...]]] = []
     tokens = [
         {"sa_subject": "sa:mine", "created_by_folded": "bén@adm.test", "lineage": ["BÉN@adm.test"]},
@@ -154,72 +158,114 @@ def test_under_postgres_the_read_counts_the_authoritys_heads(monkeypatch) -> Non
         seen.append((sql, args))
         if "FROM loom.service_accounts" in sql:
             return tokens
-        return [
-            # Folded under "C" to a spelling or a token.
-            {"namespace": "team-x", "wide": None, "n": 2},
-            # Wide: the person under a capital beyond ASCII, a token of theirs, another person.
-            {"namespace": "team-x", "wide": "human:BÉN@adm.test", "n": 1},
-            {"namespace": "team-w", "wide": "process:SA:BÉN-BOT", "n": 4},
-            {"namespace": "team-v", "wide": "human:ÁNN@adm.test", "n": 5},
-        ]
+        if "SELECT DISTINCT" in sql:
+            # The person under a capital beyond ASCII, a token of theirs, and another
+            # person whose fold matches the same pattern.
+            return [
+                {"writer": "human:BÉN@adm.test"},
+                {"writer": "process:SA:BÉN-BOT"},
+                {"writer": "human:BÈN@adm.test"},
+            ]
+        return [{"namespace": "team-w", "n": 4}, {"namespace": "team-x", "n": 3}]
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch", _fetch)
     spellings = [USER, "bén@adm.test"]
-    counts, _ = asyncio.run(
+    counts, truncated = asyncio.run(
         writes_left.memories_written_left(
             ORG, USER, [*spellings, "bad\x00"], shown=Shown(hidden=("vault",))
         )
     )
-    assert counts == [("team-w", 4), ("team-x", 3)]
-    [(made, made_args), (sql, args)] = seen
+    assert counts == [("team-w", 4), ("team-x", 3)] and not truncated
+    [(made, made_args), (wide_sql, wide_args), (sql, args)] = seen
     # Every token made by a spelling or below one, revoked or expired too.
     assert made == writes_left._PG_TOKENS_MADE and made_args == (ORG, spellings)
     assert "revoked_at" not in made and "expires_at" not in made
+    actor = "row->>'actor'"
+    wide = f"octet_length({actor}) > length({actor})"
+    assert f"SELECT DISTINCT {actor} AS writer FROM loom.memory_current" in wide_sql
+    assert f"user_id <> $2 AND {wide} AND " in wide_sql
+    assert wide_sql.endswith(f'lower({actor} COLLATE "C") LIKE ANY($3::text[])')
+    kinds = ("", "human:", "human:user:", "process:")
+    assert wide_args == (
+        ORG,
+        USER,
+        [
+            *(f"{kind}ben@adm.test" for kind in kinds),
+            *(f"{kind}b_n@adm.test" for kind in kinds),
+            "process:sa:mine",
+            "process:sa:b_n-bot",
+        ],
+    )
     assert "FROM loom.memory_current" in sql and "user_id <> $2" in sql
     assert "tombstoned_at" not in sql  # a deleted head keeps its text: it counts
-    actor = "row->>'actor'"
     subject = f"regexp_replace({actor}, '^(human:(user:)?|process:)', '')"
     assert f'lower({subject} COLLATE "C") = ANY($3::text[])' in sql
     assert f'lower({actor} COLLATE "C") = ANY($4::text[])' in sql
-    wide = f"octet_length({actor}) > length({actor})"
-    assert f"CASE WHEN {wide} THEN {actor} END AS wide" in sql and f" OR {wide})" in sql
-    assert sql.endswith(" GROUP BY namespace, wide") and "LIMIT" not in sql
-    assert sql.count("lower(") == sql.count('COLLATE "C")') == 2  # no fold under the locale
-    assert args[:5] == (
+    assert f" OR {actor} = ANY($5::text[]))" in sql
+    assert sql.endswith(" GROUP BY namespace ORDER BY namespace LIMIT $6")
+    for statement in (wide_sql, sql):  # no fold under the locale
+        assert statement.count("lower(") == statement.count('COLLATE "C")')
+    assert args == (
         ORG,
         USER,
         spellings,
         ["process:sa:mine", "process:sa:bén-bot"],
+        ["human:BÉN@adm.test", "process:SA:BÉN-BOT"],
+        writes_left.NAMESPACES_MAX + 1,
         ["vault"],
     )
     assert asyncio.run(writes_left.memories_written_left(ORG, "u\x00", ["u"], shown=Shown())) == (
         [],
         False,
     )
-    assert len(seen) == 2
+    assert len(seen) == 3
 
 
-def test_under_postgres_a_wide_writer_counts_before_the_namespaces_are_cut(monkeypatch) -> None:
-    """The writers Python matches join the counts before the list is cut at its bound: a
-    namespace that holds only such a memory is listed in its place."""
+def test_under_postgres_the_read_lists_at_most_its_bound_and_says_more_exist(monkeypatch) -> None:
+    """The count reads one namespace past the list's bound, after Python matched the wide
+    writers, so the list is cut as under ClickHouse alone."""
 
     async def _fetch(sql, *args):
-        if "FROM loom.service_accounts" in sql:
+        if "FROM loom.service_accounts" in sql or "SELECT DISTINCT" in sql:
             return []
-        ascii_rows = [
-            {"namespace": f"n{i:03d}", "wide": None, "n": 1}
-            for i in range(writes_left.NAMESPACES_MAX)
-        ]
-        return [*ascii_rows, {"namespace": "a-first", "wide": "human:BÉN@adm.test", "n": 1}]
+        return [{"namespace": f"n{i:03d}", "n": 1} for i in range(args[5])]
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch", _fetch)
     counts, truncated = asyncio.run(
         writes_left.memories_written_left(ORG, USER, ["bén@adm.test"], shown=Shown())
     )
-    assert counts[0] == ("a-first", 1) and len(counts) == writes_left.NAMESPACES_MAX
-    assert truncated
+    assert len(counts) == writes_left.NAMESPACES_MAX and truncated
+
+
+def _like(text: str, pattern: str) -> bool:
+    """Whether `text` is LIKE `pattern`, as Postgres reads it: `_` is one character, `%`
+    any run, and a backslash makes the next character itself."""
+    parts, chars = [], iter(pattern)
+    for c in chars:
+        if c == "\\":
+            parts.append(re.escape(next(chars)))
+        else:
+            parts.append({"_": ".", "%": ".*"}.get(c, re.escape(c)))
+    return re.fullmatch("".join(parts), text, re.DOTALL) is not None
+
+
+def test_a_pattern_keeps_every_text_that_lowers_to_its_spelling() -> None:
+    """Each text that `str.lower()` lowers to a spelling, folded under "C" as Postgres folds
+    it (`ascii_lower`), matches the spelling's pattern: checked for every character with a
+    lower case of its own, the Kelvin sign (lower case `k`) and the dotted capital I (two
+    characters in lower case) among them. A character LIKE reads as a wildcard stands only
+    for itself."""
+    for c in map(chr, range(sys.maxunicode + 1)):
+        if c.lower() != c:
+            text = f"a{c}b"
+            assert _like(ascii_lower(text), writes_left._like_pattern(text.lower())), hex(ord(c))
+    kelvin = "\u212aemal.\u0130nce@x.io"
+    assert kelvin.lower() == "kemal.i\u0307nce@x.io" and len(kelvin) < len(kelvin.lower())
+    assert _like(ascii_lower(kelvin), writes_left._like_pattern(kelvin.lower()))
+    assert writes_left._like_pattern("王伟_1%\\@x.io") == "王伟\\_1\\%\\\\@x.io"
+    assert not _like("王伟x1y\\@x.io", writes_left._like_pattern("王伟_1%\\@x.io"))
 
 
 # ============================================================
