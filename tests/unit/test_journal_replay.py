@@ -1267,6 +1267,35 @@ def test_an_erasure_the_reconcile_names_for_a_new_request_is_skipped(
     assert run.report.recovery_target_met
 
 
+@pytest.mark.parametrize("apply", [False, True])
+def test_a_named_erasure_whose_record_holds_its_scope_by_digest_is_listed_for_re_issue(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch, apply: bool
+) -> None:
+    """The record of an erasure the reconcile names for a new request passes the checks of
+    a scope it holds by its digest and of a legal hold the replay did not make again
+    before it is skipped: one that holds its scope by digest is listed for re-issue, in
+    a dry run and an apply alike, and the recovery target is not met."""
+    census = _Census(monkeypatch)
+    body = {
+        "erasure_id": "e-1",
+        "scope_type": "user_id",
+        "scope_value_sha256": "0" * 64,
+        "scope_value_length": 9000,
+    }
+    record = {**outbox_row(AT, body=body, kind="erasure.request"), "namespace": ""}
+    run = _run(_journal(ring, [record]), apply=apply)
+    assert asyncio.run(run.prepare("clickhouse")) == 0
+    replay = run.replay("clickhouse", apply=apply, ch=None, to_request_again=["e-1"])
+    assert asyncio.run(replay) == 0
+    assert [(r.status, r.detail) for r in run.report.restrictive] == [
+        ("re-issue", "the record holds the scope by its digest: erase it again")
+    ]
+    assert census.requeued == [] and census.replayed == [] and run.erased == []
+    assert run.counts() == {"erasures": 0, "open_erasures": 0, "redactions": 0}
+    assert not run.report.recovery_target_met
+    assert run.exit_code(0) == 3
+
+
 def test_a_speaker_erasure_finds_its_decisions_again_only_without_the_postgres_authority(
     ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
 ) -> None:

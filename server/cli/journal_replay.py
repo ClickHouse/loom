@@ -1228,8 +1228,6 @@ class _Run:
             return "re-issue", UNREADABLE
         if erasure_id in self.from_ledger:
             return "skipped", "run from the erasure ledger"
-        if erasure_id in self.to_request_again:
-            return "skipped", "named by the reconcile for a new request"
         if "scope_value" not in body:
             return "re-issue", "the record holds the scope by its digest: erase it again"
         receipt = self.receipts.get((record.org, erasure_id))
@@ -1239,6 +1237,8 @@ class _Run:
         completed = entry["completed_at"]
         if why := held_back(self.unplaced, record.org, completed):
             return "re-issue", why
+        if erasure_id in self.to_request_again:
+            return "skipped", "named by the reconcile for a new request"
         scope_type = entry["scope_type"]
         discover = scope_type == "speaker" and not pg.enabled()
         if discover and await speaker_saga.preview_lost(
