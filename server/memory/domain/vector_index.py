@@ -33,7 +33,7 @@ from server.memory.domain.temporal_sql import served_statuses
 # copies both legs. It is the staging table's gate as well, which it changes: a gate is no
 # earlier than the index's (`instances.read_below_both`).
 # tests/unit/test_memory_vector_legs.py ties it to the file.
-KEY_LEG_MIGRATION: Final = 448
+KEY_LEG_MIGRATION: Final = 450
 
 MEMORY_INDEX: Final = IndexSpec(
     index_table="loom.memory_vectors",

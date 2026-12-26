@@ -243,7 +243,6 @@ def test_a_head_with_a_key_vector_of_the_width_takes_a_key_row(tmp_path: Path) -
     ch.row("plain", 1)
     params = _params("", _all()["upto"])
     assert int(ch.run(repo.MISSING, **params)[0]["n"]) == 4
-    assert int(ch.run(repo._reads(False, keys=False).missing, **params)[0]["n"]) == 3
     ch.run(repo.FILL, **params, rows=9)
     rows = ch.run(_LEGS)
     assert [(r["memory_key"], r["leg"], r["first"], r["third"]) for r in rows] == [

@@ -21967,19 +21967,19 @@ in ClickHouse as before.
      `tests/unit/test_store_check.py` and `tests/unit/test_knowledge_source_recordings.py`
      check N's side; the mixed-version gate does not check this rule.
 
-892. **A memory version's key row is written once every process runs the key leg's
-     migration** (`448_memory_vector_key_leg.sql`: the column `leg` of
+903. **A memory version's key row is written once every process runs the key leg's
+     migration** (`450_memory_vector_key_leg.sql`: the column `leg` of
      `loom.memory_vectors` and `loom.memory_vectors_staging`;
      `vector_index.KEY_LEG_MIGRATION`): N writes a second index row of a memory version,
      its key vector, and its build's walk and recall check take both legs. N-1 knows no
      `leg`: its recall check would take a key row for a neighbour of a value vector, and
      its counts a key row for a second row of its key. So N writes no key row until every
-     live process runs migration 448, as one read of the heartbeats kept 30 seconds says
+     live process runs migration 450, as one read of the heartbeats kept 30 seconds says
      (`instances.fleet_at_cached`); an unread fleet writes none. The memory index's
-     migration is 448 too (`MEMORY_INDEX.migration`): while a process below it is live no
+     migration is 450 too (`MEMORY_INDEX.migration`): while a process below it is live no
      build begins or vouches for an index and N's searches read no graph, and once N-1 is
      gone each index vouched for before its last beat is built again from an empty
-     partition, with both legs (`BEGAN_STALE`). The memory staging table's gate is 448 as
+     partition, with both legs (`BEGAN_STALE`). The memory staging table's gate is 450 as
      well (`MEMORY_INDEX.staging_migration`), since a gate is no earlier than its
      index's: no memory build moves while a process below it is live. A set that queues a
      memory graph answers 503 `rollout_incomplete` until the same mark. N's memory search
