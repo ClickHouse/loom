@@ -260,7 +260,9 @@ describe("Sample mode on the picked namespace", () => {
         .filter((c) => c.getAttribute("aria-checked") === "true"),
     ).toHaveLength(5);
     // Each hint describes its field.
-    expect(within(dialog).getByLabelText("From")).toHaveAccessibleDescription("Empty: the last 90 days.");
+    expect(within(dialog).getByLabelText("From")).toHaveAccessibleDescription(
+      "Empty: the last 90 days. At most 366 days.",
+    );
     expect(within(dialog).getByLabelText("Seed (optional)")).toHaveAccessibleDescription(
       "Set the seed of an earlier sample to draw it again.",
     );
@@ -305,8 +307,39 @@ describe("Sample mode on the picked namespace", () => {
     for (const name of ["From", "To"]) {
       const date = within(dialog).getByLabelText(name);
       expect(date).toHaveAttribute("aria-invalid", "true");
-      expect(date).toHaveAccessibleDescription("Empty: the last 90 days. The window ends before it starts.");
+      expect(date).toHaveAccessibleDescription(
+        "Empty: the last 90 days. At most 366 days. The window ends before it starts.",
+      );
     }
+  });
+
+  // Fails if a window the server refuses as too wide is sent, or its refusal lands anywhere
+  // but under the window: an empty To is now, and an empty From the 90 days before To.
+  it.each([
+    ["a From and a To that span 367 days", "2025-01-01", "2026-01-02"],
+    ["a From more than 366 days ago with no To", "2020-01-01", ""],
+  ])("%s marks both dates as too wide and draws nothing", async (_case, from, to) => {
+    seed("admin");
+    vi.mocked(decisionSample).mockResolvedValue(NO_SAMPLE_DRAWN);
+    vi.mocked(decisionLabel).mockResolvedValue(NO_TASK);
+    const user = userEvent.setup();
+    show();
+    await user.click(await screen.findByRole("button", { name: "Draw a sample" }));
+    const dialog = await screen.findByRole("dialog", { name: "Draw a sample" });
+    fireEvent.change(within(dialog).getByLabelText("From"), { target: { value: from } });
+    fireEvent.change(within(dialog).getByLabelText("To"), { target: { value: to } });
+    await user.click(within(dialog).getByRole("button", { name: "Draw" }));
+    for (const name of ["From", "To"])
+      expect(within(dialog).getByLabelText(name)).toHaveAccessibleDescription(
+        "Empty: the last 90 days. At most 366 days. The window spans at most 366 days.",
+      );
+    expect(vi.mocked(decisionSample).mock.calls.some((c) => c[1] === "draw")).toBe(false);
+    // The widest window the server takes, from the start of From to the end of To: 366 days.
+    fireEvent.change(within(dialog).getByLabelText("From"), { target: { value: "2025-01-01" } });
+    fireEvent.change(within(dialog).getByLabelText("To"), { target: { value: "2026-01-01" } });
+    expect(within(dialog).getByLabelText("From")).toHaveAccessibleDescription(
+      "Empty: the last 90 days. At most 366 days.",
+    );
   });
 
   it("an admin follows each origin's progress, and Close task asks before it closes", async () => {

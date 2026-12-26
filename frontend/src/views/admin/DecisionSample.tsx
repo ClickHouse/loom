@@ -54,7 +54,7 @@ export const LABEL_DOCUMENTS = "Label documents";
 /** What one surface read of the task: the admin's `get`, the writer's `list`, and how
  *  they ended. */
 export interface Strata {
-  /** Not read yet (or refused by a role the dashboard knows, which reads nothing). */
+  /** Not read yet, by a role allowed at least one of the two reads. */
   loading: boolean;
   sample: DecisionSample | null;
   labels: DecisionLabels | null;
@@ -242,6 +242,22 @@ export function wholeIn(text: string, min: number, max: number): number | null {
 /** The largest seed the server takes, 2^53 - 1: a JS number holds every seed exactly. */
 const SEED_MAX = Number.MAX_SAFE_INTEGER;
 
+const DAY_MS = 86_400_000;
+/** The widest window the server draws from, in days, and the one an empty From takes. */
+const WINDOW_DAYS_MAX = 366;
+const WINDOW_DAYS_DEFAULT = 90;
+
+/** What is wrong with a window of `since` and `until` (dates, '' for the server's
+ *  default) as the draw sends it, from the start of `since` to the end of `until`, `now`
+ *  in place of an empty `until` and the 90 days before it in place of an empty `since`;
+ *  null when the server takes it. */
+function windowProblem(since: string, until: string, now: number): string | null {
+  const end = until ? Date.parse(`${until}T23:59:59Z`) : now;
+  const start = since ? Date.parse(`${since}T00:00:00Z`) : end - WINDOW_DAYS_DEFAULT * DAY_MS;
+  if (start >= end) return "The window ends before it starts.";
+  return end - start > WINDOW_DAYS_MAX * DAY_MS ? `The window spans at most ${WINDOW_DAYS_MAX} days.` : null;
+}
+
 /** The dialog that draws a task. It starts at the server's defaults: all five origins,
  *  100 decisions and 30 documents per origin, the last 90 days, linked sets, every source
  *  that mines decisions or is mirrored, and no seed. After the draw it shows the rule as
@@ -277,7 +293,7 @@ export function DrawSampleDialog({
     precision: perDecisions === null ? "A whole number from 0 to 500." : null,
     documents: perDocuments === null ? "A whole number from 0 to 200." : null,
     seed: seed.trim() !== "" && seedValue === null ? `A whole number from 0 to ${SEED_MAX}.` : null,
-    window: since && until && since > until ? "The window ends before it starts." : null,
+    window: windowProblem(since, until, Date.now()),
   };
   const valid = Object.values(errors).every((e) => e === null);
   // The window's hint, and its error once shown, describe both of its dates.
@@ -400,7 +416,7 @@ export function DrawSampleDialog({
               </label>
             </div>
             <p id={`${id}w-hint`} className="m-0 mt-1 text-xs text-text-muted">
-              Empty: the last 90 days.
+              Empty: the last {WINDOW_DAYS_DEFAULT} days. At most {WINDOW_DAYS_MAX} days.
             </p>
             {windowError && (
               <p id={`${id}w-error`} className="m-0 mt-1 text-xs text-danger">

@@ -383,8 +383,8 @@ it needs.
   place it is stated is caught before it is sent. A label saved in another tab or window
   offers **Reload**, which shows the saved label and lets the next **Save** replace it. A
   document that changed since it was read offers **Read it again**, and a mark made
-  before its document changed shows on its row and keeps **Save** unavailable until it
-  is marked again; a document that changed after it was labelled, a label the other
+  before its document changed shows on its row, without the words it covered, and keeps
+  **Save** unavailable until it is removed and its passage marked again; a document that changed after it was labelled, a label the other
   labeller's label overtook, or a closed task turns **Save** unavailable with the reason.
   A failed read of the sample keeps the sets and the open form on screen, with **Retry**.
   Leaving the page, opening another document or switching tabs with unsaved edits asks

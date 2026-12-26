@@ -126,9 +126,9 @@ const TURNS = [
 ];
 const NOTES_TEXT = "Intro line.\n\nWe ship on Friday.";
 
-function meetingPage(cursor: string | undefined): KnowledgeDocument {
+function meetingPage(cursor: string | undefined, text = TURNS): KnowledgeDocument {
   let start = 0;
-  const turns = TURNS.map((t, i) => {
+  const turns = text.map((t, i) => {
     const end = start + Array.from(t.text).length;
     const turn = { turn_id: i + 1, speaker: t.speaker, char_start: start, char_end: end };
     start = end;
@@ -137,7 +137,7 @@ function meetingPage(cursor: string | undefined): KnowledgeDocument {
   return {
     found: true,
     source_uri: "meet://weekly-planning",
-    content: TURNS.map((t) => t.text).join(""),
+    content: text.map((t) => t.text).join(""),
     revision: 3,
     discussion: {
       turns: cursor ? turns.slice(1) : turns.slice(0, 1),
@@ -613,7 +613,9 @@ describe("Decision labelling, refusals keep the draft", () => {
     // The mark counts characters of the text before the change: it is marked again first.
     const row = screen.getByRole("group", { name: "Decision 1" });
     expect(
-      await within(row).findByText("Decision 1: Turn 1 (marked before this document changed): mark it again."),
+      await within(row).findByText(
+        "Decision 1: Turn 1 (marked before this document changed): remove it and mark the passage again.",
+      ),
     ).toBeInTheDocument();
     expect(screen.queryByText(REPINNED)).toBeNull();
     expect(saveButton()).toHaveAccessibleDescription(MARK_AGAIN);
@@ -626,6 +628,63 @@ describe("Decision labelling, refusals keep the draft", () => {
     expect(lastCall("label")?.[2]).toMatchObject({
       revisions: { "i-1": 4 },
       decisions: [{ ref: "d1", support: [{ turn: 1, start: -1, end: -1 }], same_as: [] }],
+    });
+  });
+
+  // Fails if a mark whose passage moved keeps Save shut with no word of what clears it, or
+  // shows the words that now sit at its old characters.
+  it("a mark whose passage moved in the text read again is removed and its passage marked again", async () => {
+    let refused = false;
+    const base = vi.mocked(decisionLabel).getMockImplementation()!;
+    vi.mocked(decisionLabel).mockImplementation(async (scope, action, opts) => {
+      if (action === "label" && !refused) {
+        refused = true;
+        throw refusal(409, "item_changed", { revisions: { "i-1": 4 } });
+      }
+      if (action === "get" && refused) return labels([{ ...MEETING, revision: 4 }]);
+      return base(scope, action, opts);
+    });
+    // At revision 4 the second turn gains words before "ship".
+    const moved = [TURNS[0], { speaker: "Ben", text: "🎉 Then we ship on Friday." }];
+    vi.mocked(getKnowledge).mockImplementation(async (_at, _uri, opts = {}) =>
+      refused ? { ...meetingPage(opts.turnsCursor, moved), revision: 4 } : meetingPage(opts.turnsCursor),
+    );
+    const user = userEvent.setup();
+    page();
+    await openForm(user);
+    const ben = await passage("Turn 2 · Ben");
+    await user.click(within(ben).getByRole("button", { name: "Mark text" }));
+    const area = () => within(ben).getByRole("textbox", { name: "Text of turn 2 · Ben" });
+    // "ship" after the emoji: UTF-16 units 6 to 10, code points 5 to 9.
+    select(area(), 6, 10);
+    await user.click(within(ben).getByRole("button", { name: "Add as support" }));
+    const row = screen.getByRole("group", { name: "Decision 1" });
+    const old = () => within(row).getByText("Turn 2, characters 5–9").closest("li")!;
+    expect(within(old()).getByText("ship")).toBeInTheDocument();
+    await user.click(saveButton());
+    await user.click(await screen.findByRole("button", { name: "Read it again" }));
+    const line =
+      "Decision 1: Turn 2, characters 5–9 (marked before this document changed): remove it and mark the passage again.";
+    expect(await within(row).findByText(line)).toBeInTheDocument();
+    // Its characters now hold other words, which are not shown as the mark's.
+    expect(old().querySelector("q")).toBeNull();
+    // The text read again takes a new selection: "ship" at code points 10 to 14.
+    await waitFor(() => expect(area()).toHaveValue("🎉 Then we ship on Friday."));
+    expect(within(ben).getByRole("button", { name: "Add as support" })).toHaveAttribute("aria-disabled", "true");
+    select(area(), 11, 15);
+    await user.click(within(ben).getByRole("button", { name: "Add as support" }));
+    expect(within(row).getByText("Turn 2, characters 10–14")).toBeInTheDocument();
+    // The old mark stays beside the new one, and Save with it, until it is removed.
+    expect(within(row).getByText(line)).toBeInTheDocument();
+    expect(saveButton()).toHaveAccessibleDescription(MARK_AGAIN);
+    await user.click(within(row).getByRole("button", { name: "Remove Turn 2, characters 5–9" }));
+    expect(within(row).queryByText(line)).toBeNull();
+    await waitFor(() => expect(saveButton()).not.toHaveAttribute("aria-disabled"));
+    await user.click(saveButton());
+    await waitFor(() => expect(calls("label")).toHaveLength(2));
+    expect(lastCall("label")?.[2]).toMatchObject({
+      revisions: { "i-1": 4 },
+      decisions: [{ ref: "d1", support: [{ turn: 2, start: 10, end: 14 }], same_as: [] }],
     });
   });
 
@@ -646,7 +705,7 @@ describe("Decision labelling, refusals keep the draft", () => {
     );
   };
   const POINTER_STALE =
-    "Decision 1: Characters 16–20 of doc://launch-notes (marked before that document changed): pick it under Same decision as… and mark it again.";
+    "Decision 1: Characters 16–20 of doc://launch-notes (marked before that document changed): remove it, then pick the document under Same decision as… and mark the passage again.";
 
   /** "ship" in the launch notes' second paragraph pointed to again. */
   async function pointAgain(user: User) {
@@ -1000,7 +1059,7 @@ describe("Decision labelling, admin", () => {
     expect(within(dialog).getByLabelText("Decisions per origin")).toHaveValue(100);
     expect(within(dialog).getByLabelText("Documents per origin")).toHaveValue(30);
     expect(within(dialog).getByRole("switch", { name: /linked documents/ })).toBeChecked();
-    expect(within(dialog).getByText("Empty: the last 90 days.")).toBeInTheDocument();
+    expect(within(dialog).getByText("Empty: the last 90 days. At most 366 days.")).toBeInTheDocument();
     expect(await axeViolations(container)).toEqual([]);
     const reads = vi.mocked(decisionSample).mock.calls.length;
     await user.click(within(dialog).getByRole("button", { name: "Draw" }));

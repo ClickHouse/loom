@@ -58,7 +58,8 @@ export const BOTH_IN =
   "Both labels of this document are in, so yours no longer changes. If they disagree, the set's adjudicator settles it.";
 const MOVED = "This document changed since it was read. Read it again to label it.";
 export const REPINNED = "A document this label names changed since it was read. Read it again to label it.";
-export const MARK_AGAIN = "Some marks were made before their document changed. Mark them again to save the label.";
+export const MARK_AGAIN =
+  "Some marks were made before their document changed. Remove them and mark their passages again to save the label.";
 
 /** Asks before unsaved edits to a label are dropped; true to drop them. */
 export const confirmLeave = () =>
@@ -208,9 +209,10 @@ export function spanWords(span: LabelSpan, person = false): string {
   return span.turn ? `Turn ${span.turn}, ${chars}` : `Characters ${span.start}–${span.end}`;
 }
 
-/** The words a span of `text` covers, for the reader to check the span against. */
-function excerpt(text: ItemText | null, span: LabelSpan): string {
-  if (!text || span.start < 0) return "";
+/** The words a span of `text` covers, for the reader to check the span against: none for
+ *  a span marked in another revision, whose characters may now be other words. */
+function excerpt(text: ItemText | null, span: LabelSpan, revision: number): string {
+  if (!text || text.revision !== revision || span.start < 0) return "";
   if (span.turn === 0) {
     // The last paragraph that starts at or before the span holds it.
     let p: Paragraph | undefined;
@@ -358,7 +360,9 @@ function Passages({
           </Button>
         </div>
         {open === key && (
+          // A new text drops the selection made in the old one.
           <MarkText
+            key={text.revision}
             label={`Text of ${heading.charAt(0).toLowerCase()}${heading.slice(1)}`}
             text={body}
             turn={turn}
@@ -386,7 +390,9 @@ function Passages({
 
 /** The draft's marks made in an older text of their document than the one the form read
  *  last (`ownAt` for its own, `textAt` for the others), worded on their rows: the
- *  characters they count may now be others, so each is marked again before it is sent. */
+ *  characters they count may now be others, so each is removed and its passage marked
+ *  again before the label is sent. A new mark replaces an old one only at the same
+ *  characters, so one whose passage moved stays until it is removed. */
 function staleMarks(
   rows: Row[],
   ownAt: number,
@@ -399,11 +405,11 @@ function staleMarks(
     const lines = [
       ...r.support.filter(older).map((m) => spanWords(m)),
       ...[r.maker, r.owner].filter(older).map((m) => spanWords(m, true)),
-    ].map((words) => `${words} (marked before this document changed): mark it again.`);
+    ].map((words) => `${words} (marked before this document changed): remove it and mark the passage again.`);
     for (const p of r.sameAs)
       if (p.revision !== (textAt[p.item_id] ?? p.revision))
         lines.push(
-          `${spanWords(p.span)} of ${name(p.item_id)} (marked before that document changed): pick it under Same decision as… and mark it again.`,
+          `${spanWords(p.span)} of ${name(p.item_id)} (marked before that document changed): remove it, then pick the document under Same decision as… and mark the passage again.`,
         );
     if (lines.length > 0)
       byRow.set(
@@ -583,20 +589,16 @@ export function DecisionLabelForm({
   const kind = refusal?.kind;
   const writeShut = kind === "closed" ? CLOSED : kind === "lost" ? LOST : null;
   const seatShut = refusal?.kind === "seat" ? refusal.line : null;
-  const saveShut =
-    writeShut ??
-    seatShut ??
-    (kind === "changed" || drifted
-      ? CHANGED
-      : kind === "both" || bothIn
-        ? BOTH_IN
-        : kind === "repinned"
-          ? REPINNED
-          : moved
-            ? MOVED
-            : stale.size > 0
-              ? MARK_AGAIN
-              : null);
+  // Why Save is unavailable: the first of these that holds, after a refusal of every write
+  // or of the caller's seat.
+  const saveShuts: [boolean, string][] = [
+    [kind === "changed" || drifted, CHANGED],
+    [kind === "both" || bothIn, BOTH_IN],
+    [kind === "repinned", REPINNED],
+    [moved, MOVED],
+    [stale.size > 0, MARK_AGAIN],
+  ];
+  const saveShut = writeShut ?? seatShut ?? saveShuts.find(([holds]) => holds)?.[1] ?? null;
 
   /** The revision each document the draft is read from was read at: the text of the form's
    *  own, `ownAt`, and the text each pointer was marked in. */
@@ -847,7 +849,7 @@ export function DecisionLabelForm({
                 spans={row.support.map((s, k) => ({
                   key: `s${k}`,
                   words: spanWords(s),
-                  quote: excerpt(read.text, s),
+                  quote: excerpt(read.text, s, s.revision),
                   remove: () => changeRow(i, (r) => ({ ...r, support: r.support.filter((_, j) => j !== k) })),
                 }))}
               />
@@ -859,7 +861,7 @@ export function DecisionLabelForm({
                         {
                           key: "m",
                           words: spanWords(row.maker, true),
-                          quote: excerpt(read.text, row.maker),
+                          quote: excerpt(read.text, row.maker, row.maker.revision),
                           remove: () => changeRow(i, (r) => ({ ...r, maker: null })),
                         },
                       ]
@@ -874,7 +876,7 @@ export function DecisionLabelForm({
                         {
                           key: "o",
                           words: spanWords(row.owner, true),
-                          quote: excerpt(read.text, row.owner),
+                          quote: excerpt(read.text, row.owner, row.owner.revision),
                           remove: () => changeRow(i, (r) => ({ ...r, owner: null })),
                         },
                       ]
@@ -894,7 +896,7 @@ export function DecisionLabelForm({
                 spans={row.sameAs.map((p, k) => ({
                   key: `p${k}`,
                   words: `${name(p.item_id)}: ${spanWords(p.span)}`,
-                  quote: p.item_id === target ? excerpt(targetText, p.span) : "",
+                  quote: p.item_id === target ? excerpt(targetText, p.span, p.revision) : "",
                   remove: () => changeRow(i, (r) => ({ ...r, sameAs: r.sameAs.filter((_, j) => j !== k) })),
                 }))}
               />

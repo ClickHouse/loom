@@ -3814,7 +3814,7 @@ can open a queue when work arrives on an empty page. A list you already
 opened stays open.
 
 Conflicts, Duplicates, Definitions and Reports also show history. Meetings and chat lists
-decisions marked wrong. While a queue has history to browse and nothing to decide,
+decisions marked wrong and holds the decision sample's Sample mode. While a queue has history to browse and nothing to decide,
 its tab appears under **Browse** without a count for a role that reads it. A tab that
 held something to decide while it was open stays under **To decide** after its last
 decision, with no count, until another tab or namespace is opened. A count that
@@ -3997,8 +3997,8 @@ The To decide tabs, in order:
   under **Marked wrong** the decisions marked wrong
   ([decisions that wait for review](tasks-and-decisions.md#decisions-that-wait-for-review)).
   It opens on the decisions from conversations the caller took part in when any wait.
-  While nothing waits, it is under **Browse** only once a decision is marked wrong, and
-  opens there on **Marked wrong**. While a replica still runs a build without the list,
+  While nothing waits, it is under **Browse** for a role that reads it, and opens there
+  on **Marked wrong**. While a replica still runs a build without the list,
   the tab says so. Its **Queue** and **Sample** switch, in `decisions_mode`, opens
   **Sample** mode, unavailable below writer: the namespace's
   [decision sample](memory/decision-strata.md#in-the-dashboard), or that of the shared
