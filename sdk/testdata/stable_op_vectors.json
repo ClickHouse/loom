@@ -1366,7 +1366,7 @@
     },
     {
       "op": "knowledge.bulk_add",
-      "contract": 1,
+      "contract": 2,
       "identity": {
         "org": "acme",
         "namespace": "team",
@@ -1681,7 +1681,6 @@
         "outcomes": [
           {
             "label_checked": true,
-            "label_unchecked_reason": "x",
             "input_namespaces": [
               "x"
             ],
@@ -6082,7 +6081,7 @@
     },
     {
       "op": "memory.bulk_set",
-      "contract": 1,
+      "contract": 2,
       "identity": {
         "org": "acme",
         "namespace": "team",
@@ -6444,7 +6443,6 @@
         "written": [
           {
             "label_checked": true,
-            "label_unchecked_reason": "x",
             "input_namespaces": [
               "x"
             ],
@@ -6539,7 +6537,7 @@
     },
     {
       "op": "memory.set",
-      "contract": 1,
+      "contract": 2,
       "identity": {
         "org": "acme",
         "namespace": "team",
@@ -6948,7 +6946,6 @@
       "response": {
         "audience": "x",
         "label_checked": true,
-        "label_unchecked_reason": "x",
         "input_namespaces": [
           "x"
         ],
@@ -8500,7 +8497,7 @@
     },
     {
       "op": "working_memory.set",
-      "contract": 1,
+      "contract": 2,
       "identity": {
         "org": "acme",
         "namespace": "team",
@@ -8548,7 +8545,6 @@
       ],
       "response": {
         "label_checked": true,
-        "label_unchecked_reason": "x",
         "input_namespaces": [
           "x"
         ],
