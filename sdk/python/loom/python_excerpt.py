@@ -437,6 +437,19 @@ def _named_value(node: ast.expr, query: _Question) -> bool:
     )
 
 
+def _named_lines(method: _Method, query: _Question) -> Iterator[int]:
+    # A field inside a lambda is visible evidence even though the outer
+    # function does not necessarily execute the lambda's calls.
+    if not (query.attributes or query.literal_labels):
+        return
+    visible = set(method.signature + method.body)
+    for node in ast.walk(method.fn):
+        if isinstance(node, ast.expr) and _named_value(node, query):
+            for number in range(node.lineno, (node.end_lineno or node.lineno) + 1):
+                if number in visible:
+                    yield number
+
+
 def _identified(method: _Method, query: _Question) -> bool:
     return (
         method.qualified
@@ -446,14 +459,7 @@ def _identified(method: _Method, query: _Question) -> bool:
             query.specific and query.specific.intersection(re.findall(rf"\b{_NAME}\b", method.text))
         )
         or _mentioned(method, query)
-        or (
-            bool(query.attributes or query.literal_labels)
-            and any(
-                _named_value(node, query)
-                for node in _nodes(method.fn)
-                if isinstance(node, ast.expr)
-            )
-        )
+        or any(_named_lines(method, query))
     )
 
 
@@ -649,9 +655,6 @@ def _focus(method: _Method, width: int, query: _Question, shown: dict[_Method, i
             ranges.append((node.lineno, node.end_lineno))
             if isinstance(node, ast.If) and node.orelse:
                 ranges.append((node.lineno, node.body[-1].end_lineno or node.lineno))
-        if isinstance(node, ast.expr) and _named_value(node, query):
-            keep.add(node.lineno)
-            keep.add(node.end_lineno or node.lineno)
     if not hits:
         return window
     terms = {n: _tokens(method.file.lines[n]) & query.words for n in window}
@@ -675,6 +678,7 @@ def _focus(method: _Method, width: int, query: _Question, shown: dict[_Method, i
     for helper in shown:
         if _calls_method(method, helper):
             keep.update(c.lineno for c in method.calls[helper.owner, helper.fn.name])
+    keep.update(_named_lines(method, query))
     exact = query.specific | query.explicit
     keep.update(
         n for n in window if exact.intersection(re.findall(rf"\b{_NAME}\b", method.file.lines[n]))

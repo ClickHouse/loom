@@ -810,6 +810,16 @@ def test_compact_repetition_cannot_displace_a_stronger_match() -> None:
             1,
         ),
         ("Read width twice then check width with verify()", "    verify()", 1),
+        (
+            "Read left width and right width in parse() for row.limit",
+            "    sorted(rows, key=lambda row: row.limit)",
+            1,
+        ),
+        (
+            "Read left width and right width in parse() for X-Id",
+            '    sorted(rows, key=lambda row: row["x-id"])',
+            1,
+        ),
     ],
 )
 def test_compact_retains_hits_labels_and_named_calls(question: str, line: str, hit: int) -> None:
@@ -846,7 +856,13 @@ def test_compact_keeps_short_protocols_on_a_named_type() -> None:
 
 @pytest.mark.parametrize(
     ("name", "field"),
-    [("USER_NAME", "USER_NAME"), ("config.limit", "config.limit"), ("X-Id", 'headers["x-id"]')],
+    [
+        ("USER_NAME", "USER_NAME"),
+        ("config.limit", "config.limit"),
+        ("X-Id", 'headers["x-id"]'),
+        ("row.limit", "sorted(rows, key=lambda row: row.limit)"),
+        ("X-Id", 'sorted(rows, key=lambda row: row["x-id"])'),
+    ],
 )
 def test_compact_keeps_the_only_mention_of_a_named_field(name: str, field: str) -> None:
     source = (
