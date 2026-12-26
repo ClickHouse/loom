@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 
+from server.core import instances
 from tests.integration import _in_process
 from tests.integration import _source_media as m
 from tests.integration._resources import unique_org
@@ -27,7 +28,6 @@ pytestmark = pytest.mark.usefixtures("ch_target_required")
 async def test_transcribing_waits_for_every_replica(
     ch_client: Any, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from server.auth import machines
     from server.knowledge.app import ingest_jobs
     from server.knowledge.domain import media
 
@@ -41,7 +41,7 @@ async def test_transcribing_waits_for_every_replica(
         return migration != media.SOURCE_MEDIA_MIGRATION
 
     async with _in_process.served(monkeypatch) as client:
-        monkeypatch.setattr(machines, "fleet_state", lagging)
+        monkeypatch.setattr(instances, "fleet_state", lagging)
         m.fleet(monkeypatch, transcribes=False)
         config = {"provider": "zoom", "ids": [m.MEETING], "transcripts": "cloud"}
         sent = {

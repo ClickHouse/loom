@@ -360,6 +360,7 @@ OpName = Literal[
     "knowledge.source.worker_resources",
     "knowledge.source.worker_unlink",
     "knowledge.suites.add_draft",
+    "knowledge.suites.decision_sample",
     "knowledge.suites.dismiss_drafts",
     "knowledge.suites.get",
     "knowledge.suites.list",
@@ -981,6 +982,7 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.source.worker_resources",
     "knowledge.source.worker_unlink",
     "knowledge.suites.add_draft",
+    "knowledge.suites.decision_sample",
     "knowledge.suites.dismiss_drafts",
     "knowledge.suites.get",
     "knowledge.suites.list",
@@ -4955,6 +4957,18 @@ OPS: dict[str, OpSpec] = {
         "writer",
         "experimental",
         400,
+        True,
+        False,
+    ),
+    "knowledge.suites.decision_sample": OpSpec(
+        "knowledge.suites.decision_sample",
+        "KnowledgeSuitesDecisionSampleInput",
+        "KnowledgeSuitesDecisionSampleBody",
+        "KnowledgeSuitesDecisionSampleOutput",
+        False,
+        "admin",
+        "experimental",
+        5000,
         True,
         False,
     ),
@@ -32436,6 +32450,76 @@ class KnowledgeSuitesAddDraftOutput(TypedDict, total=False):
     case_id: Required[str]
 
 
+class KnowledgeSuitesDecisionSampleInput(TypedDict, total=False):
+    "Draw, read or close a namespace's measurement task of mined decisions."
+
+    org: Required[str]
+    namespace: Required[str]
+    action: Required[Literal["draw", "get", "close"]]
+    task_id: NotRequired[str]
+    rule: NotRequired[Optional["SampleRuleIn"]]
+    include_items: NotRequired[bool]
+    limit: NotRequired[int]
+    cursor: NotRequired[str]
+
+
+class SampleRuleIn(TypedDict, total=False):
+    origins: NotRequired[list[Literal["meeting", "chat", "email", "issue", "document"]]]
+    precision_per_origin: NotRequired[int]
+    documents_per_origin: NotRequired[int]
+    linked: NotRequired[bool]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
+    sources: NotRequired[list[str]]
+    seed: NotRequired[Optional[int]]
+
+
+class KnowledgeSuitesDecisionSampleBody(TypedDict, total=False):
+    "Draw, read or close a namespace's measurement task of mined decisions."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    action: Required[Literal["draw", "get", "close"]]
+    task_id: NotRequired[str]
+    rule: NotRequired[Optional["SampleRuleIn"]]
+    include_items: NotRequired[bool]
+    limit: NotRequired[int]
+    cursor: NotRequired[str]
+
+
+class KnowledgeSuitesDecisionSampleOutput(TypedDict, total=False):
+    task_id: NotRequired[str]
+    state: Required[Literal["open", "closed", "none"]]
+    rule: NotRequired[Optional["SampleRuleIn"]]
+    rule_text: NotRequired[str]
+    drawn_at: NotRequired[Optional[str]]
+    origins: NotRequired[dict[str, "OriginProgress"]]
+    items: NotRequired[list["SampledItemOut"]]
+    hidden_items: NotRequired[int]
+    next_cursor: NotRequired[str]
+
+
+class OriginProgress(TypedDict, total=False):
+    precision_drawn: NotRequired[int]
+    documents_drawn: NotRequired[int]
+    linked_drawn: NotRequired[int]
+    left: NotRequired[int]
+    short: NotRequired[int]
+
+
+class SampledItemOut(TypedDict, total=False):
+    item_id: Required[str]
+    item_kind: Required[Literal["precision", "labelling"]]
+    origin: Required[Literal["meeting", "chat", "email", "issue", "document"]]
+    namespace: Required[str]
+    access: Required[Literal["namespace", "per_item"]]
+    source_uri: Required[str]
+    revision: Required[int]
+    set_id: Required[str]
+    memory_id: NotRequired[str]
+    memory_key: NotRequired[str]
+
+
 class KnowledgeSuitesDismissDraftsInput(TypedDict, total=False):
     "Dismiss pending drafts of one suite. A dismissed draft cannot be restored, and"
 
@@ -33110,6 +33194,7 @@ class ScopeWarning(TypedDict, total=False):
             "one_cluster",
             "default_not_built",
             "index_rows_expire",
+            "kept_by_upgrade",
         ]
     ]
     text: Required[str]
@@ -33159,6 +33244,7 @@ class DryRunWarning(TypedDict, total=False):
             "one_cluster",
             "default_not_built",
             "index_rows_expire",
+            "kept_by_upgrade",
         ]
     ]
     setting: NotRequired[Optional[str]]
@@ -45229,6 +45315,7 @@ class ProcedureEvolveOutput(TypedDict, total=False):
     strikes: NotRequired[int]
     quarantined: NotRequired[bool]
     retention: NotRequired[dict[str, float]]
+    source_class: NotRequired[str]
 
 
 class ProcedureForkInput(TypedDict, total=False):
@@ -45272,6 +45359,7 @@ class ProcedureForkOutput(TypedDict, total=False):
     name: Required[str]
     steps: NotRequired[list[str]]
     forked_from: NotRequired[dict[str, Any]]
+    source_class: NotRequired[str]
 
 
 class ProcedureListInput(TypedDict, total=False):
@@ -45319,6 +45407,7 @@ class ProcedureSummary(TypedDict, total=False):
     tags: Required[list[str]]
     memory_key: Required[str]
     created_at: Required[str]  # date-time as ISO-8601 text
+    source_class: NotRequired[str]
 
 
 class ProcedureLocateInput(TypedDict, total=False):
@@ -45378,6 +45467,7 @@ class ProcedureLocateOutput(TypedDict, total=False):
     rendered: NotRequired[str]
     run_stats: NotRequired[dict[str, int]]
     for_agent: NotRequired[dict[str, int]]
+    source_class: NotRequired[str]
 
 
 class ProcedureMatchInput(TypedDict, total=False):
@@ -45459,6 +45549,7 @@ class ProcedureMatch(TypedDict, total=False):
     for_agent: NotRequired[dict[str, int]]
     run_stats_by_agent: NotRequired[dict[str, dict[str, int]]]
     actor: NotRequired[str]
+    source_class: NotRequired[str]
 
 
 class ProcedureRecordRunInput(TypedDict, total=False):
@@ -45536,6 +45627,7 @@ class ProcedureReviseOutput(TypedDict, total=False):
     digest: Required[str]
     steps: NotRequired[list[str]]
     outcome: NotRequired[Literal["opened", "superseded", "withdrawn"]]
+    source_class: NotRequired[str]
 
 
 class ProfileActivityInput(TypedDict, total=False):

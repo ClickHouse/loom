@@ -25,13 +25,13 @@ from itertools import batched
 from typing import Any, Final, Literal
 
 from server.auth.context import current_auth
-from server.auth.machines import fleet_at_cached
 from server.code.domain import pr_links
 from server.code.domain.index.repos import repo_for_namespace
 from server.code.domain.pr_lexemes import BODY_EXCERPT_CHARS
 from server.code.store.index.pr_history import PrVersion
 from server.core.ch import plain_reads, query_step_tag
 from server.core.hashing import sha256_text
+from server.core.instances import fleet_at_cached
 from server.identity.app.namespace_ontology import load_relations
 from server.knowledge.app import item_links_read, item_links_write
 from server.knowledge.domain.item_links import LINK_STORE_MIGRATION, Authority, ItemRef

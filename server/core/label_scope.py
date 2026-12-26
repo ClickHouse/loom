@@ -1831,6 +1831,11 @@ _ANSWER_FEEDBACK = (
     "keys of the namespaces it read, and each labeler's own note; never served as content, "
     "and a namespace erasure deletes every row that names the namespace"
 )
+_DECISION_SAMPLE = (
+    "a namespace admin's decision sample: its rule, and items named by address, revision "
+    "and memory key, no text; a reply lists an item only when the reader's label condition "
+    "admits its document or the reader's access list admits its copy at its exact address"
+)
 
 UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
     {
@@ -2087,5 +2092,6 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
         "loom.label_removals": _LABEL_STATE,
         "loom.run_reads": _RUN_READS,
         "loom.answer_feedback": _ANSWER_FEEDBACK,
+        "loom.decision_strata": _DECISION_SAMPLE,
     }
 )

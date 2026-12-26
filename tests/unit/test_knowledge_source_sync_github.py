@@ -1063,7 +1063,7 @@ def test_the_turn_that_lists_every_repository_whole_records_an_ignored_label_s_i
     async def insert(found: list[dict[str, Any]]) -> None:
         rows.extend(found)
 
-    monkeypatch.setattr(source_unread.machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(source_unread.instances, "fleet_at_cached", fleet_at_cached)
     monkeypatch.setattr(source_unread.store, "insert", insert)
     world.sources = [
         dataclasses.replace(world.sources[0], items=[_item(API, ignore_labels=["wontfix"])])

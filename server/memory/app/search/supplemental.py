@@ -42,7 +42,11 @@ async def _supplemental_leg(
         *[
             vector_search(
                 replace(
-                    _search_query_for(ctx, ns), query_vec=sub_vec, top_k=top_k, query_text=sub_q
+                    _search_query_for(ctx, ns),
+                    query_vec=sub_vec,
+                    top_k=top_k,
+                    query_text=sub_q,
+                    reports_vector_leg=False,
                 )
             )
             for ns in ctx.namespaces

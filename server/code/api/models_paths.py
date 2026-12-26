@@ -113,6 +113,6 @@ class CodePathsStatusOutput(BaseModel):
     # snapshot recorded them; {} while no delta applies, as for `stage_stamps`.
     language_stamps: dict[str, str] = Field(default_factory=dict)
     # The row-shaping settings the entry's rows were built with (a header's `settings`),
-    # as its last complete snapshot recorded them; {} when none are. A delta applies only
-    # at these and at the stamps above.
+    # as its last complete snapshot recorded them; {} while no delta applies, as for
+    # `stage_stamps`. A delta applies only at these and at the stamps above.
     settings: dict[str, str] = Field(default_factory=dict)

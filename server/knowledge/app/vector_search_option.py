@@ -17,7 +17,9 @@ default too. Every refusal comes before any write, and a dry run meets the same 
   loaded bytes of every graph a search may load (`budget.weigh`). At budget 0 every
   graph and router is refused. A build that would wait for a build slot is no refusal:
   it waits `queued`;
-- 503 `rollout_incomplete` until every server reads the method slots, for a write.
+- 503 `rollout_incomplete` until every server reads the method slots, for a write, and
+  for one that queues a graph until every server runs its index's migration
+  (`IndexSpec.migration`): a memory graph holds key rows.
 
 `methods.plan` reads the scope's state now and `methods.switch` writes it: a reset
 first for a graph of the documents class's whole-namespace scope, a `queued` build row
@@ -25,7 +27,8 @@ naming the method and the one reads use until it is built, then the `method` row
 Setting the configured method again writes nothing, except on a failed build, which is
 queued again. A dry run (`reference.dry_run`) states the change's parts, memory,
 storage, build, rebuild and cold-load times, dead-row rebuild cadence, search time and
-budget shares, with a warning for each figure worth reading first. A cleared override
+budget shares, with a warning for each figure worth reading first; a memory graph's
+figures are those of the rows its build copies. A cleared override
 whose class default is a graph or clusters costs the class's scan, and says so: no
 build reads it yet.
 
@@ -46,7 +49,10 @@ loaded is in phase `warming`; a host name is deployment data, so only a platform
 reads it, and anyone else the replica's place in host-name order. A graph or clusters
 that follow the class default are no build's, and say so: the class's scan serving,
 phase `queued`, reason `default_not_built`, and no build time, verification, recall or
-clusters. The class also carries its coded copy (`vector_copy`).
+clusters. A whole-namespace scope the upgrade kept on its scan (source `upgrade`,
+`vector_index_upgrade`) that holds the graph minimum's chunks warns `kept_by_upgrade`
+while its class default is a graph or clusters. The class also carries its coded copy
+(`vector_copy`).
 
 A namespace admin's status carries the org's use of the memory budget (`org_budget`)
 and each scope's refusals. A viewer's (`rules.redact`) holds the sizes of the documents
@@ -89,6 +95,7 @@ from server.knowledge.api.models_vector_search import (
     OrgBudget,
     ReplicaWarmth,
     ScopeStatus,
+    ScopeWarning,
     VectorCopyStatus,
     VectorIvfStatus,
     VectorSearchSetInput,
@@ -105,6 +112,7 @@ from server.knowledge.domain import vector_search_option as rules
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_centroids
 from server.knowledge.store import vector_index as repo
+from server.memory.app import vector_index_build as memory_vector_index_build
 from server.memory.app.provenance import writer_actor
 from server.memory.domain import vector_index as memory_index
 from server.memory.domain.vector_index import INDEX_SPECS, state_spec
@@ -539,8 +547,23 @@ async def _scope(
         source=state.source,
         detail=detail,
         refused=refused,
+        warnings=_kept(state, docs),
         **fields,
     )
+
+
+def _kept(state: methods.MethodState, docs: _Documents | None) -> list[ScopeWarning]:
+    """The `kept_by_upgrade` warning of the documents whole-namespace scope (`docs`
+    given) that the upgrade kept on its scan although it holds the graph minimum's
+    chunks and its class default is a graph or clusters; none otherwise. A set of the
+    class default, or of any method, replaces the upgrade's row, and the warning leaves."""
+    default = methods.class_default(state.cls)
+    if docs is None or state.source != "upgrade" or default not in _INDEXED:
+        return []
+    if docs.rows < settings.knowledge_vector_index_min_chunks:
+        return []
+    text = rules.detail(rules.KEPT_BY_UPGRADE, configured=state.configured, default=default)
+    return [ScopeWarning(code=rules.KEPT_BY_UPGRADE, text=text)]
 
 
 def _exact_tables(cls: VectorClass, default: Method) -> list[str]:
@@ -733,16 +756,21 @@ async def _dry_run(
     """What `change` costs. The documents class (`docs`, its rows) also reads, for a
     graph, its rows written in the last 7 days, its own graph's parts when the graph is
     built again in their place, and the graph table's TTL merge grace when its rows
-    expire; a class that serves no graph or clusters here reads none, as its scan costs
-    nothing more. A cleared override whose class default is a graph or clusters costs
-    the class's scan: no build reads the word `default` as either yet
-    (`reference.unbuilt_default`)."""
+    expire. A memory graph is priced by the rows its build copies, a value row of each
+    head and a key row of each key vector of the build's width
+    (`vector_index_build.graph_rows`); a class that serves no graph or clusters here
+    reads none, as its scan costs nothing more. A cleared override whose class default
+    is a graph or clusters costs the class's scan: no build reads the word `default` as
+    either yet (`reference.unbuilt_default`)."""
     cls, method = change.cls, change.method
     unbuilt = change.value == vi.DEFAULT and method in _INDEXED
     if unbuilt:
         method = methods.class_scan(cls)
     dims = docs.dims if docs is not None else get_embedder().dim
+    rows = docs.rows if docs is not None else 0
     written = own_parts = table_parts = grace_s = 0
+    if method == vi.HNSW and cls == "memory":
+        rows = await memory_vector_index_build.graph_rows(org, namespace)
     if method == vi.HNSW and (graph := _graph_table(cls)):
         table_parts = await budget.parts_used(graph.removeprefix("loom."))
         if docs is not None:
@@ -757,7 +785,7 @@ async def _dry_run(
     scope = reference.Scope(
         cls=cls,
         scope=change.scope,
-        rows=docs.rows if docs is not None else 0,
+        rows=rows,
         written_7d=written,
         dim=dims,
         quantization=vector_index_ddl.quantization(dims),
@@ -855,7 +883,12 @@ async def handle_vector_search_set(input: VectorSearchSetInput) -> VectorSearchS
         raise refused
     changed = False
     if not input.dry_run:
-        await machines.require_fleet(get_client(), methods.METHOD_SLOTS_MIGRATION)
+        # A set that queues a build waits for the index's migration too, as the build
+        # does: a memory graph holds key rows, which a process below it does not write.
+        needed = methods.METHOD_SLOTS_MIGRATION
+        if _asks_index(change):
+            needed = max(needed, spec.migration)
+        await machines.require_fleet(get_client(), needed)
         actor = writer_actor() or "-"
         changed = await methods.switch(org, namespace, change, spec=spec, actor=actor)
         if changed:

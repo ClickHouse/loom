@@ -51,8 +51,8 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
 
-from server.auth import audience_label, machines, reach
-from server.core import governance_journal, leases
+from server.auth import audience_label, reach
+from server.core import governance_journal, instances, leases
 from server.core.background import detached_task, register_deferred_task
 from server.core.ch import query_step_tag, query_tag, sequential_reads
 from server.core.datetimes import utc_now
@@ -671,7 +671,7 @@ async def refresh_index(
     another refresh holds the lease past `wait_s`. A read, an embed or a write that fails
     raises, keeping the lines written so far."""
     with query_tag(ROUTE), customer.for_org(org, namespace=namespace):
-        if not await machines.fleet_at_cached(catalog_store.INDEX_MIGRATION):
+        if not await instances.fleet_at_cached(catalog_store.INDEX_MIGRATION):
             return False
         try:
             async with leases.cluster_lease(

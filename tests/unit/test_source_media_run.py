@@ -16,8 +16,8 @@ from typing import Any, cast
 
 import pytest
 
-from server.auth import machines
 from server.clients._vendor import CredentialRefused, TooLarge, Unreachable
+from server.core import instances
 from server.knowledge.app import extractors, ingest_run, media_sources
 from server.knowledge.app import media as app_media
 from server.knowledge.domain import media
@@ -68,7 +68,7 @@ def source(
     monkeypatch: pytest.MonkeyPatch,
 ) -> Source:
     s = Source()
-    gated = machines.fleet_state
+    gated = instances.fleet_state
 
     async def fleet_state(ch: Any, migration: int) -> bool | None:
         return True if migration == media.SOURCE_MEDIA_MIGRATION else await gated(ch, migration)
@@ -82,7 +82,7 @@ def source(
         s.written.append(await stored())
         return s.write()
 
-    monkeypatch.setattr(machines, "fleet_state", fleet_state)
+    monkeypatch.setattr(instances, "fleet_state", fleet_state)
     monkeypatch.setattr(media_sources, "opened", opened)
     monkeypatch.setattr(media_sources, "write_job", write_job)
     return s

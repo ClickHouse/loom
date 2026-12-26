@@ -52,8 +52,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, cast
 
-from server.auth import machines
-from server.core import governance_journal
+from server.core import governance_journal, instances
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError
@@ -83,10 +82,10 @@ async def vectors_dropped() -> bool:
     """Whether a chunk of a namespace that drops its vector (`vector_copy.drops_vector`)
     is stored without it: every live replica of every deployment runs
     `VECTORS_IN_COPY_MIGRATION`, so none reads the chunks' vectors. The answer is kept
-    `machines.FLEET_CACHE_S`, so writes read the fleet once a period, and a replica of an
+    `instances.FLEET_CACHE_S`, so writes read the fleet once a period, and a replica of an
     older build that comes back closes it again; a fleet that cannot be read is closed,
     which only stores bytes."""
-    return await machines.fleet_at_cached(vector_copy.VECTORS_IN_COPY_MIGRATION)
+    return await instances.fleet_at_cached(vector_copy.VECTORS_IN_COPY_MIGRATION)
 
 
 @asynccontextmanager
