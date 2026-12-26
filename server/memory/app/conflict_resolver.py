@@ -523,22 +523,22 @@ def _check_values(row: Any, head: Any, action: str, confidence: float) -> tuple[
     from server.memory.domain.conflicts import (
         compatible_bounds,
         current_claims,
-        different_locations,
         different_restored_values,
         explicit_replacement,
         first_statement,
         opposing_decisions,
         opposite_signs,
+        separate_facts_reason,
         updates_value,
     )
 
     left = plain_claim(memory_repo.stored_value_text(row))
     right = plain_claim(memory_repo.stored_value_text(head))
     linked = str(head.memory_id) in row.conflict_with or str(row.memory_id) in head.conflict_with
-    if different_locations(left, right):
+    if reason := separate_facts_reason(left, right):
         if action == cr.CLEAR and linked:
             return cr.CLEAR, ""
-        return cr.NOTHING, "different_locations"
+        return cr.NOTHING, reason
     bounds = compatible_bounds(left, right)
     if bounds and action != cr.CLEAR:
         return cr.NOTHING, "compatible_bounds"
@@ -551,8 +551,6 @@ def _check_values(row: Any, head: Any, action: str, confidence: float) -> tuple[
     if action != cr.CLEAR:
         if a == b and left != right:
             return cr.NOTHING, "same_current_value"
-        if cr.different_measures(left, right):
-            return cr.NOTHING, "different_measures"
         return action, ""
     changed = (a, b) != (left, right)
     if not linked and not changed:

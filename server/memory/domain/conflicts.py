@@ -15,6 +15,7 @@ from decimal import Decimal
 from typing import Any
 
 from server.core.datetimes import to_naive_utc
+from server.memory.domain.conflict_resolution import different_measures
 from server.memory.domain.excerpt import readable_json
 from server.memory.domain.memory_types import JUDGED_ALONE_TYPES
 from server.memory.domain.merge_guard import negations
@@ -608,7 +609,7 @@ def opposite_signs(a: str, b: str) -> bool:
 
 _BOUND_WORD = re.compile(r"\b(?:minimum|maximum)\b", re.I)
 _BOUND = re.compile(
-    r"(?:the )?(?P<bound>minimum|maximum) (?P<property>[\w-]+(?: [\w-]+){0,10}) is "
+    r"(?:the )?(?P<bound>minimum|maximum) (?P<property>[\w-]+(?: [\w-]+){0,10}) is (?:now )?"
     r"(?P<number>[+−-]?[0-9]{1,18}(?:\.[0-9]{1,12})?) (?P<unit>[a-z]+(?: per [\w-]+)?|°[cf]|%)\.?",
     re.I,
 )
@@ -644,24 +645,41 @@ _LOCATION_SIGN = re.compile(rf"(\bat\s+{_LOCATION}\s+|{_LOCATION_FIELD.pattern})
 _READING = re.compile(rf"{_VALUE_PREFIX}[-−]?[$€£]?\d", re.I)
 
 
-def different_locations(a: str, b: str) -> bool:
-    """The same reading at two locations distinguished by a sign.
-    A statement about a location itself can still be a dispute."""
-    a, b = plain_claim(a), plain_claim(b)
-    if not (_MINUS.search(a) or _MINUS.search(b)):
-        return False
-    # A change at one site can end at the value observed at another.
-    left, right = current_claims(a, b)
-    left, right = left.replace("−", "-"), right.replace("−", "-")
-    if not (_LOCATION_SIGN.search(left) or _LOCATION_SIGN.search(right)):
-        return False
-    return (
-        left != right
-        and first_statement(left) == left
-        and first_statement(right) == right
-        and _READING.search(_LOCATION_FIELD.sub(" ", left)) is not None
-        and _LOCATION_SIGN.sub(r"\1", left) == _LOCATION_SIGN.sub(r"\1", right)
-    )
+_PLACE_NUMBER = re.compile(
+    rf'(?:\bat\s+(?P<at>{_LOCATION})\s+|\b(?P<field>{_LOCATION})"?\s*{_FIELD})'
+    r"(?P<number>[+−-]?[0-9]{1,18}(?:\.[0-9]{1,12})?)(?!\w|\.\d)",
+    re.I,
+)
+
+
+def _locations(text: str) -> dict[str, set[Decimal]]:
+    """A coordinate can itself be the disputed value. Treat it as a site only
+    alongside another reading in the same statement."""
+    if first_statement(text) != text or not _READING.search(_LOCATION_FIELD.sub(" ", text)):
+        return {}
+    sites: dict[str, set[Decimal]] = {}
+    for match in _PLACE_NUMBER.finditer(text):
+        field = (match["at"] or match["field"]).lower()
+        sites.setdefault(field, set()).add(Decimal(match["number"].replace("−", "-")))
+    return sites
+
+
+_CONTEXT = re.compile(rf"\b(?:{_LOCATION}|count|number|quantity)\b", re.I)
+
+
+def separate_facts_reason(a: str, b: str) -> str:
+    """Readings of different properties or at distinct sites can coexist.
+    Use the current statements even when one quotes a previous reading."""
+    if not (_CONTEXT.search(a) or _CONTEXT.search(b)):
+        return ""
+    left, right = current_claims(plain_claim(a), plain_claim(b))
+    if different_measures(left, right):
+        return "different_measures"
+    if _PLACE_NUMBER.search(left) and _PLACE_NUMBER.search(right):
+        old, new = _locations(left), _locations(right)
+        if any(old[k].isdisjoint(new[k]) for k in old.keys() & new.keys()):
+            return "different_locations"
+    return ""
 
 
 _READING_SIGN = re.compile(rf"({_VALUE_PREFIX})[-−](?=[$€£]?\d)", re.I)
@@ -678,9 +696,9 @@ def different_readings(a: str, b: str) -> bool:
     """A minus alone can change a reading only on the same scale and subject."""
     if compatible_bounds(a, b) is not None or not values_differ(a, b) or restates_current(a, b):
         return False
+    if separate_facts_reason(a, b):
+        return False
     if _MINUS.search(a) or _MINUS.search(b):
-        if different_locations(a, b):
-            return False
         left, right = current_claims(a, b)
         if opposite_signs(left, right):
             # A minus in structured data can distinguish two record identifiers.
@@ -994,7 +1012,7 @@ def updates_value(old: str, new: str, *, old_key: str, new_key: str) -> bool:
         and object_substitution(old, new) is not None
         and not _keys_name_their_values(old, new, old_key, new_key)
         and not restates_current(old, new)
-        and not different_locations(old, new)
+        and not separate_facts_reason(old, new)
         and compatible_bounds(old, new) is None
     )
 
