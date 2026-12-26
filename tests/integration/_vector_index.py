@@ -6,7 +6,8 @@ authority); and the build's turns for that one namespace, run in the test's proc
 against the test's stores. Each is called inside `tests.integration._in_process`, which
 connects the client and closes the Postgres pool. `build_until_ready` runs the build's
 turns until the index is `ready`, `build_until` until the state is as a test needs it.
-`audit_due` makes the ready index's hourly audit due at its next turn. `ivf_until_ready`
+`audit_due` makes the ready index's hourly audit due at its next turn, and `restarted`
+makes its graphs read as every replica reads them after a restart. `ivf_until_ready`
 runs the `ivf` build's turns for a namespace until it is `ready`: as one cluster below
 the scan threshold, past it once its clusters pass their recall check. `ivf_turn` runs
 one more, and `fills_aged` makes the build's last fill batch two hours old, so an
@@ -229,3 +230,20 @@ async def delete_user_copies(org: str, user_id: str) -> int:
         for model in models:
             deleted += await steps_memory.delete_chunk_ivf(org, namespace, model, scope)
     return deleted
+
+
+async def restarted(org: str, namespace: str) -> None:
+    """Write the namespace's ready row again with each replica's warm-up older than any
+    replica's start, as the row reads once every replica restarted: a search scans the
+    namespace as `cold` until a build pass warms its graphs again."""
+    state = await index_state.build_state(DOCUMENT_INDEX, org, namespace)
+    assert state.build == vi.READY and state.detail.get(vi.WARM), state.detail
+    before = {replica: {**entry, "at": 0} for replica, entry in state.detail[vi.WARM].items()}
+    await index_state.write_build(
+        DOCUMENT_INDEX,
+        org,
+        namespace,
+        vi.READY,
+        detail=json.dumps({**state.detail, vi.WARM: before}),
+        actor="test",
+    )

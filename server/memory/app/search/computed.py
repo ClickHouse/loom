@@ -14,7 +14,7 @@ from server.core.errors import VectorInputTooLargeError
 from server.embedding.bound import bounded_embed
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app import identity as identity_app
-from server.memory.app.search import date_window
+from server.memory.app.search import date_window, type_check
 from server.memory.app.search.budget import SearchBudget
 from server.memory.app.search.context import SearchContext
 from server.memory.app.search.evidence import (
@@ -83,10 +83,14 @@ async def _predicate_verbs(ctx: SearchContext, predicate: str | None) -> list[st
 
 
 def _computes(input: MemorySearchInput) -> bool:
-    """False under `reviewed_only` or a date window: a computed row is no memory row, and
-    one placed in the window would hold a checked row's place until the last guard
-    dropped it."""
-    return not getattr(input, "reviewed_only", False) and not date_window.asked(input)
+    """False under `reviewed_only`, a date window or an entity type: a computed row is no
+    memory row, and one placed in the window would hold a checked row's place until the
+    last guard dropped it."""
+    return (
+        not getattr(input, "reviewed_only", False)
+        and not date_window.asked(input)
+        and not type_check.asked(input)
+    )
 
 
 def aggregate_refused(input: MemorySearchInput) -> bool:

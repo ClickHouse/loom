@@ -39,7 +39,7 @@ Confirm a held partition of a live source's entity catalogue.
 
 Run approved live operations and get current rows from a namespace's live sources.
 
-`POST /v1/live.query` · MCP `loom_query` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
+`POST /v1/live.query` · MCP `loom_query` · role `viewer` · read · contract 1 (stable)
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

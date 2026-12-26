@@ -6,8 +6,10 @@ answer, title, label or name can write a broadcast, group or user mention or a l
 link is only an `ir.Link`, its URL with `|`, `<` and `>` percent-encoded. Every post sets
 `parse: none` and `link_names: false`, so the platform adds no link or mention of its
 own either. Buttons go in an actions block, each with an action id under the `loom_`
-prefix the event reader maps back to the neutral action. A block of a section takes the
-section's id and its number in the document.
+prefix the event reader maps back to the neutral action, its name in words as its
+accessibility label and its confirmation as the platform's confirm dialog. An image is
+an image block naming the uploaded file. A block of a section takes the section's id and
+its number in the document. A dialog is a modal view (`view`).
 
 The splitter keeps each block and message within `LIMITS`; a block still over the
 platform's limit is cut and counted as omitted, a guard that never fires for a split
@@ -31,10 +33,24 @@ LIMITS: Final = Limits(
     table_chars_per_message=10000,
     tables_per_message=1,
 )
-# A button's action id is the neutral action under this prefix.
+# A button's action id is the neutral action under this prefix, and a dialog's callback
+# id its entry.
 ACTION_PREFIX: Final = "loom_"
 TEXT_MAX: Final = 3000  # a section's text, a context element's, a table cell's
 FALLBACK_MAX: Final = 39_000
+# The platform's limits on a button's accessibility label, a confirm dialog's title, text
+# and buttons, and an image's title and alt text.
+LABEL_MAX: Final = 75
+CONFIRM_TITLE_MAX: Final = 100
+CONFIRM_TEXT_MAX: Final = 300
+CONFIRM_BUTTON_MAX: Final = 30
+IMAGE_TITLE_MAX: Final = 2000
+ALT_MAX: Final = 2000
+# A modal's title and submit words, an option's text, and the longest note an input
+# takes.
+VIEW_TITLE_MAX: Final = 24
+OPTION_MAX: Final = 75
+NOTE_MAX: Final = 3000
 # Every post and update: no previews, and no link or mention the platform would add.
 POST_OPTIONS: Final = {
     "unfurl_links": False,
@@ -135,13 +151,24 @@ def _plain(text: str) -> dict[str, Any]:
 
 
 def _button(b: ir.Button) -> dict[str, Any]:
-    button = {
+    button: dict[str, Any] = {
         "type": "button",
         "action_id": ACTION_PREFIX + b.action,
         "value": b.value,
         "text": _plain(b.text),
     }
-    return button | ({"style": b.style} if b.style else {})
+    if b.style:
+        button["style"] = b.style
+    if b.label:
+        button["accessibility_label"] = b.label[:LABEL_MAX]
+    if (asked := b.confirm) is not None:
+        button["confirm"] = {
+            "title": _plain(asked.title[:CONFIRM_TITLE_MAX]),
+            "text": _plain(asked.text[:CONFIRM_TEXT_MAX]),
+            "confirm": _plain(asked.ok[:CONFIRM_BUTTON_MAX]),
+            "deny": _plain(asked.cancel[:CONFIRM_BUTTON_MAX]),
+        } | ({"style": "danger"} if b.style == "danger" else {})
+    return button
 
 
 class _Blocks:
@@ -167,6 +194,13 @@ class _Blocks:
             case ir.Actions(buttons):
                 if buttons:
                     yield {"type": "actions", "elements": [_button(b) for b in buttons]}
+            case ir.Image(file, alt, title):
+                yield {
+                    "type": "image",
+                    "slack_file": {"id": file},
+                    "alt_text": alt[:ALT_MAX],
+                    "title": _plain(title[:IMAGE_TITLE_MAX]),
+                }
             case ir.Table(header, rows):
                 width = max(len(r) for r in (header, *rows))
                 table = [[*r, *[""] * (width - len(r))] for r in (header, *rows)]
@@ -190,10 +224,55 @@ class _Blocks:
 
 def render(doc: ir.Document) -> ir.Payload:
     """The payload of `doc`, minus where it goes: its blocks, and the escaped plain text
-    of the whole document as the fallback. A block with no text adds none."""
+    of the whole document as the fallback. A block with no text adds none. A Home
+    document is a view of type `home`, which takes neither the fallback nor the post
+    options."""
     built = _Blocks()
     for block in doc.nodes:
         built.add(block)
     fallback, cut = _cut(escape(ir.plain(doc)), FALLBACK_MAX)
+    if doc.place == "home":
+        return ir.Payload({"type": "home", "blocks": built.out}, fallback, built.omitted)
     body = {"blocks": built.out, "text": fallback, **POST_OPTIONS}
     return ir.Payload(body, fallback, built.omitted + cut)
+
+
+def view(dialog: ir.Dialog) -> dict[str, Any]:
+    """The modal of an inventory dialog, its callback id the entry under the `loom_`
+    prefix: its context lines, then the choice of one option or none, then the note,
+    which takes at most the dialog's `note_chars` up to the input's `NOTE_MAX` and shows
+    only when that is above 0."""
+    built = _Blocks()
+    for block in dialog.blocks:
+        built.add(block)
+    options = [
+        {"text": _plain(words[:OPTION_MAX]), "value": value} for value, words in dialog.choices
+    ]
+    fields: list[dict[str, Any]] = [
+        {
+            "type": "input",
+            "block_id": "choice",
+            "optional": True,
+            "label": _plain(dialog.choice_label),
+            "element": {"type": "radio_buttons", "action_id": "choice", "options": options},
+        }
+    ]
+    if dialog.note_chars > 0:
+        note = {
+            "type": "plain_text_input",
+            "action_id": "note",
+            "multiline": True,
+            "max_length": min(dialog.note_chars, NOTE_MAX),
+        }
+        label = _plain(dialog.note_label)
+        fields.append(
+            {"type": "input", "block_id": "note", "optional": True, "label": label, "element": note}
+        )
+    return {
+        "type": "modal",
+        "callback_id": ACTION_PREFIX + dialog.entry,
+        "title": _plain(dialog.title[:VIEW_TITLE_MAX]),
+        "submit": _plain(dialog.submit[:VIEW_TITLE_MAX]),
+        "private_metadata": dialog.private,
+        "blocks": [*built.out, *fields],
+    }

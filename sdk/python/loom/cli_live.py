@@ -29,7 +29,7 @@ from collections.abc import Mapping, Sequence
 from types import MappingProxyType
 from typing import Any, Final
 
-from loom import cli_fields, cli_output
+from loom import cli_docs_search, cli_fields, cli_output
 from loom.cli_curator import _line, _session_options
 from loom.cli_docs import docs_session, positive
 from loom.cli_output import THEN_RETRY, utc_minute
@@ -278,10 +278,13 @@ Run one named operation of a live source (live.query) and print its rows, after 
 estimate where the source estimates or withheld the counts. Name it as
 <namespace>/<live source>/<operation>, as a catalogue hit or `loom live source list`
 shows it, with its parameters as `name=text` or `name:=json` for a typed value
-(`limit:=100`, 'services:=["checkout"]'). The server checks the parameters: a refusal
-prints its status, its reason and the fix it names, and each operation the fix suggests
-as a `try:` line with the command that runs it. --estimate-only asks for the estimate
-alone, prints it and reads no rows, and --max-rows N returns at most N rows.
+(`limit:=100`, 'services:=["checkout"]'). A composite read, named
+<namespace>/composite/<name>, prints a table of its parts, then each part's result. A
+composite read's parameters take the same forms: name:=5 sends a number, name=5 the text
+5. The server checks the parameters: a refusal prints its status, its reason and the fix
+it names, and each operation the fix suggests as a `try:` line with the command that
+runs it. --estimate-only asks for the estimate alone, prints it and reads no rows, and
+--max-rows N returns at most N rows.
 --calls-json PATH (- reads standard input) sends a JSON array of calls as written, each
 with its `op` and `params` and any other call field, in one request.
 
@@ -1080,6 +1083,88 @@ def cut_line(call: Mapping[str, Any]) -> str:
     return line + f" ({_line(status)}" + (f": {_line(reason)})" if reason else ")")
 
 
+# ---------------------------------------------------------------- a composite read's call
+
+# The call entry's field that names the composite a call ran.
+COMPOSITE_FIELD: Final = "composite"
+_PART_COLUMNS: Final = ("PART", "KIND", "STATUS", "REASON", "MS")
+PART_CUT: Final = "result cut to fit the reply"
+
+
+def part_table_lines(call: Mapping[str, Any]) -> list[str]:
+    """A composite call's parts, one a line: its id, kind, status, reason (`-` for none)
+    and milliseconds."""
+    parts = [p for p in call.get("parts") or () if isinstance(p, Mapping)]
+    rows = [
+        {
+            "PART": p.get("id"),
+            "KIND": p.get("kind"),
+            "STATUS": p.get("status"),
+            "REASON": p.get("reason") or "-",
+            "MS": p.get("elapsed_ms") or 0,
+        }
+        for p in parts
+    ]
+    return table_lines({"columns": list(_PART_COLUMNS), "rows": rows})
+
+
+def search_part_lines(result: Mapping[str, Any], home: str) -> list[str]:
+    """A search part's document hits as `loom docs search` prints them, then a count of
+    each other section's hits, which --json prints."""
+    lines: list[str] = []
+    for name, section in result.items():
+        hits = section.get("results") if isinstance(section, Mapping) else None
+        if not isinstance(hits, list):
+            continue
+        if name == "knowledge":
+            shown = (h for h in hits if isinstance(h, Mapping))
+            lines += [text for hit in shown for text in cli_docs_search.hit_lines(hit, home, False)]
+        elif hits:
+            lines.append(f"{_line(name)}: {len(hits)} hits; --json prints them")
+    return lines
+
+
+def fetch_part_lines(result: Mapping[str, Any]) -> list[str]:
+    """A fetch part's documents, each address and title (or `not found`), then each
+    linked item: its address, title and state."""
+    items = result.get("items")
+    lines: list[str] = []
+    for item in items if isinstance(items, list) else [result]:
+        if isinstance(item, Mapping):
+            found = _line(item.get("title") or "") if item.get("found") else "not found"
+            lines.append(f"{_line(item.get('source_uri') or '')}\t{found}")
+    graph = result.get("graph")
+    for node in (graph.get("nodes") if isinstance(graph, Mapping) else None) or ():
+        if isinstance(node, Mapping) and (node.get("hop") or 0) >= 1:
+            named = (node.get("address"), node.get("title") or "", node.get("state"))
+            lines.append("  -> " + "\t".join(_line(v) for v in named))
+    return lines
+
+
+def composite_lines(call: Mapping[str, Any], home: str) -> list[str]:
+    """A composite call's part table, then each part under `== <part> (<kind>)
+    <status>`, through the printer of its op's own call: a search's hits, a fetch's
+    documents and links, a query's or a live call's rows. A part with no result prints its
+    reason, or that its result was cut to fit the reply."""
+    lines = part_table_lines(call)
+    for part in call.get("parts") or ():
+        if not isinstance(part, Mapping):
+            continue
+        head = (part.get("id"), part.get("kind"), part.get("status"))
+        lines += ["", "== {} ({}) {}".format(*(_line(v) for v in head))]
+        result = part.get("result")
+        if not isinstance(result, Mapping):
+            why = PART_CUT if part.get("truncated") else part.get("reason") or part.get("status")
+            lines.append(_line(why))
+        elif part.get("kind") == "search":
+            lines += search_part_lines(result, home)
+        elif part.get("kind") == "fetch":
+            lines += fetch_part_lines(result)
+        elif result.get("columns") is not None:
+            lines += table_lines(result)
+    return lines
+
+
 # ---------------------------------------------------------------- the calls
 
 
@@ -1208,9 +1293,12 @@ def _print_call(
     error. Exit 1 for a call that answered no rows. Every answered run carries its
     estimate: a call sent `estimate_only` prints it alone, and another prints it before
     its rows only where the source estimates or withheld the counts, so a source that
-    never estimates prints no line on a run."""
+    never estimates prints no line on a run. A composite call prints its parts
+    (`composite_lines`) instead of rows."""
     served = call.get("status") in SERVED
     estimate = call.get("estimate")
+    # A composite call that ran its parts: their table and results, and no cut line.
+    composite = isinstance(call.get(COMPOSITE_FIELD), Mapping) and call.get("parts") is not None
     if text:
         lines = [f"{_line(call.get('id', ''))}:"] if titled else []
         shown = isinstance(estimate, Mapping) and (
@@ -1218,7 +1306,9 @@ def _print_call(
         )
         if shown:
             lines.append(estimate_line(call))
-        if served and not estimate_only and call.get("columns") is not None:
+        if composite:
+            lines += composite_lines(call, str(call.get("op") or "").split("/", 1)[0])
+        elif served and not estimate_only and call.get("columns") is not None:
             lines += table_lines(call)
         if call.get("hint"):
             lines.append(_line(call["hint"]))
@@ -1228,7 +1318,7 @@ def _print_call(
         named = f"{command}: {_line(call.get('id', ''))}" if titled else command
         _say(sys.stderr, refusal_lines(named, call, session))
         return EXIT_REFUSED
-    if cut := cut_line(call):
+    if not composite and (cut := cut_line(call)):
         sys.stdout.flush()
         print(cut, file=sys.stderr)
     return EXIT_OK

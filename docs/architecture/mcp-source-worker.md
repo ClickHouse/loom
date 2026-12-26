@@ -53,8 +53,14 @@ contract between the two. Running the worker is in its
   `batch_entries` to a server whose claim answer lists `put_batch`, and by put to any
   other ([the engine's turn](source-mapping.md#the-engines-turn)).
   `source_worker/loom_source_worker/sync_main.py` runs it as the `loom-source-sync`
-  service, whose binary is upgraded before its settings file names `batch_entries`
-  ([upgrades](../operations/upgrades.md#source-worker-settings)).
+  service, up to `turn_concurrency` turns at once, each for a source of its own. Its
+  binary is upgraded before its settings file names `batch_entries` or sets
+  `documents_per_turn` above 1,000
+  ([upgrades](../operations/upgrades.md#source-worker-settings)), or names
+  `turn_concurrency`; a table reader walks its table newest first and writes a
+  checkpoint the release before does not read, so every worker that syncs a table
+  source is upgraded together
+  ([table walks and turns at once](../operations/upgrades.md#table-walks-and-turns-at-once-in-source-workers)).
 
 ## Invariants
 
@@ -372,8 +378,9 @@ proxy, and follows no redirect: a `3xx` answers `unavailable: upstream_error`. E
 path parameter is one percent-encoded segment, so `/` and `?` stay inside it; a value
 that is empty or holds a `.` or `..` segment once decoded is refused as
 `param_invalid`, since an upstream may decode `%2F` before it resolves a step up. A
-parameter goes in as the caller sent it: `0`, `false` and `""` are sent, and only an
-absent or null one is left out.
+request whose path and query pass 2,048 characters once percent-encoded is refused as
+`param_invalid` with no parameter named. A parameter goes in as the caller sent it: `0`,
+`false` and `""` are sent, and only an absent or null one is left out.
 
 The rows of a result are its elements when it is a list, else the one value: at most
 `max_rows` of them, one for `get`, each cell the value at its column's path kept when its

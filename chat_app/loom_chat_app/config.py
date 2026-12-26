@@ -24,6 +24,7 @@ from pydantic import (
     ConfigDict,
     Field,
     FilePath,
+    PrivateAttr,
     StringConstraints,
     ValidationError,
     field_validator,
@@ -31,8 +32,11 @@ from pydantic import (
 )
 from pydantic_core import PydanticCustomError
 
-from loom_chat_app import adapters
+from loom_chat_app import adapters, inventory
+from loom_chat_app.adapters.base import PROMPTS_MAX, Prompt
 from loom_chat_app.limits import MAX_HISTORY
+from loom_chat_app.renderer import ir, markdown
+from loom_chat_app.renderer.split import Limits, table_fits
 
 ConfigCode = Literal[
     "unreadable",
@@ -57,6 +61,10 @@ ConfigCode = Literal[
     "personal_namespace",
     "marks_not_distinct",
     "history_messages_over_cap",
+    "command_word_space",
+    "command_word_duplicate",
+    "home_markdown_unreadable",
+    "home_markdown_too_long",
 ]
 
 DEFAULT_PATH = Path("/etc/loom-chat-app/config.yaml")
@@ -147,6 +155,11 @@ class LoomConfig(_Strict):
                 "must be an address without user:password@; an @ in its path is written %40",
             ) from None
         return url
+
+    @property
+    def answer_set(self) -> tuple[str, ...]:
+        """The namespaces an answer reads: the home one, then `namespaces`, each once."""
+        return tuple(dict.fromkeys((self.namespace, *self.namespaces)))
 
     @model_validator(mode="after")
     def _one_credential(self) -> LoomConfig:
@@ -366,7 +379,44 @@ class MarksConfig(_Strict):
         return self
 
 
+# The most characters of the Home's welcome text: the platform's bound on one block's. At
+# load it must also fit one message (`_welcome_fits`).
+HOME_MARKDOWN_MAX: Final = 3000
+
+
+class CommandWords(_Strict):
+    # The word a direct message holds alone, after case is folded, to run the command
+    # with no model call; "" turns the command off.
+    help: str = Field(default="help", max_length=32)
+    sources: str = Field(default="sources", max_length=32)
+    status: str = Field(default="status", max_length=32)
+
+    @model_validator(mode="after")
+    def _one_word_each(self) -> CommandWords:
+        seen: set[str] = set()
+        for name, word in self.model_dump().items():
+            if any(c.isspace() for c in word):
+                raise PydanticCustomError(
+                    "command_word_space", "a command word is one word", {"config_key": name}
+                )
+            if word and word.casefold() in seen:
+                raise PydanticCustomError(
+                    "command_word_duplicate",
+                    "two commands take the same word",
+                    {"config_key": name},
+                )
+            seen.add(word.casefold())
+        return self
+
+
 class UiConfig(_Strict):
+    # A Markdown file, UTF-8 and at most 3,000 characters, read once at load: the welcome
+    # text of the Home, of a new conversation and of the help command.
+    home_markdown_file: Path | None = None
+    # The prompts a new conversation in the platform's agent view offers, at most four.
+    suggested_prompts: list[Prompt] = Field(default_factory=list, max_length=PROMPTS_MAX)
+    # The words that run the help, sources and status commands in a direct message.
+    commands: CommandWords = CommandWords()
     # Where a person gets help: a channel, a link or a team, such as #help. A note the
     # person cannot act on alone ends with "For help: <pointer>.", so it is one place on
     # one line, with no end mark of its own.
@@ -393,6 +443,35 @@ class UiConfig(_Strict):
     owner_line: bool = True
     # Each answer ends with how long it took and what it cost.
     cost_footer: bool = False
+    _welcome: str = PrivateAttr(default="")
+
+    @model_validator(mode="after")
+    def _read_welcome(self) -> UiConfig:
+        self._welcome = inventory.text("welcome_default", {})
+        path = self.home_markdown_file
+        if path is None:
+            return self
+        try:
+            text = path.read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeDecodeError) as e:
+            raise PydanticCustomError(
+                "home_markdown_unreadable",
+                "the file cannot be read as UTF-8 ({error})",
+                {"config_key": "home_markdown_file", "error": type(e).__name__},
+            ) from None
+        if len(text) > HOME_MARKDOWN_MAX:
+            raise PydanticCustomError(
+                "home_markdown_too_long",
+                "at most {most} characters",
+                {"config_key": "home_markdown_file", "most": HOME_MARKDOWN_MAX},
+            )
+        self._welcome = text or self._welcome
+        return self
+
+    @property
+    def welcome_text(self) -> str:
+        """The Home's welcome text: the file's Markdown, else the inventory's default."""
+        return self._welcome
 
     @field_validator("help_pointer")
     @classmethod
@@ -421,6 +500,17 @@ class UiConfig(_Strict):
                 "name an http or https URL with no user name, query, fragment or white space",
             )
         return url.rstrip("/")
+
+
+class ChartsConfig(_Strict):
+    # An answer's charts post as images after it; off, each posts as its rows.
+    enabled: bool = True
+
+
+class FeedbackConfig(_Strict):
+    # An answer offers thumbs up and down, which record the voter's label in Loom; its
+    # Delete button stays either way.
+    enabled: bool = True
 
 
 class ReadinessConfig(_Strict):
@@ -511,6 +601,8 @@ class ChatAppConfig(_Strict):
     limits: LimitsConfig = LimitsConfig()
     threads: ThreadsConfig = ThreadsConfig()
     ui: UiConfig = UiConfig()
+    charts: ChartsConfig = ChartsConfig()
+    feedback: FeedbackConfig = FeedbackConfig()
     readiness: ReadinessConfig = ReadinessConfig()
     telemetry: TelemetryConfig = TelemetryConfig()
     delegation: DelegationConfig = DelegationConfig()
@@ -647,7 +739,26 @@ def load(path: Path) -> ChatAppConfig:
         if name not in cfg.platform.credential_files:
             key = f"platform.credential_files.{name}"
             raise ConfigError("missing_key", key, "the adapter needs this credential file")
+    _welcome_fits(cfg.ui.welcome_text, adapters.limits(cfg.platform.adapter))
     return cfg
+
+
+def _welcome_fits(text: str, limits: Limits) -> None:
+    """Refuse a welcome text one message cannot hold: the help command posts it with one
+    line more and nothing splits it, and a message shows one table, within the bounds an
+    answer's table keeps when the platform shows tables."""
+    blocks = markdown.parse_operator(text)
+    tables = [b for b in blocks if isinstance(b, ir.Table)]
+    most = limits.blocks_per_message - 1
+    if len(blocks) > most or len(tables) > 1:
+        detail = f"at most {most} blocks and one table, which one message holds"
+        raise ConfigError("home_markdown_too_long", "ui.home_markdown_file", detail)
+    if limits.tables_per_message and tables and not table_fits(tables[0], limits):
+        detail = (
+            f"a table of at most {limits.table_rows} rows and {limits.table_cols} columns, "
+            "which one message shows"
+        )
+        raise ConfigError("home_markdown_too_long", "ui.home_markdown_file", detail)
 
 
 def unmapped_service_problem(

@@ -23,7 +23,7 @@ from server.knowledge.store import documents
 from server.settings import settings
 from server.transport.next_render import continuation_places, mcp_listing, render_nexts
 from tests.fixtures.links.link_world import ORG, LinkWorld
-from tests.unit._assistant_script import Turn, run_answer, tool_call
+from tests.unit._assistant_script import Turn, run_answer, tool_call, unlabelled
 
 NS = "pub"
 ISSUE, FIX = "issues/101.md", "changes/7.md"
@@ -99,7 +99,7 @@ def sent(monkeypatch: pytest.MonkeyPatch, world: LinkWorld) -> list[dict[str, An
         calls.append(args)
         return await served(args)
 
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     return calls
 
 

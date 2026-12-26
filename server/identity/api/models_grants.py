@@ -74,8 +74,10 @@ class GrantsCreateInput(BaseModel):
     # For the subject `public`: the `preview.preview_sha256` of the caller's own dry run
     # within the last 24 hours, which grants once the collection's grants, label settings
     # and lapsing removals are still what that dry run saw. Any other subject refuses it,
-    # 422 `nothing_to_preview`.
-    preview_sha256: str = Field(default="", pattern=r"^([0-9a-f]{64})?$")
+    # 422 `nothing_to_preview`. The audit rows hold it only keyed (`public_previews.keyed`),
+    # so the call's ledger row keeps nothing of it, nor of an argument the input does not
+    # declare, where it could be sent under another name.
+    preview_sha256: Annotated[str, LEDGER_HIDDEN] = Field(default="", pattern=r"^([0-9a-f]{64})?$")
 
 
 class WithheldTarget(BaseModel):

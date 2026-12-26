@@ -39,8 +39,10 @@ from server.assistant.api.models import (
     AssistantNotChecked,
     ChartDropped,
 )
+from server.assistant.api.models_chat import MirroredEvent
 from server.assistant.app import (
     agent,
+    answer_judge,
     answer_record,
     citation_rows,
     citations,
@@ -60,7 +62,7 @@ from server.assistant.domain.answer_set import (
     assemble,
     names_to_check,
 )
-from server.assistant.domain.limits import MAX_HISTORY, MAX_MESSAGE_CHARS
+from server.assistant.domain.limits import MAX_CHAT_MESSAGES, MAX_MESSAGE_CHARS
 from server.assistant.domain.live_cites import LIVE_OP
 from server.assistant.domain.searched import coverage_union, searched
 from server.assistant.domain.steps import host_step, step_of
@@ -110,18 +112,20 @@ from server.operations.base import Role
 from server.settings import settings
 
 if TYPE_CHECKING:
+    from datetime import datetime
+
     from server.assistant.app.feedback import Labeler
+    from server.assistant.domain.feedback import FinishedAnswer
 
 log = logging.getLogger(__name__)
 
 ASSISTANT_OP = "assistant.ask"
-# What a request may carry, as assistant.ask's input model bounds it: its history and
-# the question.
-_MAX_MESSAGES = MAX_HISTORY + 1
 # A refused share check (the cap is spent) is retried after this: the cap is a rolling day.
 _CAP_RETRY_S = 3600  # not a setting: a hint; the cap's own window is the setting
 # How long an answer's last event waits for its record (`_record`).
 ANSWER_RECORD_TIMEOUT_S: Final = 2.0  # not a setting: bounds the wait before the last event
+# The first frame of a stream private to the caller's protected session, ahead of all.
+_MIRRORED_HEAD: Final = f"data: {MirroredEvent(mirrored=True).model_dump_json()}\n\n".encode()
 
 # The answers this web process runs per (org, namespace), by slot id: a replica with
 # several web workers runs that many times LOOM_ASSISTANT_CONCURRENT_ANSWERS.
@@ -209,6 +213,8 @@ class Answer:
     answer_set: AnswerSet
     mirrored: bool = False
     run_id: str = ""
+    # The question, the last user message: held for the online judge, never stored.
+    question: str = field(default="", repr=False)
     text: list[str] = field(default_factory=list)
     prompt_tokens: int = 0
     completion_tokens: int = 0
@@ -273,10 +279,10 @@ def admitted_messages(messages: Any) -> list[dict[str, Any]]:
     or labels `AssistantMessage` refuses are the caller's `history_invalid`, named by the
     message's index in `messages`."""
     if not isinstance(messages, list):
-        raise ValidationError(f"messages must be a list of at most {_MAX_MESSAGES}")
-    if len(messages) > _MAX_MESSAGES:
+        raise ValidationError(f"messages must be a list of at most {MAX_CHAT_MESSAGES}")
+    if len(messages) > MAX_CHAT_MESSAGES:
         raise ValidationError(
-            f"messages must be a list of at most {_MAX_MESSAGES}", reason="history_invalid"
+            f"messages must be a list of at most {MAX_CHAT_MESSAGES}", reason="history_invalid"
         )
     # Each kept message with its index in `messages`, which an error names.
     kept: list[tuple[int, dict[str, Any]]] = []
@@ -523,6 +529,17 @@ def _narrowed(answer_reach: reach.Reach | None) -> TypeGuard[reach.Reach]:
     """Whether the request's audience cuts what the asker reads (`Reach.narrowed`): the
     answer then reads for that audience, under a token bound to it, and reads no mirror."""
     return answer_reach is not None and answer_reach.narrowed
+
+
+def _destination(answer_reach: reach.Reach | None) -> reach.Audience:
+    """The audience the answer's tool calls read for when it narrows what the asker reads
+    (`_narrowed`), spelled as the answer's token carries it (`answer_token`), which is what
+    each content result read for it echoes; `reach.SELF` for an answer to the asker
+    alone."""
+    if not _narrowed(answer_reach):
+        return reach.SELF
+    audience = answer_reach.audience
+    return replace(audience, sent=reach.parse_audience(audience.wire()).sent)
 
 
 async def answer_token(
@@ -815,7 +832,7 @@ async def stream(
     answer.mirrored, answer.live = ticket.mirrored, options.live
     answer.audience = ticket.answer_reach.audience.echo() if ticket.answer_reach else None
     if ticket.mirrored:
-        yield b'data: {"mirrored":true}\n\n'
+        yield _MIRRORED_HEAD
     chunks = _stream(ticket, messages, answer, progress=progress, options=options)
     try:
         while True:
@@ -854,6 +871,7 @@ async def _stream(
         ends=asyncio.get_running_loop().time() + float(settings.assistant_answer_ttl_s),
     )
     answer.state, answer.run_id = state, state.run_id
+    answer.question = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
     set_ledger_run(state.run_id)
     # The slot is taken: the wait ends and the answer starts.
     answer.queue_ms = request_work.ms_since(ticket.received)
@@ -869,7 +887,7 @@ async def _stream(
         reader_digest=ticket.reader_digest,
         options=options,
         members=ticket.members,
-        narrowed=_narrowed(ticket.answer_reach),
+        destination=_destination(ticket.answer_reach),
     )
     step_events = _StepEvents(ticket, answer)
     try:
@@ -882,7 +900,12 @@ async def _stream(
             finally:
                 # However the loop ended: a failed answer's row says what it searched too.
                 answer.searched = searched(state.receipts)
-                answer.coverage = coverage_union(state.receipts, state.extra_legs)
+                answer.coverage = coverage_union(
+                    state.receipts,
+                    state.extra_legs,
+                    audience_withheld=sum(r.withheld for r in state.receipts),
+                    narrowed=_narrowed(ticket.answer_reach),
+                )
                 if (used := state.history_used) is not None:
                     answer.history_used = AssistantHistoryUsed(**asdict(used))
             answer.prompt_tokens, answer.completion_tokens = state.input_tokens, state.output_tokens
@@ -1101,10 +1124,11 @@ def _note_trail(text: str, answer: Answer) -> None:
 
 async def _record(ticket: Ticket, answer: Answer) -> bool:
     """Write the record of an answer that streamed whole, so its run takes a label;
-    whether it was written. A mirrored answer is private to its session and never
-    recorded. A record lost to an unfolded asker, a live replica below the table's
-    migration, an erasure that may have passed the answer, the time bound or a failed
-    write is logged and counted, and never fails the answer."""
+    whether it was written. A recorded answer is offered to the online judge
+    (`_offer_to_judge`). A mirrored answer is private to its session and never recorded. A
+    record lost to an unfolded asker, a live replica below the table's migration, an
+    erasure that may have passed the answer, the time bound or a failed write is logged and
+    counted, and never fails the answer."""
     if answer.mirrored:
         return False
     if ticket.asker_labeler is None:
@@ -1116,18 +1140,18 @@ async def _record(ticket: Ticket, answer: Answer) -> bool:
         with query_tag("assistant.answer_record"):
             async with asyncio.timeout(ANSWER_RECORD_TIMEOUT_S):
                 event = answer_record.finished_answer(ticket, answer)
+                answered_at = naive_utc_now_ms()
                 recorded = await answer_record.record_answer(
-                    event,
-                    asker=ticket.asker_labeler,
-                    answered_at=naive_utc_now_ms(),
-                    asked_s=asked_s,
+                    event, asker=ticket.asker_labeler, answered_at=answered_at, asked_s=asked_s
                 )
     except Exception as e:  # noqa: BLE001 — a lost answer record must not fail the answer
         log.warning("answer record not written: %s", type(e).__name__)
         recorded = False
     if not recorded:
         metrics.record_answer_record_failure()
-    return recorded
+        return False
+    _offer_to_judge(ticket, ticket.asker_labeler, answer, event, answered_at)
+    return True
 
 
 def _may_keep_proven(ticket: Ticket, state: agent.State | None) -> bool:
@@ -1195,6 +1219,33 @@ def _not_checked(state: agent.State) -> list[AssistantNotChecked]:
         if len(listed) == NOT_CHECKED_MAX:
             break
     return listed
+
+
+def _offer_to_judge(
+    ticket: Ticket, asker: Labeler, answer: Answer, event: FinishedAnswer, answered_at: datetime
+) -> None:
+    """Queue a recorded answer of `asker` for the online judge when it samples the run.
+    The text is joined and the receipts walked only then: at the default rate 0 the answer
+    does no judge work. Never raises."""
+    if not answer_judge.wants(answer.run_id):
+        return
+    text = "".join(answer.text)
+    state = answer.state
+    answer_judge.offer(
+        answer_judge.QueuedAnswer(
+            org=ticket.org,
+            namespace=ticket.namespace,
+            namespaces_read=event.namespaces_read,
+            carried=frozenset(state.carried) if state else frozenset(),
+            run_id=answer.run_id,
+            answered_at=answered_at,
+            answer_sha256=event.answer_sha256,
+            user_id=asker.user_id,
+            question=answer.question,
+            answer=text,
+            evidence=answer_judge.evidence_for(text, state.receipts if state else []),
+        )
+    )
 
 
 def error_event(e: LoomServerError) -> bytes:

@@ -10,8 +10,9 @@ and the census gives them to the Postgres count, a user's scope with no user id 
 a user's erasable originals are their own that no held version names, their Postgres
 upload records among them, the held heads not yet published are read before the stored
 versions, the count of a user's upload records leaves out those of an original such a
-head names, and past one filter the originals run as pages of their own, before the
-pages of documents."""
+head names, past one filter the originals run as pages of their own, before the
+pages of documents, and the census leaves out a held document's rows of the index's
+staging table as of the index table."""
 
 from __future__ import annotations
 
@@ -904,6 +905,20 @@ def test_a_count_that_reads_no_upload_record_reads_no_unpublished_held_head(
         "held_shadows": [(SHADOW, NS)],
     }
     assert "held_unpublished" not in steps_held.held_exclusion("loom.blob_uploads", "user_id", [NS])
+
+
+@pytest.mark.parametrize("scope_type", ["namespace", "user_id"])
+def test_a_census_leaves_out_a_held_documents_rows_of_the_index_staging_table(
+    scope_type: str,
+) -> None:
+    """The census count of `loom.chunk_vectors_staging` leaves out the rows a hold keeps,
+    as the count of `loom.chunk_vectors` does: the index step drops a held namespace's
+    partitions of both, and a build may fill the staging table again from the chunks the
+    hold kept before the census counts. Fails when the staging table takes no hold
+    condition, so the census of an erasure beside a hold counts those rows."""
+    index = steps_held.held_exclusion("loom.chunk_vectors", scope_type, [NS])
+    assert index.startswith(" AND NOT (")
+    assert steps_held.held_exclusion("loom.chunk_vectors_staging", scope_type, [NS]) == index
 
 
 def test_a_users_release_reads_the_originals_of_every_stored_version() -> None:

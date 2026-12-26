@@ -44,6 +44,7 @@ from server.settings import settings
 from tests.integration import _in_process, _vector_index
 from tests.integration._eventually import eventually, overrides_adopted
 from tests.integration._resources import past_rate_limit, unique_org
+from tests.integration._vector_search import whole_scope
 
 NS = "docs"
 SUBJECTS = ("otters", "herons", "badgers", "lynxes", "marmots", "ibises", "tapirs", "gannets")
@@ -86,13 +87,6 @@ _USER_COPY_ROWS = (
     "SELECT count() AS n FROM loom.chunk_ivf "
     "WHERE org = {org:String} AND namespace = {ns:String} AND user_id = {uid:String}"
 )
-
-
-def _whole(status: dict[str, Any]) -> dict[str, Any]:
-    """The documents class's whole-namespace scope in a status answer."""
-    [docs] = [c for c in status["classes"] if c["vector_class"] == "documents"]
-    [scope] = [s for s in docs["scopes"] if s["scope"] == ""]
-    return scope
 
 
 def _documents() -> list[dict[str, str]]:
@@ -145,7 +139,7 @@ async def test_an_ivf_namespace_below_the_threshold_reads_its_whole_copy(
     assert chunks and [{**r, "cid": 0, "set_id": 0} for r in chunks] == copied
 
     status = await op("knowledge.vector_search_status")
-    scope = _whole(status)
+    scope = whole_scope(status)
     assert (scope["configured"], scope["serving"], scope["ivf"] is None) == (vi.IVF, vi.IVF, False)
     assert (scope["generation"], scope["clusters"], scope["phase"]) == (0, None, vi.READY), scope
     assert scope["reason"] == "one_cluster", scope
@@ -278,7 +272,7 @@ async def test_a_clustered_ivf_namespace_serves_through_its_clusters(
     # every row moved out of the fresh tier into one of ten clusters
     assert (spread["fresh"], spread["n"], spread["clusters"]) == (0, total, TOPICS), spread
 
-    scope = _whole(await op("knowledge.vector_search_status"))
+    scope = whole_scope(await op("knowledge.vector_search_status"))
     assert (scope["generation"], scope["clusters"], scope["phase"]) == (1, TOPICS, vi.READY)
     assert scope["recall"] >= vi.RECALL_FLOOR_METHOD, scope
     block = scope["ivf"]
@@ -340,11 +334,11 @@ async def test_a_clustered_ivf_namespace_serves_through_its_clusters(
             left = await ch.query_one(_USER_COPY_ROWS, {**params, "uid": ERASED_USER})
             assert int(left["n"]) == 0
             assert await ch.query_all(_GENERATIONS, params) == []
-        assert _whole(await op("knowledge.vector_search_status"))["generation"] == 0
+        assert whole_scope(await op("knowledge.vector_search_status"))["generation"] == 0
         async with _in_process.stores() as ch:
             await _vector_index.ivf_until_ready(org, NS)
             assert [r["generation"] for r in await ch.query_all(_GENERATIONS, params)] == [2]
-        assert _whole(await op("knowledge.vector_search_status"))["generation"] == 2
+        assert whole_scope(await op("knowledge.vector_search_status"))["generation"] == 2
 
         gone = {e["source_uri"] for e in erased}
         for entry in erased[:5]:

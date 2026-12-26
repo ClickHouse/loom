@@ -129,6 +129,19 @@ workers' own process, leader or not, reads it at its start and again every
 `LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS`, so a revocation takes effect on a web
 replica without workers within that interval.
 
+### Queues drained in the server process
+
+Two sampled judges are not rows of the table: each drains a bounded in-memory queue (200
+items) on the event loop of the process that served the request, whether it runs the
+supervisor or not, so `LOOM_BACKGROUND_WORKERS=off` does not stop them. The retrieval
+judge grades a sample of searches (`retrieval_judge_sample_rate`), and the online answer
+judge a sample of finished, recorded assistant answers (`answer_judge_sample_rate`,
+[online answer judge](../architecture/assistant.md#online-answer-judge)). Both are off by
+default, book their spend as `worker.retrieval_judge` and `worker.answer_judge` in
+`loom.agent_events`, and report their queue and counts in `/v1/health`
+(`langfuse.retrieval_judge`, `answer_judge`). A full queue drops the new item, and
+shutdown drops the backlog without grading it; both drops are counted.
+
 ## Turning a worker on or off
 
 1. Find the worker's switch in the **Switched on by** column below and set it
@@ -323,6 +336,7 @@ adding its row.
 | `conflict_resolver` | Judge the writes the conflict check marked, one LLM call per row, up to `memory_conflict_resolver_concurrency` at once, and act on the verdicts (`memory.app.conflict_resolver`). | `LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED`; needs a server-side LLM | True | `LOOM_MEMORY_CONFLICT_RESOLVER_INTERVAL_SECONDS` | 10.0 |
 | `content_key_retire` | content_key_retire — retires the content key wraps that key deletes made owed, so the keys an erasure, a purge or a document's key drop deleted cannot be unwrapped (storage-authority.md, "Content… | always on under the Postgres memory authority |  | fixed | 10 |
 | `context_offload_gc` | Deletes the context offload objects no head names, once a day old, under the Postgres authority. | `LOOM_DOCUMENT_BLOB_GC_ENABLED` under the Postgres memory authority | True | `LOOM_DOCUMENT_BLOB_GC_INTERVAL_SECONDS` | 3600 |
+| `conversation_embed_repair` | Conversation embedding repair: embed the recent turns left without a vector. | `LOOM_CONVERSATION_EMBED_REPAIR_ENABLED` | True | `LOOM_CONVERSATION_EMBED_REPAIR_INTERVAL_SECONDS` | 60 |
 | `conversation_titler` | Conversation-titler worker. | `LOOM_CONVERSATION_TITLER_ENABLED`; needs a server-side LLM | True | `LOOM_CONVERSATION_TITLER_INTERVAL_SECONDS` | 1800 |
 | `copy_rule_runs` | The copy rule schedule worker: every 15 minutes, one pass that runs each copy rule whose schedule is live and due (`copy_rule_unattended.run_unattended`, the run a service account asks for). | always on |  | fixed | 900 |
 | `credential_upkeep` | credential_upkeep — counts, each hour, the deployment's stored credentials older than `credential_max_age_days`, by kind, for `loom.credentials.overdue` and the alert `LoomCredentialRotationDue`… | always on |  | fixed | 3600 |

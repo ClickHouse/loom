@@ -6,11 +6,12 @@ server `code` is a class the SDK deserializes via `errors.from_response`.
 
 from __future__ import annotations
 
+import difflib
 import itertools
 import json
 import logging
 import time
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Final, Literal, get_args
 
 from server.core.listed_names import KEY_NOT_SHOWN, quoted_name, quoted_names, shown_loc
@@ -113,7 +114,10 @@ class ValidationError(LoomServerError):
     (`entity_type_pending`); an unanchored `facts.list` answers it with `reason`
     `entity_type_too_broad` for a type of more than 10,000 entities, or when the read of its
     entities passes its row cap: add subject, object or entity, or name a subtype (the
-    first cause only).
+    first cause only). `memory.search` and `search.query` answer it so for an
+    `entity_type` that names an accepted type in none of the namespaces they read, in the
+    addressed namespace's words, and with `reason` `entity_type_scope` beside `scope`
+    "shared", whose rows carry no entity type.
     `namespace.confirm_ontology` answers it with `reason` `ontology_not_accepted` for an
     entry that is not accepted. The assistant answers it with `reason` `question_too_long`
     for a question over 20,000 characters, `namespaces_over_limit` for a request naming
@@ -767,6 +771,22 @@ def unknown_source(
     )
 
 
+def refuse_unknown_source(
+    names: Sequence[str],
+    known: Collection[str],
+    *,
+    among: Iterable[str] | None = None,
+    kinds: Sequence[str] = (),
+) -> None:
+    """Refuse the first of `names` not in `known` (`unknown_source` of field `sources`,
+    with `kinds`), with the names of `among`, `known` when not given, close to it."""
+    for index, name in enumerate(names):
+        if name not in known:
+            pool = sorted(known if among is None else among)
+            nearest = difflib.get_close_matches(name, pool, n=NEAREST_SOURCES_MAX)
+            raise unknown_source("sources", index, nearest, kinds=kinds)
+
+
 def _of_kinds(kinds: Sequence[str]) -> str:
     """The kinds an `unknown_source` refusal names; '' for none."""
     if not kinds:
@@ -1346,6 +1366,8 @@ class PreconditionFailedError(LoomServerError):
     "preview_required"` for a `preview_sha256` that no dry run of the caller's on the
     collection answered within the last 24 hours: run the dry run again and confirm its
     hash.
+    `governance.declassify` answers it with `reason: "preview_changed"` when the selection
+    changed since the dry run: run the dry run again and confirm its new `preview_sha256`.
     `namespace.confirm_ontology` answers it, with nothing written, for a stale ref in a
     repository the caller cannot read (`reason: "ontology_ref_unreadable"`: an admin who
     reads it confirms), a Missing one (`reason: "ontology_ref_missing"`, with `ref`: remove
@@ -2221,8 +2243,9 @@ class OverloadedError(LoomServerError):
     a `namespace.restore` whose snapshot's grants list one before every live replica
     serves field classes, a `grants.create` to `public` (its dry run too) while a live
     replica does not read public grants, a live source's add, rotate or remove while a
-    live replica lacks the live source tables, a person erasure (`erasure.request`, scope
-    `speaker`) whose preview record holds a derived document, memory or shadow row, and a
+    live replica lacks the live source tables, a `decision.record` that sends `owner`,
+    `due` or `evidence`, a person erasure (`erasure.request`, scope `speaker`) whose
+    preview record holds a derived document, memory or shadow row, and a
     group consent (`delegation.admin_consent.set`) or a member's opt-out of one
     (`delegation.revoke`), and a `learnings.review` promote of a proposed live operation,
     which a later build approves; a live source's add, rotate or remove while another change of
@@ -2415,7 +2438,8 @@ class BackendUnavailableError(LoomServerError):
     call.
     `code.draft_doc` answers it with `reason: "index_unread"` when the repository's index
     could not be read before anything was drafted: resend the call.
-    `facts.list`, `facts.related` and `facts.traverse` with a type filter answer it with
+    `facts.list`, `facts.related` and `facts.traverse` with a type filter, and
+    `memory.search` and `search.query` with `entity_type`, answer it with
     `reason: "ontology_unread"` or `"entity_types_unread"` and a 10 s wait when the
     namespace's vocabulary or its entity types could not be read: nothing was filtered,
     so resend the call.

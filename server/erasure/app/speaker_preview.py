@@ -1096,8 +1096,9 @@ async def _recorded_block(
 ) -> SpeakerPreviewNamespace | None:
     """One namespace's block, light or full as the triage chose, with its rows handed to
     the preview record before it is answered, so a confirmation reads what it listed. A
-    full block leaves its finder of derived rows in `finders`. None leaves the namespace
-    in `unchecked_namespaces`."""
+    block leaves its finder of derived rows in `finders`: a light block's holds those found
+    from the person's copies behind its mirror lines alone. None leaves the namespace in
+    `unchecked_namespaces`."""
     org, ids = ctx.input.org, ctx.ids
     _, missed = slack.of_namespace(ns)
     chat = sm.CHAT_KIND in ctx.sources_in(ns).kinds or ctx.triage.holds_chat(ns)
@@ -1186,7 +1187,7 @@ async def _derived(
         own | await _copies_found(ctx, answered, picked),
         in_reach=lambda ns: org_reach or ns in reached,
         may_admin=ctx.may_admin,
-        lines={m.code for b in answered for m in b.mirrors},
+        mirror_codes={m.code for b in answered for m in b.mirrors},
     )
     behind: dict[str, int] = {}  # mirror code -> the rows counted on its line
     for ns, found in sorted(rows.items()):
@@ -1211,12 +1212,13 @@ async def _copies_found(
     finders: Sequence[speaker_derived.PreviewFinder],
 ) -> set[tuple[str, str]]:
     """The documents the blocks found as derived rows, stored in a mirror behind a line of
-    `answered`, whose turn map names the person as that line's block keys them: copies of
-    theirs the bounded search from the line (`_mirrored`) did not match, past its bound or
-    while it waits for the fleet, which are dropped from the derived rows whatever the
-    bound. One that ties the person by an email or an id goes with its line, as the copies
-    the search matched do; one that names them by a name alone is left as it is
-    (`speaker_saga.plan_document`). Read a page of a mirror at a time."""
+    `answered`, whose turn map ties the person by an email or an id as that line's block
+    keys them: copies of theirs the bounded search from the line (`_mirrored`) did not
+    match, past its bound or while it waits for the fleet, which go with the line as the
+    copies the search matched do and are dropped from the derived rows whatever the bound.
+    One that names them by a name alone holds no words of theirs as far as the erasure
+    knows, as `_copy_runs` reads a copy, so it stays a derived row, judged on its text.
+    Read a page of a mirror at a time."""
     block_of: dict[str, str] = {}  # mirror code -> the first answered block with its line
     for b in answered:
         for m in b.mirrors:
@@ -1227,7 +1229,7 @@ async def _copies_found(
     for code, of_mirror in groupby(found, key=lambda doc: doc[0]):
         person = ctx.ids.person(ctx.person, block_of[code])
         async for page in _copies_naming(ctx, person, code, [uri for _c, uri in of_mirror]):
-            copies.update((code, uri) for uri, _d, _m in page)
+            copies.update((code, uri) for uri, _d, m in page if m.basis in sm.STRONG_BASES)
     return copies
 
 
@@ -1473,7 +1475,8 @@ async def _page(
             person_keys=ctx.person_keys,
         )
         _keep_decisions(ctx, block, found)
-    await block.finder.page(facts.runs, facts.labels)
+    # `_take` keeps runs, maybe none, for every document it lists.
+    await block.finder.page(facts.runs, facts.runs.keys())
     await ctx.record.add(facts.rows)
 
 
@@ -2105,10 +2108,7 @@ async def _copy_runs(
 
 def _said_runs(org: str, d: docs.LoadedDoc, m: sm.DocMatch) -> frozenset[str]:
     """The keyed run hashes of the person's words in a copy (`m`, their match there)."""
-    mine = set(m.turn_ids)
-    return sm.text_run_hashes(
-        org, [sm.turn_body(d.text, t) for t in d.turn_map.turns if t.turn_id in mine]
-    )
+    return sm.text_run_hashes(org, sm.turn_bodies(d.text, d.turn_map, m.turn_ids))
 
 
 # ============================================================

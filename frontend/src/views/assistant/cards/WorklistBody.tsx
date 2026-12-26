@@ -250,6 +250,20 @@ const KINDS: Record<string, KindSpec> = {
     },
     stateWords: (state) => (Object.hasOwn(AUDIT_STATE, state) ? AUDIT_STATE[state] : kindWords(state)),
   },
+  // Rows a run derived that stay hidden behind the namespaces it read, or one run's
+  // Declared complete writes: the Review queue's Labelled outputs tab, where the caller
+  // declassifies them or marks the run reviewed.
+  labelled_output: {
+    label: "Labelled outputs",
+    link: (e) => ({
+      view: "admin:review_queue",
+      query: { tab: "labelled" },
+      name: `Open the labelled outputs of ${e.ref ? `run ${e.ref}` : "no run"} in ${e.target_key} in the Review queue`,
+    }),
+    name: (e) => (e.ref ? `run ${e.ref}` : "no run"),
+    fact: (e) => `${e.target_kind === "declared_complete" ? "declared complete" : "labelled rows"} in ${e.target_key}`,
+    stateWords: () => WAITING_FOR_REVIEW,
+  },
   learning: {
     label: "Learnings",
     // The Learnings tab, which lists every producer's candidates; only a drafted answer's
@@ -623,7 +637,7 @@ function LastCorrection({ read, admin }: { read: LastCorrectionRead; admin: bool
         {admin ? "No correction has run." : "You have opened no correction."}
       </p>
     );
-  const outcome = outcomeWords(row);
+  const outcome = outcomeWords(row, true);
   const applied = row.applied_items ?? 0;
   return (
     <p className="text-xs text-text-muted tabular" data-last-correction>

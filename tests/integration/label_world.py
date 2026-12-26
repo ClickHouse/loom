@@ -19,7 +19,8 @@ a token id of its own (`World.jti`):
 
 A bot's subject carries the world's tag (`World.subject`): a bot's name is unique across
 orgs. `read_as` and `write_as` send one op as a caller, under a run when one is named
-(`X-Loom-Run-Id`), and `run_begin` begins one. Skips without LOOM_CH_HOST.
+(`X-Loom-Run-Id`), and `run_begin` begins one. `assert_derivation_required` checks the
+answer to a write that declares nothing after reading nothing. Skips without LOOM_CH_HOST.
 """
 
 from __future__ import annotations
@@ -42,6 +43,18 @@ NAMESPACES = ("c", "r1", "r2", "k", "w")
 EVERYONE_COLLECTION = "col-all"
 P1 = "p1@example.com"
 BASE_URL = "http://loom.test"
+
+
+def assert_derivation_required(r: httpx.Response) -> None:
+    """`r` refuses a bot's write that declares nothing after reading nothing: 422
+    `VALIDATION_FAILED` with reason `derivation_required`, naming no namespace."""
+    assert r.status_code == 422, r.text[:400]
+    detail = r.json()["detail"]
+    assert (detail["code"], detail["reason"], detail["namespaces"]) == (
+        "VALIDATION_FAILED",
+        "derivation_required",
+        [],
+    ), detail
 
 
 @dataclass

@@ -84,6 +84,19 @@
           "type": "integer",
           "description": "Days an answer's record and its labels are kept: stamped on each row when written, and reads also drop rows older than the current value."
         },
+        "answer_judge_calibration": {
+          "default": "",
+          "maxLength": 16384,
+          "type": "string",
+          "description": "The online answer judge's calibration, as bench/judge_calibration.py --mode snapshot writes it; empty, unparsable, another fingerprint's or failing judges nothing."
+        },
+        "answer_judge_cap_share": {
+          "default": 0.05,
+          "maximum": 1,
+          "minimum": 0,
+          "type": "number",
+          "description": "Share of a namespace's daily model cost cap the online answer judge may spend there, 0 to 1; an unreadable spend judges nothing; with no cap, the sample rate alone bounds the judge."
+        },
         "answer_judge_max_input_tokens": {
           "default": 32000,
           "maximum": 200000,
@@ -95,6 +108,13 @@
           "default": "",
           "type": "string",
           "description": "The online answer judge's model, which its fingerprint names; \"\" = no judge. Pick a family other than the answering model's: a same-family judge measures agreement."
+        },
+        "answer_judge_sample_rate": {
+          "default": 0.0,
+          "maximum": 1,
+          "minimum": 0,
+          "type": "number",
+          "description": "Share of finished, recorded answers the online answer judge grades, 0 to 1; 0 (off) starts no new judgment once the settings refresh adopts it."
         },
         "anthropic_base_url": {
           "default": "https://api.anthropic.com",
@@ -753,7 +773,7 @@
           "default": "default",
           "pattern": "^[A-Za-z0-9_.-]*$",
           "type": "string",
-          "description": "The cluster `clusterAllReplicas` reads to find a stopped Loom process's queries on every node (`default` on ClickHouse Cloud). A server without it answers for itself; '' reads only the connected server."
+          "description": "The cluster `clusterAllReplicas` reads on every node (`default` on ClickHouse Cloud): a stopped Loom process's queries, and the replicas that must each hold a document vector index's graphs before a search reads them. A server without it answers for itself; '' reads only the connected server. A ClickHouse of more than one replica sets it to the cluster that holds `loom.chunk_vectors`: under a name the server does not know the gate checks only the server each read reaches, and a cluster with a replica that does not answer leaves every graph cold."
         },
         "ch_database": {
           "default": "loom",
@@ -1789,12 +1809,12 @@
         "code_ingest_dependents_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "Recompute edges for files that depend on changed symbols or import changed Python, JavaScript or TypeScript modules. Reconciliation drains the overflow."
+          "description": "Recompute edges for files that depend on changed symbols or import changed Python, JavaScript or TypeScript modules. Each ingest pass drains the overflow."
         },
         "code_ingest_dependents_max_files": {
           "default": 200,
           "type": "integer",
-          "description": "Dependent files re-extracted per commit; the overflow queues for reconcile."
+          "description": "Dependent files re-extracted per commit; the overflow queues for the drain."
         },
         "code_ingest_dependents_pending_max": {
           "default": 5000,
@@ -1899,7 +1919,7 @@
         "code_ingest_walk_budget_share": {
           "default": 0.3,
           "type": "number",
-          "description": "Share of the ingest pass budget (`code_ingest_pass_budget_fraction` of the deadline) the commit phase leaves to the walk (reconcile heal, extractor re-chunk). 0 = commits may take it all."
+          "description": "Share of the ingest pass budget (`code_ingest_pass_budget_fraction` of the deadline) the commit phase leaves to the legs after it. 0 = commits may take it all."
         },
         "code_intel_enabled": {
           "default": true,
@@ -2159,14 +2179,7 @@
         "code_reconcile_heal_per_pass": {
           "default": 200,
           "type": "integer",
-          "description": "Stale paths re-ingested per run; also the rows a retirement scan reads a page and the refused paths one ingest pass retires, with reconciliation on or off."
-        },
-        "code_reconcile_heal_reserve_share": {
-          "default": 0.5,
-          "maximum": 1.0,
-          "minimum": 0.0,
-          "type": "number",
-          "description": "Share of `code_reconcile_heal_per_pass` a run keeps for its heal while paths are stale, missing or gone, up to the count owed; the queued dependents drain takes the rest. 0 = the drain may take the whole budget."
+          "description": "Stale paths re-ingested per run; also the queued dependents an entry's drain leg re-extracts per ingest pass, the rows a retirement scan reads a page and the refused paths a pass retires, with reconciliation on or off."
         },
         "code_reconcile_interval_seconds": {
           "default": 3600,
@@ -3202,6 +3215,22 @@
           "type": "integer",
           "description": "context.offload: largest single parked tool result, in bytes."
         },
+        "conversation_embed_repair_enabled": {
+          "default": true,
+          "type": "boolean",
+          "description": "Embed the recent user and assistant turns that hold no vector row: an append whose vector, built after its answer, never landed. false leaves them without one."
+        },
+        "conversation_embed_repair_interval_seconds": {
+          "default": 60,
+          "type": "integer",
+          "description": "Seconds between the conversation embedding repair walk's passes."
+        },
+        "conversation_embed_repair_window_seconds": {
+          "default": 86400,
+          "minimum": 600,
+          "type": "integer",
+          "description": "How far back the repair walk reaches, in seconds: a turn stored longer ago when the walk reaches it is left without a vector."
+        },
         "conversation_search_excerpt_chars": {
           "default": 200,
           "maximum": 2048,
@@ -3377,6 +3406,13 @@
           "default": true,
           "type": "boolean",
           "description": "Runs the cascade of decision_cascade: decisions mined from a document that left every read are retired (a restorable removal), deleted (a privacy removal) or kept (a person stood behind them). False stops it in an incident: no row is retired, deleted or kept while off, edges stay as they are, and the next pass after it is turned on resumes."
+        },
+        "declassify_rows_max": {
+          "default": 100,
+          "maximum": 10000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Most rows one governance.declassify call may select; a larger selection is refused 422 SCOPE_TOO_LARGE and is narrowed by run or time range."
         },
         "default_daily_cost_cap_usd": {
           "default": 1.0,
@@ -9009,7 +9045,7 @@
         "retention_chunks_days": {
           "default": 0,
           "type": "integer",
-          "description": "Days `loom.chunks` rows and their vector copies (`loom.chunk_ivf`) are kept; 0 = forever. Leave it unset while legal holds are in use: a table TTL deletes rows a hold keeps."
+          "description": "Days `loom.chunks` rows and their vector copies (`loom.chunk_ivf` and `loom.chunk_vectors`) are kept; 0 = forever. Leave it unset while legal holds are in use: a table TTL deletes rows a hold keeps."
         },
         "retention_conversations_days": {
           "default": 0,
@@ -10289,7 +10325,7 @@
         "trusted_callers": {
           "default": "",
           "type": "string",
-          "description": "Comma-separated subjects allowed to send `X-Loom-On-Behalf-Of` (a trusted aggregator passing each end-user's identity under one service token). Empty disables the header."
+          "description": "Comma-separated subjects allowed to send `X-Loom-On-Behalf-Of`: any subject a Loom token carries, a bot's or not. An op call or a download a caller carries for another subject shows a field class only where the caller's own grants list it too. Empty disables the header."
         },
         "trusted_proxies": {
           "default": "127.0.0.1",
@@ -10530,6 +10566,13 @@
           "minimum": 10,
           "type": "integer",
           "description": "Active parts one vector index or coded copy table may take, 10 to 10,000; on a managed service, whose part limit counts every table, the service's active parts within 4 times this. A clustered copy gets partitions of its own only within it."
+        },
+        "vector_index_read_timeout_ms": {
+          "default": 1000,
+          "maximum": 5000,
+          "minimum": 100,
+          "type": "integer",
+          "description": "Milliseconds a search's read of an HNSW graph may take, 100 to 5,000; a slower read is answered by the scan, and that namespace scans for 30 seconds in this process."
         },
         "vector_ivf_codes_multiplier": {
           "default": 50,

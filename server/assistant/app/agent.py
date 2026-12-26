@@ -26,6 +26,7 @@ from server.assistant.domain.receipts import QUERY_OPS, query_receipts
 from server.assistant.domain.recoverable import LIVE_LEG
 from server.assistant.domain.steps import Step, declaration_step, step_of
 from server.assistant.domain.timings import untimed
+from server.auth import reach
 from server.code.app.history import holds_tracker_records
 from server.core import cut_deadline, shielded
 from server.core.ch import set_query_tag
@@ -921,7 +922,7 @@ async def run(
     reader_digest: str,
     options: AskOptions = NO_OPTIONS,
     members: tuple[str, ...] = (),
-    narrowed: bool = False,
+    destination: reach.Audience = reach.SELF,
 ) -> AsyncGenerator[dict[str, Any]]:
     """The answer's host context, then its model turns and the tools they ask for, over
     `members`, the answer's set with `namespace` first (that namespace alone when empty).
@@ -933,8 +934,9 @@ async def run(
     The tools of an answer whose token `reads_mirrors` serve the set's mirrored
     documents under it, from whichever mirror holds them when they read, so its turns
     carry text no namespace names (`endpoint_posture.UNNAMED`). An answer whose token is
-    bound to a `narrowed` audience neither plans nor offers a read that audience's gate
-    refuses (`Tools`). `reader_digest` names who
+    bound to an audience that narrows what the asker reads, its `destination`, neither
+    plans nor offers a read that audience's gate refuses, and its model reads no tool
+    result the audience may not read (`Tools`). `reader_digest` names who
     the answer reads as, which keys the catalogue this process keeps (`catalogue.read`).
     An answer whose catalogue lists live operations it may run is offered `live.query`
     too (`_mode`), whose requests never wait past the answer's wrap-up threshold
@@ -987,7 +989,7 @@ async def run(
         token,
         state.run_id,
         members,
-        narrowed=narrowed,
+        destination=destination,
         repeat_results=clearing,
         ends=state.ends,
         live=options.live,

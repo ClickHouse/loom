@@ -625,6 +625,16 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "governance.declassify": (
+        "sdk_method",
+        "sdk_example",
+        "dashboard",
+    ),
+    "governance.labelled_list": (
+        "sdk_method",
+        "sdk_example",
+        "dashboard",
+    ),
     "grants.accept_invite": (
         "sdk_method",
         "dashboard",

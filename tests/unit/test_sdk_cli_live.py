@@ -1235,6 +1235,112 @@ def test_calls_json_that_is_no_array_of_calls_exits_2(
     assert server.bodies == {}
 
 
+# ---- loom live query of a composite read ----
+
+COMPOSITE = "eng/composite/blocker_fixes"
+
+
+def _composite(**over: Any) -> dict[str, Any]:
+    """A composite call's entry: a search, a fetch, a query and a part left out of the
+    reply."""
+    hit = {"namespace": "eng", "source_uri": "doc://acme/issues/1", "title": "Crash on start"}
+    graph = {
+        "nodes": [
+            {"address": "doc://acme/issues/1", "hop": 0, "state": "live", "title": "Crash"},
+            {"address": "doc://acme/changes/10", "hop": 1, "state": "live", "title": "Fix"},
+        ],
+        "edges": [],
+    }
+    fetched = {"source_uri": "doc://acme/issues/1", "found": True, "title": "Crash on start"}
+    parts = [
+        {"id": "blockers", "kind": "search", "status": "ok", "elapsed_ms": 12,
+         "result": {"knowledge": {"results": [hit]}}},
+        {"id": "fixes", "kind": "fetch", "status": "ok", "elapsed_ms": 30,
+         "result": {"items": [fetched], "graph": graph}},
+        {"id": "branches", "kind": "query", "status": "cut_off", "reason": "deadline",
+         "elapsed_ms": 1500},
+        {"id": "counts", "kind": "query", "status": "ok", "elapsed_ms": 4,
+         "result": {"columns": [{"name": "branch", "type": "String"}], "rows": [["main"]]}},
+        {"id": "lines", "kind": "fetch", "status": "ok", "elapsed_ms": 9, "truncated": True},
+    ]  # fmt: skip
+    return {
+        "id": "c0",
+        "op": COMPOSITE,
+        "status": "partial",
+        "composite": {"name": "blocker_fixes", "digest": DIGEST, "receipt": "e" * 64},
+        "params": {"topic": "crash", "n": 5},
+        "parts": parts,
+        **over,
+    }
+
+
+def test_a_composite_read_prints_its_parts_then_each_parts_result(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = wired(ScriptedServer(live_query=[_answer(_composite())]))
+    code, out, err = _live(capsys, "query", COMPOSITE, "topic=crash", "n:=5")
+    assert (code, err) == (0, "")
+    assert _sent(server, "live.query") == [
+        {"calls": [{"op": COMPOSITE, "params": {"topic": "crash", "n": 5}}]}
+    ]
+    assert set(server.bodies) == {"live.query"}
+    assert out.splitlines() == [
+        "PART      KIND    STATUS   REASON    MS",
+        "blockers  search  ok       -         12",
+        "fixes     fetch   ok       -         30",
+        "branches  query   cut_off  deadline  1500",
+        "counts    query   ok       -         4",
+        "lines     fetch   ok       -         9",
+        "",
+        "== blockers (search) ok",
+        "doc://acme/issues/1\t\tCrash on start",
+        "",
+        "== fixes (fetch) ok",
+        "doc://acme/issues/1\tCrash on start",
+        "  -> doc://acme/changes/10\tFix\tlive",
+        "",
+        "== branches (query) cut_off",
+        "deadline",
+        "",
+        "== counts (query) ok",
+        "branch",
+        "main",
+        "",
+        "== lines (fetch) ok",
+        cli_live.PART_CUT,
+    ]
+
+
+def test_a_composite_read_with_json_prints_the_entry_as_answered(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    answer = _answer(_composite())
+    wired(ScriptedServer(live_query=[answer]))
+    code, out, _ = _live(capsys, "query", COMPOSITE, "topic=crash", "--json")
+    assert code == 0 and json.loads(out) == answer
+
+
+def test_a_refused_composite_read_prints_the_parameter_to_fix_and_exits_1(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    text = "Parameter n takes an integer; the value sent does not fit."
+    rewrite = {"param": "n", "schema": {"type": "integer"}, "value": "5", "text": text}
+    refused = _composite(status="refused", reason="param_invalid", rewrite=rewrite, parts=None)
+    server = wired(ScriptedServer(live_query=[_answer(refused)]))
+    code, out, err = _live(capsys, "query", COMPOSITE, "topic=crash", "n=5")
+    assert (code, out) == (1, "")
+    assert err.splitlines() == ["loom live query: refused (param_invalid)", text]
+    assert _sent(server, "live.query")[0]["calls"][0]["params"] == {"topic": "crash", "n": "5"}
+
+
+def test_the_query_help_names_a_composite_reads_parameters() -> None:
+    words = " ".join(cli_live._QUERY_HELP.split())
+    assert (
+        "A composite read's parameters take the same forms: name:=5 sends a number, name=5 the text 5."
+        in words
+    )
+
+
 # ---- mixed versions and notes ----
 
 

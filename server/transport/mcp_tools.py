@@ -38,7 +38,13 @@ from server.knowledge.domain.session_refs import (
 from server.knowledge.domain.snippet import SNIPPET_MAX, SNIPPET_MIN
 from server.knowledge.domain.synced_from import HITS_HEADER, document_part, imported_line
 from server.knowledge.domain.text_owner import named_path
-from server.memory.api.models_loom_search import BODIES, SearchInput, SearchOutput, SectionName
+from server.memory.api.models_loom_search import (
+    BODIES,
+    MemoryFilter,
+    SearchInput,
+    SearchOutput,
+    SectionName,
+)
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.loom_search.answer_first import held_back_note
 from server.memory.app.loom_search.tracker_leg import tracker_text_lines
@@ -129,6 +135,7 @@ from server.transport.mcp_op import (
 from server.transport.mcp_runs import CallerSession
 from server.transport.mcp_schemas import (
     _strip_blob_fields_from_knowledge,
+    _without_unused_defs,
     apply_schema_profile,
     compact_shapes,
     loads_on_demand,
@@ -281,7 +288,7 @@ _LIVE_OPTIONS: dict[str, Any] = {
     },
     "live_deadline_ms": {
         "type": "integer",
-        "description": "Milliseconds `live` may take; unset is the server default.",
+        "description": "Milliseconds `live` may take.",
     },
 }
 
@@ -341,15 +348,26 @@ _EXPAND_OPTION: dict[str, Any] = {
 }
 
 
+# loom_search's entity type filter: the memory section alone, which the answer's text says.
+_ENTITY_TYPE_OPTION: dict[str, Any] = {
+    "entity_type": {
+        "type": "string",
+        "description": "Only memories naming an entity of this type or a subtype.",
+    }
+}
+
+
 # The fields a tier's listing leaves out, by tool or op name, since the listing sits at its
 # ceiling; a call that sends one is still served. The coding and tasks tiers both leave
 # out loom_search's tag, section, shaping and facet options, its live deadline and its
-# linked items, and the coding tier its date window and the `labels` of memory.set and
-# working_memory.set too: there a bot's write that declares nothing after reading nothing
-# is stored unchecked, and the one refusal that names `labels` answers a call that sent it.
-# `context` alone lists its fixed set (`CONTEXT_FIXED_SETS`). Its entry here also keeps
-# `include_superseded` off each listing that joins `context` to another tier, since
-# `core+context` has no room for it.
+# linked items, and the coding tier its date window, its entity type and the `labels` of
+# memory.set and working_memory.set too: the refusal of a bot's write that declares nothing
+# after reading nothing names `labels`, which the next call sends unlisted. The coding tier
+# leaves out decision.record's `owner`, `due` and `evidence` too: a coding session records
+# its own choice, and a client with an owner, a date or a turn to name still sends them. The
+# atomic tier leaves out the entity type alone. `context` alone lists its fixed set
+# (`CONTEXT_FIXED_SETS`). Its entry here also keeps `include_superseded` off each listing
+# that joins `context` to another tier, since `core+context` has no room for it.
 _UNLISTED_BY_BOTH_TIERS = frozenset(
     {
         *_TAG_OPTIONS,
@@ -362,12 +380,14 @@ _UNLISTED_BY_BOTH_TIERS = frozenset(
 )
 _UNLISTED_FIELDS: dict[str, dict[str, frozenset[str]]] = {
     "coding": {
-        _LOOM_SEARCH_TOOL_NAME: _UNLISTED_BY_BOTH_TIERS | {"since", "until"},
+        _LOOM_SEARCH_TOOL_NAME: _UNLISTED_BY_BOTH_TIERS | {"since", "until", *_ENTITY_TYPE_OPTION},
         "memory.set": frozenset({"labels"}),
         "working_memory.set": frozenset({"labels"}),
+        "decision.record": frozenset({"owner", "due", "evidence"}),
     },
     "tasks": {_LOOM_SEARCH_TOOL_NAME: _UNLISTED_BY_BOTH_TIERS},
     "context": {_LOOM_SEARCH_TOOL_NAME: frozenset({"include_superseded"})},
+    "atomic": {_LOOM_SEARCH_TOOL_NAME: frozenset(_ENTITY_TYPE_OPTION)},
 }
 
 
@@ -471,8 +491,8 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                         "enum": list(get_args(SearchInput.model_fields["recipe"].annotation)),
                         "default": "",
                         "description": (
-                            "Retrieval profile. Unset is Loom's default; fast is cheapest, "
-                            "quality widens recall, verbatim/code favor lexical matches."
+                            "Retrieval profile. Fast is cheapest, quality widens recall, "
+                            "verbatim/code favor lexical matches."
                         ),
                     },
                     "page": {
@@ -484,18 +504,17 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                     "explain": {
                         "type": "boolean",
                         "default": False,
-                        "description": (
-                            "A `why:` note per memory hit: ranking terms and provenance."
-                        ),
+                        "description": "A `why:` note per memory hit: ranking terms, provenance.",
                     },
                     **_LIVE_OPTIONS,
                     # The listing's ceiling has room for these words alone
-                    # (`test_mcp_listing_budget.py`). The answer's text names what the field
+                    # (`test_mcp_listing_budget.py`). The answer's text names what each field
                     # did not search.
                     "reviewed_only": {
                         "type": "boolean",
                         "description": "Only memory another person verified.",
                     },
+                    **_ENTITY_TYPE_OPTION,
                     "include_scoped": {
                         "type": "boolean",
                         "description": (
@@ -671,14 +690,13 @@ def _with_identity(
 
 
 def _without(schema: dict[str, Any], names: Set[str]) -> dict[str, Any]:
-    """Omit optional properties from a tool listing."""
+    """Omit optional properties from a tool listing, and the `$defs` only they reach."""
     if not isinstance(schema.get("properties"), dict):
         return schema
     # Each has a default, so it is never in `required`.
-    return {
-        **schema,
-        "properties": {k: v for k, v in schema["properties"].items() if k not in names},
-    }
+    return _without_unused_defs(
+        {**schema, "properties": {k: v for k, v in schema["properties"].items() if k not in names}}
+    )
 
 
 def without_private(tool: dict[str, Any]) -> dict[str, Any]:
@@ -1652,17 +1670,47 @@ def _cut_line(cut: SearchCut) -> str:
     return line
 
 
-def _not_searched(payload: dict[str, Any], arguments: dict[str, Any]) -> str:
-    """The line of a `reviewed_only` answer that names the corpora it did not search: the
-    legs its coverage lists as skipped by the filter, and the live sources when the call
-    asked for them; "" when it left none out."""
+# Why a memory filter's answer left the other corpora out, as its text names it.
+_NARROWED_BY: dict[MemoryFilter, str] = {
+    "reviewed_only": "reviewed_only",
+    "entity_type": "entity_type filters memories only",
+}
+
+
+def _not_searched(
+    payload: dict[str, Any], arguments: dict[str, Any], narrowed: MemoryFilter
+) -> str:
+    """The line of an answer under the memory filter `narrowed` that names the corpora it
+    did not search: the legs its coverage lists as skipped by the filter, and the live
+    sources when the call asked for them; "" when it left none out."""
     names = [
         str(leg.get("leg"))
         for leg in (payload.get("coverage") or {}).get("legs") or ()
         if (leg.get("state"), leg.get("reason")) == ("skipped", "filtered_out")
     ]
     names += ["live sources"] if arguments.get("live") else []
-    return f"Not searched (reviewed_only): {', '.join(names)}" if names else ""
+    return f"Not searched ({_NARROWED_BY[narrowed]}): {', '.join(names)}" if names else ""
+
+
+def _type_check_lines(memory: dict[str, Any], arguments: dict[str, Any]) -> list[str]:
+    """The lines of the memory section's `type_check`, so a short typed answer never reads
+    as complete: each namespace checked on its ranked results, each not searched, and the
+    hits left out unchecked."""
+    checked = memory.get("type_check")
+    if not checked:
+        return []
+    asked = arguments.get("entity_type")
+    lines = [
+        f"entity_type {asked} checked on ranked results alone in {ns}, so fewer results may show."
+        for ns in checked.get("ranked_only") or ()
+    ]
+    lines += [
+        f"entity_type {asked} is not an accepted entity type in {ns}; {ns} not searched."
+        for ns in checked.get("skipped") or ()
+    ]
+    if checked.get("partial"):
+        lines.append("Some hits could not be type-checked and were left out.")
+    return lines
 
 
 def _count_lines(
@@ -1671,14 +1719,16 @@ def _count_lines(
     top_k: int,
     counts: tuple[int, int, int, int],
     *,
-    reviewed_only: bool,
+    narrowed: MemoryFilter | None,
     left_out: Mapping[str, int],
 ) -> list[str]:
     """The lines the text starts with: the tracker verdict and the hits of each section
     that served a search (`_counted`; `counts`: memory, profile, knowledge,
     conversations), each with the hits a reply budget's cut left out of it (`left_out`),
-    so a count the cut lowered never reads as all there is. A `reviewed_only` answer says
-    its hits were verified by another person and names what it did not search."""
+    so a count the cut lowered never reads as all there is. An answer under a memory filter
+    (`narrowed`, `reviewed_only` first) names what it did not search, a `reviewed_only`
+    one says its hits were verified by another person, and the memory section's
+    `type_check` adds its lines (`_type_check_lines`)."""
     query = arguments.get("query", "")
     lines = tracker_text_lines(payload.get("tracker"), top_k)
     if counted := _counted(payload, counts):
@@ -1687,14 +1737,14 @@ def _count_lines(
             f"{n} {word}" + (f" ({gone} more cut)" if (gone := left_out.get(name)) else "")
             for name, word, n in counted
         )
-        verified = " verified by another person" if reviewed_only else ""
+        verified = " verified by another person" if narrowed == "reviewed_only" else ""
         lines.append(
             f"loom_search '{query}': {each} hit{'' if hits == 1 else 's'}{verified}."
             f"{_held_back(payload)}"
         )
-    if reviewed_only and (not_searched := _not_searched(payload, arguments)):
+    if narrowed is not None and (not_searched := _not_searched(payload, arguments, narrowed)):
         lines.append(not_searched)
-    return lines
+    return lines + _type_check_lines(payload.get("memory") or {}, arguments)
 
 
 def _conversation_lines(
@@ -1806,11 +1856,12 @@ def _fence_note(
     notes: list[dict[str, Any]],
 ) -> list[str]:
     """The line that says what the fence markers mean, when the text fenced what it prints:
-    a live hit or row or a facet count's values (`fenced_lines`), a memory or knowledge hit
-    or private note (`notes`) it fences (`_copied`), a check line under a plain memory
-    line or private note (`_fenced_checks`), or the reader block (`memory`'s) when it
-    fences any text; check lines fence on a hit of any class. None otherwise. The reader
-    block prints every memory hit, the plain lines the first `top_k`."""
+    a live hit or row or a facet count's listed values (`fenced_lines`: the live lines,
+    and of the facet lines those that fence a value), a memory or knowledge hit or
+    private note (`notes`) it fences (`_copied`), a check line under a plain memory line
+    or private note (`_fenced_checks`), or the reader block (`memory`'s) when it fences
+    any text; check lines fence on a hit of any class. None otherwise. The reader block
+    prints every memory hit, the plain lines the first `top_k`."""
     block = str(memory.get("reader_block") or "").strip()
     printed = [*(mem_hits if block else mem_hits[:top_k]), *know_hits[:top_k], *notes]
     plain = [*([] if block else mem_hits[:top_k]), *notes]
@@ -1953,7 +2004,7 @@ def search_answer(
     namespace: str,
     *,
     instructions: bool = True,
-    reviewed_only: bool = False,
+    narrowed: MemoryFilter | None = None,
     reads_by_address: bool = True,
     cut: SearchCut | None = None,
 ) -> dict[str, Any]:
@@ -1966,13 +2017,14 @@ def search_answer(
     structured result. `payload` is the op's output as the handler assembled it;
     `namespace` the one it addressed; `instructions` whether a reader block is preceded
     by the full reading rule rather than its pointer (`reading_rule_due`: the caller marks
-    the session once the answer is sent); `reviewed_only` the validated input's flag, which
-    the raw `arguments` may spell as a string or a number; `reads_by_address` whether
+    the session once the answer is sent); `narrowed` the validated input's memory filter
+    (`memory_filter`), which the raw `arguments` may spell as a string or a number;
+    `reads_by_address` whether
     the connection's listing tells the reader to read a document hit without `next` by
     its address (`lean_results.lean_evidence`); `cut` what a reply budget cut from the
     answer `payload` holds the rest of (`_cut_line`). It reads and writes no state.
-    The counts name only the sections that served a search, and a `reviewed_only`
-    answer names what it did not search (`_count_lines`); facet counts follow the
+    The counts name only the sections that served a search, and an answer under a memory
+    filter names what it did not search (`_count_lines`); facet counts follow the
     knowledge hits (`_facet_count_lines`). A page call's text shows every hit the page
     served: the page serves its first call's `top_k`, which the page call's own arguments
     do not hold."""
@@ -1988,7 +2040,7 @@ def search_answer(
         arguments,
         top_k,
         (len(mem_hits), len(prof_hits), len(know_hits), len(conv_hits)),
-        reviewed_only=reviewed_only,
+        narrowed=narrowed,
         left_out=cut.left_out if cut is not None else {},
     )
     # Who the answer was kept to read for; the coverage block counts what that withheld.
@@ -2050,7 +2102,12 @@ def search_answer(
     text = (
         ([payload["searched"]] if payload.get("searched") else [])
         + _fence_note(
-            payload["memory"], mem_hits, know_hits, [*live_lines, *facet_lines], top_k, notes
+            payload["memory"],
+            mem_hits,
+            know_hits,
+            [*live_lines, *(line for line in facet_lines if prompt_fence.has_fence(line))],
+            top_k,
+            notes,
         )
         + _covered(payload)
         + lines

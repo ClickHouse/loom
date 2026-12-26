@@ -17,6 +17,7 @@ import json
 import logging
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import datetime
 from html import escape
 from typing import Any, Final
@@ -74,7 +75,7 @@ WORKING_MEMORY_REPLACE: Final = "working_memory.replace"
 # person's login handle as its user_id itself: under another, the writer would not read back
 # what it wrote.
 _PERSON_BLOCK_TEXT: Final = (
-    "this block's label names a person whose login handle is {user!r}, and a block is read "
+    "This block's label names a person whose login handle is {user!r}, and a block is read "
     "by its exact identity: write it with user_id {user!r}"
 )
 
@@ -254,13 +255,12 @@ _MAY_HAVE_LANDED = "the working-memory write may have landed; read the block bef
 
 def _stored_label(head: dict[str, Any] | None, label: LabelSet, *, keeps_text: bool) -> LabelSet:
     """The label a write over the served `head` stores: `label` alone for a write that
-    replaces the text (`set`); for one that keeps it (`append`, `replace`), the head's label
-    added (`labels.union`), so the block reaches no reader its earlier text did not, refused
-    422 `label_too_wide` where the union widens past the limit (`labels.held_to_width`)."""
+    replaces the text (`set`); for one that keeps it (`append`, `replace`), the label of a
+    revision of the head (`labels.revised`), so the block reaches no reader its earlier text
+    did not, refused 422 `label_too_wide` where that widens past the limit."""
     if not keeps_text:
         return label
-    replaced = label_rules.row_label(head or {})
-    return labels.held_to_width(label_rules.union(replaced, label), replaced)
+    return labels.revised(label_rules.row_label(head or {}), label)
 
 
 def _new_set(stored: LabelSet, label: LabelSet, head: dict[str, Any] | None) -> bool:
@@ -469,15 +469,15 @@ async def _write_pg(
         return pg_working_memory.Decided(row, stored, new_set)
 
     try:
-        row, stored, new_set = await _pg_write(identity, input, decide)
+        decided = await _pg_write(identity, input, decide)
     except pg.PostgresUnavailableError as e:
         if pg.may_have_committed(e) and any(new_sets):
             await labels.set_stored(input.org, input.namespace)
         raise
-    assert row is not None  # `decide` always stores a row
-    if new_set:
+    assert decided.row is not None  # `decide` always stores a row
+    if decided.set_stored:
         await labels.set_stored(input.org, input.namespace)
-    return row, stored
+    return decided.row, decided.out
 
 
 async def _delete_pg(input: Any) -> bool:
@@ -508,6 +508,80 @@ async def _pg_write[T](
         raise
     request_work.note_accepted()
     return decided
+
+
+@dataclass(frozen=True, slots=True)
+class BlockAt:
+    """A block's identity, as the write functions read it: `namespace` is its target."""
+
+    org: str
+    namespace: str
+    agent: str
+    user_id: str
+    session_id: str
+    run_id: str
+    block_key: str
+
+
+def _relabelled(
+    block: BlockAt, rows: Sequence[dict[str, Any]], at: tuple[str, int], label: LabelSet
+) -> dict[str, Any] | None:
+    """The block's row of namespace and version `at` with `label`'s columns, under the
+    name the label selects, above every row of the block; None when no live row is at `at`
+    any more. The block keeps its text, its time and the run it was derived in."""
+    held = next(
+        (r for r in rows if (str(r["namespace"]), int(r["version"])) == at and not _tombstoned(r)),
+        None,
+    )
+    if held is None:
+        return None
+    return {
+        **_row_identity(block),
+        "namespace": labels.store_namespace(block.namespace, label),
+        "block_key": block.block_key,
+        "content": held["content"],
+        "char_limit": int(held["char_limit"]),
+        "created_at": held.get("created_at"),
+        "updated_at": None if pg.enabled() else _now(),
+        "tombstoned_at": None,
+        "version": _version_over(rows),
+        **labels.label_columns(label),
+        "derived_from_run": str(held.get("derived_from_run") or ""),
+    }
+
+
+async def relabel_block(block: BlockAt, *, at: tuple[str, int], label: LabelSet) -> bool:
+    """Store the block's row of namespace and version `at` again with `label`'s columns, a
+    declassification's rewrite, under the block's lease (its transaction, under Postgres):
+    under the name the label selects, the row under the other name retired, so the block
+    keeps one head. The label's set is stored before (`labels.record_write`). False,
+    writing nothing, when the row moved since it was selected. The rows are read whole,
+    whatever the caller reads: the declassifier need not read them."""
+    if pg.enabled():
+        identity = _identity_storable(block)
+
+        def decide(rows: list[dict[str, Any]]) -> pg_working_memory.Decided[bool]:
+            row = _relabelled(block, rows, at, label)
+            if row is None:
+                raise _NoBlock
+            return pg_working_memory.Decided(row, True)
+
+        try:
+            return (await _pg_write(identity, block, decide)).out
+        except _NoBlock:
+            return False
+    async with _block_lease(block) as uncertain:
+        rows = await _block_rows(block)
+        row = _relabelled(block, rows, at, label)
+        if row is None:
+            return False
+        retired = [
+            _tombstone(block, r, row["version"], _now())
+            for r in rows
+            if not _tombstoned(r) and r["namespace"] != row["namespace"]
+        ]
+        await _insert(uncertain, [row, *retired])
+    return True
 
 
 def _mutation_output(row: dict[str, Any], label: LabelSet) -> WorkingMemoryMutationOutput:

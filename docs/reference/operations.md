@@ -167,6 +167,7 @@ its path, and a changelog entry names the route by its path. The routes with a c
 | Route | Contract | Pinned |
 | --- | --- | --- |
 | `/oauth/token` | 1 | response, error |
+| `/v1/assistant/chat/completions` | 1 | request, response, event `loom.chart`, event `loom.citations`, event `loom.done`, event `loom.step`, event `loom.text_done`, event `mirrored` |
 | `/v1/whoami` | 1 | response |
 <!-- prettier-ignore-end -->
 <!-- END GENERATED: stable_routes -->
@@ -179,18 +180,18 @@ The changes announced or made at a contract:
 
 | Op | Field | Side | Status | Contract | Instead |
 | --- | --- | --- | --- | --- | --- |
-| `knowledge.bulk_add` | `entries` | input | changed | 2 | An entry of a call under the bot rules (an agent, registered bot, service account, minted or workload token, or a trusted caller acting for a person through `X-Loom-On-Behalf-Of`) that sends no `derived_from`, `derived_from_run` or `labels` while its run recorded no read is refused alone, as outcome `refused` with reason `derivation_required`, once every live replica records runs' reads; `labels: []` declares content from outside Loom. |
-| `knowledge.bulk_add` | `outcomes` | output | changed | 2 | Each outcome drops `label_unchecked_reason`, and once every live replica records runs' reads, `label_checked` is true on every stored entry: an entry that would carry `label_unchecked_reason` is `refused` with reason `derivation_required` instead. |
+| `knowledge.bulk_add` | `entries` | input | changed | 2 | An entry of a call under the bot rules (an agent, registered bot, service account, minted or workload token, or a trusted caller acting for a person through `X-Loom-On-Behalf-Of`) that sends no `derived_from`, `derived_from_run` or `labels` while its run recorded no read is refused alone, as outcome `refused` with reason `derivation_required`; `labels: []` declares content from outside Loom. |
+| `knowledge.bulk_add` | `outcomes` | output | changed | 2 | Each outcome drops `label_unchecked_reason`, and `label_checked` is true on every stored entry: the entry it explains is `refused` with reason `derivation_required` instead. |
 | `knowledge.get` | `coverage` | output | changed | 2 | `extraction` holds the extraction report; `coverage` becomes the shared coverage block. |
 | `knowledge.get` | `items` | output | changed | 2 | Each item's extraction report is under `extraction`; an item's `coverage` goes, and the answer's `coverage` describes the whole read. |
-| `memory.bulk_set` | `entries` | input | changed | 2 | An entry of a call under the bot rules (an agent, registered bot, service account, minted or workload token, or a trusted caller acting for a person through `X-Loom-On-Behalf-Of`) that sends no `derived_from`, `derived_from_run` or `labels` while its run recorded no read is refused alone, with `conflict_verdict` `derivation_required`, once every live replica records runs' reads; `labels: []` declares content from outside Loom. |
-| `memory.bulk_set` | `written` | output | changed | 2 | Each entry drops `label_unchecked_reason`, and once every live replica records runs' reads, `label_checked` is true on every stored one: an entry that would carry `label_unchecked_reason` is refused with `conflict_verdict` `derivation_required` instead. |
+| `memory.bulk_set` | `entries` | input | changed | 2 | An entry of a call under the bot rules (an agent, registered bot, service account, minted or workload token, or a trusted caller acting for a person through `X-Loom-On-Behalf-Of`) that sends no `derived_from`, `derived_from_run` or `labels` while its run recorded no read is refused alone, with `conflict_verdict` `derivation_required`; `labels: []` declares content from outside Loom. |
+| `memory.bulk_set` | `written` | output | changed | 2 | Each entry drops `label_unchecked_reason`, and `label_checked` is true on every stored one: the entry it explains is refused with `conflict_verdict` `derivation_required` instead. |
 | `memory.search` | `bodies` | input | changed | 1 | `bodies: "excerpt"` keeps the excerpt tier; an unset `bodies` serves the write-time clip at every `top_k`. |
 | `memory.search` | `explain` | input | changed | 1 | `explain: true` keeps each hit's explanation; an unset `explain` is off at every `top_k`. |
-| `memory.set` | `label_unchecked_reason` | output | deprecated | 2 | Once every live replica records runs' reads, `label_checked` is true on every stored write: the write this field explains is refused 422 `derivation_required` instead. |
-| `memory.set` | `labels` | input | changed | 2 | A write under the bot rules (an agent, registered bot, service account, minted or workload token, or a trusted caller acting for a person through `X-Loom-On-Behalf-Of`) that sends no `derived_from`, `derived_from_run` or `labels` while its run recorded no read is refused 422 `derivation_required` once every live replica records runs' reads; `labels: []` declares content from outside Loom. |
-| `working_memory.set` | `label_unchecked_reason` | output | deprecated | 2 | Once every live replica records runs' reads, `label_checked` is true on every stored write: the write this field explains is refused 422 `derivation_required` instead. |
-| `working_memory.set` | `labels` | input | changed | 2 | A write under the bot rules (an agent, registered bot, service account, minted or workload token, or a trusted caller acting for a person through `X-Loom-On-Behalf-Of`) that sends no `derived_from_run` or `labels` while its run recorded no read is refused 422 `derivation_required` once every live replica records runs' reads; `labels: []` declares content from outside Loom. |
+| `memory.set` | `label_unchecked_reason` | output | removed | 2 | `label_checked` is true on every stored write: the write this field explains is refused 422 `derivation_required` instead. |
+| `memory.set` | `labels` | input | changed | 2 | A write under the bot rules (an agent, registered bot, service account, minted or workload token, or a trusted caller acting for a person through `X-Loom-On-Behalf-Of`) that sends no `derived_from`, `derived_from_run` or `labels` while its run recorded no read is refused 422 `derivation_required`; `labels: []` declares content from outside Loom. |
+| `working_memory.set` | `label_unchecked_reason` | output | removed | 2 | `label_checked` is true on every stored write: the write this field explains is refused 422 `derivation_required` instead. |
+| `working_memory.set` | `labels` | input | changed | 2 | A write under the bot rules (an agent, registered bot, service account, minted or workload token, or a trusted caller acting for a person through `X-Loom-On-Behalf-Of`) that sends no `derived_from_run` or `labels` while its run recorded no read is refused 422 `derivation_required`; `labels: []` declares content from outside Loom. |
 <!-- prettier-ignore-end -->
 <!-- END GENERATED: deprecations -->
 
@@ -216,11 +217,11 @@ python scripts/codegen/docs_reference.py --check  # exit 1 when a region is stal
 <!-- Generated by `python scripts/codegen/docs_reference.py`; edit the source, not this region. -->
 <!-- prettier-ignore-start -->
 
-616 operations in 60 groups. Every op is served at `POST /v1/<op>` and, unless its line says otherwise, as the MCP tool `loom_<op>` (dots become underscores).
+618 operations in 61 groups. Every op is served at `POST /v1/<op>` and, unless its line says otherwise, as the MCP tool `loom_<op>` (dots become underscores).
 
 Columns: **Role** is the minimum role (`viewer` < `writer` < `admin` < `org_admin` < `platform_admin`); **Kind** is `read` (idempotent, viewer, unaudited, writes nothing — MCP `readOnlyHint`), `idempotent` (safe to retry), `idempotent, no replay` (safe to retry, and the server stores no answer of it), `write` or `write, no replay` (the server stores no answer of it); an `idempotent` or `write` op answers a call repeated with one [idempotency key](http-api.md#idempotency) from its stored answer (a dry run of `knowledge.source.update` and a call whose answer was checked against a mirrored document run again), and an op of any other kind runs again; **Listed under `all`** says whether an MCP connection on the `all` toolset lists the op in `tools/list` (`code.*` ops only with `LOOM_MCP_CODE_TOOLS=true`); an op marked `no` is still callable by name or through `loom_op`; an op marked `hidden` is not served over MCP, except where its line on its group's page names the one place that serves it; **Audit** marks ops that leave an `audit_log` row.
 
-Groups: [`admin`](#admin) · [`agents`](#agents) · [`assistant`](#assistant) · [`audit`](#audit) · [`blacklist`](#blacklist) · [`calibration`](#calibration) · [`code`](#code) · [`collection`](#collection) · [`compliance`](#compliance) · [`conflicts`](#conflicts) · [`connection`](#connection) · [`consolidations`](#consolidations) · [`context`](#context) · [`conversation`](#conversation) · [`cost`](#cost) · [`credentials`](#credentials) · [`curator`](#curator) · [`decision`](#decision) · [`delegation`](#delegation) · [`deployment`](#deployment) · [`entity`](#entity) · [`erasure`](#erasure) · [`experiment`](#experiment) · [`extraction_policy`](#extraction_policy) · [`facts`](#facts) · [`grants`](#grants) · [`help`](#help) · [`hypothesis`](#hypothesis) · [`identity`](#identity) · [`inbox`](#inbox) · [`insights`](#insights) · [`instance`](#instance) · [`knowledge`](#knowledge) · [`learnings`](#learnings) · [`live`](#live) · [`memory`](#memory) · [`memory_schema`](#memory_schema) · [`mentor`](#mentor) · [`namespace`](#namespace) · [`observe`](#observe) · [`ops`](#ops) · [`org`](#org) · [`person`](#person) · [`policy`](#policy) · [`procedure`](#procedure) · [`profile`](#profile) · [`profile_schema`](#profile_schema) · [`question`](#question) · [`requirement`](#requirement) · [`run`](#run) · [`search`](#search) · [`session`](#session) · [`skill`](#skill) · [`stewardship`](#stewardship) · [`task`](#task) · [`tracker`](#tracker) · [`ui`](#ui) · [`usage`](#usage) · [`webhook`](#webhook) · [`working_memory`](#working_memory)
+Groups: [`admin`](#admin) · [`agents`](#agents) · [`assistant`](#assistant) · [`audit`](#audit) · [`blacklist`](#blacklist) · [`calibration`](#calibration) · [`code`](#code) · [`collection`](#collection) · [`compliance`](#compliance) · [`conflicts`](#conflicts) · [`connection`](#connection) · [`consolidations`](#consolidations) · [`context`](#context) · [`conversation`](#conversation) · [`cost`](#cost) · [`credentials`](#credentials) · [`curator`](#curator) · [`decision`](#decision) · [`delegation`](#delegation) · [`deployment`](#deployment) · [`entity`](#entity) · [`erasure`](#erasure) · [`experiment`](#experiment) · [`extraction_policy`](#extraction_policy) · [`facts`](#facts) · [`governance`](#governance) · [`grants`](#grants) · [`help`](#help) · [`hypothesis`](#hypothesis) · [`identity`](#identity) · [`inbox`](#inbox) · [`insights`](#insights) · [`instance`](#instance) · [`knowledge`](#knowledge) · [`learnings`](#learnings) · [`live`](#live) · [`memory`](#memory) · [`memory_schema`](#memory_schema) · [`mentor`](#mentor) · [`namespace`](#namespace) · [`observe`](#observe) · [`ops`](#ops) · [`org`](#org) · [`person`](#person) · [`policy`](#policy) · [`procedure`](#procedure) · [`profile`](#profile) · [`profile_schema`](#profile_schema) · [`question`](#question) · [`requirement`](#requirement) · [`run`](#run) · [`search`](#search) · [`session`](#session) · [`skill`](#skill) · [`stewardship`](#stewardship) · [`task`](#task) · [`tracker`](#tracker) · [`ui`](#ui) · [`usage`](#usage) · [`webhook`](#webhook) · [`working_memory`](#working_memory)
 
 ### admin
 
@@ -244,7 +245,7 @@ Fields for every `assistant` op: [operations/assistant.md](operations/assistant.
 
 | Operation | Summary | Role | Kind | Listed under `all` | Audit |
 | --- | --- | --- | --- | --- | --- |
-| [`assistant.ask`](operations/assistant.md#assistantask) | Ask the Loom assistant one question about this namespace and get one cited answer: what it holds, how it is used, counts over its rows, and how to write it better. | viewer | write, no replay | no |  |
+| [`assistant.ask`](operations/assistant.md#assistantask) | Ask the Loom assistant one question about this namespace and get one cited answer: what it holds, how it is used, counts over its rows, and how to write it better. | viewer | write, no replay | yes |  |
 | [`assistant.feedback.list`](operations/assistant.md#assistantfeedbacklist) | One page of the namespace's labelled answers, newest first. | admin | idempotent, no replay | hidden |  |
 | [`assistant.feedback.submit`](operations/assistant.md#assistantfeedbacksubmit) | Label an assistant answer's run: correct, partly_correct, wrong, unsure, or retracted, replacing your earlier label. | viewer | idempotent | hidden |  |
 
@@ -344,7 +345,7 @@ Fields for every `code` op: [operations/code.md](operations/code.md).
 | [`code.review_brief`](operations/code.md#codereview_brief) | A merged PR's review brief: the point read of what the ingest built at merge — touched symbols with callers and fan-in, coverage verdicts, setting facts, regression history, blame of the deleted… | viewer | read | no |  |
 | [`code.scip_ingest`](operations/code.md#codescip_ingest) | Accept one part of a SCIP index upload (compiler-tier symbols and references) for a batch. | writer | idempotent | hidden | yes |
 | [`code.scip_status`](operations/code.md#codescip_status) | Report the progress of a SCIP upload batch: parts received and apply status. | viewer | read | hidden |  |
-| [`code.search`](operations/code.md#codesearch) | Find implementations by question, behavior or identifier using `query`. | viewer | read | yes |  |
+| [`code.search`](operations/code.md#codesearch) | Find implementations with `query`. | viewer | read | yes |  |
 | [`code.session_timeline`](operations/code.md#codesession_timeline) | One coding-agent session's code calls and code hook decisions in order, across every code namespace you read: every session on a namespace you maintain, your own elsewhere. | viewer | read | hidden |  |
 | [`code.setting_facts`](operations/code.md#codesetting_facts) | One ClickHouse setting, the four places that define it: its declaration and tier (production / important / beta / experimental / obsolete), every default change with the release it shipped in… | viewer | read | no |  |
 | [`code.symbol`](operations/code.md#codesymbol) | Find an exact definition by name or path:line. | viewer | read | yes |  |
@@ -559,6 +560,15 @@ Fields for every `facts` op: [operations/facts.md](operations/facts.md).
 | [`facts.path`](operations/facts.md#factspath) | Find how two entities are connected: a bounded bidirectional breadth-first search over the same validity-filtered edge set `facts.traverse` walks, meeting in the middle. | viewer | read | no |  |
 | [`facts.related`](operations/facts.md#factsrelated) | The entities that share a relation with entity, ranked by co-occurrence; neighbor_type takes a type name or alias and includes subtypes. | viewer | read | no |  |
 | [`facts.traverse`](operations/facts.md#factstraverse) | Walk the entity co-occurrence graph N hops out from a seed, one bounded query per hop. | viewer | read | yes |  |
+
+### governance
+
+Fields for every `governance` op: [operations/governance.md](operations/governance.md).
+
+| Operation | Summary | Role | Kind | Listed under `all` | Audit |
+| --- | --- | --- | --- | --- | --- |
+| [`governance.declassify`](operations/governance.md#governancedeclassify) | Remove namespaces from the labels and removals of a target's rows, selected by item, by the run that wrote them, or by a filter. | viewer | write | hidden |  |
+| [`governance.labelled_list`](operations/governance.md#governancelabelled_list) | The labelled outputs a caller reviews: the label namespaces whose declassify role it holds and the targets it answers for (`namespaces`), a label namespace's labelled rows (`rows`) and rows whose… | viewer | read | hidden |  |
 
 ### grants
 
@@ -778,7 +788,7 @@ Fields for every `live` op: [operations/live.md](operations/live.md).
 | Operation | Summary | Role | Kind | Listed under `all` | Audit |
 | --- | --- | --- | --- | --- | --- |
 | [`live.catalogue.confirm`](operations/live.md#livecatalogueconfirm) | Confirm a held partition of a live source's entity catalogue. | admin | write | hidden |  |
-| [`live.query`](operations/live.md#livequery) | Run approved live operations and get current rows from a namespace's live sources. | viewer | read | no |  |
+| [`live.query`](operations/live.md#livequery) | Run approved live operations and get current rows from a namespace's live sources. | viewer | read | yes |  |
 | [`live.source.add`](operations/live.md#livesourceadd) | Register a ClickHouse or Postgres database, a Prometheus-compatible API, or a mapped source whose operations the source worker runs, for live reads, or re-add one to change it. | admin | write | hidden | yes |
 | [`live.source.approve`](operations/live.md#livesourceapprove) | Approve a live source's pending spec by its digest. | admin | write | hidden | yes |
 | [`live.source.check`](operations/live.md#livesourcecheck) | Run a live source's checklist again with its stored credential, and store what it found: a passing run keeps the source serving for live_registration_check_max_age_s, a failing one refuses it until a… | admin | write | no | yes |

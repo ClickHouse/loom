@@ -181,7 +181,9 @@ DESCRIPTIONS = {
         "Count or summarise documents by their facets with a typed plan, no SQL: "
         "`datasets` holding a facets dataset, then `group_by` and `aggregates`; show the "
         "statement its result returns in `receipt.sql` in a fenced sql block, which is its "
-        "citation; `truncated` true means more groups matched than were returned."
+        "citation; group by every field one question compares in one plan, as plans of one "
+        "shape return one statement, which cites none of them when their fields or values "
+        "differ; `truncated` true means more groups matched than were returned."
     ),
     "namespace.get": (
         "Read this namespace's metadata and settings: its owner, visibility, features "

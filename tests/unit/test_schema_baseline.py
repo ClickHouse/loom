@@ -552,6 +552,8 @@ def test_the_journal_files() -> None:
         "445_person_decision_versions_gate.sql",
         "446_idempotency_touched_labelled.sql",
         "447_entity_type_writes.sql",
+        "448_vector_index_retention.sql",
+        "449_decision_revision_gate.sql",
         "448_memory_actor_subject_index.sql",
     ]
 

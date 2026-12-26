@@ -125,7 +125,7 @@ from typing import Any, Final, Literal, NamedTuple
 from server.auth import agents, authz, machines
 from server.auth.context import current_auth, current_caller
 from server.core import leases, naming, request_work, source_context
-from server.core.ch import own_write_reads, sequential_reads
+from server.core.ch import decision_reads, own_write_reads, sequential_reads
 from server.core.datetimes import iso_utc_ms, utc_now
 from server.core.errors import (
     ChecksRequiredError,
@@ -1128,11 +1128,12 @@ def _blocked(src: KnowledgeSource, reason: str) -> KnowledgeSourceWorkerAttentio
 async def _item_floor(src: KnowledgeSource) -> str:
     """The earliest item time a new copy of `src` is stored at, as the turn answers it
     (`Controls.upload_floor`); '' for a source that takes no retention or none of it.
-    ControlsUnreadable when the controls cannot be read."""
+    ControlsUnreadable when the controls, or an acting change row, cannot be read, as the
+    served gate and the source's listed state judge them (`controls_for_turn`)."""
     if not domain.retention_governed(src):
         return ""
     now = utc_now()
-    controls = await source_controls.controls_of(src)
+    controls = await source_controls.controls_for_turn(src)
     return iso_utc_ms(controls.upload_floor(window_anchor(src.created_at, now), now))
 
 
@@ -3208,12 +3209,18 @@ def same_content(held: dict[str, Any], seen: screening.Screened) -> bool:
     return bool(held["searchable"]) and (own or held["content_sha256"]) == item_digest(seen)
 
 
+def secret_refusal(e: SecretRefusedError) -> ValidationError:
+    """A secret policy's refusal as a worker's upload answers it: VALIDATION_FAILED,
+    reason `secret_refused`, with the same `kinds`, a code every worker build counts
+    against the one document and goes on past."""
+    return ValidationError(e.message, reason="secret_refused", kinds=e.extra["kinds"])
+
+
 async def screened_upload(
     src: KnowledgeSource, uri: str, content: str, title: str, policy: screening.ScreenPolicy
 ) -> screening.Screened:
     """A copy's `content` and `title` screened under `policy`: a refusal is
-    VALIDATION_FAILED, reason `secret_refused`, a code every worker build counts against
-    the one document and goes on past."""
+    `secret_refusal`'s."""
     try:
         return await screening.screen_text(
             org=src.org,
@@ -3225,7 +3232,7 @@ async def screened_upload(
             policy=policy,
         )
     except SecretRefusedError as e:
-        raise ValidationError(e.message, reason="secret_refused", kinds=e.extra["kinds"]) from e
+        raise secret_refusal(e) from e
 
 
 async def unfurled_upload(
@@ -3470,15 +3477,15 @@ async def write_copy(
     bytes. A new copy past the source's cap is `over_cap` (`CopyRoom`).
 
     A put's copy about to be written is labelled from its declaration (`upload_label`),
-    and a media job's with the label its put computed (`w.label`), its label's removal
-    entries stored first, so a copy answered `unchanged` or `over_cap` reads no run
-    record; one whose write is then refused (`over_budget`, a required suite) has read
-    them. A stored copy counts its declaration (`labels.count_stored`; a mirror's
-    count is private work, which the mirror's scope drops) and leaves one audit row with
-    its label's fields, the implicit declaration's included, and its address only by its
-    hash. A required suite's refusal is recorded in the turn's record, then raised;
-    ModelCallDeferred and ModelEndpointInsecure (an embedding call not sent for its
-    endpoint) go on.
+    and a media job's with the label its put computed (`w.label`), so a copy answered
+    `unchanged` or `over_cap` reads no run record. Its label's removal entries are stored
+    once the write is judged and prepared (`before_store`), so one whose write is then
+    refused (`over_budget`, a required suite) leaves none. A stored copy counts its
+    declaration (`labels.count_stored`; a mirror's count is private work, which the
+    mirror's scope drops) and leaves one audit row with its label's fields, the implicit
+    declaration's included, and its address only by its hash. A required suite's refusal
+    is recorded in the turn's record, then raised; ModelCallDeferred and
+    ModelEndpointInsecure (an embedding call not sent for its endpoint) go on.
 
     `quoting`: the namespace address of the copy's document and the keep-out entries that
     erased it whole, which let its own text through: a copy about to be written quotes the
@@ -3525,7 +3532,10 @@ async def write_copy(
     label = w.label
     if not isinstance(label, LabelSet):
         label = await upload_label(src.org, copy.home, label)
-    await write_labels.record_write(src.org, copy.home, label, actor=writer_actor() or "")
+
+    async def record() -> None:
+        await write_labels.record_write(src.org, copy.home, label, actor=writer_actor() or "")
+
     request = KnowledgeUpsertInput(
         org=src.org,
         namespace=copy.home,
@@ -3549,6 +3559,7 @@ async def write_copy(
                 duplicate_hints=False,  # no caller reads a sync write's answer
                 review_route=WORKER_PUT,
                 embed_path="worker_put",
+                before_store=record,
                 screened=stored,
                 hidden=hidden,
                 turn_map=turn_map,
@@ -3594,8 +3605,9 @@ async def holds_copy(src: KnowledgeSource, home: str, uri: str, moved_from: str)
     """Whether the source holds the put's document at `home`, as its retention decides
     (`kept_by_controls`): a document at `uri`, or a document that moved while the source's
     own copy at the listed id `moved_from` is, which the commit retires once this one is
-    stored."""
-    with sequential_reads():  # a replica behind a person's write would say free
+    stored. Decision statements, as the batch's read of its copies (`store.documents_at`)."""
+    # Sequential: a replica behind a person's write would say free.
+    with sequential_reads(), decision_reads():
         held = await store.document_at(src.org, home, uri)
         return held is not None or await _owns_copy(src, home, moved_from)
 

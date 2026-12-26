@@ -1358,7 +1358,7 @@ class TableReader:
         asks the table about each copy it did not name (`still_held`). One call lists
         PAGES_PER_CALL pages at most and leaves `more` true on its last page when rows
         are left. A call that starts a walk counts the scope's rows before or with its
-        first page (`_estimate`), and each of its pages carries that count as the
+        first page (`_row_count`), and each of its pages carries that count as the
         listing's estimate."""
         cursor = _decode(checkpoint)
         legs: tuple[_Leg, ...]
@@ -1387,7 +1387,7 @@ class TableReader:
             # scope.
             await self._refuse_repeated_ids(deadline)
         if started and not counted:
-            total = await self._estimate(deadline)
+            total = await self._row_count(deadline)
         leg = 0
         for _ in range(self._pages_per_call):
             if legs[leg] == "walk":
@@ -1410,7 +1410,7 @@ class TableReader:
             else:
                 at, key = cursor.up
                 start = (at, key) if key else (max(0, at - LOOKBACK_MS), "")
-                read = await self._page(start, walk=False, skip=named, deadline=deadline)
+                read = await self._page(start, walk=False, deadline=deadline)
                 items = self._resumable(read, cursor, walk=False)
                 if cursor.down is not None:
                     # The walk this listing goes on with reads them again.
@@ -1527,26 +1527,37 @@ class TableReader:
         )
         return answered_count(found[0].get("total")) if len(found) == 1 else None
 
-    async def _estimate(self, deadline: float) -> int | None:
-        """A column listing's estimate, the scope's rows read before its first page: a
-        progress figure, so a count the table's ClickHouse does not answer in time, or
-        at all, leaves it None and the listing goes on without it."""
+    async def _row_count(self, deadline: float) -> int | None:
+        """The scope's rows now, as a column listing's estimate before its first page and
+        a snapshot listing's end count after its last: a count the table's ClickHouse
+        does not answer in time, or at all, or answers with no number, reads None, is
+        logged, and the listing goes on."""
+        code = "protocol"
         try:
-            return await self._scope_rows(deadline)
+            if (count := await self._scope_rows(deadline)) is not None:
+                return count
         except ReaderError as error:
             if error.code not in ("timeout", "upstream_unavailable"):
                 raise
-            log.warning("table row count failed: source=%r code=%s", self._source, error.code)
-            return None
+            code = error.code
+        log.warning("table row count unread: source=%r code=%s", self._source, code)
+        return None
 
     async def _snapshot_held(self, total: int | None, seen: int, deadline: float) -> bool:
         """Whether the scope still holds the rows the walk's first page counted after
         the call's last page, and the call named that many: a row added or removed while
         it was read would make its absence say nothing about the table. A row added
         above the walk's first row and another removed below its cursor change neither,
-        and the call then named the table as it ended."""
-        ended = await self._scope_rows(deadline)
-        if total is not None and ended == total == seen:
+        and the call then named the table as it ended. A count that was not read says
+        nothing either way, and the listing ends incomplete: after a first page that
+        named no count, no end count is sent."""
+        if total is None:
+            log.warning("table row count unread: source=%r code=protocol", self._source)
+            return False
+        ended = await self._row_count(deadline)
+        if ended is None:
+            return False
+        if ended == total == seen:
             return True
         log.warning(
             "table snapshot changed during its listing: source=%r total=%s ended=%s seen=%d",

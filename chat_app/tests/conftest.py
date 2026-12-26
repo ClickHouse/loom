@@ -231,6 +231,8 @@ def make_config(tmp_path: Path, fake_loom: FakeLoom) -> Callable[..., ChatAppCon
         audience: dict[str, Any] | None = None,
         loom: dict[str, Any] | None = None,
         threads: dict[str, Any] | None = None,
+        charts: dict[str, Any] | None = None,
+        feedback: dict[str, Any] | None = None,
         **store: Any,
     ) -> ChatAppConfig:
         return ChatAppConfig.model_validate(
@@ -250,6 +252,8 @@ def make_config(tmp_path: Path, fake_loom: FakeLoom) -> Callable[..., ChatAppCon
                 "readiness": {"status_file": str(tmp_path / "ready.json")},
                 "audience": audience or {},
                 "threads": threads or {},
+                "charts": charts or {},
+                "feedback": feedback or {},
             }
         )
 
@@ -301,8 +305,16 @@ async def bot(delegation_config: ChatAppConfig) -> AsyncIterator[loom.Agent]:
 
 
 @pytest.fixture
-async def loom_client(make_config: Callable[..., ChatAppConfig]) -> AsyncIterator[LoomClient]:
-    client = LoomClient(make_config())
+def loom_seconds() -> Clock:
+    """The Loom client's monotonic clock, which a test moves."""
+    return Clock()
+
+
+@pytest.fixture
+async def loom_client(
+    make_config: Callable[..., ChatAppConfig], loom_seconds: Clock
+) -> AsyncIterator[LoomClient]:
+    client = LoomClient(make_config(), monotonic=loom_seconds)
     yield client
     await client.close()
 
@@ -324,6 +336,8 @@ def make_runner(
         loom: dict[str, Any] | None = None,
         clock: Callable[[], datetime] = lambda: T0,
         threads: dict[str, Any] | None = None,
+        charts: dict[str, Any] | None = None,
+        feedback: dict[str, Any] | None = None,
         **store: Any,
     ) -> Runner:
         """A runner on the test's store, platform and fake Loom; its clock reads `T0`,
@@ -335,6 +349,8 @@ def make_runner(
             audience=audience,
             loom=loom,
             threads=threads,
+            charts=charts,
+            feedback=feedback,
             **store,
         )
         return Runner(
@@ -345,6 +361,8 @@ def make_runner(
             readiness,
             holder=holder,
             clock=clock,
+            # The test's clock ends kept views too, so moving it moves both.
+            monotonic=lambda: clock().timestamp(),
         )
 
     return make

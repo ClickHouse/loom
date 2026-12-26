@@ -571,5 +571,5 @@ async def test_a_synthesis_over_a_facets_dataset_is_refused_before_any_read(
         await synthesize.handle_knowledge_synthesize(ask)
     assert refused.value.extra == {"reason": "facets_not_served"}
     assert "read a facets dataset with knowledge.query" in refused.value.message
-    assert refused.value.headers() is None  # not retried: no build of this one serves it
+    assert refused.value.headers() is None  # not retried: knowledge.query reads a facets dataset
     assert ch.calls == []

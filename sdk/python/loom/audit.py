@@ -104,6 +104,7 @@ class AuditClient:
         source_id: str | None = None,
         item: dict[str, str] | None = None,
         request_id: str | None = None,
+        run: str | None = None,
         limit: int = 50,
     ) -> AsyncIterator[dict[str, Any]]:
         """Every read receipt the caller may see, newest first, one page at a time.
@@ -113,8 +114,9 @@ class AuditClient:
         administers in the org. With no `since` the server reads the last 24 hours
         before `until` (now when unset). `actor` holds exact reader principals, at most
         20; `person` matches a subject or an email as the reader, the person read for or
-        an audience member; `item` is `{"kind": ..., "key": ...}`. Each later page is
-        sent as the server's `next` names it, until a page names none.
+        an audience member; `item` is `{"kind": ..., "key": ...}`; `run` lists the
+        receipts of one run. Each later page is sent as the server's `next` names it,
+        until a page names none.
         """
         page = await self.reads_page(
             since=since,
@@ -126,6 +128,7 @@ class AuditClient:
             source_id=source_id,
             item=item,
             request_id=request_id,
+            run=run,
             limit=limit,
         )
         while True:
@@ -150,6 +153,7 @@ class AuditClient:
         source_id: str | None = None,
         item: dict[str, str] | None = None,
         request_id: str | None = None,
+        run: str | None = None,
         limit: int = 50,
         cursor: str | None = None,
     ) -> dict[str, Any]:
@@ -166,6 +170,7 @@ class AuditClient:
             "source_id": source_id,
             "item": item,
             "request_id": request_id,
+            "run": run,
             "since": since.isoformat() if since is not None else None,
             "until": until.isoformat() if until is not None else None,
             "cursor": cursor,

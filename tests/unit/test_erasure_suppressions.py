@@ -1,7 +1,7 @@
 """`erasure.suppressions_list` and `erasure.suppressions_remove` over the production
 tables on clickhouse-local: entries newest first with what each kept out (from the
 namespace's `speaker.suppressed` audit rows), Find by email by the email's hash, cursors
-bound to the namespace and the email, the requester only where `saga_visible` admits the
+bound to the namespace and the email, the requester only where `saga_view` admits the
 caller, the documents each entry keeps out whole, a removal that writes the entry's next
 version so the suppressor no longer applies it, and one that lets one document back."""
 
@@ -21,7 +21,9 @@ from server.auth import context as auth_context
 from server.auth import sharing
 from server.auth.jwt import AuthInfo
 from server.core import ch as ch_core
+from server.core import label_scope
 from server.core.errors import NotFoundError, ValidationError
+from server.core.label_scope import LabelScope
 from server.erasure.api.models_speaker import (
     ErasureSuppressionsListInput,
     ErasureSuppressionsRemoveInput,
@@ -375,7 +377,7 @@ async def test_a_scope_the_parser_refuses_serves_its_requester_to_an_org_admin_i
 ) -> None:
     """Fails when the requester of an erasure whose stored scope the parser refuses is
     served by the caller's role alone, or decided as one whose namespaces the parser reads:
-    as `saga_visible` serves such an erasure, an org-wide admin reads it through a view
+    as `saga_view` serves such an erasure, an org-wide admin reads it through a view
     that reaches every namespace it holds, or, when they cannot be read, through a view
     that hides nothing. An admin of a namespace it names reads it under no view. A cut view
     serves no requester, a parsable erasure's included, and marks the answer once."""
@@ -543,6 +545,29 @@ async def test_the_list_counts_the_documents_an_entry_keeps_out_whole(kept: Kept
     assert {e.documents_held_out for e in answered.entries} == {0}
     assert address_sha256("gdrive://f/5") not in answered.model_dump_json()
     assert "gdrive://f/5" not in answered.model_dump_json()
+
+
+async def test_a_document_the_label_condition_hides_counts_as_one_not_stored(
+    kept: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A live document at an entry's added address that carries a removal the caller does
+    not hold answers as an address that holds nothing, as Check a link answers it: the
+    count confirms no document the caller cannot read. Once the caller holds the removal,
+    the document is stored."""
+    removal = "vault#1:everyone"
+    unheld = {NS: (removal,)}
+
+    async def load(_org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld=dict(unheld))
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    at = address_sha256("gdrive://f/5")
+    await kept.insert("loom.documents", [_document("gdrive://f/5") | {"reach_removed": [removal]}])
+    assert {e.documents_held_out for e in (await _list()).entries} == {1}
+    assert await document_state.stored_at(ORG, NS, [at]) == frozenset()
+    unheld.clear()
+    assert {e.documents_held_out for e in (await _list()).entries} == {0}
+    assert await document_state.stored_at(ORG, NS, [at]) == {at}
 
 
 async def test_a_held_out_count_that_cannot_be_read_leaves_the_entries_listed(

@@ -119,8 +119,9 @@ MIRRORED: Final = "mirrored"
 FROM_COPIES: Final = "from_copies"
 # The states of a recorded row that covers no added row of its key, which reads then as a
 # key the preview never recorded: the requester learns nothing of a row the per-item check
-# hides, and a row built only from copies (`mirrored`, like one marked FROM_COPIES) leaves
-# the requester's added row to be erased whatever lines the confirmation includes.
+# hides, and a row built only from copies (`mirrored`, whose basis rests on copies as that
+# of a row marked FROM_COPIES does) leaves the requester's added row to be erased whatever
+# lines the confirmation includes.
 NOT_COVERING: Final = (HIDDEN_PER_ITEM, MIRRORED)
 WAIT_ERASE, WAIT_SCRUB = waits_store.DERIVED_SCOPES
 # A wait row's revisions, in its `decision_keys`: the judged head of an erase, or the
@@ -219,8 +220,10 @@ class _Found:
         """Whether its basis rests on the person's copies behind a mirror line, which only
         a confirmation that includes their lines erases: every source is one, or it quotes
         their words in one and in none of its listed items. A name of theirs holds on a
-        listed item whatever lines the confirmation includes."""
-        return (self.quoting and not self.quoting_listed) or not self.has_listed_source
+        listed item whatever lines the confirmation includes. A row with no recorded source
+        rests on no copy."""
+        only_copies = bool(self.sources) and not self.has_listed_source
+        return (self.quoting and not self.quoting_listed) or only_copies
 
     @property
     def has_listed_source(self) -> bool:
@@ -354,34 +357,37 @@ class PreviewFinder:
 
     async def _documents(self, hashes: Mapping[Source, frozenset[str]]) -> None:
         """The documents whose `derived_from` names one of the items of `hashes`, the
-        person's listed items or their copies behind a mirror line."""
+        person's listed items or their copies behind a mirror line: their heads read a
+        `saga.PAGE` at a time, each judged before the next page's texts are read."""
         by_doc: dict[tuple[str, str], set[Source]] = defaultdict(set)
         for link in await derived_rows.documents_from(self.org, sorted(hashes)):
             by_doc[(link.namespace, link.source_uri)].add((link.item_namespace, link.item_uri))
         by_ns: dict[str, list[str]] = defaultdict(list)
         for ns, uri in by_doc:
             by_ns[ns].append(uri)
-        for ns, page in sorted(by_ns.items()):
+        for ns, uris in sorted(by_ns.items()):
             rows: dict[str, tuple[_Found, frozenset[str]]] = {}
             deleted: dict[str, int] = {}  # address -> its head revision, read below it
-            for uri, head in (await docs.derived_heads(self.org, ns, page)).items():
-                row = _Found(
-                    kind="document",
-                    namespace=ns,
-                    address=uri,
-                    memory_id="",
-                    identity=None,
-                    label_set_id=int(head.label_set_id or 0),
-                    summary=_summary(
-                        [head.title, head.content], withheld=head.superseded_at is not None
-                    ),
-                    sources=set(by_doc[(ns, uri)]),
-                )
-                runs = _runs_of(row.sources, hashes)
-                rows[uri] = row, runs
-                quoting = self._judge(row, [head.title, head.content], runs)
-                if head.superseded_at is not None and not quoting:
-                    deleted[uri] = head.revision
+            for i in range(0, len(uris), saga.PAGE):
+                heads = await docs.derived_heads(self.org, ns, uris[i : i + saga.PAGE])
+                for uri, head in heads.items():
+                    row = _Found(
+                        kind="document",
+                        namespace=ns,
+                        address=uri,
+                        memory_id="",
+                        identity=None,
+                        label_set_id=int(head.label_set_id or 0),
+                        summary=_summary(
+                            [head.title, head.content], withheld=head.superseded_at is not None
+                        ),
+                        sources=set(by_doc[(ns, uri)]),
+                    )
+                    runs = _runs_of(row.sources, hashes)
+                    rows[uri] = row, runs
+                    quoting = self._judge(row, [head.title, head.content], runs)
+                    if head.superseded_at is not None and not quoting:
+                        deleted[uri] = head.revision
             async for found in derived_rows.revisions_below(self.org, ns, deleted):
                 for uri, v in found:
                     if self._judge(rows[uri][0], v.texts, rows[uri][1]):
@@ -492,19 +498,16 @@ async def _label_sets(
     return found
 
 
-async def _per_item_admitted(org: str, rows: Sequence[_Found]) -> frozenset[ItemRef]:
-    """Each of `rows` with its items (`_Found.per_item`), and the items of those with a
-    basis that the request's per-item check admits, a page of rows (`BATCH`) at a time:
-    one load of the page's item sets, within the item rows the request may load
-    (`namespace_labels.load_item_sets`, the bound its label scope reads share), and one
-    check of its distinct items (none under a `none` ceiling, where no item is checked). A
+async def _set_per_item(org: str, rows: Sequence[_Found]) -> None:
+    """Set the items of each of `rows` that is per-item (`_Found.per_item`), a page of rows
+    (`BATCH`) at a time: one load of the page's item sets, within the item rows the request
+    may load (`namespace_labels.load_item_sets`, the bound its label scope reads share). A
     row stored in a mirror has its mirror; any other row has the person's copies behind a
     mirror line among its sources, and a shadow row whose label set carries an item set
     has that set's items too. A set that loads short or holds the retired marker, one not
     loaded (past the bound, or unread), and a label set not found carry the retired
     marker: no list admits them, so the row is hidden."""
     sets = await _label_sets(org, rows)
-    admitted: set[ItemRef] = set()
     for start in range(0, len(rows), BATCH):
         page = rows[start : start + BATCH]
         of_page = {k: sets[k] for f in page if (k := (f.namespace, f.label_set_id)) in sets}
@@ -519,8 +522,19 @@ async def _per_item_admitted(org: str, rows: Sequence[_Found]) -> frozenset[Item
                     items += loaded.get(s.item_set_id, (RETIRED_ITEM,))
             if per_item_rows.is_per_item(f.namespace, items):
                 f.per_item = per_item_rows.row_items(f.namespace, items)
+
+
+async def _per_item_admitted(org: str, rows: Sequence[_Found]) -> frozenset[ItemRef]:
+    """The items (`_set_per_item`) of those of `rows` with a basis that the request's
+    per-item check admits: one check of a page of rows' (`BATCH`) distinct items, none
+    under a `none` ceiling, where no item is checked."""
+    if not label_scope.lets_in_per_item():
+        return frozenset()
+    admitted: set[ItemRef] = set()
+    for start in range(0, len(rows), BATCH):
+        page = rows[start : start + BATCH]
         wanted = per_item_rows.distinct_items(f.per_item for f in page if f.basis is not None)
-        if wanted and label_scope.lets_in_per_item():
+        if wanted:
             admitted |= await namespace_labels.items_admitted(org, wanted)
     return frozenset(admitted)
 
@@ -553,13 +567,13 @@ async def finish_blocks(
     *,
     in_reach: Callable[[str], bool],
     may_admin: Callable[[str], Awaitable[bool]],
-    lines: Collection[str] = (),
+    mirror_codes: Collection[str] = (),
 ) -> dict[str, BlockRows]:
     """Every block's derived rows, once every block has ended, by block namespace. A
     document that is one of the person's listed items in any block is rewritten, never
-    erased as derived, one of their copies behind a mirror line in reach goes with its line
-    (or, naming them by a name alone, is left as it is), and a decision any block found is
-    left to the decision step: all are dropped. `own` holds the listed documents and the
+    erased as derived, one of their copies behind a mirror line in reach (a document there
+    that ties them by an email or an id) goes with its line, and a decision any block found
+    is left to the decision step: all are dropped. `own` holds the listed documents and the
     copies found as derived rows, and the copies each block's search from its lines matched
     (`PreviewFinder.mirrored`) join them. A document linked past a search's bound is
     per-item by its mirror (`_past_bound`). A row several blocks found is judged on all
@@ -567,17 +581,17 @@ async def finish_blocks(
     each, so a confirmation that leaves one of their namespaces out still judges it. A row's
     basis counts the person's copies behind a mirror line among its sources as listed items,
     since a confirmation that includes their line erases them; one with no basis is `kept`,
-    in no figure. A per-item row with a basis that the request's per-item check does not
-    admit (`_per_item_admitted`, a page of rows at a time; one stored in a mirror never is)
-    is `per_item`: in no figure of a block, counted only on the mirror line `line_of` picks
-    of `lines` (the mirror codes in reach), and on none when none holds its items. Any other
-    row with a basis is `outside` when its namespace, a shadow row's target, is outside the
-    erasure's reach (`in_reach`, the widest the request may carry, as `_in_reach` reads the
-    request's), `hidden` (counted in `more`) where the caller may not read it, and listed up
-    to LISTED_MAX of each kind a block, the rest `past_cap`. Every row is recorded with its
-    basis, which the export serves, every per-item row with its line, and one whose basis
-    rests on copies (`_Found.from_copies`) with FROM_COPIES, which covers no added row of
-    its key."""
+    in no figure. A per-item row (`_set_per_item`) with a basis that the request's per-item
+    check does not admit (`_per_item_admitted`, a page of rows at a time; one stored in a
+    mirror never is) is `per_item`: in no figure of a block, counted only on the mirror line
+    `line_of` picks of `mirror_codes` (those of the lines in reach), and on none when none
+    holds its items. Any other row with a basis is `outside` when its namespace, a shadow
+    row's target, is outside the erasure's reach (`in_reach`, the widest the request may
+    carry, as `_in_reach` reads the request's), `hidden` (counted in `more`) where the
+    caller may not read it, and listed up to LISTED_MAX of each kind a block, the rest
+    `past_cap`. Every row is recorded with its basis, which the export serves, every
+    per-item row with its line, and one whose basis rests on copies (`_Found.from_copies`)
+    with FROM_COPIES, which covers no added row of its key."""
     decisions = set().union(*(f.decisions for f in finders))
     own = set(own).union(*(f.mirrored for f in finders))
     merged: dict[str, _Found] = {}
@@ -595,8 +609,10 @@ async def finish_blocks(
                 merged[key] = dataclasses.replace(f, sources=set(f.sources))
     await _past_bound(org, finders, merged.values())
     ordered = sorted(merged.items())
-    checked = await _per_item_admitted(org, [f for _key, f in ordered])
-    codes = sorted(lines)
+    rows = [f for _key, f in ordered]
+    await _set_per_item(org, rows)
+    checked = await _per_item_admitted(org, rows)
+    codes = sorted(mirror_codes)
     labels = _Labels(org)
     out = {f.namespace: BlockRows() for f in finders}
     per_kind: dict[tuple[str, str], int] = defaultdict(int)
@@ -605,7 +621,7 @@ async def finish_blocks(
         target = target_of(f.namespace)
         reach = in_reach(target)
         basis = f.basis
-        line = per_item_rows.line_of(f.per_item, codes) if f.per_item else ""
+        line = per_item_rows.line_of(f.per_item, codes)
         if basis is None:
             state = "kept"
         elif f.per_item and not per_item_rows.admitted(f.per_item, checked):
@@ -724,9 +740,10 @@ def _marked(
     runs: frozenset[str] = frozenset(),
 ) -> _Pending:
     """A row as a recorded value (`v`) names it, per-item or not, judged against `runs`
-    (`held`: an earlier erasure recorded them)."""
+    (`held`: an earlier erasure recorded them). A row stored in a mirror is per-item
+    whatever its flag, as in `_held`: a build before the flag records none."""
     sources = {(str(n), str(u)) for n, u in v.get("sources") or ()}
-    per_item = bool(v.get(PER_ITEM_MARK))
+    per_item = bool(v.get(PER_ITEM_MARK)) or is_mirror_name(target_of(ns))
     line = str(v.get(LINE) or "") if per_item else ""
     return _Pending(kind, ns, key, sources, held, runs, per_item=per_item, line=line)
 
@@ -923,34 +940,43 @@ class _Judge:
     async def documents(self, rows: Sequence[_Pending]) -> dict[str, dict[str, Any]]:
         """Each document's decision, by record key. One of the person's own listed
         documents is kept: the rewrite takes their words from it. A deleted one is judged
-        on its revisions too, and a kept one in reach loses those that meet the test."""
+        on its revisions too, and a kept one in reach loses those that meet the test. The
+        heads are read and judged `saga.PAGE` at a time; of one the revisions below decide,
+        only its revision, label set and whether it is deleted are kept."""
         run, ns = self.run, self.ns
         uris = {p.key: derived_rows.parse_key(p.key)[1][1] for p in rows}
         wanted = sorted(set(uris.values()))
-        heads = await docs.derived_heads(run.org, ns, wanted)
         own = (
             set(await run.values(speaker_items.PREVIEW_DOC, ns, wanted))
             if ns in run.scope.namespaces and wanted
             else set()
         )
+        by_uri: dict[str, list[_Pending]] = defaultdict(list)
+        for p in rows:
+            by_uri[uris[p.key]].append(p)
         out: dict[str, dict[str, Any]] = {}
         below: dict[str, _Pending] = {}  # judged on the revisions below its head
-        for p in rows:
-            uri = uris[p.key]
-            head = heads.get(uri)
-            value = out[p.key] = {"kind": "document", "uri": uri}
-            if head is None:
-                value["action"] = "gone"
-            elif self.runs[p.key] is None or uri in own:
-                value["action"] = "keep"
-            elif self.quotes(p, texts := [head.title, head.content]):
-                value |= self.erase(p, texts, head.label_set_id, revision=head.revision)
-            elif head.superseded_at is not None or self.reach:
-                below[uri] = p
-            else:
-                value["action"] = "keep"
-        deleted = {u for u in below if heads[u].superseded_at is not None}
-        pending = {u: heads[u].revision for u in below}
+        heads: dict[str, tuple[int, int]] = {}  # its head's revision and label set
+        deleted: set[str] = set()
+        for i in range(0, len(wanted), saga.PAGE):
+            chunk = wanted[i : i + saga.PAGE]
+            read = await docs.derived_heads(run.org, ns, chunk)
+            for uri, p in ((u, p) for u in chunk for p in by_uri[u]):
+                head = read.get(uri)
+                value = out[p.key] = {"kind": "document", "uri": uri}
+                if head is None:
+                    value["action"] = "gone"
+                elif self.runs[p.key] is None or uri in own:
+                    value["action"] = "keep"
+                elif self.quotes(p, texts := [head.title, head.content]):
+                    value |= self.erase(p, texts, head.label_set_id, revision=head.revision)
+                elif head.superseded_at is not None or self.reach:
+                    below[uri], heads[uri] = p, (head.revision, head.label_set_id)
+                    if head.superseded_at is not None:
+                        deleted.add(uri)
+                else:
+                    value["action"] = "keep"
+        pending = {u: heads[u][0] for u in below}
         named: dict[str, list[int]] = defaultdict(list)
         quoting: dict[str, Sequence[str]] = {}  # a deleted one's first quoting revision
         async for page in derived_rows.revisions_below(run.org, ns, pending):
@@ -966,10 +992,10 @@ class _Judge:
         versions, parses = _by_uri(plan.vpairs), _by_uri(plan.ppairs)
         for uri, p in below.items():
             value = out[p.key]
-            head = heads[uri]
+            revision, label_set_id = heads[uri]
             if uri in deleted:
                 value |= (
-                    self.erase(p, quoting[uri], head.label_set_id, revision=head.revision)
+                    self.erase(p, quoting[uri], label_set_id, revision=revision)
                     if uri in quoting
                     else {"action": "keep"}
                 )
@@ -1586,10 +1612,13 @@ hold_waits.RELEASE_RUNNERS[WAIT_SCRUB] = hold_waits.ReleaseRunner(run=release_sc
 
 __all__ = [
     "FROM_COPIES",
+    "HIDDEN_PER_ITEM",
     "ITEM",
     "KEPT_KEY",
     "LINE",
     "LISTED_MAX",
+    "MIRRORED",
+    "NOT_COVERING",
     "PER_ITEM_MARK",
     "PER_ITEM_KEY",
     "STEP",

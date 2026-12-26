@@ -495,7 +495,7 @@ describe("colours and markers", () => {
 
   it("draws the fourth line's markers as squares, and shows the square in its legend", () => {
     draw(specOf("line", byRegion(4), { color: "region" }));
-    const fourth = plot().querySelector('[data-series="4"]');
+    const fourth = plot().querySelector('[data-line="4"]');
     expect(fourth?.querySelectorAll('[data-marker="square"]')).toHaveLength(2);
     const legend = screen.getByRole("list", { name: "region" });
     const item = within(legend).getAllByRole("listitem")[3];

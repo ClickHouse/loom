@@ -659,12 +659,14 @@ def revision_params(
     to_namespace: str,
     to_version: int,
     stamp: tuple[int, int, int],
+    created_at: datetime,
     flags: ChunkFlags | None,
 ) -> dict[str, Any]:
     """The parameters `copy_revision` and the copy of its vectors
     (`vector_copy.copy_revision_rows`) both bind: those of `REVISION_PICK` and its
     `source_uri`, the target `to_namespace` and `to_version`, the target's retention
-    `stamp` and, for a re-flag, the flags `FLAGGED_HIDDEN` reads."""
+    `stamp`, the copies' `created_at` and, for a re-flag, the flags `FLAGGED_HIDDEN`
+    reads."""
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
@@ -673,6 +675,7 @@ def revision_params(
         "v": upto_version,
         "to_ns": to_namespace,
         "to_v": to_version,
+        "created_at": created_at,
         "rd": stamp[0],
         "ord": stamp[1],
         "wd": stamp[2],
@@ -716,7 +719,9 @@ async def copy_revision(
     to_version: int,
     to_revision: int,
     stamp: tuple[int, int, int],
+    created_at: datetime,
     flags: ChunkFlags | None = None,
+    labels: tuple[int, Sequence[str]] | None = None,
     drop_vector: bool = False,
     ch: _CHClient | None = None,
 ) -> bool:
@@ -724,9 +729,11 @@ async def copy_revision(
     `upto_version` (a metadata edit writes a new row version and leaves the chunks at
     theirs), into `to_namespace` at `to_version` and `to_revision`, every column and
     vector with them, inside ClickHouse: a moved document's chunks, or a revision's
-    chunks re-flagged in place with `flags`. With `drop_vector` the copies store no
-    vector (`_no_vector_sql`): their copy rows, written first, hold it. Whether every
-    one landed."""
+    chunks re-flagged in place with `flags`. `labels` (a label set id and removal
+    entries) replaces the chunks' label columns: a declassified document's.
+    `created_at` is the copies' time, which their copy rows and index rows take too.
+    With `drop_vector` the copies store no vector (`_no_vector_sql`): their copy rows,
+    written first, hold it. Whether every one landed."""
     ch = ch or _default_client()
     params = revision_params(
         org,
@@ -737,22 +744,29 @@ async def copy_revision(
         to_namespace=to_namespace,
         to_version=to_version,
         stamp=stamp,
+        created_at=created_at,
         flags=flags,
     ) | {"to_rev": to_revision}
     if flags is not None:
         params |= {"f_reason": list(flags.reason), "f_passage": list(flags.passage)}
+    relabelled = ""
+    if labels is not None:
+        params |= {"l_set": labels[0], "l_removed": list(labels[1])}
+        relabelled = ", {l_set:UInt64} AS label_set_id, {l_removed:Array(String)} AS reach_removed"
     # The rows are picked in an inner query: an outer WHERE would read the replaced
     # columns, not the stored ones. `SELECT *` keeps a column a newer build added.
     # `created_at` is when they were written there: what the erasure ledger is read
-    # against for a later move of them. `stamp` is the target's retention stamps
-    # (`retention_days`, `org_retention_days`, `warm_days`), never the source's.
+    # against for a later move of them, and what their TTL and the TTL of their copy
+    # and index rows read.
+    # `stamp` is the target's retention stamps (`retention_days`, `org_retention_days`,
+    # `warm_days`), never the source's.
     # The copies' postings are written by the view (`mirrored_insert_settings`).
     await ch.execute(
         "INSERT INTO loom.chunks SELECT * REPLACE ({to_ns:String} AS namespace,"
         f" {{to_v:UInt64}} AS doc_version, {_WITH_REVISION_SQL} AS chunk_metadata,"
-        " now() AS created_at, {rd:UInt16} AS retention_days,"
+        " {created_at:DateTime} AS created_at, {rd:UInt16} AS retention_days,"
         " {ord:UInt16} AS org_retention_days, {wd:UInt16} AS warm_days"
-        f"{_FLAGGED_SQL if flags is not None else ''}{_dropped(drop_vector)})"
+        f"{_FLAGGED_SQL if flags is not None else ''}{relabelled}{_dropped(drop_vector)})"
         " FROM (SELECT * FROM loom.chunks WHERE org = {org:String}"
         f" AND source_uri = {{uri:String}} AND {REVISION_PICK})",
         params=params,
@@ -809,14 +823,19 @@ def moves_params(moves: Sequence[RevisionMove]) -> dict[str, Any]:
 
 
 def moves_revision_params(
-    org: str, namespace: str, moves: Sequence[RevisionMove], stamp: tuple[int, int, int]
+    org: str,
+    namespace: str,
+    moves: Sequence[RevisionMove],
+    stamp: tuple[int, int, int],
+    created_at: datetime,
 ) -> dict[str, Any]:
     """The parameters `copy_revisions` and the copy of its vectors
     (`vector_copy.copy_revisions_rows`) both bind for one list of `moves`: those of
-    `MOVED_SQL`, the namespace and its retention `stamp`."""
+    `MOVED_SQL`, the namespace, its retention `stamp` and the copies' `created_at`."""
     return moves_params(moves) | {
         "org": org,
         "ns": namespace,
+        "created_at": created_at,
         "rd": stamp[0],
         "ord": stamp[1],
         "wd": stamp[2],
@@ -843,19 +862,20 @@ async def copy_revisions(
     moves: Sequence[RevisionMove],
     *,
     stamp: tuple[int, int, int],
+    created_at: datetime,
     drop_vector: bool = False,
     ch: _CHClient | None = None,
 ) -> bool:
     """Copy the live chunks of each move's revision to its `to_version` with its `tags`,
     in the namespace, every other column and vector with them, inside ClickHouse: one
     statement for every list of moves one set of parameters carries. A tag rewrite of
-    many documents, with nothing embedded. `stamp` is the namespace's retention stamps,
-    and `drop_vector` stores no vector, as `copy_revision` takes them. Whether every
-    chunk landed."""
+    many documents, with nothing embedded. `stamp`, `created_at` and `drop_vector` are the
+    namespace's retention stamps, the copies' time and whether they store no vector, as
+    `copy_revision` takes them. Whether every chunk landed."""
     ch = ch or _default_client()
     landed = True
     for part in moves_parts(moves):
-        params = moves_revision_params(org, namespace, part, stamp) | {
+        params = moves_revision_params(org, namespace, part, stamp, created_at) | {
             "tags": [m.tags for m in part]
         }
         # Picked in an inner query, as `copy_revision` picks one document's: an outer
@@ -864,7 +884,8 @@ async def copy_revisions(
         await ch.execute(
             f"INSERT INTO loom.chunks SELECT * REPLACE ({to_v} AS doc_version,"
             f" {_moved('tags', 'Array(String)')} AS tags,"
-            f" {_with_revision_sql(_moved('revs'))} AS chunk_metadata, now() AS created_at,"
+            f" {_with_revision_sql(_moved('revs'))} AS chunk_metadata,"
+            " {created_at:DateTime} AS created_at,"
             " {rd:UInt16} AS retention_days, {ord:UInt16} AS org_retention_days,"
             f" {{wd:UInt16}} AS warm_days{_dropped(drop_vector)})"
             " FROM (SELECT * FROM loom.chunks WHERE org = {org:String}"

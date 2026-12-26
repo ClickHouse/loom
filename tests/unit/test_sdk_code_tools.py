@@ -7,6 +7,7 @@ import json
 import httpx
 import pytest
 from loom import Agent
+from loom.code_tools import fit_code_result
 from loom.errors import LoomError
 from loom.tools import tool_definitions
 
@@ -253,3 +254,28 @@ async def test_code_result_budget_drops_whole_rows_or_explicitly_refuses_metadat
     assert result["client_truncation"]["metadata_omitted"] is True
     assert "data" not in result
     await agent.close()
+
+
+def test_code_budget_keeps_the_transport_reply_intact_for_reuse():
+    results = [
+        {"path": "a.py", "body": "α", "elided": False},
+        {"path": "b.py", "body": "😀" * 400},
+    ]
+    data = {
+        "results": results,
+        "has_more": True,
+        "next_cursor": "p" * 99,
+        "retrieval_work": {"stage_ms_vector": 16, "vector_leg_failed": 1},
+    }
+    reply = {"op": "code.search", "data": data}
+    wire = json.dumps(reply, ensure_ascii=False, separators=(",", ":"))
+    cut = json.loads(fit_code_result(reply, 640))
+    assert cut["data"] == {**data, "results": [results[0], dict(results[1], body="", elided=True)]}
+    assert cut["client_truncation"]["omitted_bodies"] == 1
+    narrow = json.loads(fit_code_result(reply, 360))
+    assert narrow["client_truncation"]["omitted_rows"]["results"] > 0
+    assert (
+        fit_code_result(reply, 8000)
+        == wire
+        == json.dumps(reply, ensure_ascii=False, separators=(",", ":"))
+    )

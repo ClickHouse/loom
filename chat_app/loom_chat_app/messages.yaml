@@ -2,14 +2,21 @@
 # adapter, and adapters post nothing that does not come from here. Each entry:
 #   id          ^[a-z][a-z0-9_]{0,47}$, unique
 #   trigger     when the app posts it
-#   visibility  thread | private | dm | owner
-#   template    one node per item: text (a paragraph) or context (small print), escaped so
-#               it writes no mention or link, though the platform may read style marks in it;
-#               a node whose text fills in empty is left out
-#   buttons     optional, after the nodes: each names its text, the action a click asks for,
-#               the value the click carries and optionally its style (danger); a button
-#               whose value fills in empty is left out
-#   words       optional fixed texts a var takes, by name
+#   visibility  thread | private | dm | owner | home (a person's Home view)
+#   template    one node per item: text (a paragraph), lines (one block a line) or context
+#               (small print), escaped so it writes no mention or link, though the platform
+#               may read style marks in it; markdown (the operator's own text, its links
+#               kept: it fills {welcome} alone); a table (one row per line, cells split by
+#               tabs, the header first); or an image with its alt text and title ({image:
+#               "{file}", alt: "{alt}", title: "{title}"}); a node whose text, or an image
+#               whose file, fills in empty is left out
+#   buttons     after the nodes, and the whole entry when it has no template: each names its
+#               text, the action a click asks for, the value the click carries and
+#               optionally its style (danger), its name in words when the text is a symbol
+#               (label) and what the platform asks before it sends the click (confirm:
+#               title, text, ok, cancel); a button whose value fills in empty is left out
+#   words       optional fixed texts a var takes, by name; a dialog's title, submit, choice,
+#               note and option words
 #   example     a value for each {var} the template names, and no other key
 #   composed    true for the answer, which the composer builds from the answer and the
 #               texts of the entries marked "Part of an answer", with no template; its
@@ -338,7 +345,7 @@
   trigger: Full members of the workspace are outside a group audience.workspace or audience.private names
   visibility: owner
   template:
-    - text: "{count} full workspace members are outside the audience group {group}. Until they are added or deactivated, private conversations that would be answered under it go to the asker alone, and public ones are read under everyone unless audience.public_while_incomplete is keep."
+    - text: "Full workspace members outside the audience group {group}: {count}. Until they are added or deactivated, private conversations that would be answered under it go to the asker alone, and public ones are read under everyone unless audience.public_while_incomplete is keep."
   example: { count: "3", group: "group:staff" }
 - id: owner_audience_group_unchecked
   trigger: The latest count of a group audience.workspace or audience.private names failed, or no count succeeded for two periods of audience.group_check_s and none runs
@@ -420,3 +427,292 @@
   visibility: thread
   template:
     - context: "More than 100 messages were posted since you asked."
+- id: welcome_default
+  trigger: "Not posted on its own: the welcome text when ui.home_markdown_file names no file"
+  visibility: thread
+  template:
+    - text: "Ask me about your organisation's sources. I answer with dated citations."
+- id: welcome
+  trigger: A person started a new conversation with the app in the platform's agent view
+  visibility: thread
+  template:
+    - markdown: "{welcome}"
+  example: { welcome: "Ask me about your organisation's sources. I answer with dated citations." }
+- id: command_help
+  trigger: The asker sent the help command's word alone in a direct conversation
+  visibility: thread
+  template:
+    - markdown: "{welcome}"
+    - context: "{commands}{help}"
+  example:
+    welcome: "Ask me about your organisation's sources. I answer with dated citations."
+    commands: "Commands: help, sources, status."
+    help: " For help: #help."
+- id: command_words
+  trigger: "Part of the help command's reply: the command words that are on"
+  visibility: thread
+  template:
+    - text: "Commands: {words}."
+  example: { words: "help, sources, status" }
+- id: command_sources
+  trigger: The asker sent the sources command's word alone in a direct conversation, and their catalogue lists a source
+  visibility: thread
+  template:
+    - text: "Sources you can search:"
+    - lines: "{sources}"
+    - text: "{more}"
+    - lines: "{waiting}"
+  example:
+    sources: "• Team wiki — Runbooks and decisions of the platform team.\n• Tickets"
+    more: "And 4 more: https://loom.example.com"
+    waiting: "Waiting for confirmation before Loom reads them:\n• #design, waiting 3 days"
+- id: command_sources_none
+  trigger: The asker sent the sources command's word, and their catalogue lists no source
+  visibility: thread
+  template:
+    - text: "You have no sources to search here yet.{help}"
+  example: { help: " For help: #help." }
+- id: command_sources_unavailable
+  trigger: The asker sent the sources command's word, and Loom did not answer the catalogue read
+  visibility: thread
+  template:
+    - text: "I couldn't list your sources right now; try again in a minute."
+    - context: "Request {request_id}"
+  example: { request_id: "chat-0123456789abcdef01234567" }
+- id: command_status
+  trigger: The asker sent the status command's word alone in a direct conversation
+  visibility: thread
+  template:
+    - text: "{state}"
+    - context: "{answer_set}"
+  words:
+    normal: "Answering normally."
+    slow: "Answers are slow right now."
+    unavailable: "Answers are unavailable right now."
+  example: { state: "Answering normally.", answer_set: "I answer from: handbook, policies." }
+- id: status_answer_set
+  trigger: "Part of the status command's reply: the namespaces of the answer set the asker's catalogue lists a source of"
+  visibility: thread
+  template:
+    - text: "I answer from: {namespaces}."
+  example: { namespaces: "handbook, policies" }
+- id: status_answer_set_unread
+  trigger: "Part of the status command's reply: the asker's catalogue lists no source of the answer set, or could not be read"
+  visibility: thread
+  template:
+    - text: "I answer from the sources set up for this workspace."
+- id: sources_card
+  trigger: "Part of a sources list: one source the asker can search, with the first sentence of its description after a dash and, when the list spans several namespaces, its namespace in parentheses, both pieces punctuated by the code as the example shows"
+  visibility: thread
+  template:
+    - text: "• {name}{sentence}{namespace}"
+  example: { name: "Team wiki", sentence: " — Runbooks and decisions of the platform team.", namespace: " (handbook)" }
+- id: sources_more
+  trigger: "Part of a sources list: how many more sources the catalogue lists, with the dashboard's address under ui.dashboard_url"
+  visibility: thread
+  template:
+    - text: "And {n} more: {url}"
+  example: { n: "4", url: "https://loom.example.com" }
+- id: sources_more_nolink
+  trigger: "Part of a sources list: how many more sources the catalogue lists, when ui.dashboard_url is not set"
+  visibility: thread
+  template:
+    - text: "And {n} more."
+  example: { n: "4" }
+- id: sources_waiting
+  trigger: "Part of a sources list: the heading of the public channels the asker is in that wait for confirmation before Loom reads them"
+  visibility: thread
+  template:
+    - text: "Waiting for confirmation before Loom reads them:"
+- id: sources_waiting_channel
+  trigger: "Part of a sources list: one channel that waits for confirmation, with how long it has waited in whole days"
+  visibility: thread
+  template:
+    - text: "• #{name}, waiting {age}"
+  words:
+    today: "since today"
+    one_day: "1 day"
+  example: { name: "design", age: "3 days" }
+- id: sources_waiting_days
+  trigger: "Part of a waiting channel's line: how many whole days it has waited, when that is two or more"
+  visibility: thread
+  template:
+    - text: "{n} days"
+  example: { n: "3" }
+- id: sources_waiting_channel_undated
+  trigger: "Part of a sources list: one channel that waits for confirmation, when Loom recorded no start of its wait"
+  visibility: thread
+  template:
+    - text: "• #{name}, waiting"
+  example: { name: "design" }
+- id: home
+  trigger: A person opened the app's Home, Loom confirmed whom it reads for and their catalogue lists a source
+  visibility: home
+  template:
+    - markdown: "{welcome}"
+    - text: "Sources you can search:"
+    - lines: "{sources}"
+    - text: "{more}"
+    - lines: "{waiting}"
+  example:
+    welcome: "Ask me about your organisation's sources. I answer with dated citations."
+    sources: "• Team wiki — Runbooks and decisions of the platform team.\n• Tickets"
+    more: "And 4 more: https://loom.example.com"
+    waiting: "Waiting for confirmation before Loom reads them:\n• #design, waiting 3 days"
+- id: home_limited
+  trigger: A person opened the app's Home while the app cannot list their sources, with why; or their catalogue lists none
+  visibility: home
+  template:
+    - markdown: "{welcome}"
+    - text: "{note}"
+  words:
+    unavailable: "Answers are unavailable right now."
+    unread: "I couldn't list your sources right now."
+    none: "You have no sources to search here yet."
+  example:
+    welcome: "Ask me about your organisation's sources. I answer with dated citations."
+    note: "I can't tell who you are, so I can't answer. For help: #help."
+- id: chart_image
+  trigger: An answer's chart, drawn and uploaded, right after the answer where it went
+  visibility: thread
+  template:
+    - { image: "{file}", alt: "{alt}", title: "{title}" }
+  example:
+    file: "F0123ABCDEF"
+    alt: "Bar chart of count by month, 12 points."
+    title: "Escalations per month"
+- id: chart_rows
+  trigger: An answer's chart while charts.enabled is off, as its rows
+  visibility: thread
+  template:
+    - text: "{title}"
+    - table: "{rows}"
+    - context: "{more}"
+  example:
+    title: "Escalations per month"
+    rows: "month\tcount\n2026-01\t12\n2026-02\t7"
+    more: "…and 4 more rows."
+- id: chart_failed
+  trigger: An answer's chart that could not be drawn, as its rows
+  visibility: thread
+  template:
+    - text: "The chart could not be drawn; here are its numbers."
+    - text: "{title}"
+    - table: "{rows}"
+    - context: "{more}"
+  example:
+    title: "Escalations per month"
+    rows: "month\tcount\n2026-01\t12\n2026-02\t7"
+    more: "…and 4 more rows."
+- id: chart_upload_failed
+  trigger: An answer's chart that was drawn but could not be uploaded or posted, as its rows
+  visibility: thread
+  template:
+    - text: "The chart could not be posted; here are its numbers."
+    - text: "{title}"
+    - table: "{rows}"
+    - context: "{more}"
+  example:
+    title: "Escalations per month"
+    rows: "month\tcount\n2026-01\t12\n2026-02\t7"
+    more: "…and 4 more rows."
+- id: chart_more_rows
+  trigger: "Part of a chart's rows: past the first 20, how many more there are"
+  visibility: thread
+  template:
+    - text: "…and {n} more rows."
+  example: { n: "4" }
+- id: chart_dropped
+  trigger: "Part of an answer: each chart Loom left out of it, with why in words"
+  visibility: thread
+  template:
+    - context: "A chart was left out: {reason}."
+  words:
+    unknown_receipt: "it named a query this answer did not run"
+    missing_column: "it named a column the query did not return"
+    non_numeric: "its values were not numbers"
+    too_many_points: "it had more points than one chart may plot"
+    too_many_series: "it had more series than one chart may draw"
+    too_many_charts: "the answer already had its most charts"
+    rows_cut: "the query's rows were cut, so it would have missed some"
+    other: "it could not be drawn"
+  example: { reason: "it had more points than one chart may plot" }
+- id: answer_actions
+  trigger: "Part of an answer: its buttons, the thumbs only under feedback.enabled when Loom did not say the answer takes no feedback"
+  visibility: thread
+  buttons:
+    - { text: "👍", label: "Helpful", action: fb_up, value: "{up}" }
+    - { text: "👎", label: "Not helpful", action: fb_down, value: "{down}" }
+    - text: "Delete"
+      action: delete
+      value: "{delete}"
+      style: danger
+      confirm:
+        title: "Delete this answer?"
+        text: "This deletes the answer and its charts for everyone in this conversation."
+        ok: "Delete"
+        cancel: "Cancel"
+  example:
+    up: '{"t":"4f1c0d2e","r":"run-1"}'
+    down: '{"t":"4f1c0d2e","r":"run-1","n":2000}'
+    delete: '{"t":"4f1c0d2e","r":"run-1"}'
+- id: feedback_dialog
+  trigger: A thumbs-down on an answer, for the voter alone; the note shows when the answer's note bound is above 0, and who maintains its sources when read within a second
+  visibility: private
+  template:
+    - context: "{owner}"
+    - context: "{help}"
+  words:
+    title: "Feedback"
+    choice: "What was wrong?"
+    wrong: "Wrong"
+    partly_correct: "Partly correct"
+    note: "What should it have said? (optional)"
+    submit: "Send"
+  example: { owner: "Maintained by owner@example.com.", help: "For help: #help." }
+- id: feedback_refused
+  trigger: A vote from a person the app cannot map to Loom
+  visibility: private
+  template:
+    - text: "I can't record feedback from your account.{help}"
+  example: { help: " For help: #help." }
+- id: feedback_thanks
+  trigger: The voter's first recorded thumbs-up or dialog on an answer, to them alone
+  visibility: private
+  template:
+    - text: "Thanks; your feedback was recorded."
+- id: feedback_failed
+  trigger: Loom refused or failed a vote
+  visibility: private
+  template:
+    - text: "I couldn't record your feedback; try again in a minute."
+- id: feedback_note_too_long
+  trigger: Loom refused a note longer than its bound, lowered since the answer
+  visibility: private
+  template:
+    - text: "I couldn't record your feedback: the note is longer than the {limit} characters allowed now. Shorten it and choose 👎 again."
+  example: { limit: "200" }
+- id: delete_refused
+  trigger: Someone other than the asker or a workspace admin clicked an answer's Delete
+  visibility: private
+  template:
+    - text: "Only the asker or a workspace admin can delete this answer."
+- id: delete_failed
+  trigger: The workspace admin check or a delete of an answer failed
+  visibility: private
+  template:
+    - text: "I couldn't delete this answer; try again in a minute."
+- id: chart_alt
+  trigger: "Part of a chart image: its alt text, as the dashboard names the same chart"
+  visibility: thread
+  template:
+    - text: "{mark} chart of {y} by {x}{by}, {n} {points}."
+  words:
+    bar: "Bar"
+    line: "Line"
+    point: "Point"
+    arc: "Pie"
+    by: ", by "
+    one: "point"
+    many: "points"
+  example: { mark: "Bar", y: "count", x: "month", by: "", n: "12", points: "points" }

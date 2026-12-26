@@ -19,7 +19,7 @@ import httpx
 import pytest
 
 from tests.integration._eventually import wait_until
-from tests.integration._resources import unique_org
+from tests.integration._resources import from_outside, unique_org
 
 
 def _wait(predicate: Callable[[], bool], *, timeout: float = 20.0) -> None:
@@ -34,8 +34,10 @@ _CANARY_SECRET = "sk-proj-" + uuid.uuid4().hex + uuid.uuid4().hex[:8]
 
 
 def _post(base: str, token: str, op: str, payload: dict) -> httpx.Response:
+    # The bot's token reads one namespace, and what a case writes is from outside Loom.
+    sent = from_outside(op, payload)
     with httpx.Client(base_url=base, timeout=30.0) as c:
-        return c.post(f"/v1/{op}", json=payload, headers={"Authorization": f"Bearer {token}"})
+        return c.post(f"/v1/{op}", json=sent, headers={"Authorization": f"Bearer {token}"})
 
 
 @pytest.fixture(scope="module")

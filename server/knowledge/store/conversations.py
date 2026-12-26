@@ -14,7 +14,7 @@ import math
 from collections.abc import AsyncIterator, Collection, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from typing import Any, NotRequired, TypedDict, cast
+from typing import Any, NamedTuple, NotRequired, TypedDict, cast
 
 from pydantic import BaseModel, ConfigDict
 
@@ -70,6 +70,15 @@ def _threads_bound(key: str) -> str:
     return f"org = {{org:String}} AND {key} AND thread_id IN {{tids:Array(String)}}"
 
 
+# not a setting: how long a thread's lock is waited for before `ThreadLockBusy`
+LOCK_WAIT_S = 30
+
+
+class ThreadLockBusy(OverloadedError):
+    """A thread's lock (`saved_message_write_lock`) stayed held past its wait, or was
+    lost."""
+
+
 @asynccontextmanager
 async def saved_message_write_lock(org: str, namespace: str, thread_id: str) -> AsyncIterator[None]:
     """Serialize saved-state commits and embedding hand-offs for one thread."""
@@ -78,10 +87,10 @@ async def saved_message_write_lock(org: str, namespace: str, thread_id: str) -> 
     identity = json.dumps([org, namespace, thread_id], separators=(",", ":"))
     name = "conversation-saved:" + hashlib.sha256(identity.encode()).hexdigest()
     try:
-        async with cluster_lease(name, ttl_s=30, wait_s=30):
+        async with cluster_lease(name, ttl_s=30, wait_s=LOCK_WAIT_S):
             yield
     except (LeaseBusy, LeaseLost) as exc:
-        raise OverloadedError("the conversation's saved state is busy; retry") from exc
+        raise ThreadLockBusy("the conversation's saved state is busy; retry") from exc
 
 
 class MessageRow(BaseModel):
@@ -450,6 +459,8 @@ class StoredEmbedding(BaseModel):
     # Another agent's live user or assistant turn under this key, in
     # loom.conversations, that is not this turn: its vector may not be written yet.
     key_other_turn: int = 0
+    # Live rows under this key, of any model, that hold a vector.
+    key_any_vector: int = 0
 
 
 async def embedding_state(
@@ -462,12 +473,13 @@ async def embedding_state(
     user_id: str,
     embedding_model: str,
     role: str,
-    content: str,
+    content_sha256: str,
     ch: _CHClient | None = None,
 ) -> StoredEmbedding:
     """Whether the message has an embedding row under `embedding_model`, and how
     many of its live rows still lack the saved flag or the owner. `role` and
-    `content` are the turn this agent holds under the key."""
+    `content_sha256` (`sha256_text` of its content, which keeps a long turn out of the query
+    parameters) are the turn this agent holds under the key."""
     ch = ch or _default_client()
     # The message's copies under any agent, whose tombstones the turn reads.
     copies = _live(
@@ -496,6 +508,7 @@ async def embedding_state(
                                  AND lower(hex(SHA256(content))) = {{sha:String}}))
                            AS key_other_agent,
                    maxOrNullIf(ts, embedding_model = {{model:String}}) AS version_ts,
+                   countIf(tombstoned_at IS NULL AND embedding_dim > 0) AS key_any_vector,
                    (SELECT count() FROM loom.conversations
                     WHERE org = {{org:String}} AND namespace = {{ns:String}}
                       AND thread_id = {{tid:String}} AND msg_id = {{mid:String}}
@@ -517,8 +530,7 @@ async def embedding_state(
                 "uid": user_id,
                 "model": embedding_model,
                 "role": role,
-                # A digest keeps a long turn out of the query parameters.
-                "sha": hashlib.sha256(content.encode()).hexdigest(),
+                "sha": content_sha256,
             },
         )
     if not row:
@@ -532,6 +544,7 @@ async def embedding_state(
         key_foreign=int(row.get("key_foreign") or 0),
         key_other_agent=int(row.get("key_other_agent") or 0),
         key_other_turn=int(row.get("key_other_turn") or 0),
+        key_any_vector=int(row.get("key_any_vector") or 0),
     )
 
 
@@ -1910,6 +1923,106 @@ async def tombstone_embeddings(
                 raise OverloadedError(
                     f"embeddings of thread {thread_id} kept changing; retry", retry_after_s=1
                 )
+
+
+class WalkedTurn(NamedTuple):
+    """A turn the conversation embedding repair walk reads (`turns_to_embed`): its place in
+    the walk, then whom its embed is for."""
+
+    ts: datetime
+    org: str
+    namespace: str
+    thread_id: str
+    agent: str
+    msg_id: str
+    writer: str = ""
+    user_id: str = ""
+
+
+# The registry's columns the walk reads: a namespace's turns are walked while it is live and
+# records conversations.
+_RECORDING_COLUMNS = ("org", "namespace", "active", "conversation_logging_enabled")
+
+
+async def turns_to_embed(
+    after: WalkedTurn,
+    *,
+    since: datetime,
+    until: datetime,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[WalkedTurn]:
+    """The user and assistant turns stored in (`since`, `until`] that hold no embedding row
+    with a vector under any model, past `after` in the walk's order (ts, org, namespace,
+    thread_id, agent, msg_id), at most `limit` of them, in namespaces that are live and
+    record conversations, as the titler reads them. A turn whose embed failed holds a row
+    with no vector and is read, unless the walk stored that row: the walk stores a failed
+    row only when the text was the cause, and records its attempt (`embed_attempts`). A
+    vector of another model is a re-embed's to replace, not the walk's. An embedding row's
+    ts is its turn's or later, so the rows that count are read from the walk's place on, and
+    the bound on `ts` lets both reads skip the parts before it."""
+    ch = ch or _default_client()
+    params: dict[str, Any] = {
+        "since": since,
+        "until": until,
+        "ats": after.ts,
+        "aorg": after.org,
+        "ans": after.namespace,
+        "atid": after.thread_id,
+        "aagent": after.agent,
+        "amid": after.msg_id,
+        "limit": limit,
+    }
+    # Under Postgres an org owing a registry delivery is read from the head: the walk
+    # neither waits on the delivery nor steps its cursor past the org's turns. Sequential:
+    # the cursor steps past every turn the read leaves out, so a replica behind the writes
+    # must not answer it.
+    with (
+        pg_registry.patching(
+            _RECORDING_COLUMNS, "active AND conversation_logging_enabled"
+        ) as registry,
+        sequential_reads(),
+    ):
+        namespaces = await registry.source(params)
+        rows = await ch.query_all(
+            f"""
+            SELECT c.ts AS ts, c.org AS org, c.namespace AS namespace, c.thread_id AS thread_id,
+                   c.agent AS agent, c.msg_id AS msg_id, c.writer AS writer, c.user_id AS user_id
+            FROM loom.conversations AS c
+            INNER JOIN (
+                SELECT org, namespace FROM {namespaces}
+                WHERE active = true AND conversation_logging_enabled = true
+            ) AS n ON c.org = n.org AND c.namespace = n.namespace
+            WHERE c.ts >= {{ats:DateTime64(3)}} AND c.ts > {{since:DateTime64(3)}}
+              AND c.ts <= {{until:DateTime64(3)}}
+              AND c.role IN ('user', 'assistant')
+              AND (c.ts, c.org, c.namespace, c.thread_id, c.agent, c.msg_id)
+                  > ({{ats:DateTime64(3)}}, {{aorg:String}}, {{ans:String}}, {{atid:String}},
+                     {{aagent:String}}, {{amid:String}})
+              AND (c.org, c.namespace, c.thread_id, c.msg_id) NOT IN (
+                  SELECT org, namespace, thread_id, msg_id
+                  FROM loom.conversation_embeddings
+                  WHERE ts >= {{ats:DateTime64(3)}}
+                    AND (embedding_dim > 0 OR embed_attempts > 0)
+              )
+            ORDER BY c.ts, c.org, c.namespace, c.thread_id, c.agent, c.msg_id
+            LIMIT {{limit:UInt32}}
+            """,
+            params,
+        )
+    return [
+        WalkedTurn(
+            to_naive_utc(r["ts"]),
+            str(r["org"]),
+            str(r["namespace"]),
+            str(r["thread_id"]),
+            str(r["agent"]),
+            str(r["msg_id"]),
+            str(r["writer"]),
+            str(r["user_id"]),
+        )
+        for r in rows
+    ]
 
 
 async def titler_candidates(

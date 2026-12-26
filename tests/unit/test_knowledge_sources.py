@@ -1619,7 +1619,7 @@ def test_list_names_each_source_s_extractors_with_counts_only_where_served(
 
     served = listed()
     # No version of the source has an audit to show.
-    unaudited = {"serving": None, "labels": None, "lower_bound": None, "labels_to_pass": None}
+    unaudited = {"serving": None, "labels": None, "lower_bound": None, "labels_to_promote": None}
     assert [d.model_dump() for d in served.extractor_defaults or []] == defaults
     assert [e.model_dump() for e in served.sources[0].extractors] == [
         {
@@ -6144,7 +6144,7 @@ def test_a_dry_run_of_an_account_projects_its_transcription_within_the_probe_s_b
     async def _no_draw(what: str, documented: Any = None) -> None:
         return None
 
-    async def _fleet_at(migration: int) -> bool:
+    async def _fleet_state(migration: int) -> bool | None:
         return True
 
     async def _route(fmt: str, media_type: str = "") -> Any:
@@ -6158,7 +6158,7 @@ def test_a_dry_run_of_an_account_projects_its_transcription_within_the_probe_s_b
         account_store.add_meeting(user, meeting | {"duration": 60})
     account_store.latency_s = 0.1
     monkeypatch.setattr(_vendor, "draw", _no_draw)
-    monkeypatch.setattr(machines, "fleet_at_cached", _fleet_at)
+    monkeypatch.setattr(machines, "fleet_state_cached", _fleet_state)
     monkeypatch.setattr(extractors, "media_route", _route)
     monkeypatch.setattr(settings, "knowledge_source_probe_timeout_s", 2.0)
     body = _add_account(ACCOUNT | {"transcribe": True}, dry_run=True)

@@ -3,9 +3,10 @@ out."""
 
 from __future__ import annotations
 
+import asyncio
 import calendar
 import time
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, ClassVar, Final
@@ -13,6 +14,7 @@ from typing import Any, ClassVar, Final
 from loom_chat_app import inventory
 from loom_chat_app.adapters.base import (
     POST_TYPE,
+    PROMPTS_MAX,
     THREAD_MAX,
     TOO_MANY_PEOPLE,
     ConversationInfo,
@@ -23,6 +25,7 @@ from loom_chat_app.adapters.base import (
     Person,
     PlatformEvent,
     Posted,
+    Prompt,
     SessionState,
     Target,
     ThreadMessage,
@@ -61,6 +64,14 @@ _GONE: Final = frozenset({"thread_not_found", "message_not_found"})
 _SESSION_STATES: Final[Mapping[SessionState, str]] = {"processing": "processing", "idle": "active"}
 # The platform caps a session title at this many characters.
 TITLE_MAX: Final = 200
+# A post naming an uploaded file may be refused while the platform still processes the
+# file: it is sent again this many times, this far apart.
+IMAGE_RETRIES: Final = 2
+IMAGE_RETRY_S: Final = 1.0
+# The platform's longest alt text of an uploaded file.
+FILE_ALT_MAX: Final = 1000
+# What a dialog sent is acknowledged with: it closes.
+_DIALOG_CLOSE: Final = {"response_action": "clear"}
 # The conversations whose threads show a session status.
 _SESSION_KINDS: Final[frozenset[ConversationKind]] = frozenset({"direct", "public", "private"})
 # The person cache's clock, apart from the event loop's so a test can move it alone.
@@ -121,10 +132,17 @@ class _Install:
 
 class SlackAdapter:
     name: Final = NAME
-    # A clearing call that finds the post, the reaction or the thread gone, or the
-    # reaction already there, left things as wanted.
+    # A clearing call that finds the post, the file, the reaction or the thread gone, or
+    # the reaction already there, left things as wanted.
     SETTLED: ClassVar[frozenset[str]] = frozenset(
-        {"message_not_found", "no_reaction", "already_reacted", "thread_not_found"}
+        {
+            "message_not_found",
+            "no_reaction",
+            "already_reacted",
+            "thread_not_found",
+            "file_not_found",
+            "file_deleted",
+        }
     )
     # The conversation is gone, the app is not in it, or it is archived.
     GONE: ClassVar[frozenset[str]] = frozenset(
@@ -159,7 +177,8 @@ class SlackAdapter:
         return self._events.events()
 
     async def ack(self, event: PlatformEvent) -> None:
-        await self._events.ack(event.delivery_tag)
+        answer = _DIALOG_CLOSE if event.kind == "dialog_submit" else None
+        await self._events.ack(event.delivery_tag, answer)
 
     async def person(self, user_id: str) -> Person:
         found = self._people.get(user_id)
@@ -364,8 +383,22 @@ class SlackAdapter:
             # A signal: its post never waits out a rate limit.
             resp = await self._web.call_now("chat.postMessage", **body)
         else:
-            resp = await self._web.call("chat.postMessage", **body)
+            resp = await self._post_message(body)
         return Posted(str(resp.get("channel") or body["channel"]), str(resp.get("ts") or ""))
+
+    async def _post_message(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        """`chat.postMessage`; a message naming an uploaded file is sent again while the
+        platform refuses it as `invalid_blocks`, which it does until the file is
+        processed."""
+        image = any(b.get("type") == "image" for b in body.get("blocks") or ())
+        for _ in range(IMAGE_RETRIES if image else 0):
+            try:
+                return await self._web.call("chat.postMessage", **body)
+            except PlatformError as e:
+                if e.code != "invalid_blocks":
+                    raise
+            await asyncio.sleep(IMAGE_RETRY_S)
+        return await self._web.call("chat.postMessage", **body)
 
     async def post_private(self, target: Target, user_id: str, payload: ir.Rendered) -> None:
         inventory.check_payload(payload)
@@ -373,6 +406,21 @@ class SlackAdapter:
         if target.thread_key:
             body["thread_ts"] = target.thread_key
         await self._web.call("chat.postEphemeral", **body)
+
+    async def publish_home(self, user_id: str, view: ir.Rendered) -> None:
+        inventory.check_payload(view)
+        if view.place != "home":
+            raise ValueError("a Home view is an entry rendered for home")
+        await self._web.call("views.publish", user_id=user_id, view=dict(view.body))
+
+    async def set_prompts(self, ref: ThreadRef, prompts: Sequence[Prompt]) -> None:
+        offered = [{"title": p.title, "message": p.message} for p in prompts[:PROMPTS_MAX]]
+        await self._web.call(
+            "assistant.threads.setSuggestedPrompts",
+            channel_id=ref.conversation,
+            thread_ts=ref.thread_key,
+            prompts=offered,
+        )
 
     async def update(self, posted: Posted, payload: ir.Rendered) -> None:
         inventory.check_payload(payload)
@@ -382,7 +430,39 @@ class SlackAdapter:
         )
 
     async def delete(self, posted: Posted) -> None:
+        if posted.kind == "file":
+            await self._web.call("files.delete", file=posted.key)
+            return
         await self._web.call("chat.delete", channel=posted.conversation, ts=posted.key)
+
+    async def upload(self, png: bytes, *, title: str, alt: str) -> Posted:
+        # Completed with no channel, the file is shared nowhere and posts no message.
+        ticket = await self._web.call(
+            "files.getUploadURLExternal",
+            filename="chart.png",
+            length=len(png),
+            alt_txt=alt[:FILE_ALT_MAX],
+        )
+        file_id, url = str(ticket.get("file_id") or ""), str(ticket.get("upload_url") or "")
+        if not file_id or not url:
+            raise PlatformError("invalid_response")
+        await self._web.send_file(url, png)
+        await self._web.call(
+            "files.completeUploadExternal",
+            files=[{"id": file_id, "title": title[: blocks.IMAGE_TITLE_MAX]}],
+        )
+        return Posted("", file_id, "file")
+
+    async def open_dialog(self, trigger: str, dialog: ir.Dialog) -> None:
+        inventory.check_dialog(dialog)
+        await self._web.call("views.open", trigger_id=trigger, view=blocks.view(dialog))
+
+    async def is_workspace_admin(self, user_id: str) -> bool:
+        # Never the person cache: a right taken away holds no longer than this call.
+        user = (await self._web.call("users.info", user=user_id)).get("user")
+        if not isinstance(user, Mapping):
+            raise PlatformError("invalid_response")
+        return any(user.get(flag) is True for flag in ("is_admin", "is_owner", "is_primary_owner"))
 
     async def mark(self, ref: MessageRef, mark: str) -> None:
         try:

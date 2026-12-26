@@ -2129,6 +2129,7 @@ export interface AuditReadsInput {
   source_id?: string;
   item?: { kind: string; key: string };
   request_id?: string;
+  run?: string;
   since?: string;
   until?: string;
   limit?: number;
@@ -2142,6 +2143,9 @@ export interface AuditReadsOutput {
   until: string;
   /** The call that reads the next, older page; absent on the last page. */
   next?: { op: string; arguments: AuditReadsInput } | null;
+  /** The input fields the server did not read: a server a release behind names `run` and
+   *  answers the receipts of every run. */
+  ignored_args?: string[] | null;
 }
 
 /** POST /v1/audit.reads: one page of read receipts, newest first. A later page is read by

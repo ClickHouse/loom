@@ -34,6 +34,7 @@ from loom_chat_app.store.base import (
     VERIFIER_KEEP,
     Delivery,
     DueTurns,
+    FeedbackValue,
     MarkKey,
     NewTurn,
     PersonVerdict,
@@ -284,6 +285,20 @@ ORDER BY t.queued_since
 LIMIT 1
 """
 
+# The oldest start of a wait for a slot, of the turns `_QUEUED_TOO_LONG` takes; a retry's
+# wait starts at its next attempt.
+_SLOT_WAITING_SINCE = """
+SELECT min(t.queued_since) FROM chat_turns t
+WHERE t.state IN ('stored', 'admitted') AND t.queued_since <= :now
+  AND NOT EXISTS (
+      SELECT 1 FROM chat_turns e
+      WHERE e.platform = t.platform AND e.workspace = t.workspace
+        AND e.conversation = t.conversation AND e.thread_key = t.thread_key
+        AND e.requester = t.requester
+        AND e.state IN ('stored', 'admitted', 'running')
+        AND (e.posted_at, e.turn_id) < (t.posted_at, t.turn_id))
+"""
+
 _EXPIRE = """
 UPDATE chat_turns SET state = 'running', lease_holder = :holder, lease_until = :until,
     updated_at = :now
@@ -360,6 +375,12 @@ ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.up
 _SWEEP_TURNS = """
 DELETE FROM chat_turns WHERE turn_id IN (
     SELECT turn_id FROM chat_turns WHERE created_at < :cutoff LIMIT :batch)
+"""
+
+_FEEDBACK_FALLBACK = """
+INSERT INTO chat_feedback_fallback (run_id, voter, platform, workspace, value, created_at)
+VALUES (:run_id, :voter, :platform, :workspace, :value, :now)
+ON CONFLICT (run_id, voter) DO UPDATE SET value = excluded.value, created_at = excluded.created_at
 """
 
 _SWEEP_FEEDBACK = """
@@ -662,6 +683,27 @@ class EmbeddedStore:
             )
 
         await self._run(add)
+
+    async def clear_posted(self, turn_id: str, keys: Collection[str]) -> None:
+        def clear(db: sqlite3.Connection, now: datetime) -> None:
+            found = db.execute("SELECT marks FROM chat_turns WHERE turn_id = ?", (turn_id,))
+            row = found.fetchone()
+            if row is None:
+                return
+            marks = json.loads(row[0])
+            marks["posted"] = [p for p in marks.get("posted", []) if p.get("key") not in keys]
+            db.execute(
+                "UPDATE chat_turns SET marks = ?, updated_at = ? WHERE turn_id = ?",
+                (json.dumps(marks), iso(now), turn_id),
+            )
+
+        await self._run(clear)
+
+    async def record_feedback_fallback(
+        self, *, run_id: str, voter: str, platform: str, workspace: str, value: FeedbackValue
+    ) -> None:
+        vote = {"run_id": run_id, "voter": voter, "platform": platform, "workspace": workspace}
+        await self._rows(_FEEDBACK_FALLBACK, {**vote, "value": value})
 
     async def turn(self, turn_id: str) -> Turn | None:
         rows = await self._rows("SELECT * FROM chat_turns WHERE turn_id = :id", {"id": turn_id})
@@ -1120,3 +1162,10 @@ class EmbeddedStore:
             return DueTurns(turns, 0.0 if first is None else (now - first).total_seconds())
 
         return await self._run(due)
+
+    async def slot_wait(self) -> float:
+        def slot_wait(db: sqlite3.Connection, now: datetime) -> float:
+            since = _time(db.execute(_SLOT_WAITING_SINCE, {"now": iso(now)}).fetchone()[0])
+            return 0.0 if since is None else (now - since).total_seconds()
+
+        return await self._run(slot_wait)

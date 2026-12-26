@@ -112,7 +112,6 @@ def test_auth_refusal_reasons_come_from_where_the_token_was_refused() -> None:
     cases = {
         None: "missing",
         AuthUnavailable("revocation list not loaded"): "unavailable",
-        AuthUnavailable("provisioning not read yet", reason="provisioning"): "unavailable",
         TokenError("not provisioned", reason="provisioning"): "invalid",
         TokenError("bad header", reason="malformed"): "malformed",
         TokenError("token expired: Signature has expired", reason="expired"): "expired",
@@ -123,6 +122,20 @@ def test_auth_refusal_reasons_come_from_where_the_token_was_refused() -> None:
     for error, reason in cases.items():
         assert auth_refusal_reason(error) == reason
         assert reason in AUTH_REFUSAL_REASONS
+
+
+def test_every_wait_class_carries_a_reason_the_refusal_metric_lists() -> None:
+    """`auth_refusal_reason` reads a wait's `reason` as any other refusal's, and a wait
+    is raised with its class's: one the metric does not list would count as `invalid`,
+    a token the server judged."""
+
+    def _with_subclasses(cls: type) -> list[type]:
+        return [cls, *(c for sub in cls.__subclasses__() for c in _with_subclasses(sub))]
+
+    waits = _with_subclasses(AuthUnavailable)
+    assert len(waits) > 1
+    assert {wait.__name__: wait.reason for wait in waits if wait.reason == "invalid"} == {}
+    assert sorted({wait.reason for wait in waits} - set(AUTH_REFUSAL_REASONS)) == []
 
 
 def test_verify_token_tags_each_refusal_with_its_reason(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1482,6 +1495,21 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # `grants_unread` before any saga starts, the server's on its own: the saga keeps the
         # plan, so no target or label set is left out on an unread grant.
         ("server/memory/app/labels.py", "reach_plan", never),
+        # A read's label view lists the lapsed removals Loom finds itself: one whose
+        # namespace's reach cannot be read is left out, and the row is served whole.
+        ("server/memory/app/labels.py", "view_of", never),
+        # A declassify's role checks, a dropped namespace, the readers of a target's
+        # Declared complete writes and the namespaces a list names: a refusal or a hidden
+        # name an unread grant decided marks the request the server's.
+        ("server/memory/app/declassify.py", "_reach", cond),
+        ("server/memory/app/declassify.py", "reach", cond),
+        ("server/memory/app/declassify.py", "authorize_drop", cond),
+        ("server/memory/app/declassify.py", "answers_for_target", cond),
+        ("server/memory/app/declassify.py", "viewer", cond),
+        ("server/memory/app/labelled_list.py", "handle_governance_labelled_list", cond),
+        # (the targets of the `namespaces` view, which Loom finds itself: one whose admin
+        # check cannot be read is judged by its declassify role, whose check marks)
+        ("server/memory/app/labelled_list.py", "_namespaces", never),
         # A default label naming a namespace whose reach cannot be read refuses the change
         # 503 `label_reach_unread`, the server's on its own.
         ("server/identity/app/label_settings.py", "_validated", never),
@@ -1495,7 +1523,7 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/code/app/repo_groups.py", "handle_code_repo_group_list", never),
         # A source is listed in the org's health either way; this picks whether its
         # retry flag is set.
-        ("server/knowledge/app/source_health.py", "_synced_rows", never),
+        ("server/knowledge/app/source_health.py", "_judged", never),
         # The code namespaces of an org a caller reads, each checked for admin without
         # the caller naming it: an unread check counts as not admin and is named in
         # `degraded` (`identity: code_reach_unverified`, no namespace).
@@ -1593,6 +1621,12 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A moved document is refused either way; this picks whether the answer names the
         # namespace it went to, which only a reader of that namespace sees.
         ("server/knowledge/app/restore.py", "_moved_to", never),
+        # A deleted memory is listed either way; this picks whether a `deleted_only` page
+        # marks it as one whose restore is refused, which only a caller with
+        # `memory.restore`'s role on the namespace sees. An unread grant marks no row and is
+        # named in `degraded` (`memory.list: restore_refusals_unread`); `memory.restore` still
+        # decides.
+        ("server/memory/app/restore_marks.py", "_marked", never),
         # A source is listed either way; this picks whether its pending changes and
         # exclusion rules are shown, which only an admin of the namespace sees.
         ("server/knowledge/app/source_controls.py", "is_admin", never),

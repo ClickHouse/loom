@@ -22,6 +22,7 @@ from server.assistant.domain.fitting import Speaker, default_speaker
 from server.assistant.domain.limits import (
     MAX_HISTORY,
     MAX_MESSAGE_CHARS,
+    MAX_NAME_CHARS,
     TURN_KEY_MAX,
     TURN_KEY_PATTERN,
 )
@@ -35,6 +36,17 @@ from server.operations.arguments import PerItemInput
 
 # What one request carries: the chat route holds its messages to the same bounds.
 
+# A message's speaker label, which a chat route message carries as well.
+MessageSpeaker = Annotated[
+    Speaker | None,
+    Field(
+        description=(
+            "Who said it, an untrusted label: asker (the default for user), person, bot, "
+            "or assistant (the default and only value for assistant)."
+        )
+    ),
+]
+
 
 class AssistantMessage(BaseModel):
     role: Literal["user", "assistant"] = Field(
@@ -47,19 +59,14 @@ class AssistantMessage(BaseModel):
     )
     name: str = Field(
         default="",
-        max_length=64,
+        max_length=MAX_NAME_CHARS,
         description=(
-            "A display name for who said it, at most 64 characters: an untrusted label the "
-            "model sees inside the history fence, never identity or authority; '' for none."
+            f"A display name for who said it, at most {MAX_NAME_CHARS} characters: an untrusted "
+            "label the model sees inside the history fence, never identity or authority; '' "
+            "for none."
         ),
     )
-    speaker: Speaker | None = Field(
-        default=None,
-        description=(
-            "Who said it, an untrusted label: asker (the default for user), person, bot, "
-            "or assistant (the default and only value for assistant)."
-        ),
-    )
+    speaker: MessageSpeaker = None
 
     @model_validator(mode="after")
     def _speaker_fits_role(self) -> Self:
@@ -447,10 +454,7 @@ class AssistantCompletion(BaseModel):
     )
     feedback_recorded: bool = Field(
         default=False,
-        description=(
-            "Whether the answer's record was stored, so assistant.feedback.submit can label "
-            "its run."
-        ),
+        description="Whether the answer's record was stored, so its run takes a label.",
     )
     feedback_note_chars: int = Field(
         default=0,
@@ -486,10 +490,12 @@ class AssistantNotChecked(BaseModel):
     )
 
 
-# not settings: the wire bounds of a chart's declared title, of a column it names and of
-# the receipt digest it names
+# not a setting: the wire bound of a chart's declared title, which the `loom_chart`
+# schema states, and that schema is one constant so the provider's cached prefix never moves
 CHART_TITLE_MAX: Final = 120
+# not a setting: the wire bound of a column a chart names, which that schema states
 CHART_COLUMN_MAX: Final = 64
+# not a setting: the wire bound of the receipt digest a chart names, which that schema states
 CHART_RECEIPT_MAX: Final = 100
 # What a chart's title ends with when its counts are lower bounds.
 LOWER_BOUND_NOTE: Final = " (lower bound)"
@@ -677,7 +683,7 @@ class AssistantFeedbackSubmitOutput(BaseModel):
     recorded_at: datetime
 
 
-class AssistantFeedbackListInput(AudienceInput):
+class AssistantFeedbackListInput(PerItemInput, AudienceInput):
     org: str
     namespace: str
     since: datetime | None = Field(
@@ -725,7 +731,8 @@ class AnswerLabelItem(BaseModel):
     # judge's fingerprint.
     labeler: str
     labeler_kind: EffectiveKind
-    # When the label was stored.
+    # When the label was stored. A judge label carries its answer's record time instead,
+    # which the erasure census counts it by.
     recorded_at: datetime
     # The online judge's fingerprint in force when the label was stored; '' for none.
     fingerprint: str = ""

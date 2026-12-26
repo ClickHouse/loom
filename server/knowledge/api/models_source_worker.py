@@ -358,9 +358,9 @@ class KnowledgeSourceWorkerTurn(BaseModel):
     # under `removal_evidence`, and on what a complete listing leaves unnamed only under
     # `complete_enumeration`.
     proven: list[Word] = Field(default_factory=list)
-    # The turns in a row that may still keep the cursor on a page where a document failed
-    # with `upstream_unavailable` or `timeout`, so the next turn lists that page again; at
-    # 0 the turn moves on and the document stays counted failed.
+    # The turns that may still keep the cursor on a page where a document failed with
+    # `upstream_unavailable` or `timeout`, counted until a commit moves it, so the next turn
+    # lists that page again; at 0 the turn moves on and the document stays counted failed.
     cursor_hold_left: int = Field(default=0, ge=0, le=CURSOR_HOLD_PASSES)
     # The earliest item time a new copy is stored at, ISO 8601 in UTC: the later of the
     # source's retention cut-off and its first-run window's floor. The turn fetches no
@@ -1392,9 +1392,9 @@ class KnowledgeSourceWorkerPutOutput(BaseModel):
 
 
 BATCH_ENTRIES_MAX = 500  # not a setting: the put_batch op's wire contract
-# Bytes of text, inflated or extracted, the entries of one put_batch hold at most: eight
-# texts at the live bound. A gzip payload inflates far past its size, and a call holds
-# every text until its one write.
+# Bytes of text, inflated or extracted, one put_batch reads at most, an entry's answered
+# without a write included: eight texts at the live bound. A gzip payload inflates far
+# past its size, and a call holds every text it writes until its one write.
 BATCH_TEXT_BYTES_MAX = 32_000_000  # not a setting: the put_batch op's wire contract
 # Documents of a type the extractor converts that one put_batch carries at most: bounds
 # the extraction one call waits for.
@@ -1695,9 +1695,9 @@ class KnowledgeSourceWorkerPutIdentitiesOutput(BaseModel):
     users_refused: int = 0
     # Groups stored, with their members or with none.
     groups_written: int = 0
-    # Groups stored with no member, because they were sent incomplete or with more members
-    # than one group holds, or not stored, because they passed the bound on one source's
-    # groups, had a blank id or repeated an id of the page; each counted once.
+    # Groups stored with no member, because they were sent incomplete, or not stored,
+    # because they passed the bound on one source's groups, had a blank id or repeated an
+    # id of the page; each counted once.
     groups_incomplete: int = 0
     # Groups not stored, because the source's copies are not mirrored.
     groups_skipped: int = 0
