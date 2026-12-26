@@ -147,11 +147,15 @@ def _rank_of(hit: Any) -> float:
     return float(getattr(hit, "rank_score", 0.0) or 0.0)
 
 
+def is_named_match(hit: Any) -> bool:
+    """Only a row the identifier step scored can hold a named answer's place."""
+    return bool((getattr(hit, "score_components", None) or {}).get("named_match"))
+
+
 def _block_rank(hit: Any) -> tuple[bool, float]:
     """A named fact also leads references added after its score was lifted,
     such as facts from digest descent. Tier zero has its own seats."""
-    parts = getattr(hit, "score_components", None) or {}
-    return bool(parts.get("named_match")), _rank_of(hit)
+    return is_named_match(hit), _rank_of(hit)
 
 
 def _raw_rank_of(hit: Any) -> float:
@@ -332,7 +336,7 @@ def keeps_served_place(hit: Any) -> bool:
     return (
         is_tier0(hit)
         or bool(getattr(hit, "governed", False))
-        or bool(hit.score_components.get("named_match"))
+        or is_named_match(hit)
         or code_change.holds_place(hit)
     )
 
@@ -499,7 +503,7 @@ def next_rows(ranked: list[Any], block: list[Any], count: int, namespace: str) -
 
     def names(hit: Any) -> set[tuple[str, ...]]:
         row = hit_row_key(hit, namespace)
-        if (getattr(hit, "score_components", None) or {}).get("named_match"):
+        if is_named_match(hit):
             # A different writer or session can answer under the same key.
             # The head read can reject a replacement as well as the original.
             return {row}

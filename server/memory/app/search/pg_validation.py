@@ -25,7 +25,7 @@ from server.core.hashing import hash_text
 from server.memory.app.pg_admission import ProjectionBehindError, wait_confirmed, wait_searchable
 from server.memory.app.search.telemetry import record_page
 from server.memory.app.set_chunks import set_chunk_identities
-from server.memory.domain.context_block import without_held_values
+from server.memory.domain.context_block import is_named_match, without_held_values
 from server.memory.domain.provenance import fenced_class
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.search_types import hit_row, hit_row_key, is_replaced, is_shared_row
@@ -342,11 +342,8 @@ async def validate(ctx: SearchContext) -> list[Any]:
         return page
     # Rejected versions of the same named fact can fill an entire page.
     # Check the other matches and leave room for ordinary replacements.
-    named = any(h.score_components.get("named_match") for h in page)
-    extra = sum(
-        is_replaced(h) or (named and bool(h.score_components.get("named_match")))
-        for h in ctx.page_tail
-    )
+    named = any(map(is_named_match, page))
+    extra = sum(is_replaced(h) or (named and is_named_match(h)) for h in ctx.page_tail)
     tail = ctx.page_tail[: len(page) + extra]
     checked = page + tail
     stale = await stale_flags(ctx.input.org, ctx.input.namespace, checked)

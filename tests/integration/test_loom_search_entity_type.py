@@ -236,6 +236,8 @@ async def _cut_typed_page(org: str, page: dict[str, Any], allowed: set[str]) -> 
         await asyncio.sleep(0.2)
     keys = [h.memory_key for h in second._memory_hits]
     assert keys and set(keys) <= allowed
+    checked = {"ranked_only": [], "skipped": [], "partial": False}
+    assert second.memory["type_check"] == checked
     cut = await parked.park(
         op="search.query", auth=None, input=page_in, result=second, kept=0, dropped=len(keys)
     )
@@ -244,6 +246,7 @@ async def _cut_typed_page(org: str, page: dict[str, Any], allowed: set[str]) -> 
     for supplied in ({}, {"entity_type": "account"}):
         result = await handle_search(SearchInput.model_validate({**args, **supplied}))
         assert [h.memory_key for h in result._memory_hits] == keys
+        assert result.memory["type_check"] == checked
     with pytest.raises(ValidationError, match="entity_type cannot change between pages"):
         await handle_search(SearchInput.model_validate({**args, "entity_type": "service"}))
 
@@ -307,3 +310,4 @@ async def test_a_type_past_the_set_bound_is_checked_on_the_ranked_hits_on_every_
             break
         await asyncio.sleep(0.2)
     assert _keys(second) and set(_keys(second)) <= set(typed) - set(served)
+    assert second["type_check"] == first["type_check"]

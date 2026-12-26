@@ -1346,7 +1346,8 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
             and isinstance(tracker.value, dict)
         ):
             payload["tracker"] = tracker.value
-        memory = _served_memory(plan, results.get("memory"))
+        memory_result = results.get("memory")
+        memory = _served_memory(plan, memory_result)
         payload["memory"] = memory.section
         _serve_the_others(plan, results, payload)
 
@@ -1377,8 +1378,8 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
         payload[SERVED_MEMORY_HITS] = _served_models(payload, memory.models)
         if payload["memory"].get("private_results"):
             payload[SERVED_PRIVATE_HITS] = results["memory"].value.private_results
-        if (memory := results.get("memory")) is not None and memory.leg.state in SERVED_STATES:
-            payload[SERVED_PASS_TYPE_CHECK] = memory.value._pass_type_check
+        if memory_result is not None and memory_result.leg.state in SERVED_STATES:
+            payload[SERVED_PASS_TYPE_CHECK] = memory_result.value._pass_type_check
         payload[SERVED_APPLIED] = [
             a for r in results.values() if r.leg.state in SERVED_STATES for a in r.applied
         ]
