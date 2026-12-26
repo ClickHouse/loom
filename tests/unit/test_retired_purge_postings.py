@@ -31,8 +31,8 @@ from server.knowledge.store import chunk_terms
 from server.knowledge.store import retired_purge as store
 from server.knowledge.workers import retired_purge as worker
 from tests.unit import clickhouse_local
-from tests.unit.clickhouse_local import ddl, ddl_less_vector_codec
-from tests.unit.test_lexical_postings_rank import MODEL, _chunk, _db, _Kept, _q, _retire
+from tests.unit.clickhouse_local import ddl
+from tests.unit.test_lexical_postings_rank import _chunk, _db, _Kept, _q, _retire
 from tests.unit.test_retired_purge import NOW, _document, _keys, _Table
 
 needs_clickhouse = pytest.mark.skipif(
@@ -53,8 +53,9 @@ AFTER_POSTINGS = "DELETE FROM loom.chunk_supersessions"
 
 def _guide(tmp_path: Path, *, postings: bool = True) -> _Kept:
     """An imported document whose version 7 was replaced by version 8, both holding the
-    word `deploy`, and the same address and version in a neighbouring namespace. With
-    `postings` the view wrote every chunk's; without, the chunks predate the view."""
+    word `deploy`, and the same address and version in a neighbouring namespace, each
+    chunk with its copy row. With `postings` the view wrote every chunk's; without, the
+    chunks predate the view."""
     chunks = [
         _chunk(URI, "deploy window opens", version=RETIRED),
         _chunk(URI, "deploy window closes", idx=1, version=RETIRED),
@@ -65,13 +66,6 @@ def _guide(tmp_path: Path, *, postings: bool = True) -> _Kept:
     ch.create(
         ddl("documents"),
         ddl("discussion_turns"),
-        # less its codec, which refuses the short vectors these rows carry
-        ddl_less_vector_codec("chunk_ivf"),
-        "INSERT INTO loom.chunk_ivf (org, namespace, embedding_model, source_uri, chunk_idx, "
-        f"doc_version, embedding) VALUES ('o', 'n', '{MODEL}', '{URI}', 0, {RETIRED}, [0.5]), "
-        f"('o', 'n', '{MODEL}', '{URI}', 1, {RETIRED}, [0.5]), "
-        f"('o', 'n', '{MODEL}', '{URI}', 0, {LIVE}, [0.5]), "
-        f"('o', 'other', '{MODEL}', '{URI}', 0, {RETIRED}, [0.5])",
         _document("n", URI, source_class="imported"),
         _retire(URI, RETIRED),
     )

@@ -1,10 +1,10 @@
 # Agno user-memory database
 
-The Agno adapter implements the user-memory methods of its 3.2 `BaseDb` interface
-through the synchronous Loom SDK. The optional minor-pinned dependency stays out
-of the core SDK and server. `MemoryManager` accepts this database independently of
-an agent's session database. Non-memory capabilities refuse instead of using a
-framework-default store.
+The Agno adapter implements the user-memory methods of Agno's `BaseDb` interface through the
+synchronous Loom SDK. The optional dependency, bounded to the Agno minors the adapter tests
+have run against, stays out of the core SDK and server. `MemoryManager` accepts this
+database independently of an agent's session database. Non-memory capabilities refuse
+instead of using a framework-default store.
 
 ## Invariants
 

@@ -2,8 +2,9 @@
 and `knowledge.get` calls in this process (`tests/integration/_in_process.py`): a rule
 over two `references` steps links a ticket to the spec its change cites, with the change
 in `via` and the spec's facet values; nothing a read derives is stored, so a re-derived
-change that no longer cites the spec drops the link at the next read, and the link
-tables and the registry hold as many rows after three reads as before; a retired step
+change that no longer cites the spec drops the link at the next read, the link tables and
+the registry hold as many rows after three reads as before, and no table but the registry
+(and the audit log, where a register writes one) holds the rule's name; a retired step
 relation answers no link and says so; a read without `links.derived` carries no
 warnings; and a source profile cannot state links under a rule's name.
 
@@ -58,7 +59,7 @@ from tests.fixtures import linked_corpus as corpus
 from tests.integration._consolidation import process_stores
 from tests.integration._in_process import drain, stores
 from tests.integration._mirrored_copy import document
-from tests.integration._resources import past_rate_limit_sync, unique_org
+from tests.integration._resources import past_rate_limit_sync, residue, unique_org
 from tests.integration._sources import seed_source
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
@@ -202,6 +203,19 @@ def _derived(got: Any) -> list[tuple[str, str, list[str], dict[str, list[str]] |
     return [(e.relation, e.to, e.via, e.projected) for e in got.graph.edges if e.derived]
 
 
+def _naming(ch_client: Any, org: str, text: str) -> set[str]:
+    """The tables with a row of `org` that holds `text` in any column."""
+    return {
+        table
+        for table in residue(ch_client, "loom", frozenset({org}))
+        if ch_client.query(
+            f"SELECT count() FROM loom.`{table}` WHERE org = {{org:String}}"
+            " AND position(formatRowNoNewline('JSONEachRow', *), {text:String}) > 0",
+            parameters={"org": org, "text": text},
+        ).result_rows[0][0]
+    }
+
+
 def _counts(ch_client: Any, org: str) -> dict[str, int]:
     return {
         t: ch_client.query(
@@ -233,6 +247,7 @@ async def test_a_rule_links_through_its_path_and_stores_nothing(
         second = await _get(org)
         plain = await _get(org, derived=False)
         after = _counts(ch_client, org)
+        named = _naming(ch_client, org, RULE)
         # The change no longer cites the spec: the next read derives no link to it.
         await item_links_write.on_wave([_item(org, CHANGE, "Implements nothing yet.", revision=2)])
         gone = await _get(org)
@@ -245,6 +260,8 @@ async def test_a_rule_links_through_its_path_and_stores_nothing(
     assert canonical(SPEC) in {n.address for n in first.graph.nodes}
     assert plain.graph.derived_warnings is None and _derived(plain) == []
     assert after == before
+    # Nothing a read derives is stored, in any table.
+    assert named - {"audit_log"} == {"namespace_ontology"}
     assert _derived(gone) == [] and gone.graph.derived_warnings == []
 
 

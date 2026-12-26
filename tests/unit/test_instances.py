@@ -559,6 +559,17 @@ def test_a_fleet_that_cannot_be_read_is_read_again_after_one_heartbeat(
     assert asyncio.run(instances.live_replicas_at(None, 5)) is True
 
 
+def test_the_rows_below_a_migration_are_those_every_row_at_it_waits_for() -> None:
+    rows = [
+        {"host": "h1", "schema_version": 5},
+        {"host": "h2", "schema_version": 4},
+        {"host": "h3", "schema_version": None},
+    ]
+    assert [r["host"] for r in instances.rows_below(rows, 5)] == ["h2", "h3"]
+    assert not instances.every_row_at(rows, 5)
+    assert instances.rows_below(rows[:1], 5) == [] and instances.every_row_at(rows[:1], 5)
+
+
 def test_the_replica_count_is_the_live_hosts() -> None:
     """Three hosts live: each one's cap is a third, though the setting says 1."""
     others = [

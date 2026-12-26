@@ -380,7 +380,9 @@ async def test_an_answer_reads_through_the_mapping_only_for_the_bots_own_token(
     monkeypatch.setattr(runtime, "delegate", delegate)
     caller_auth = _bot_auth(token_id="t1", **caller)
     with request_declaration({"headers": [(b"x-loom-session-protection", b"v1")]}):
-        token = await runtime.answer_token(caller_auth, "acme", "docs", mirrored=True)
+        token, _ = await runtime.answer_token(
+            caller_auth, "acme", ("docs",), ["docs"], mirrored=True
+        )
     world.auth = verify_token(token)
     assert world.auth.reads_as_bot is as_bot
     assert bot_name(world.auth) == ("triage" if as_bot else "")

@@ -1,0 +1,48 @@
+name: stable contracts
+
+# A pull request that changes a pinned op's schema since its merge base names the op in its
+# changelog entry, and one that raises a contract takes the Backward Incompatible Change
+# category and has its deprecation rows in the newest final release
+# (scripts/gates/stable_contract_changelog.py). `edited` runs it again when the body changes.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+    branches: [main, "release/**"]
+    paths:
+      - tests/unit/snapshots/stable_op_contracts.json
+      - server/operations/deprecations.py
+      - server/operations/stable_contracts.py
+      - scripts/gates/stable_contract_changelog.py
+      - scripts/release/prepare.py
+      - .github/workflows/stable-contracts.yml
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  changelog:
+    name: changelog and released deprecation rows
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      # The body reaches the script through the environment only, never the command line.
+      # The script compares the head with its merge base with the base, so a change the
+      # base branch made since the fork is not read as this pull request's.
+      - name: Check the changelog against the contract changes
+        run: python scripts/gates/stable_contract_changelog.py --base "$BASE_SHA" --head "$HEAD_SHA"
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}

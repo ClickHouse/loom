@@ -3,8 +3,9 @@ row shows of its catalogues: a spec's catalogues wait for every process to read 
 `rollout_incomplete`) and are checked against its operations, its registration and the
 namespace's kinds; a binding against the registration's approved operation, and a later
 spec against the bindings to its operations; the approved declarations the worker reads;
-and each catalogue's card, whose detail only a namespace admin reads. The register's own
-gate and claim around a binding are in `test_namespace_ontology_entity.py`."""
+each catalogue's card, whose detail only a namespace admin reads; and the columns a
+record's catalogue fills it from. The register's own gate and claim around a binding are in
+`test_namespace_ontology_entity.py`."""
 
 from __future__ import annotations
 
@@ -330,6 +331,34 @@ async def test_a_binding_without_an_approved_spec_is_refused(
     _registered(monkeypatch, active=None)
     binding = LiveBinding(registration="events", operation="event", key_param="id")
     assert await catalogues.binding_problem("acme", "team", "service", binding) is not None
+
+
+async def test_a_records_columns_are_those_its_catalogue_declares_in_the_approved_spec(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a record is masked by another catalogue's columns, or by any where the
+    approved spec declares its catalogue no more, or when a record no catalogue wrote
+    reads a registration."""
+    asked: list[tuple[str, str, str]] = []
+    approved = {"spec": _parsed(DECL)}
+
+    async def head(org: str, ns: str, name: str, *, fresh: bool = False) -> Any:
+        asked.append((org, ns, name))
+        return clickhouse_registration()
+
+    async def active_spec(_reg: Any) -> Spec | None:
+        return approved["spec"]
+
+    monkeypatch.setattr(registrations, "head", head)
+    monkeypatch.setattr(registrations, "active_spec", active_spec)
+
+    got = await catalogues.record_columns("acme", "team", "catalog:events/services")
+    assert got == CatalogueDeclaration.model_validate(DECL).columns
+    assert await catalogues.record_columns("acme", "team", "catalog:events/other") is None
+    assert await catalogues.record_columns("acme", "team", "stream:events") is None
+    approved["spec"] = _parsed()
+    assert await catalogues.record_columns("acme", "team", "catalog:events/services") is None
+    assert asked == [("acme", "team", "events")] * 3
 
 
 def test_a_stored_binding_reads_back_and_a_later_builds_field_in_it_is_ignored() -> None:

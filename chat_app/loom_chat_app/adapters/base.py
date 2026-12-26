@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Final, Literal, Protocol
+from typing import ClassVar, Final, Literal, Protocol
 
 from loom_chat_app.renderer import ir
 
@@ -13,9 +13,14 @@ from loom_chat_app.renderer import ir
 # marked out of its copies, so this is the value Loom's chat source reads.
 POST_TYPE: Final = "loom_answer"
 
+# What a post is to its turn, in the metadata every post carries.
+Part = Literal["answer", "progress", "stopped", "note", "chart", "pointer"]
+
 # A one-to-one conversation with the app, one with several people and the app, a channel
 # anyone in the workspace may join, or one only its members see.
 ConversationKind = Literal["direct", "group_direct", "public", "private"]
+# The platform's session status of a thread: working on an answer, or not.
+SessionState = Literal["processing", "idle"]
 
 
 @dataclass(frozen=True)
@@ -48,10 +53,19 @@ class ConversationInfo:
 
 @dataclass(frozen=True)
 class Target:
-    """Where a post goes: a thread, or with `thread_key` '' the top of the conversation."""
+    """Where a post goes: a thread, with `thread_key` '' the top of the conversation, or
+    with `dm_user` alone a person's direct conversation with the app (`dm`)."""
 
     conversation: str
     thread_key: str
+    dm_user: str = ""
+
+    @classmethod
+    def dm(cls, user_id: str) -> Target:
+        """The direct conversation of `user_id` with the app, named by the person alone:
+        the platform answers a post there with the conversation (`Posted.conversation`),
+        and nothing else names it."""
+        return cls("", "", user_id)
 
 
 @dataclass(frozen=True)
@@ -87,6 +101,11 @@ class PlatformEvent:
     subtype: str
     delivery_tag: str  # what `ack` needs
     bot_id: str = ""  # the posting bot's id when `from_bot`
+    # A button click (kind "action"): the neutral action it asks for, such as "stop", and
+    # the value the button carries. `requester` is who clicked and `key` the message the
+    # button is on. A platform stop (kind "stop") names its thread in `thread_key`.
+    action: str = ""
+    value: str = ""
 
     @property
     def ref(self) -> MessageRef:
@@ -120,6 +139,11 @@ class ThreadMessage:
     from_bot: bool
 
 
+# The code of a directory read past the most people the adapter reads: unlike another
+# failure, it fails the same way until the workspace shrinks.
+TOO_MANY_PEOPLE: Final = "too_many_people"
+
+
 class PlatformError(Exception):
     """A platform call failed; `retryable` says whether the same call can succeed later."""
 
@@ -129,8 +153,27 @@ class PlatformError(Exception):
         self.retryable = retryable
 
 
+class PlatformRateLimited(PlatformError):
+    """The platform refused the call for now: asking again before `retry_after_s` is
+    refused too."""
+
+    def __init__(self, retry_after_s: float) -> None:
+        super().__init__("ratelimited", retryable=True)
+        self.retry_after_s = retry_after_s
+
+
 class Adapter(Protocol):
+    """A chat platform. The signals' calls, `update`, `delete`, `mark`, `unmark`,
+    `set_status` and the `post` of a progress message (metadata part `progress`), raise
+    `PlatformRateLimited` on a rate limit at once, never waiting it out: the core decides
+    how long a signal may wait."""
+
     name: str
+    # The error codes of a clearing call (`unmark`, `delete`, `set_status` idle) meaning
+    # it is already as wanted, and those meaning nothing is left to clear: the
+    # conversation is gone or the app left it.
+    SETTLED: ClassVar[frozenset[str]]
+    GONE: ClassVar[frozenset[str]]
 
     def scopes_used(self) -> frozenset[str]:
         """The platform permissions the adapter's calls and events need."""
@@ -162,6 +205,15 @@ class Adapter(Protocol):
         """The conversation's kind and whether it reaches another organisation;
         `PlatformError` when the lookup fails."""
 
+    async def members(self, ref: ConversationRef) -> list[str]:
+        """The user ids of the conversation's members; `PlatformError` when the lookup
+        fails, or past the most members the adapter reads (`too_many_members`)."""
+
+    async def everyone(self) -> list[Person]:
+        """Every person of the workspace, as the platform's directory lists them;
+        `PlatformError` when it cannot be read whole, `TOO_MANY_PEOPLE` past the most
+        people the adapter reads."""
+
     def render(self, doc: ir.Document) -> ir.Payload:
         """The platform payload of a document. Only `inventory.render` calls it, and seals
         what it returns."""
@@ -169,19 +221,39 @@ class Adapter(Protocol):
     async def post(
         self, target: Target, payload: ir.Rendered, *, metadata: Mapping[str, str]
     ) -> Posted:
-        """Post an inventory payload, carrying `metadata` with the post. A payload whose
-        entry the inventory lacks is refused."""
+        """Post an inventory payload, carrying `metadata` with the post; a `Target.dm`
+        post goes to the person's direct conversation with the app. A payload whose entry
+        the inventory lacks is refused."""
 
     async def post_private(self, target: Target, user_id: str, payload: ir.Rendered) -> None:
         """Post an inventory payload that only `user_id` sees, in the target's
         conversation and thread. It carries no metadata and is not kept: a later read of
         the conversation never returns it."""
 
+    async def update(self, posted: Posted, payload: ir.Rendered) -> None:
+        """Show an inventory payload in place of a post's, keeping its metadata."""
+
+    async def delete(self, posted: Posted) -> None:
+        """Delete a post of the app."""
+
     async def mark(self, ref: MessageRef, mark: str) -> None:
         """Mark the message with the platform mark `mark`, such as a reaction; a mark
         the app already placed is kept."""
 
+    async def unmark(self, ref: MessageRef, mark: str) -> None:
+        """Remove the app's mark `mark` from the message."""
+
+    def status_in(self, kind: ConversationKind) -> bool:
+        """Whether the platform shows a session status in a conversation of this kind."""
+
+    async def set_status(
+        self, ref: ThreadRef, state: SessionState, *, title: str = "", initiator: str = ""
+    ) -> None:
+        """Set the thread's session status. `title` and `initiator`, the person who
+        asked, apply when the call starts the session; '' sends neither."""
+
     async def find_post(self, target: Target, turn_id: str) -> list[FoundPost]:
-        """The app's posts in the target's conversation whose metadata names this turn
-        and the part "answer", in posting order; [] when there are none. A progress
-        message, a note or a pointer never counts."""
+        """The app's posts in the target's thread, or at the top of its conversation,
+        whose metadata names this turn and the part "answer", in posting order; [] when
+        there are none, and for a `Target.dm`, whose conversation nothing names. A
+        progress message, a note or a pointer never counts."""

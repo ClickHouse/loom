@@ -6,16 +6,19 @@ revision and version, and sets `doc_version`, `tags` and `chunk_metadata` from t
 parameter arrays in its outer `REPLACE`; a count after each statement says whether every
 chunk landed. On clickhouse-local against the real tables, the copy writes each move's
 chunks at its new version with its new tags, and the index copy writes one
-`loom.chunk_vectors` row per copied chunk at that version.
+`loom.chunk_vectors` row per copied chunk at that version, its vector read from the
+chunk's copy row: the chunks store none.
 """
 
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from server.knowledge.domain import vector_copy
 from server.knowledge.store import chunks
 from server.knowledge.store import vector_index as vector_index_repo
 from server.knowledge.store.chunks import MOVED_SQL, RevisionMove
@@ -106,6 +109,10 @@ def _chunk(uri: str, idx: int, *, version: int, revision: int) -> dict[str, Any]
         "embedding_model": "m",
         "embedding_dim": WIDTH,
         "embedding": [0.5] * WIDTH,
+        "agent": "-",
+        "user_id": "-",
+        "session_id": "-",
+        "created_at": datetime(2026, 1, 1),
     }
 
 
@@ -119,6 +126,7 @@ async def test_a_batch_copy_writes_each_moves_chunks_and_index_rows_at_its_new_v
         ddl("chunks"),
         ddl("chunk_supersessions"),
         ddl("chunk_vectors"),
+        ddl("chunk_ivf"),
     )
     stored = [
         _chunk("doc://a", 0, version=5, revision=2),
@@ -127,7 +135,9 @@ async def test_a_batch_copy_writes_each_moves_chunks_and_index_rows_at_its_new_v
         _chunk("doc://b", 0, version=3, revision=1),
         _chunk("doc://c", 0, version=3, revision=1),  # not moved
     ]
-    await ch.insert("loom.chunks", stored)
+    # Each chunk's vector is in its copy row alone, as a write stores it.
+    await ch.insert("loom.chunk_ivf", vector_copy.copy_rows(stored))
+    await ch.insert("loom.chunks", [{**r, "embedding": []} for r in stored])
 
     # The index rows go first, as `chunk_writes.copy_revisions` writes them.
     await vector_index_repo.copy_revisions_rows("o", "ns", MOVES, model="m", dim=WIDTH, ch=ch)  # type: ignore[arg-type]

@@ -98,6 +98,12 @@ _VALUES: dict[str, Any] = {
     "conformance": {"words": ["listing"]},
     "fields": {"keep": ["body", "id", "title"], "redact": {"title": "mask"}},
     "api_version": {"value": "2026-01", "server_info": True},
+    "mailboxes": {
+        "addresses": ["help@example.com"],
+        "call": _tool(_FETCH_SHA, address={"$value": "mailbox"}),
+        "type_path": "$.kind",
+        "types": {"team_shared": "shared"},
+    },
 }
 _HTTP_FETCH = {"path": ["pages", {"$value": "document_id"}], "headers": {"accept": "text/plain"}}
 _HTTP_LIST = {

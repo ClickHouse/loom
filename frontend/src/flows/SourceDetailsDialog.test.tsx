@@ -760,7 +760,7 @@ describe("SourceDetailsDialog", () => {
     const row = (await screen.findByText("acme/api")).closest("li") as HTMLElement;
     expect(row).toHaveTextContent("acme/api: Read; 12 copies, 5 of them pull requests");
     expect(
-      within(row).getByText("Reading the earlier pull requests over the next passes (listed from 2026-03-01 on)."),
+      within(row).getByText("Reading the earlier pull requests over the next passes (listed up to 2026-03-01 so far)."),
     ).toBeInTheDocument();
   });
 

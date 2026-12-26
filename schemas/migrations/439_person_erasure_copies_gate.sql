@@ -1,0 +1,10 @@
+-- No statement: this file raises the build's schema version past the first build whose
+-- person (speaker) erasure records each of the person's copies behind a mirror line its
+-- preview matched (a `preview_doc` row in state `mirror` and its `preview_runs` row, under
+-- the mirror) and whose saga erases the copies behind a line its request includes as
+-- sources of the rows built from them (PERSON_PER_ITEM_MIGRATION in
+-- server/erasure/domain/per_item_rows.py). A preview searches the copies only once every
+-- live process runs this version (machines.fleet_at), and a confirmation whose preview
+-- record holds a per-item row or a `mirror` row waits for it: an older build's saga takes
+-- no copy for a source it erases, so it would keep a row built from the copies behind a
+-- line the request includes.

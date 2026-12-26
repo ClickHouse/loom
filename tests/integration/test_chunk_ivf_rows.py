@@ -7,11 +7,12 @@ that removes chunk rows removes their copy rows, an erasure under a legal hold's
 too, in its own org alone, and a namespace's erasure empties the chunks, the copy and the
 index of the namespace.
 
-The writes run in this process (`chunk_writes`), with every live replica taken to run the
-copy's migration, as in a deployment of this build alone: the gate's own reads are
-tests/unit/test_chunk_copy_writes.py's. The vectors take the width the migrator declared
-the table's codec at on this ClickHouse, which refuses a whole insert that carries a
-vector of another width.
+The writes run in this process (`chunk_writes`). A chunk row keeps its vector, or stores
+it in its copy row alone once every live replica runs the migration that moves it there
+(`chunk_writes.vectors_dropped`), so a match compares the copy's vector with the chunk's
+where the chunk holds one. The vectors take the width the migrator declared the table's
+codec at on this ClickHouse, which refuses a whole insert that carries a vector of
+another width.
 
 A defect these fail on: a chunk with no copy row or two, a copy row of a stub, a copy
 whose vector, author, labels or hidden flag differ from its chunk's, a copy that a write
@@ -20,8 +21,9 @@ re-ingest that drops the retired version's copy rows before its chunks or leaves
 after, a delete path that leaves a version's copy rows, an erasure that leaves the
 person's rows in the chunks, the copy or the index or reaches another user, namespace or
 org or a document a hold keeps,
-a release that leaves the held rows, a statement on the table that names no org, and a
-retention window the copy does not share with its chunks.
+a release that leaves the held rows, a statement on the table that names no org, a
+retention window the copy does not share with its chunks, and a chunk outside a mirror
+that keeps its vector once the fleet stores none, or a mirror's chunk that loses it.
 """
 
 from __future__ import annotations
@@ -37,7 +39,7 @@ import pytest
 
 from server.auth.context import current_auth, set_current_auth
 from server.auth.jwt import AuthInfo
-from server.core import pg
+from server.core import naming, pg
 from server.core.ch import get_client, query_tag
 from server.core.schema.vector_codec_ddl import codec_width
 from server.erasure.app import saga_steps
@@ -61,13 +63,15 @@ _COUNTS = (
     f"(SELECT count() FROM loom.chunks WHERE {_SCOPE} AND embedding_dim > 0) AS chunks"
 )
 # Copy rows whose chunk row, at the same key, holds the same identity, labels, hidden
-# flag and vector.
+# flag and width, and the same vector where it still holds one.
 _MATCHED = (
     f"SELECT count() AS n FROM {COPY} AS v INNER JOIN loom.chunks AS c "
     "ON c.org = v.org AND c.namespace = v.namespace AND c.embedding_model = v.embedding_model "
     "AND c.source_uri = v.source_uri AND c.chunk_idx = v.chunk_idx "
     "AND c.doc_version = v.doc_version "
-    "WHERE v.org = {org:String} AND v.namespace = {ns:String} AND c.embedding = v.embedding "
+    "WHERE v.org = {org:String} AND v.namespace = {ns:String} "
+    "AND c.embedding_dim = length(v.embedding) "
+    "AND (empty(c.embedding) OR c.embedding = v.embedding) "
     "AND c.user_id = v.user_id AND c.agent = v.agent AND c.session_id = v.session_id "
     "AND c.hidden = v.hidden AND c.label_set_id = v.label_set_id "
     "AND c.reach_removed = v.reach_removed AND c.embed_input_sha256 = v.embed_input_sha256 "
@@ -111,15 +115,6 @@ _TEXT = (
 async def _stores_connected() -> AsyncIterator[None]:
     async with _in_process.stores():
         yield
-
-
-@pytest.fixture(autouse=True)
-def _copy_gate_open(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def every_replica_at_the_migration() -> bool:
-        return True
-
-    monkeypatch.setattr(chunk_writes, "_replicas_at_copy", every_replica_at_the_migration)
-    monkeypatch.setattr(chunk_writes, "_copy_seen_open", False)
 
 
 async def _width() -> int:
@@ -215,6 +210,44 @@ async def test_every_chunk_that_carries_a_vector_has_one_copy_row() -> None:
     assert await chunk_writes.insert_chunks(rows) == 5
     assert await _each_chunk_copied_once(org, "docs") == 4
     assert await _by_user(org, "docs") == {"alice": 3, "bob": 1}
+
+
+# Each chunk row of an org: its width, and the values its vector holds.
+_STORED = (
+    "SELECT namespace, chunk_idx, embedding_dim, length(embedding) AS held "
+    "FROM loom.chunks WHERE org = {org:String}"
+)
+
+
+@pytest.mark.parametrize("dropped", [False, True])
+async def test_a_chunk_outside_a_mirror_stores_its_vector_in_its_copy_row_alone(
+    dropped: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Once every live replica runs the migration that moves the vector into the copy
+    (`chunk_writes.vectors_dropped`), a chunk stores an empty vector beside its real
+    width and its copy row holds the vector, but an access mirror's chunk keeps its own;
+    before it, every chunk keeps its vector. Either way each chunk has one copy row."""
+
+    async def fleet_stores_none() -> bool:
+        return dropped
+
+    monkeypatch.setattr(chunk_writes, "vectors_dropped", fleet_stores_none)
+    org, width, mirror = unique_org("ivf-dropped"), await _width(), naming.new_mirror_name()
+    rows = [_chunk(org, ns, "doc://a.md", i, width) for ns in ("docs", mirror) for i in range(2)]
+    assert await chunk_writes.insert_chunks(rows) == 4
+    stored = await get_client().query_all(_STORED, {"org": org})
+    held = 0 if dropped else width
+    assert {
+        (r["namespace"], int(r["chunk_idx"])): (int(r["embedding_dim"]), int(r["held"]))
+        for r in stored
+    } == {
+        ("docs", 0): (width, held),
+        ("docs", 1): (width, held),
+        (mirror, 0): (width, width),
+        (mirror, 1): (width, width),
+    }
+    for namespace in ("docs", mirror):
+        assert await _each_chunk_copied_once(org, namespace) == 2
 
 
 async def test_a_move_a_reflag_and_a_tag_rewrite_copy_their_copy_rows() -> None:

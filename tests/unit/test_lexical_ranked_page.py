@@ -2,7 +2,8 @@
 ranking statement names, which statements each case of the page rule sends, and that
 the page equals the one a single statement ordered by `(score DESC, distance ASC, key)`
 returns. The chunks here are hand-built `(key, score, distance)` rows behind a client
-that answers the leg's three statements as ClickHouse does."""
+that answers the leg's three statements, and the read of the rows' distances from their
+copy beside the rows', as ClickHouse does."""
 
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ import pytest
 from server.knowledge.app import lexical_leg
 from server.knowledge.app.search import ChunkHit, HybridSearchQuery, lexical_search
 from server.knowledge.domain import ranked_page
+from server.knowledge.domain.vector_index import CANDIDATE_SPARE_KEYS
 from server.knowledge.store import lexical
 
 Key = tuple[str, str, int, int]
@@ -44,6 +46,8 @@ class Chunks:
         self.retired = retired or set()
         self.calls: list[tuple[str, str, dict[str, Any]]] = []
         self.settings: list[dict[str, Any]] = []
+        # The parameters of each read of the copy's distances.
+        self.measured: list[dict[str, Any]] = []
 
     async def query_all(
         self,
@@ -53,6 +57,16 @@ class Chunks:
     ) -> list[dict[str, Any]]:
         params = dict(params or {})
         sql = " ".join(sql.split())
+        if "FROM loom.chunk_ivf" in sql and "keys" in params:
+            # The copy's distances at the keys, read beside the rows (`vector_copy.distances`):
+            # each key's first row's.
+            self.measured.append(params)
+            wanted = {tuple(key) for key in params["keys"]}
+            first: dict[Key, float] = {}
+            for key, _score, d in self.rows:
+                if key in wanted:
+                    first.setdefault(key, d)
+            return [{**self._named(key), "distance": d} for key, d in first.items()]
         self.settings.append(dict(settings or {}))
         if "{keys:Array(Tuple(" in sql:
             self.calls.append(("rows", sql, params))
@@ -240,12 +254,16 @@ async def test_a_group_that_overflows_the_window_issues_one_group_statement() ->
     page = await lexical_leg.rank(_q(top_k=4), ch=ch)
     assert ch.sent() == ["ranking", "group", "rows"] and page.shortlisted
     _kind, sql, params = ch.calls[1]
-    assert params["bits"] == _bits(5.0) and params["places"] == 3
+    assert params["bits"] == _bits(5.0) and params["places"] == 3 + CANDIDATE_SPARE_KEYS
+    # The group's copy rows are ranked, among the keys of the chunks the group selects.
     assert sql.startswith(
-        "WITH arrayConcat(splitByNonAlpha(context_lc), splitByNonAlpha(content_lc)) AS words "
         "SELECT namespace, source_uri, chunk_idx, doc_version, "
-        "cosineDistance(embedding, {q:Array(Float32)}) AS distance FROM loom.chunks WHERE"
+        "cosineDistance(embedding, {q:Array(Float32)}) AS distance FROM loom.chunk_ivf WHERE"
     )
+    assert (
+        "IN (WITH arrayConcat(splitByNonAlpha(context_lc), splitByNonAlpha(content_lc)) AS words "
+        "SELECT namespace, source_uri, chunk_idx, doc_version FROM loom.chunks WHERE"
+    ) in sql
     assert "AND hasAny(words, {toks:Array(String)}) AND content_lc != ''" in sql
     assert "AND reinterpretAsUInt64(arraySum(" in sql and ") = {bits:UInt64}" in sql
     # One ascending sort key that is the bare distance: the shape the compact-code read
@@ -318,16 +336,17 @@ async def test_a_key_that_holds_several_rows_is_one_hit() -> None:
 
 
 async def test_a_key_repeated_in_an_overflowing_group_fills_its_places_once() -> None:
-    """Twelve keys of one score, two rows each, and a page of five: the group runs past
-    the ranked keys, and the statement that orders it returns rows. Fails when the page
-    repeats a key or holds a key that is not among the group's nearest."""
+    """Twelve keys of one score, two copy rows each, and a page of five: the group runs
+    past the ranked keys, and the statement that orders it returns rows. Fails when the
+    page repeats a key, holds a key that is not among the group's nearest, or comes back
+    short by the repeats: the statement reads spare rows, and each key keeps one."""
     rows = [(_key(i), 5.0, i / 100) for i in range(12) for _ in range(2)]
     ch = Chunks(rows)
     page = await lexical_leg.rank(_q(top_k=5), ch=ch)
     assert ch.sent() == ["ranking", "group", "rows"] and page.shortlisted
-    assert ch.ONE_A_KEY not in ch.calls[1][1] and ch.calls[1][2]["places"] == 5
-    # The five nearest rows are three keys.
-    assert _page(page.hits) == [(_key(i), 5.0, i / 100) for i in range(3)]
+    assert ch.ONE_A_KEY not in ch.calls[1][1]
+    assert ch.calls[1][2]["places"] == 5 + CANDIDATE_SPARE_KEYS
+    assert _page(page.hits) == [(_key(i), 5.0, i / 100) for i in range(5)]
 
 
 async def test_a_key_ranked_above_an_overflowing_group_keeps_its_score() -> None:
@@ -341,8 +360,8 @@ async def test_a_key_ranked_above_an_overflowing_group_keeps_its_score() -> None
     ch = Chunks(rows)
     page = await lexical_leg.rank(_q(top_k=4), ch=ch)
     assert ch.sent() == ["ranking", "group", "rows"] and page.shortlisted
-    # The key's second row is one of the three the group statement returns.
-    assert ch.calls[1][2]["places"] == 3
+    # The key's second row is the nearest the group statement returns.
+    assert ch.calls[1][2]["places"] == 3 + CANDIDATE_SPARE_KEYS
     assert _page(page.hits) == [(above, 9.0, 0.9), (_key(1), 5.0, 0.01), (_key(2), 5.0, 0.02)]
 
 

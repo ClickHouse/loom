@@ -773,7 +773,7 @@ describe("RunReliance", () => {
     await table();
     fireEvent.click(screen.getByRole("checkbox", { name: "Show as served" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "The server did not answer for the time asked: its answer carries no coverage. Nothing is shown; try again.",
+      "The server did not answer for the time asked: its answer carries no coverage of that time. Nothing is shown; try again.",
     );
     expect(screen.queryByRole("table", { name: "What this run read" })).toBeNull();
     expect(screen.queryByRole("columnheader", { name: "As served" })).toBeNull();

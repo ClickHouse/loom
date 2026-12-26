@@ -928,6 +928,10 @@ async def test_a_copy_there_with_chunks_missing_stays_where_it_was_if_the_copy_f
     assert store["deleted"] == []
 
 
+async def _vectors_kept() -> bool:
+    return False
+
+
 @pytest.fixture
 def real_copy(store: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """`store` with the move's own copy and take-back, over fake statements: the chunk copy
@@ -963,6 +967,9 @@ def real_copy(store: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[st
     monkeypatch.setattr(retention_stamp, "stamps", stamps)
     monkeypatch.setattr(move, "_remove_copy", take_back)
     monkeypatch.setattr(move.chunks_repo, "copy_revision", copy_revision)
+    # The copy rows go in before the chunks; this fake holds no copy.
+    monkeypatch.setattr(move.chunk_writes.vector_copy_repo, "copy_revision_rows", nothing)
+    monkeypatch.setattr(move.chunk_writes, "vectors_dropped", _vectors_kept)
     monkeypatch.setattr(move.chunks_repo, "embedding_models", models)
     monkeypatch.setattr(move.held_items, "rows_of", no_rows)
     for repo, names in (

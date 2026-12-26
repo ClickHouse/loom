@@ -37,8 +37,9 @@ role it was admitted at: the transports serve the answer to a repeat whose calle
 each of those roles. A row that records none is served on the checks above alone.
 
 Every row also records, in `served_namespaces`, the namespaces the call's handler noted
-it served from (`request_work.served_namespaces`): a replay of a content call records
-them as the resend's run's reads, as the first call recorded them
+it served from (`request_work.served_namespaces`), and in `served_items` each mirrored
+document it noted it served (`request_work.served_items`): a replay of a content call
+records them as the resend's run's reads, as the first call recorded them
 (`run_reads.record_replay`).
 """
 
@@ -66,6 +67,7 @@ from server.core.credential_fields import carries_credential
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError, NotFoundError
+from server.core.label_scope import ItemRef
 from server.core.read_envelope import AudienceInput
 from server.core.seal import SEALED, SealedTable, ciphertext, seal_content, unseal_content
 from server.settings import settings
@@ -92,6 +94,8 @@ class CacheHit:
     handler_checks: dict[str, str] = field(default_factory=dict)
     # The namespaces the call's handler noted it served from (`store`); empty for none.
     served_namespaces: tuple[str, ...] = ()
+    # The mirrored documents the call's handler noted it served (`store`); empty for none.
+    served_items: tuple[ItemRef, ...] = ()
     # Rebuilt from what an earlier send committed (`_committed_hit`), not a stored answer.
     committed: bool = False
 
@@ -381,7 +385,7 @@ async def _stored(idempotency_key: str) -> dict[str, Any] | None:
     with decision_reads():
         return await get_client().query_one(
             "SELECT body_hash, status_code, response_body, response_headers, expires_at, "
-            "row_namespace, handler_checks, served_namespaces "
+            "row_namespace, handler_checks, served_namespaces, served_items "
             "FROM loom.idempotency FINAL WHERE idempotency_key = {k:String}",
             params={"k": idempotency_key},
         )
@@ -445,6 +449,7 @@ def _result(row: dict[str, Any], body_hash: str) -> CacheResult | None:
             row_namespace=_to_str(row["row_namespace"]),
             handler_checks={_to_str(k): _to_str(v) for k, v in row["handler_checks"].items()},
             served_namespaces=tuple(_to_str(n) for n in row["served_namespaces"]),
+            served_items=tuple(ItemRef(_to_str(m), _to_str(u)) for m, u in row["served_items"]),
         ),
         conflict=False,
     )
@@ -463,6 +468,7 @@ async def store(
     row_namespace: str,
     handler_checks: dict[str, str],
     served_namespaces: Sequence[str] = (),
+    served_items: Sequence[ItemRef] = (),
 ) -> None:
     """Best-effort cache write after a successful handler. Never raises: the write has
     applied, so a refusal now would invite another attempt. A failed insert means the next
@@ -474,7 +480,8 @@ async def store(
     caller on as the one that holds the row, or "-" for none; "" records nothing.
     `handler_checks`: each other namespace the call's handler was admitted on, with the
     name of the highest role it was admitted at; {} records none. `served_namespaces`:
-    the namespaces its handler noted it served from; () records none."""
+    the namespaces its handler noted it served from, and `served_items` the mirrored
+    documents; () records none."""
     if pg.enabled():
         await _pg_store(
             org,
@@ -486,6 +493,7 @@ async def store(
             row_namespace,
             handler_checks,
             served_namespaces,
+            served_items,
         )
         return
     try:
@@ -501,6 +509,7 @@ async def store(
             row_namespace=row_namespace,
             handler_checks=handler_checks,
             served_namespaces=served_namespaces,
+            served_items=served_items,
             ttl=TTL,
         )
         await get_client().insert("loom.idempotency", [row])
@@ -522,6 +531,7 @@ def _ch_row(
     row_namespace: str,
     handler_checks: dict[str, str],
     served_namespaces: Sequence[str],
+    served_items: Sequence[ItemRef],
     ttl: timedelta,
 ) -> dict[str, Any]:
     """One `loom.idempotency` row as ClickHouse stores it, stamped now and living `ttl`.
@@ -539,6 +549,7 @@ def _ch_row(
         "row_namespace": row_namespace,
         "handler_checks": handler_checks,
         "served_namespaces": list(served_namespaces),
+        "served_items": [(i.mirror, i.source_uri) for i in served_items],
         "created_at": now,
         "expires_at": now + ttl,
     }
@@ -615,7 +626,7 @@ _PG_READ = """
 SELECT request_digest, state, operation, lease_token,
        coalesce(lease_until > now(), false) AS held, expires_at < now() AS expired,
        status_code, response_body, response_headers, revisions, row_namespace,
-       handler_checks, served_namespaces
+       handler_checks, served_namespaces, served_items
 FROM loom.idempotency WHERE org = $1 AND key_hash = $2 FOR UPDATE
 """
 
@@ -756,6 +767,7 @@ async def _done_hit(conn: Any, owner: Scope, row: Any) -> CacheHit | None:
         row_namespace=row["row_namespace"] or "",  # null: the row records none
         handler_checks=dict(row["handler_checks"] or {}),  # null: the row records none
         served_namespaces=tuple(row["served_namespaces"] or ()),  # null: none
+        served_items=tuple(ItemRef(m, u) for m, u in row["served_items"] or ()),  # null: none
     )
 
 
@@ -837,6 +849,7 @@ async def _pg_store(
     row_namespace: str,
     handler_checks: dict[str, str],
     served_namespaces: Sequence[str],
+    served_items: Sequence[ItemRef],
 ) -> None:
     bound = _bound.get()
     if bound is None or bound[:2] != (org, key):
@@ -854,7 +867,8 @@ async def _pg_store(
             await conn.execute(
                 "UPDATE loom.idempotency SET state = 'done', status_code = $4, "
                 "response_body = $5, response_headers = $6, row_namespace = $7, "
-                "handler_checks = $8, served_namespaces = $9, lease_until = NULL "
+                "handler_checks = $8, served_namespaces = $9, served_items = $10, "
+                "lease_until = NULL "
                 "WHERE org = $1 AND key_hash = $2 AND lease_token = $3 "
                 # A claim from before the org's last fence stores nothing: the erasure
                 # deletes it, and the key this answer would be sealed under outlives it.
@@ -870,6 +884,7 @@ async def _pg_store(
                 row_namespace or None,
                 handler_checks or None,
                 list(served_namespaces) or None,
+                [[i.mirror, i.source_uri] for i in served_items] or None,
             )
     except Exception as e:  # noqa: BLE001 — the answer stands; a retry gets the committed replay
         # Its type and code only: the error may quote the answer.
@@ -898,7 +913,8 @@ _PG_MARKER_UPSERT = (
     "operation = EXCLUDED.operation, request_digest = '', state = 'done', "
     "status_code = EXCLUDED.status_code, response_body = NULL, response_headers = '{}'::jsonb, "
     "row_namespace = NULL, handler_checks = NULL, served_namespaces = NULL, "
-    "lease_until = NULL, created_at = EXCLUDED.created_at, expires_at = EXCLUDED.expires_at"
+    "served_items = NULL, lease_until = NULL, created_at = EXCLUDED.created_at, "
+    "expires_at = EXCLUDED.expires_at"
 )
 _PG_MARKER_SEAL = "UPDATE loom.idempotency SET response_body = $3 WHERE org = $1 AND key_hash = $2"
 
@@ -964,6 +980,7 @@ async def record_marker(
         row_namespace="",
         handler_checks={},
         served_namespaces=(),
+        served_items=(),
         ttl=ttl,
     )
     await get_client().insert(

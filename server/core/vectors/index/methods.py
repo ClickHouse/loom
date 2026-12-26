@@ -59,7 +59,7 @@ from server.core.vectors.index.classes import (
     VECTOR_CLASSES,
     Method,
     VectorClass,
-    columns_of,
+    scanned_columns,
 )
 from server.settings import settings
 
@@ -184,8 +184,8 @@ def scan_method(table: str, column: str = "embedding") -> Scan:
 
 
 def class_scan(cls: VectorClass) -> Scan:
-    """The scan method of the class's base column."""
-    return scan_method(*columns_of(cls)[0])
+    """The scan method of the column the class's scans read (`scanned_columns`)."""
+    return scan_method(*scanned_columns(cls)[0])
 
 
 def class_default(cls: VectorClass) -> Method:

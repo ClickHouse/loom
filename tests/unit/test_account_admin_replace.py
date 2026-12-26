@@ -29,7 +29,9 @@ class _Store:
     async def get(self, name: str, *, active_only: bool = True) -> machines.Machine | None:
         return self.rows.get(name)
 
-    async def save(self, m: machines.Machine, *, by: str, active: bool = True) -> None:
+    async def save(
+        self, m: machines.Machine, *, by: str, active: bool = True, replaces: str | None = None
+    ) -> None:
         self.saves.append(m)
         self.rows[m["name"]] = m
 

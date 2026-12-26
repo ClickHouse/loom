@@ -231,11 +231,14 @@ list holds no live hit.
 
 An entity kind's `live` binding ([a live binding](../features/knowledge.md#a-live-binding))
 names the live operation that reads a record's current state. A read of a record
-(`entity_read.describe`) carries it as a call to make: the registration, the operation and
+(`entity_read.served_records`) carries it as a call to make: the registration, the operation and
 the record's key as its `key_param`. The read neither runs the call nor looks the
-registration up. Only the caller's own `live.query` (MCP `loom_query`) runs it, under the
+registration up. The caller's own `live.query` (MCP `loom_query`) runs it, under the
 caller's reach, so a binding whose registration or operation is gone answers there as not
-found, and nothing the call returns is stored as a record or a document.
+found. A `knowledge.get` of the entity's address with `fresh` runs it too, as one broker leg
+under the same reach and audit as a `live.query` call, and answers a gone binding as
+`no_binding` ([fresh reads of an entity](entity-identity.md#fresh-reads-of-an-entity)).
+Nothing either call returns is stored as a record or a document.
 
 Connected-account authority and deployment protection follow
 [document sources](document-sources.md). The user-visible response contract is in

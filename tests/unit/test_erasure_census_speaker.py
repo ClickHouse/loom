@@ -25,24 +25,28 @@ def _statements(migration: Path) -> str:
 
 
 def test_the_per_item_gate_names_the_migration_past_the_outside_rows_columns() -> None:
-    """The gate is the file that indexes the label sets the preview's search from the
-    person's copies reads, above the one that adds the outside rows' columns."""
+    """The gate is a file of no statement above the one that adds the outside rows'
+    columns and the one that indexes the label sets the preview's search from the person's
+    copies reads: the first build that records the copies and erases them as sources."""
     [columns] = MIGRATIONS.glob("*_person_erasure_per_item_rows.sql")
     assert _statements(columns) == (
         "ALTER TABLE loom.speaker_outside_rows"
         " ADD COLUMN IF NOT EXISTS `per_item` UInt8 DEFAULT 0,"
         " ADD COLUMN IF NOT EXISTS `mirror_line` LowCardinality(String) DEFAULT '';"
     )
-    [gate] = MIGRATIONS.glob("*_person_erasure_mirrored_rows.sql")
-    assert int(gate.name.split("_", 1)[0]) == PERSON_PER_ITEM_MIGRATION
-    assert PERSON_PER_ITEM_MIGRATION > int(columns.name.split("_", 1)[0])
+    [indexed] = MIGRATIONS.glob("*_person_erasure_mirrored_rows.sql")
     index = (
         "ADD INDEX IF NOT EXISTS label_set_bloom label_set_id"
         " TYPE bloom_filter(0.01) GRANULARITY 4;"
     )
-    assert _statements(gate) == (
+    assert _statements(indexed) == (
         f"ALTER TABLE loom.memory {index} ALTER TABLE loom.memory_versions {index}"
     )
+    [gate] = MIGRATIONS.glob("*_person_erasure_copies_gate.sql")
+    assert int(gate.name.split("_", 1)[0]) == PERSON_PER_ITEM_MIGRATION
+    assert _statements(gate) == ""
+    below = (int(m.name.split("_", 1)[0]) for m in (columns, indexed))
+    assert all(PERSON_PER_ITEM_MIGRATION > n for n in below)
 
 
 def test_nineteen_tables_belong_to_a_speaker_step() -> None:

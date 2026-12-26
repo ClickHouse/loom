@@ -81,6 +81,10 @@ user id, of one or more namespaces or of a person's words is asked for with the 
 and a repository index retired on its Repositories page. HTTP and the SDKs serve all of them,
 and `loom call` sends any: an integration that needs one sends it there.
 
+An op with a contract number also needs a deprecation row, carried by a final release before
+the removal: removing one of its fields raises its contract, and removing the op takes a
+`removed` row ([stable contracts](../reference/operations.md#stable-contracts)).
+
 ## Release artifacts
 
 Every release image is built on the architecture it runs on, scanned for critical vulnerabilities

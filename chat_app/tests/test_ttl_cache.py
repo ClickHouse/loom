@@ -3,15 +3,8 @@ the oldest entry goes first."""
 
 from __future__ import annotations
 
+from conftest import Clock
 from loom_chat_app.ttl_cache import TtlCache
-
-
-class Clock:
-    def __init__(self) -> None:
-        self.now = 1000.0
-
-    def __call__(self) -> float:
-        return self.now
 
 
 def test_an_entry_ends_its_time_after_it_was_put() -> None:

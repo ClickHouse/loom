@@ -133,8 +133,10 @@ describe("DerivedRuleDialog", () => {
     expect(add).toBeDisabled();
   });
 
-  it("edits a stored rule under its name, keeping its description and status", async () => {
-    open(STORED);
+  // Fails if an edit is saved over a rule changed since it was listed.
+  it("edits a stored rule under its name, keeping its description and status, over its digest", async () => {
+    const sha256 = "a".repeat(64);
+    open({ ...STORED, sha256 });
     expect(screen.queryByLabelText("Name")).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Remove step 2" }));
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -143,7 +145,7 @@ describe("DerivedRuleDialog", () => {
         expect.objectContaining(scope),
         "fix_scope",
         { path: [{ relation: "fixes", direction: "out", optional: false }], project: "component" },
-        { description: "Issues a change reaches.", status: "accepted" },
+        { description: "Issues a change reaches.", status: "accepted", sha256 },
       ),
     );
   });

@@ -206,15 +206,21 @@ def _purpose(module: object, arg: ast.expr) -> object:
     return None
 
 
+def _calls(node: ast.AST, function: str) -> bool:
+    """A call of `function`, bare or through its module (`secrets_at_rest.seal(...)`)."""
+    if not isinstance(node, ast.Call):
+        return False
+    f = node.func
+    if isinstance(f, ast.Attribute):
+        return f.attr == function and getattr(f.value, "id", "") == "secrets_at_rest"
+    return getattr(f, "id", "") == function
+
+
 def _purposes_passed(path: Path, function: str) -> dict[str, object]:
     """The first argument of each `function(...)` call in the module at `path`, as
     written and as the module holds it (`_purpose`)."""
     tree = ast.parse(path.read_text(encoding="utf-8"))
-    args = [
-        n.args[0]
-        for n in ast.walk(tree)
-        if isinstance(n, ast.Call) and getattr(n.func, "id", "") == function
-    ]
+    args = [n.args[0] for n in ast.walk(tree) if _calls(n, function)]
     if not args:
         return {}
     module = importlib.import_module(".".join(path.with_suffix("").parts))
@@ -522,6 +528,11 @@ async def test_a_registry_token_resealed_in_postgres_marks_its_org_changed(
 # Purposes sealed only into values that expire well within a rotation (a cookie,
 # a Keeper claim with a TTL): nothing stored to reseal. Each with its reason.
 SHORT_LIVED: dict[str, str] = {
+    "instance-absorb": (
+        "an absorb's source credentials, held in its transfer while the pass is queued or "
+        "runs and cleared once it ends, fails or is deleted: a pass whose credentials no "
+        "longer open fails, to be asked for again"
+    ),
     "oidc sign-in in flight": "the state cookie of an SSO round trip, refused after ten minutes",
     "org host sign-in hand-off": (
         "the cookie binding an org host's sign-in to its browser, refused after ten minutes"

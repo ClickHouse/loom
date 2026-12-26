@@ -219,16 +219,17 @@ def test_a_speaker_fence_covers_the_documents_of_each_mirror_it_includes() -> No
 def test_a_speaker_scope_fences_the_mention_links_its_entity_step_reaches() -> None:
     """Fails when the link target check pass writes a check row back after a speaker
     erasure's entity step deleted its link: an org-wide confirmation reaches every
-    namespace, a namespace admin's its scope's namespaces and no mirror."""
+    namespace, a namespace admin's its scope's namespaces and the mirrors it includes."""
     org_wide = _stored("org")
-    scoped = _stored(mirrors={MIRROR: "include"})
+    scoped = _stored(mirrors={MIRROR: "include", LEFT: "leave"})
     for value in (org_wide, _fence_form(org_wide)):
         assert scopes.may_cover_links("speaker", value, "sales")
         assert not scopes.may_cover("speaker", value, "sales")
     for value in (scoped, _fence_form(scoped)):
         assert scopes.may_cover_links("speaker", value, "eng")
         assert not scopes.may_cover_links("speaker", value, "sales")
-        assert not scopes.may_cover_links("speaker", value, MIRROR)
+        assert scopes.may_cover_links("speaker", value, MIRROR)
+        assert not scopes.may_cover_links("speaker", value, LEFT)
     # An unreadable value fences every namespace's links; any other scope answers as
     # `may_cover` does.
     assert scopes.may_cover_links("speaker", "not json", "sales")

@@ -116,10 +116,13 @@ def test_every_copy_row_holds_the_write_columns_and_never_the_partition_key() ->
     assert set(label_scope.DEPENDENT_COLUMNS) <= set(vector_copy.COPY_COLUMNS)
 
 
-def test_the_gate_is_the_tables_migration() -> None:
-    migration = ROOT / "schemas/migrations" / f"{vector_copy.COPY_MIGRATION}_chunk_ivf.sql"
+def test_the_vector_gate_names_its_migration() -> None:
+    """A write that stores no chunk vector and the clear pass wait for the fleet at this
+    constant, and the runner's check of the copies is keyed on the same file."""
+    name = f"{vector_copy.VECTORS_IN_COPY_MIGRATION}_chunk_vectors_in_copy.sql"
+    migration = ROOT / "schemas/migrations" / name
     assert migration.is_file()
-    assert "CREATE TABLE IF NOT EXISTS loom.chunk_ivf" in migration.read_text(encoding="utf-8")
+    assert "VECTORS_IN_COPY_MIGRATION" in migration.read_text(encoding="utf-8")
 
 
 def test_the_copy_is_a_dependent_stamped_table() -> None:

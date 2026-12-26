@@ -249,7 +249,7 @@ SESSION_CARRIED_STEPS = frozenset(
 # The first schema whose builds write every saga's receipt before its completed row, and
 # a session saga's start before its ledger rows, failing the request, or the saga, when
 # one is not written (`begin_erasure`, `audit.receipt`).
-RECEIPTS_MIGRATION = 435  # tests/unit/test_erasure_session_scope.py ties it to the file
+RECEIPTS_MIGRATION = 444  # tests/unit/test_erasure_session_scope.py ties it to the file
 
 
 def audit_actor(row: Mapping[str, Any]) -> str:
@@ -1634,7 +1634,13 @@ async def _record_waits(
     org: str, scope_type: str, scope: str | Sequence[str], row: RequestRow
 ) -> int:
     stored = str(row.get("scope_type") or scope_type)
-    return await record_held_waits(org, stored, scope, erasure_id=str(row.get("id") or ""))
+    return await record_held_waits(
+        org,
+        stored,
+        scope,
+        erasure_id=str(row.get("id") or ""),
+        reference=str(row.get("reference") or ""),
+    )
 
 
 async def _saga_namespace(

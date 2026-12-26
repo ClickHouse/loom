@@ -44,6 +44,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.core import label_scope, naming
 from server.core.diagnostics import codes_only
+from server.core.label_scope import ItemRef
 
 if TYPE_CHECKING:
     from server.core.fresh import RecheckOutcome
@@ -453,9 +454,9 @@ def note_row_namespace(org: str, namespace: str) -> None:
     """Note the (org, namespace) a handler's check just admitted the caller on as the
     namespace of the row this call acts on. Called only where that check passed
     (`authz.row_in_scope`, the lookups of `id_namespace`, the writer check of
-    `code.draft_doc` and the admin check of an update in `namespace.register`); a later
-    note replaces an earlier one. The namespace also counts as one the reply serves from
-    (`note_served`)."""
+    `code.draft_doc`, the admin check of an update in `namespace.register` and the answer
+    lookup of `assistant.feedback.submit`); a later note replaces an earlier one. The
+    namespace also counts as one the reply serves from (`note_served`)."""
     note_served(namespace)
     bag = _current.get()
     if bag is not None:
@@ -475,7 +476,7 @@ class Served:
     `admitted`: each shadow the request's label scopes let in, with the sets they admit
     there; the reply names their targets. `capped`: each of them whose statements judged
     its sets in SQL, with the entries the request holds, which every set served there is
-    made of."""
+    made of. `items`: each mirrored document served (`note_served_item`)."""
 
     namespaces: set[str] = field(default_factory=set)
     unknown: bool = False
@@ -485,6 +486,7 @@ class Served:
     fallback_targets: set[str] = field(default_factory=set)
     admitted: dict[str, set[int]] = field(default_factory=dict)
     capped: dict[str, set[str]] = field(default_factory=dict)
+    items: set[ItemRef] = field(default_factory=set)
 
 
 # The running content read's served namespaces; None outside one. A note mutates the set and
@@ -540,6 +542,15 @@ def note_served_row(
         served.fallback_targets.add(namespace)
 
 
+def note_served_item(mirror: str, source_uri: str) -> None:
+    """Note a mirrored document the running content read serves, by its mirror and source
+    URI; nothing outside `collect_served` or for an empty one. Only a served document is
+    noted: a read that counts or checks an item without serving it notes nothing."""
+    served = _served.get()
+    if served is not None and mirror and source_uri:
+        served.items.add(ItemRef(mirror, source_uri))
+
+
 def note_admitted(
     shadows: Mapping[str, Iterable[int]], capped: Mapping[str, Iterable[str]]
 ) -> None:
@@ -568,6 +579,13 @@ def served_namespaces() -> list[str]:
     sorted; none when it collected none, or outside a request."""
     bag = _current.get()
     return sorted(bag.served.namespaces) if bag is not None and bag.served is not None else []
+
+
+def served_items() -> list[ItemRef]:
+    """The mirrored documents this request's handler noted it served (`note_served_item`),
+    sorted; none when it collected none, or outside a request."""
+    bag = _current.get()
+    return sorted(bag.served.items) if bag is not None and bag.served is not None else []
 
 
 def drop_row_namespace() -> None:

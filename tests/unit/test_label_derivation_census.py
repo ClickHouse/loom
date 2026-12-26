@@ -277,6 +277,7 @@ NOT_STORING: dict[str, str] = {
         "queues an archive import; the sync turn writes its documents under live sync's label"
     ),
     "knowledge.source.list_org": _READS,
+    "knowledge.source.locate": _READS,
     "knowledge.source.push_confirm": _SOURCE,
     "knowledge.source.remove": "removes a source; its copies are tombstoned with their columns",
     "knowledge.source.rotate": _SOURCE,

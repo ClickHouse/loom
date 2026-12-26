@@ -20,6 +20,7 @@ from server.knowledge.app import vector_reuse
 from server.knowledge.app.vector_reuse import PROBE_MAX, embed_reusing
 from server.knowledge.domain.chunking import Chunk, embed_input_digest, embedding_text
 from server.knowledge.store import chunks as chunks_repo
+from server.knowledge.store import vector_copy as copy_repo
 from server.observability import metrics
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.embedder_tokens import TokenEmbedder, unit_vector
@@ -55,11 +56,17 @@ class _Lookups:
         dim: int,
         shas: list[str],
         *,
+        from_copy: bool,
         source_uris: list[str] | None = None,
-        **_: Any,
     ) -> dict[str, list[float]]:
         self.calls.append(
-            {"scope": (org, namespace), "model": (model, dim), "shas": shas, "at": source_uris}
+            {
+                "scope": (org, namespace),
+                "model": (model, dim),
+                "shas": shas,
+                "at": source_uris,
+                "from_copy": from_copy,
+            }
         )
         if self.fail is not None and len(self.calls) > self.fail:
             raise self.error
@@ -98,7 +105,7 @@ def _reusing(
 ) -> tuple[TokenEmbedder, vector_reuse.Embedded]:
     embedder = kw.pop("embedder", None) or TokenEmbedder()
     namespace = kw.pop("namespace", NS)
-    monkeypatch.setattr(chunks_repo, "vectors_by_input", lookups)
+    monkeypatch.setattr(copy_repo, "vectors_by_input", lookups)
     kw.setdefault("source_uris", [URI])
     kw.setdefault("copies_of", [])
     kw.setdefault("path", "upsert")
@@ -149,7 +156,7 @@ def test_a_tally_sums_the_reused_and_embedded_inputs_of_the_calls_inside_it(
     """Fails when a call inside `tally()` is not counted, when one outside it is, or when
     a tally reads another's counts."""
     texts = _texts(4)
-    monkeypatch.setattr(chunks_repo, "vectors_by_input", _Lookups(_stored_of(texts[:3])))
+    monkeypatch.setattr(copy_repo, "vectors_by_input", _Lookups(_stored_of(texts[:3])))
     embedder = TokenEmbedder()
 
     async def rechunk(some: list[str]) -> None:
@@ -282,6 +289,19 @@ def test_the_lookup_is_keyed_by_the_embedders_own_model_and_width(
     assert {c["scope"] for c in lookups.calls} == {(ORG, NS)}
 
 
+def test_the_lookup_reads_the_copy_of_every_namespace_but_a_shadow(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a lookup reads the chunks' own vectors of a namespace whose vectors are
+    in its copy, in the read of the write's addresses or in the probe."""
+    texts = _texts(4)
+    lookups = _Lookups(_stored_of(texts[:3]))
+    embedder, got = _reusing(monkeypatch, lookups, texts)
+    assert [c["at"] for c in lookups.calls] == [[URI], None]
+    assert [c["from_copy"] for c in lookups.calls] == [True, True]
+    assert embedder.calls == [texts[3:]] and got.reused == 3
+
+
 def test_an_empty_call_reads_and_embeds_nothing(
     monkeypatch: pytest.MonkeyPatch, counted: dict[str, _Counter]
 ) -> None:
@@ -296,7 +316,7 @@ def test_a_batch_over_many_addresses_is_read_in_one_statement(
 ) -> None:
     # 2,500 digests over 500 addresses: no list is bound as a parameter, so none is cut.
     ch = RecordingCH(strict=False)
-    monkeypatch.setattr(chunks_repo, "_default_client", lambda: ch)
+    monkeypatch.setattr(copy_repo, "_default_client", lambda: ch)
     uris = [f"doc://handbook/{i:03d}.md" for i in range(500)]
     texts = _texts(2500)
     embedder = TokenEmbedder()

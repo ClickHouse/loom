@@ -702,3 +702,15 @@ def test_a_namespace_admin_places_lists_and_reads_holds_and_never_changes_one_ov
     listed = {r["op"] for r in mcp_op.catalog("legal hold", limit=1000)["ops"]}
     assert {"knowledge.legal_hold.place", "knowledge.legal_hold.list"} <= listed
     assert not listed & {"knowledge.legal_hold.update", "knowledge.legal_hold.release"}
+
+
+def test_a_help_row_names_the_contract_of_a_pinned_op() -> None:
+    """An agent learns from the help row which contract a pinned op answers; an op with no
+    contract has no such key."""
+
+    def row(name: str) -> dict[str, Any]:
+        return next(r for r in mcp_op.catalog(name, limit=1000)["ops"] if r["op"] == name)
+
+    assert row("knowledge.get")["contract"] == OPERATIONS_BY_NAME["knowledge.get"].contract == 1
+    assert row("search.query")["contract"] == 1
+    assert "contract" not in row("memory.get")

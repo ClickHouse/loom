@@ -16,7 +16,7 @@ from typing import Any
 from server.auth import pg_sso_links
 from server.core import mode_steps, pg, pg_grants
 from server.core.datetimes import as_aware_utc
-from server.core.pg_registry import folded_or_wide
+from server.core.pg_registry import folded_or_wide, index_keys
 
 log = logging.getLogger(__name__)
 
@@ -105,6 +105,23 @@ async def accounts(
         pg.storable(sorted(addresses)),
     )
     return [dict(r) for r in rows]
+
+
+async def released(org: str, addresses: Collection[str]) -> set[str]:
+    """Those of `addresses` (lower-cased) a released account of `org` keeps in
+    `released_aliases`, which a release stores lower-cased:
+    `alias_rows.released_by_accounts`'s read from the registry's head, on the index of the
+    released spellings' keys."""
+    await _ready()
+    rows = await pg.fetch_rows(
+        "SELECT DISTINCT a FROM loom.namespaces AS n, unnest(n.released_aliases) AS a"
+        " WHERE n.org = $1 AND n.released_aliases <> '{}'"
+        f" AND {index_keys('n.released_aliases')} && {index_keys('$2::text[]')}"
+        " AND a = ANY($2::text[])",
+        org,
+        pg.storable(sorted(addresses)),
+    )
+    return {str(r["a"]) for r in rows}
 
 
 async def upsert(conn: Any, rows: Sequence[dict[str, Any]]) -> None:

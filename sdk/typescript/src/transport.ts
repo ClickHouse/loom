@@ -231,10 +231,9 @@ export const ASSISTANT_ROUTE = "/v1/assistant/chat/completions";
 /**
  * Whether `path`, its query aside, is a route outside the op endpoint that reads
  * `X-Loom-Audience`, so `stream` and `request` send the transport's audience to it: the
- * assistant's chat, which refuses one it cannot keep its answer to
- * (`assistant_audience_unsupported`). Every other route they reach refuses the header
- * (`audience_unsupported`): MCP, whose tool calls take an audience as an argument, and the
- * evidence pack, which answers no content.
+ * assistant's chat, which writes its answer for it. Every other route they reach refuses
+ * the header (`audience_unsupported`): MCP, whose tool calls take an audience as an
+ * argument, and the evidence pack, which answers no content.
  */
 function takesAudience(path: string): boolean {
   return path.split("?", 1)[0] === ASSISTANT_ROUTE;

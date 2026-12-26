@@ -107,7 +107,8 @@ async def test_no_row_reads_the_class_default(rows: dict[tuple[str, str], str]) 
 
 
 async def test_brute_force_reads_as_the_scan(rows: dict[tuple[str, str], str]) -> None:
-    """A coded base column scans its codes first; a plain one scans exactly."""
+    """A coded scanned column (the documents' copy) scans its codes first; a plain one scans
+    exactly."""
     rows[(NS, "method")] = vi.BRUTE_FORCE
     coded = await _method("documents")
     assert (coded.configured, coded.serving, coded.source, coded.reason) == (
@@ -331,9 +332,12 @@ def test_class_default_reads_each_setting_at_call_time(monkeypatch: pytest.Monke
 
 
 def test_the_scan_before_any_probe_follows_the_coded_tables() -> None:
-    assert methods.scan_method("chunks") == "codes_first"
+    assert methods.scan_method("chunk_ivf") == "codes_first"
     assert methods.scan_method("loom.code_chunks_prefix") == "exact"
     assert methods.scan_method("events") == "exact"
+    # a fresh install creates `chunks` plain, every vector but a mirror's and a shadow's
+    # being in the copy
+    assert methods.scan_method("chunks") == "exact"
     codes_state.set_coded({"loom.events.embedding"})
     assert methods.scan_method("events") == "codes_first"
-    assert methods.scan_method("chunks") == "exact"
+    assert methods.scan_method("chunk_ivf") == "exact"

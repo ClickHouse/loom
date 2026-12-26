@@ -84,7 +84,9 @@ async def _get(url: str, token: str, params: dict[str, Any]) -> tuple[Any, httpx
     if resp.status_code == 429:
         raise RateLimited(f"rate limited; retry after {resp.headers.get('Retry-After', '?')}s")
     if not resp.is_success:
-        raise GitHubError(f"GET {url} -> {resp.status_code}: {resp.text[:200]}")
+        raise GitHubError(
+            f"GET {url} -> {resp.status_code}: {resp.text[:200]}", status=resp.status_code
+        )
     try:
         return resp.json(), resp
     except ValueError as e:
@@ -136,17 +138,31 @@ async def _hydrate_pr(
     )
 
 
-async def merged_pr(repo: str, token: str, number: int) -> MergedPR | None:
-    """One PR of `repo` (the API base `<host>/api/v1/repos/<owner>/<name>`) with its
-    files, or None when it is not merged."""
+async def _pull(repo: str, token: str, number: int) -> dict[str, Any]:
+    """PR `number` of `repo` as the API answers it; any other JSON shape is a
+    `GitHubError`."""
     url = f"{repo}/pulls/{int(number)}"
     pr, _resp = await _get(url, token, {})
     if not isinstance(pr, dict):
         raise GitHubError(f"GET {url} -> expected a JSON object, got {type(pr).__name__}")
+    return pr
+
+
+async def merged_pr(repo: str, token: str, number: int) -> MergedPR | None:
+    """One PR of `repo` (the API base `<host>/api/v1/repos/<owner>/<name>`) with its
+    files, or None when it is not merged."""
+    pr = await _pull(repo, token, number)
     merged = _merged_into(pr, "")
     if merged is None:
         return None
     return await _hydrate_pr(repo, token, pr, merged, _parse_dt(pr.get("updated_at")))
+
+
+async def merged_pr_body(repo: str, token: str, number: int) -> str | None:
+    """The description of PR `number` of `repo` (as for `merged_pr`), or None when it is
+    not merged: one read, with none of the files `merged_pr` reads."""
+    pr = await _pull(repo, token, number)
+    return str(pr.get("body") or "") if _merged_into(pr, "") else None
 
 
 def _merged_into(pr: dict[str, Any], base: str) -> datetime | None:

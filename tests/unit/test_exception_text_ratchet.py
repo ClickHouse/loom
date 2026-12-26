@@ -32,6 +32,8 @@ _LOGGERS = frozenset({"log", "logger", "_log", "logging"})
 
 # {path: places inside `except ... as e` that format `e` outside a logging call}.
 BASELINE = {
+    # OverLimit's count and limit: two integers Loom counted, no name the request sent
+    "server/assistant/app/answer_set.py": 2,
     # the model provider's HTTP status code, an integer: none of the response's text
     "server/assistant/app/runtime.py": 1,
     # read_link: open_artifact's refusal, which quotes only the link the caller sent, kept
@@ -127,6 +129,9 @@ BASELINE = {
     "server/identity/app/delegation.py": 1,
     "server/identity/app/history_policy.py": 1,
     "server/identity/app/history_policy_ops.py": 2,
+    # absorb_source.BadAddress: Loom-written, it names the address shape it expects and
+    # quotes none of the URL, which can carry a password.
+    "server/identity/app/instance_transfers.py": 1,
     # ParseFailed.path, a file path in the repository the pass reads and none of the
     # parser's text: kept in the pass's errors, a list that is only logged.
     "server/identity/app/ontology_refs_follow.py": 1,

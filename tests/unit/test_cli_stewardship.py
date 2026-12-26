@@ -571,7 +571,7 @@ def test_show_of_a_document_prints_its_title_text_and_what_a_review_covers(
     server: _Server, capsys: pytest.CaptureFixture[str]
 ) -> None:
     pages = {"unit": "pages", "total": 14, "extracted": 12, "failed": [], "lost": ["images"]}
-    server.document = _document(coverage=pages)
+    server.document = _document(extraction=pages)
     code, out, err = _run(capsys, "show", *DOCUMENT)
     assert (code, err) == (0, "")
     # A document is one row whatever agent the call carries: the session's own is left.
@@ -605,7 +605,7 @@ def test_show_of_a_document_prints_its_title_text_and_what_a_review_covers(
     ]
     assert "--agent" not in out
     # A file the extraction did not count, and a text without a title.
-    server.document = _document(title="", coverage={"failed": ["page 3"]})
+    server.document = _document(title="", extraction={"failed": ["page 3"]})
     code, out, _ = _run(capsys, "show", *DOCUMENT)
     assert code == 0 and out.split("\n")[10:14] == [
         "  partial      the extraction did not read the whole file",
@@ -613,9 +613,13 @@ def test_show_of_a_document_prints_its_title_text_and_what_a_review_covers(
         "Refunds take five days.",
         "Ask support.",
     ]
-    server.document = _document(coverage={"unit": "", "total": 3, "extracted": 3})
+    # The report is read from `extraction`, whatever `coverage` holds.
+    server.document = _document(extraction={"unit": "", "total": 3, "extracted": 3}, coverage=pages)
     code, out, _ = _run(capsys, "show", *DOCUMENT)
     assert code == 0 and "  partial" not in out
+    # An older server sends the report only as `coverage`.
+    older = cli_stewardship._content_lines("document", _document(coverage=pages))
+    assert "  partial      the extraction read 12 of 14 pages; not kept: images" in older
 
 
 def test_show_reads_no_content_for_an_item_that_takes_no_review(

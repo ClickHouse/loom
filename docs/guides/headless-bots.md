@@ -778,6 +778,14 @@ bot's writes from them. For a bot:
   from: its writes may send `derived_from_complete: true` with `derived_from` or `labels`,
   and are then labelled from those alone. Any other writer that sends it is refused 422
   `declares_derivation_required`.
+- A mirrored document a bot reads is recorded under its runs and under the bot itself for
+  `labels_token_run_window_s` (8 hours by default), whatever run, person or audience it
+  read for ([per-item reads](../architecture/labels.md#per-item-reads-and-attribution)).
+  `--isolates-contexts` registers a bot whose host keeps the people and audiences it reads
+  for apart: outside its runs, a write is then attributed only to what the bot read for the
+  same delegating person and audience. Its cost, which `loom bot create` prints: writes
+  are attributed only within the delegating person and audience that read, so declare it
+  only for a bot whose host keeps those contexts apart.
 - A write labels from the run the request names (`X-Loom-Run-Id`, or the MCP session's
   run) and the runs it continues. When those recorded no read, or the write names no run,
   it labels from what the bot's token read for the same person and audience; when they

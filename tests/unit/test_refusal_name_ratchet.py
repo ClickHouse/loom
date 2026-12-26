@@ -120,7 +120,7 @@ BASELINE = {
     "server/knowledge/app/schema_checks.py": 3,
     "server/knowledge/app/source_set_rules.py": 1,
     "server/knowledge/app/source_sync_recording.py": 2,
-    "server/knowledge/app/sources.py": 9,
+    "server/knowledge/app/sources.py": 7,
     "server/knowledge/app/writes.py": 2,
     "server/knowledge/store/pg_source_lock.py": 1,
     "server/knowledge/store/pg_suites.py": 1,

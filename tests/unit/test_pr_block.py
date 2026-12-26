@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from server.code.domain.pr_lexemes import linked_issues
+from server.code.domain.pr_links import closing_refs
 from server.code.domain.run_links import trailer_run_ids
 from server.memory.domain import pr_block as pb
 from tests.unit._fake_credentials import AWS_KEY_ID, PRIVATE_KEY_LINES
@@ -107,12 +107,12 @@ def test_escapes_render_word_for_word() -> None:
 
 def test_references_are_inert() -> None:
     """AC 8: no closing keyword, reference, mention or URL survives for GitHub or for the
-    PR history's linked issues."""
+    closing links of the PR history."""
     text = "fixes #12 @alice GH-12 closes acme/shop#3 acme/shop/issues/4 https://x www.y.org"
     block = _block(_entry(1, outcome=text, reasoning=text, alternatives=(text,)))
     for live in (r"#\d", r"@\w", r"(?i)GH-\d", r"\w://", r"/\d", r"(?i)www\."):
         assert not re.search(live, block), live
-    assert linked_issues(block) == []
+    assert closing_refs(block, repository="acme/shop") == []
     assert pb.unescape(pb.folded_text(text, 300)[0]) == text
 
 

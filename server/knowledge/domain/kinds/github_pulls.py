@@ -24,7 +24,6 @@ from server.core.hashing import sha256_text
 from server.knowledge.domain.kinds.base import NativeDocument
 from server.knowledge.domain.kinds.github import (
     CHANGE_STATE_KEY,
-    CLOSED_UNMERGED,
     CLOSES_KEY,
     COMMITS_KEY,
     COMMITS_OMITTED_KEY,
@@ -227,7 +226,8 @@ def change_facts(d: PullDetail, *, commits_max: int) -> dict[str, Any]:
     shas = (s.lower() for s in (d.merge_commit, d.head_commit, *d.commits))
     commits = list(dict.fromkeys(s for s in shas if SHA_RE.fullmatch(s)))
     facts: dict[str, Any] = {
-        CLOSES_KEY: list(d.closes) if d.state != CLOSED_UNMERGED.lower() else [],
+        # `state` is open, closed or merged: closed is closed unmerged
+        CLOSES_KEY: list(d.closes) if d.state != "closed" else [],
         COMMITS_KEY: commits[:commits_max],
         COMMITS_OMITTED_KEY: max(0, len(commits) - commits_max) + d.commits_unread,
     }

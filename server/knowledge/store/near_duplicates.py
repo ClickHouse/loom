@@ -6,8 +6,11 @@ key, under the namespace condition of the label scope, and of live chunks only
 original hid (`hidden = 1`) are never compared. The vectors are read as fixed-width
 RowBinary rows (`server.knowledge.domain.near_duplicates.decode_rows`), never decoded into
 Python lists: pages of chunks as BFloat16 for the projection, and the full vectors of the
-candidate sections alone, summed as Float32, for the verification. Every list a statement
-binds is cut to what one form field carries (`server.core.ch_params`).
+candidate sections alone, summed as Float32, for the verification. With `copy` the
+vectors come from the namespace's coded copy, joined to the chunks the comparison selects
+by key, and those of a readable shadow, which has no copy, from its chunks beside; the
+caller asks for it for every namespace but a derived shadow. Every list a statement binds
+is cut to what one form field carries (`server.core.ch_params`).
 """
 
 from __future__ import annotations
@@ -19,6 +22,8 @@ from server.core import ch_params, label_scope
 from server.core.repo_base import _default_client
 from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.knowledge.domain.near_duplicates import VectorPage
+from server.knowledge.domain.vector_copy import TABLE as COPY_TABLE
+from server.knowledge.store.lexical import IN_SHADOWS, KEY
 
 # not a setting: the documents one count reads; past it a report is partial
 COUNTS_MAX = 200_000
@@ -27,6 +32,23 @@ _LIVE = f"{live_chunk_sql(namespace='ns', model='model')} AND hidden = 0"
 _SECTION_IDX = "toUInt32(JSONExtractUInt(chunk_metadata, 'section_idx'))"
 _PATH_RAW = "JSONExtractRaw(chunk_metadata, 'section_path')"
 _START = "JSONExtractUInt(chunk_metadata, 'char_start')"
+# The chunks of a page of `section_vectors_page`, and the documents `section_vectors` reads.
+_PAGE_AT = """source_uri >= {first:String} AND source_uri <= {last:String}
+  AND (source_uri, doc_version) IN {versions:Array(Tuple(String, UInt64))}
+  AND chunk_idx >= {from_idx:UInt32} AND chunk_idx < {to_idx:UInt32}"""
+_SECTIONS_AT = """source_uri IN {uris:Array(String)}
+  AND (source_uri, doc_version) IN {versions:Array(Tuple(String, UInt64))}"""
+
+
+def _copied(at: str) -> str:
+    """The copy rows of the compared namespace's chunks at the addresses `at` names, one
+    row of a key: the copy holds every version that carries a vector, so the chunks' side
+    of the join decides which are compared. Every copy row holds the model's width."""
+    return f"""
+    SELECT {KEY}, embedding FROM {COPY_TABLE}
+    WHERE org = {{org:String}} AND namespace = {{ns:String}} AND embedding_model = {{model:String}}
+      AND {at}
+    LIMIT 1 BY {KEY}"""
 
 
 async def _compared(params: dict[str, Any], org: str, namespace: str) -> str:
@@ -34,6 +56,62 @@ async def _compared(params: dict[str, Any], org: str, namespace: str) -> str:
     those the request reads (`label_scope.where`), live and not hidden."""
     names = await label_scope.where(params, org=org, targets=[namespace])
     return f"org = {{org:String}} AND {names} AND embedding_model = {{model:String}} AND {_LIVE}"
+
+
+async def _beside_copy(params: dict[str, Any], org: str, namespace: str, compared: str) -> str:
+    """The compared chunks whose vectors a read of the namespace's copy reads from the
+    chunks: those of its readable shadow, which has no copy, bound in `params` as
+    `shadows`; '' when the request reads none."""
+    shadows = label_scope.reads_shadows(await label_scope.scope(org, [namespace]), [namespace])
+    if not shadows:
+        return ""
+    params["shadows"] = shadows
+    return f"{compared} AND {IN_SHADOWS}"
+
+
+def _page_keys(where: str) -> str:
+    """The key and section, and no vector, of each chunk row of a page of
+    `section_vectors_page` that `where` selects and that carries a vector: the page takes
+    the vector from its copy row."""
+    return f"""
+                SELECT {KEY}, {_SECTION_IDX} AS section_idx FROM loom.chunks
+                WHERE {where} AND {_PAGE_AT} AND embedding_dim = {{dim:UInt16}}"""
+
+
+def _section_keys(where: str) -> str:
+    """The key, section and section path, and no vector, of each chunk row of the
+    sections `section_vectors` reads that `where` selects and that carries a vector: the
+    sum takes the vector from its copy row."""
+    return f"""
+                SELECT {KEY}, JSONExtractUInt(chunk_metadata, 'section_idx') AS section_idx,
+                       {_PATH_RAW} AS path_raw
+                FROM loom.chunks
+                WHERE {where} AND {_SECTIONS_AT} AND embedding_dim = {{dim:UInt16}}
+                  AND (source_uri, section_idx, path_raw)
+                      IN {{sections:Array(Tuple(String, UInt64, String))}}"""
+
+
+def _page_chunks(where: str) -> str:
+    """The chunk rows of a page of `section_vectors_page` that `where` selects, each with
+    its vector from the chunk row."""
+    return f"""
+        SELECT source_uri, chunk_idx, {_SECTION_IDX} AS section_idx,
+               CAST(embedding AS Array(BFloat16)) AS v
+        FROM loom.chunks
+        WHERE {where} AND {_PAGE_AT}
+          AND embedding_dim = {{dim:UInt16}} AND length(embedding) = {{dim:UInt16}}"""
+
+
+def _section_chunks(where: str) -> str:
+    """The chunk rows of the sections `section_vectors` reads that `where` selects, each
+    with its vector from the chunk row."""
+    return f"""
+        SELECT source_uri, JSONExtractUInt(chunk_metadata, 'section_idx') AS section_idx,
+               {_PATH_RAW} AS path_raw, CAST(embedding AS Array(Float32)) AS v
+        FROM loom.chunks
+        WHERE {where}
+          AND embedding_dim = {{dim:UInt16}} AND length(embedding) = {{dim:UInt16}}
+          AND {_SECTIONS_AT}"""
 
 
 def _checked_out(names: str) -> str:
@@ -170,31 +248,44 @@ def page_widths(uri: str, version: int) -> tuple[int, int]:
 
 
 async def section_vectors_page(
-    org: str, namespace: str, *, model: str, dim: int, page: VectorPage, ch: Any = None
+    org: str,
+    namespace: str,
+    *,
+    model: str,
+    dim: int,
+    page: VectorPage,
+    copy: bool = False,
+    ch: Any = None,
 ) -> bytes:
     """The chunk vectors of one page as RowBinary rows (page-local document ordinal
     UInt16, section_idx UInt32, the vector as Array(BFloat16) of `dim`), in (source_uri,
-    chunk_idx) order. BFloat16 is the column's type: a cast to Float32 would double the
+    chunk_idx) order, from the copy with `copy` (a readable shadow's from its chunks
+    beside). BFloat16 is the type of both columns: a cast to Float32 would double the
     bytes and take most of the statement's time."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ns": namespace, "model": model}
     compared = await _compared(params, org, namespace)
+    if copy:
+        rows = f"""
+            SELECT source_uri, chunk_idx, section_idx, cp.embedding AS v
+            FROM ({_page_keys(compared)}
+            ) AS c
+            INNER JOIN ({_copied(_PAGE_AT)}) AS cp USING ({KEY})"""
+        if beside := await _beside_copy(params, org, namespace, compared):
+            rows += f"\n        UNION ALL{_page_chunks(beside)}"
+    else:
+        rows = _page_chunks(compared)
+    sql = f"""
+        SELECT toUInt16(indexOf({{uris:Array(String)}}, source_uri) - 1) AS doc_ord,
+               section_idx, v
+        FROM ({rows})
+        ORDER BY source_uri, chunk_idx
+        LIMIT {{n:UInt32}}
+        FORMAT RowBinary
+        """
     return bytes(
         await ch.raw_bytes(
-            f"""
-            SELECT toUInt16(indexOf({{uris:Array(String)}}, source_uri) - 1) AS doc_ord,
-                   {_SECTION_IDX} AS section_idx,
-                   CAST(embedding AS Array(BFloat16)) AS v
-            FROM loom.chunks
-            WHERE {compared}
-              AND source_uri >= {{first:String}} AND source_uri <= {{last:String}}
-              AND (source_uri, doc_version) IN {{versions:Array(Tuple(String, UInt64))}}
-              AND chunk_idx >= {{from_idx:UInt32}} AND chunk_idx < {{to_idx:UInt32}}
-              AND embedding_dim = {{dim:UInt16}} AND length(embedding) = {{dim:UInt16}}
-            ORDER BY source_uri, chunk_idx
-            LIMIT {{n:UInt32}}
-            FORMAT RowBinary
-            """,
+            sql,
             {
                 **params,
                 "uris": list(page.uris),
@@ -218,16 +309,30 @@ async def section_vectors(
     dim: int,
     sections: Sequence[tuple[str, int, str]],
     versions: Mapping[str, int],
+    copy: bool = False,
     ch: Any = None,
 ) -> bytes:
     """The full vector (the sum of its live chunks' vectors) of each of `sections`, each a
     (source_uri, section_idx, path_raw) of a document whose compared version `versions`
     gives, as RowBinary rows: the section's ordinal in `sections` (UInt16) and the vector
-    as Array(Float32) of `dim`, in ordinal order. A section with no live chunk has no row.
-    One statement for the sections one parameter carries."""
+    as Array(Float32) of `dim`, in ordinal order, from the copy with `copy` (a readable
+    shadow's from its chunks beside). A section with no live chunk has no row. One
+    statement for the sections one parameter carries."""
     ch = ch or _default_client()
     scoped: dict[str, Any] = {"org": org, "ns": namespace, "model": model}
     compared = await _compared(scoped, org, namespace)
+    if copy:
+        # The copy rows of the documents stream through the join, whose table holds the
+        # keys of the candidate sections' chunks alone, never a vector.
+        chunk_vectors = f"""
+            SELECT source_uri, section_idx, path_raw, CAST(cp.embedding AS Array(Float32)) AS v
+            FROM ({_copied(_SECTIONS_AT)}) AS cp
+            INNER JOIN ({_section_keys(compared)}
+            ) AS c USING ({KEY})"""
+        if beside := await _beside_copy(scoped, org, namespace, compared):
+            chunk_vectors += f"\n        UNION ALL{_section_chunks(beside)}"
+    else:
+        chunk_vectors = _section_chunks(compared)
     out: list[bytes] = []
     offset = 0
     for part in ch_params.chunks_multi(
@@ -246,16 +351,7 @@ async def section_vectors(
                                         (source_uri, section_idx, path_raw))
                                 - 1 + {{offset:UInt32}}) AS sec_ord,
                        CAST(sumForEach(v) AS Array(Float32)) AS vector
-                FROM (
-                    SELECT source_uri,
-                           JSONExtractUInt(chunk_metadata, 'section_idx') AS section_idx,
-                           {_PATH_RAW} AS path_raw, CAST(embedding AS Array(Float32)) AS v
-                    FROM loom.chunks
-                    WHERE {compared}
-                      AND embedding_dim = {{dim:UInt16}} AND length(embedding) = {{dim:UInt16}}
-                      AND source_uri IN {{uris:Array(String)}}
-                      AND (source_uri, doc_version) IN {{versions:Array(Tuple(String, UInt64))}}
-                )
+                FROM ({chunk_vectors})
                 WHERE (source_uri, section_idx, path_raw)
                       IN {{sections:Array(Tuple(String, UInt64, String))}}
                 GROUP BY source_uri, section_idx, path_raw

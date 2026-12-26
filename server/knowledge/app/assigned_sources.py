@@ -65,13 +65,13 @@ import logging
 import uuid
 from collections.abc import Mapping
 from datetime import timedelta
-from typing import Any
+from typing import Any, NamedTuple
 
 import pydantic
 
 from server.auth import agents, claim_codes, machines
 from server.auth.context import current_caller
-from server.core import ch, request_work
+from server.core import ch, governance_journal, request_work
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
 from server.core.diagnostics import private_work
@@ -87,6 +87,7 @@ from server.identity.app import direct_roles
 from server.identity.domain import widening
 from server.knowledge.api.models_sources import (
     AccessSwitch,
+    KnowledgeSourceMailbox,
     KnowledgeSourceUpdateOutput,
     KnowledgeSourceWorkerAssignInput,
     KnowledgeSourceWorkerAssignOutput,
@@ -100,6 +101,8 @@ from server.knowledge.app import (
     contract_admin,
     contract_view,
     copy_freshness,
+    document_rules,
+    mail_guard,
     mirrors,
     source_controls,
     source_push_turns,
@@ -623,11 +626,12 @@ async def _require_confirmed(plan: _Plan, sent: str) -> None:
     )
 
 
-async def _owner_card(plan: _Plan, owner: Mapping[str, Any]) -> CardRow | None:
-    """The card the owner fields `owner` are written over, with the contract's columns:
-    the card the plan read, or the source's stored row, read only when the call sent an
-    owner field and the plan read none; none for a source the assignment makes."""
-    if plan.card is not None or not owner or plan.created:
+async def _owner_card(plan: _Plan, sent: Mapping[str, Any]) -> CardRow | None:
+    """The card the owner and mail fields `sent` are written over, with the contract's
+    columns: the card the plan read, or the source's stored row, read only when the call
+    sent an owner or mail field and the plan read none; none for a source the assignment
+    makes."""
+    if plan.card is not None or not sent or plan.created:
         return plan.card
     return await catalog_admin.stored_card(plan.row)
 
@@ -661,10 +665,52 @@ async def assign_person_fields(input: KnowledgeSourceWorkerAssignInput) -> tuple
     return () if bound else ("profile_digest",)
 
 
+class _Mail(NamedTuple):
+    """What an assignment's mail fields write: the card's `mail` column, the journal records
+    before and after that write, and the mailboxes answered."""
+
+    changes: dict[str, Any]
+    restrictive: list[governance_journal.Change]
+    widening: list[governance_journal.Change]
+    mailboxes: list[KnowledgeSourceMailbox] | None
+
+
+async def _mail(
+    plan: _Plan, stored: CardRow | None, sent: Mapping[str, Any], *, write: bool
+) -> _Mail:
+    """The mail fields `sent` merged over the card `stored` and each mailbox decided on its
+    stored evidence (none for a source the assignment makes) and fresh facts, 503 when a
+    person store cannot be read; for a `write`, the 422 of a refused mailbox and the
+    journal records. Nothing for no mail field."""
+    if not sent:
+        return _Mail({}, [], [], None)
+    row = plan.row
+    detail = {} if plan.created else await source_ops.sync_detail(row)
+    mail = await mail_guard.decide_sent(row.org, stored, sent, detail)
+    changes = {"mail": mail.after.as_json()}
+    shown = mail_guard.shown(mail.after, mail.entries, mail.verdicts)
+    if not write:
+        return _Mail(changes, [], [], shown)
+    mail_guard.require_none_refused(mail.after, mail.verdicts)
+    restrictive, widening = mail_guard.journal_changes(row, mail.before, mail.after)
+    return _Mail(changes, restrictive, widening, shown)
+
+
+async def _mail_gates(sent: Mapping[str, Any], *, person: bool) -> None:
+    """Before any read: with `person`, an attestation or an acknowledgement only from a
+    person over HTTP; then any mail field only once every live process reads mail sources."""
+    if person and mail_guard.person_acts(sent):
+        document_rules.require_person("mailbox_attestation")
+    if sent:
+        await mail_guard.require_fleet()
+
+
 async def handle_knowledge_source_worker_assign(
     input: KnowledgeSourceWorkerAssignInput,
 ) -> KnowledgeSourceWorkerAssignOutput:
     request = _request(input)
+    sent = catalog_admin.card_fields_sent(input, mail_guard.FIELDS)
+    await _mail_gates(sent, person=True)
     owner = await source_push_turns.card_fields(input)
     async with source_ops.sources_lease(input.org, input.namespace):
         # Under the lease nothing else writes this namespace's sources, and an agent's
@@ -672,7 +718,9 @@ async def handle_knowledge_source_worker_assign(
         await _require_bound_over_mcp(request)
         plan = await _planned(request)
         await _require_confirmed(plan, input.preview_sha256)
-        stored = await _owner_card(plan, owner)
+        stored = await _owner_card(plan, {**owner, **sent})
+        # Before any write: a refused mailbox writes nothing.
+        mail = await _mail(plan, stored, sent, write=True)
         if plan.created:
             # A new source starts with a full listing, never on the stamp an earlier
             # source of this name left; reset before the row goes active.
@@ -695,10 +743,13 @@ async def handle_knowledge_source_worker_assign(
             detail = await _approve(plan.row, plan.approves)
         # After the registry row: a card row of a source id the registry never held is
         # ignored, while one written before a failed registry write would be read. The
-        # contract's columns and the owner fields go in one row.
+        # contract's columns and the owner and mail fields go in one row. A withdrawn
+        # attestation is recorded before the card stops naming it, an added one after.
+        await governance_journal.record(mail.restrictive)
         written = await catalog_admin.write_changes(
-            plan.row, stored, {**plan.card_changes, **owner}
+            plan.row, stored, {**plan.card_changes, **owner, **mail.changes}
         )
+        await governance_journal.record(mail.widening)
         if plan.switch is not None:
             # This replica withholds the copies a narrowing left at once; every other
             # within `copy_freshness.STAMP_CACHE_SECONDS`.
@@ -713,8 +764,9 @@ async def handle_knowledge_source_worker_assign(
         if request.contract or plan.approves
         else None
     )
-    # Whether an owner field changed the card: a contract change shows in `contract`.
-    owned = catalog_admin.changes_card(stored, owner)
+    # Whether an owner or mail field changed the card: a contract change shows in
+    # `contract`.
+    owned = catalog_admin.changes_card(stored, {**owner, **mail.changes})
     if input.reader == PUSH_READER and (plan.changed or owned):
         # The owner fields the call sent, '-' for one it left out; of a webhook, whether
         # one is named, never its id.
@@ -730,6 +782,7 @@ async def handle_knowledge_source_worker_assign(
         source_id=plan.row.source_id,
         created=plan.created,
         changed=plan.changed or owned,
+        mailboxes=mail.mailboxes,
         switch=plan.switch.way if plan.switch is not None else "",
         contract=contract,
     )
@@ -780,9 +833,14 @@ async def handle_knowledge_source_worker_assign_preview(
     lease and writes nothing, so it describes the moment it read: a change made between
     a preview and the assignment is found by the assignment, under the lease."""
     request = _request(input)
+    sent = catalog_admin.card_fields_sent(input, mail_guard.FIELDS)
+    # Any admin may preview attestations: the preview writes nothing.
+    await _mail_gates(sent, person=False)
     owner = await source_push_turns.card_fields(input)
     plan = await _planned(request)
-    card = catalog_admin.changes_card(await _owner_card(plan, owner), owner)
+    stored = await _owner_card(plan, {**owner, **sent})
+    mail = await _mail(plan, stored, sent, write=False)
+    card = catalog_admin.changes_card(stored, {**owner, **mail.changes})
     # The rule list and inspect answer for the stored row, so the source then shows it.
     config, _items = decode_assigned_source(plan.row)
     rule = source_ops._access_rule(plan.row, items_shown=True, assignment=config)
@@ -808,6 +866,7 @@ async def handle_knowledge_source_worker_assign_preview(
         stores_copy=rule.stores_copy is True,
         includes_later_matches=request.config.selection == "listed",
         item_count=len(input.items),
+        mailboxes=mail.mailboxes,
         **limits,
         **(await _switch_preview(plan)),
         spec=specs.get(config.profile_digest),
@@ -986,8 +1045,10 @@ def worker_assign_audit_subject(
     `discover_org_wide`, `identity_stream`, `identity_kind` and `derived` are named only
     when the call sent them: a call that leaves one out keeps the held source's value,
     which the registry or the card holds; of a sent `owner_webhook`, whether it names a
-    webhook. A switch of the source's access is named, and whether a `preview_sha256` was
-    sent, never its value."""
+    webhook; of the mail fields, the shape, how many mailboxes, attestations and
+    withdrawals were sent, whether `[]` withdrew them all and the acknowledgement, never an
+    address (the journal holds each act). A switch of the source's access is named, and
+    whether a `preview_sha256` was sent, never its value."""
     sent = {
         field: value
         for field in (
@@ -1006,6 +1067,17 @@ def worker_assign_audit_subject(
     )
     if input.owner_webhook is not None:
         sent["owner_webhook_set"] = bool(input.owner_webhook)
+    if input.shape is not None:
+        sent["shape"] = input.shape
+    if input.mailboxes is not None:
+        sent["mailboxes"] = len(input.mailboxes)
+    if input.mailbox_attestations is not None:
+        acts = input.mailbox_attestations
+        sent["attested"] = sum(not a.withdraw for a in acts)
+        sent["withdrawn"] = sum(a.withdraw for a in acts)
+        sent["withdrew_all"] = not acts
+    if input.mailbox_credential_ack is not None:
+        sent["mailbox_credential_ack"] = input.mailbox_credential_ack
     switch = response.get("switch") or ""
     return {
         "org": input.org,

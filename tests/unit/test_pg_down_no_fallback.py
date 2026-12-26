@@ -223,6 +223,12 @@ BODIES: dict[str, tuple[str, dict[str, Any]]] = {
         "knowledge.access.explain",
         {"org": "o", "namespace": "n", "item": "doc.md", "principal": "carol@example.com"},
     ),
+    # The namespace's sources are read from the registry, Postgres's under its authority,
+    # before any document head or stored link.
+    "knowledge.source.locate": (
+        "knowledge.source.locate",
+        {"org": "o", "namespace": "n", "entries": ["notion:x"]},
+    ),
     # The source it names is read from the registry, Postgres's under its authority,
     # before any held row is read or written.
     "knowledge.source.held": (

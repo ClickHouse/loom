@@ -57,7 +57,10 @@ classifiers = [
 dependencies = ["httpx[http2]>=0.27"]
 
 [project.optional-dependencies]
-agno = ["agno>=3.2,<3.3"]
+# A new Agno minor can add BaseDb methods: an abstract one stops LoomMemoryDb from
+# instantiating, and a default one must be refused by the adapter or reviewed in its tests,
+# so the extra allows only the Agno minors the adapter tests have run against.
+agno = ["agno>=3.2,<3.4"]
 # The document-store protocol this adapter implements, through the 3.x line.
 # 4.0 stays out until the adapter has been run against it. The sdk-python-adapters
 # job installs the lower bound (lowest-direct, Python 3.11) and the newest release
@@ -107,8 +110,9 @@ claude-memory = [
 # extra allows only the minors the adapter tests have run against.
 google-adk = ["google-adk>=2.14,<2.18,!=2.15.*,!=2.16.*"]
 # Pipecat 1.16 has LLMContextFrame, LLMContextAssistantTurnFrame and the universal
-# aggregators the adapter hooks; the package is semver past 1.0.
-pipecat = ["pipecat-ai>=1.16,<1.17"]
+# aggregators the adapter hooks; the extra allows only the minors the adapter tests have run
+# against.
+pipecat = ["pipecat-ai>=1.16,<1.20,!=1.17.*,!=1.18.*"]
 # DSPy 3.5 has dspy.Tool with async functions and the dspy.retrievers callables the
 # adapter mirrors; DSPy changes its retrieval API between minor versions.
 dspy = ["dspy>=3.5,<3.6"]

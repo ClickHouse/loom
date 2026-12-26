@@ -15,15 +15,15 @@ source of the register and the export digests outside the files.
 
 The reader accepts a JSON object with these fields.
 
-| Field | Source |
-| --- | --- |
-| `build` | Full 40 digit Git revision of the serving build |
-| `scope` | Opaque identifier for one authorized organization and namespace |
-| `client` | Opaque identifier for the client and version |
-| `traffic` | `production`, `exercise` or `study` |
-| `complete` | True only if the independent register covers the whole interval |
-| `min_requests`, `target_p95_ms` | Positive integers chosen for this cohort |
-| `attempts` | Array of objects with `attempt` and `requests` |
+| Field                           | Source                                                          |
+| ------------------------------- | --------------------------------------------------------------- |
+| `build`                         | Full 40 digit Git revision of the serving build                 |
+| `scope`                         | Opaque identifier for one authorized organization and namespace |
+| `client`                        | Opaque identifier for the client and version                    |
+| `traffic`                       | `production`, `exercise` or `study`                             |
+| `complete`                      | True only if the independent register covers the whole interval |
+| `min_requests`, `target_p95_ms` | Positive integers chosen for this cohort                        |
+| `attempts`                      | Array of objects with `attempt` and `requests`                  |
 
 Use distinct opaque identifiers of 64 lowercase hexadecimal digits for each
 scope, client, attempt and request. Keep the mapping private. In a study,
@@ -43,15 +43,15 @@ an independent deployment record or the grant for that assignment.
 
 Write one JSON object per line. Use the same opaque IDs as the register.
 
-| Fields | Source |
-| --- | --- |
+| Fields                                           | Source                                                                 |
+| ------------------------------------------------ | ---------------------------------------------------------------------- |
 | `scope`, `build`, `client`, `traffic`, `attempt` | Independent deployment, caller and assignment records for this request |
-| `request_id`, `operation`, `consumer`, `success` | The ledger row, with the request ID replaced |
-| `latency_ms`, `unpriced_calls` | Integer columns. Use null for an unknown elapsed time |
-| `upstream_cost_usd` | Decimal string with six fractional digits or null for unknown charges |
-| `estimated` | True for estimated cost or unknown model usage |
-| `connectivity` | `args['connectivity']`, with an absent method recorded as `off` |
-| `out_code_rank`, `out_session_rank` | The two strings from `args`, empty when absent |
+| `request_id`, `operation`, `consumer`, `success` | The ledger row, with the request ID replaced                           |
+| `latency_ms`, `unpriced_calls`                   | Integer columns. Use null for an unknown elapsed time                  |
+| `upstream_cost_usd`                              | Decimal string with six fractional digits or null for unknown charges  |
+| `estimated`                                      | True for estimated cost or unknown model usage                         |
+| `connectivity`                                   | `args['connectivity']`, with an absent method recorded as `off`        |
+| `out_code_rank`, `out_session_rank`              | The two strings from `args`, empty when absent                         |
 
 Never export the arguments map, credentials, account names, query, code,
 paths or raw session IDs. An unlinked event, a reused ID or a disagreement

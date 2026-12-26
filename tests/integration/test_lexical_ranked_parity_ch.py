@@ -18,7 +18,7 @@ from typing import Any
 import httpx
 import pytest
 
-from tests.integration import lexical_reference
+from tests.integration import _copy_vectors, lexical_reference
 from tests.integration._resources import past_rate_limit, unique_org
 
 pytestmark = pytest.mark.oldest_clickhouse
@@ -102,6 +102,7 @@ async def _seed(ch: Any, org: str, model: str, *, uri: str, text: str, vector: s
         params={"org": org, "ns": NS, "model": model},
         settings={"async_insert": 0},
     )
+    await _copy_vectors.copy_written(org, NS, ch=ch)
 
 
 async def _query(
@@ -241,6 +242,7 @@ async def test_pages_equal_the_reference_on_real_text(
     assert len(rows) > 200 and len(headings) > 60
     for at in range(0, len(rows), 250):
         await insert_chunks(rows[at : at + 250], ch=ch)  # type: ignore[arg-type]
+    await _copy_vectors.copy_written(org, NS, ch=ch)
 
     worded = [(h, knowledge_bm25.tokenize(h)) for h in headings]
     many = [tokens for _h, tokens in worded if len(tokens) >= 3][::3][:30]

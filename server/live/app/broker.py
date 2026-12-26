@@ -559,10 +559,47 @@ async def run_service(
     answer's bytes) and of each only the operation's columns named in `fields`, in the
     operation's order (None: every one). Neither widens a bound the upstream side applies
     first: a mapped operation's source worker answers at most the operation's own
-    `max_rows` rows within its `max_result_bytes`. Parameters its declaration refuses
-    read `refused` with the refusal's reason, and an engine this build runs no operation
-    of reads `unavailable: registration_refused`; neither sends anything. Raises
-    LookupError for a registration or an approved operation that is not there."""
+    `max_rows` rows within its `max_result_bytes`. A call `operation_leg` does not start
+    reads as it answers, and sends nothing. Raises LookupError for a registration or an
+    approved operation that is not there."""
+    leg = await operation_leg(
+        org,
+        namespace,
+        source_name,
+        operation,
+        params,
+        leg_id=f"svc:{operation}",
+        max_rows=max_rows,
+        fields=fields,
+    )
+    if isinstance(leg, LegResult):
+        return leg
+    [result] = await run_service_legs([leg], deadline)
+    return result
+
+
+async def operation_leg(
+    org: str,
+    namespace: str,
+    source_name: str,
+    operation: str,
+    params: Mapping[str, Any],
+    *,
+    leg_id: str,
+    max_rows: int | None = None,
+    fields: Collection[str] | None = None,
+    max_age_s: float | None = None,
+    locator: str = "",
+) -> Leg | LegResult:
+    """The leg of one call of the approved operation `operation` of `source_name` in
+    `namespace`, bound to `params`, keeping at most `max_rows` rows and of each only the
+    operation's columns named in `fields` (None: every one), and served from the cache
+    only within `max_age_s` (None: the operation's own bound); `locator` names the one
+    item it reads in its audit row. Or the result of a call that is not started:
+    parameters its declaration refuses read `refused` with the refusal's reason, and an
+    engine this build runs no operation of reads `unavailable: registration_refused`.
+    Reads the registry, never the upstream. Raises LookupError for a registration or an
+    approved operation that is not there."""
     # Imported here: the engines' runners hold their rows under this module's leases.
     from server.live.app import engines
 
@@ -575,7 +612,7 @@ async def run_service(
     if adapter is None or adapter.runner is None:
         # No leg: there is nothing to run it with.
         return LegResult(
-            id=f"svc:{operation}",
+            id=leg_id,
             namespace=reg.namespace,
             registration_id=reg.source_id,
             source_name=reg.source_name,
@@ -591,7 +628,7 @@ async def run_service(
         )
     bound = spec_domain.bind(op, params, utc_now(), limits=reg.limits)
     leg = Leg(
-        id=f"svc:{operation}",
+        id=leg_id,
         registration=reg,
         kind="op",
         runner=adapter.runner,
@@ -599,11 +636,12 @@ async def run_service(
         params=bound.values if isinstance(bound, spec_domain.Bound) else {},
         max_rows=max_rows,
         fields=None if fields is None else tuple(c for c, _ in op.columns if c in fields),
+        max_age_s=max_age_s,
+        locator=locator,
     )
     if not isinstance(bound, spec_domain.Bound):
         return not_run(leg, "refused", bound.reason)
-    [result] = await run_service_legs([leg], deadline)
-    return result
+    return leg
 
 
 def not_run(leg: Leg, state: LegState, reason: str) -> LegResult:
@@ -1337,8 +1375,9 @@ async def _audit(
     figure (`_subject`). A leg with an `audit_namespace` files its row there, naming no
     item: a permission recheck's goes under the copy's mirror, which no token reads, and
     keeps its outcome codes (`state`, `reason`) even in a `private` run, since only an
-    operator's own query reads it. A re-read leg's row names the item it read
-    (`locators`), whether or not its upstream answered."""
+    operator's own query reads it. A re-read leg's row, and that of a leg that names the
+    one item it reads (`Leg.locator`), names the item (`locators`), whether or not its
+    upstream answered."""
     groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for leg, r in zip(legs, results, strict=True):
         subject = _subject(r, private=private)
@@ -1349,8 +1388,9 @@ async def _audit(
         elif leg.audit_namespace:
             scope = (scope[0], leg.audit_namespace)
             subject.update(state=r.state, reason=r.reason or "")
-        elif leg.kind == "verify" and not private:
-            # A re-read names the one item it read; a search's hits are named by receipts.
+        elif (leg.kind == "verify" or leg.locator) and not private:
+            # A re-read, or an entity's live read, names the one item it read; a search's
+            # hits are named by receipts.
             subject["locators"] = [leg.locator] if leg.locator else []
         groups.setdefault(scope, []).append(subject)
     await asyncio.gather(

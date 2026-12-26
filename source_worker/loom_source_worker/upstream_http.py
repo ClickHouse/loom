@@ -31,7 +31,7 @@ import copy
 import ipaddress
 import json
 import math
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Final, Literal, Protocol
 from urllib.parse import unquote, urlencode
@@ -83,6 +83,25 @@ _STATUS_CODES: Final[Mapping[int, Literal["reconnect_required", "denied", "not_f
 def loop_time() -> float:
     """The running loop's clock, which a deadline is measured on."""
     return asyncio.get_running_loop().time()
+
+
+@contextlib.contextmanager
+def reader_errors() -> Iterator[None]:
+    """Raise the failure of a call to an upstream as the `ReaderError` the turn reads:
+    `timeout` for a deadline or a wait that passed, or a name that did not resolve in
+    time, and `upstream_unavailable` for any other failure of the name or the
+    connection."""
+    try:
+        yield
+    except (TimeoutError, httpx.TimeoutException):
+        raise ReaderError("timeout") from None
+    except AddressResolutionError as error:
+        code: Literal["timeout", "upstream_unavailable"] = (
+            "timeout" if error.code == "timeout" else "upstream_unavailable"
+        )
+        raise ReaderError(code) from None
+    except (httpx.HTTPError, OSError):
+        raise ReaderError("upstream_unavailable") from None
 
 
 @dataclass(slots=True)
@@ -358,7 +377,7 @@ class PinnedOrigin:
         elif form is not None:
             body = urlencode(form).encode()
             sent["content-type"] = "application/x-www-form-urlencoded"
-        try:
+        with reader_errors():
             async with asyncio.timeout_at(deadline), self._one:
                 if self._asked:
                     await self._sleep(self._delay_s)
@@ -380,15 +399,6 @@ class PinnedOrigin:
                 return await self._send(
                     method, path, sent, body, limit, deadline, media_types, every_status, feed
                 )
-        except (TimeoutError, httpx.TimeoutException):
-            raise ReaderError("timeout") from None
-        except AddressResolutionError as error:
-            code: Literal["timeout", "upstream_unavailable"] = (
-                "timeout" if error.code == "timeout" else "upstream_unavailable"
-            )
-            raise ReaderError(code) from None
-        except (httpx.HTTPError, OSError):
-            raise ReaderError("upstream_unavailable") from None
 
     async def _pin(self) -> httpx.URL:
         """The origin at the one address this turn asks."""

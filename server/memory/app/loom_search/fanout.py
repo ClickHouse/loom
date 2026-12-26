@@ -35,6 +35,7 @@ from server.core.ch import set_query_tag
 from server.core.diagnostics import private_work
 from server.core.errors import ValidationError, VectorInputTooLargeError
 from server.core.read_envelope import (
+    LEG_CHARS,
     SERVED_STATES,
     Applied,
     Coverage,
@@ -52,6 +53,7 @@ from server.core.read_envelope import (
     coverage_trim,
     coverage_withhold,
     fanout_leg,
+    live_leg_name,
 )
 from server.identity.app.request_scope import request_scope
 from server.knowledge.api.models_docset import LiteralOutcome, LiteralPass, shaping_arguments
@@ -1202,31 +1204,24 @@ def _live_state(legs: Sequence[LegResult]) -> tuple[LegState, str | None]:
     return legs[0].state, legs[0].reason
 
 
-# not a setting: the coverage leg name's length bound (`LegCoverage.leg`)
-_LEG_NAME_MAX = 80
-
-
 def _live_leg_names(legs: Sequence[LegResult]) -> list[str]:
     """`live:<source name>` for each leg, or `live:<namespace>/<source name>` for names
     two legs share, the namespace cut from the left to fit the leg name's bound. Names
     the cut leaves equal end in `#<n>`, the n-th of them; a source name has no `#`."""
     shared = Counter(r.source_name for r in legs)
-    names = [_live_leg_name(r, shared[r.source_name] > 1) for r in legs]
+    names = [
+        live_leg_name(r.namespace, r.source_name)
+        if shared[r.source_name] > 1
+        else f"live:{r.source_name}"[:LEG_CHARS]
+        for r in legs
+    ]
     equal = Counter(names)
     seen: Counter[str] = Counter()
     for i, (r, name) in enumerate(zip(legs, names, strict=True)):
         if equal[name] > 1:
             seen[name] += 1
-            names[i] = _live_leg_name(r, True, f"#{seen[name]}")
+            names[i] = live_leg_name(r.namespace, r.source_name, f"#{seen[name]}")
     return names
-
-
-def _live_leg_name(r: LegResult, qualified: bool, tag: str = "") -> str:
-    name = f"live:{r.source_name}"
-    if qualified:
-        room = _LEG_NAME_MAX - len(name) - len(tag) - 1
-        name = f"live:{r.namespace[-room:] if room > 0 else ''}/{r.source_name}"
-    return name[: _LEG_NAME_MAX - len(tag)] + tag
 
 
 for _section in (

@@ -95,12 +95,16 @@ def _home(ref: str) -> str:
     return ref.partition("/")[0]
 
 
+async def reached_names(names: Iterable[str], reach: Reach) -> frozenset[str]:
+    """The `names` that `reach` admits, each distinct one asked once and all at once."""
+    distinct = list(dict.fromkeys(names))
+    answers = await asyncio.gather(*map(reach, distinct))
+    return frozenset(name for name, ok in zip(distinct, answers, strict=True) if ok)
+
+
 async def reached(refs: Iterable[str], reach: Reach) -> frozenset[str]:
-    """The namespaces of the replacements `refs` that `reach` admits, each distinct one
-    asked once and all at once."""
-    names = list(dict.fromkeys(map(_home, refs)))
-    answers = await asyncio.gather(*map(reach, names))
-    return frozenset(name for name, ok in zip(names, answers, strict=True) if ok)
+    """The namespaces of the replacements `refs` that `reach` admits (`reached_names`)."""
+    return await reached_names(map(_home, refs), reach)
 
 
 def served_of(refs: Iterable[str], reachable: frozenset[str]) -> list[str]:

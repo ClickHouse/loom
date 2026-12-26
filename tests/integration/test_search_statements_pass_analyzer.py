@@ -229,13 +229,13 @@ async def test_track_path_statement_passes_the_analyzer(ch_client) -> None:
 
 @pytest.mark.asyncio
 async def test_history_intent_statements_pass_the_analyzer(ch_client) -> None:
-    """The PR-plane reads behind the history section — the
-    issue-link read and prs_by_number with its two new aggregates."""
+    """The PR-plane reads behind the history section — the ledger read of the
+    changes that close an issue and prs_by_number with its aggregates."""
     from server.code.store.index import CodeRepo
 
     ch = StubCH()
     repo = CodeRepo(ch)  # type: ignore[arg-type]
-    await repo.prs_linking_issue("o", "n", [117585, 114783], limit=6)
+    await repo.prs_among("o", "n", [117585, 114783], limit=6)
     await repo.prs_by_number("o", "n", [114783])
     await repo.items_by_number("o", "n", [117585, 114783])
     assert len(ch.query_all_calls) == 3

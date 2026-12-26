@@ -204,7 +204,7 @@ def _masked(value: Any, key: str = "") -> Any:
 
 def _stream(name: str) -> list[Any]:
     with pytest.MonkeyPatch.context() as mp:
-        _, events = run_answer(mp, QUESTION, live=True, **_outcome(name))
+        _, events = run_answer(mp, QUESTION, progress=True, **_outcome(name))
     return [_masked(e) for e in events]
 
 

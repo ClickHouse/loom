@@ -17,9 +17,9 @@ from uuid import uuid4
 import pytest
 
 from scripts.ops import vector_codes_recall as vcr
-from server.core import runtime_overrides, secrets_at_rest, settings_overrides
+from server.core import naming, runtime_overrides, secrets_at_rest, settings_overrides
 from server.core.embedding_space import fingerprint
-from server.core.schema.vector_codec_ddl import CODED_TABLES
+from server.core.schema.vector_codec_ddl import CODED_BEFORE, CODED_TABLES
 from server.core.vectors import code_tables
 from server.insights.api.models_provider_setup import ProviderSetupInput
 from server.insights.app import provider_runtime
@@ -50,10 +50,10 @@ class FakeCH:
         self.calls: list[tuple[str, dict[str, Any], dict[str, Any] | None]] = []
         self.configs: list[dict[str, Any]] = []
         self.labels: list[tuple[str, int, int]] = [(CACHE, dim, 100)]
+        # an install made before `chunks` was created plain still holds it coded
+        coded = [*CODED_TABLES.items(), *((t, (("embedding",), None)) for t in CODED_BEFORE)]
         self.codecs = {
-            (t, c): f"CODEC(Quantized('rabitq', {dim}, 0))"
-            for t, (cols, _) in CODED_TABLES.items()
-            for c in cols
+            (t, c): f"CODEC(Quantized('rabitq', {dim}, 0))" for t, (cols, _) in coded for c in cols
         }
         self.patches: Any = lambda: 0
         self.sets: dict[str, list[tuple[str, str, int]]] = {}
@@ -718,6 +718,19 @@ def test_no_read_set_does_not_block_a_pass_but_none_anywhere_exits_2(capsys: Any
     assert rc == 2
 
 
+def test_the_knowledge_scan_measures_only_derived_shadows(capsys: Any) -> None:
+    """Every namespace but a derived shadow keeps its vectors in the copy alone, which
+    knowledge_copy probes: the chunks of no other namespace form a read set."""
+    ch = FakeCH()
+    counting(ch, "loom.chunks")
+    run(ch, "--read", "knowledge_scan", capsys=capsys)
+    [sets] = [sql for sql, _, _ in ch.calls if "GROUP BY o, ns" in sql]
+    assert sets.endswith(
+        f"AND {naming.shadow_name_sql()} GROUP BY o, ns HAVING n >= {{counting:UInt64}} "
+        "ORDER BY n DESC LIMIT {sets:UInt32}"
+    )
+
+
 def test_a_plain_column_is_reported_and_does_not_block(capsys: Any) -> None:
     ch = FakeCH()
     del ch.codecs[("chunks", "embedding")]
@@ -1037,18 +1050,28 @@ def test_the_unprobed_entries_hold_their_reasons() -> None:
         "fetch_current_state_observation": "OVER (",
         "fetch_entity_summaries": "LIMIT 1 BY",
         "_one_entity": "AND entity_text IN (SELECT entity_text FROM top_ents)",
-        "tie_group": "reinterpretAsUInt64({score_sql()}) = {{bits:UInt64}}",
-        "keys_tie_group": "{KEYS_MATCHED_N} = {{matched_n:UInt32}}",
-        "group_nearest": "reinterpretAsUInt64({score_sql(tokens)}) = {{bits:UInt64}}",
         "level_nearest": "{LEX_SCORE} = {{level:Float64}}",
     }
     for site in (*vcr.SKIPPED_SHAPES, *vcr.BOUNDED_READS):
-        assert shapes[site.function] in _function_source(site.file, site.function), site.name
+        if site.function != "nearest_sql":
+            assert shapes[site.function] in _function_source(site.file, site.function), site.name
+    # The tie group statement ranks what each of its callers' cut binds.
+    groups = {
+        "tie_group": "reinterpretAsUInt64({score_sql()}) = {{bits:UInt64}}",
+        "keys_tie_group": "{KEYS_MATCHED_N} = {{matched_n:UInt32}}",
+        "group_nearest": "reinterpretAsUInt64({score_sql(tokens)}) = {{bits:UInt64}}",
+    }
+    for function, cut_term in groups.items():
+        rel = "server/knowledge/store/" + (
+            "chunk_terms" if function == "group_nearest" else "lexical"
+        )
+        source = _function_source(f"{rel}.py", function)
+        assert cut_term in source and re.search(r"\bnearest\(", source), function
     # The audience count scans the chunks under the scope the knowledge scan's statement
     # builds on, at the scan's LIMIT, without the term that leaves withheld copies out.
     # Both hand that scope their `shadows_only`, so the count's pass over the readable
     # shadows alone reads the rows the scan's pass over them reads.
-    (cut,) = vcr.SAME_STATEMENT_READS
+    cut, copied = vcr.SAME_STATEMENT_READS
     scan = _function_source(cut.file, "nearest_rows")
     counted = _function_source(cut.file, cut.function)
     for part in (
@@ -1063,11 +1086,26 @@ def test_the_unprobed_entries_hold_their_reasons() -> None:
     for caller, callee in (
         (cut.function, "cut_where"),
         ("cut_where", "_common_where"),
-        ("_scan", "_held_where"),
+        ("_scan", "_scanned"),
+        ("_scanned", "_held_where"),
         ("_held_where", "_common_where"),
     ):
         passed = _passes_shadows_only(cut.file, caller, callee)
         assert passed, f"{caller} does not pass shadows_only to {callee}"
+    # A ranking of the copy is the scan's statement on the copy's values, in the scan and
+    # in the audience count alike, codes first where the copy's column is coded and at full
+    # precision where the scan reads so.
+    ranked = _function_source(copied.file, copied.function)
+    assert "limit=limit, quantized=False if exact else None, table=COPY_TABLE" in ranked
+    assert re.search(r"\bcopy_repo\.ranked\b", _function_source(cut.file, "_nearest_in_copy"))
+    for function in ("nearest_rows", "_cut_scan"):
+        assert "_nearest_in_copy(" in _function_source(cut.file, function), function
+    statement = _function_source("server/knowledge/store/lexical.py", "ranked_sql")
+    for part in (
+        "cosineDistance(embedding, {{q:Array(Float32)}}) AS distance",
+        "ORDER BY distance ASC LIMIT {limit}",
+    ):
+        assert part in statement, part
 
 
 def _definitions(rel: str) -> tuple[str, dict[str, ast.AST]]:

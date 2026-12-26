@@ -308,7 +308,7 @@ def test_a_fresh_install_codes_its_vectors_only_at_a_codable_width(
     ("sql", "noted"),
     [
         (
-            "CREATE TABLE IF NOT EXISTS loom.chunks (embedding Array(Float32)) ENGINE = Memory;",
+            "CREATE TABLE IF NOT EXISTS loom.chunk_ivf (embedding Array(Float32)) ENGINE = Memory;",
             True,
         ),
         ("CREATE TABLE IF NOT EXISTS loom.x (a UInt8) ENGINE = Memory;", False),
@@ -336,7 +336,7 @@ def test_a_server_without_the_codec_says_so(
     from server.core.schema import migrate as mig
 
     (tmp_path / "1999_a.sql").write_text(
-        "CREATE TABLE IF NOT EXISTS loom.chunks (embedding Array(Float32)) ENGINE = Memory;\n"
+        "CREATE TABLE IF NOT EXISTS loom.chunk_ivf (embedding Array(Float32)) ENGINE = Memory;\n"
     )
     monkeypatch.setattr(mig, "_nlp_available", lambda ch: True)
     monkeypatch.setattr(mig, "_codec_settings", lambda ch: vcd.NO_CODEC)
@@ -421,7 +421,7 @@ def test_coded_tables_of_several_widths_are_named(settings_override, capsys) -> 
     settings_override(embedding_dim=3072, embedding_model="fake-ngram-3072")
     rows = [
         ("memory_embeddings", "embedding", "CODEC(Quantized('rabitq', 16, 0))"),
-        ("chunks", "embedding", "CODEC(Quantized('rabitq', 16, 0))"),
+        ("chunk_ivf", "embedding", "CODEC(Quantized('rabitq', 16, 0))"),
         ("categories", "embedding", "CODEC(Quantized('rabitq', 8, 0))"),
     ]
     ch = SimpleNamespace(query=lambda sql, parameters=None: SimpleNamespace(result_rows=rows))

@@ -369,6 +369,20 @@ async def test_eleven_documents_name_the_setting_before_any_read(world: dict[str
     assert not world["reads"] and not world["verified"]
 
 
+async def test_entity_addresses_count_against_the_same_limit(world: dict[str, Any]) -> None:
+    entities = [f"entity:instance/i-{n}" for n in range(6)]
+    asked = _items(*entities, *(f"docs/{n}.md" for n in range(5)), fresh=True)
+    with pytest.raises(LimitExceededError) as raised:
+        await _get(asked)
+    detail = raised.value.extra
+    assert (detail["setting"], detail["limit"], detail["sent"]) == (
+        "knowledge_fetch_fresh_max_items",
+        10,
+        11,
+    )
+    assert not world["reads"] and not world["verified"]
+
+
 async def test_an_admin_raises_the_fresh_limit_live(
     world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -638,3 +652,18 @@ def test_the_ledger_counts_each_outcome() -> None:
     assert one["out_fresh"] == "rate_limited=1"
     assert "out_fresh" not in event_args.project_result({"found": True}, op_name="knowledge.get")
     assert event_args.project_args({"fresh": True}, KnowledgeGetInput)["fresh"] == "true"
+
+
+def test_the_ledger_counts_an_entitys_outcome_apart() -> None:
+    rows = {"state": "present", "changed": False, "rows": [{"id": "abc"}], "rows_cut": False}
+    answer = {
+        "items": [
+            {"found": True, "source_uri": "entity:instance/abc", "fresh": rows},
+            {"found": True, "source_uri": "Entity:instance/def", "fresh_unavailable": "no_binding"},
+            {"found": True, "source_uri": "docs/1.md", "fresh_unavailable": "no_binding"},
+        ]
+    }
+    out = event_args.project_result(answer, op_name="knowledge.get")
+    assert out["out_fresh"] == "entity:no_binding=1,entity:ok=1,no_binding=1"
+    # Counts and outcome words only: no value a row holds.
+    assert "abc" not in out["out_fresh"]

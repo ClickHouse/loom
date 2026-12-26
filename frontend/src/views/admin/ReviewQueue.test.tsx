@@ -241,10 +241,17 @@ const conflict = (key: string): ConflictRow => ({
   content_sha256: "",
 });
 
+// Keep adjacent nanoseconds distinct even when they fit in the same JavaScript number.
+const asserted = (tick: number, effective = tick, dated_day = "") => ({
+  asserted_ns: String(1770000000000000000n + BigInt(tick)),
+  effective_ns: String(1770000000000000000n + BigInt(effective)),
+  dated_day,
+});
+
 /** Two conflicted rows that name each other, `a` the newer. */
 const pairOf = (a: string, b: string, version: number): ConflictRow[] => [
-  { ...conflict(a), version: version + 1, conflict_with: [`id-${b}`] },
-  { ...conflict(b), version, conflict_with: [`id-${a}`] },
+  { ...conflict(a), claim_order: asserted(2), version: version + 1, conflict_with: [`id-${b}`] },
+  { ...conflict(b), claim_order: asserted(1), version, conflict_with: [`id-${a}`] },
 ];
 
 const proposal: MemoryProposal = {
@@ -772,6 +779,7 @@ describe("ReviewQueue", () => {
         {
           ...conflict("a"),
           memory_id: "a",
+          claim_order: asserted(2),
           conflict_with: ["b"],
           content_sha256: hashA,
           value: "new",
@@ -780,6 +788,7 @@ describe("ReviewQueue", () => {
         {
           ...conflict("b"),
           memory_id: "b",
+          claim_order: asserted(1),
           conflict_with: ["a"],
           content_sha256: hashB,
           value: "old",
@@ -788,6 +797,7 @@ describe("ReviewQueue", () => {
         {
           ...conflict("c"),
           memory_id: "c",
+          claim_order: asserted(2),
           conflict_with: ["b", "d"],
           content_sha256: hashC,
           value: "newer",
@@ -796,6 +806,7 @@ describe("ReviewQueue", () => {
         {
           ...conflict("d"),
           memory_id: "d",
+          claim_order: asserted(1),
           conflict_with: ["c"],
           content_sha256: hashD,
           value: "older",
@@ -857,6 +868,42 @@ describe("ReviewQueue", () => {
     });
     return { hashA, hashB, hashC, hashD, rows: page.rows };
   }
+
+  it.each([
+    [asserted(1), asserted(2), /suggested replacement is older/],
+    [asserted(2, 0), asserted(1), /suggested replacement is older/],
+    [asserted(2), asserted(2), /dates do not establish/],
+    [asserted(2, 2, "2026-01-01"), asserted(1, 1, "2026-01-01"), /same effective date/],
+    [{ ...asserted(2), restored: { b: asserted(3).asserted_ns } }, asserted(1), /reviewer reversed/],
+    [asserted(2), { ...asserted(1), restored: { a: asserted(3).asserted_ns } }, /reviewer reversed/],
+    [undefined, asserted(2), /could not confirm when/],
+    [asserted(2), { ...asserted(1), asserted_ns: "1.5" }, /could not confirm when/],
+  ] as const)("keeps an update for individual review if the order fails (%o vs %o)", async (a, b, why) => {
+    const { rows } = twoResolverSuggestions();
+    rows[0].claim_order = a;
+    rows[1].claim_order = b;
+    vi.mocked(listConflicts).mockResolvedValue({ rows: rows.slice(0, 2), next_before_version: null });
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await userEvent.click(await screen.findByRole("button", { name: "Show resolver suggestions" }, WAIT));
+    expect(await screen.findByText(why, {}, WAIT)).toBeVisible();
+    if (a?.dated_day) expect(screen.getAllByText("2026-01-01")).toHaveLength(2);
+    expect(screen.queryByRole("button", { name: "Accept selected" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Load older suggestions" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Keep A" })).toBeVisible();
+  });
+
+  it("breaks equal effective times with the original assertion, ignoring metadata edits", async () => {
+    const { rows } = twoResolverSuggestions();
+    rows[0].claim_order = asserted(2, 0);
+    rows[1].claim_order = { ...asserted(1, 0), restored: { a: asserted(2).asserted_ns } };
+    rows[1].version = rows[0].version + 1;
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await userEvent.click(await screen.findByRole("button", { name: "Show resolver suggestions" }, WAIT));
+    expect(await screen.findByRole("checkbox", { name: /Keep a and retire b/ }, WAIT)).toBeVisible();
+    expect(screen.getAllByText(/Value recorded/).length).toBeGreaterThanOrEqual(2);
+  });
 
   it.each([false, true])(
     "counts only the remaining visible checks after a manual decision (second selected: %s)",
@@ -1335,8 +1382,22 @@ describe("ReviewQueue", () => {
         .mockResolvedValue({ total: 1 });
       vi.mocked(listConflicts).mockResolvedValue({
         rows: [
-          { ...conflict("style"), memory_id: "a", value: "tabs", conflict_with: ["b"], content_sha256: hashA },
-          { ...conflict("style"), memory_id: "b", value: "spaces", conflict_with: ["a"], content_sha256: hashB },
+          {
+            ...conflict("style"),
+            memory_id: "a",
+            claim_order: asserted(1),
+            value: "tabs",
+            conflict_with: ["b"],
+            content_sha256: hashA,
+          },
+          {
+            ...conflict("style"),
+            memory_id: "b",
+            claim_order: asserted(2),
+            value: "spaces",
+            conflict_with: ["a"],
+            content_sha256: hashB,
+          },
           { ...conflict("c"), memory_id: "c", conflict_with: [], content_sha256: "c".repeat(64) },
         ],
         next_before_version: null,
@@ -1514,8 +1575,20 @@ describe("ReviewQueue", () => {
     const hashB = "b".repeat(64);
     vi.mocked(listConflicts).mockImplementation(async (id) => ({
       rows: [
-        { ...conflict(`${id.namespace}/a`), memory_id: "a", conflict_with: ["b"], content_sha256: hashA },
-        { ...conflict(`${id.namespace}/b`), memory_id: "b", conflict_with: ["a"], content_sha256: hashB },
+        {
+          ...conflict(`${id.namespace}/a`),
+          memory_id: "a",
+          claim_order: asserted(2),
+          conflict_with: ["b"],
+          content_sha256: hashA,
+        },
+        {
+          ...conflict(`${id.namespace}/b`),
+          memory_id: "b",
+          claim_order: asserted(1),
+          conflict_with: ["a"],
+          content_sha256: hashB,
+        },
       ],
       next_before_version: null,
     }));
@@ -1578,8 +1651,20 @@ describe("ReviewQueue", () => {
       const hashB = "b".repeat(64);
       vi.mocked(listConflicts).mockImplementation(async (id) => ({
         rows: [
-          { ...conflict(`${id.namespace}/a`), memory_id: "a", conflict_with: ["b"], content_sha256: hashA },
-          { ...conflict(`${id.namespace}/b`), memory_id: "b", conflict_with: ["a"], content_sha256: hashB },
+          {
+            ...conflict(`${id.namespace}/a`),
+            memory_id: "a",
+            claim_order: asserted(2),
+            conflict_with: ["b"],
+            content_sha256: hashA,
+          },
+          {
+            ...conflict(`${id.namespace}/b`),
+            memory_id: "b",
+            claim_order: asserted(1),
+            conflict_with: ["a"],
+            content_sha256: hashB,
+          },
         ],
         next_before_version: null,
       }));
@@ -2713,7 +2798,11 @@ describe("ReviewQueue", () => {
       ),
     ).toBeVisible();
     expect(screen.getByText("Flagged by similarity alone")).toBeVisible();
-    expect(screen.getByText("These totals count memories. A memory can appear in several conflicts.")).toBeVisible();
+    expect(
+      screen.getByText(
+        "These totals count memories. A memory can appear in several conflicts. Comparing it with one memory doesn't cover its other pairs.",
+      ),
+    ).toBeVisible();
     expect(screen.queryByText(/caller-written|Cosine-only|backlog/i)).toBeNull();
   });
 
@@ -3106,6 +3195,56 @@ describe("ReviewQueue", () => {
     await user.click(screen.getByRole("button", { name: "Load more" }));
     const line = await within(table).findByRole("button", { name: "m/a and m/b" }, WAIT);
     expect(line).toHaveAttribute("aria-current", "true");
+  });
+
+  it("explains the loaded pairs even when one memory has several peers", async () => {
+    const names = ["no-history", "no-change", "unknown", "different", "changed"];
+    const rows = [
+      { ...conflict("main"), conflict_with: names.map((n) => `id-${n}`), content_sha256: "main" },
+      ...names.map((n) => ({ ...conflict(n), content_sha256: n, conflict_with: ["id-main"] })),
+      conflict("alone"),
+    ];
+    vi.mocked(listConflicts).mockResolvedValue({ rows, next_before_version: null });
+    vi.mocked(listAuditLog).mockResolvedValue({
+      rows: [
+        {
+          ts: rows[0].created_at,
+          event_type: "memory.conflict_resolver",
+          actor: "process:loom",
+          request_id: "",
+          row_hash: "latest",
+          subject: JSON.stringify({
+            memory_id: "id-main",
+            content_sha256: "main",
+            pairs: [
+              { peer_id: "id-no-change", action: "clear" },
+              { peer_id: "id-unknown", action: "flag" },
+              { peer_id: "id-changed", action: "flag", memory_sha256: "main", peer_sha256: "old" },
+              {
+                peer_id: "id-different",
+                action: "flag",
+                memory_sha256: "main",
+                peer_sha256: "different",
+                verdict: "contradiction",
+              },
+              { peer_id: "id-closed", action: "clear" },
+            ],
+          }),
+        },
+      ],
+      next_cursor: null,
+    });
+    vi.mocked(proposeRevision).mockResolvedValue({ found: true, suggestions: [] });
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await userEvent.click(await screen.findByRole("button", { name: "Show resolver suggestions" }, WAIT));
+    const note = await screen.findByText(/5 pairs checked/, {}, WAIT);
+    expect(note).toHaveTextContent("1 without a saved comparison");
+    expect(note).toHaveTextContent("1 with no update to apply");
+    expect(note).toHaveTextContent("2 with changed or unverified versions");
+    expect(note).toHaveTextContent("1 needing an individual decision");
+    expect(screen.queryByRole("button", { name: "Load older suggestions" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Show resolver suggestions" })).toBeNull();
   });
 
   // Fails when "Show resolver suggestions" goes away and nothing takes its place.

@@ -1,7 +1,9 @@
 """Platform events into turns: a turn row commits before its event is acked.
 
 A mention, a direct message or a follow-up in a thread starts a turn. A bot's post
-starts one only when `identity.automations` lists the bot, as an `automation` turn.
+starts one only when `identity.automations` lists the bot, as an `automation` turn. A
+Stop, a click on the Stop button or the platform's stop of a session, goes to its
+handler once acked.
 """
 
 from __future__ import annotations
@@ -18,6 +20,8 @@ class IntakeEnded(Exception):
     """The adapter's events ended: the platform connection is gone, and the replica stops
     as on an intake error, not as on a stop signal."""
 
+
+OnStop = Callable[[PlatformEvent], None]
 
 # The subtypes of a message that asks, in the neutral names an adapter maps its
 # platform's to: a plain message, one with a file, and a thread reply also sent to the
@@ -42,11 +46,15 @@ async def take(
     wake: Callable[[], None],
     *,
     automations: Collection[str] = (),
+    on_stop: OnStop | None = None,
 ) -> None:
     """Store the event's turn, then ack it. A store failure raises before the ack, so the
-    platform redelivers the event, and the turn id absorbs the redelivery."""
+    platform redelivers the event, and the turn id absorbs the redelivery. A Stop is
+    acked, then handed to `on_stop`."""
     if skipped(e, automations):
         await adapter.ack(e)
+        if on_stop is not None and (e.kind == "stop" or (e.kind, e.action) == ("action", "stop")):
+            on_stop(e)
         return
     if e.platform != adapter.name:
         # Every row carries the adapter's name, which `chat-app forget` deletes by: a row
@@ -80,12 +88,13 @@ async def run(
     wake: Callable[[], None],
     *,
     automations: Collection[str] = (),
+    on_stop: OnStop | None = None,
 ) -> None:
     """Take each event until cancelled; an event the store could not take is not acked.
     Raises `IntakeEnded` when the adapter's events end."""
     async for e in adapter.events():
         try:
-            await take(e, store, adapter, wake, automations=automations)
+            await take(e, store, adapter, wake, automations=automations, on_stop=on_stop)
         except StoreUnavailable as error:
             logs.warning("event_not_stored", error=str(error))
     raise IntakeEnded(f"the {adapter.name} adapter's events ended")

@@ -182,8 +182,11 @@ def test_a_state_key_holds_32_bytes_or_more(tmp_path: Path) -> None:
 async def test_the_migration_applies_once_under_two_starts(
     backend: Backend, tmp_path: Path
 ) -> None:
-    # A store as the previous release left it, before the delegation tables.
+    # A store as the previous release left it, before the delegation tables and every
+    # migration after them.
     undo = (
+        "DROP INDEX chat_turns_unsettled",
+        "ALTER TABLE chat_turns DROP COLUMN stop_requested_at",
         "DROP TABLE chat_delegation",
         "DROP TABLE chat_prompts",
         "UPDATE chat_app_meta SET value = '1' WHERE key = 'schema_version'",
@@ -210,4 +213,4 @@ async def test_the_migration_applies_once_under_two_starts(
             await s.close()
     query = "SELECT value FROM chat_app_meta WHERE key = 'schema_version'"
     rows = await backend.pg(query) if backend.kind == "postgres" else backend.lite(query)
-    assert [row[0] for row in rows] == ["2"]
+    assert [row[0] for row in rows] == ["3"]

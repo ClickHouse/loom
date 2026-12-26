@@ -17,7 +17,7 @@ served only with its owner head and copies neither.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from itertools import batched
@@ -384,6 +384,72 @@ async def live_aliases(
     return out
 
 
+def _owns_term(column: str) -> str:
+    """`item_links.owns` in SQL over the asserter `column`, for the class bound as
+    `prefixes`: an entry ending in `:`, `/` or `@` owns every asserter it starts, any
+    other exactly itself."""
+    return (
+        f"arrayExists(p -> if(match(p, '[:/@]$'), startsWith({column}, p), {column} = p), "
+        "{prefixes:Array(String)})"
+    )
+
+
+# The live rows one writer's class holds at given ends of one relation and direction, in
+# one namespace: the key prefix bounds the read to those ends' rows of the relation and
+# direction, in every namespace, and the rest filters inside that range.
+_OWNED_END_ROWS: Final = (
+    "SELECT end_address, owner_uri, asserter, other_address, "
+    "toString(authority) AS authority, attributes, asserted_revision, label_set_id, "
+    "reach_removed "
+    f"FROM {ENDS_TABLE} FINAL "
+    "WHERE org = {org:String} AND end_key IN {keys:Array(UInt64)} "
+    "AND relation = {relation:String} AND direction = {direction:String} "
+    "AND namespace = {ns:String} AND removed = 0 "
+    f"AND {_owns_term('asserter')} "
+    "AND ({authority:String} = '' OR toString(authority) = {authority:String}) "
+    "LIMIT {limit:UInt32}"
+)
+
+
+async def owned_end_rows(
+    org: str,
+    namespace: str,
+    ends: Sequence[str],
+    *,
+    relation: str,
+    direction: Literal["out", "in"],
+    prefixes: Sequence[str],
+    authority: str = "",
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The live `item_link_ends` rows of `relation` whose `direction` end is one of `ends`
+    and whose asserter the class `prefixes` owns, in `namespace`, at their stored
+    authority (`authority` '' for either), `limit` at most: one read per form field's
+    worth of ends, `limit` in all, whatever their labels and on every replica's writes,
+    since the writer diffs its next write against them."""
+    client = ch or _default_client()
+    rows: list[dict[str, Any]] = []
+    with sequential_reads():
+        for part in ch_params.chunks(sorted({key(org, e) for e in ends})):
+            if len(rows) >= limit:
+                break
+            rows += await client.query_all(
+                _OWNED_END_ROWS,
+                params={
+                    "org": org,
+                    "keys": part,
+                    "relation": relation,
+                    "direction": direction,
+                    "ns": namespace,
+                    "prefixes": list(prefixes),
+                    "authority": authority,
+                    "limit": limit - len(rows),
+                },
+            )
+    return rows
+
+
 ENTITY_ALIASES_PER_KEY: Final = 32  # not a setting: the alias rows one address resolves by
 # The live aliases of entity addresses under the given alias keys, in the given namespaces
 # only: the `(org, alias_key, namespace)` prefix of the table's key, so a row of another
@@ -624,6 +690,60 @@ async def derivation_records(
     return out
 
 
+class Derivation(NamedTuple):
+    """A derivation record as a writer outside the derive reads its own back."""
+
+    revision: int
+    digest: str  # `profile_digest`
+    state: str
+
+
+async def derivations_by_prefix(
+    org: str, namespace: str, prefix: str, *, ch: _CHClient | None = None
+) -> dict[str, Derivation]:
+    """The derivation record of every owner of `namespace` whose address starts with
+    `prefix`, by address: one range of the table's key."""
+    if not prefix:
+        raise ValueError("a derivation prefix reads one writer's owners; '' reads every one")
+    rows = await (ch or _default_client()).query_all(
+        "SELECT source_uri, revision, profile_digest, toString(state) AS state "
+        f"FROM {DERIVATION_TABLE} FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND startsWith(source_uri, {prefix:String})",
+        params={"org": org, "ns": namespace, "prefix": prefix},
+    )
+    return {
+        str(r["source_uri"]): Derivation(
+            int(r["revision"]), str(r["profile_digest"]), str(r["state"])
+        )
+        for r in rows
+    }
+
+
+async def derivation_totals(
+    org: str,
+    namespace: str,
+    prefix: str,
+    digests: Collection[str],
+    *,
+    ch: _CHClient | None = None,
+) -> tuple[int, int]:
+    """(records, sum of their revisions) of the owners of `namespace` under `prefix` whose
+    record is under one of `digests`: one aggregate over `derivations_by_prefix`'s key
+    range. The digest is matched after FINAL picks each owner's newest record."""
+    if not prefix:
+        raise ValueError("a derivation prefix reads one writer's owners; '' reads every one")
+    row = await (ch or _default_client()).query_one(
+        "SELECT countIf(profile_digest IN {digests:Array(String)}) AS n, "
+        "sumIf(toUInt128(revision), profile_digest IN {digests:Array(String)}) AS total "
+        f"FROM {DERIVATION_TABLE} FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND startsWith(source_uri, {prefix:String})",
+        params={"org": org, "ns": namespace, "prefix": prefix, "digests": list(digests)},
+    )
+    return (int(row["n"]), int(row["total"])) if row else (0, 0)
+
+
 # The items a removal of a source retracts: those whose record the source wrote and that
 # are not retracted yet.
 _OF_SOURCE: Final = (
@@ -702,9 +822,7 @@ FROM (
         ORDER BY owner_uri, asserter, relation, to_key, from_key, version DESC
         LIMIT 1 BY owner_uri, asserter, relation, to_key, from_key) AS l
     INNER JOIN (SELECT source_uri, version {_PAGE_ITEMS}) AS r ON l.owner_uri = r.source_uri
-    WHERE (l.removed = 0 OR l.version >= r.version)
-      AND arrayExists(p -> if(match(p, '[:/@]$'), startsWith(l.asserter, p), l.asserter = p),
-                      {{prefixes:Array(String)}}))"""
+    WHERE (l.removed = 0 OR l.version >= r.version) AND {_owns_term("l.asserter")})"""
 # Every alias a page's items own, read by owner and written to the alias-keyed table,
 # whose view copies the tombstones back; named column by column, as the two tables differ.
 _ALIAS_COLUMNS: Final = (

@@ -8,6 +8,7 @@ must exist, and are read at use, so a rotated secret is picked up.
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Annotated, Any, Final, Literal, cast, get_args
@@ -48,6 +49,12 @@ ConfigCode = Literal[
     "delegation_needs_key",
     "delegation_return_url_required",
     "delegation_state_key_required",
+    "audience_names_person",
+    "audience_map_not_group",
+    "audience_map_duplicate",
+    "owner_contact_required",
+    "personal_namespace",
+    "marks_not_distinct",
 ]
 
 DEFAULT_PATH = Path("/etc/loom-chat-app/config.yaml")
@@ -85,6 +92,10 @@ class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+# Loom reads this name as each asker's personal collection.
+PERSONAL_ALIAS: Final = "@me"
+
+
 def _sendable_namespace(value: str) -> str:
     # The SDK's own rule for a header value, as a namespace is sent: one the SDK refuses
     # to send is a static error here, not a failure of every turn.
@@ -94,6 +105,12 @@ def _sendable_namespace(value: str) -> str:
         raise PydanticCustomError(
             "invalid_value", "must be printable ASCII text with no space at either end"
         ) from None
+    if value == PERSONAL_ALIAS:
+        # Loom echoes the collection's own name as read, outside the answer set the app
+        # checks, so no answer that read it would ever be posted.
+        raise PydanticCustomError(
+            "personal_namespace", "name a namespace; @me is each asker's personal collection"
+        )
     return value
 
 
@@ -195,6 +212,9 @@ class IdentityConfig(_Strict):
     # and how it acts for a person. It must hold no grant, so it is no person the app
     # answers; the reserved `.invalid` domain is no one's.
     canary_subject: str = Field(default="canary@chat-app.invalid", min_length=3, max_length=320)
+    # The platform user id of the person the app sends its owner alerts to, in a direct
+    # message; empty sends none.
+    owner_contact: str = Field(default="", pattern=r"^[A-Za-z0-9._-]{0,64}$")
 
     @model_validator(mode="after")
     def _some_domain(self) -> IdentityConfig:
@@ -214,6 +234,71 @@ class IdentityConfig(_Strict):
         return self
 
 
+# An audience as Loom reads it and echoes it back, lower-cased: everyone, public or
+# group:<id>. Never user:<person>: Loom reads that as what the asker and that person may
+# both read, and every member of the conversation reads the answer.
+_PRINCIPAL: Final = re.compile(r"everyone|public|group:[a-z0-9][a-z0-9._@-]{0,127}")
+# The `audience.private` value that sends an answer to the asker alone.
+ASKER: Final = "asker"
+
+
+def _principal(value: str) -> str:
+    wire = value.strip().lower()
+    if wire.startswith("user:"):
+        raise PydanticCustomError(
+            "audience_names_person",
+            "every member of a conversation reads its answer: name everyone, public or a group",
+        )
+    if not _PRINCIPAL.fullmatch(wire):
+        raise PydanticCustomError("invalid_value", "name everyone, public or group:<id>")
+    return wire
+
+
+def _private_principal(value: str) -> str:
+    return ASKER if value.strip().lower() == ASKER else _principal(value)
+
+
+Principal = Annotated[str, AfterValidator(_principal)]
+
+
+def is_group(principal: str) -> bool:
+    return principal.startswith("group:")
+
+
+class AudienceConfig(_Strict):
+    # The audience of an answer in a public conversation.
+    workspace: Principal = "everyone"
+    # The audience of an answer in a private conversation `map` does not list, or whose
+    # members are not all in its group; `asker` sends the answer to the asker alone.
+    private: Annotated[str, AfterValidator(_private_principal)] = ASKER
+    # Private conversations answered under a group once every member is in it, as
+    # conversation id: group:<id>.
+    map: dict[str, Principal] = Field(default_factory=dict, max_length=1000)
+    # How long a conversation's members, and whether they are all in its group, are kept.
+    membership_cache_s: int = Field(default=600, ge=60, le=600)
+    # How often one replica counts the workspace's full members outside each group that
+    # `workspace` or `private` names, and the platform's directory is read again.
+    group_check_s: int = Field(default=3600, ge=600, le=86400)
+    # A public conversation's audience while its group misses full members: everyone, or
+    # the group kept.
+    public_while_incomplete: Literal["everyone", "keep"] = "everyone"
+
+    @model_validator(mode="after")
+    def _map_groups(self) -> AudienceConfig:
+        for conversation, principal in self.map.items():
+            if not is_group(principal):
+                raise PydanticCustomError(
+                    "audience_map_not_group",
+                    "map a conversation to a group:<id>",
+                    {"config_key": f"map.{conversation}"},
+                )
+        return self
+
+    def groups(self) -> tuple[str, ...]:
+        """The groups `workspace` and `private` name, whose completeness is checked."""
+        return tuple(dict.fromkeys(p for p in (self.workspace, self.private) if is_group(p)))
+
+
 class PerPersonConfig(_Strict):
     # The questions one person may ask in `window_s`; past them a question is refused.
     questions: int = Field(default=6, ge=1, le=100)
@@ -228,10 +313,32 @@ class LimitsConfig(_Strict):
     per_person: PerPersonConfig = PerPersonConfig()
 
 
+_MARK = r"^[a-z0-9_+-]{1,100}$"
+
+
 class MarksConfig(_Strict):
-    # The platform mark, such as a reaction name, on a question refused under
+    # The platform marks, such as reaction names, on a question: while it is answered,
+    # once it is answered or stopped, once it failed, and when it was refused under
     # `limits.per_person`.
-    limited: str = Field(default="hourglass", pattern=r"^[a-z0-9_+-]{1,100}$")
+    start: str = Field(default="eyes", pattern=_MARK)
+    done: str = Field(default="white_check_mark", pattern=_MARK)
+    failed: str = Field(default="x", pattern=_MARK)
+    limited: str = Field(default="hourglass", pattern=_MARK)
+
+    @model_validator(mode="after")
+    def _distinct(self) -> MarksConfig:
+        # An end mark replaces the start mark, and a replay's end mark the failed one
+        # before it: with one name for both, removing the replaced mark leaves none.
+        seen: set[str] = set()
+        for key in ("start", "done", "failed"):
+            if (name := getattr(self, key)) in seen:
+                raise PydanticCustomError(
+                    "marks_not_distinct",
+                    "start, done and failed name three different marks",
+                    {"config_key": key},
+                )
+            seen.add(name)
+        return self
 
 
 class UiConfig(_Strict):
@@ -240,6 +347,8 @@ class UiConfig(_Strict):
     # one line, with no end mark of its own.
     help_pointer: str = Field(default="", max_length=200)
     marks: MarksConfig = MarksConfig()
+    # A Stop button on the progress message, which only the asker may use.
+    stop_button: bool = True
 
     @field_validator("help_pointer")
     @classmethod
@@ -341,6 +450,18 @@ class ChatAppConfig(_Strict):
     readiness: ReadinessConfig = ReadinessConfig()
     telemetry: TelemetryConfig = TelemetryConfig()
     delegation: DelegationConfig = DelegationConfig()
+    audience: AudienceConfig = AudienceConfig()
+
+    @model_validator(mode="after")
+    def _owner_for_groups(self) -> ChatAppConfig:
+        # A group's completeness and a public map entry are told to the owner alone.
+        if (self.audience.groups() or self.audience.map) and not self.identity.owner_contact:
+            raise PydanticCustomError(
+                "owner_contact_required",
+                "an audience names a group: name the owner the app alerts",
+                {"config_key": "identity.owner_contact"},
+            )
+        return self
 
     @model_validator(mode="after")
     def _renewed_in_time(self) -> ChatAppConfig:
@@ -390,14 +511,14 @@ class ChatAppConfig(_Strict):
         return self
 
 
-def _repeated(node: yaml.Node, path: tuple[str, ...]) -> str | None:
-    """The dotted path of the first key a mapping holds twice, else None."""
+def _repeated(node: yaml.Node, path: tuple[str, ...]) -> tuple[str, ...] | None:
+    """The path of the first key a mapping holds twice, else None."""
     if isinstance(node, yaml.MappingNode):
         seen: set[str] = set()
         for key, value in node.value:
             name = str(key.value)
             if name in seen:
-                return ".".join((*path, name))
+                return (*path, name)
             seen.add(name)
             if (found := _repeated(value, (*path, name))) is not None:
                 return found
@@ -409,11 +530,15 @@ def _repeated(node: yaml.Node, path: tuple[str, ...]) -> str | None:
 
 
 class _Loader(yaml.SafeLoader):
-    """YAML's safe loader, refusing a key repeated in one mapping."""
+    """YAML's safe loader, refusing a key repeated in one mapping: plain PyYAML keeps the
+    last one, so a conversation `audience.map` lists twice would take one group silently."""
 
     def construct_document(self, node: yaml.Node) -> Any:
         if (path := _repeated(node, ())) is not None:
-            raise ConfigError("duplicate_key", path, "the key appears twice")
+            code: ConfigCode = (
+                "audience_map_duplicate" if path[:2] == ("audience", "map") else "duplicate_key"
+            )
+            raise ConfigError(code, ".".join(path), "the key appears twice")
         return super().construct_document(node)
 
 

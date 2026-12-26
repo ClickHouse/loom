@@ -1103,6 +1103,8 @@ def boot_steps(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     monkeypatch.setattr(boot, "require_clickhouse_ready", AsyncMock())
     monkeypatch.setattr(main, "get_client", lambda: SimpleNamespace(connect=AsyncMock()))
     monkeypatch.setattr(boot, "register_readiness_checks", lambda ch: None)
+    # The moved-away check has its own tests (test_deployment_move.py).
+    monkeypatch.setattr(boot, "refuse_moved_away", AsyncMock())
     monkeypatch.setattr(boot, "start_postgres", step("start_postgres"))
     monkeypatch.setattr(boot, "run_fenced_boot_migrations", step("migrations"))
     monkeypatch.setattr(provider_barrier, "enroll_before_migrations", step("enroll"))
@@ -1170,3 +1172,25 @@ async def test_a_boot_whose_saved_configuration_serves_goes_on_to_load_it(
     with pytest.raises(_Reached):
         await _boot()
     assert boot_steps == ["start_postgres"]
+
+
+@pytest.mark.asyncio
+async def test_a_boot_refuses_moved_away_stores_before_the_embedder_check(
+    monkeypatch: pytest.MonkeyPatch, boot_steps: list[str]
+) -> None:
+    """Once ClickHouse answers, the boot refuses stores the deployment moved away from
+    before the embedder's check, and both run before Postgres starts: stores a move left
+    behind get the moved-away refusal, and the embedder's check never reads the Postgres
+    they recorded (`pg_profile.check_recorded_deployment`)."""
+
+    async def moved_away(ch: object) -> None:
+        boot_steps.append("moved_away")
+
+    async def embedder_check(ch: object) -> None:
+        boot_steps.append("embedder")
+
+    monkeypatch.setattr(boot, "refuse_moved_away", moved_away)
+    monkeypatch.setattr(boot, "require_embedder_before_enrolling", embedder_check)
+    with pytest.raises(_Reached):
+        await _boot()
+    assert boot_steps == ["moved_away", "embedder", "start_postgres"]

@@ -10,7 +10,7 @@ outside them, a repository no turn has listed yet and a private one no statement
 read `no_access` with nothing sent: the source's credential reads nothing past what its
 turn reads, and the id is what tells an issue moved to another repository (`moved`) from
 a rename of its own repository (`unknown`), as the sync's retirement tells them. A pull
-request's address of one of the source's repositories reads `unknown` with nothing sent:
+request's address in a repository readable that way reads `unknown` with nothing sent:
 its sync and the revalidation of the open ones read it again. A read costs the lookup
 alone, and the comment query when the text is asked for. The installation's token is
 minted at most once every TOKEN_TTL_S for each org and credential in a process and kept
@@ -94,8 +94,6 @@ async def read_github_item(
     item = github.repositories_of(src).get(key)
     if loc is None or item is None:
         return _NO_ACCESS
-    if github.is_pull(address):
-        return _UNKNOWN
     try:
         states = await source_store.read_states(src.org, src.namespace, {src.name: src.source_id})
     except Exception as e:  # noqa: BLE001 — a sync state that cannot be read reads nothing upstream
@@ -105,6 +103,8 @@ async def read_github_item(
     repo_id = github.readable_id(detail, key, src.kind_options)
     if repo_id is None:
         return _NO_ACCESS
+    if github.is_pull(address):
+        return _UNKNOWN
     credential = opts.credential if isinstance(opts.credential, str) else ""
     cache_key = f"{src.org}:{hashlib.sha256(credential.encode()).hexdigest()}"
     try:
@@ -139,7 +139,8 @@ async def _with_text(
     read: ItemRead,
 ) -> ItemRead:
     """`read` with the issue's text, its body and comments composed as its sync composes
-    them; `read` as it is when the comments cannot be read."""
+    them; `read` as it is when the comments cannot be read, and for an issue the item's
+    ignore lists leave out by a label or its author, which its sync does not store."""
     nodes: list[dict[str, Any]] = []
     if issue.get("comments") != 0:
         try:

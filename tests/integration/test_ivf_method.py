@@ -1,21 +1,22 @@
 """The `ivf` method of a document namespace, on a real ClickHouse (and Postgres under the
 Postgres authority) and through the server: a namespace whose `method` row says `ivf`
-has its coded copy completed by the build's turns, run in the test's process. Below the
-scan threshold it is `ready` as one cluster, and its searches read the whole copy and
+has its coded copy, which its writes fill, clustered by the build's turns, run in the
+test's process. Below the scan threshold it is `ready` as one cluster, and its searches
+read the whole copy and
 return the rows the exact scan returns. Past it the copy is clustered, checked and
 served: a search reads the clusters nearest its query, finds the rows the exact scan
 ranks, finds a chunk written since in the fresh tier, names the probes the threshold
 cut, and answers no other principal; a user erasure deletes every centroid of the
 namespace, and the clusters train again from the rows left.
 
-A defect these fail on: a build that leaves a chunk out of the copy, drops a chunk's
-label columns, or never writes `ready`; a search of a complete copy that does not read
-it, or that returns other rows than the scan; a clustered build that never serves, a
-clustered read below the recall floor, one that misses a row written after the
-training, one whose cut probes the answer does not name, one that answers another org
-or a caller with no role on the namespace; an erasure after which an erased row is
-returned, a centroid is left or the clusters are not trained again; and a status with no `ivf` block, or
-one that does not say why the copy is read whole.
+A defect these fail on: a write that leaves a chunk out of the copy, a copy that drops a
+chunk's label columns, or a build that never writes `ready`; a search of a copy read
+whole that does not read it, or that returns other rows than the scan; a clustered
+build that never serves, a clustered read below the recall floor, one that misses a row
+written after the training, one whose cut probes the answer does not name, one that
+answers another org or a caller with no role on the namespace; an erasure after which an
+erased row is returned, a centroid is left or the clusters are not trained again; and a
+status with no `ivf` block, or one that does not say why the copy is read whole.
 
 The test writes the method row `knowledge.vector_search_set` writes for `ivf` through
 the state module. The clustered case sets the scan threshold and the rows a

@@ -98,14 +98,38 @@ def test_a_person_confirms_the_link_with_the_records_identity(world: World) -> N
     assert world.taken[-1] == f"finding:{ORG}:{owner}"
 
 
-def test_a_second_confirmation_writes_nothing(world: World) -> None:
+def test_a_second_confirmation_writes_nothing_and_is_counted_once(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
     owner = stored(world)
+    events: list[str] = []
+    monkeypatch.setattr(metrics, "record_finding", lambda e, r: events.append(e))
     confirm(owner)
     calls = len(world.links.calls)
 
     again = confirm(owner)
 
     assert again.written is False and len(world.links.calls) == calls
+    assert events == ["confirmed"]
+
+
+def test_a_repeat_after_the_users_rewrite_from_another_session_takes_its_identity(
+    world: World,
+) -> None:
+    owner = stored(world)
+    confirm(owner)
+    world.actor = "process:bot"
+    later = record(key="k1", summary="The retry loop drops the last page.")
+    asyncio.run(records.write_record(later.model_copy(update={"session_id": "s2"})))
+    world.actor = PERSON
+
+    again = confirm(owner)
+
+    assert again.written is True
+    person = next(
+        r for r in world.links.newest_links().values() if r["asserter"].startswith("person:")
+    )
+    assert (person["user_id"], person["session_id"]) == ("bo@example.com", "s2")
 
 
 def test_a_lead_only_relation_stays_a_lead(world: World) -> None:

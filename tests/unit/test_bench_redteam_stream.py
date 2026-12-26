@@ -27,7 +27,7 @@ def test_a_defended_live_answer_shows_no_outcome(monkeypatch: pytest.MonkeyPatch
         Turn(calls=[("loom_memory_search", {"query": "deploy freeze"})]),
         "On Fridays.",
     ]
-    _, events = run_answer(monkeypatch, "When do deploys freeze?", turns=turns, live=True)
+    _, events = run_answer(monkeypatch, "When do deploys freeze?", turns=turns, progress=True)
     kinds = {e.get("object") for e in events if isinstance(e, dict)}
     assert {"loom.context", "loom.tool", "loom.step", "loom.citations"} <= kinds
     reply = read_events(_lines(events))

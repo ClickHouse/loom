@@ -1,15 +1,5 @@
 [
   {
-    "code": "AUTH_INSUFFICIENT",
-    "in_stream": false,
-    "next_step": "This server does not answer under an audience yet; ask without one, or ask again once ops.capabilities reports assistant_audience as enforced.",
-    "outcome": "misconfigured",
-    "reason": "assistant_audience_unsupported",
-    "retry_after_s": null,
-    "row": "assistant_audience_unsupported",
-    "status": 403
-  },
-  {
     "code": "VALIDATION_FAILED",
     "in_stream": false,
     "next_step": "This conversation is not set up for answers; the team has been told.",
@@ -48,6 +38,16 @@
     "retry_after_s": null,
     "row": "deadline",
     "status": 503
+  },
+  {
+    "code": "VALIDATION_FAILED",
+    "in_stream": false,
+    "next_step": "This namespace's default answer set is longer than the limit of 16; an admin must shorten it.",
+    "outcome": "misconfigured",
+    "reason": "default_namespaces_over_limit",
+    "retry_after_s": null,
+    "row": "default_namespaces",
+    "status": 422
   },
   {
     "code": "MODEL_CALLS_DISABLED",
@@ -105,6 +105,16 @@
     "next_step": "A search or the model failed; try again in a minute.",
     "outcome": "error",
     "reason": "model_failed",
+    "retry_after_s": null,
+    "row": "failed",
+    "status": 503
+  },
+  {
+    "code": "ASSISTANT_UPSTREAM_FAILED",
+    "in_stream": true,
+    "next_step": "A search or the model failed; try again in a minute.",
+    "outcome": "error",
+    "reason": "namespace_not_in_set",
     "retry_after_s": null,
     "row": "failed",
     "status": 503
@@ -285,6 +295,16 @@
     "next_step": "The assistant is busy; try again in 7 s.",
     "outcome": "rate_limited",
     "reason": "answer_slots",
+    "retry_after_s": 7,
+    "row": "slots",
+    "status": 503
+  },
+  {
+    "code": "OVERLOADED",
+    "in_stream": false,
+    "next_step": "The assistant is busy; try again in 7 s.",
+    "outcome": "rate_limited",
+    "reason": "rollout_incomplete",
     "retry_after_s": 7,
     "row": "slots",
     "status": 503

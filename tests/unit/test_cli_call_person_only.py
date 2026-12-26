@@ -1,12 +1,12 @@
 """`loom call` sends a person's act only from a person's terminal: an agent's shell may
 hold the person's stored session.
 
-A defect these fail on: a protection change, a draft decision, a grant to public or a
-confirm of a protected document or one under Agent drafts, a decision on a change an
-agent asked for or a change of who may change protected memories sent from a shell
-without a terminal, by op name or by its /v1 path, an ordinary call asked about, a
-decline that sends the call anyway, or a decision that does not record the CLI as its
-channel."""
+A defect these fail on: a protection change, a mail source's attestation or wide-credential
+acknowledgement, a draft decision, a grant to public or a confirm of a protected document
+or one under Agent drafts, a decision on a change an agent asked for or a change of who
+may change protected memories sent from a shell without a terminal, by op name or by its
+/v1 path, an ordinary call asked about, a decline that sends the call anyway, or a
+decision that does not record the CLI as its channel."""
 
 from __future__ import annotations
 
@@ -57,6 +57,14 @@ def test_person_only_fields_name_what_the_call_does() -> None:
     )
     assert reason("knowledge.update_metadata", {"title": "x", "protected": None}) == ""
     assert reason("knowledge.upsert", {"protected": True}) == ""
+    attestation = {"mailbox_attestations": [{"address": "help@example.com", "withdraw": True}]}
+    for op in ("knowledge.source.update", "knowledge.source.worker_assign"):
+        assert reason(op, attestation) == "it sets mailbox_attestations"
+        assert reason(op, {"mailbox_attestations": []}) == "it sets mailbox_attestations"
+        assert reason(op, {"mailbox_credential_ack": False}) == "it sets mailbox_credential_ack"
+        assert reason(op, {"mailboxes": ["help@example.com"], "description": "x"}) == ""
+    # The preview writes nothing, so any admin may send either field to it.
+    assert reason("knowledge.source.worker_assign_preview", attestation) == ""
     # A grant to public goes from a terminal under any spelling, its dry run too, which
     # is asked as a preview; a confirm is never asked as one.
     previews = "it previews opening a collection to anyone"

@@ -22,6 +22,8 @@ from server.core import errors
 FIXTURE = Path(__file__).resolve().parents[2] / "chat_app/tests/fixtures/outcomes.json"
 # A wait the case's error asks for, filled into a next step that names one.
 RETRY_AFTER_S = 7
+# A limit the case's error names, filled into a next step that names one.
+LIMIT = 16
 # Codes MCP alone answers with; the chat route answers them as the two codes HTTP uses.
 MCP_ONLY = frozenset({"NAMESPACE_NOT_ACCESSIBLE", "ORG_MISMATCH", "UNKNOWN_ARGUMENT"})
 # Codes no server error class carries: the credential check and the model switch.
@@ -58,6 +60,8 @@ def _rows() -> list[dict[str, Any]]:
         retry_after_s = RETRY_AFTER_S if "{n}" in template else None
         if retry_after_s is not None:
             sent["retry_after_s"] = retry_after_s
+        if "{limit}" in template:
+            sent["limit"] = LIMIT
         detail = outcomes.annotated(sent, status[code])
         key = (code, str(detail.get("reason") or ""))
         rows.setdefault(

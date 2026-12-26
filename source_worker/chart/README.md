@@ -141,19 +141,28 @@ with no Linux capabilities and a read-only root filesystem, and writes no file.
   group `10001`: the settings' `loom_token_file`.
 - `sync.inputs.credentialsSecret` (optional): the readers' credential files,
   one key a file, beside the token in `/run/loom-source-sync/credentials`. A
-  profile's `credential_file` names one of them.
+  profile's `credential_file`, and the `objects.credential_file` of a profile
+  that reads bucket objects, each name one of them.
 - `sync.network.dns`, `sync.network.httpsPods` and `sync.network.httpsCidrs`:
   the Pod's resolvers and its only egress destinations, under the rules of
-  [Network boundary](#network-boundary). Allow Loom and each profile's origin.
+  [Network boundary](#network-boundary). Allow Loom, each profile's origin and
+  the address range of each `objects.endpoint`, or with `addressing: virtual` of
+  each bucket's host (`<bucket>.<endpoint host>`), which the worker resolves and
+  asks in place of the endpoint's name.
 
 The worker rereads the token file before each request, so a same-name token
 update follows kubelet projection latency. It reads the settings and the
 profiles when it starts: use versioned ConfigMap names and update the
 references to roll a change. The Pod's termination grace period is 210 seconds,
 above the worker's wait for one answer from Loom, so a stop ends after the
-request to Loom in flight, and a wait for a rate limit ends at once. A turn that
-is reading its upstream goes on until its next request to Loom; one that
-outlasts the grace period is cut with the Pod, and a read holds no write.
+request to Loom in flight, and a wait for a rate limit ends at once. Two
+requests for a bucket object are the exception, and are cut with the Pod: its
+upload, of which Loom then stores nothing, and the put that names the upload,
+which waits up to 300 seconds while Loom extracts the file. The copy of a put
+cut that way may or may not be written, and the next listing that names the row
+asks Loom about the object again. A turn that is reading its upstream goes on
+until its next request to Loom; one that outlasts the grace period is cut with
+the Pod, and a read holds no write.
 `loom-source-sync --check` in the same image prints the digest of each mounted
 profile.
 

@@ -415,6 +415,464 @@ async def test_under_postgres_a_head_clickhouse_lost_serves_only_while_owed(
     assert (out is not None) is owed
 
 
+_ONE, _TWO = "doc://made-up/one", "doc://made-up/two"
+_FIRST_ID = "11111111-1111-4111-8111-111111111111"
+_SECOND_ID = "22222222-2222-4222-8222-222222222222"
+_PURGED_AT = datetime(2026, 5, 3, tzinfo=UTC)
+_DELETED_AT = datetime(2026, 5, 2, tzinfo=UTC)
+
+
+def _made_up(uri: str, version: int, **fields: Any) -> dict[str, Any]:
+    """A row of `org-a`/`a` at `uri`, of user `u1`, with the first made-up document id."""
+    row = {**_doc_row(), "org": "org-a", "namespace": "a", "source_uri": uri, "user_id": "u1"}
+    return {**row, "doc_id": _FIRST_ID, "version": version, **fields}
+
+
+def _record(
+    org: str = "org-a", namespace: str = "a", uri: str = _ONE, below: int = 3
+) -> tuple[str, str, str, str, int, datetime]:
+    """A `purged` privacy removal record at `uri`, as `document_removals.purges` answers it."""
+    from server.core.hashing import sha256_text
+
+    return (org, namespace, sha256_text(uri), _FIRST_ID, below, _PURGED_AT)
+
+
+class _Removals:
+    """A read of `org-a`/`a` under the Postgres authority over stand-ins that record what
+    it asks. The heads read answers `heads` first and `later` from then on, with the
+    columns asked. The read of `purged` privacy removal records answers those of `records`
+    at exactly the (org, namespace, address hash) asked. The comparison of the heads with
+    those records answers `matched`. `ch` answers a statement without sequential
+    consistency from `first` and one with it from `confirmed`. The text read records in
+    `texts` the sources it is asked for. `fails` names the stand-in that raises `error`
+    (the heads read raises from its second call, `ch` from a statement with sequential
+    consistency), and a Postgres write fails the test."""
+
+    def __init__(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        heads: dict[str, Any],
+        *,
+        records: tuple[tuple[str, str, str, str, int, datetime], ...] = (),
+        matched: dict[str, tuple[int, bool, bool]] | None = None,
+        first: tuple[dict[str, Any], ...] = (),
+        confirmed: tuple[dict[str, Any], ...] = (),
+        later: dict[str, Any] | None = None,
+        fails: str = "",
+    ) -> None:
+        from server.core import ch as ch_module
+        from server.core import pg
+        from server.knowledge.store import document_removals, document_text, pg_documents
+
+        self.asked: list[list[tuple[str, str, str]]] = []
+        self.compared: list[tuple[str, str, list[Any]]] = []
+        self.head_reads: list[tuple[str, ...]] = []
+        self.statements: list[tuple[list[str], bool]] = []
+        self.texts: list[str] = []
+        self.error = RuntimeError("a stand-in's read failed")
+        world = self
+        delivered = _delivered(_doc_row())
+
+        async def _heads(
+            org: str, namespace: str, uris: list[str], *, columns: tuple[str, ...] = ()
+        ) -> dict[str, Any]:
+            world.head_reads.append(tuple(columns))
+            if fails == "second heads read" and len(world.head_reads) > 1:
+                raise world.error
+            found = heads if len(world.head_reads) == 1 or later is None else later
+            return {
+                u: pg_documents.Head({c: h.row[c] for c in columns or h.row}, h.owed)
+                for u, h in found.items()
+                if u in uris
+            }
+
+        async def _purges(addresses: list[tuple[str, str, str]], *, ch: Any = None) -> list[Any]:
+            world.asked.append(sorted(addresses))
+            if fails == "records":
+                raise world.error
+            return [r for r in records if r[:3] in addresses]
+
+        async def _purged_heads(org: str, namespace: str, purged: list[Any]) -> dict[str, Any]:
+            world.compared.append((org, namespace, list(purged)))
+            if fails == "comparison":
+                raise world.error
+            return dict(matched or {})
+
+        async def _text_at(
+            org: str,
+            namespace: str,
+            at: dict[str, tuple[int, bool]],
+            *,
+            columns: tuple[str, ...],
+            ch: Any = None,
+        ) -> dict[str, Any]:
+            world.texts.extend(at)
+            return await delivered(org, namespace, at, columns=columns, ch=ch)
+
+        class _CH(StubCH):
+            async def query_all(self, sql, params=None):
+                sequential = ch_module.sequential_reads_active()
+                world.statements.append((list(params["uris"]), sequential))
+                if fails == "confirming statement" and sequential:
+                    raise world.error
+                rows = confirmed if sequential else first
+                return [r for r in rows if r["source_uri"] in params["uris"]]
+
+        self.ch = _CH()
+        monkeypatch.setattr(pg, "enabled", lambda: True)
+        monkeypatch.setattr(pg_documents, "heads", _heads)
+        monkeypatch.setattr(pg_documents, "purged_heads", _purged_heads)
+        monkeypatch.setattr(document_removals, "purges", _purges)
+        monkeypatch.setattr(document_text, "text_at", _text_at)
+        _no_postgres_write(monkeypatch)
+
+    def asked_once_for(self, uri: str) -> bool:
+        """Whether the records were read once, at `uri` of `org-a`/`a` alone."""
+        return self.asked == [[_record(uri=uri)[:3]]]
+
+
+def _owed(version: int = 3, **fields: Any) -> dict[str, Any]:
+    """The heads of a read: `_ONE` at `version`, still owed to ClickHouse."""
+    from server.knowledge.store import pg_documents
+
+    return {_ONE: pg_documents.Head(_made_up(_ONE, version, **fields), owed=True)}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("read", "timed"),
+    [("get_one", False), ("get_many_by_uris", False), ("head_columns", False), ("get_one", True)],
+)
+async def test_under_postgres_an_owed_head_a_purged_removal_matches_is_not_served_without_a_row(
+    monkeypatch: pytest.MonkeyPatch, read: str, timed: bool
+) -> None:
+    """A head still owed to ClickHouse, which holds no row of its address, at the address
+    of a `purged` privacy removal record that the comparison matches: a full read and a
+    column read answer no row of it, and a published document read beside it is answered.
+    The records are read once, for the caller's org and namespace and the address's hash,
+    the comparison once, and the head is confirmed in a statement with sequential
+    consistency. The text of the head is not read. `timed`: the head carries another id
+    than the record names, the record holds no version, and the comparison answers the
+    head by its commit time alone. Fails when the head's row, or its title, is answered."""
+    from server.knowledge.store import documents, pg_documents
+
+    head = _owed(title="one", doc_id=_SECOND_ID) if timed else _owed(title="one")
+    heads = head | {_TWO: pg_documents.Head(_made_up(_TWO, 5), owed=False)}
+    below = 0 if timed else 3
+    world = _Removals(
+        monkeypatch,
+        heads,
+        records=(_record(below=below),),
+        matched={_ONE: (3, not timed, timed)},
+        first=(_made_up(_TWO, 5),),
+    )
+    if read == "get_one":
+        assert await get_one("org-a", "a", _ONE, ch=world.ch) is None
+        uris = [_ONE]
+    elif read == "get_many_by_uris":
+        uris = [_ONE, _TWO]
+        rows = await get_many_by_uris("org-a", "a", uris, ch=world.ch)
+        assert [r.source_uri for r in rows] == [_TWO]
+    else:
+        uris = [_ONE]
+        titles = await documents.head_columns(
+            "org-a", "a", uris, ("title",), deleted=True, ch=world.ch
+        )
+        assert titles == {}
+    assert world.asked_once_for(_ONE)
+    assert world.compared == [("org-a", "a", [(_ONE, _FIRST_ID, below, _PURGED_AT)])]
+    assert world.statements == [(uris, False), ([_ONE], True)]
+    assert world.texts == []
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_a_matched_head_and_an_unbacked_head_share_one_sequential_statement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One read of a matched head still owed and of a head that owes nothing, with no row
+    of either address in ClickHouse: both sources are confirmed in one statement with
+    sequential consistency, the unbacked head first, and neither answers. The records
+    are read at the address of the head still owed alone, and no text is read."""
+    from server.knowledge.store import pg_documents
+
+    heads = _owed() | {_TWO: pg_documents.Head(_made_up(_TWO, 5), owed=False)}
+    world = _Removals(monkeypatch, heads, records=(_record(),), matched={_ONE: (3, True, False)})
+    uris = [_ONE, _TWO]
+    assert await get_many_by_uris("org-a", "a", uris, include_superseded=True, ch=world.ch) == []
+    assert world.asked_once_for(_ONE) and len(world.compared) == 1
+    assert world.statements == [(uris, False), ([_TWO, _ONE], True)]
+    assert world.texts == []
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_a_matched_head_and_a_headless_source_share_one_sequential_statement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An own-write read of a matched head still owed, with no row of its address, and of a
+    source with no head: both are read in one statement with sequential consistency, the
+    source with no head first. That source answers its row, the head does not answer, and
+    no text is read."""
+    held = _made_up(_TWO, 4)
+    world = _Removals(
+        monkeypatch,
+        _owed(),
+        records=(_record(),),
+        matched={_ONE: (3, True, False)},
+        first=(held,),
+        confirmed=(held,),
+    )
+    uris = [_ONE, _TWO]
+    rows = await get_many_by_uris(
+        "org-a", "a", uris, include_superseded=True, own_write=True, ch=world.ch
+    )
+    assert [r.source_uri for r in rows] == [_TWO]
+    assert world.asked_once_for(_ONE) and len(world.compared) == 1
+    assert world.statements == [(uris, False), ([_TWO, _ONE], True)]
+    assert world.texts == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "confirmed", ["no row", "the row above the head", "the row at the head's version"]
+)
+async def test_under_postgres_an_own_write_read_judges_an_owed_head_by_the_row_it_confirms(
+    monkeypatch: pytest.MonkeyPatch, confirmed: str
+) -> None:
+    """An own-write read whose first statement shows a row above a head still owed reads
+    the source again with sequential consistency. Where that statement answers no row, the
+    `purged` records at the head's address are read once, the comparison matches the
+    head, and the read answers no document and reads no text. Where it answers the row
+    above the head, or a row at the head's version, that row answers and no record is
+    read. Each arm sends the same two statements."""
+    above = _made_up(_ONE, 4, title="clickhouse")
+    held = {
+        "no row": (),
+        "the row above the head": (above,),
+        "the row at the head's version": (_made_up(_ONE, 3, title="clickhouse"),),
+    }[confirmed]
+    world = _Removals(
+        monkeypatch,
+        _owed(title="head"),
+        records=(_record(),),
+        matched={_ONE: (3, True, False)},
+        first=(above,),
+        confirmed=held,
+    )
+    out = await get_one("org-a", "a", _ONE, include_superseded=True, own_write=True, ch=world.ch)
+    assert world.statements == [([_ONE], False), ([_ONE], True)]
+    assert world.texts == []
+    if held:
+        assert out is not None
+        assert (out.version, out.title) == (held[0]["version"], "clickhouse")
+        assert world.asked == [] and world.compared == []
+    else:
+        assert out is None
+        assert world.asked_once_for(_ONE)
+        assert world.compared == [("org-a", "a", [(_ONE, _FIRST_ID, 3, _PURGED_AT)])]
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_a_row_only_the_first_statement_showed_does_not_keep_it_served(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The statement without sequential consistency shows an older row under a matched
+    head still owed, and the one with it shows none: ClickHouse holds no row of the
+    address, so neither the head nor that row answers. Fails when the first statement
+    decides that ClickHouse holds a row."""
+    world = _Removals(
+        monkeypatch,
+        _owed(),
+        records=(_record(),),
+        matched={_ONE: (3, True, False)},
+        first=(_made_up(_ONE, 2),),
+    )
+    assert await get_one("org-a", "a", _ONE, include_superseded=True, ch=world.ch) is None
+    assert world.asked_once_for(_ONE)
+    assert world.statements == [([_ONE], False), ([_ONE], True)]
+    assert world.texts == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("row", ["below the head", "at the head's version"])
+async def test_under_postgres_a_matched_head_above_a_row_answers(
+    monkeypatch: pytest.MonkeyPatch, row: str
+) -> None:
+    """ClickHouse holds a row of the address of a matched head still owed, read with
+    sequential consistency, so the newer of the two answers as for any head. Below the
+    head, a row of a later document: the head, a delete, answers, and the document reads
+    deleted. At the head's version ClickHouse's copy answers. The records are read once.
+    Fails when the head is left out over a row, which would read the document live, or
+    when the read asks for no record."""
+    below = row == "below the head"
+    held = _made_up(_ONE, 2 if below else 3, title="clickhouse")
+    world = _Removals(
+        monkeypatch,
+        _owed(title="head", superseded_at=_DELETED_AT if below else None),
+        records=(_record(),),
+        matched={_ONE: (3, True, False)},
+        first=(held,) if below else (),
+        confirmed=(held,),
+    )
+    out = await get_one("org-a", "a", _ONE, include_superseded=True, ch=world.ch)
+    assert out is not None and out.version == 3
+    assert (out.title, out.superseded_at) == (
+        ("head", _DELETED_AT) if below else ("clickhouse", None)
+    )
+    assert world.asked_once_for(_ONE)
+    assert world.statements == [([_ONE], False), ([_ONE], True)]
+    if below:
+        assert await get_one("org-a", "a", _ONE, ch=world.ch) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("by_then", ["gone", "at another version"])
+async def test_under_postgres_a_head_gone_or_moved_by_the_second_read_is_not_served(
+    monkeypatch: pytest.MonkeyPatch, by_then: str
+) -> None:
+    """A head still owed at the address of a `purged` record that the comparison does not
+    answer, and that is gone, or at another version, when its version is read again: the
+    first read no longer answers for it, so it is not served while ClickHouse holds no
+    row of its address. The second read asks for the address and the version alone. Fails
+    when the head the first read found is served."""
+    from server.knowledge.store import pg_documents
+
+    later = {} if by_then == "gone" else {_ONE: pg_documents.Head(_made_up(_ONE, 4), owed=True)}
+    world = _Removals(monkeypatch, _owed(), records=(_record(),), later=later)
+    assert await get_one("org-a", "a", _ONE, include_superseded=True, ch=world.ch) is None
+    assert world.asked_once_for(_ONE) and len(world.compared) == 1
+    assert world.head_reads == [(), ("source_uri", "version")]
+    assert world.statements == [([_ONE], False), ([_ONE], True)]
+    assert world.texts == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "record",
+    [
+        "none",
+        "one that answers no head",
+        "one above the version it holds",
+        "another org's",
+        "another namespace's",
+    ],
+)
+async def test_under_postgres_an_owed_head_no_record_matches_is_served(
+    monkeypatch: pytest.MonkeyPatch, record: str
+) -> None:
+    """A head still owed to ClickHouse, which holds no row of its address, is served
+    where no `purged` record matches it. With no record at its address the comparison
+    and the second head read are not sent. With a record the comparison does not answer,
+    or answers as one written above the version the record holds, the head is still at
+    its version when read again, and each read is sent once. A record of another org or
+    of another namespace at the same address text is not asked for. Fails when the head
+    is left out, or when a record outside the caller's org and namespace is read."""
+    records = {
+        "none": (),
+        "one that answers no head": (_record(),),
+        "one above the version it holds": (_record(below=2),),
+        "another org's": (_record(org="org-b"),),
+        "another namespace's": (_record(namespace="b"),),
+    }[record]
+    answered = {_ONE: (3, False, False)} if record == "one above the version it holds" else {}
+    world = _Removals(monkeypatch, _owed(), records=records, matched=answered)
+    out = await get_one("org-a", "a", _ONE, ch=world.ch)
+    assert out is not None and (out.version, out.content) == (3, _doc_row()["content"])
+    assert world.asked_once_for(_ONE)
+    recorded = record in ("one that answers no head", "one above the version it holds")
+    assert len(world.compared) == recorded
+    assert world.head_reads == [(), ("source_uri", "version")][: 1 + recorded]
+    assert world.statements == [([_ONE], False)]
+    assert world.texts == [_ONE]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fails", ["records", "comparison", "second heads read", "confirming statement"]
+)
+async def test_under_postgres_a_read_whose_removal_records_cannot_be_read_raises(
+    monkeypatch: pytest.MonkeyPatch, fails: str
+) -> None:
+    """The read of the `purged` records, the comparison of the heads with them, the
+    second read of a head the comparison did not answer, or the statement with sequential
+    consistency that confirms a matched head fails: the document read raises that error,
+    answers no source, sends no statement after it, reads no text and writes nothing.
+    Fails when the head still owed is served."""
+    matched = {_ONE: (3, True, False)} if fails == "confirming statement" else {}
+    world = _Removals(monkeypatch, _owed(), records=(_record(),), matched=matched, fails=fails)
+    with pytest.raises(RuntimeError) as raised:
+        await get_one("org-a", "a", _ONE, ch=world.ch)
+    assert raised.value is world.error
+    assert world.asked_once_for(_ONE)
+    assert len(world.compared) == (fails != "records")
+    assert world.head_reads == [(), ("source_uri", "version")][: 1 + (fails == "second heads read")]
+    confirming = [([_ONE], True)] if fails == "confirming statement" else []
+    assert world.statements == [([_ONE], False), *confirming]
+    assert world.texts == [] and world.ch.insert_calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fails", ["records", "comparison", "second heads read"])
+async def test_under_postgres_an_own_write_read_whose_removal_records_cannot_be_read_raises(
+    monkeypatch: pytest.MonkeyPatch, fails: str
+) -> None:
+    """An own-write read whose first statement shows a row above a head still owed and
+    whose statement with sequential consistency shows none: the read of the `purged`
+    records, the comparison or the second heads read fails, and the document read raises
+    that error, sends no statement after it and reads no text."""
+    world = _Removals(
+        monkeypatch, _owed(), records=(_record(),), first=(_made_up(_ONE, 4),), fails=fails
+    )
+    with pytest.raises(RuntimeError) as raised:
+        await get_one("org-a", "a", _ONE, include_superseded=True, own_write=True, ch=world.ch)
+    assert raised.value is world.error
+    assert world.asked_once_for(_ONE)
+    assert len(world.compared) == (fails != "records")
+    assert world.head_reads == [(), ("source_uri", "version")][: 1 + (fails == "second heads read")]
+    assert world.statements == [([_ONE], False), ([_ONE], True)]
+    assert world.texts == [] and world.ch.insert_calls == []
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_an_own_write_read_asks_no_record_for_a_head_that_owes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An own-write read whose first statement shows a row above a head that owes nothing
+    reads the source again with sequential consistency, asks for no removal record and
+    sends no Postgres statement after the heads read. That statement shows no row: the
+    head's text is asked for and not found, the source is read once more, and the read
+    answers no document."""
+    from server.knowledge.store import pg_documents
+
+    heads = {_ONE: pg_documents.Head(_made_up(_ONE, 3), owed=False)}
+    world = _Removals(monkeypatch, heads, first=(_made_up(_ONE, 4),), fails="records")
+    out = await get_one("org-a", "a", _ONE, include_superseded=True, own_write=True, ch=world.ch)
+    assert out is None
+    assert world.statements == [([_ONE], False), ([_ONE], True), ([_ONE], True)]
+    assert world.texts == [_ONE]
+    assert world.asked == [] and world.compared == [] and world.head_reads == [()]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "head", ["none", "published and backed", "published and unbacked", "owed at the row's version"]
+)
+async def test_under_postgres_a_read_with_no_head_owed_above_clickhouse_reads_no_removal_record(
+    monkeypatch: pytest.MonkeyPatch, head: str
+) -> None:
+    """A source with no head, with a head that owes nothing, whether ClickHouse holds its
+    row or not, or with a head still owed at the version of ClickHouse's row: the read
+    asks for no removal record and sends no Postgres statement after the heads read."""
+    from server.knowledge.store import pg_documents
+
+    owed = head == "owed at the row's version"
+    heads = {} if head == "none" else {_ONE: pg_documents.Head(_made_up(_ONE, 3), owed=owed)}
+    held = () if head == "published and unbacked" else (_made_up(_ONE, 3),)
+    world = _Removals(monkeypatch, heads, first=held, confirmed=held, fails="records")
+    out = await get_one("org-a", "a", _ONE, ch=world.ch)
+    assert (out is None) is (head == "published and unbacked")
+    assert world.asked == [] and world.compared == [] and world.head_reads == [()]
+
+
 @pytest.mark.asyncio
 async def test_under_postgres_a_replica_behind_the_head_serves_it_after_the_sequential_read(
     monkeypatch: pytest.MonkeyPatch,
@@ -829,16 +1287,28 @@ async def test_a_report_page_checks_addresses_without_reading_document_text(
 async def test_under_postgres_an_address_check_reads_heads_without_their_rows(
     monkeypatch: pytest.MonkeyPatch, owed: bool
 ) -> None:
-    """A head owed to ClickHouse is a commit not yet published, so its address is known.
-    One owing nothing that ClickHouse holds no row of is not known, as `knowledge.get`
-    finds it, and the check writes nothing, so the head stays."""
+    """A head owed to ClickHouse is a commit not yet published, so its address is known:
+    the check asks once for the `purged` privacy removal records at its address, and with
+    none there the head answers. One owing nothing that ClickHouse holds no row of is not
+    known, as `knowledge.get` finds it, and no record is asked for. The check writes
+    nothing, so the head stays."""
     from server.core import pg
+    from server.core.hashing import sha256_text
     from server.knowledge.app.document_reads import known_documents
+    from server.knowledge.store import document_removals
+
+    asked: list[list[tuple[str, str, str]]] = []
+
+    async def no_record(addresses: list[tuple[str, str, str]], *, ch: Any = None) -> list[Any]:
+        asked.append(list(addresses))
+        return []
 
     ch = StubCH()
     statements = _address_check(monkeypatch, ch, owed=owed)
     monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(document_removals, "purges", no_record)
     known = await known_documents("clickhouse", "ns", [("kb://head", "")], publish=False)
     assert (("kb://head", "") in known) is owed
+    assert asked == ([[("clickhouse", "ns", sha256_text("kb://head"))]] if owed else [])
     assert all("h.row" not in sql for sql in statements)
     assert all("content" not in sql for sql, _ in ch.query_all_calls)

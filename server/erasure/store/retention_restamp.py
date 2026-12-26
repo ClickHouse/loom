@@ -3,10 +3,12 @@ restamp statements and the patch parts they leave.
 
 A restamp writes a namespace's own retention (or an org's default) onto the rows written
 before the change. On a table whose TTL reads the stamps it is a lightweight UPDATE,
-which writes a patch part of the matched rows; on `memory_embeddings`, `chunks`, a
-table without the block-number columns or a server without lightweight updates it is an
-ALTER UPDATE mutation, submitted and looked for by its tag at the next pass. Only the
-supervisor-lease holder writes the ledger.
+which writes a patch part of the matched rows; on `memory_embeddings`, `chunks`,
+`chunk_ivf`, a table without the block-number columns or a server without lightweight
+updates it is an ALTER UPDATE mutation, submitted and looked for by its tag at the next
+pass. It is that mutation on every table once a replica runs ClickHouse 26.12 or later,
+which refuses a lightweight UPDATE of a column a TTL reads
+(`retention_state.restamp_patches`). Only the supervisor-lease holder writes the ledger.
 """
 
 from __future__ import annotations

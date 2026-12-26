@@ -8,7 +8,9 @@ A partition is created as a table of its own and attached in the same transactio
 `CREATE TABLE ... PARTITION OF` would take one that every statement on the parent queues
 behind while it waits. The parent's indexes and a cell's org triggers reach the new
 partition with the attach. A partition leaves by `DETACH PARTITION ... CONCURRENTLY` for
-the same reason, then `DROP TABLE`. Every DDL waits `LOCK_TIMEOUT` at most for a lock.
+the same reason, then `DROP TABLE`. The partition workers' and a boot's DDL waits
+`LOCK_TIMEOUT` at most for a lock; an absorb's copy (`add_partition_in`), whose session
+holds the partition lock itself, waits for the locks its DDL needs.
 """
 
 from __future__ import annotations
@@ -97,16 +99,23 @@ def pending_sql(table: str) -> str:
     )
 
 
+def lock_key(table: str) -> str:
+    """The advisory lock key of `table`'s partitions: what the adds take for their
+    transaction, the drops for their session, and an absorb's copy for its session
+    (`server/cli/consolidate_pg.py`)."""
+    return f"hashtextextended('loom.{table}', 0)"
+
+
 def partition_lock_sql(table: str) -> str:
     """Serializes two passes over `table`'s partitions that overlap (a lease handover): the
     second finds the partition the first made."""
-    return f"SELECT pg_advisory_xact_lock(hashtextextended('loom.{table}', 0))"
+    return f"SELECT pg_advisory_xact_lock({lock_key(table)})"
 
 
 def drop_lock_sql(table: str) -> str:
     """The same lock for the drops, held by their session, which a detach needs outside a
     transaction."""
-    return f"SELECT pg_try_advisory_lock(hashtextextended('loom.{table}', 0))"
+    return f"SELECT pg_try_advisory_lock({lock_key(table)})"
 
 
 def attach_sql(table: str, name: str) -> str:
@@ -142,26 +151,35 @@ async def add_partition(table: str, hour: datetime) -> bool:
     within LOCK_TIMEOUT."""
     import asyncpg
 
-    name = partition_name(table, hour)
     try:
         async with pg.connection() as conn, conn.transaction():
             await conn.execute(f"SET LOCAL lock_timeout = '{LOCK_TIMEOUT}'")
-            await conn.execute(partition_lock_sql(table))
-            state = await conn.fetchval(state_sql(table), f"loom.{name}")
-            if state == "attached":
-                return True
-            if state == "pending":
-                await conn.execute(detach_sql(table, name, "FINALIZE"))
-            elif state is None:
-                # No insert-triggered vacuum: a partition is written once and dropped
-                # whole, so it would only set a visibility map nothing reads.
-                await conn.execute(
-                    f"CREATE TABLE loom.{name} (LIKE loom.{table} INCLUDING DEFAULTS) "
-                    "WITH (autovacuum_vacuum_insert_threshold = -1)"
-                )
-            await conn.execute(attach_sql(table, name))
+            await add_partition_in(conn, table, hour)
     except asyncpg.exceptions.LockNotAvailableError:
         return False
+    return True
+
+
+async def add_partition_in(conn: Any, table: str, hour: datetime) -> bool:
+    """`add_partition`'s statements on `conn`, in its open transaction: the partition lock,
+    then the create and the attach. An absorb's copy (`server/cli/consolidate_pg.py`) runs
+    them on its own session, which holds the lock as a session lock already. True when it
+    attached a partition."""
+    name = partition_name(table, hour)
+    await conn.execute(partition_lock_sql(table))
+    state = await conn.fetchval(state_sql(table), f"loom.{name}")
+    if state == "attached":
+        return False
+    if state == "pending":
+        await conn.execute(detach_sql(table, name, "FINALIZE"))
+    elif state is None:
+        # No insert-triggered vacuum: a partition is written once and dropped whole, so it
+        # would only set a visibility map nothing reads.
+        await conn.execute(
+            f"CREATE TABLE loom.{name} (LIKE loom.{table} INCLUDING DEFAULTS) "
+            "WITH (autovacuum_vacuum_insert_threshold = -1)"
+        )
+    await conn.execute(attach_sql(table, name))
     return True
 
 

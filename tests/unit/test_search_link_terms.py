@@ -20,7 +20,7 @@ from server.knowledge.app.knowledge_search import SearchScope
 from server.knowledge.app.link_filters import LinkFilterTerms
 from server.knowledge.app.search import HybridSearchQuery, _common_where, filtered, hybrid_search
 from server.settings import settings
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, COPIED_CHUNKS, LocalCH, ddl
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -52,9 +52,11 @@ SETUP = [
     "SET enable_quantized_codec = 1",
     ddl("chunks"),
     ddl("chunk_supersessions"),
+    ddl("chunk_ivf"),
     _chunk("issues/1.md"),
     _chunk("issues/2.md"),
     _chunk("issues/1.md", ns="team"),
+    COPIED_CHUNKS,
 ]
 
 

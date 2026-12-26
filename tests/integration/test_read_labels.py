@@ -29,7 +29,7 @@ from tests.integration import _in_process, _mirrored_copy
 from tests.integration._archived import post, served, token  # noqa: F401 — fixture reuse
 from tests.integration._audience_world import World, audience_world, person_token
 from tests.integration._eventually import acl_change_adopted
-from tests.integration._resources import grant_rows, register_rows, unique_org
+from tests.integration._resources import auth_on_sync, grant_rows, register_rows, unique_org
 
 # The label fields a found item carries, `_meta` holding the other three.
 LABEL_FIELDS = ("source_class", "audience_label", "machine_authored", "_meta")
@@ -37,11 +37,10 @@ LABEL_FIELDS = ("source_class", "audience_label", "machine_authored", "_meta")
 
 @pytest.fixture(scope="module", autouse=True)
 def _server_requires_a_bearer(control_plane_url: str) -> None:
-    r = httpx.get(f"{control_plane_url}/v1/me/service_accounts", timeout=10.0)
-    assert r.status_code == 401, (
-        f"a call without a bearer got {r.status_code}: run this file against a server "
-        "with LOOM_AUTH_REQUIRED=true"
-    )
+    """A server that admits a call without a bearer answers every caller alike, so the
+    file skips there (the numbered integration parts run with auth off)."""
+    if not auth_on_sync(control_plane_url):
+        pytest.skip("the server admits a call without a bearer: run with LOOM_AUTH_REQUIRED=true")
 
 
 @pytest.fixture
@@ -324,7 +323,8 @@ def test_an_end_users_own_collection_reads_personal(control_plane_url: str) -> N
     bearer = end_user_issuer.mint(org, "u-labels")
     word = f"zqlabel{uuid.uuid4().hex[:10]}"
     at = {"org": org, "namespace": "@me"}
-    body = {**at, "source_uri": "notes/own.md", "content": f"{word} rota plan"}
+    # An app's write for its end user declares where the content came from: outside Loom.
+    body = {**at, "source_uri": "notes/own.md", "content": f"{word} rota plan", "labels": []}
     _ok(control_plane_url, bearer, "knowledge.upsert", body)
     searched = _ok(control_plane_url, bearer, "knowledge.search", {**at, "query": word})
     _labelled(_hit(searched["results"], word), "personal")

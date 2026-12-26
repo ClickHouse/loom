@@ -217,6 +217,19 @@ class World:
         await account_admin.create_bot(bot, by="label-world", replace=False)
 
 
+@pytest.fixture
+def labelled_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The label scope loader boot installs, with the memory plane's writer rules; put
+    back after."""
+    from server.auth import namespace_labels
+    from server.core import label_scope
+    from server.memory.app import run_reads
+
+    monkeypatch.setattr(label_scope, "_loader", None)
+    monkeypatch.setattr(namespace_labels, "_bot_of", namespace_labels._bot_of)
+    namespace_labels.install(bot_of=run_reads.bot_family)
+
+
 @pytest_asyncio.fixture
 async def world(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[World]:
     """A fresh world, served in this process, every replica at this build."""

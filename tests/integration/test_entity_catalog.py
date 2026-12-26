@@ -413,10 +413,11 @@ async def test_a_records_live_binding_is_a_call_its_reader_runs_that_stores_noth
     )
     held = current_auth_var.set(reader)
     try:
-        view = await entity_read.describe(stub.org, f"entity:{KIND}/abc")
+        address = f"entity:{KIND}/abc"
+        live = (await entity_read.served_records(stub.org, [address]))[address].live
     finally:
         current_auth_var.reset(held)
-    assert view is not None and view.live == LiveCall(NAME, "instance", {"id": "abc"})
+    assert live == LiveCall(NAME, "instance", {"id": "abc"})
 
     def counts() -> list[int]:
         return [
@@ -431,8 +432,8 @@ async def test_a_records_live_binding_is_a_call_its_reader_runs_that_stores_noth
 
     before = counts()
     call = {
-        "op": f"{NS}/{view.live.registration}/{view.live.operation}",
-        "params": dict(view.live.params),
+        "op": f"{NS}/{live.registration}/{live.operation}",
+        "params": dict(live.params),
     }
     answered = await post(
         stub.client, stub.viewer, "live.query", {"org": stub.org, "calls": [call]}

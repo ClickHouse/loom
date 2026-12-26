@@ -249,8 +249,8 @@ async def _chunk_ivf_recentre(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The vector copy step of a user's or a namespace's erasure, and its re-verify
     (`before`, the rows written before the census): the (namespace, model) pairs that
     hold an erased row; for a user's erasure but not its re-verify, the delete of the
-    document centroids the copy back-fill trained, then the read of the namespaces where
-    the user wrote a document; the read of a generation's centroids; a namespace's
+    document centroids an earlier copy back-fill trained, then the read of the namespaces
+    where the user wrote a document; the read of a generation's centroids; a namespace's
     clusters that hold an erased row and the mean of each cluster's rows left; the reads
     of the latest generation and its span, and the delete of every other generation; for
     a user's erasure but not its re-verify, in a namespace whose clusters a purge
@@ -281,10 +281,10 @@ async def _chunk_ivf_recentre(ch: RecordingCH, c: dict[str, Any]) -> None:
         where, params = erased.where, dict(erased.params)
         await vector_copy.erased_namespaces(ORG, where=where, params=params, ch=ch)
         if user and before is None:
-            # A user's erasure first deletes the document centroids the copy back-fill
-            # trained, under no legal hold's filter (`saga_steps._forget_centroids`), then
-            # reads the namespaces where the user wrote a document
-            # (`saga_steps._clustered_of`); a re-verify does neither.
+            # A user's erasure first deletes the document centroids an earlier copy
+            # back-fill trained, under no legal hold's filter
+            # (`saga_steps._forget_centroids`), then reads the namespaces where the user
+            # wrote a document (`saga_steps._clustered_of`); a re-verify does neither.
             with erasure_mutations.doc_filter_scope(None):
                 await memory.delete_document_centroids(ORG, ["n", "n2"], ch=ch)
             await memory.with_documents_of(ORG, "alice", ["n", "n2"], ch=ch)
@@ -857,9 +857,11 @@ async def _outside_rows(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _speaker_items(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A speaker saga's write-ahead lists, a page at a time from the first and after an
     item, in one namespace and in every one, the values of a page's addresses, the
-    preview record a confirmation reads (its marker, then its documents by address), and
-    what a person export reads of it (the markers of its namespaces, the namespaces that
-    hold a derived row)."""
+    preview record a confirmation reads (its marker, then its documents by address), what
+    its rollout gate reads (a per-item derived row, a copy of the person's), and what a
+    person export reads of it (the markers of its namespaces, the namespaces that hold a
+    derived row, the keys it holds as a row that covers, in a covering state and not built
+    only from copies, or with the per-item mark)."""
     from server.erasure.store import speaker_items as store
 
     at = datetime(2026, 12, 3, 10, 12)
@@ -872,6 +874,13 @@ async def _speaker_items(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.preview_values(ORG, _ID, store.PREVIEW_RUNS, "n", ["doc://a", "doc://b"], ch=ch)
     await store.preview_markers(ORG, _ID, ["n", "n2"], younger_than=timedelta(days=1), ch=ch)
     await store.preview_holders(ORG, _ID, store.PREVIEW_DERIVED, ["k"], ch=ch)
+    derived = store.PREVIEW_DERIVED
+    await store.preview_holds(ORG, _ID, derived, ["n"], ("document",), flag="per_item", ch=ch)
+    await store.preview_holds_copies(ORG, _ID, ["acl-0123456789abcdef01234567"], ch=ch)
+    await store.preview_keys(
+        ORG, _ID, derived, ["k"], except_states=("per_item",), except_flag="from_copies", ch=ch
+    )
+    await store.preview_keys(ORG, _ID, derived, ["k"], flag="per_item", ch=ch)
 
 
 def _code_rows() -> Callable[[str, dict[str, Any]], list[dict[str, Any]]]:

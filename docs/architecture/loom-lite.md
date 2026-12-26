@@ -372,8 +372,8 @@ side by side and none meets the Lite on `~/.loom/lite`.
   note, name "its temporary directory's loom.env" rather than its path, which is gone
   once the start exits. The start never asks. The ready file holds what it holds on any
   start; `/v1/health` names the LLM the server runs (`llm_provider`, `llm_model`).
-- `--ephemeral` goes without `--path` and `--restore-cleanup`, so it removes only a
-  directory it made, and a service is never ephemeral.
+- `--ephemeral` goes without `--path`, `--restore-cleanup`, `--move` and `--export`,
+  so it removes only a directory it made, and a service is never ephemeral.
 - The local embedding model stays where every Lite reads it
   (`LOOM_LOCAL_EMBEDDING_MODEL_DIR`, `~/.loom/models`), so only the first start on a
   machine downloads it. A run with a home directory of its own sets that variable to a

@@ -9,13 +9,16 @@ write of the kind holds."""
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping, Sequence
+import functools
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
 import pytest
 
+from server.core import governance_journal
 from server.core.errors import OverloadedError
+from server.core.governance_journal import GovernanceBypass
 from server.knowledge.app import item_links_write
 from server.memory.app import entity_records as app
 from server.memory.domain import entity_kinds as ek
@@ -25,6 +28,8 @@ from tests.unit.test_entity_records_store import ACTOR, ORIGIN, Records, _record
 
 OTHER = "catalog:repos/other"
 AT = datetime(2026, 6, 1, 12, 0, 0)
+# The store's own delete, before `Retiring` stands in for it.
+_DELETE_UP_TO = store.delete_up_to
 
 
 class Retiring(Records):
@@ -252,6 +257,22 @@ async def test_records_past_the_history_window_go_with_their_aliases_first(
     assert records.retracted == [({"entity:service/api": 7, "entity:service/db": 11}, ACTOR)]
     assert ("delete_up_to", {"api": 7, "db": 11}) in records.events
     assert ("expired", (180, 2)) in records.events
+
+
+async def test_the_delete_past_the_history_window_runs_on_its_housekeeping_path(
+    records: Retiring, census_guard: Callable[[Any], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the delete runs outside `entity.record_expiry`: the strict guard over the
+    census raises on it."""
+    records.expired_rows = {"api": 7}
+    ch = RecordingCH()
+    census_guard(ch)
+    monkeypatch.setattr(store, "delete_up_to", functools.partial(_DELETE_UP_TO, ch=ch))
+    assert await app.remove_expired("acme", "eng", "service", ORIGIN, 180, actor=ACTOR) == 1
+    [delete] = ch.statements("DELETE FROM", kind="execute")
+    assert delete.sql == store._DELETE_UP_TO_CUTS
+    with pytest.raises(GovernanceBypass):
+        governance_journal.observe_statement(delete.sql)
 
 
 async def test_nothing_past_the_history_window_removes_nothing(records: Retiring) -> None:

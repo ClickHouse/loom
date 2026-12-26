@@ -47,11 +47,14 @@ async def unknown_org_refusal(org: str, subject: str) -> str:
     """Why a revocation of `subject` in `org` would refuse no token ('' when the org is
     known), so that it is refused rather than answered as done: `-` names no tenant, and a
     misspelt org holds no account. An org is known when the configuration names it or a
-    namespace of it is registered, on a cell too. An `sa:` name and an end user's key are not
-    keyed by `org` (`revocation.subject_key`), so they are never refused here. Raises 503
-    when the org cannot be looked up."""
-    from server.auth import identity_index
-    from server.core import cell
+    namespace of it is registered, on a cell too, or when the org directory of a deployment
+    with no router holds it in any state (`org_admins.local`): a deleted org's erasure took
+    its namespaces, and its tokens that have not expired are revoked before a switch to the
+    Postgres authority, which keeps no refusal of the org. An `sa:` name and an end user's
+    key are not keyed by `org` (`revocation.subject_key`), so they are never refused here.
+    Raises 503 when the org cannot be looked up."""
+    from server.auth import identity_index, local_orgs
+    from server.core import cell, org_admins
 
     if revocation.subject_key(org, subject) == subject:
         return ""
@@ -60,7 +63,11 @@ async def unknown_org_refusal(org: str, subject: str) -> str:
             f"org {quoted_name(org)} names no tenant, so a revocation there would refuse no token"
         )
     try:
-        if org in cell.configured_orgs_here() or await identity_index.holds_registry_rows(org):
+        if (
+            org in cell.configured_orgs_here()
+            or await identity_index.holds_registry_rows(org)
+            or (org_admins.local() and await local_orgs.recorded(org))
+        ):
             return ""
     except LoomServerError:
         raise

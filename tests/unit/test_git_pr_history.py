@@ -26,6 +26,8 @@ from server.code.domain.index.git_history import (
 )
 from server.code.domain.index.remote import pr_web_url
 from server.memory.app.pr_block import _forge
+from tests.unit.code_closing_fakes import REPO, World, issue, ledger_row
+from tests.unit.code_closing_fakes import world as world  # the fixture
 from tests.unit.code_fixtures import repo_config
 from tests.unit.git_repo import git
 
@@ -549,6 +551,37 @@ async def test_a_release_branch_leaves_out_its_trunks_history(
         assert await w.sync_git(release, repo, w.CodePrHistoryResult())
     rows = [r for c in repo.insert_rows.call_args_list for r in c.args[1]]
     assert sorted(r["pr_number"] for r in rows) == [12, 41, 60]
+
+
+@pytest.mark.asyncio
+async def test_a_cut_description_is_read_again_from_the_mirror_after_a_rules_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, world: World
+) -> None:
+    """The ledger keeps the first 2,000 characters of a merge commit's message. After a
+    rules change the catch-up of an entry read from its mirror reads the message again
+    from the merge commit, so a reference past the cut keeps its link; a commit the
+    mirror no longer holds reads as none, and the excerpt is all there is."""
+    from server.code.app import closing
+    from server.code.domain import pr_links
+    from server.code.domain.pr_lexemes import BODY_EXCERPT_CHARS
+    from server.code.workers import pr_history as w
+
+    work = _init(tmp_path / "w")
+    _commit(work, monkeypatch, "Start", "a.py", "2026-01-02")
+    cut = "x" * BODY_EXCERPT_CHARS
+    message = f"Merge pull request #12 from bo/feat\n\nAdd feat\n\n{cut}\nCloses #7"
+    sha = _commit(work, monkeypatch, message, "src/feat.py", "2026-01-03", branch="feat")
+    refetch = await w._refetch(_cfg(work / ".git"))
+    assert refetch is not None
+    assert await refetch({"merge_commit_sha": "f" * 40}) is None
+    entry = SimpleNamespace(org="acme", namespace="code-widgets", repo=REPO, label="widgets")
+    world.rows = {12: {**ledger_row(12, cut), "merge_commit_sha": sha}}
+    await closing.record(entry, [world.rows[12]], {12: f"{cut}\nCloses #7"})
+    monkeypatch.setattr(pr_links, "rules_digest", lambda: "0123456789abcdef")
+    assert await closing.catch_up(entry, world, refetch) == 1
+    assert [a.to_address for a in world.batches[-1][0].assertions] == [issue(7)]
+    # with no mirror on this host the change keeps the links it was derived with
+    assert await w._refetch(_cfg(tmp_path / "gone")) is None
 
 
 @pytest.mark.asyncio

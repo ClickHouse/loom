@@ -15,6 +15,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import server.transport.mcp_call as mcp_call
+from scripts.codegen import sdk_ts_gen
 from server.auth.jwt import AuthInfo
 from server.core.errors import NotFoundError
 from server.erasure.api.erasure import ErasureRequestInput
@@ -230,6 +231,20 @@ def test_the_compact_description_keeps_the_guard_on_an_explicit_request() -> Non
     shown = compact_description(mcp_descriptions.TOOL_DESCRIPTIONS[OP.name])
 
     assert "only call on an explicit, unambiguous request" in shown, shown
+
+
+def test_every_cut_of_the_description_of_reference_keeps_its_guard() -> None:
+    """Fails when the compact listing or the TypeScript SDK comment cuts the description of
+    `reference` before the words that keep a name or an email out of the value."""
+    guard = "never a name or an email"
+    listed = {t["name"]: t for t in _listing("all", False, "compact")}
+    typed = sdk_ts_gen.Emitter().render(ErasureRequestInput.model_json_schema()).splitlines()
+
+    compact = listed[OP.mcp_tool_name]["inputSchema"]["properties"]["reference"]["description"]
+    comment = typed[typed.index("  reference?: string;") - 1]
+
+    assert guard in compact, compact
+    assert guard in comment, comment
 
 
 def test_a_description_that_names_erasure_request_names_the_session_it_serves() -> None:

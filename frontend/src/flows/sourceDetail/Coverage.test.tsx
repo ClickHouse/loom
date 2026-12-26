@@ -1,3 +1,4 @@
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { KnowledgeSourceDetail, SourceCaller } from "../../lib/knowledgeSources";
 import {
@@ -11,7 +12,7 @@ import { axeViolations } from "../../test/axe";
 import { renderAsRoles, ROLE_NAMESPACE, type TestRole } from "../../test/renderAsRoles";
 import { cleanup, render, screen, within } from "../../test/rtl";
 import { SourceDetailsDialog } from "../SourceDetailsDialog";
-import { Coverage } from "./Coverage";
+import { CHECK_A_LINK, Coverage } from "./Coverage";
 
 const READER: SourceCaller = { subject: "rae", admin: false, writer: false, platformAdmin: false, closed: false };
 const ADMIN: SourceCaller = { ...READER, subject: "ada", admin: true, writer: true };
@@ -253,6 +254,55 @@ describe("Coverage: blocks the last pass left out", () => {
   });
 });
 
+const boardsBlock = () => screen.queryByRole("heading", { name: /^Boards/ })?.closest("section") ?? null;
+
+describe("Coverage: a github source's boards", () => {
+  const BOARDS: KnowledgeSourceDetail = {
+    ...DETAIL,
+    kind: "github",
+    boards: [
+      {
+        board: "acme/7",
+        title: "Roadmap",
+        status: "ok",
+        error: "",
+        listed_at: "2026-03-01T12:00:00Z",
+        fields: { F1: "Priority" },
+        counts: { member: 12, withheld: 3, not_indexed: 1, drafts: 2, pending: 0 },
+        withheld_by_repository: { "beta/tools": 2 },
+      },
+      {
+        board: "acme/9",
+        title: "",
+        status: "pending",
+        error: "",
+        listed_at: "",
+        fields: {},
+        counts: {},
+        withheld_by_repository: {},
+      },
+    ],
+  };
+
+  it("shows each board's status and its items by state, with the repositories outside the installation", async () => {
+    const { container } = show(BOARDS, READER);
+    const block = boardsBlock();
+    expect(block).not.toBeNull();
+    const rows = within(block as HTMLElement).getAllByRole("listitem");
+    expect(rows.map((li) => li.textContent)).toEqual([
+      "Roadmap (acme/7): Read; 12 members, 3 withheld, 1 not indexed, 2 draftsWithheld, outside the installation: beta/tools (2)",
+      "acme/9: Not read yet",
+    ]);
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("a withheld source and a source with no boards show none", () => {
+    const shown = [show(BOARDS, ADMIN, true), show(DETAIL, ADMIN)];
+    expect(boardsBlock()).toBeNull();
+    for (const s of shown) s.unmount();
+  });
+});
+
 const UNREAD: KnowledgeSourceUnread = {
   listing_id: "p1",
   at: "2026-01-02T03:04:05+00:00",
@@ -393,5 +443,28 @@ describe("Coverage, Not read, in a source's details", () => {
       expect(await view.findByRole("alert")).toHaveTextContent("Request id rq-7f3a");
       expect(view.queryByRole("heading", { name: /Not read/ })).toBeNull();
     });
+  });
+});
+
+describe("Coverage, Check a link", () => {
+  afterEach(cleanup);
+  const button = () => screen.queryByRole("button", { name: CHECK_A_LINK });
+
+  // Fails when a reader, or an admin whose source details are withheld, is offered it.
+  it("offers Check a link to the place's administrator alone", () => {
+    show(DETAIL, ADMIN);
+    expect(button()).not.toBeNull();
+    cleanup();
+    show(DETAIL, READER);
+    expect(button()).toBeNull();
+    cleanup();
+    show(DETAIL, ADMIN, true);
+    expect(button()).toBeNull();
+  });
+
+  it("opens the dialog over the details", async () => {
+    show(DETAIL, ADMIN);
+    await userEvent.setup().click(button()!);
+    expect(await screen.findByRole("dialog", { name: "Check a link" })).toBeInTheDocument();
   });
 });

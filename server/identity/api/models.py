@@ -38,6 +38,7 @@ from server.identity.api.models_labels import (
 from server.identity.domain.clean_up import CleanUpAuto
 from server.identity.domain.facet_grouping import GroupingPolicy
 from server.knowledge.api.models_anchors import DocumentRulesOut
+from server.knowledge.api.models_knowledge import NamedNamespaces
 from server.knowledge.domain.lifecycle import PREFERRED_MAX
 from server.memory.api.models_common import ChecksHeld
 from server.memory.domain import curator
@@ -96,6 +97,16 @@ DownRankFactorField = Annotated[
         description="The factor, 0 to 1, a search with lifecycle down_rank multiplies this "
         "namespace's archived hits by; null uses the server's "
         "search_archived_down_rank_factor.",
+    ),
+]
+# A namespace's default answer set, set by namespace.register and collection.settings_set;
+# a field left out keeps the stored value.
+AnswerDefaultsField = Annotated[
+    NamedNamespaces | None,
+    Field(
+        description="Namespaces an answer here also reads when its request names none, at "
+        "most assistant_max_namespaces with this one; [] reads this one only and null keeps "
+        "the set.",
     ),
 ]
 
@@ -420,6 +431,8 @@ class NamespaceRegisterInput(BaseModel):
     archived_on: ArchivedOnField = None
     preferred_namespaces: PreferredNamespacesField = None
     archived_down_rank_factor: DownRankFactorField = None
+    # Changed once every replica runs its migration (503 `OVERLOADED` until then).
+    assistant_default_namespaces: AnswerDefaultsField = None
     # The attribution opt-out list's change, previewed then confirmed by `preview_sha256`;
     # each written once every replica runs its migration (503 `OVERLOADED` until then).
     attribution_opt_out_add: OptOutAddField = None
@@ -698,6 +711,13 @@ class NamespaceGetOutput(AudienceEcho):
     # The factor a search's lifecycle down_rank multiplies its archived hits by; None
     # when the server's search_archived_down_rank_factor applies.
     archived_down_rank_factor: float | None = None
+    # The namespaces an answer here reads when its request names none: whole to an admin
+    # of the namespace outside a narrowed audience, else only those the caller reaches;
+    # None when not found.
+    assistant_default_namespaces: list[str] | None = None
+    # The most namespaces one answer reads, this one included (the server's
+    # assistant_max_namespaces); None when not found.
+    assistant_max_namespaces: int | None = None
     attribution_opt_out: OptOutReadField = None
     # `deny` when facet counts and facets group_by over person-typed fields are refused
     # here (a stored value this build does not know reads as deny), else `allow`; None

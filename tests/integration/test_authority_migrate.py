@@ -885,7 +885,7 @@ async def test_a_second_pass_refuses_while_one_runs(stores: Any) -> None:
     async with pg.connection() as other:
         assert await other.fetchval("SELECT pg_try_advisory_lock($1)", mover._PASS_LOCK)
         try:
-            with pytest.raises(mover.Refused, match="another `loom authority migrate` command"):
+            with pytest.raises(mover.Refused, match=mover._PASS_HELD):
                 await _pass(stores)
         finally:
             await other.execute("SELECT pg_advisory_unlock($1)", mover._PASS_LOCK)

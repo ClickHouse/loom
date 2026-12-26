@@ -45,6 +45,10 @@ ClickHouse.
   ([the journal](../architecture/storage-authority.md#the-journal-and-the-vector-stage)).
   Postgres sizes the table as `max_locks_per_transaction` times `max_connections`, so
   `max_locks_per_transaction = 1024` covers any connection count with the default settings.
+  An absorb's copy (`loom instance absorb`) holds more on its one connection, about 1,200 by
+  default: its one transaction reads the journal, the published document copies (three
+  locks a partition) and every other table it carries whole. The table is shared by every
+  connection, so that fits while the others stay within their own.
 
 ## Settings
 
@@ -611,8 +615,12 @@ where it deletes its head
 ([restoring one store](backup-and-recovery.md#restoring-one-store)). That reconcile
 finds the head by the removal record, which is kept 120 days after it entered `purged`
 ([removal records](../architecture/decision-lineage.md#removal-records)), so it is run
-within that time. Where
-the head stays, have the document's source write it again, then delete the row by its
+within that time. Where `knowledge.get` with `include_superseded` answers no document at
+the address, the head is one a read does not serve and a write of the address is refused
+with 409: that command is what removes the head and the delivery, and the document's
+source then writes the document. Where
+the head stays and is served (`knowledge.get` answers the document), have the document's
+source write it again, then delete the row by its
 key. Where that head is a delete (`knowledge.get` answers the document deleted), have
 the source write the document and delete it again before the row is deleted: a delete
 of a document that reads deleted commits no version, and with the row gone the deleted

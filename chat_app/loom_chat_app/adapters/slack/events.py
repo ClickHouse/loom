@@ -21,6 +21,7 @@ from websockets.asyncio.client import ClientConnection
 
 from loom_chat_app import logs
 from loom_chat_app.adapters.base import PlatformEvent
+from loom_chat_app.adapters.slack.blocks import ACTION_PREFIX
 from loom_chat_app.adapters.slack.calls import PlatformError, WebApi
 
 NAME: Final = "slack"
@@ -39,14 +40,26 @@ _NEUTRAL_SUBTYPES: Final[Mapping[str, str]] = {
 }
 
 
+def _text(value: object) -> str:
+    return value if isinstance(value, str) else ""
+
+
+def _field(parent: Mapping[str, Any], name: str, key: str) -> str:
+    """`parent[name][key]` when it is text, else ''."""
+    child = parent.get(name)
+    return _text(child.get(key)) if isinstance(child, Mapping) else ""
+
+
 def to_event(payload: Mapping[str, Any], envelope_id: str) -> PlatformEvent | None:
-    """A message event in a direct conversation with the app, or a mention of the app
-    in any conversation; None for anything else."""
+    """A message event in a direct conversation with the app, a mention of the app in
+    any conversation, or a person stopping the app's session; None for anything else."""
     event = payload.get("event")
     if not isinstance(event, Mapping):
         return None
     if event.get("type") == "app_mention":
         return _mention(payload, event, envelope_id)
+    if event.get("type") == "agent_session_stopped":
+        return _session_stopped(payload, event, envelope_id)
     if event.get("type") != "message" or event.get("channel_type") != "im":
         return None
     subtype = str(event.get("subtype") or "")
@@ -108,6 +121,66 @@ def _mention(
     )
 
 
+def _session_stopped(
+    payload: Mapping[str, Any], event: Mapping[str, Any], envelope_id: str
+) -> PlatformEvent:
+    """A person stopped the app's session in a thread: `thread_key` is the session's
+    thread and `requester` who stopped it, '' when the event names nobody."""
+    return PlatformEvent(
+        "stop",
+        NAME,
+        _text(payload.get("team_id")) or _text(event.get("team")),
+        _text(event.get("channel")),
+        "",
+        _text(event.get("thread_ts")),
+        _text(event.get("user")),
+        datetime.now(UTC),
+        False,
+        "",
+        envelope_id,
+    )
+
+
+def to_action(payload: Mapping[str, Any], envelope_id: str) -> PlatformEvent | None:
+    """A click on one of the app's buttons, the action named without its prefix; None
+    for any other interaction."""
+    if payload.get("type") != "block_actions":
+        return None
+    actions = payload.get("actions")
+    first = actions[0] if isinstance(actions, list) and actions else None
+    if not isinstance(first, Mapping):
+        return None
+    action_id = _text(first.get("action_id"))
+    if not action_id.startswith(ACTION_PREFIX):
+        return None
+    container = payload.get("container")
+    container = container if isinstance(container, Mapping) else {}
+    message = payload.get("message")
+    message = message if isinstance(message, Mapping) else {}
+    return PlatformEvent(
+        "action",
+        NAME,
+        _field(payload, "team", "id") or _field(payload, "user", "team_id"),
+        _text(container.get("channel_id")) or _field(payload, "channel", "id"),
+        _text(container.get("message_ts")),
+        _text(container.get("thread_ts")) or _text(message.get("thread_ts")),
+        _field(payload, "user", "id"),
+        datetime.now(UTC),
+        False,
+        "",
+        envelope_id,
+        action=action_id.removeprefix(ACTION_PREFIX),
+        value=_text(first.get("value")),
+    )
+
+
+# The envelope types the app reads, by their reader.
+_READERS: Final[Mapping[str, Callable[[Mapping[str, Any], str], PlatformEvent | None]]] = {
+    "events_api": to_event,
+    "interactive": to_action,
+}
+
+
 class SocketEvents:
     def __init__(self, web: WebApi, *, clock: Callable[[], float] = time.monotonic) -> None:
         self._web = web
@@ -160,9 +233,10 @@ class SocketEvents:
                         return
                     elif envelope_id := str(frame.get("envelope_id") or ""):
                         payload = frame.get("payload")
+                        read = _READERS.get(str(frame.get("type")))
                         event = (
-                            to_event(payload, envelope_id)
-                            if frame.get("type") == "events_api" and isinstance(payload, dict)
+                            read(payload, envelope_id)
+                            if read is not None and isinstance(payload, dict)
                             else None
                         )
                         if event is None:

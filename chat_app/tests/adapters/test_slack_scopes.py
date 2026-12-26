@@ -42,8 +42,8 @@ def test_an_unneeded_scope_in_the_manifest_is_named() -> None:
 
 
 def test_a_declared_method_the_code_never_calls_is_named() -> None:
-    methods = {**METHODS, "chat.update": Method("bot", frozenset({"chat:write"}))}
-    assert problems(manifest(), methods) == ["declared but never called: chat.update"]
+    methods = {**METHODS, "chat.scheduleMessage": Method("bot", frozenset({"chat:write"}))}
+    assert problems(manifest(), methods) == ["declared but never called: chat.scheduleMessage"]
 
 
 def test_a_called_method_left_undeclared_is_named() -> None:
@@ -61,10 +61,17 @@ def test_the_events_and_socket_mode_match_the_code() -> None:
     listed["settings"]["event_subscriptions"]["bot_events"].append("reaction_added")
     listed["settings"]["socket_mode_enabled"] = False
     assert problems(listed) == [
-        "manifest events differ: ['app_mention', 'message.im', 'reaction_added'] "
-        "!= ['app_mention', 'message.im']",
+        "manifest events differ: "
+        "['agent_session_stopped', 'app_mention', 'message.im', 'reaction_added'] "
+        "!= ['agent_session_stopped', 'app_mention', 'message.im']",
         "socket mode off while apps.connections.open is called",
     ]
+
+
+def test_the_stop_button_needs_interactivity() -> None:
+    listed = manifest()
+    listed["settings"]["interactivity"]["is_enabled"] = False
+    assert problems(listed) == ["interactivity off while the app posts buttons"]
 
 
 def test_the_check_has_no_exemption_list() -> None:

@@ -2091,6 +2091,8 @@ export interface InstallOptions {
    *  (a request naming `sources` gets those cards alone), or a 500 with a request id
    *  ("error"); `absentOps` answers it as absent. Default: one empty page. */
   catalog?: "error" | Record<string, unknown>[];
+  /** Answer `knowledge.source.locate` with this (default: no entry answered). */
+  locate?: { entries: Record<string, unknown>[] };
 }
 
 /** A token that names only a code index and a tracker namespace — a QA team's or a
@@ -2570,6 +2572,8 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
       case "/v1/knowledge.access.explain":
         calls.explain.push(body);
         return json(options.accessExplain ?? { reads: false, codes: ["item_not_found"] });
+      case "/v1/knowledge.source.locate":
+        return json(options.locate ?? { entries: [] });
       case "/v1/knowledge.source.worker_accounts":
         // No worker is set up here, so the Sources list shows no "Worker accounts" entry.
         return json({ status: "unavailable", profiles: [] });

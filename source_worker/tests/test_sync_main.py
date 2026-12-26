@@ -641,12 +641,14 @@ class _Lanes(_Sources):
         self.in_flight = 0
         self.overlapped = asyncio.Event()
 
-    async def put(self, arguments: dict[str, Any]) -> dict[str, Any]:
+    async def put(
+        self, arguments: dict[str, Any], *, timeout_s: float | None = None
+    ) -> dict[str, Any]:
         self.in_flight += 1
         if self.in_flight == 3:
             self.overlapped.set()
         await self.overlapped.wait()
-        return await super().put(arguments)
+        return await super().put(arguments, timeout_s=timeout_s)
 
 
 async def test_turn_concurrency_runs_lanes() -> None:

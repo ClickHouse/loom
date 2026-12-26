@@ -47,6 +47,7 @@ from dataclasses import replace
 from datetime import date, datetime, time, timedelta
 from typing import Any
 
+from server.core import label_scope
 from server.core.ch import own_write_reads, sequential_reads_active
 from server.core.datetimes import naive_utc_now, to_naive_utc, utc_now
 from server.core.errors import LoomServerError, OverloadedError
@@ -395,14 +396,14 @@ LISTERS: dict[str, Lister] = {
     NAMES_REPLACED: list_names_replaced,
 }
 
-# The kinds whose lister answers every caller of a namespace the same: one read of such
-# a kind answers the calls of them all. The read of a kind not named here is shared by
-# the calls of one caller only, so a lister that reads its caller is left out:
-# `UPSTREAM_CHANGED` counts on each entry the rows the caller did not write, `LEARNING`
-# shows an admin more seeders than a caller below, `LINK_SUGGESTION` shows a held row's
-# suggestions only to who sees the held row, `CHANGE_REQUEST` counts the memories the
-# caller may read, `MISLEADING_MEMORY` lists the rows in the caller's read scope, and
-# `NAMES_REPLACED` reads its rows in the caller's label scope.
+# The kinds whose lister answers every caller of a namespace under one label scope the
+# same: one read of such a kind answers the calls of them all. The read of a kind not
+# named here is shared by the calls of one caller only, so a lister that reads its
+# caller is left out: `UPSTREAM_CHANGED` counts on each entry the rows the caller did not
+# write, `LEARNING` shows an admin more seeders than a caller below, `LINK_SUGGESTION`
+# shows a held row's suggestions only to who sees the held row, `CHANGE_REQUEST` counts
+# the memories the caller may read, `MISLEADING_MEMORY` lists the rows in the caller's
+# read scope, and `NAMES_REPLACED` reads its rows in the caller's label scope.
 ANY_CALLER: frozenset[str] = frozenset(
     {
         CHANNEL_PENDING_NOTICE,
@@ -547,9 +548,12 @@ async def _with_runs(
 
 # What one read of a lister answers for: the kind, the arguments the lister's answer
 # depends on (the caller, with the request's principal, only for a kind outside
-# `ANY_CALLER`, and the upstream key), the request's read scope and whether the request
-# reads sequentially. Two calls with the same key are answered the same.
-_ReadKey = tuple[str, str, str, int, tuple[Caller, str] | None, str | None, ReadFilters, bool]
+# `ANY_CALLER`, and the upstream key), the request's read scope, its label scope over the
+# namespace (`LabelScope.cache_key`) and whether the request reads sequentially. Two
+# calls with the same key are answered the same.
+_ReadKey = tuple[
+    str, str, str, int, tuple[Caller, str] | None, str | None, ReadFilters, tuple[Any, ...], bool
+]
 # What one read answers the calls that share it: the lister's answer and the notes the
 # read made.
 _Noted = tuple[_Read, list[degradations.Entry]]
@@ -643,6 +647,10 @@ async def _entries(
             None if kind.kind in ANY_CALLER else (caller, acting_actor()),
             upstream_key,
             request_scope(),
+            # A lister reads the namespace's rows under the request's label scope, which
+            # the audience the request reads for moves: a call shares only a read made
+            # under a scope that renders its own condition.
+            (await label_scope.scope(org, [namespace])).cache_key,
             # Under the Postgres authority a call the barrier sends to sequential reads
             # shares no read with a call that reads plain.
             sequential_reads_active(),

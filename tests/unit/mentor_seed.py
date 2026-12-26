@@ -17,12 +17,14 @@ def seed_profile(
     *,
     callers: Iterable[AuthInfo | None] = (None,),
 ) -> m._AgentRead:
-    """Keep `profile` for `ttl_s` seconds as a fresh read of the agent `identity` and as
-    each of `callers` is told it (None: the caller with no principal bound). The read
-    starts the agent's set of said codes from the profile, as a read of the store does.
-    Returns the read, for a case that keeps another profile for one of its callers."""
-    read = m._AgentRead(profile, m._shown_codes(profile))
-    m._reads.put((*identity, m.WINDOW_SECONDS_DEFAULT), read, ttl_s=ttl_s)
+    """Keep `profile` for `ttl_s` seconds as a fresh read of the agent `identity` under a
+    plain label scope and as each of `callers` is told it (None: the caller with no
+    principal bound). The read starts the agent's set of said codes from the profile, as
+    a read of the store does. Returns the read, for a case that keeps another profile for
+    one of its callers."""
+    key = (*identity, m.WINDOW_SECONDS_DEFAULT, ())
+    read = m._AgentRead(profile, m._shown_codes(profile), key)
+    m._reads.put(key, read, ttl_s=ttl_s)
     for auth in callers:
         m._cache_put(identity, ttl_s, profile, auth=auth, read=read)
     return read

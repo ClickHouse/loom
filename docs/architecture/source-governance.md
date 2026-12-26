@@ -682,7 +682,12 @@ For each source, under its turn lease:
    would leave ClickHouse no live row of the thread. Each visit runs the owed purges
    first, in calls of the same bound, once no delivery of the head is owed and no hold
    covers the thread; one whose document is gone, or whose head is below its revision
-   (the write never committed), is settled with nothing purged. A thread whose purge is
+   (the write never committed), is settled with nothing purged. Under the Postgres
+   authority, before a visit purges or settles any of them, it asks, in the read a list
+   delete uses, whether an address it would settle with nothing purged has a head above
+   the row it read, or a head and no row; with one the source's pass fails with 409
+   (`HeadMoved`), no purge of the visit runs and every one stays owed ([storage
+   authority](storage-authority.md#knowledge-documents)). A thread whose purge is
    still owed is not rewritten again until it ran, and while more than 1,000 purges are
    owed (`OWED_MAX`) the leg rewrites nothing until fewer are. The sync owes the purge
    of each thread it writes without a stored version's older messages in the same key,

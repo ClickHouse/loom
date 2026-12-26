@@ -56,6 +56,7 @@ import {
   copyCountsLine,
   detailsHidden,
   excludedWords,
+  failedObjects,
   heldLinkText,
   isAssignedSource,
   isWorkerSource,
@@ -67,6 +68,7 @@ import {
   slackErrorShown,
   slackFollowLine,
   slackRowLine,
+  objectCounts,
   outsideBound,
   NO_CONTROLS_REASON,
   PRIVACY_AND_RETENTION,
@@ -329,7 +331,7 @@ function SourceRow({
   const turn = typeof s.worker?.status === "string" ? s.worker : null;
   // Its copies are stored and no read serves them: how many, since when, and when they go.
   const withheld = assigned ? copiesWithheld(s.sync, s.created_at) : "";
-  const badge = syncBadge(s.sync, s.credential_mode, s.max_documents, withheld, Date.now(), s.tier_check);
+  const badge = syncBadge(s.sync, s.credential_mode, s.max_documents, withheld, { tierCheck: s.tier_check });
   // Its last full listing dropped more copies than one turn may retire: they stay in
   // search until someone accepts the loss.
   const held = assigned ? absentHeldLine(s.sync) : "";
@@ -362,6 +364,10 @@ function SourceRow({
   // A source whose copies live in a mirror: whether media waits for the transcriber and
   // why some went untranscribed, without the mirror's figures.
   const transcriptionLines = transcriptionCodeLines(s.kind, s.sync.transcription_codes);
+  // An assigned source read from a manifest of bucket objects: its rows by media type, and
+  // how many their objects kept out. The counts line's tip says why.
+  const failed = assigned ? failedObjects(s.sync.unconverted_reasons) : 0;
+  const objectLines = assigned ? [objectCounts(s.sync), failed ? `Failed objects: ${failed}` : ""].filter(Boolean) : [];
   // How many documents its exclusion list keeps out, for every reader; its details list
   // them to the place's administrator and to whoever may change the list.
   const excluded = excludedWords(s.excluded);
@@ -521,7 +527,7 @@ function SourceRow({
             )}
           </div>
         )}
-        {[...windowLines, ...transcriptionLines].map((line) => (
+        {[...windowLines, ...transcriptionLines, ...objectLines].map((line) => (
           <div key={line} className="text-xs text-text-muted tabular-nums break-words">
             {line}
           </div>

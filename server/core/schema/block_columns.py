@@ -17,8 +17,8 @@ The runner sends the statement as its file states it. On that refusal, per table
 - it holds rows: it keeps its layout and the file records. A boot never copies rows,
   except on chDB (`table_rebuild.copies_at_boot`). The retention restamp, the one
   lightweight UPDATE Loom sends, rewrites that table's parts instead, as it does where
-  lightweight updates are off (`retention_state.lightweight_tables`), and `loom doctor`
-  names the table.
+  lightweight updates are off or a replica refuses a lightweight UPDATE of a stamp
+  (`retention_state.restamp_patches`), and `loom doctor` names the table.
 """
 
 from __future__ import annotations

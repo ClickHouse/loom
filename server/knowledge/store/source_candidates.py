@@ -9,10 +9,12 @@ from datetime import datetime
 from typing import Any, Literal, Protocol
 
 from server.core import label_scope
+from server.core.background import bounded_gather
 from server.core.ch import CHClient, get_client, set_query_tag
 from server.knowledge.domain.assigned_source import counted_columns
 from server.knowledge.domain.docset import HOLDS_NEEDLE
 from server.knowledge.domain.live_chunks import live_chunk_sql
+from server.knowledge.domain.vector_index import CANDIDATE_SPARE_KEYS
 from server.knowledge.store import lexical
 
 # `recent` is the lexical leg of a search ordered by date (`recent_statement`); `literal`
@@ -24,6 +26,11 @@ ChunkKey = tuple[str, str, int, int, int]
 _CHUNK_KEY_FIELDS = 5
 # A chunk's key without its revision, as a ranking statement returns it.
 VersionKey = tuple[str, str, int, int]
+# The keys one keyed read binds at most (`chunks_at`), and so each read of a hit's
+# columns or of its vector by key.
+# not a setting: `chunks_at` refuses a batch past it, and `keyed_reads` counts the pool
+# slots the audience count reserves from it.
+KEYED_BATCH = 64
 # The columns of a hit, beside its key; the label columns go to the read's record.
 HIT_FIELDS = (
     "content, context, tags, chunk_metadata, ingested_at, agent, session_id, "
@@ -32,10 +39,26 @@ HIT_FIELDS = (
 )
 
 
+# What only a ranking statement binds: the query's vectors and the leg's limit.
+_RANKING_PARAMS = ("q", "from_q", "top_k")
+
+
+def unranked(params: dict[str, Any], fields: str = "") -> dict[str, Any]:
+    """`params` as a statement that ranks nothing binds them, a keyed read of `fields`
+    among them: without the leg's limit and without each of the query's vectors that
+    `fields` does not name."""
+    return {
+        name: value
+        for name, value in params.items()
+        if name not in _RANKING_PARAMS or f"{{{name}:" in fields
+    }
+
+
 def query_distance_column(measured_from: Sequence[float]) -> tuple[str, dict[str, Any]]:
     """The column, after a comma, of a statement of the rewrite leg, which ranks by the
-    rewrite's vector: each chunk's distance from `measured_from`, the query's vector, with
-    the parameter it binds. ('', {}) for any other statement, which measures from none."""
+    rewrite's vector: each chunk's distance from `measured_from`, the query's vector, read
+    from the chunk row or its copy row alike, with the parameter it binds. ('', {}) for
+    any other statement, which measures from none."""
     if not measured_from:
         return "", {}
     column = ", cosineDistance(embedding, {from_q:Array(Float32)}) AS query_distance"
@@ -44,13 +67,19 @@ def query_distance_column(measured_from: Sequence[float]) -> tuple[str, dict[str
 
 def chunk_key(row: dict[str, Any]) -> ChunkKey:
     """The exact key a chunk row is read at: its address, version and revision."""
-    return (
-        row["namespace"],
-        row["source_uri"],
-        int(row["chunk_idx"]),
-        int(row["doc_version"]),
-        int(row["revision"]),
-    )
+    return (*version_key(row), int(row["revision"]))
+
+
+def version_key(row: dict[str, Any]) -> VersionKey:
+    """The key of a chunk row, or of its copy row, without its revision."""
+    return (row["namespace"], row["source_uri"], int(row["chunk_idx"]), int(row["doc_version"]))
+
+
+def keyed_reads(page: int) -> int:
+    """The statements a read of a page of `page` rows at its keys sends at once
+    (`rows_at`): one for each `KEYED_BATCH` of those keys and of the spare keys a reader
+    takes beyond the page (`CANDIDATE_SPARE_KEYS`)."""
+    return -(-(page + CANDIDATE_SPARE_KEYS) // KEYED_BATCH)
 
 
 class _Reader(Protocol):
@@ -120,7 +149,7 @@ async def chunks_at(
     ch: _Reader | None = None,
 ) -> list[dict[str, Any]]:
     """The rows under the caller's scope (`where` with its `params`) at exactly `keys`,
-    at most 64 a statement: each row's key and revision, and `fields`. A key names its
+    at most `KEYED_BATCH` a statement: each row's key and revision, and `fields`. A key names its
     revision (`ChunkKey`) or not (`VersionKey`); every key of one call has one shape.
     The scope decides what is returned: a key it does not hold returns no row, and no
     other version stands in.
@@ -131,7 +160,7 @@ async def chunks_at(
     callers refuse a key that holds two rows, and that row is how they see one."""
     if not keys:
         return []
-    if len(keys) > 64:
+    if len(keys) > KEYED_BATCH:
         raise ValueError("chunk hydration batch exceeds bound")
     wanted = sorted(set(keys))
     at, key_type = "namespace, source_uri, chunk_idx, doc_version", "String, String, UInt32, UInt64"
@@ -152,6 +181,29 @@ async def chunks_at(
         params={**params, "keys": wanted, "limit": limit},
         **lexical.text_index_settings(where),
     )
+
+
+async def rows_at(
+    keys: Sequence[VersionKey],
+    fields: str,
+    where: list[str],
+    params: dict[str, Any],
+    *,
+    ch: _Reader | None = None,
+    at_once: int | None = None,
+) -> dict[VersionKey, dict[str, Any]]:
+    """The row under the caller's scope of each of `keys` it holds, by key (`chunks_at`),
+    `KEYED_BATCH` keys a statement: its key, its revision and `fields`. The statements run
+    `at_once` at a time, every one at once for None."""
+    reads = [
+        chunks_at(keys[at : at + KEYED_BATCH], fields, where, params, ch=ch)
+        for at in range(0, len(keys), KEYED_BATCH)
+    ]
+    rows: dict[VersionKey, dict[str, Any]] = {}
+    for part in await bounded_gather(at_once or max(len(reads), 1), reads):
+        for row in part:
+            rows.setdefault(version_key(row), row)
+    return rows
 
 
 # A chunk with no text is no lexical candidate, whatever its context.

@@ -44,6 +44,7 @@ _EACH = [
         {"declares_derivation": 1},
         {"declares_derivation": True},
     ),
+    (BotFlags(isolates_contexts=True), {"isolates_contexts": 1}, {"isolates_contexts": True}),
 ]
 
 
@@ -419,6 +420,7 @@ def test_the_wire_shape_holds_every_key_and_the_row_alone_its_delegation() -> No
         "require_audience": False,
         "companion_writer": "",
         "declares_derivation": False,
+        "isolates_contexts": False,
         "unknown": [],
     }
     assert bot_flags.flags_out(NO_FLAGS, row=True) == {**token, "delegation": ""}
@@ -437,6 +439,13 @@ def test_one_wording_names_every_flag() -> None:
     assert bot_flags.label(BotFlags(delegation="consented")) == "reads as consenting people"
     runs = BotFlags(read_only=True, companion_writer="scribe", declares_derivation=True)
     assert bot_flags.label(runs) == "read-only, writes through scribe, declares derivation"
+    assert bot_flags.label(BotFlags(isolates_contexts=True)) == "keeps contexts apart"
+
+
+def test_a_replace_without_the_context_flag_names_it() -> None:
+    old = BotFlags(isolates_contexts=True)
+    assert bot_flags.dropped(old, NO_FLAGS) == ("--isolates-contexts",)
+    assert bot_flags.dropped(old, old) == ()
 
 
 @pytest.mark.parametrize(("fleet", "said"), [(True, "enforced"), (False, "pending")])

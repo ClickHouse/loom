@@ -55,6 +55,7 @@ from server.observability import run_context
 from server.settings import settings
 from tests.integration import _in_process
 from tests.integration._resources import grant_rows, register_rows, unique_org
+from tests.integration.label_world import labelled_reads as labelled_reads
 
 pytestmark = pytest.mark.asyncio
 
@@ -216,7 +217,9 @@ HANDLE = "Pat"  # a person whose login handle has capitals
 
 
 @pytest_asyncio.fixture
-async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, httpx.AsyncClient]]:
+async def served(
+    monkeypatch: pytest.MonkeyPatch, labelled_reads: None
+) -> AsyncIterator[tuple[Any, httpx.AsyncClient]]:
     """The real operations, gates, handlers and label scope over HTTP and MCP, on a server
     that requires a token and trusts `gateway`, in this process, beside this process's
     ClickHouse client; every replica runs this build."""
@@ -241,10 +244,6 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
     monkeypatch.setattr(settings, "trusted_callers", GATEWAY)
     monkeypatch.setattr(machines, "fleet_state", every_replica_current)
     monkeypatch.setattr(run_reads, "gate", gate)
-    # The loader boot installs, with the memory plane's writer rules; put back after.
-    monkeypatch.setattr(label_scope, "_loader", None)
-    monkeypatch.setattr(namespace_labels, "_bot_of", namespace_labels._bot_of)
-    namespace_labels.install(bot_of=run_reads.bot_family)
     machines._fleet.clear()
     run_reads._families.clear()
     async with _in_process.stores() as store:

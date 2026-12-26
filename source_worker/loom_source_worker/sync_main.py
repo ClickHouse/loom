@@ -20,7 +20,7 @@ import logging
 import os
 import random
 import signal
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from functools import partial
 from pathlib import Path
 from typing import Annotated, Any
@@ -107,8 +107,10 @@ class _UntilStopped:
     async def stored(self, arguments: dict[str, Any]) -> dict[str, Any]:
         return await self._go().stored(arguments)
 
-    async def put(self, arguments: dict[str, Any]) -> dict[str, Any]:
-        return await self._go().put(arguments)
+    async def put(
+        self, arguments: dict[str, Any], *, timeout_s: float | None = None
+    ) -> dict[str, Any]:
+        return await self._go().put(arguments, timeout_s=timeout_s)
 
     async def put_identities(self, arguments: dict[str, Any]) -> dict[str, Any]:
         return await self._go().put_identities(arguments)
@@ -121,6 +123,30 @@ class _UntilStopped:
 
     async def renew(self, arguments: dict[str, Any]) -> dict[str, Any]:
         return await self._go().renew(arguments)
+
+    async def upload(
+        self,
+        *,
+        namespace: str,
+        source: str,
+        claim: str,
+        filename: str,
+        content_type: str,
+        sha256: str,
+        size: int,
+        chunks: AsyncIterator[bytes],
+    ) -> dict[str, Any]:
+        # An upload the process is ended inside ends short: the server stores none of it.
+        return await self._go().upload(
+            namespace=namespace,
+            source=source,
+            claim=claim,
+            filename=filename,
+            content_type=content_type,
+            sha256=sha256,
+            size=size,
+            chunks=chunks,
+        )
 
 
 def parse_settings(raw: bytes) -> _Settings:

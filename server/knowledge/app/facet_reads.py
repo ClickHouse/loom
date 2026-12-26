@@ -393,17 +393,18 @@ async def declared(
 async def declared_of(org: str, live: Live) -> dict[str, DeclaredField]:
     """{field: its declared value types and an enum's values} of the active facet rules
     of the sources `live`, with the default rules of their kinds each one applies
-    (`_default_fields`): the rules from one statement per parameter's worth of them. A
-    failed read raises, so a filter is never dropped unsaid; a field past the statement's
-    bound reads as undeclared, which refuses."""
+    (`_default_fields`), the two read side by side: the rules from one statement per
+    parameter's worth of them. A failed read raises, so a filter is never dropped unsaid;
+    a field past the statement's bound reads as undeclared, which refuses."""
     if not live:
         return {}
-    found, cut = await source_rules.declared_facets(
-        org, [(ns, name, sid) for (ns, name), sid in live.items()]
+    (found, cut), defaults = await asyncio.gather(
+        source_rules.declared_facets(org, [(ns, name, sid) for (ns, name), sid in live.items()]),
+        _default_fields(org, live),
     )
     if cut:
         log.warning("declared facet fields of org %s reached the read's bound", log_value(org))
-    for field, decl in (await _default_fields(org, live)).items():
+    for field, decl in defaults.items():
         held = found.get(field, DeclaredField(frozenset()))
         found[field] = DeclaredField(held.types | decl.types, held.enum_values | decl.enum_values)
     return {field: decl for field, decl in found.items() if decl.types}

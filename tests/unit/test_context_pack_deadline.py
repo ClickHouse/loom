@@ -303,9 +303,10 @@ def _patch_mentor_reads(monkeypatch: pytest.MonkeyPatch, for_caller: Any) -> Non
         hints=tuple(mentor_rules.evaluate_rules(usage, 3, facts, agent="a")),
     )
 
-    async def agent_read(identity: tuple[str, str, str], window_seconds: int) -> Any:
-        read = mentor._AgentRead(profile, set())
-        mentor._reads.put((*identity, window_seconds), read)
+    async def agent_read(identity: tuple[str, str, str], window_seconds: int, scope: Any) -> Any:
+        key = (*identity, window_seconds, mentor._scope_key(scope))
+        read = mentor._AgentRead(profile, set(), key)
+        mentor._reads.put(key, read)
         return read
 
     monkeypatch.setattr(mentor, "_agent_read", agent_read)
@@ -321,7 +322,7 @@ async def test_the_mentor_read_a_pack_stops_waiting_for_is_served_to_the_next_pa
         released.set()
     told, tellings = asyncio.Event(), []
 
-    async def for_caller(read: Any, auth: Any) -> Any:
+    async def for_caller(read: Any, auth: Any, unresolved: str = "") -> Any:
         tellings.append(auth)
         await told.wait()
         return read, True

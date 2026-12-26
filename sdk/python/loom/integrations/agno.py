@@ -35,7 +35,7 @@ def _unsupported(*args: Any, **kwargs: Any) -> Any:
 
 
 class LoomMemoryDb(BaseDb):
-    """Agno 3.2 memory methods for one bound user and store.
+    """Agno user-memory methods for one bound user and store.
 
     Give a MemoryManager this database, rather than making it the Agent's session
     database. UserMemory values are episodic Loom rows so native identifiers and
@@ -263,6 +263,7 @@ class LoomMemoryDb(BaseDb):
     get_trace = _unsupported
     get_trace_stats = _unsupported
     get_traces = _unsupported
+    record_source_read = _unsupported
     rename_eval_run = _unsupported
     rename_session = _unsupported
     upsert_knowledge_content = _unsupported

@@ -40,3 +40,8 @@ def test_the_corpus_block_names_only_corpus_tools_and_the_identifier_rule() -> N
     assert "with contains set to it and contains_whole true" in text
     assert "never cite a hit whose only match is a longer identifier that contains it" in text
     assert "while a read returns complete false, read again with its next arguments" in text
+
+
+def test_the_instruction_says_to_cite_live_rows_with_their_marker() -> None:
+    text = " ".join(INSTRUCTIONS.split())
+    assert "Cite a live operation's rows with the cite marker its result gives, as written." in text

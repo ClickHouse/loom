@@ -525,6 +525,11 @@ _PERSON_REFUSALS = [
         {"reason": "person_only", "refused_action": "link_confirm"},
         "link_confirm_person_only",
     ),
+    (
+        "mailbox_attestation",
+        {"reason": "person_only", "refused_action": "mailbox_attestation"},
+        "attestation_person_only",
+    ),
 ]
 
 

@@ -8,10 +8,10 @@ it, a drop inside a fill statement's time limit, a user erasure that reads which
 namespaces hold the user while a fill statement of the org can still commit, a user
 erasure that sleeps a second time limit before its drop, a user erasure that drops a
 partition a search may still read, a namespace erasure that leaves its index state, a
-user erasure that leaves the unserved clusters the copy back-fill trained on a sample
-that may hold the user's vectors or deletes them under a legal hold's filter, and a copy
-row deleted outside its namespace's clusters lease or before the generations but the
-serving one. CH-free; the statements run on a real ClickHouse in
+user erasure that leaves the unserved clusters an earlier copy back-fill trained on a
+sample that may hold the user's vectors or deletes them under a legal hold's filter, and
+a copy row deleted outside its namespace's clusters lease or before the generations but
+the serving one. CH-free; the statements run on a real ClickHouse in
 tests/integration/test_erasure_chunk_vectors.py.
 """
 
@@ -703,14 +703,15 @@ async def test_a_user_erasure_fails_with_nothing_deleted_while_the_lease_is_held
 async def test_the_clusters_the_backfill_trained_go_before_the_users_copy_rows(
     copy_step: list[tuple[Any, ...]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`plain` is copied by centroids the copy back-fill trained on a sample of its
-    chunks, which may hold the user's vectors, and no read serves yet: its centroids are
+    """`plain` is copied by centroids an earlier build's copy back-fill trained on a
+    sample of its chunks, which may hold the user's vectors, and no read serves yet: its
+    centroids are
     deleted, then its copy's row loses the generation, before the copy rows go; its
     `generation` row, which names none, is not written. The org's build states are read
     again after that delete. `served` serves its generation, which the erasure re-centres
     instead, and `kb` is its `ivf` build's."""
-    copy_slot = saga_steps.vector_copy_backfill.COPY_SLOT
-    generation_slot = saga_steps.vector_copy_backfill.GENERATION_SLOT
+    copy_slot = saga_steps.vector_copy_state.COPY_SLOT
+    generation_slot = saga_steps.vector_copy_state.GENERATION_SLOT
     rows = [
         ("plain", copy_slot, vi.BACKFILLING, {"model": "m", "generation": 4, "band": 16}),
         ("served", copy_slot, vi.READY, {"model": "m", "generation": 3}),
@@ -729,16 +730,12 @@ async def test_the_clusters_the_backfill_trained_go_before_the_users_copy_rows(
             if slot in slots
         ]
 
-    async def advance(org: str, ns: str, detail: Any, *, actor: str, **_: Any) -> None:
-        copy_step.append(("copy row", ns, detail))
-
     async def erased_namespaces(org: str, **_: Any) -> list[Any]:
         copy_step.append(("erased",))
         return [(ns, "m") for ns in await user_namespaces(org, "alice")]
 
     monkeypatch.setattr(copy_repo, "erased_namespaces", erased_namespaces)
     monkeypatch.setattr(index_state, "read_slots", read_slots)
-    monkeypatch.setattr(saga_steps.vector_copy_backfill.vector_copy_fill, "advance", advance)
 
     await saga_steps._step_delete_chunk_ivf_by_user("o", "alice")
     # the namespaces holding the user's rows are read once, for both
@@ -748,7 +745,7 @@ async def test_the_clusters_the_backfill_trained_go_before_the_users_copy_rows(
         ("erased",),
         ("states", "o"),
         ("centroids", "o", ("plain",)),
-        ("copy row", "plain", {"model": "m"}),
+        ("slot", "plain", copy_slot, vi.BACKFILLING),
         ("states", "o"),
     ]
     assert ("slot", "plain", generation_slot, "") not in copy_step

@@ -230,7 +230,6 @@ server/code/domain/index/test_conventions.py::_MAX_NAMES
 server/code/domain/index/test_conventions.py::_MAX_SIBLINGS
 server/code/domain/pr_check.py::_BODY_TOKENS_MAX
 server/code/domain/pr_lexemes.py::_CATEGORY_MAX_LEN
-server/code/domain/pr_lexemes.py::_MAX_ISSUES
 server/code/domain/search_scope.py::MAX_GLOBS
 server/code/domain/search_scope.py::MAX_LANGS
 server/code/domain/search_scope.py::PATTERN_MAX

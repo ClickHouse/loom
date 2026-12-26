@@ -106,7 +106,7 @@ from server.knowledge.domain.mcp_worker_source import (
     decode_worker_source,
     worker_copied,
 )
-from server.knowledge.domain.source_fields import display_link
+from server.knowledge.domain.source_fields import DOCUMENT_ID_KEY, display_link
 from server.knowledge.domain.sources import (
     CUT_DOCUMENTS,
     CUT_TIME,
@@ -414,7 +414,7 @@ class _Turn:
                 extra_metadata={
                     "content_sha256": reading.content_sha256,
                     "mime_type": document.mime_type,
-                    "source_document_id": copy.item.id,
+                    DOCUMENT_ID_KEY: copy.item.id,
                     "source_link": display_link(document.source_link) or "",
                 },
                 permissions=access_list.AccessList(owner=src.owner_subject),

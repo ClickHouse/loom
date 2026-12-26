@@ -1,8 +1,9 @@
 """The entity catalogues live sources declare (docs/features/knowledge.md#entity-catalogues):
 the approved declarations the catalogue worker runs, the checks a spec's declarations and
 an entity kind's live binding pass before they are stored, the check that keeps a spec
-from giving a bound operation an audience, and each catalogue's state as a
-`live.source.list` row shows it.
+from giving a bound operation an audience, each catalogue's state as a
+`live.source.list` row shows it, and the columns a catalogue fills its records from,
+which a read of a record is masked by.
 
 A catalogue is part of its spec, so it runs only once `live.source.approve` approved the
 spec's digest; a pending spec's catalogues never run. A namespace admin confirms a
@@ -19,7 +20,11 @@ from server.core import ch
 from server.core.errors import NotFoundError
 from server.core.listed_names import quoted_name
 from server.core.logging_config import request_id_var
-from server.knowledge.domain.catalogue_declaration import CatalogueDeclaration, readable
+from server.knowledge.domain.catalogue_declaration import (
+    CatalogueColumns,
+    CatalogueDeclaration,
+    readable,
+)
 from server.knowledge.domain.entity_catalog import (
     ERROR_TEXT,
     CatalogState,
@@ -28,6 +33,7 @@ from server.knowledge.domain.entity_catalog import (
     HeldPartition,
     Problem,
     catalogue_key,
+    catalogue_of,
     split_key,
     validate_declaration,
 )
@@ -66,6 +72,23 @@ async def still_approved(ref: CatalogueRef) -> bool:
     consent the run was read under."""
     reg = await registrations.head(ref.org, ref.namespace, ref.source_name, fresh=True)
     return reg is not None and reg.active_spec == ref.spec_digest
+
+
+async def record_columns(org: str, namespace: str, origin: str) -> CatalogueColumns | None:
+    """The columns the catalogue that owns records as `origin` in `namespace` fills them
+    from, as its live source's approved spec declares it now, from the registration
+    caches; None when `origin` is no catalogue's, or that spec declares no such
+    catalogue this build can read. A store error raises."""
+    named = catalogue_of(origin)
+    if named is None:
+        return None
+    source, operation = named
+    reg = await registrations.head(org, namespace, source)
+    active = await registrations.active_spec(reg) if reg is not None else None
+    if active is None:
+        return None
+    decls, _ = readable(active.header.get(spec.CATALOGUES, ()))
+    return next((d.columns for d in decls if d.operation == operation), None)
 
 
 async def entity_kinds(org: str, namespace: str) -> Mapping[str, EntitySpec]:

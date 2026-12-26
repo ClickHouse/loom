@@ -57,6 +57,7 @@ def capability_snapshot() -> dict[str, Any]:
             "request_fields": sorted(op.input_model.model_fields),
             "response_fields": sorted(op.output_model.model_fields),
             "toolsets": op_toolsets(op.name),
+            "contract": op.contract,
         }
     return {
         "build_commit": str(settings.build_commit),

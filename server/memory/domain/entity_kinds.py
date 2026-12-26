@@ -116,7 +116,8 @@ class TieRule(ClosedModel):
 
 class LiveBinding(ClosedModel):
     """The approved live operation that reads a record's current state, called with the
-    record's key as one parameter. A fetch carries it as a call to make, never runs it."""
+    record's key as one parameter. A read carries it as a call to make; only a fetch with
+    `fresh` runs it (`server.knowledge.app.entity_fresh`)."""
 
     # A live source's name in the kind's namespace.
     registration: str = Field(pattern=NAME_PATTERN)

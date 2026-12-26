@@ -870,14 +870,24 @@ async def test_the_persons_copies_behind_a_mirror_line_are_searched_from_and_kep
 ) -> None:
     """Fails when the rows built from the person's copies behind a mirror line are not
     looked for from the copies whose turn map names them (here in a block with no item of
-    its own), are looked for from a copy that does not, anything of a copy is recorded,
-    or the line or the block says anything of them to a namespace admin."""
+    its own), are looked for from a copy that does not, a matched copy is not recorded
+    under its mirror with the runs of the person's words there (which a confirmation
+    judges a row built from it on), one that does not match is, or the line or the block
+    says anything of them to a namespace admin."""
     asked = _mirrored_world(world, monkeypatch)
     before = await _preview(world)
     copy = (MIRROR, "zoom://m/1")
     assert asked == {"documents_from": [[copy]], "sets_carrying": [[ItemRef(*copy)]]}
     assert world.fleet_asked == [PERSON_PER_ITEM_MIGRATION]
-    assert not [key for key in world.record if key[2] == MIRROR]
+    assert _rows(world, speaker_items.PREVIEW_DOC)[copy] == {"state": speaker_items.MIRROR_STATE}
+    said = [w for s, _r, w in _ana().turns if s.startswith("Ana")]
+    assert _rows(world, speaker_items.PREVIEW_RUNS)[copy] == {
+        "runs": sorted(sm.text_run_hashes(ORG, said))
+    }
+    assert sorted(k[1:] for k in world.record if k[2] == MIRROR) == [
+        (speaker_items.PREVIEW_DOC, MIRROR, copy[1]),
+        (speaker_items.PREVIEW_RUNS, MIRROR, copy[1]),
+    ]
     [block] = before.namespaces
     assert (block.documents, block.derived_rows, block.derived_more) == ([], [], 0)
     assert before.truncated is False
@@ -886,17 +896,38 @@ async def test_the_persons_copies_behind_a_mirror_line_are_searched_from_and_kep
     assert after.namespaces[0].mirrors == block.mirrors
 
 
+async def test_a_copy_that_names_the_person_by_a_name_alone_is_neither_recorded_nor_searched(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a copy behind a mirror line whose turn map names Ana by a name alone,
+    which the mirror's rewrite leaves since another person may share the name, is recorded
+    with the runs of that speaker's words or searched from: a row quoting a namesake would
+    be listed and erased with an included line."""
+    asked = _mirrored_world(world, monkeypatch)
+    words = "the budget review moves to thursday"
+    namesake = Doc(MIRROR, "zoom://m/namesake", "Offsite", [("Ana Ruiz", "", "")], [])
+    namesake.turns = [("Ana Ruiz", 0, words)]
+    world.docs.append(namesake)
+    ids = _ids(emails=["ana@acme.com"], speaker_names=["Ana Ruiz"])
+    await _preview(world, identifiers=ids)
+    copy = (MIRROR, "zoom://m/1")
+    assert ("S1", MIRROR) in world.reads
+    assert asked == {"documents_from": [[copy]], "sets_carrying": [[ItemRef(*copy)]]}
+    assert {key for (_id, _k, ns, key) in world.record if ns == MIRROR} == {copy[1]}
+
+
 async def test_the_copies_are_searched_only_once_every_process_checks_their_rows(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """While a live process runs a build before PERSON_PER_ITEM_MIGRATION, whose export
-    would serve a row built from a copy to any admin of its namespace, no copy is read
-    and no row is found through one."""
+    would serve a row built from a copy to any admin of its namespace, no copy is read or
+    recorded and no row is found through one."""
     asked = _mirrored_world(world, monkeypatch)
     world.fleet_ready = False
     out = await _preview(world)
     assert asked == {"documents_from": [], "sets_carrying": []}
     assert ("S1", MIRROR) not in world.reads
+    assert not [key for key in world.record if key[2] == MIRROR]
     assert world.fleet_asked == [PERSON_PER_ITEM_MIGRATION]
     assert out.namespaces[0].mirrors[0].model_dump()["sources"] == ["Team Drive"]
 

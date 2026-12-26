@@ -2835,6 +2835,7 @@ async def _purged_then_restored(
     text_written_again: bool = False,
     written_since_the_purge: str = "",
     before_the_restore: Any = None,
+    published_copies: bool = False,
 ) -> tuple[Any, str, str, str, datetime, tuple[Any, int]]:
     """(admin, org, namespace, address, point, head and count): a Postgres restore drill
     of one org, to a point before its one document was removed for privacy and purged.
@@ -2845,7 +2846,9 @@ async def _purged_then_restored(
     restore brings back carries the earlier one. With `written_since_the_purge`, a
     document of that text was written at the address after the purge: ClickHouse holds
     its row, above the head the restore brings back. `before_the_restore` is awaited with
-    the point once the purge and that write are done, before the rows are put back."""
+    the point once the purge and that write are done, before the rows are put back. With
+    `published_copies` the restore brings the published copy of the head's version back
+    too, which holds its text."""
     from server.core import pg
     from tests.integration.test_erasure_legal_holds import _admin, _rows
 
@@ -2853,6 +2856,8 @@ async def _purged_then_restored(
     ns, uri = f"rr-{tag}", f"doc://removed-{tag}.md"
     # The restore puts the org's document count back with its heads.
     tables = (*_PG_TABLES, "org_usage_counts")
+    if published_copies:
+        tables = (*tables, "knowledge_published")
     api = _admin(control_plane_url, mint_test_token, org, ns)
     api.add(uri)
     owed = await pg.fetchval(
@@ -3436,6 +3441,101 @@ async def test_a_publication_parks_the_delivery_of_a_document_whose_removal_read
     assert _rows(ch_client, "loom.documents", org, ns, uri) == 0
     got = api.ok("knowledge.get", source_uri=live)
     assert got["found"] and got["content"] == written["content"]
+
+
+@pytest.mark.parametrize("head", [_NAMED, _EARLIER_TEXT])
+async def test_a_read_serves_no_owed_head_of_a_document_whose_removal_reads_purged(
+    control_plane_url: str,
+    mint_test_token: Any,
+    stores: Any,
+    ch_client: Any,
+    head: str,
+) -> None:
+    """The head of a document whose privacy removal record reads `purged`, still owed to
+    ClickHouse, which holds no row of its address, beside a live document of the
+    namespace. The head carries the id the record names or the id of an earlier text,
+    and its delivery holds its text. `knowledge.get` of the address answers no document,
+    a metadata edit 404, and a delete, a delete of both addresses and a text write 409;
+    a delete or a text write that names a revision answers `conflict`. After each,
+    ClickHouse holds no row of the address, Postgres holds the head, its delivery, its
+    content key and the org's document count as they were, and the live document reads
+    as written. The reconcile of a Postgres restore, with `--apply`, then deletes the
+    head and its delivery, and a text write of the address is stored. Fails when a read
+    serves the head, or a request stores a row built from it."""
+    from tests.integration.test_erasure_legal_holds import _rows
+
+    api, org, ns, uri, point, _ = await _purged_then_restored(
+        control_plane_url,
+        mint_test_token,
+        ch_client,
+        "restorepurgedread",
+        text_written_again=head == _EARLIER_TEXT,
+        published_copies=True,
+    )
+    live = "doc://made-up/two"
+    api.add(live)
+    written = api.ok("knowledge.get", source_uri=live)
+    assert written["found"]
+    await _owed_and_due(org, ns, uri)
+    before = await _head_and_count(org, ns, uri)
+    held = await _source_rows(org, ns, uri)
+    assert before[0] is not None and before[1] == 2
+    assert (held["knowledge_heads"], held["knowledge_deliveries"]) == (1, 1)
+    (delivery,) = await _deliveries(org, ns, uri)
+    assert not delivery[0]  # owed: due, or parked by a publication
+
+    text = {"source_uri": uri, "title": uri, "content": "A text written over it."}
+    revision = int(before[0][1])
+    # Each call, and the fields of its answer the case reads.
+    calls: list[tuple[str, dict[str, Any], tuple[str, ...]]] = [
+        ("knowledge.get", {"source_uri": uri}, ("found",)),
+        ("knowledge.update_metadata", {"source_uri": uri, "description": "edited"}, ()),
+        ("knowledge.delete", {"source_uri": uri}, ()),
+        (
+            "knowledge.delete",
+            {"source_uri": uri, "expected_revision": revision},
+            ("outcome", "deleted"),
+        ),
+        ("knowledge.bulk_delete", {"source_uris": [uri, live]}, ()),
+        ("knowledge.upsert", text, ()),
+        ("knowledge.upsert", {**text, "expected_revision": 0}, ("outcome", "written")),
+    ]
+    answered = []
+    for op, body, fields in calls:
+        got = api.call(op, **body)
+        answered.append(
+            (
+                op,
+                got.status_code,
+                {f: got.json().get(f) for f in fields},
+                _rows(ch_client, "loom.documents", org, ns, uri),
+                await _head_and_count(org, ns, uri) == before,
+                await _source_rows(org, ns, uri) == held,
+                api.live(live),
+            )
+        )
+    # No row of the address in ClickHouse; the head, the count, the delivery and the
+    # key as they were; the document beside it live.
+    unchanged = (0, True, True, True)
+    assert answered == [
+        ("knowledge.get", 200, {"found": False}, *unchanged),
+        ("knowledge.update_metadata", 404, {}, *unchanged),
+        ("knowledge.delete", 409, {}, *unchanged),
+        ("knowledge.delete", 200, {"outcome": "conflict", "deleted": False}, *unchanged),
+        ("knowledge.bulk_delete", 409, {}, *unchanged),
+        ("knowledge.upsert", 409, {}, *unchanged),
+        ("knowledge.upsert", 200, {"outcome": "conflict", "written": False}, *unchanged),
+    ]
+    assert _rows(ch_client, "loom.document_removals", org, ns, live) == 0
+    got = api.ok("knowledge.get", source_uri=live)
+    assert got["found"] and got["content"] == written["content"]
+
+    assert await reconciled_live("postgres", point, apply=True, ch=stores) == 0
+    left = await _source_rows(org, ns, uri)
+    assert (left["knowledge_heads"], left["knowledge_deliveries"]) == (0, 0)
+    assert api.ok("knowledge.upsert", **text)["written"]
+    got = api.ok("knowledge.get", source_uri=uri)
+    assert got["found"] and got["content"] == text["content"]
 
 
 _THE_RETRY = "the retry statement of the Postgres page"

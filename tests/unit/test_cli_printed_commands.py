@@ -86,6 +86,7 @@ _OTHER_PROGRAM = "the words of another program's command"
 _PROG = "a parser's `prog`: the words its usage line opens with"
 _NO_OPTIONS = {
     "_client.<module>": _SENTENCE,
+    "authority_switch.check_erasures_ended": _SENTENCE,
     "code_backfill._record_manual_pass": _LABEL,
     "code_run._repo_cfg": _SENTENCE,
     "compliance_chain.main": _PROG,

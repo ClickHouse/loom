@@ -3,8 +3,9 @@
 A person's account ties its login handle (`owner_email`) to its email
 (`contact_email`); the claim cap reads that tie to cap a token minted for one
 spelling at a grant revoked under the other. A release clears both fields and
-keeps the old pair in `released_aliases`, which only the cap reads. An account
-with a login does not change owner otherwise.
+keeps the old pair in `released_aliases`, which the cap reads, and a mail
+source's personal-mailbox guard too. An account with a login does not change
+owner otherwise.
 """
 
 from __future__ import annotations

@@ -1,15 +1,316 @@
 # Moving orgs into another deployment
 
+Two commands bring another installation's orgs into a deployment that may already serve
+other teams. [`loom instance absorb`](#absorb-a-whole-installation) brings every row of
+orgs that are new here, history included, and is the way to gather many teams'
+installations into one central deployment. [`loom instance merge`](#merge-another-installation-in-one-command)
+lands orgs into ones that exist here, or under other names, and leaves their history
+behind; it runs the export and import below in one command.
+
 `loom instance export` writes one deployment's orgs into a bundle, and `loom instance
-import` lands the bundle in another deployment that may already serve other teams, by a
-plan the operator reviews first. Run both with the CLI where each deployment's servers
-run, with their settings, or ask the servers to run them
+import` lands the bundle in another deployment, by a plan the operator reviews first.
+Run both with the CLI where each deployment's servers run, with their settings, or ask
+the servers to run them
 ([from the dashboard, the API or the SDK](#from-the-dashboard-the-api-or-the-sdk)). On
 Loom Lite the CLI also takes
-[the sealing root Lite starts with](../use-cases/loom-lite.md#moving-to-the-full-server),
-which opens the model settings saved in the dashboard. To
-move a whole deployment onto new hosts, see
-[moving a deployment](backup-and-recovery.md#moving-a-deployment) instead.
+[the sealing root Lite starts with](backup-and-recovery.md#restoring-lite),
+which opens the model settings saved in the dashboard. To move a whole deployment onto
+other stores, see [moving a deployment to other stores](deployment-moves.md) instead.
+
+Consolidation joins deployments of one type and one version. Before a team's deployment is
+absorbed or merged, it runs the release the central deployment runs, on the type the central
+deployment has: [upgrade](upgrades.md) it in place first, then [move](deployment-moves.md) it
+up the ladder if its type differs (a deployment on ClickHouse alone moves to ClickHouse and
+Postgres; none moves back down). Each command checks it before it copies anything, from
+the migrations each store applied, and names the step that settles a difference:
+
+| Refusal                                                                        | What to do                                                                                                                   |
+| ------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
+| `the source is on an older Loom version than this deployment`                  | upgrade the source in place to this deployment's release, then run again                                                     |
+| `the source runs a newer Loom version than this deployment`                    | upgrade this deployment first                                                                                                |
+| `the source runs on ClickHouse and this deployment on ClickHouse and Postgres` | move the source with `loom deployment move --to-postgres`, run on it                                                         |
+| `the source runs on ClickHouse and Postgres and this deployment on ClickHouse` | move this deployment with `loom deployment move --to-postgres`                                                               |
+| `the source runs on Loom Lite`                                                 | move it with `clickhouse-loom-lite --move` (`loom lite --move` with the `loom` CLI), then bring it in                        |
+| `this deployment on Loom Lite` (a server deployment as the source)             | move this installation with `clickhouse-loom-lite --move` (`loom lite --move` with the `loom` CLI), then bring the source in |
+| `runs Loom X and this deployment Loom Y` (a merge `--from` a URL)              | upgrade the older one, then merge                                                                                            |
+
+## Merge another installation in one command
+
+`loom instance merge` runs the export, the map and the import as one command, on the
+target, with the target's settings. It fetches the source's bundle into a work
+directory (`./loom-merge` unless `--work` names another), plans the import, and prints
+the plan and its digest, writing nothing. Run it again with `--apply --expect-plan
+<digest>` to write that plan from the bundle the dry run fetched; the command then
+removes the bundle it fetched, which holds password hashes, and the map it wrote. A
+`--from-bundle` directory stays where it is, in the work directory too, as does a bundle
+an earlier dry run fetched there once `--from-bundle` names it.
+
+| Source                                      | Flags                               | Exported by                                                                                                                                                       |
+| ------------------------------------------- | ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A Loom Lite data directory, Lite stopped    | `--from-lite PATH`                  | `clickhouse-loom-lite --export` (`loom lite --export` with the `loom` CLI), under Lite's settings file and key, after this release's migrations                   |
+| A deployment whose stores this host reaches | `--from-env FILE`                   | `loom instance export`, under the settings in `FILE` alone                                                                                                        |
+| A running deployment                        | `--from URL --from-token-file FILE` | its servers (`instance.export`), for a token that wields `platform_admin` there: the bundle is downloaded, checked against its SHA-256, and deleted on the source |
+| A bundle exported elsewhere                 | `--from-bundle DIR`                 | `loom instance export`, or `clickhouse-loom-lite --export --out DIR` on the machine that runs Lite                                                                |
+
+```bash
+# Another deployment's orgs, exported by its servers, land as the org acme-b.
+loom instance merge --from https://loom.team-b.example --from-token-file ./team-b-admin.jwt --org acme=acme-b
+loom instance merge --from https://loom.team-b.example --from-token-file ./team-b-admin.jwt --org acme=acme-b \
+  --apply --expect-plan 5e25ef6da948b233
+```
+
+A Loom Lite directory is a deployment of its own type: it merges into another Loom Lite, and
+joins a server deployment once it [moved](deployment-moves.md#loom-lite-to-a-clickhouse-server)
+to that deployment's type.
+
+- **Orgs.** `--org SRC=TARGET` lands a source org under another name, and `--org SRC`
+  under its own. Without `--org`, `--from-lite` brings Lite's own org
+  (`LOOM_SELF_SIGNUP_ORG`, `dev` by default) and `--from-bundle` every org of the
+  bundle; `--from-env` and `--from` need it. A bundle brings every org it carries, so
+  with `--from-bundle` `--org` renames and names each of them or none; export a bundle
+  of only the orgs to bring. `--namespace` brings only the namespaces it names.
+- **The map.** `--map FILE` adds namespace and subject rules ([the map](#the-map)), and
+  the `--org` renames are added to it; a map entry that lands the same org elsewhere is
+  refused, as is a `FILE` at the work directory's `map.yaml`, which the merge writes.
+  The plan refuses a name the target already holds and names the map entry that
+  settles it.
+- **Settings.** The exporting child reads none of the target's `LOOM_` settings: Lite's
+  come from its data directory, and `--from-env` names the one file the child reads,
+  which holds the settings the source's servers run with.
+- **Versions and types.** Every bundle names the type of the deployment that wrote it and
+  the migrations its stores applied, and the import refuses one of another type or version
+  (the refusals above). With `--from`, the source's servers write the bundle, and the merge
+  compares their release with this one's before it asks them to export. `--from-env`
+  exports with this release's code, from stores this release's migrations already ran on.
+  A Lite directory merges into another Loom Lite; into a server deployment it moves first
+  with `clickhouse-loom-lite --move` (`loom lite --move` with the `loom` CLI).
+- **The review.** `--apply` refuses a work directory whose dry run fetched from another
+  source, or selected other orgs or another map, and the import refuses a plan whose
+  digest changed since. A dry run fetches the bundle again, replacing the one it kept.
+  It refuses before the fetch a `bundle` or `bundle.tar` in the work directory that the
+  last dry run did not fetch there, such as a download a stopped run left or a file of
+  your own. An apply that stopped part way resumes from the same bundle when run again
+  ([running it again](#running-it-again)).
+
+To merge several installations, run the command once for each. What a merge brings and
+what stays behind is the import's ([what moves](#what-moves)): to keep every row of one
+installation, memory history, conversations and tasks included, move it onto stores of
+its own instead ([deployment moves](deployment-moves.md)).
+
+## Absorb a whole installation
+
+`loom instance absorb` brings every row of another deployment's orgs into this one: their
+memories with every earlier version, conversations, tasks, runs, procedures, documents,
+settings, accounts and audit trail. It is the way to bring many teams' installations into
+one central deployment without losing anything. Run it on the central deployment, with
+its settings; it reads the team's stores directly. Or ask the central deployment's
+servers to run it: **Absorb a deployment** on its Instance transfers page, or the
+`instance.absorb` operation ([from the dashboard](#absorb-from-the-dashboard-or-the-api)).
+Once it lands, the central deployment's processes serve the orgs at once, as after a
+write of their grants.
+
+| What it needs                 | Why                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The same version on both      | the rows are copied as stored: each store's migration ledger is compared, and the older side upgrades first                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| This deployment rolled out    | the last pass refuses while a replica of this deployment runs below migration 436 or no heartbeat is read, and is run again after the rollout: it lands the orgs' bots with their flags, which a build before the flags leaves out of a bot's tokens                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| One type on both              | both on ClickHouse, or both on ClickHouse and Postgres, whose Postgres the absorb reads with `--from-postgres`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| The team's stores as they are | a team's deployment that a [deployment move](deployment-moves.md) took to other stores is absorbed from those: the stores it left hold its copy of the move's time, and the absorb refuses them, naming where it went. So are stores whose every org another deployment's absorb took, and the orgs such an absorb took while the team kept others: absorb those from that deployment. Where an absorb of them here landed before the move or that absorb, or committed its Postgres copy, and the team's stores did not refuse its orgs since, both deployments serve those orgs, and the refusal names them: keep each org on one and delete it on the other with `org.delete`, and absorb from where they went the team's other orgs, which the refusal names, leaving out those an absorb landed here. Under the Postgres authority, a `--from-postgres` whose deployment or epoch is not its ClickHouse's is refused: name the Postgres the team's servers use now |
+| Orgs that are new here        | each team's org lands under its own name; to merge into an org that exists, or to rename one, use `loom instance merge`; an org with any row here (a token minted here for it left one) is refused too; so is an org another team's absorb brings here before it lands, which no merge, import or new org may take meanwhile: bring yours under another name with `loom instance merge --from-env <the team's settings file> --org <org>=<name>` and the others with `--org`, and one the team took on after its absorb began is also deleted on the team's deployment (suspended with `org.update`, deleted with `org.delete` and `immediate`, and the absorb run again once `org.get` reads it `deleted`); under the Postgres authority, where an absorb brings every org and the team's deployment lets none go, merge all of the team's orgs instead                                                                                                                |
+| No retention of their own     | an org or namespace with its own retention is refused: this deployment's TTLs would apply its defaults until its reconcile ran                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| First-boot steps passed       | under the Postgres authority, each deployment's one-time steps of its first Postgres-mode boot: the copy carries the team's Postgres rows as those steps left them. The team's memory rows must be sealed too, which a server's boot of this build does once and `loom migrate` does not. Start a server on the team's deployment and wait until it serves; here, this build's `loom migrate` or a server start runs the steps                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| Room in Postgres' lock table  | under the Postgres authority, the copy is one transaction on this deployment's Postgres that reads the journal, the published document copies and every other table it carries whole, so its connection holds about 1,200 locks with the default settings, more than any other connection; the lock table is shared, so `max_locks_per_transaction = 1024` holds it ([Postgres](postgres.md))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| The team's sealing root       | `--source-secret-file`, a file holding the team's `LOOM_SEALING_SECRET` (or the root its key manager unwraps): the credentials the team saved (repository tokens, source passwords) are sealed again under this deployment's sealing root; a pass without it leaves them out, and a later pass with it copies them again, the last one included. Values still under the team's `LOOM_SEALING_SECRET_PREVIOUS` do not open: finish its reseal first. Once the last pass's Postgres copy commits, the orgs are served here and nothing is copied again: its report names each table whose credentials to set again                                                                                                                                                                                                                                                                                                                                                        |
+| A bucket for its objects      | an original or a context offload the team keeps as an object (`document_object_store: s3`) is copied, inside the store, into this deployment's bucket under its own prefix, before the row naming it lands: this deployment needs `document_s3_bucket`, credentials that read the team's bucket, and a prefix whose roots (the originals' and the offloads' beside them, `<prefix>-offloads`) neither hold nor sit under the team's, since an erasure deletes an org's objects by prefix under both                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+
+```bash
+export LOOM_ABSORB_CH_PASSWORD=...           # the team's ClickHouse password
+loom instance absorb --from-clickhouse https://loom@team-a-ch:8443/loom --source-secret-file team-a-sealing.key --live
+loom instance absorb --from-clickhouse https://loom@team-a-ch:8443/loom --source-secret-file team-a-sealing.key --live --apply
+# stop every process of team A, then:
+loom instance absorb --from-clickhouse https://loom@team-a-ch:8443/loom --source-secret-file team-a-sealing.key --apply
+```
+
+- **While the team works.** `--live --apply` copies while the source serves, its
+  service-level minutes included, and holds back its accounts, bots, grants and sign-in links,
+  so nobody signs in to an org still landing. Use no token for the team's orgs here until
+  the last run lands: each run replaces their rows in the partitions it copies again,
+  rows such a token wrote included, as its plan says.
+  Run it as often as wanted: each run copies again only the partitions whose parts
+  changed. Without `--org` it brings every org the source holds, an org created there
+  between runs included; a run that names every org the source holds is the same absorb.
+  An org deleted there between runs takes what earlier runs copied of it here with it.
+  Once such an absorb has begun, a run that names only some of its orgs is refused: finish
+  it without `--org`. Once a run that names some orgs has begun, a run without `--org`
+  while the source holds other orgs, or one that names some of the same orgs and not
+  exactly them, is refused: finish the named run with its `--org`, then bring the others
+  with theirs. A run that names some orgs goes on as the same absorb once the source holds
+  no other org, with `--org` or without. Once the source deleted some of the orgs a run
+  named, the next run with the same `--org`, or with only the orgs the source still holds,
+  goes on with that absorb and deletes what earlier runs copied of the others; after it,
+  name only the orgs the source still holds. Once it deleted all of them, the next run
+  with the same `--org` deletes what earlier runs copied and copies nothing, and once the
+  source holds no org, a run without `--org` goes on with an absorb of every org begun
+  here: it deletes what was copied, or, once that absorb landed, records that the source
+  moved. Under the ClickHouse authority, once an absorb of every org landed, an org the
+  team creates after (with the source released for reuse and the absorbed orgs deleted
+  there) comes with `--org`, and a run without `--org` names it; once the source holds
+  none of the orgs that absorb brought, a run brings the orgs it holds, with `--org` or
+  without. Under the Postgres authority an absorb takes the whole source, and an org it
+  holds that no absorb brought comes with `loom instance merge` instead.
+- **The cutover.** With every process of the source stopped (the check reads the
+  heartbeats, which a `loom` command does not write: run none that writes to the source
+  until the cutover ends), `--apply` waits for the source's roll-ups (costs, spend, search
+  statistics, service levels) to fold what it took last, copies what changed since the
+  last run, lands the accounts, bots, grants and sign-in links, and checks each table's
+  rows of the orgs by count and hash against the source's. The wait lasts as long as the
+  cost, spend and service-level roll-ups gain on the source's last request, a minute for
+  each hour they fell behind, and refuses the run if one stops gaining short of it: this
+  deployment counts the orgs' copied requests only through those roll-ups. Read the
+  source's `system.view_refreshes` for the failing refresh, let the views catch up, and
+  run again. A run that stops resumes where it stopped; a run after the cutover copies
+  nothing. Once no active org of the source is left, the source records that it moved and
+  refuses to start
+  (`this deployment's orgs were absorbed into the deployment on <target> at <time>`);
+  under the ClickHouse authority it first suspends those orgs in its own directory, which
+  holds them back with auth on. A build without `loom deployment move` does not read that
+  record, so keep its servers stopped rather than start an older image on its stores. One
+  deployment serves each org, so with auth on under the ClickHouse authority
+  `loom deployment move --release-source` undoes the fence only to reuse the source for
+  other orgs, whose absorbed orgs, still suspended, are then deleted there (`org.delete`),
+  or once this deployment no longer serves those orgs (`org.update`, then `org.delete`
+  here), after which they are reactivated there (`org.update`); under the Postgres
+  authority, or with auth off, where nothing on the source holds those orgs back, only
+  once this deployment is gone. The orgs' copied request rows read `ingested_at`
+  1970-01-01 here, in `sql_v1_agent_events` too: this deployment takes them at the epoch
+  so that its own roll-ups do not count them a second time.
+- **One org at a time.** With `--org`, the source keeps serving its other orgs after the
+  cutover. Its own org directory then holds each absorbed org suspended, so with auth on
+  its processes answer 403 `ORG_SUSPENDED` for it and its workers take none of its items;
+  nothing of it is deleted there. Once this deployment serves the org, delete the source's
+  copy with `org.delete`; to serve it there again instead, delete it here first
+  (`org.update`, then `org.delete`), then reactivate it there with `org.update`, so that
+  one deployment serves it. The absorb that takes the source's last active org records
+  that the source moved, and the source refuses to start. When its other orgs are deleted
+  there instead, run one of its absorbs again once their deletion finishes to record it; a
+  source released since, or one serving an absorbed org reactivated there, is left
+  serving. With auth off nothing on the source holds the absorbed org back, so keep its
+  servers stopped until its last org is absorbed. Nor does the Postgres authority read
+  that directory, so a move of the source to it refuses while an absorbed org there is
+  still suspended; once that org is deleted, the move waits for `--forget-deleted-orgs`,
+  given once its tokens are revoked, as a token of it would serve again there.
+- **Under the Postgres authority.** Name the team's Postgres too, and absorb every org it
+  holds: with no org directory, a source of this shape cannot refuse the orgs it gave
+  away, nor let one go. So the team takes on no org (no token is minted for a new one)
+  while its absorb runs: an org it takes on whose name an org here holds, or another
+  team's absorb brings here, keeps this absorb from landing. The refusal then says to
+  abandon the absorb (below) and to merge the team's orgs with `loom instance merge`
+  instead. The passes while it serves copy ClickHouse alone, all
+  but the originals; the last one copies the orgs' Postgres rows in one transaction, then
+  their accounts, then their originals. So the stop lasts as long as the originals take to
+  copy: this deployment deletes an original's row that no Postgres catalog row names, and
+  the catalog comes with the Postgres copy. It refuses while the team still owes its own
+  ClickHouse a revision, a document, an audit row, a task event or a record write, or runs
+  an ingestion or an erasure: stop the team's web processes, leave its workers running
+  until a dry run lists nothing owed, then stop them and run the last pass. From the first
+  last pass on, the orgs act here, so keep the team stopped: a `--live` run is refused,
+  and a later last pass compares the team's Postgres with what the copy recorded and
+  refuses, naming the tables, if the team wrote since; a merge or an expiry on the team's
+  ClickHouse is not a write, nor are the marks its roll-ups keep refreshing after the
+  stop. What the orgs write here after the copy is never deleted: a run that stopped after
+  it lands the rest beside their rows.
+
+  ```bash
+  export LOOM_ABSORB_PG_PASSWORD=...         # the team's Postgres password
+  loom instance absorb --from-clickhouse https://loom@team-a-ch:8443/loom \
+    --from-postgres postgres://loom@team-a-pg:5432/loom --source-secret-file team-a-sealing.key --live
+  ```
+
+  A team on ClickHouse alone moves to ClickHouse and Postgres first
+  ([`loom deployment move --to-postgres`](deployment-moves.md), into a database of its
+  own), then is absorbed. Source workers enroll here again, and their approvals are given
+  again; a compiler-tier upload or a shipped index under way is sent again.
+
+- **Abandoning it.** An absorb begun here that has not landed keeps its orgs' names from
+  every other absorb, import, merge and new org here. `loom deployment status` lists each
+  with its id, and `loom instance absorb --abandon '<id>' --apply` deletes what its runs
+  copied here: the orgs' rows, the objects in this deployment's bucket that they name and,
+  under the Postgres authority, the vector state this deployment derived from them. Then
+  it lets the names go. Without `--apply` it reports what it would delete. It reads none
+  of the team's stores. A run that stops part way is run again, and until it ends every
+  pass of the absorb refuses. One pass or abandon runs at a time in a deployment, from the
+  CLI or a server: another is refused while one runs, and the servers refuse to queue one
+  beside another. The revocations a last run copied stay: they only refuse tokens, and
+  nothing tells them from this deployment's own. Once the absorb landed, or under the
+  Postgres authority once its last run's Postgres copy committed, the orgs are served here
+  and the abandon refuses. A [deployment move](deployment-moves.md) refuses while an
+  absorb begun here has not landed: finish or abandon each first.
+
+  ```bash
+  loom deployment status                      # absorbs begun here, not landed, with their ids
+  loom instance absorb --abandon 'absorb:<deployment id>:*'
+  loom instance absorb --abandon 'absorb:<deployment id>:*' --apply
+  ```
+
+- **Revocations.** The team's revocations of the orgs' end users, org admins and bots, and
+  of a person in one of the orgs, land before their accounts do, so nobody the team
+  revoked reaches the orgs here. Its cutoffs that name no org and its revoked token ids
+  land too, without the team's reason and revoker. A person the team's SCIM deactivated is
+  revoked in each of the orgs here, until the same time and with SCIM's reason, and
+  another org's account of that name here keeps working. This deployment's SCIM does not
+  lift that revocation: to give the person back in an org, run
+  `loom revoke-token --subject <subject> --org <org> --issued-before <now>`. Where the
+  team's org had revoked the person too, both land as the one revocation, so that command
+  ends the org's as well. A subject the team revoked outright any other way with a key
+  that names no org (by name under a build before revocations named their org, by
+  `loom revoke-token --jti`, or another issuer's token id) is revoked in every org of the
+  team's deployment: the absorb refuses, naming each such subject, until this deployment
+  revokes the same key too, until as late or for good, spelled as the refusal names it
+  (`loom revoke-token --jti <subject>`, which revokes it in every org here; `--subject`
+  takes one org). This deployment's SCIM revoking the person does not count, since it
+  lifts its own revocations. When each of the team's revocations lapses, the refusal says
+  that waiting for them works too. A token id revoked for good that reads as an undashed
+  UUID, which an issuer may give a person as a subject, is refused as a person is;
+  revoking it here settles it either way. A person's subject of 32 lowercase hex
+  characters is copied as a token id, and revokes the person in every org here, when it
+  was revoked until a given time (until then) or is no UUID.
+- **Grants under `public`.** A grant the team holds under the reserved subject `public`
+  ([upgrades](upgrades.md#the-reserved-subject-public)) lands as stored and keeps serving
+  its email here, as it does there: the absorb copies the team's rows, as a move does,
+  where an import writes each grant anew and leaves such a grant out.
+- **What stays behind.** Tokens and sign-in sessions, which the source's keys signed:
+  people sign in here again, and agents and bots take new tokens here. A bot whose name
+  another org's bot holds here, or one that wields `platform_admin`, stays behind. Under
+  the Postgres authority a name another org's bot takes here while the copy runs refuses
+  the copy, which a rerun leaves out. Bot saves here wait for the copy's commit, for at
+  most their statement timeout, and one that waited for a name the copy brought answers
+  "moved to another org; send this again". A decision on a held document value (released
+  or purged) stays with the copied documents, but a later write of the same value here
+  holds it again, as this deployment keys held values under its own hold key. Crawl
+  approvals are cleared, so each crawled source is approved again. Caches, leases, the
+  source's own move records and its governance outbox stay behind too: the outbox's
+  records of removals serve restores of the source's own backups, so keep its stores for
+  as long as those backups. Grants to the source's SQL users stay behind, since this
+  deployment's ClickHouse may hold a user of the same name for someone else: grant each
+  one again here (`loom sql-access grant`). On the source those users go on reading the
+  orgs' rows, which no later erasure here reaches. After an absorb of every org, revoke
+  each with the source's settings (`loom sql-access revoke --user <user>`, which takes
+  its grants there and drops it). With `--org`, `org.delete` on the source, which refuses
+  until `LOOM_ORG_DELETE_GRACE_DAYS` (30 by default) after the cutover suspended the org
+  there, or takes `immediate` with a `reason`, starts the erasure of their rows of the
+  org; until then revoke there the users whose grants name only that org. When the source
+  shares this deployment's ClickHouse server, revoke a user there before granting it
+  here: the server's users are shared, and a revoke drops the user whichever deployment
+  granted it.
+- **Entity records.** They stay behind, as an export leaves them: their match keys are
+  hashed under the source's own entity hash key. A record comes back when its catalogue or
+  identity stream next writes its key here.
+- **The audit trail.** Each copied audit row keeps its time and hash; this deployment's
+  audit verifier reports the windows they land in as late inserts, not as tampering.
+
+A team on Loom Lite moves its directory onto a ClickHouse first with
+`clickhouse-loom-lite --move` (`loom lite --move` with the `loom` CLI), into an empty
+database this deployment's ClickHouse holds or one of its own, then is absorbed from
+there.
 
 ## What moves
 
@@ -30,6 +331,7 @@ move a whole deployment onto new hosts, see
 |                                                                                                                                                                   | The sources a page's writer named in its fields (`derived_from` and `replaces`), each at its revision on the source, and the links a person or an agent asserted on an item, a finding's confirmation among them: no build writes them again, so their writers name them again on the target, and the manifest counts them per namespace. The import writes the page's text, whose frontmatter declares its other links again, and the target derives the links a source's rules assert                                                                                                                                                                                              |
 |                                                                                                                                                                   | Legal holds and speaker suppressions: the target's admins place each hold, and run each speaker erasure, again on the target before the sources they cover write there (step 6); the manifest counts the active ones per namespace                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 |                                                                                                                                                                   | The addresses a user erasure keeps out of the org's directory: the target's org identity source lists them again while the upstream directory still does, until each erasure runs again there (step 6); the manifest counts them with the org's own settings                                                                                                                                                                                                                                                                                                                                                                                                                         |
+|                                                                                                                                                                   | The addresses that were the org's people's, which a mail source's personal-mailbox guard refuses: each address a provisioning write dropped from a user row and each alias address a user erasure deleted, held only as a hash under the org's name. The target's guard refuses such an address only while one of its own stores names it, so check the mailboxes of each mail source before registering it again; the manifest counts the addresses with the org's own settings. Those the cell's own provisioning token dropped are held under no org, and an export neither counts nor carries them                                                                               |
 |                                                                                                                                                                   | The org's own record on the source: its directory row and the admins an owner claim made there, which the target's org keeps for itself, its finished erasures and transfers there, and what each person last saw and set in the dashboard                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 
 A namespace's settings move except those naming the source's services or rows:
@@ -243,6 +545,68 @@ a time, as the admin who asked for it:
 4. **Apply** with `apply: true` and `expect_plan` set to the digest reviewed. The
    receipt lands in the transfer's `result`.
 
+**Bring in from another Loom**, on the target's Instance transfers page, runs steps 1 and
+2 in one go: give the source's address, a token of the source that wields
+`platform_admin` and the orgs. The source exports them, and the page moves the bundle's
+parts from the source to an upload here one part at a time, then deletes the source's
+copy; plan and apply the upload as any other. The token stays in the page and goes to the
+source alone, and the source must list the target dashboard's origin in
+`LOOM_CORS_ORIGINS`.
+
+### Absorb from the dashboard or the API
+
+**Absorb a deployment**, on the central deployment's Instance transfers page, runs the
+[absorb](#absorb-a-whole-installation) on its servers: give the team's ClickHouse address
+and password, its Postgres address and password under the Postgres authority, the orgs
+(every org it holds when empty) and, optionally, its sealing root. **Plan** reports what
+the orgs hold and what the source still owes, **Copy while it serves** runs a pass that
+holds back accounts, bots, grants and sign-in links, and **Finish**, with every process of
+the team stopped, runs the last pass, which lands them and fences the source. The page
+keeps what was typed while it is open, so each step runs without typing the passwords
+again, and it shows each pass's report as the worker saves it, every 30 seconds.
+
+Each step is an `instance.absorb` call (`from_clickhouse`, `clickhouse_password`,
+`from_postgres`, `postgres_password`, `orgs`, `source_secret`, `live`, `apply`), a
+transfer of kind `absorb` the `instance_transfers` worker runs with the engine
+`loom instance absorb` runs. Its `source` shows the addresses with no password; the
+passwords and the sealing root are sealed under this deployment's sealing root in the
+transfer, and cleared, with every earlier version of its row, once the pass ends, fails or
+is deleted. The `result` holds the report's `lines`, the `rows` copied, whether the orgs
+`landed` here and what the source still `owed`. A refusal fails the transfer with what
+settles it; any other error runs it again, as for every transfer. A pass the worker's pass
+deadline (`LOOM_INSTANCE_TRANSFER_MAX_PASS_SECONDS`) cuts off stops between partitions and
+resumes from what it recorded at its next run; one too large for three such runs runs
+from the CLI instead. The servers must reach the team's stores, and only a platform admin
+names them. Each address names one host, with no percent escape in it: `instance.absorb`
+refuses a comma-separated list, whose hosts the driver tries in turn, and an escape such
+as `%2F`, which it reads as a local socket's path. With
+`outbound_hosts_mode=enforce`, `outbound_hosts_allowlist` lists their hosts:
+`instance.absorb` refuses a host it does not admit, and a pass fails on one taken off it
+since. `instance.absorb` writes an audit row naming the orgs and the addresses; it
+answers 503 until every replica serves the absorb's columns.
+
+```python
+admin = loom.Agent(org="ops", api_key=PLATFORM_ADMIN_TOKEN, base_url=CENTRAL)
+t = await admin.client.instance.absorb(
+    {
+        "from_clickhouse": "https://loom@team-a-ch:8443/loom",
+        "clickhouse_password": PW,
+        "live": True,
+        "apply": True,
+    }
+)
+t = await admin.instance.wait(t["id"])
+print("\n".join(t["result"]["lines"]))
+```
+
+**Abandon**, beside each absorb under **Absorbs begun here** on Deployment › Stores and
+moves, plans and then runs an [abandon](#absorb-a-whole-installation) on the servers: an
+`instance.absorb` call with `abandon` (the absorb's id, as `deployment.status` lists it
+under `absorbs`), `apply` and no other field. Its transfer holds no credential, and its
+`result` holds the report's `lines`.
+
+### Export and import through the servers
+
 ```python
 admin = loom.Agent(org="ops", api_key=PLATFORM_ADMIN_TOKEN, base_url=SOURCE)
 t = await admin.client.instance.export({"orgs": ["acme"]})
@@ -317,8 +681,9 @@ refuses a namespace whose shadow holds a live memory or document, or whose own m
 document carries a label, a removal or a cited run: during an upgrade, export once every
 replica runs the build that carries labels
 ([labelled writes](./upgrades.md#labelled-writes)). `instance.export`,
-`instance.import`, `instance.transfer.delete` and each `instance.bundle.put_part` and
-`instance.bundle.get_part` write an audit row; the map file stays out of it.
+`instance.import`, `instance.absorb`, `instance.transfer.delete` and each
+`instance.bundle.put_part` and `instance.bundle.get_part` write an audit row; the map file
+and an absorb's credentials stay out of it.
 
 ## The map
 
@@ -575,6 +940,19 @@ An erasure that runs on the target while an import is unfinished removes what th
 holds then, and leaves no row for a later run to find: as after a
 [restore](backup-and-recovery.md#undoing-changes-inside-a-namespace), run the same
 erasure again once the import finishes.
+
+## Where to use it
+
+Where a person or a program reaches each operation of this page that is not served the same
+way everywhere: the dashboard, the command line and MCP. HTTP and the five SDKs serve every
+operation.
+
+- `instance.absorb` ([reference](../reference/operations/instance.md#instanceabsorb)): in the
+  dashboard, **Absorb a deployment** under Deployment › Instance transfers, and
+  **Abandon** under Deployment › Stores and moves;
+  `loom instance absorb`, which copies from this host, or `loom call instance.absorb`, which
+  queues the pass for the server's worker. Not served over MCP: it takes the source's
+  passwords and sealing root, and a credential never passes through a chat.
 
 ## Related
 

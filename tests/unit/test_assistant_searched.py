@@ -103,7 +103,9 @@ def test_a_search_of_one_source_and_one_of_every_source_name_both(
         Turn(calls=[(SEARCH, {"query": "q", "sources": ["a"]}), (SEARCH, {"query": "q"})]),
         ABSTAIN,
     ]
-    _, events = run_answer(monkeypatch, "hi", turns=turns, live=True, tools_answer=_tools_answer())
+    _, events = run_answer(
+        monkeypatch, "hi", turns=turns, progress=True, tools_answer=_tools_answer()
+    )
     assert _citations(events)["searched"] == ["a", ALL_SOURCES]
     answer, _ = run_answer(monkeypatch, "hi", turns=turns, tools_answer=_tools_answer())
     assert json.loads(whole_response(answer).body)["searched"] == ["a", ALL_SOURCES]
@@ -128,7 +130,7 @@ def test_an_abstention_reports_what_it_searched_and_its_coverage(
         return {"results": [], "coverage": _block(leg)}
 
     answer, events = run_answer(
-        monkeypatch, "When do deploys freeze?", turns=[ABSTAIN], live=True, tools_answer=partly
+        monkeypatch, "When do deploys freeze?", turns=[ABSTAIN], progress=True, tools_answer=partly
     )
     event = _citations(events)
     assert (event["support"], event["citations"]) == ("none", [])
@@ -283,7 +285,9 @@ def test_an_answer_that_reads_a_page_of_its_search_names_the_search_once(
         Turn(calls=[(SEARCH, {**follow, "sources": ["other-team-notes"]})]),
         ABSTAIN,
     ]
-    answer, events = run_answer(monkeypatch, "hi", turns=turns, live=True, tools_answer=cut_once)
+    answer, events = run_answer(
+        monkeypatch, "hi", turns=turns, progress=True, tools_answer=cut_once
+    )
     event = _citations(events)
     assert event["searched"] == answer.searched == ["team-wiki"]
     assert "other-team-notes" not in json.dumps(event)
@@ -308,7 +312,7 @@ def test_a_source_the_search_refuses_is_never_named(
         monkeypatch,
         "When do deploys freeze?",
         turns=turns,
-        live=True,
+        progress=True,
         tools_answer=_tools_answer(refuse="other-team-notes"),
     )
     tool = [e for e in events if isinstance(e, dict) and e.get("object") == "loom.tool"]
@@ -553,8 +557,8 @@ TWO_SEARCHES = [
 
 def test_the_op_row_carries_the_answer_facts(world: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     """`POST /v1/assistant.ask` through the real router: the row the transport writes
-    joins the work bag's facts to its projection of the answer, and neither part holds
-    the source the answer's `searched` names."""
+    joins the work bag's facts to its projection of the answer, among them what it read,
+    and neither part holds the source the answer's `searched` names."""
     _answering_model(monkeypatch, TWO_SEARCHES)
     op = OPERATIONS_BY_NAME["assistant.ask"]
     rows: list[Any] = []
@@ -563,6 +567,11 @@ def test_the_op_row_carries_the_answer_facts(world: Any, monkeypatch: pytest.Mon
     assert r.status_code == 200 and r.json()["searched"] == [ALL_SOURCES, "team-wiki"]
     (row,) = rows
     assert row.args["out_searched_count"] == "2"
+    assert (
+        row.args["out_namespaces_read"],
+        row.args["out_namespaces_skipped"],
+        row.args["out_audience"],
+    ) == ("1", "0", "self")
     assert row.args["out_coverage_complete"] == "true"
     assert row.args["out_coverage_legs"] == "memory=searched,knowledge=searched"
     assert "out_coverage" not in row.args and "out_searched" not in row.args
@@ -586,6 +595,11 @@ def test_the_chat_routes_row_carries_the_answer_facts(
     assert r.status_code == 200
     (columns,) = rows
     assert columns["out_searched_count"] == "2"
+    assert (
+        columns["out_namespaces_read"],
+        columns["out_namespaces_skipped"],
+        columns["out_audience"],
+    ) == ("1", "0", "self")
     assert columns["out_coverage_complete"] == "true"
     assert columns["out_coverage_legs"] == "memory=searched,knowledge=searched"
     assert "team-wiki" not in json.dumps(columns)
@@ -664,7 +678,7 @@ def test_a_repository_file_is_narrowed_to_by_its_address_not_by_a_source(
         Turn(calls=[(SEARCH, {"query": "deploy freeze", "uri_prefix": [prefix]})]),
         ABSTAIN,
     ]
-    answer, events = run_answer(monkeypatch, "hi", turns=turns, live=True, tools_answer=found)
+    answer, events = run_answer(monkeypatch, "hi", turns=turns, progress=True, tools_answer=found)
     assert _citations(events)["searched"] == answer.searched
     assert answer.searched == [ALL_SOURCES, f"all sources (under {prefix})"]
 

@@ -83,14 +83,14 @@ ChunkKey = tuple[str, str, int, int]
 
 def nearest_unretired(
     candidates: Iterable[Mapping[str, Any]], keep: int
-) -> tuple[dict[ChunkKey, float], bool]:
+) -> tuple[dict[ChunkKey, Mapping[str, Any]], bool]:
     """Of a candidate read's rows, nearest first: the first `keep` keys whose version
-    is not flagged retired, each once with its distance, and whether more such keys
-    followed them."""
-    nearest: dict[ChunkKey, float] = {}
+    is not flagged retired (a row with no flag is live), each once with its first row,
+    and whether more such keys followed them."""
+    nearest: dict[ChunkKey, Mapping[str, Any]] = {}
     more = False
     for row in candidates:
-        if row["retired"]:
+        if row.get("retired"):
             continue
         key = (
             str(row["namespace"]),
@@ -103,7 +103,7 @@ def nearest_unretired(
         if len(nearest) == keep:
             more = True
             break
-        nearest[key] = float(row["distance"])
+        nearest[key] = row
     return nearest, more
 
 

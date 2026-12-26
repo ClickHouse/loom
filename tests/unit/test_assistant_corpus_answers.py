@@ -231,7 +231,8 @@ def test_each_counting_tool_offers_exactly_its_inputs(declared: Declared) -> Non
     # so an op without a row of its own, such as the memory aggregate, offers no grouping.
     assert not {"doc_sets", "datasets", "group_by", "aggregates"} & tools._INPUTS
     aggregate = OPERATIONS_BY_NAME["memory.aggregate"]
-    assert "group_by" not in tools._offered(aggregate, aggregate.input_model.model_json_schema())
+    native = tools.Tools("acme", "handbook", "t", "r")
+    assert "group_by" not in native._offered(aggregate, aggregate.input_model.model_json_schema())
 
 
 @pytest.mark.parametrize(

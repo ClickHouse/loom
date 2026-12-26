@@ -11,9 +11,9 @@ replica.
 
 What each end of a page is takes reads bounded by the page's entity kinds and the
 namespaces of its example items, never one a pair: one record read per entity kind on the
-page, run at once, and for the name-only mentions a read of at most three mentioning items
-each, one statement per `item_links.END_ARMS_MAX` ends, then their heads, one read per
-namespace they sit in, filtered to those the caller may read.
+page, `KINDS_AT_ONCE` at once, and for the name-only mentions a read of at most three
+mentioning items each, one statement per `item_links.END_ARMS_MAX` ends, then their heads,
+one read per namespace they sit in, filtered to those the caller may read.
 """
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ from typing import Final, cast
 
 from server.auth.context import current_caller
 from server.core import cursor_envelope, cursors
+from server.core.background import bounded_gather
 from server.core.ch import sequential_reads
 from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.knowledge.app import entity_link_reads, item_links_read
@@ -53,6 +54,7 @@ from server.settings import settings
 
 OP: Final = "entity.suggestions"
 NAMES_SHOWN: Final = 3  # not a setting: the names a record end shows
+KINDS_AT_ONCE: Final = 4  # not a setting: the record reads of a page's kinds run at once
 # not a setting: it bounds what is decoded; a position of two of the longest addresses fits
 CURSOR_CHARS_MAX: Final = 8192
 _POSITION: Final = {
@@ -115,16 +117,17 @@ async def _examples(
 async def end_views(org: str, namespace: str, pairs: Sequence[PairRow]) -> dict[str, PairEndView]:
     """Each end of `pairs` -> what it is: a record of the namespace (its first names, origin,
     partition and state), or else a name-only mention (its text, and one readable item that
-    mentions it). For the page: one record read per entity kind, run at once; a mention
-    read of up to `item_links.END_ARMS_MAX` ends a statement; and one head read per
-    namespace of the example items."""
+    mentions it). For the page: one record read per entity kind, KINDS_AT_ONCE at once; a
+    mention read of up to `item_links.END_ARMS_MAX` ends a statement; and one head read
+    per namespace of the example items."""
     ends = sorted({a for p in pairs for a in p.ends})
     refs = {a: ref for a in ends if (ref := parse_address(a)) is not None}
     keys_of: dict[str, list[str]] = defaultdict(list)
     for ref in refs.values():
         keys_of[ref.kind].append(ref.key)
-    found = await asyncio.gather(
-        *(
+    found = await bounded_gather(
+        KINDS_AT_ONCE,
+        (
             records_store.by_keys(
                 org,
                 [namespace],
@@ -133,7 +136,7 @@ async def end_views(org: str, namespace: str, pairs: Sequence[PairRow]) -> dict[
                 history_days=settings.knowledge_entity_catalog_history_days,
             )
             for kind, keys in keys_of.items()
-        )
+        ),
     )
     records = {r.address: r for kind_records in found for r in kind_records}
     examples = await _examples(org, namespace, [a for a in refs if a not in records])

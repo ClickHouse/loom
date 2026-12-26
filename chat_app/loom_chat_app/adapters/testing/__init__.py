@@ -8,8 +8,10 @@ from loom_chat_app.adapters.testing.memory import (
     DIRECT,
     MemoryPlatform,
     MemoryPost,
+    dm_conversation,
     member,
     render,
+    target_conversation,
 )
 
 if TYPE_CHECKING:
@@ -20,9 +22,11 @@ __all__ = [
     "REQUIRED_CREDENTIALS",
     "MemoryPlatform",
     "MemoryPost",
+    "dm_conversation",
     "factory",
     "member",
     "render",
+    "target_conversation",
 ]
 
 REQUIRED_CREDENTIALS: Final[tuple[str, ...]] = ()

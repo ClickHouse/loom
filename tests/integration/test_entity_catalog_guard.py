@@ -7,8 +7,8 @@ A partition that lost more rows than the keep ratio allows is held with its reco
 listed to an org admin by `ops.incidents`, which names no partition, and counted by the
 held partitions gauge, while a partition within it applies and retires the record its snapshot no longer holds; a
 namespace admin's dry run changes nothing, and the confirmation it previews is audited and
-lets the next run retire the held partition's records, which still describe and resolve
-inside the history window. A record retired before the window is deleted with every
+lets the next run retire the held partition's records, which a read still serves and
+resolves inside the history window. A record retired before the window is deleted with every
 version of its key, an unmerged live one included, while a version written past its key's
 own cut stays. A catalogue no approved spec declares retires its records on the second
 pass that misses it, and once past the window they are deleted and its state marked
@@ -90,8 +90,8 @@ def _rewritten(stub: CatalogueStub, key: str, version: int, change: str) -> None
 
 
 async def _read_as_viewer(stub: CatalogueStub, address: str) -> tuple[Any, Any]:
-    """The record at `address` as a viewer of the catalogue's namespace describes it, and
-    its resolution."""
+    """The record a read of `address` serves a viewer of the catalogue's namespace, as a
+    fetch describes it, and its resolution."""
     from server.auth.context import current_auth_var
     from server.auth.jwt import AuthInfo
     from server.memory.app import entity_read
@@ -102,7 +102,8 @@ async def _read_as_viewer(stub: CatalogueStub, address: str) -> tuple[Any, Any]:
     )
     held = current_auth_var.set(reader)
     try:
-        view = await entity_read.describe(stub.org, address)
+        served = (await entity_read.served_records(stub.org, [address])).get(address)
+        view = None if served is None else await entity_read.describe_served(stub.org, served)
         resolved = await entity_read.resolve(stub.org, [address])
     finally:
         current_auth_var.reset(held)
@@ -115,8 +116,8 @@ async def test_a_partition_that_lost_its_rows_is_held_until_an_admin_confirms_it
     """Fails when a held partition's records retire before a confirmation, the hold is not
     listed to an org admin or counted by the gauge, an accepted partition keeps a record its
     snapshot no longer holds, the dry run changes anything, a confirmation lands without
-    its audit row or leaves the partition's records live, or a retired record stops
-    describing or resolving inside the history window."""
+    its audit row or leaves the partition's records live, or a read stops serving or
+    resolving a retired record inside the history window."""
     from server.memory.app import entity_read
     from server.observability import otel_probes
 
@@ -210,7 +211,7 @@ async def test_a_partition_that_lost_its_rows_is_held_until_an_admin_confirms_it
     assert [p["name"] for p in card["partitions"]] == ["east", "north"]
     again = await post(stub.client, stub.admin, "live.catalogue.confirm", where)
     assert (again.status_code, again.json()["detail"]["reason"]) == (409, "not_held")
-    # Inside the history window a retired record still describes and resolves.
+    # Inside the history window a read still serves and resolves a retired record.
     view, resolution = await _read_as_viewer(stub, f"entity:{KIND}/web-1")
     assert view is not None and view.state == "retired" and view.retired_at is not None
     assert resolution != entity_read.UNRESOLVED

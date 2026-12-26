@@ -1230,6 +1230,7 @@ async def handle_ops_capabilities(input: OpsCapabilitiesInput) -> OpsCapabilitie
         mirrored_sources=bool(settings.knowledge_mirrored_sources_enabled),
         bot_flags=await bot_flags.state(),
         audience=await reach.state(),
+        assistant_audience="enforced",
         write_labels=await namespace_labels.capability(),
         audit_reads_required=settings.audit_reads_required,
     )

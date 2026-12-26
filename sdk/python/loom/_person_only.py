@@ -27,6 +27,8 @@ PERSON_ONLY_OPS: Mapping[str, str] = {
 }
 # The fields only a person sends, by op.
 PERSON_ONLY_FIELDS: Mapping[str, tuple[str, ...]] = {
+    "knowledge.source.update": ("mailbox_attestations", "mailbox_credential_ack"),
+    "knowledge.source.worker_assign": ("mailbox_attestations", "mailbox_credential_ack"),
     "knowledge.update_metadata": ("protected", "hidden_visible"),
     "namespace.register": (
         "protected_prefixes",

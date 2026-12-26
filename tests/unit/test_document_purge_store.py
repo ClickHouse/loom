@@ -18,12 +18,14 @@ import pytest
 
 from server.auth import namespace_labels
 from server.auth.namespace_labels import ShadowSet
+from server.code.domain import pr_links
 from server.core import authority_copy, ch_params, governance_journal, label_scope
 from server.core.ch import sequential_reads_active
 from server.core.ch_writes import sequential_quorum_insert_settings
 from server.core.governance_journal import GovernanceBypass
 from server.core.label_scope import RETIRED_ITEM, ItemRef, item_set_id
 from server.knowledge.app.removal_audit import address_sha256
+from server.knowledge.domain import link_checks
 from server.knowledge.store import document_purge
 from server.knowledge.store.document_purge import FULL
 from server.memory.app import labels
@@ -1581,9 +1583,10 @@ async def _rows_of(kept: KeptCH, uri: str) -> dict[str, int]:
     return out
 
 
-async def _seed_owned(kept: KeptCH, uri: str, *, revision: int) -> None:
+async def _seed_owned(kept: KeptCH, uri: str, *, revision: int, record: int = 1) -> None:
     """One row of `uri` in each table: a link and its target's check, an alias, a facet
-    value, a derivation record and an audit sample, all at `revision`."""
+    value, a derivation record (version `record`) and an audit sample, all at
+    `revision`."""
     links = item_link_rows
     await links.insert(
         kept, "loom.item_links", [links.link(uri, "kb://b.md", ns=NS, revision=revision)]
@@ -1594,7 +1597,9 @@ async def _seed_owned(kept: KeptCH, uri: str, *, revision: int) -> None:
         kept, "loom.document_facets", [links.facet(uri, "status", "open", ns=NS, revision=revision)]
     )
     await links.insert(
-        kept, "loom.item_derivations", [links.derivation(uri, ns=NS, revision=revision)]
+        kept,
+        "loom.item_derivations",
+        [links.derivation(uri, ns=NS, revision=revision, version=record)],
     )
     await links.insert(
         kept,
@@ -1640,6 +1645,137 @@ async def test_a_whole_purge_leaves_no_row_the_item_owns(world: _World, tmp_path
     assert (
         await document_purge.residue_by_uri(
             ORG, NS, ["a.md"], **removed, ch=_residue_client({}, links=tmp_path)
+        )
+        == {}
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_whole_purge_at_a_closing_owner_keeps_the_code_planes_rows(
+    world: _World, tmp_path: Path
+) -> None:
+    """A document an import or an earlier build stored where the code plane keeps a
+    change's closing links: the purge removes every row the document owns, and keeps the
+    closing extractor's link with its ends and its target's check and the change's
+    derivation record, written from the change's ledger row; the residue counts none of
+    them."""
+    kept = _linked(tmp_path)
+    owner = pr_links.owner_of(pr_links.change_address("o/n", 5))
+    issue = "github://o/n/issues/12"
+    await _seed_owned(kept, owner, revision=1)
+    links = item_link_rows
+    closing = links.link(owner, issue, ns=NS, asserter=pr_links.asserter(1), relation="fixes")
+    await links.insert(kept, "loom.item_links", [closing])
+    await links.insert(
+        kept,
+        "loom.link_target_checks",
+        [
+            link_checks.check_row(
+                links.end_of(closing),
+                source_name=pr_links.CODE_SOURCE_KEY,
+                state="unresolved",
+                holders=(),
+                mirrored=False,
+                at=REMOVED,
+            )
+        ],
+    )
+    record = links.derivation(
+        owner, ns=NS, revision=107, version=2, source_name=pr_links.CODE_SOURCE_KEY
+    )
+    await links.insert(kept, "loom.item_derivations", [record])
+    world.heads = {owner: _head(1, "A", live=False)}
+    removed = _removed({owner: {"A"}})
+
+    await document_purge.purge_documents(
+        ORG, NS, [owner], **removed, vectors="window", ch=_client(world, links=tmp_path)
+    )
+    assert await _rows_of(kept, owner) == {
+        **dict.fromkeys(_LINK_TABLES, 0),
+        "loom.item_links": 1,
+        "loom.item_link_ends": 2,
+        "loom.link_target_checks": 1,
+        "loom.item_derivations": 1,
+    }
+    [left] = await kept.query_all("SELECT asserter, relation, to_address FROM loom.item_links")
+    assert left == {"asserter": pr_links.asserter(1), "relation": "fixes", "to_address": issue}
+    [kept_record] = await kept.query_all("SELECT source_name, revision FROM loom.item_derivations")
+    assert kept_record == {"source_name": pr_links.CODE_SOURCE_KEY, "revision": 107}
+    assert (
+        await document_purge.residue_by_uri(
+            ORG, NS, [owner], **removed, ch=_residue_client({}, links=tmp_path)
+        )
+        == {}
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("caught_up", [False, True])
+async def test_a_whole_purge_at_a_closing_owner_takes_a_changes_record_a_newer_one_covers(
+    world: _World, tmp_path: Path, caught_up: bool
+) -> None:
+    """The change's record (version 2) under the document's (version 3), with the closing
+    link the document's wave tombstoned, as an earlier build's wave leaves them: the purge
+    deletes both records, since the merge would serve the change's again and the closing
+    catch-up would read the change as derived, and keeps both versions of the closing
+    link. With `caught_up`, a record of the change the catch-up writes between the purge's
+    read of the records and its deletes stays. The residue counts none of them."""
+    kept = _linked(tmp_path)
+    owner = pr_links.owner_of(pr_links.change_address("o/n", 5))
+    links = item_link_rows
+    await _seed_owned(kept, owner, revision=1, record=3)
+    await links.insert(
+        kept,
+        "loom.item_links",
+        [
+            links.link(
+                owner,
+                "github://o/n/issues/12",
+                ns=NS,
+                asserter=pr_links.asserter(1),
+                relation="fixes",
+                version=version,
+                removed=version == 2,
+            )
+            for version in (1, 2)
+        ],
+    )
+
+    def change(version: int) -> dict[str, Any]:
+        """The change's record, written at `version`."""
+        return links.derivation(
+            owner, ns=NS, revision=107, version=version, source_name=pr_links.CODE_SOURCE_KEY
+        )
+
+    await links.insert(kept, "loom.item_derivations", [change(2)])
+    world.heads = {owner: _head(1, "A", live=False)}
+    removed = _removed({owner: {"A"}})
+    read = document_purge._closing_records
+
+    async def then_caught_up(*args: Any) -> dict[str, int] | None:
+        out = await read(*args)
+        await links.insert(kept, "loom.item_derivations", [change(4)])
+        return out
+
+    with pytest.MonkeyPatch.context() as patch:
+        if caught_up:
+            patch.setattr(document_purge, "_closing_records", then_caught_up)
+        await document_purge.purge_documents(
+            ORG, NS, [owner], **removed, vectors="window", ch=_client(world, links=tmp_path)
+        )
+    assert await _rows_of(kept, owner) == {
+        **dict.fromkeys(_LINK_TABLES, 0),
+        "loom.item_links": 2,
+        "loom.item_link_ends": 4,
+        "loom.item_derivations": int(caught_up),
+    }
+    records = await kept.query_all("SELECT source_name, version FROM loom.item_derivations")
+    assert records == (
+        [{"source_name": pr_links.CODE_SOURCE_KEY, "version": 4}] if caught_up else []
+    )
+    assert (
+        await document_purge.residue_by_uri(
+            ORG, NS, [owner], **removed, ch=_residue_client({}, links=tmp_path)
         )
         == {}
     )

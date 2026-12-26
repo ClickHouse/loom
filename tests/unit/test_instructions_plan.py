@@ -21,7 +21,9 @@ from server.auth import authz
 from server.code.app import memory_links
 from server.code.domain.index import repos
 from server.code.domain.index.repos import RegistryUnread
+from server.core import label_scope
 from server.core.errors import ValidationError
+from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import ReadFilters
 from server.memory.api.models_instructions import InstructionsPlanInput
 from server.memory.app import event_ref_reads, instructions_plan
@@ -51,6 +53,20 @@ from tests.unit.instructions_world import (
     sha,
 )
 from tests.unit.instructions_world import world as world  # the fixture
+
+# A removal entry a memory's version carries; a request that does not hold it reads no
+# such version.
+ENTRY = "finance#0:default_label"
+
+
+def _label_scope(monkeypatch: pytest.MonkeyPatch, **fields: Any) -> None:
+    """The request's label scope: the plain filter of the plan's namespaces, with `fields`."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, **fields)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+
 
 # ---- namespaces
 
@@ -307,6 +323,57 @@ async def test_named_untagged_refused(world: World) -> None:
     out = await plan(memory_ids=[mid(1)])
     assert [r.reason for r in out.refused] == ["not_tagged_for_repo"]
     assert out.reason == "no_repo_tagged_memories"
+
+
+async def test_located_memory_whose_head_the_label_scope_leaves_out_is_no_rule(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The locate judges a key's newest tagged version, and its head can be a later one.
+    Fails when the plan serves a head the request's label scope leaves out (its text is
+    added), or reads one as a deleted memory (the named one is refused `not_active`, where
+    an id the plan did not find is `not_found`)."""
+    world.memory(1)
+    world.memory(2, "Keep migrations additive.")
+    world.memory(3, "Ship small changes.")
+    world.revise(1, reach_removed=[ENTRY])
+    world.revise(2, reach_removed=[ENTRY])
+    _label_scope(monkeypatch, unheld={"P": (ENTRY,)})
+    out = await plan(memory_ids=[mid(1)])
+    assert [(r.memory_id, r.reason, r.detail) for r in out.refused] == [(mid(1), "not_found", "")]
+    assert added_ids(out) == [mid(3)]
+    s = out.scanned
+    assert (s.repo_tagged, s.eligible, s.other) == (3, 1, 2)
+    # No later read names a memory the plan left out.
+    assert [keys for _, keys, _, _ in world.ood_reads] == [("rules/k3",)]
+
+
+async def test_named_memory_the_scan_skips_and_the_label_scope_leaves_out_counts_nowhere(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The scan counts no located memory of a status it skips. Fails when a named one
+    whose head the label scope leaves out is counted as refused all the same."""
+    world.memory(1, status="rejected")
+    world.revise(1, reach_removed=[ENTRY])
+    _label_scope(monkeypatch, unheld={"P": (ENTRY,)})
+    out = await plan(memory_ids=[mid(1)])
+    assert [(r.memory_id, r.reason, r.detail) for r in out.refused] == [(mid(1), "not_found", "")]
+    assert (out.scanned.repo_tagged, out.scanned.other) == (0, 0)
+
+
+@pytest.mark.parametrize(("label_set", "added"), [(1, True), (2, False)])
+async def test_named_id_of_a_derived_shadow_row(
+    world: World, monkeypatch: pytest.MonkeyPatch, label_set: int, added: bool
+) -> None:
+    """The locate returns the rows of a namespace's readable derived shadow too. Fails
+    when a named full id is ordered by such a row's own namespace, which the plan does not
+    name (the lookup raises), or when the plan, whose reads run under the `none` ceiling,
+    serves a head whose label set carries items."""
+    shadow = "P~derived"
+    _label_scope(monkeypatch, shadows={shadow: (1, 2)}, per_item={shadow: frozenset({2})})
+    world.memory(1, ns=shadow, label_set_id=label_set)
+    out = await plan(memory_ids=[mid(1)])
+    assert added_ids(out) == ([mid(1)] if added else [])
+    assert [r.reason for r in out.refused] == ([] if added else ["not_found"])
 
 
 # ---- eligibility
@@ -738,6 +805,31 @@ async def test_cited_line_known_only_to_refs(world: World) -> None:
     world.revise(1, status="rejected")
     out = await plan({"AGENTS.md": f"{line(1, RULE)}\n"})
     assert [r.reason for r in out.removed] == ["rejected in Loom"]
+
+
+async def test_cited_line_stays_when_the_label_scope_leaves_out_its_head(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A line cites a memory a ref knows and the locate left out. Fails when the plan
+    serves the head it read by key without judging it by the request's label scope (the
+    line is rewritten), or reads a head it left out as a deleted memory (the line is
+    removed). The line stays as a foreign marker's does."""
+    revised = "Run make check and make lint before a push."
+    world.memory(1, located=False)
+    world.ref(1)
+    world.revise(1, value=revised, reach_removed=[ENTRY])
+    text = f"# App\n{line(1, RULE)}\n"
+    _label_scope(monkeypatch, unheld={"P": (ENTRY,)})
+    out = await plan({"AGENTS.md": text})
+    assert (out.updated, out.removed, out.edits, out.new_text) == ([], [], [], None)
+    assert (out.diff, out.reason) == ("", "no_repo_tagged_memories")
+    assert revised not in out.model_dump_json()
+    assert (world.ood_reads, world.served_reads) == ([], [])
+    # The same head under a scope that holds the entry: the line follows the memory.
+    _label_scope(monkeypatch)
+    out = await plan({"AGENTS.md": text})
+    assert out.new_text == f"# App\n{line(1, revised)}\n"
+    assert [u.text for u in out.updated] == [revised]
 
 
 async def test_kept_line_not_removed(world: World) -> None:

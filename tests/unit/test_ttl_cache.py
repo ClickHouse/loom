@@ -582,6 +582,7 @@ UNTIMED_MEMOS: dict[str, str] = {
     "server/settings/catalog.py::_identity_refusals": "none: a setting's value",
     "server/settings/catalog.py::_local_roots": "none: a setting's value",
     "server/settings/catalog.py::_security_event_transmitters": "none: a setting's value",
+    "server/settings/catalog.py::ascii_host_set": "none: a setting's value",
     "server/settings/catalog.py::parse_insecure_allowed": "none: a setting's value",
     "server/settings/catalog.py::rerank_endpoints": "none: two settings' values",
     "server/settings/catalog.py::rerank_options": "none: a setting's value",

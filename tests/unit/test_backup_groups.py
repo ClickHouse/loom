@@ -136,6 +136,15 @@ def test_every_governed_table_is_backed_up_every_30_minutes() -> None:
     assert sorted(governed - frequent) == []
 
 
+def test_the_address_history_is_restored_to_the_point_of_the_person_stores_beside_it() -> None:
+    """Fails when the address history is backed up apart from the provisioning users and
+    the keep-out entries: a restore then takes a user row newer than the history, and an
+    address a write dropped in between is in neither, so the mail guard admits a mailbox
+    that was a person's."""
+    guarded = ("loom.scim_users", "loom.speaker_suppressions", "loom.person_address_history")
+    assert {bg.group_of(t) for t in guarded} == {"governance"}
+
+
 def test_one_failed_30_minute_backup_stays_inside_the_recovery_point() -> None:
     for group in ("governance", "memory"):
         assert bg.BACKUP_INTERVAL[group] == timedelta(minutes=30)

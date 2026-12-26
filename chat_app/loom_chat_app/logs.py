@@ -25,6 +25,11 @@ FIELDS = frozenset(
         "prompts",
         "verifiers",
         "latency_ms",
+        # Stop and the platform signals a turn clears: who asked, what came of it, and
+        # the signal.
+        "source",
+        "result",
+        "mark",
         # Readiness: whether the replica answers, and the names of its failing checks
         # and warnings; a day count.
         "ready",
@@ -32,6 +37,10 @@ FIELDS = frozenset(
         "warnings",
         "checks",
         "days",
+        # Audiences and owner alerts: an alert's or a background job's kind, a warning's
+        # detail.
+        "kind",
+        "detail",
     }
 )
 

@@ -324,7 +324,7 @@ describe("a slack source that follows Slack", () => {
     expect(syncBadge(limited).tip).toBe(`Stopped by the source's rate limit; continues at ${listTimeTitle(due)}.`);
     const past = sync({ status: "rate_limited", paused_until: "2026-12-15T11:00:00+00:00" });
     expect(rateLimitLine(past, NOW)).toBe("");
-    expect(syncBadge(past, undefined, 0, "", NOW).tip).toBe(
+    expect(syncBadge(past, undefined, 0, "", { now: NOW }).tip).toBe(
       "Stopped by the source's rate limit; continues at the next sync pass.",
     );
     expect(rateLimitLine(sync({ paused_until: due }))).toBe("");

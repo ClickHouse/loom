@@ -406,15 +406,16 @@ def json_time(at: datetime | None) -> str | None:
     return None if at is None else as_aware_utc(at).isoformat()
 
 
-async def open_steps(steps: Sequence[str]) -> list[str]:
+async def open_steps(steps: Sequence[str], conn: Any = None) -> list[str]:
     """The steps of `steps` with no passed record, in their order: every one while
-    `loom.mode_step_passes` is not migrated yet."""
+    `loom.mode_step_passes` is not migrated yet. Read on `conn` when given, else on this
+    process's pool."""
     import asyncpg
 
     if not steps:
         return []
     try:
-        rows = await pg.fetch(_PASSED, list(steps))
+        rows = await (pg if conn is None else conn).fetch(_PASSED, list(steps))
     except asyncpg.exceptions.UndefinedTableError:
         return list(steps)
     passed = {r["step"] for r in rows}

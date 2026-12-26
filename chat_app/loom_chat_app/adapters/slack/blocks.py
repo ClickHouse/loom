@@ -1,5 +1,6 @@
 """A neutral document as the platform's message payload: blocks, a plain-text fallback
-and no link or media previews.
+and no link or media previews. Buttons go in an actions block, each with an action id
+under the `loom_` prefix the event reader maps back to the neutral action.
 
 The markdown and the plain-text fallback are escaped (`&`, `<`, `>`), the platform's
 documented escaping, and text and small print go out as `plain_text`, which the platform
@@ -12,6 +13,8 @@ from typing import Any, Final
 
 from loom_chat_app.renderer import ir
 
+# A button's action id is the neutral action under this prefix.
+ACTION_PREFIX: Final = "loom_"
 # The platform takes at most 12,000 characters of markdown blocks in one payload.
 MARKDOWN_MAX: Final = 11_000
 TEXT_MAX: Final = 3_000
@@ -39,6 +42,16 @@ def _plain(text: str) -> dict[str, Any]:
     return {"type": "plain_text", "text": text, "emoji": False}
 
 
+def _button(node: ir.Button) -> dict[str, Any]:
+    button = {
+        "type": "button",
+        "action_id": ACTION_PREFIX + node.action,
+        "value": node.value,
+        "text": _plain(node.text),
+    }
+    return button | ({"style": node.style} if node.style else {})
+
+
 def render(doc: ir.Document) -> ir.Payload:
     """The payload of `doc`, minus where it goes; a node with no text adds no block.
     Markdown past the platform's limit is cut at a line break and counted as omitted."""
@@ -47,6 +60,11 @@ def render(doc: ir.Document) -> ir.Payload:
     room, omitted = MARKDOWN_MAX, 0
     for node in doc.nodes:
         if not node.text:
+            continue
+        if isinstance(node, ir.Button):
+            if not blocks or blocks[-1]["type"] != "actions":
+                blocks.append({"type": "actions", "elements": []})
+            blocks[-1]["elements"].append(_button(node))
             continue
         texts.append(node.text)
         if isinstance(node, ir.Markdown):

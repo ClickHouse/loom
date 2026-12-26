@@ -57,12 +57,18 @@ class _NoCH:
 @pytest.fixture
 def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Store]:
     from server.core.vectors.index import state as index_state
-    from server.knowledge.app import screening
+    from server.knowledge.app import ivf_routers, screening
     from server.knowledge.store import blobs
-    from server.knowledge.store import chunks as chunks_repo
+    from server.knowledge.store import vector_copy as copy_repo
 
     async def _no_index(spec: object, org: str) -> frozenset[str]:
         return frozenset()
+
+    async def _no_copy_rows(*args: object, **kwargs: object) -> None:
+        return None
+
+    async def _no_centroids(*args: object, **kwargs: object) -> None:
+        return None
 
     async def _no_stored(*args: object, **kwargs: object) -> dict[str, list[float]]:
         return {}
@@ -77,7 +83,11 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Store]:
     # A chunk insert asks which namespaces have a vector index: none here.
     monkeypatch.setattr(index_state, "indexed_namespaces", _no_index)
     # A write reads the stored vectors it can reuse: none here.
-    monkeypatch.setattr(chunks_repo, "vectors_by_input", _no_stored)
+    monkeypatch.setattr(copy_repo, "vectors_by_input", _no_stored)
+    # A chunk insert writes its copy rows first, each in the cluster of its namespace's
+    # serving centroids: none here, and the rows are another test's.
+    monkeypatch.setattr(ivf_routers, "centroids", _no_centroids)
+    monkeypatch.setattr(copy_repo, "insert_copy_rows", _no_copy_rows)
     # Neither rollout gate is open, with no heartbeat read: both modules bound the real
     # client at import, which the get_client patch below does not reach.
     monkeypatch.setattr(screening, "screen_open", _behind)

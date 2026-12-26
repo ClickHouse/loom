@@ -40,7 +40,7 @@ from server.knowledge.domain import chunk_terms as terms
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import chunk_terms as terms_store
 from server.settings import settings
-from tests.integration import _vector_index
+from tests.integration import _copy_vectors, _vector_index
 from tests.integration._pg_database import own_database
 from tests.integration._resources import unique_org
 
@@ -761,6 +761,8 @@ async def test_a_namespace_whose_chunk_keys_hold_a_nul_builds_to_ready(dsn: str,
     assert width, "the index table declares no vector index"
     params = {"org": org, "ns": "docs", "model": model, "dim": width, "n": 300}
     await ch.execute(_NUL_CHUNKS, params)
+    # Their copy rows, which the index fill takes each vector from.
+    await _copy_vectors.copy_written(org, "docs")
     await _vector_index.set_method(org, "docs")
 
     state = await _vector_index.build_until_ready(org, "docs", model=model)

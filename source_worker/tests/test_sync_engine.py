@@ -67,6 +67,16 @@ _NO_COUNTS = dict.fromkeys(
         "facets_invalid",
         "links_capped",
         "facets_dropped",
+        "queued",
+        "no_extractor",
+        "object_missing",
+        "object_mismatch",
+        "object_refused",
+        "object_outside",
+        "extraction_failed",
+        "objects_audio",
+        "objects_video",
+        "objects_document",
     ),
     0,
 )
@@ -1496,7 +1506,7 @@ async def test_the_upload_sends_the_readers_media_type_and_tags() -> None:
     assert server.copies["a"]["tags"] == ["label:tides", "state:open"]
     # A reader that says nothing of its text sends plain text.
     plain = SyncDocument(id="a", title="", text="text a", link="", revision="r", modified_at="")
-    sent = sync.upload(plain, with_access=False, with_dates=False)
+    sent = sync.text_put(plain, with_access=False, with_dates=False)
     assert (sent["mime_type"], sent["tags"]) == ("text/plain", [])
 
 

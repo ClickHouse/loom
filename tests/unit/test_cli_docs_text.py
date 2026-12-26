@@ -113,6 +113,8 @@ KEYS = {
     "cli.files.changed",
     "cli.files.unsupported",
     "cli.files.fresh",
+    "cli.files.fresh_rows",
+    "cli.files.fresh_rows_cut",
     "cli.files.fresh_unavailable",
     "cli.files.no_turns",
     "cli.files.not_discussion",

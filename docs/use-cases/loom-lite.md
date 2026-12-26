@@ -58,34 +58,11 @@ Python 3.12 or 3.13, and at least 4 GiB, are the design's floor. Platforms and b
 
 ## Moving to the full server
 
-Live memories, and documents with their originals, move from Loom Lite to the full server with `loom instance export` and `loom instance import`. Run the export with Lite stopped, under Lite's settings (`LOOM_STORAGE=chdb`, `LOOM_CHDB_PATH`, and `LOOM_ENV_FILE` for the data directory's `loom.env`), as a [restore](../operations/backup-and-recovery.md#restoring-lite) does for other commands on that directory. It also takes the sealing root Lite starts with, which opens the model settings saved in the dashboard. Once model settings are saved there, a command without that root stops. That root is the one Lite is given, `LOOM_SEALING_SECRET` or a key manager's `LOOM_SEALING_KMS_KEY` with its `LOOM_SEALING_KMS_COMMAND`, from Lite's environment or else `loom.env`. With sign-in off and none given, it is [Lite's root secret](../architecture/loom-lite.md#process-model), `LOOM_JWT_SECRET`, else the directory's `loom.key`: pass that value as `LOOM_SEALING_SECRET`.
-
-The export reads a sealing root that `loom.env` sets and Lite's environment does not override. Set any other in this shell first, running the line that applies on its own. For the directory's `loom.key`:
+Stop Lite, then move its whole data directory onto a ClickHouse server with `clickhouse-loom-lite --move` (`loom lite --move` with the `loom` CLI), under Lite's own settings and key. Every row moves, the code index included. It is a dry run until `--apply`, and `--to-postgres DSN` moves straight to ClickHouse with the Postgres memory authority:
 
 ```bash
-export LOOM_SEALING_SECRET="$(cat ~/.loom/lite/loom.key)"
+LOOM_MOVE_CH_PASSWORD=... \
+  clickhouse-loom-lite --move --to-clickhouse https://default@abc123.us-east-1.aws.clickhouse.cloud --apply
 ```
 
-For a value you type, such as Lite's `LOOM_JWT_SECRET` or a `LOOM_SEALING_SECRET` its environment gives, `read -s` keeps it off the screen and out of the shell's history:
-
-```bash
-read -rs LOOM_SEALING_SECRET && export LOOM_SEALING_SECRET
-```
-
-A key manager's pair from Lite's environment is exported as that environment sets it. Then the export writes the selected orgs into a new or empty directory:
-
-```bash
-export LOOM_STORAGE=chdb
-export LOOM_CHDB_PATH=~/.loom/lite
-export LOOM_ENV_FILE=~/.loom/lite/loom.env
-loom instance export --org <org> --out ./loom-bundle
-```
-
-Repeat `--org` for another org. `--namespace` exports that memory namespace, and the accounts that own it or hold grants on it, instead of every memory namespace of the org (repeat it for another). On the full server, the import prints a plan and writes nothing until `--apply` and `--expect-plan` name the digest the plan printed:
-
-```bash
-loom instance import --bundle ./loom-bundle
-loom instance import --bundle ./loom-bundle --apply --expect-plan <digest>
-```
-
-The full server embeds the memories and documents it imports. The code index stays behind. Register the repositories the manifest lists, and the full server indexes them again. The flags, the map file and everything else the bundle leaves behind are in [moving orgs into another deployment](../operations/consolidation.md).
+At the end the move prints the settings that start Loom on the target in place of Lite's ([moving a deployment](../operations/deployment-moves.md#loom-lite-to-a-clickhouse-server)). To join a deployment that already serves other teams, move onto that deployment's type first, then merge the moved one in there. Deployments merge only within one type, so `clickhouse-loom-lite --export --out DIR`, which writes Lite's orgs into a bundle, is for another Loom Lite ([moving orgs into another deployment](../operations/consolidation.md)).

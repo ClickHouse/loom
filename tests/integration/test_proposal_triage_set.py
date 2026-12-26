@@ -650,7 +650,7 @@ def test_the_run_counts_equal_the_table_of_the_labels(routes: dict[str, _Route])
 # ---- a recommendation follows its inputs ----
 
 _GUIDE = "This namespace holds how the team ships a release."
-_FITS = '{"verdict": "fits", "reason": "in_scope"}'
+_FITS = '{"reason": "in_scope"}'
 _SECTIONS = ["proposals", "opinions"]
 
 

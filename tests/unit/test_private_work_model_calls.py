@@ -801,6 +801,7 @@ def mirrored_answer(
     `run(org, question, reads_mirrors=)` answers for `org`, admitted as the assistant
     route admits it."""
     from server.assistant.app import runtime
+    from server.assistant.domain.answer_set import AnswerSet
     from server.llm import agent as model
     from server.llm import agent_http
 
@@ -825,18 +826,20 @@ def mirrored_answer(
         genai.set_identity(
             org=org, namespace="open", operation=runtime.ASSISTANT_OP, capture_level="off"
         )
+        alone = AnswerSet("open", ("open",))
         ticket = runtime.Ticket(
             org,
             "open",
             "t",
             0,
             "viewer",
+            alone,
             mirrored=True,
             reads_mirrors=reads_mirrors,
             reader_digest="reader",
         )
         asked = [{"role": "user", "content": question}]
-        async for _ in runtime.stream(ticket, asked, runtime.Answer()):
+        async for _ in runtime.stream(ticket, asked, runtime.Answer(alone)):
             pass
 
     return run

@@ -26,6 +26,7 @@ from server.assistant.api.models import (
 )
 from server.assistant.app import agent, ask, completion, ledger_facts, runtime, service
 from server.assistant.domain import outcomes
+from server.assistant.domain.answer_set import AnswerSet
 from server.auth.context import set_current_auth
 from server.core import request_work
 from server.core.errors import AssistantUpstreamError
@@ -81,7 +82,7 @@ def test_an_answer_ends_with_its_completion_between_its_citations_and_done(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     turns = [Turn(calls=[(SEARCH, {"query": "freeze"})]), ABSTAIN]
-    answer, events = run_answer(monkeypatch, "hi", turns=turns, live=True)
+    answer, events = run_answer(monkeypatch, "hi", turns=turns, progress=True)
     kinds = [e if isinstance(e, str) else e["object"] for e in events]
     assert kinds[-3:] == ["loom.citations", "loom.done", "[DONE]"]
     done = _done(events)
@@ -119,7 +120,14 @@ def test_a_failed_check_ends_the_stream_without_a_completion(
     monkeypatch.setattr(runtime.citations, "unknown_names", unreadable)
     work = request_work.begin()
     ticket = runtime.Ticket(
-        "acme", "acme-handbook", "answer-token", 1, "viewer", work=work, reader_digest="reader"
+        "acme",
+        "acme-handbook",
+        "answer-token",
+        1,
+        "viewer",
+        AnswerSet("acme-handbook", ("acme-handbook",)),
+        work=work,
+        reader_digest="reader",
     )
     turns = ["Deploys freeze on Fridays."]
     answer, events = run_answer(monkeypatch, "hi", turns=turns, ticket=ticket)
@@ -274,6 +282,7 @@ def test_queue_time_counts_from_arrival_and_duration_from_the_start(
         "answer-token",
         1,
         "viewer",
+        AnswerSet("acme-handbook", ("acme-handbook",)),
         received=clock.t - 1.5,
         reader_digest="reader",
     )

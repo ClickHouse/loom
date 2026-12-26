@@ -1,8 +1,11 @@
 """The wire fields an op is retiring or changing, each with the op contract that does it
 and what to read instead.
 
-Each row is a call with literal arguments, so a check can read this module at a release
-tag with `ast` and never import an older build.
+A row is written a release before the change it announces: the gate on pinned contracts
+(`scripts/gates/stable_contract_changelog.py`) refuses a contract rise whose breaking
+fields have no row in the newest release. Each row is a call with literal arguments, so
+the gate reads this module at a release tag with `ast` and never imports an older build.
+The operations reference renders the rows (`scripts/codegen/docs_reference.py`).
 """
 
 from __future__ import annotations
@@ -19,7 +22,8 @@ Status = Literal["deprecated", "removed", "changed"]
 @dataclass(frozen=True)
 class Deprecation:
     op: str
-    # A top-level field of the op's input or output; '' for the whole op.
+    # A top-level field of the op's input or output; '' for the whole op. For a route, a
+    # whole side that comes or goes is named as the side, such as `event:<name>`.
     field: str
     side: Side
     status: Status
@@ -39,6 +43,15 @@ DEPRECATIONS: tuple[Deprecation, ...] = (
         "`extraction` holds the extraction report; `coverage` becomes the shared coverage block.",
     ),
     Deprecation(
+        "knowledge.get",
+        "items",
+        "output",
+        "changed",
+        2,
+        "Each item's extraction report is under `extraction`; an item's `coverage` goes, and "
+        "the answer's `coverage` describes the whole read.",
+    ),
+    Deprecation(
         "memory.search",
         "explain",
         "input",
@@ -54,6 +67,96 @@ DEPRECATIONS: tuple[Deprecation, ...] = (
         1,
         '`bodies: "excerpt"` keeps the excerpt tier; an unset `bodies` serves the write-time '
         "clip at every `top_k`.",
+    ),
+    # A bulk op's output row names the list whose entries carry `label_unchecked_reason`.
+    Deprecation(
+        "memory.set",
+        "labels",
+        "input",
+        "changed",
+        2,
+        "A write under the bot rules (an agent, registered bot, service account, minted or "
+        "workload token, or a trusted caller acting for a person through "
+        "`X-Loom-On-Behalf-Of`) that sends no `derived_from`, `derived_from_run` or `labels` "
+        "while its run recorded no read is refused 422 `derivation_required` once every live "
+        "replica records runs' reads; `labels: []` declares content from outside Loom.",
+    ),
+    Deprecation(
+        "memory.set",
+        "label_unchecked_reason",
+        "output",
+        "deprecated",
+        2,
+        "Once every live replica records runs' reads, `label_checked` is true on every stored "
+        "write: the write this field explains is refused 422 `derivation_required` instead.",
+    ),
+    Deprecation(
+        "working_memory.set",
+        "labels",
+        "input",
+        "changed",
+        2,
+        "A write under the bot rules (an agent, registered bot, service account, minted or "
+        "workload token, or a trusted caller acting for a person through "
+        "`X-Loom-On-Behalf-Of`) that sends no `derived_from_run` or `labels` while its run "
+        "recorded no read is refused 422 `derivation_required` once every live replica "
+        "records runs' reads; `labels: []` declares content from outside Loom.",
+    ),
+    Deprecation(
+        "working_memory.set",
+        "label_unchecked_reason",
+        "output",
+        "deprecated",
+        2,
+        "Once every live replica records runs' reads, `label_checked` is true on every stored "
+        "write: the write this field explains is refused 422 `derivation_required` instead.",
+    ),
+    Deprecation(
+        "memory.bulk_set",
+        "entries",
+        "input",
+        "changed",
+        2,
+        "An entry of a call under the bot rules (an agent, registered bot, service account, "
+        "minted or workload token, or a trusted caller acting for a person through "
+        "`X-Loom-On-Behalf-Of`) that sends no `derived_from`, `derived_from_run` or `labels` "
+        "while its run recorded no read is refused alone, with `conflict_verdict` "
+        "`derivation_required`, once every live replica records runs' reads; `labels: []` "
+        "declares content from outside Loom.",
+    ),
+    Deprecation(
+        "memory.bulk_set",
+        "written",
+        "output",
+        "changed",
+        2,
+        "Each entry drops `label_unchecked_reason`, and once every live replica records runs' "
+        "reads, `label_checked` is true on every stored one: an entry that would carry "
+        "`label_unchecked_reason` is refused with `conflict_verdict` `derivation_required` "
+        "instead.",
+    ),
+    Deprecation(
+        "knowledge.bulk_add",
+        "entries",
+        "input",
+        "changed",
+        2,
+        "An entry of a call under the bot rules (an agent, registered bot, service account, "
+        "minted or workload token, or a trusted caller acting for a person through "
+        "`X-Loom-On-Behalf-Of`) that sends no `derived_from`, `derived_from_run` or `labels` "
+        "while its run recorded no read is refused alone, as outcome `refused` with reason "
+        "`derivation_required`, once every live replica records runs' reads; `labels: []` "
+        "declares content from outside Loom.",
+    ),
+    Deprecation(
+        "knowledge.bulk_add",
+        "outcomes",
+        "output",
+        "changed",
+        2,
+        "Each outcome drops `label_unchecked_reason`, and once every live replica records "
+        "runs' reads, `label_checked` is true on every stored entry: an entry that would carry "
+        "`label_unchecked_reason` is `refused` with reason `derivation_required` instead.",
     ),
 )
 

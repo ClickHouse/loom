@@ -24,6 +24,7 @@ from server.knowledge.domain.sources import (
     GDRIVE_FORMATS,
     GDRIVE_FORMATS_MIGRATION,
     GDRIVE_MEDIA_KINDS,
+    GITHUB_BOARDS_MIGRATION,
     GITHUB_SOURCE_MIGRATION,
     KIND_OPTIONS_MIGRATION,
     LINEAR_APP_CREDENTIAL_MIGRATION,
@@ -63,6 +64,9 @@ def gate_of(
     gates = [0]
     if kind == "github":
         gates.append(GITHUB_SOURCE_MIGRATION)
+        if any(i.get("boards") for i in items):
+            # `board_rules` waits through its option's own gate, below.
+            gates.append(GITHUB_BOARDS_MIGRATION)
     if kind == "linear" and any(
         i.get("type") in ("team", "workspace") or "include" in i for i in items
     ):

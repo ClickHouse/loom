@@ -509,6 +509,18 @@ transcription of it to stop. While the source is paused or its environment tier 
 it, its open transcriptions wait (`source_busy`) and read and write nothing. A worker
 that does not see the word sends text alone, which every server takes.
 
+**Files in a bucket.** The `table` reader with `body_format: object` sends originals: each
+row names a file in an S3-compatible bucket by its key, media type, size and SHA-256
+([a manifest of bucket objects](../guides/document-worker-as-a-service.md#a-manifest-of-bucket-objects)).
+The worker alone holds the bucket's credential, in a file the profile names by its path;
+the server never contacts a bucket and never receives the credential, only the bytes the
+worker uploads under its claim. The worker reads an object only after a put answered
+`upload_required`, from a bucket and under a prefix the approved profile lists, and
+checks the bytes against the row's size and SHA-256 as they pass, so the server stores
+nothing of a file that is not the row's. A server whose claim names no `originals`, such
+as one a release behind, gets no original: the worker counts each object row
+`withheld_n1` and sends nothing of it.
+
 **Turns at once.** The worker runs `turn_concurrency` lanes (1 to 16, 1 by default),
 each one turn at a time, in one process that shares the client, the profiles and their
 readers. Each lane claims as a single worker does, and the turn lease a claim takes

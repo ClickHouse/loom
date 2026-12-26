@@ -20,6 +20,7 @@ from server.identity.api.models_namespace_catalog import (
     NamespaceRegisterOntologyInput,
 )
 from server.identity.app import namespace_ontology as onto
+from server.identity.app import ontology_lease
 from server.identity.domain.relations import Refusal, normalise
 from server.knowledge.app import facet_reads
 from server.knowledge.domain.derived_rules import DERIVED_RULES_MIGRATION
@@ -342,10 +343,32 @@ async def test_the_list_names_the_path_limit_and_keeps_a_rule_longer_than_it(
     assert entry.name == "affects" and len(entry.derived.path) == 2
 
 
-async def test_a_rule_this_build_cannot_read_lists_no_path(
+async def test_a_rule_this_build_cannot_read_lists_as_a_rule_with_no_path(
     table: Ontology, fleet: list[int]
 ) -> None:
+    """Fails when the rule lists as a plain relation, which a client then offers as a
+    step that the register refuses as `derived_of_derived`."""
     await _register(name="affects", derived=PATH)
     table.ch.inserted("namespace_ontology")[0]["derived_json"] = '{"path":[],"next":1}'
     [entry] = (await _list(origin="namespace")).entries
-    assert entry.name == "affects" and entry.derived is None
+    assert entry.name == "affects" and entry.derived is not None
+    assert (entry.derived.path, entry.derived.project) == ([], "")
+
+
+async def test_the_facets_a_rule_projects_are_read_before_the_vocabulary_claim(
+    table: Ontology, fleet: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the facet read runs under the scope's claim, which holds every other
+    register of the namespace behind it."""
+    claims = memory_claims(monkeypatch)
+    held: list[bool] = []
+
+    async def read(org: str, namespaces: list[str]) -> dict[str, Any]:
+        held.append(ontology_lease.lease_name(org, namespaces[0]) in claims.held)
+        return {"team": object()}
+
+    monkeypatch.setattr(facet_reads, "declared", read)
+    await _register(name="affects", derived=PATH)
+    # A rule that projects nothing reads no facet.
+    await _register(name="reaches", derived=PATH | {"project": ""})
+    assert held == [False] and len(table.final()) == 2

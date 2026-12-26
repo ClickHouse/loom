@@ -1,7 +1,7 @@
 // A namespace's declared structure: typed-record schemas and their records, the profile
 // schema, the graph's ontology and the category registry.
 import { post } from "../api";
-import type { Coverage, Identity, RequestOpts } from "../api";
+import type { Coverage, Identity, ReadCoverage, RequestOpts } from "../api";
 import { docsText } from "../lib/docsText";
 import { ApiError } from "../lib/errors";
 import { requireApplied } from "../lib/notApplied";
@@ -86,12 +86,13 @@ export const RECORD_LIMIT = 100;
 
 /** The records of a schema: the active ones, or with a time the records of then.
  *  `known_as_of` is a record time and `as_of` a world time; an answer for a time carries
- *  `coverage`, and one without it is not an answer for the time asked. */
+ *  the past-time `coverage`, and one without it is not an answer for the time asked
+ *  (`pastCoverage`). Every answer carries a block. */
 export async function queryRecords(
   id: Scope,
   schemaName: string,
   opts: RequestOpts & { known_as_of?: string | null; as_of?: string | null } = {},
-): Promise<{ rows: TypedRecord[]; truncated: boolean; coverage?: Coverage | null }> {
+): Promise<{ rows: TypedRecord[]; truncated: boolean; coverage?: Coverage | ReadCoverage | null }> {
   return post(
     "/v1/memory.record.query",
     {
@@ -859,16 +860,30 @@ export async function listDerivedRules(id: Scope, opts: RequestOpts = {}): Promi
 }
 
 /** POST /v1/namespace.register_ontology with `derived`: stores the rule `name`, accepted
- *  unless `status` says otherwise. A server that ignored `derived` throws NotAppliedError. */
+ *  unless `status` says otherwise. An edit sends the listed rule's `sha256` as
+ *  `if_match_sha256`, so a rule changed since it was read is refused with 409
+ *  (`termMoved`), and a busy answer is sent once more as a term's save is
+ *  (`sentTwiceIfBusy`). A server that ignored `derived` throws NotAppliedError. */
 export async function registerDerivedRule(
   id: Scope,
   name: string,
   rule: DerivedRule,
-  term: { description: string; status: OntologyStatus } = { description: "", status: "accepted" },
+  term: { description: string; status: OntologyStatus; sha256?: string } = { description: "", status: "accepted" },
 ): Promise<{ registered: boolean; entry?: OntologyEntry | null; ignored_args?: string[] }> {
-  const answer = await post<{ registered: boolean; entry?: OntologyEntry | null; ignored_args?: string[] }>(
-    "/v1/namespace.register_ontology",
-    { ...scope(id), kind: "relation_verb", name, cardinality: "", ...term, derived: rule },
+  const { sha256, ...fields } = term;
+  const answer = await sentTwiceIfBusy(() =>
+    post<{ registered: boolean; entry?: OntologyEntry | null; ignored_args?: string[] }>(
+      "/v1/namespace.register_ontology",
+      {
+        ...scope(id),
+        kind: "relation_verb",
+        name,
+        cardinality: "",
+        ...fields,
+        derived: rule,
+        ...(sha256 ? { if_match_sha256: sha256 } : {}),
+      },
+    ),
   );
   return requireApplied("namespace.register_ontology", answer, ["derived"]);
 }

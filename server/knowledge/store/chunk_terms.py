@@ -37,7 +37,6 @@ from server.core.ch import (
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.vectors.index import pg_state
 from server.core.vectors.index.state import STATE_WRITE_SETTINGS, age_ms_sql, write_layered_sql
-from server.core.vectors.search_settings import vector_search_settings
 from server.knowledge.domain.bm25_prune import Pruning
 from server.knowledge.domain.chunk_terms import (
     CHECKED_AT,
@@ -612,7 +611,7 @@ def _pruned_where(pruning: Pruning | None) -> tuple[list[str], dict[str, Any]]:
 
 
 async def ranked(
-    ch: lexical._Reader,
+    ch: lexical.Reader,
     params: dict[str, Any],
     *,
     tokens: int,
@@ -690,7 +689,7 @@ _IN_ORDER = {"optimize_read_in_order": 1}
 
 
 async def seed_scores(
-    ch: lexical._Reader,
+    ch: lexical.Reader,
     params: dict[str, Any],
     *,
     tokens: int,
@@ -732,7 +731,7 @@ async def seed_scores(
 
 
 async def horizons(
-    ch: lexical._Reader,
+    ch: lexical.Reader,
     params: dict[str, Any],
     *,
     terms: Sequence[tuple[str, int]],
@@ -763,7 +762,7 @@ async def horizons(
 
 
 async def keys(
-    ch: lexical._Reader, org: str, namespaces: Sequence[str], ids: Sequence[tuple[int, int]]
+    ch: lexical.Reader, org: str, namespaces: Sequence[str], ids: Sequence[tuple[int, int]]
 ) -> dict[tuple[int, int], tuple[str, str, int, int]]:
     """The key in loom.chunks of each `(version id, chunk)` of `ids` whose chunk row
     the namespaces hold: `(namespace, source_uri, chunk_idx, doc_version)`. A key read:
@@ -786,7 +785,7 @@ async def keys(
 
 
 async def group_nearest(
-    ch: lexical._Reader,
+    ch: lexical.Reader,
     where: list[str],
     params: dict[str, Any],
     *,
@@ -798,10 +797,10 @@ async def group_nearest(
     pruning: Pruning | None = None,
 ) -> list[dict[str, Any]]:
     """The `places` nearest chunks under `where` whose score has exactly `bits`, as
-    `lexical.tie_group` orders them: by distance alone, rows and not keys. The group's
-    ids come from the postings, by the ranking's own aggregate, over the candidates of
-    the ranking's `pruning`: the group scores at least the ranking's depth, so a
-    pruned ranking's candidates hold every chunk of it."""
+    `lexical.tie_group` orders them: by distance alone, rows and not keys, from their
+    copy rows. The group's ids come from the postings, by the ranking's own
+    aggregate, over the candidates of the ranking's `pruning`: the group scores at least
+    the ranking's depth, so a pruned ranking's candidates hold every chunk of it."""
     pruned, bound = _pruned_where(pruning)
     candidates = _candidates(shared_only=shared_only, include_hidden=include_hidden)
     tied = (
@@ -810,19 +809,12 @@ async def group_nearest(
         "GROUP BY version_id, chunk_idx "
         f"HAVING reinterpretAsUInt64({score_sql(tokens)}) = {{bits:UInt64}})"
     )
-    return await ch.query_all(
-        f"""
-        SELECT {lexical.KEY}, cosineDistance(embedding, {{q:Array(Float32)}}) AS distance
-        FROM loom.chunks
-        WHERE {" AND ".join([*where, tied])}
-        ORDER BY distance ASC
-        LIMIT {{places:UInt32}}
-        {vector_search_settings(limit=places, table="loom.chunks")}
-        """,
-        params=lexical._without(params, "top_k")
-        | bound
-        | {"bits": int(bits), "places": int(places)},
-        **lexical.text_index_settings(where),
+    return await lexical.nearest(
+        ch,
+        where,
+        [tied],
+        lexical._without(params, "top_k") | bound | {"bits": int(bits)},
+        places=places,
     )
 
 

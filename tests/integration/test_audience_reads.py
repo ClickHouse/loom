@@ -29,15 +29,15 @@ from tests.integration._audience_world import (
     without_request_id,
 )
 from tests.integration._eventually import wait_until
+from tests.integration._resources import auth_on_sync
 
 
 @pytest.fixture(scope="module", autouse=True)
 def _server_requires_a_bearer(control_plane_url: str) -> None:
-    r = httpx.get(f"{control_plane_url}/v1/me/service_accounts", timeout=10.0)
-    assert r.status_code == 401, (
-        f"a call without a bearer got {r.status_code}: run this file against a server "
-        "with LOOM_AUTH_REQUIRED=true"
-    )
+    """A server that admits a call without a bearer answers every caller alike, so the
+    file skips there (the numbered integration parts run with auth off)."""
+    if not auth_on_sync(control_plane_url):
+        pytest.skip("the server admits a call without a bearer: run with LOOM_AUTH_REQUIRED=true")
 
 
 @pytest.fixture
@@ -271,22 +271,24 @@ def test_the_answer_the_ledger_and_the_receipts_record_the_audience(
     wait_until(receipted, description=f"the receipts of {op} name its audience")
 
 
-def test_the_assistant_refuses_an_audience(world: World) -> None:
+def test_the_assistant_reads_only_what_its_audience_reads(world: World) -> None:
     answer = world.post(
         "assistant.ask",
-        {"namespace": world.k, "question": PHRASE},
+        {"namespace": world.k, "question": PHRASE, "namespaces": [world.s]},
         audience=f"group:{world.group}",
     )
     detail = answer.json().get("detail") or {}
     if detail.get("reason") == "not_configured":
         pytest.skip("the assistant is off on this server")
-    assert answer.status_code == 403, answer.text[:300]
-    assert detail["code"] == "AUTH_INSUFFICIENT"
-    assert detail["reason"] == "assistant_audience_unsupported"
-    assert detail.get("retryable") is not True
+    assert answer.status_code == 200, answer.text[:300]
+    body = answer.json()
+    # ana reads S and the group does not: S is left out and counted, never named.
+    assert body["namespaces_read"] == [world.k]
+    assert body["namespaces_unread_count"] == 1
+    assert body["audience"] == f"group:{world.group}"
 
 
 def test_the_capabilities_report_the_audience(world: World) -> None:
     caps = world.ok("ops.capabilities", {})
     assert caps["audience"] == "enforced"
-    assert caps["assistant_audience"] == "unsupported"
+    assert caps["assistant_audience"] == "enforced"

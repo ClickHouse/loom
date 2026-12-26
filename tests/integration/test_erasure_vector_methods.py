@@ -155,7 +155,7 @@ async def _cluster(org: str, namespace: str, written: Written) -> None:
     )
     cents = await ivf_routers.load_generation(org, namespace, model, "2:a1")
     assert cents is not None
-    await _vector_index.copy_until_ready(org, namespace, model=model, cents=cents)
+    await _vector_index.copy_counted(org, namespace, model=model)
     built = json.dumps({"method": vi.IVF})
     await index_state.write_build(
         DOCUMENT_INDEX, org, namespace, vi.READY, detail=built, actor=ACTOR
@@ -172,7 +172,7 @@ async def _scope(org: str) -> None:
         if method == vi.IVF:
             await _cluster(org, method, written)
             continue
-        await _vector_index.copy_until_ready(org, method, model=model)
+        await _vector_index.copy_counted(org, method, model=model)
         if method == vi.HNSW:
             state = await _vector_index.build_until_ready(org, method, model=model)
             assert state.detail["rows"] == DOCUMENTS, state.detail

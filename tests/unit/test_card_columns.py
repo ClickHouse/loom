@@ -35,6 +35,8 @@ STORED: dict[str, Any] = {
     "deletion_lag_action": "withhold",
     "owner_webhook": "a1b2c3d4e5f60718",
     "derived": True,
+    "mail": '{"attestations":{},"credential_ack":false,"mailboxes":["help@example.com"],'
+    '"shape":"email_thread"}',
 }
 
 

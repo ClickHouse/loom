@@ -240,10 +240,9 @@ class AfterPass:
     started: float
     # The orgs that take no work (`org_registry.work_refused`).
     refused: list[str] | None
-    # The builds in flight of every index, with those the pass's turns began, and those
-    # that hold no `build` row (`Plane.held_flights`): one object for every later build,
-    # read at the first call when the pass read none, having no namespace whose method
-    # is `hnsw`.
+    # The builds in flight of every index, with those the pass's turns began: one object
+    # for every later build, read at the first call when the pass read none, having no
+    # namespace whose method is `hnsw`.
     flights: PassFlights
 
 
@@ -271,13 +270,6 @@ class Plane:
     # what is left of the pass's budget. Their outcomes join the pass's, each named
     # `<method>.<outcome>`.
     after_pass: Callable[[AfterPass], Awaitable[dict[str, int]]] | None = None
-    # The org of each build in flight that holds no `build` row of its own (a document
-    # namespace's copy back-fill), one entry a build, read over the states of every index
-    # by its spec: every turn of the plane counts them, as every plane's counts the
-    # others' build rows.
-    held_flights: (
-        Callable[[Mapping[IndexSpec, Sequence[IndexState]]], Awaitable[list[str]]] | None
-    ) = None
 
 
 @dataclass
@@ -397,17 +389,11 @@ async def pass_flights(
     refused: list[str] | None,
 ) -> budget.Flights:
     """The builds in flight of the orgs that take work: those the build rows of every
-    index hold (`states`, the plane's, and `others`), and those that hold no build row
-    (`Plane.held_flights`)."""
+    index hold (`states`, the plane's, and `others`)."""
     every = {**others, plane.spec: states}
-    found = budget.flights(
+    return budget.flights(
         s for held in every.values() for s in held if org_registry.takes_work(s.org, refused)
     )
-    if plane.held_flights is not None:
-        for org in await plane.held_flights(every):
-            if org_registry.takes_work(org, refused):
-                found.take(org)
-    return found
 
 
 def _record_parts(d: dict[str, Any], parts: dict[str, Any], width: int) -> None:

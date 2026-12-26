@@ -1559,6 +1559,26 @@ async def test_retract_source_keeps_explicit_links(links: Store, contributing: N
     assert links.live_alias_reasons(owner) == {}
 
 
+async def test_retract_source_retracts_its_own_board_listings_rows_alone(
+    links: Store, contributing: None
+) -> None:
+    """A removal retracts the rows the source's board listings wrote on its items, never
+    the rows another source's listing of the board wrote there, whose name starts alike."""
+    owner = await _synced_and_declared(links, contributing)
+    item = ItemRef(ORG, NS, owner, 1, "docs")
+    for asserter in ("board:docs/acme/7", "board:docs-archive/acme/7"):
+        to = "kb://boards/acme/7.md"
+        await declare(
+            item, assertion(to, from_address=owner, asserter=asserter), asserters=asserter
+        )
+    await on_wave([stored(doc(owner, refs=["kb://docs/b.md"]))])
+    await retract_source(_source())
+    assert sorted(asserter for asserter, _, _ in links.live(owner)) == [
+        "board:docs-archive/acme/7",
+        "person:ada",
+    ]
+
+
 async def test_a_wave_racing_a_source_removal_leaves_no_live_row(
     links: Store, contributing: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:

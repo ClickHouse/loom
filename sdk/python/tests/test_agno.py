@@ -1,7 +1,11 @@
 """Agno MemoryManager reads, revises and clears its bound user's Loom memories."""
 
+import ast
+import inspect
 import json
 import os
+import textwrap
+from abc import ABC
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -10,6 +14,7 @@ from typing import Any
 
 import httpx
 import pytest
+from agno.db.base import BaseDb
 from agno.db.schemas.memory import UserMemory
 from agno.memory.manager import MemoryManager
 from loom import SyncAgent
@@ -191,14 +196,47 @@ def test_pagination_without_limit_is_refused_before_read(method):
         ("get_runs", {"deserialize": False}),
         ("delete_run", {"run_id": "run"}),
         ("delete_runs", {"run_ids": ["run"]}),
+        ("record_source_read", {}),
     ],
 )
-def test_inherited_run_operations_refuse_without_another_store(method, kwargs):
+def test_inherited_no_op_defaults_refuse_without_another_store(method, kwargs):
     agent = FakeAgent()
     db = LoomMemoryDb(agent, user_id="alice")
     with pytest.raises(NotImplementedError, match="user memories only"):
         getattr(db, method)(**kwargs)
     assert not agent.calls
+
+
+# BaseDb defaults that neither store nor drop anything: each inherited on purpose.
+_INHERITED_HELPERS = {
+    "close",
+    "from_dict",
+    "get_latest_configs",
+    "get_metrics_by_date",
+    "search_sessions",
+    "stop_metrics_refresh_on_read",
+    "sync_routine_declarations",
+    "to_dict",
+}
+
+
+def test_every_other_inherited_default_raises_not_implemented():
+    """A BaseDb default that quietly does nothing would hide a missing store, so a method a
+    newer Agno adds fails here until the adapter refuses it or it is reviewed."""
+    # The loop reads BaseDb's own methods, so a new base class's defaults would pass unseen.
+    assert BaseDb.__bases__ == (ABC,)
+    for name, member in vars(BaseDb).items():
+        func = getattr(member, "__func__", member)
+        if name.startswith("_") or name in vars(LoomMemoryDb) or not callable(func):
+            continue
+        if name in _INHERITED_HELPERS:
+            continue
+        body = ast.parse(textwrap.dedent(inspect.getsource(func))).body[0].body
+        statements = [
+            s for s in body if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant))
+        ]
+        assert statements and isinstance(statements[0], ast.Raise), name
+        assert "NotImplementedError" in ast.unparse(statements[0]), name
 
 
 @pytest.mark.parametrize("method", ["get_user_memories", "get_user_memory_stats"])

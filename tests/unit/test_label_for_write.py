@@ -10,7 +10,7 @@ import argparse
 import asyncio
 import itertools
 import shlex
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -35,7 +35,7 @@ from server.core.errors import (
     OverloadedError,
     ValidationError,
 )
-from server.core.label_scope import TargetGrants
+from server.core.label_scope import ItemRef, TargetGrants
 from server.core.principals import personal_name
 from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
 from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerPutInput
@@ -55,6 +55,7 @@ from server.memory.domain.run_reads import (
     RunReads,
 )
 from server.observability import run_context
+from server.operations.base import Role
 from server.settings import settings
 
 ORG = "acme"
@@ -134,7 +135,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     w = World()
     run_reads._families.clear()
 
-    async def label_reads(org: str, key: str, *, chain: bool = True) -> RunReads:
+    async def label_reads(
+        org: str, key: str, *, chain: bool = True, extra_keys: Sequence[str] = ()
+    ) -> RunReads:
         w.read_keys.append(key)
         if w.fail_records:
             raise run_reads.RunReadsUnavailable("down")
@@ -806,8 +809,8 @@ def _walked(
     async def begin_of(org: str, key: str) -> BeginRow | None:
         return world.begins.get(key) if org == ORG else None
 
-    async def read_level(org: str, keys: list[str], limit: int) -> list[dict[str, Any]]:
-        return [r for k in keys for r in levels.get(k, [])][:limit]
+    async def read_level(org: str, keys: list[str], limit: int, since: Any) -> list[dict[str, Any]]:
+        return [{"run_key": k, **r} for k in keys for r in levels.get(k, [])][:limit]
 
     monkeypatch.setattr(run_reads, "label_reads", LABEL_READS)
     monkeypatch.setattr(
@@ -1391,3 +1394,138 @@ async def test_a_bulk_entry_waiting_for_every_build_refuses_the_whole_call(world
     with pytest.raises(OverloadedError) as e:
         await labels.entry_label(_ctx(), labels.Declared(labels=("r1",)))
     assert e.value.extra["reason"] == "rollout_incomplete"
+
+
+_PLAN = "https://docs.example.com/plan"
+
+
+class _Record:
+    """A run record store that keeps each statement's keys and answers each key's rows."""
+
+    def __init__(self, begins: dict[str, BeginRow]) -> None:
+        self.begins = begins
+        self.rows: dict[str, list[dict[str, Any]]] = {}
+        self.statements: list[tuple[str, ...]] = []
+
+    async def begin_of(self, org: str, key: str) -> BeginRow | None:
+        self.statements.append((key,))
+        return self.begins.get(key)
+
+    async def read_level(
+        self, org: str, keys: Sequence[str], limit: int, since: Any
+    ) -> list[dict[str, Any]]:
+        self.statements.append(tuple(keys))
+        return [r for k in keys for r in self.rows.get(k, [])]
+
+    async def incomplete_of(
+        self, org: str, keys: Sequence[str], limit: int, since: Any
+    ) -> set[tuple[str, str]]:
+        self.statements.append(tuple(keys))
+        return set()
+
+    def read_item(self, key: str) -> None:
+        self.rows[key] = [
+            {
+                "run_key": key,
+                "kind": "item",
+                "namespace": MIRROR,
+                "incarnation": 0,
+                "audience": "",
+                "item": _PLAN,
+                "reader_person": "",
+                "delegator": "",
+                "last_at": naive_utc_now(),
+            }
+        ]
+
+
+@pytest.mark.parametrize(
+    ("p", "run", "item_keys", "statements"),
+    [
+        # The run's begin row, its chain's level with the session run beside it, then the
+        # token run's level (a bot's) or the markers' read (a person's).
+        pytest.param(BOT, "r1", ("run:s1", "wid:bot:sa:x"), 3, id="bot in its run"),
+        pytest.param(BOT, "", ("wid:bot:sa:x",), 1, id="bot in no run"),
+        pytest.param(PERSON, "r1", ("run:s1", "wid:tok:jti-p"), 3, id="person in its run"),
+        pytest.param(PERSON, "", (), 0, id="person in no run"),
+    ],
+)
+async def test_a_writes_item_reads_ride_the_statements_of_its_run_records(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    p: Any,
+    run: str,
+    item_keys: tuple[str, ...],
+    statements: int,
+) -> None:
+    """The MCP session's run joins the run's chain read, and the writer identity key the
+    token run's (a bot's) or the run's (a person's): a write sends as many statements
+    after an item read as before one, and the records it loads hold the item for
+    `item_evidence`. A person's write in no run of its own reads no record at all."""
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(run_context, "claimed_run", lambda: run)
+    monkeypatch.setattr(run_context, "current_session_run", lambda: "s1" if run else "")
+    world.person_writes.add("c")
+    store = _Record({"run:r1": BeginRow(p.family, naive_utc_now())})
+    monkeypatch.setattr(run_reads, "_reads", lambda: store)
+    loaded: list[RunReads] = []
+
+    def kept(read: Any) -> Any:
+        async def wrapped(org: str, key: str, **kw: Any) -> RunReads:
+            loaded.append(await read(org, key, **kw))
+            return loaded[-1]
+
+        return wrapped
+
+    # A person's read takes its markers after the levels: the last record of a key wins.
+    monkeypatch.setattr(run_reads, "marked_reads", kept(run_reads.marked_reads))
+    monkeypatch.setattr(run_reads, "label_reads", kept(LABEL_READS))
+    auth = AuthInfo(
+        p.subject, ORG, ("c",), (Role.WRITER,), token_id=p.token_id, is_service_account=p is BOT
+    )
+    ctx = labels.WriteContext(ORG, "c", STABLE, auth, p, "")
+    declared = labels.Declared(labels=())
+    await labels.label_for_write(ctx, declared)
+    before = list(store.statements)
+    for key in item_keys:
+        store.read_item(key)
+    store.statements.clear()
+    run_reads._families.clear()
+    loaded.clear()
+    await labels.label_for_write(ctx, declared)
+    assert len(store.statements) == len(before) == statements
+    read = {k for keys in store.statements for k in keys}
+    assert set(item_keys) <= read
+    by_key = {r.run_key: r for r in loaded}
+    evidence = await labels.item_evidence(
+        ctx, by_key.get("run:r1", labels._NO_READS), by_key.get("tok:jti-x::", labels._NO_READS)
+    )
+    assert sorted(e.key for e in evidence.entries) == sorted(item_keys)
+    assert all(e.item == ItemRef(MIRROR, _PLAN) for e in evidence.entries)
+
+
+def _read_row(key: str, namespace: str) -> dict[str, Any]:
+    return {
+        "run_key": key,
+        "kind": "read",
+        "namespace": namespace,
+        "incarnation": 0,
+        "audience": "",
+    }
+
+
+async def test_a_bots_run_that_read_nothing_is_labelled_from_its_token_run(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The MCP session's run, read beside the write's run, adds its reads to the run's
+    entries but does not make the run recorded: a bot's write in a begun run that read
+    nothing is labelled from its token run, which holds every read of the token, so what
+    it read outside the session is kept."""
+    monkeypatch.setattr(run_reads, "label_reads", LABEL_READS)
+    monkeypatch.setattr(run_context, "claimed_run", lambda: "r1")
+    monkeypatch.setattr(run_context, "current_session_run", lambda: "s1")
+    store = _Record({"run:r1": BeginRow(BOT.family, naive_utc_now())})
+    store.rows["run:s1"] = [_read_row("run:s1", "public")]
+    store.rows["tok:jti-x::"] = [_read_row("tok:jti-x::", n) for n in ("public", "secret")]
+    monkeypatch.setattr(run_reads, "_reads", lambda: store)
+    assert (await _label()).entries == ("public#0", "secret#0")
