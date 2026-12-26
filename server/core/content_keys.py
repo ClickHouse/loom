@@ -361,8 +361,8 @@ WHERE c.relkind = 'r'
 
 
 async def _with_left_out(conn: Any, tables: Sequence[SealedTable]) -> list[SealedTable]:
-    """`tables`, each hourly one followed by its partitions left detached or pending
-    (`SealedTable.hourly`)."""
+    """`tables`, each hourly one followed by its partitions left out of it, detached or
+    with their detach pending (`SealedTable.hourly`)."""
     out: list[SealedTable] = []
     for t in tables:
         out.append(t)
@@ -375,7 +375,7 @@ async def _with_left_out(conn: Any, tables: Sequence[SealedTable]) -> list[Seale
 
 async def seal_at_boot(tables: Sequence[SealedTable]) -> int:
     """Under the Postgres authority, seal the rows of `tables` stored plain unless an
-    earlier boot did, and those of their hourly partitions left detached; the rows
+    earlier boot did, and those of the partitions left out of an hourly one; the rows
     sealed."""
     if not pg.enabled():
         return 0

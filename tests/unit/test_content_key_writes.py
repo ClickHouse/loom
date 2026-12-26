@@ -173,8 +173,8 @@ async def test_a_shared_heads_commit_stores_its_row_sealed(monkeypatch: pytest.M
 
 class _SealSession:
     """The boot seal's session: no mark yet, its lock free, one plain row in each table that
-    holds memory rows, a journal partition left detached among them, and none in the other
-    tables whose writers seal."""
+    holds memory rows, a journal partition left out of the journal among them, and none in
+    the other tables whose writers seal."""
 
     def __init__(self) -> None:
         self.sent: list[tuple[str, tuple[Any, ...]]] = []
@@ -213,8 +213,10 @@ async def _no_transaction() -> AsyncIterator[None]:
     yield None
 
 
-# A journal partition left detached, which the boot seals right after the journal.
-_LEFT_OUT = dataclasses.replace(sealed_memory.JOURNAL, table="memory_journal_2026010203")
+# A journal partition left out of the journal, which the boot seals right after it.
+_LEFT_OUT = dataclasses.replace(
+    sealed_memory.JOURNAL, table="memory_journal_2026010203", hourly=False
+)
 _MEMORY_TABLES = (
     sealed_memory.HEADS,
     sealed_memory.JOURNAL,
@@ -226,8 +228,9 @@ _MEMORY_TABLES = (
 async def test_the_boot_seal_seals_every_table_of_memory_rows_then_rewrites_them(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The heads, the journal's payload rows, those of a journal partition left detached,
-    and the shared heads; then one `VACUUM FULL` of every table it seals, then the mark."""
+    """The heads, the journal's payload rows, those of a journal partition left out of
+    the journal, and the shared heads; then one `VACUUM FULL` of every table it seals,
+    then the mark."""
     session = _SealSession()
 
     @contextlib.asynccontextmanager
@@ -563,7 +566,7 @@ async def test_a_clickhouse_only_boot_seals_nothing(monkeypatch: pytest.MonkeyPa
 
 class _BootSession:
     """A boot's session that answers `fetchval` from `answers` in turn and records every
-    statement. It finds no journal partition left detached."""
+    statement. It finds no journal partition left out of the journal."""
 
     def __init__(self, *answers: Any) -> None:
         self.answers = list(answers)

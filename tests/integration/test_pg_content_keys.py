@@ -1572,7 +1572,7 @@ async def test_the_boot_seals_the_plain_rows_once_and_rewrites_their_tables(
 
 
 @pytest.mark.parametrize("state", ["detached", "pending"])
-async def test_the_boot_seals_a_journal_partition_left_detached(
+async def test_the_boot_seals_a_journal_partition_left_out(
     plain: Any, admin: Any, dsn: str, monkeypatch: pytest.MonkeyPatch, state: str
 ) -> None:
     """The partitions holding the journal's plain rows, detached or with their detach
