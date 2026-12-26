@@ -24517,10 +24517,12 @@ async def test_a_classed_value_reaches_no_reader_without_its_class_nor_the_reads
     lacks the class, named in the body or by the audience the token is bound to; or when
     it reaches the ledger rows, read receipts or search traces of those reads. The
     duplicate list and the source's held items list mask no title: each refuses the admin's
-    request for that person, and the admin's own duplicate list names both titles. The
-    controls: the namespace's admin reads the value, for itself and for a person whose
-    grant lists the class, and so does a viewer of another org whose source declares no
-    class for the same field."""
+    request for that person, and the admin's own duplicate list names both titles. A
+    trusted caller that holds no grant carries a fetch for a person whose grant lists the
+    class, on a server that trusts `gateway` (LOOM_TRUSTED_CALLERS): fails when the value
+    reaches that answer or its records. The controls: the namespace's admin reads the
+    value, for itself and for a person whose grant lists the class, and so does a viewer
+    of another org whose source declares no class for the same field."""
     from server.auth import field_access
     from server.auth.context import current_auth_var
     from server.auth.jwt import AuthInfo
@@ -24707,6 +24709,25 @@ async def test_a_classed_value_reaches_no_reader_without_its_class_nor_the_reads
             assert r.json()["detail"]["reason"] == "field_class_not_granted", (op, r.text[:300])
             assert value not in r.text.lower(), (op, r.text[:300])
             answers.append(r)
+
+    def carried_for_u2() -> httpx.Response | None:
+        """The fetch `gateway`, which holds no grant, carries for u2, whose grant lists
+        the class; None on a server that does not trust `gateway`."""
+        carrier = _mapped_token(org, "gateway", {ns: "viewer"})
+        for_u2 = {"Authorization": f"Bearer {carrier}", "X-Loom-On-Behalf-Of": "u2"}
+        with httpx.Client(base_url=base, timeout=30.0) as c:
+            if c.get("/v1/whoami", headers=for_u2).json().get("effective_subject") != "u2":
+                return None
+            return past_rate_limit_sync(
+                lambda: c.post("/v1/knowledge.get", headers=for_u2, json=get)
+            )
+
+    carried = carried_for_u2()
+    if carried is not None:
+        assert carried.status_code == 200, carried.text[:300]
+        assert value not in carried.text.lower(), carried.text[:300]
+        assert MASKED in carried.json()["content"], carried.text[:300]
+        answers.append(carried)
 
     ids = [r.headers["X-Request-Id"] for r in answers]
 
