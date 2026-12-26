@@ -142,6 +142,14 @@ can take precedence over a broader filename when the opening repeats the phrase
 and the file ranks first in text search. A question about two declarations can
 match one by name and the other by the words in its name.
 
+For a topic such as `read frame`, the host can suggest a Go package function
+such as `ReadFrame` or a TypeScript module function such as `readFrame`. The
+function name must match two distinct words in the topic. The host checks the
+indexed scope and spelling against the path and the first source line, which
+must show a simple signature and the opening brace. This check skips methods
+and runs only when the question names no symbols and the preview has no
+Python implementation files.
+
 A preview always leaves `path` unset and keeps the server order and trace.
 An empty tuple leaves the choice open. A suggestion can omit relevant files,
 especially for a question that spans modules. Use the full evidence for a
