@@ -1336,7 +1336,7 @@ async def delete_proposals(
         )
     if int((stored or {}).get("n") or 0):
         sql = f"DELETE FROM loom.decision_proposals WHERE {_PROPOSALS}{_SYNC}"
-        await client.execute(sql, params)
+        await mutate_org([org], sql, params, client=client)
 
 
 async def scrub_left(

@@ -130,9 +130,10 @@ async def main() -> None:
                 paired[label].append(timed[True] - timed[False])
         for label, diffs in paired.items():
             per_row = [d / BULK_ROWS * 1e6 for d in diffs]
+            median = statistics.median(per_row)
             print(
-                f"{label} {BULK_ROWS:,}-row COPY, on minus off: median {statistics.median(per_row):.3f} "
-                f"us a row (rounds {min(per_row):.3f} to {max(per_row):.3f}, {len(diffs)} rounds)"
+                f"{label} {BULK_ROWS:,}-row COPY, on minus off: median {median:.3f} us a row "
+                f"(rounds {min(per_row):.3f} to {max(per_row):.3f}, {len(diffs)} rounds)"
             )
         await unmarked.close()
         await marked.close()
