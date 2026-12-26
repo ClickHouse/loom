@@ -12,7 +12,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import uuid
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -23,6 +25,11 @@ from server.memory.api.models_ask import MemoryAskInput
 from server.memory.domain import precedents as pure
 from server.memory.domain.precedents import Evidence, Precedent
 from server.memory.store import ask_precedents as repo
+from tests.unit import clickhouse_local
+
+needs_clickhouse = pytest.mark.skipif(
+    clickhouse_local.CLICKHOUSE is None, reason="needs the clickhouse binary"
+)
 
 H1 = "a" * 64
 H2 = "b" * 64
@@ -307,6 +314,9 @@ def prec_env(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     env.hits = [_hit("m1", excerpt="favorite color: blue"), _hit("m2", excerpt="lives in Oslo")]
     env.hashes = {"m1": H1, "m2": H2}
     env.held: set[str] = set()  # the rows the stored read names probationary
+    # The classes the active typed records at a key store, and how often they were read.
+    env.records: dict[str, list[str]] = {}
+    env.record_reads = 0
     env.stored: dict[str, dict[str, Any]] = {}
     env.inserts: list[dict[str, Any]] = []
 
@@ -319,6 +329,13 @@ def prec_env(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     class _CH:
         async def query_all(self, sql: str, params: dict[str, Any] | None = None):
             keys = (params or {}).get("keys", [])
+            if "loom.memory_records" in sql:
+                env.record_reads += 1
+                return [
+                    {"evidence_key": k, "classes": list(classes)}
+                    for k, classes in env.records.items()
+                    if k in keys
+                ]
             return [
                 {
                     "namespace": "ns",
@@ -958,6 +975,168 @@ async def test_a_window_row_probation_holds_is_a_fast_miss(fast_env, settings_ov
     out = await _ask()
     assert fast_env.searches == 3 and out.source == "precedent"
     assert out.route_reason.startswith("precedent:unmoved")
+
+
+def _record_hit(key: str = "ticket/7") -> Any:
+    """A typed record's hit, as the record leg serves one its pool keeps."""
+    from tests.unit.test_memory_ask import _hit
+
+    hit = _hit(key, excerpt="ticket 7: refund approved")
+    hit.source, hit.source_class = "record", "asserted"
+    return hit
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stored", "fast"),
+    [
+        (["asserted"], True),
+        # A record that stores no class is read as `imported`, which probation keeps.
+        ([""], True),
+        (["imported"], True),
+        (["external"], False),
+        # The key names every record at it: one held record holds the key.
+        (["asserted", "external"], False),
+        # No active record at the key: its evidence cannot be classed.
+        (None, False),
+    ],
+)
+async def test_a_typed_record_s_stored_answer_is_served_before_retrieval_only_when_classed_and_kept(
+    fast_env, stored: list[str] | None, fast: bool
+) -> None:
+    """While probation is on, a stored answer whose window holds a typed record is served
+    before retrieval only when every active record at that key is read by a class
+    probation keeps: a record no attestation covers that names `external`, or a key no
+    record can be read at, sends the ask to retrieval, whose pool decides. Fails when the
+    answer is served without a read of its records' classes."""
+    fast_env.hits.append(_record_hit())
+    fast_env.records["ticket/7"] = ["asserted"]
+    first = await _ask()
+    assert first.source == "synthesized" and fast_env.searches == 1
+    assert "#record" in fast_env.inserts[0]["window_namespaces"]
+    if stored is None:
+        del fast_env.records["ticket/7"]
+    else:
+        fast_env.records["ticket/7"] = stored
+    second = await _ask()
+    assert fast_env.record_reads == 1, "one keyed read of the records' classes"
+    assert (fast_env.searches == 1) is fast
+    assert second.route_reason.startswith("precedent:unmoved") is fast
+
+
+@pytest.mark.asyncio
+async def test_a_record_s_class_is_read_only_under_the_hold_out_and_for_record_evidence(
+    fast_env, settings_override
+) -> None:
+    """The read of the records' classes is made only for a stored answer that holds a
+    typed record, and only while probation is on: an answer of memory rows alone, and an
+    ask with probation off, are served before retrieval with no such read."""
+    await _ask()
+    plain = await _ask()
+    assert plain.route_reason.startswith("precedent:unmoved") and fast_env.record_reads == 0
+    settings_override(memory_ask_exclude_unverified_external=False)
+    fast_env.hits.append(_record_hit())
+    fast_env.records["ticket/7"] = ["external"]
+    await _ask()
+    out = await _ask()
+    assert out.route_reason.startswith("precedent:unmoved") and fast_env.record_reads == 0
+
+
+def test_record_evidence_is_kept_only_when_every_key_is_classed_and_none_is_held() -> None:
+    prec = _fast_prec(
+        evidence=Evidence(
+            {("ns", "m1"): H1, ("#record", "ticket/7"): H2, ("#summary", "sess-9"): H1}
+        )
+    )
+    assert pure.record_evidence_keys(prec) == ["ticket/7"]
+    assert pure.record_evidence_keys(_fast_prec()) == []
+    assert pure.records_block(["ticket/7"], {"ticket/7": ["asserted", "", "mirrored"]}) == ""
+    held = pure.records_block(["ticket/7"], {"ticket/7": ["asserted", "external"]})
+    assert held == "record_held:ticket/7"
+    assert pure.records_block(["ticket/7"], {"other": ["asserted"]}) == "record_unclassed:ticket/7"
+
+
+def test_record_classes_reads_the_active_records_at_the_keys_under_the_request_s_scope() -> None:
+    """One statement over the active records at the evidence keys, each keyed as its hit
+    is: by its memory key, or `record:<schema>:<id>` for a record that names none."""
+    rid = "00000000-0000-4000-8000-000000000001"
+    lone = f"record:ticket:{rid}"
+    ch = _StubCH(
+        rows=[
+            {"evidence_key": "ticket/7", "classes": ["asserted", "external"]},
+            {"evidence_key": lone, "classes": [""]},
+            {"evidence_key": "unasked", "classes": ["asserted"]},
+        ]
+    )
+    got = asyncio.run(repo.record_classes("o", ["ns"], ["ticket/7", lone, "gone"], ch=ch))
+    assert got == {"ticket/7": ["asserted", "external"], lone: [""]}
+    sql, params = ch.queries[0]
+    assert "FROM loom.memory_records FINAL" in sql and "(namespace = {ls_t0:String})" in sql
+    assert "status = 'active'" in sql and "tombstoned_at IS NULL" in sql
+    # A record that names no key is read by its schema and id, a prefix of the sort key.
+    assert "schema_name IN {schemas:Array(String)} AND record_id IN {ids:Array(UUID)}" in sql
+    assert params == {
+        "org": "o",
+        "ls_t0": "ns",
+        "keys": ["", "gone", lone, "ticket/7"],
+        "schemas": ["ticket"],
+        "ids": [rid],
+    }
+    assert asyncio.run(repo.record_classes("o", ["ns"], [], ch=ch)) == {}
+    assert len(ch.queries) == 1
+
+
+@needs_clickhouse
+async def test_record_classes_answers_the_active_records_of_each_key_in_the_namespace(
+    tmp_path: Path,
+) -> None:
+    """Real SQL: a key answers the class of every active record at it, whatever its
+    schema; a record that names no key answers under `record:<schema>:<id>` and only
+    when its schema and id are asked; a superseded or tombstoned record and another
+    namespace's answer nothing."""
+    ch = clickhouse_local.KeptCH(tmp_path, clickhouse_local.ddl("memory_records"))
+
+    async def write(key: str, source_class: str, **over: Any) -> str:
+        rid = str(uuid.uuid4())
+        row = {
+            "record_id": rid,
+            "org": "o",
+            "namespace": "team",
+            "schema_id": str(uuid.uuid4()),
+            "schema_name": "ticket",
+            "memory_key": key,
+            "record_json": "{}",
+            "status": "active",
+            "created_at": "2026-06-01 12:00:00",
+            "source_class": source_class,
+            **over,
+        }
+        await ch.insert("loom.memory_records", [row])
+        return rid
+
+    await write("ticket/7", "asserted")
+    await write("ticket/7", "external", schema_name="note")
+    await write("ticket/7", "imported", namespace="other")
+    await write("ticket/8", "external", status="superseded")
+    await write("ticket/9", "external", tombstoned_at="2026-06-02 00:00:00")
+    lone = f"record:ticket:{await write('', '')}"
+    await write("", "external")  # another record with no key, whose id is not asked
+    noted = await write("", "imported", schema_name="note")
+    keys = ["ticket/7", "ticket/8", "ticket/9", lone, f"record:ticket:{uuid.uuid4()}"]
+    # Two records that name no key, each in its own schema; an id asked under a schema
+    # that does not hold it answers nothing.
+    keys += [f"record:note:{noted}", f"record:memo:{noted}"]
+    got = await repo.record_classes("o", ["team"], keys, ch=ch)
+    assert {key: sorted(named) for key, named in got.items()} == {
+        "ticket/7": ["asserted", "external"],
+        lone: [""],
+        f"record:note:{noted}": ["imported"],
+    }
+    # Keys alone: no record is read by id.
+    keyed = await repo.record_classes("o", ["team"], ["ticket/9", "ticket/7"], ch=ch)
+    assert {key: sorted(named) for key, named in keyed.items()} == {
+        "ticket/7": ["asserted", "external"]
+    }
 
 
 @pytest.mark.asyncio

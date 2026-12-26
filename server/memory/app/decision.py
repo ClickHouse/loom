@@ -164,6 +164,8 @@ async def _decision_records(
         rec["record_id"] = r.record_id
         # The writer's, read by `_row`, `_decision_rows` and `decisions_at_keys`.
         rec["_identity"] = r.identity
+        # The class the record stores, which `_decision_rows` reads with no writer's row.
+        rec["_source_class"] = r.source_class
         out[r.memory_key] = rec
     return out
 
@@ -182,9 +184,9 @@ async def _decision_rows(
     record with no head serves `memory_id` '', and its origin from its edges when the
     extractor wrote it. A record whose writer's row the read or label scope leaves out
     still takes its class from that row, so a copied record's text is fenced, and the
-    row's id is not served. One whose writer's row is gone names no class: the delete
-    retires the record (`tombstone_kind_records`), so only a retire that failed leaves
-    one."""
+    row's id is not served. One with no writer's row (a record written with none, or one
+    a failed retire left behind its deleted row) takes the class its own record stores,
+    read the same way: `imported` for a record that stores none."""
     from server.memory.app.decision_trust import apply_trust, trust_fields, unread_row_origins
     from server.memory.app.write import served_sha256
 
@@ -204,8 +206,9 @@ async def _decision_rows(
     rows: dict[str, DecisionRow] = {}
     for (key, rec), found in zip(recs.items(), addresses, strict=True):
         rows[key] = row = _row(key, rec, sims.get(key, 0.0), namespace=namespace, addresses=found)
-        if (writer := writers.get(key)) is not None:
-            row.source_class = copied_of(writer.source_class)
+        writer = writers.get(key)
+        stored = rec.get("_source_class", "") if writer is None else writer.source_class
+        row.source_class = copied_of(str(stored or ""))
         head = heads.get(key)
         if head is None:
             apply_trust(row, unread.get(headless[key]))
@@ -286,7 +289,8 @@ class AtKey(NamedTuple):
 async def decisions_at_keys(org: str, namespace: str, keys: Sequence[str]) -> dict[str, AtKey]:
     """The current decision at each of `keys` in the namespace (its active record) with the
     identity that wrote it, from one record read; a key with none has no entry. No writer
-    head and no trust field is read (`decisions_for_runs` reads both)."""
+    head and no trust field is read (`decisions_for_runs` reads both), and the row names
+    no class: `decision.pr_block`, which reads it, serves no row and fences no line."""
     records = await _decision_records(get_client(), org, namespace, sorted(set(keys)))
     return {
         key: AtKey(_row(key, rec, namespace=namespace), rec["_identity"])
@@ -300,10 +304,10 @@ async def decision_versions(
     """The decision record versions `refs` name as `(memory_key, record_id)` pairs, by
     record id as `refs` spell it: active or superseded, never tombstoned. Each is the
     version one answer wrote, which a later answer to the same question text supersedes
-    but leaves readable, and names the class of its writer's live row at the key when that
-    row was copied or stores no class Loom knows (`_writer_classes`). A plain read first;
-    the ids it missed are read once more with sequential consistency, for a version
-    written a moment ago on another replica."""
+    but leaves readable, and names the class of its writer's live row at the key, or with
+    no such row the class its own record stores, when that class is copied or none Loom
+    knows (`_writer_classes`). A plain read first; the ids it missed are read once more
+    with sequential consistency, for a version written a moment ago on another replica."""
     wanted = {(k, r) for k, r in refs if k and r}
     if not wanted:
         return {}
@@ -329,19 +333,21 @@ async def decision_versions(
 async def _writer_classes(
     org: str, namespace: str, found: Sequence[DecisionRecord]
 ) -> dict[str, str]:
-    """record id -> the class of its writer's live row at its key, for a row copied from
-    outside Loom (`copied_class`) or one that stores no class Loom knows (`fenced_class`),
-    in one read, whatever the caller's scopes: the class alone, of a version whose text
-    the read serves, as `_decision_rows` takes it."""
+    """record id -> the class of its writer's live row at its key, or of the version's
+    own record when the writer has no row there, for a class copied from outside Loom
+    (`copied_class`) or none Loom knows (`fenced_class`), in one read, whatever the
+    caller's scopes: the class alone, of a version whose text the read serves, as
+    `_decision_rows` takes it."""
     if not found:
         return {}
     idents = {v.record_id: (org, namespace, *v.identity, v.memory_key) for v in found}
     rows = await memory_rows_by_identity_keys(sorted(set(idents.values())))
-    return {
-        rid: cls
-        for rid, ident in idents.items()
-        if (row := rows.get(ident)) is not None and (cls := copied_of(row.source_class))
-    }
+    classes: dict[str, str] = {}
+    for v in found:
+        row = rows.get(idents[v.record_id])
+        if cls := copied_of(v.source_class if row is None else row.source_class):
+            classes[v.record_id] = cls
+    return classes
 
 
 # ------------------------------------------------------------------ tags

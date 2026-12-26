@@ -2,14 +2,17 @@
 
 One row per (org, namespace, precedent_key). `lookup` reads the newest
 version; `evidence_for` hashes a synthesis window against loom.memory;
+`record_classes` reads the classes of the typed records a window holds;
 `store` writes a fresh precedent; `touch` bumps the reuse counter as a new
 version. Every write is best-effort and off the request path.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Any
+from uuid import UUID
 
 from server.core import label_scope
 from server.core.datetimes import naive_utc_now
@@ -65,6 +68,73 @@ async def evidence_for(
             if hold_unattested and r.get("held"):
                 held.add(ident)
     return Evidence({i: h for i, h in out.items() if i not in held})
+
+
+def _schema_and_id(key: str) -> tuple[str, str] | None:
+    """The schema and the record id a hit key of the form `record:<schema>:<id>` names,
+    the id spelled as ClickHouse spells it; None for any other key."""
+    head, _, rest = key.partition(":")
+    schema, _, record_id = rest.rpartition(":")
+    if head != "record" or not schema:
+        return None
+    try:
+        return schema, str(UUID(record_id))
+    except ValueError:
+        return None
+
+
+async def record_classes(
+    org: str,
+    namespaces: Iterable[str],
+    keys: Iterable[str],
+    *,
+    ch: _CHClient | None = None,
+) -> dict[str, list[str]]:
+    """The classes the active typed records at `keys` store ('' for a record that stores
+    none), by key, among the records the request may read in `namespaces`: each
+    namespace's target under its label scope, as `evidence_for` reads a pair. A key is a
+    record's memory key, or `record:<schema>:<id>` for a record that names none, as the
+    record leg keys its hits. A key with no such record is absent. One statement, one row
+    a key."""
+    wanted = set(keys)
+    if not wanted:
+        return {}
+    ch = ch or _default_client()
+    lone = [named for key in wanted if (named := _schema_and_id(key))]
+    # A record that names no memory key stores '' there, and is found by its schema and
+    # id: with the namespace and that key, the whole of the table's sort key.
+    params: dict[str, Any] = {
+        "org": org,
+        "keys": sorted(wanted | ({""} if lone else set())),
+        "schemas": sorted({schema for schema, _ in lone}),
+        "ids": sorted({record_id for _, record_id in lone}),
+    }
+    names = await label_scope.where(
+        params, org=org, targets=sorted({target_of(ns) for ns in namespaces})
+    )
+    rows = await ch.query_all(
+        f"""
+        SELECT if(memory_key = '',
+                  concat('record:', toString(schema_name), ':', toString(record_id)),
+                  memory_key) AS evidence_key,
+               groupUniqArray(toString(source_class)) AS classes
+        FROM loom.memory_records FINAL
+        WHERE org = {{org:String}}
+          AND {names}
+          AND memory_key IN {{keys:Array(String)}}
+          AND (memory_key != ''
+               OR (schema_name IN {{schemas:Array(String)}} AND record_id IN {{ids:Array(UUID)}}))
+          AND status = 'active'
+          AND tombstoned_at IS NULL
+        GROUP BY evidence_key
+        """,
+        params=params,
+    )
+    return {
+        key: [str(named) for named in r.get("classes") or ()]
+        for r in rows
+        if (key := str(r.get("evidence_key") or "")) in wanted
+    }
 
 
 async def lookup(

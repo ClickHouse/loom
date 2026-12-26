@@ -4279,6 +4279,10 @@ class KnowledgeSourceDocument(BaseModel):
     source_uri: str
     # The document's title.
     title: str = ""
+    # The class the document's text is read by: `imported` for a mirrored source's
+    # document and for one that stores none, else the class the document stores. Over MCP
+    # the title of a copied one is fenced by it.
+    source_class: str = ""
     # The source's own revision stamp of the ingested copy.
     source_revision: str = ""
     # When the copy was ingested, ISO UTC.

@@ -32,7 +32,7 @@ from contextvars import ContextVar
 from typing import Any, Final, Literal, NamedTuple, TypeGuard, get_args
 
 from server.core.errors import ValidationError
-from server.core.ifc import copied_class
+from server.core.ifc import UNKNOWN, copied_class
 from server.memory.domain.delete_marks import AMEND_TRACE, trace_body
 
 SOURCE_CLASSES: Final[frozenset[str]] = frozenset(
@@ -63,6 +63,19 @@ def copied_of(*stored: str) -> str:
     was written in Loom, or there is none)."""
     copied = {copied_class(fenced_class(s)) for s in stored} - {""}
     return "imported" if "imported" in copied else "external" if copied else ""
+
+
+def names_copied(named: Any, *, unnamed: bool = False) -> bool:
+    """Whether a served item that names the class `named` is read as text copied from
+    outside Loom. No class, an empty one, `unknown` (`ifc.UNKNOWN`) or a value that is
+    not a string names none, and `unnamed` answers for it: False for a reader of an item
+    that names a class only for copied text (a memory hit, a stack entry, a decision
+    row), its text being Loom's own, and for the prompt fence whether the record that
+    holds the item is copied. Any other string is read as a read names it (`copied_of`),
+    so a class this build does not know is copied."""
+    if not isinstance(named, str) or not named or named == UNKNOWN:
+        return unnamed
+    return bool(copied_of(named))
 
 
 # The memory hits whose `source_class` names only the copied class of the text they

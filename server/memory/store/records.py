@@ -209,7 +209,7 @@ KIND_RECORD_HISTORY_PER_WRITER = 200
 # `AS rid`, never `AS record_id`: the alias would shadow the column.
 _ACTIVE_DECISION_RECORDS = f"""
 SELECT memory_key, toString(record_id) AS rid, record_json, valid_at, created_at,
-  identity_agent, user_id, session_id,
+  identity_agent, user_id, session_id, source_class,
   (memory_key, identity_agent, user_id, session_id) IN ({_PROPOSED_WRITERS}) AS proposed
 FROM loom.memory_records FINAL
 WHERE {_ACTIVE_SERVED}
@@ -222,7 +222,7 @@ WHERE {_ACTIVE_SERVED}
 # `AS rid`, never `AS record_id`: the alias would shadow the column.
 _DECISION_RECORD_VERSIONS = """
 SELECT toString(record_id) AS rid, memory_key, record_json, valid_at, created_at,
-  identity_agent, user_id, session_id
+  identity_agent, user_id, session_id, source_class
 FROM loom.memory_records FINAL
 WHERE org = {org:String}
   AND /*label*/
@@ -240,11 +240,11 @@ LIMIT 1000"""
 # one tuple, so a NULL among them is kept.
 _DECISION_HISTORY_VERSIONS = """
 SELECT rid, memory_key, v.1 AS record_json, v.2 AS valid_at, v.3 AS created_at,
-  v.4 AS identity_agent, v.5 AS user_id, v.6 AS session_id
+  v.4 AS identity_agent, v.5 AS user_id, v.6 AS session_id, v.9 AS source_class
 FROM (
   SELECT namespace, toString(record_id) AS rid, memory_key,
     argMax((record_json, valid_at, created_at, identity_agent, user_id, session_id, status,
-            tombstoned_at), version) AS v/*newest_label*/
+            tombstoned_at, source_class), version) AS v/*newest_label*/
   FROM loom.memory_record_versions
   WHERE org = {org:String}
     AND /*key*/
@@ -473,6 +473,9 @@ class DecisionRecord(NamedTuple):
     # When the decision took effect, as its writer stated it (a mined meeting decision:
     # when its outcome was said); None when no time was stated.
     valid_at: datetime | None = None
+    # The class the record stores, '' for none: what a decision whose writer's row is
+    # absent is read by.
+    source_class: str = ""
 
     @property
     def made_at(self) -> datetime:
@@ -958,6 +961,7 @@ async def active_decision_records(
             r["rid"],
             (str(r["identity_agent"]), str(r["user_id"]), str(r["session_id"])),
             r["valid_at"],
+            str(r.get("source_class") or ""),
         )
         for r in rows
     ]
@@ -1009,6 +1013,7 @@ async def decision_record_versions(
             given,
             (str(r["identity_agent"]), str(r["user_id"]), str(r["session_id"])),
             r["valid_at"],
+            str(r.get("source_class") or ""),
         )
         for r in rows
         if (given := pairs.get((r["memory_key"], r["rid"]))) is not None

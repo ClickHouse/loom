@@ -279,6 +279,7 @@ from server.knowledge.store.source_retirements import REMOVED, Retirement
 from server.memory.app import decision_lineage
 from server.memory.app.provenance import writer_actor
 from server.memory.app.read_receipts import records_receipts
+from server.memory.domain.provenance import fenced_class
 from server.observability import audit, degradations
 from server.observability.budget_shape import note_budget_shape
 from server.operations.base import Role
@@ -2779,7 +2780,8 @@ async def _fill_documents(
     """`output.documents` of `knowledge.source.inspect`: a mirrored source's titles the
     caller may read, with its permission evidence for an owner of a connected one, or the
     stored documents of a served source a read serves the caller (`_served_documents`),
-    with their item times and holds."""
+    with their item times and holds. Each names the class its title is read by: a served
+    document the class its row is read by (`fenced_class`), a mirrored one `imported`."""
     if src.access == domain.MIRRORED_ACCESS and details:
         titles = await source_titles.collect(
             plan, src.namespace, limit=200, source_id=src.source_id
@@ -2788,6 +2790,9 @@ async def _fill_documents(
             KnowledgeSourceDocument(
                 source_uri=title.source_uri,
                 title=title.title,
+                # A source's copy is text from outside Loom, and the title read carries
+                # no class.
+                source_class="imported",
                 source_revision=title.source_revision,
                 ingested_at=_iso(title.ingested_at),
             )
@@ -2811,6 +2816,7 @@ async def _fill_documents(
             KnowledgeSourceDocument(
                 source_uri=uri,
                 title=str(d.get("title") or ""),
+                source_class=fenced_class(str(d.get("source_class") or "")),
                 source_revision=str(d.get("source_revision") or ""),
                 ingested_at=_iso(d.get("ingested_at")),
                 # What an exclusion of the document stores as its upstream id.

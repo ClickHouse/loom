@@ -2138,7 +2138,10 @@ def test_statements_read_final_on_the_key_prefix(monkeypatch: pytest.MonkeyPatch
         assert st.params["tag"] == "source:d"
         assert st.params["actor"] == domain.SYNC_WORKER_ACTOR == "worker:knowledge-source-sync"
         assert "actor = {actor:String}" in st.sql
-    assert "LIMIT 200" in ch.statements("FROM loom.documents")[0].sql
+    listing = ch.statements("FROM loom.documents")[0].sql
+    assert "LIMIT 200" in listing
+    # Each document is read with the class it stores, which its inspection names.
+    assert "source_class" in listing
 
 
 def test_a_registry_write_is_a_full_row(monkeypatch: pytest.MonkeyPatch) -> None:

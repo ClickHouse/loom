@@ -29,7 +29,7 @@ from server.core.datetimes import to_naive_utc
 from server.core.diagnostics import private_work
 from server.core.errors import error_code
 from server.core.hashing import served_content_sha256
-from server.core.ifc import UNKNOWN, UNTRUSTED_CLASSES
+from server.core.ifc import UNKNOWN
 from server.core.naming import SENTINEL as _WM_SENTINEL
 from server.core.naming import named
 from server.core.read_envelope import (
@@ -145,7 +145,7 @@ from server.memory.domain.evidence_pack import (
 )
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
-from server.memory.domain.provenance import copied_of
+from server.memory.domain.provenance import copied_of, names_copied
 from server.memory.domain.quote_turns import turn_labels
 from server.memory.domain.read_receipts import MEMORY, Item
 from server.memory.domain.request_repo import current_request_repo, current_request_repos
@@ -2061,15 +2061,19 @@ def _record_tail(rec: dict[str, Any]) -> str:
 
 
 def _copied(item: Any) -> bool:
-    """Whether a search hit, a stack entry or a passage names a class of text copied from
-    outside Loom or read live (`UNTRUSTED_CLASSES`)."""
-    return getattr(item, "source_class", None) in UNTRUSTED_CLASSES
+    """Whether a search hit or a stack entry names a class of text copied from outside
+    Loom or read live (`provenance.names_copied`): each names a class only for copied
+    text, so one that names none is Loom's own, and one of a class this build does not
+    know is copied."""
+    return names_copied(getattr(item, "source_class", None))
 
 
 def _row_copied(row: Any) -> bool:
-    """Whether a stored memory row is read as text copied from outside Loom or read live:
-    it stores a class of `UNTRUSTED_CLASSES`, none, or one Loom does not know, as every
-    read of such a row names it (`provenance.copied_of`)."""
+    """Whether a stored memory row or a knowledge passage is read as text copied from
+    outside Loom or read live: it stores a class of `UNTRUSTED_CLASSES`, none, or one Loom
+    does not know, as every read of such a row names it (`provenance.copied_of`). A
+    passage names the class its document is read by whenever it carries a row's text, so
+    one that names none is read as copied too."""
     return bool(copied_of(str(getattr(row, "source_class", "") or "")))
 
 
@@ -2722,7 +2726,7 @@ def _knowledge_item(
         if said is not None
         else "",
         after=(unsure,) if unsure else (),
-        copied=_copied(h),
+        copied=_row_copied(h),
     )
 
 

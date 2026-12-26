@@ -1000,7 +1000,8 @@ async def kind_heads(
     served = await _served(org, namespace, args)
     rows = await pg.fetch(
         "SELECT r.memory_key, r.record_id::text AS rid, r.record_json, r.valid_at, "
-        f"r.created_at, r.identity_agent, r.user_id, r.session_id, {tagged} AS proposed "
+        "r.created_at, r.identity_agent, r.user_id, r.session_id, r.source_class, "
+        f"{tagged} AS proposed "
         "FROM loom.records r WHERE r.org = $1 AND r.namespace = $2 AND r.schema_name = $3 "
         f"AND r.memory_key = ANY($4::text[]){served}",
         *args,
@@ -1051,7 +1052,8 @@ async def heads_of_pairs(
     served = await _served(org, namespace, args)
     rows = await pg.fetch(
         "SELECT r.record_id::text AS rid, r.memory_key, r.record_json, r.valid_at, "
-        "r.created_at, r.identity_agent, r.user_id, r.session_id FROM loom.records r "
+        "r.created_at, r.identity_agent, r.user_id, r.session_id, r.source_class "
+        "FROM loom.records r "
         "WHERE r.org = $1 AND r.namespace = $2 AND r.schema_name = $3 "
         f"AND r.memory_key = ANY($4::text[]){served}",
         *args,

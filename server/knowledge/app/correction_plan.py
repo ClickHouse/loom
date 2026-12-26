@@ -53,6 +53,7 @@ from server.memory.domain.procedure_graph import (
     reset_evidence,
 )
 from server.memory.domain.proposal_review import pending_review
+from server.memory.domain.provenance import fenced_class
 from server.memory.domain.sensitivity import HIGH, detector_text, reads_high
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.observability.budget_shape import note_budget_shape
@@ -687,7 +688,8 @@ async def _existing(
     `revise` has moved when its row is no longer what the item was written against
     (`rules.holds_target`), as the accept's recheck judges it: a later version that
     holds the same content has not. A target that holds this plan's own write has not
-    moved (`own_write`)."""
+    moved (`own_write`). What the row holds names the class the row is read by
+    (`fenced_class`), so the transport fences a copied row's value, graph and steps."""
     from server.memory.app.handlers import (
         handle_memory_get_by_id,
         readable_by_id,
@@ -704,6 +706,7 @@ async def _existing(
         held: dict[str, Any] = dict(found.value)  # type: ignore[arg-type]
         served = {"graph": held.get("graph") or {}, "revision": int(held.get("revision") or 1)}
         served |= {"digest": serving, "steps": list(held["steps"])}
+        served["source_class"] = fenced_class(str(found.source_class or ""))
         return served, serving != target["graph_digest"] and not mine(found)
     if item["action"] == "add":
         key = MemoryGetInput(
@@ -724,6 +727,7 @@ async def _existing(
         return None, None
     at = (int(out.version or 0), out.content_sha256)
     current = {"value": out.value, "version": at[0], "content_sha256": at[1]}
+    current["source_class"] = fenced_class(str(out.source_class or ""))
     if at == (int(target["version"]), target["content_sha256"]):
         return current, False
     if item["value"] is None:

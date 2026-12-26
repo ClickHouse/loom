@@ -24030,6 +24030,7 @@ class CorrectionPlanExisting(TypedDict, total=False):
     version: NotRequired[int]
     version_text: NotRequired[str]
     content_sha256: NotRequired[str]
+    source_class: NotRequired[str]
     graph: NotRequired[Optional[dict[str, Any]]]
     revision: NotRequired[int]
     digest: NotRequired[str]
@@ -29692,6 +29693,7 @@ class KnowledgeSourceIdentities(TypedDict, total=False):
 class KnowledgeSourceDocument(TypedDict, total=False):
     source_uri: Required[str]
     title: NotRequired[str]
+    source_class: NotRequired[str]
     source_revision: NotRequired[str]
     ingested_at: NotRequired[str]
     document_id: NotRequired[str]

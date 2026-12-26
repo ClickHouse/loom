@@ -14,6 +14,7 @@ import pytest
 
 from server.core.errors import ValidationError
 from server.knowledge.api.models_corrections import (
+    CorrectionPlanExisting,
     CorrectionPlanItem,
     CorrectionPlanItemServed,
     CorrectionPlanTarget,
@@ -23,9 +24,11 @@ from server.knowledge.domain import citation_pointer
 from server.knowledge.domain import correction_plan as rules
 from server.knowledge.domain.citations import PASSAGE_AROUND, compared_text, locate_each, passage
 from server.knowledge.domain.corrections import MAX_REPORT_ID_CHARS, CorrectionRefused
+from server.memory.domain.prompt_fence import fence_untrusted
 from server.operations.registry import ALL_OPERATIONS
 
 MEMORY_ID = "11111111-1111-4111-8111-111111111111"
+NONCE = "0a1b2c3d"
 SHA = "a" * 64
 TOKEN = f"0:32:{'b' * 64}"
 
@@ -772,8 +775,10 @@ def test_an_item_resting_on_a_report_that_cannot_be_read_has_no_independent_revi
 
 def _served(**changed: Any) -> SimpleNamespace:
     """The row `_item` names as a read by id or by key answers it: found in `ns`,
-    served, a later version than the item's, holding the item's content."""
+    served, a later version than the item's, holding the item's content, written in
+    Loom."""
     read = {"found": True, "namespace": "ns", "version": 8, "value": "x", **_row()}
+    read["source_class"] = "asserted"
     return SimpleNamespace(**{**read, **changed})
 
 
@@ -814,7 +819,12 @@ def test_a_revise_target_that_holds_the_plans_own_write_has_not_moved(
     monkeypatch.setattr("server.memory.app.handlers.readable_by_id", readable)
     current, changed = asyncio.run(plans._existing(row, stored))
     assert changed is moved
-    assert current == {"value": value, "version": 8, "content_sha256": served_content_sha256(value)}
+    assert current == {
+        "value": value,
+        "version": 8,
+        "content_sha256": served_content_sha256(value),
+        "source_class": "asserted",
+    }
 
 
 @pytest.mark.parametrize(
@@ -855,12 +865,93 @@ def test_a_procedure_that_serves_the_items_graph_has_not_moved(
             session_id="-",
             memory_type=rules.PROCEDURE_TYPE,
             value=held,
+            source_class="asserted",
         )
 
     monkeypatch.setattr("server.memory.app.handlers.handle_memory_get", served)
     row = {"org": "o", "namespace": "ns", "correction_id": "c1"}
     _, changed = asyncio.run(plans._existing(row, stored))
     assert changed is not proposed
+
+
+def _existing_as_mcp(current: dict[str, Any] | None) -> dict[str, Any]:
+    """An item's `existing` as the MCP transport serves it: its wire model dumped inside
+    the plan's item, then fenced."""
+    dumped = CorrectionPlanExisting.model_validate(current).model_dump(mode="json")
+    answer = {"plan": {"items": [{"item": "price", "existing": dumped}]}}
+    served: dict[str, Any] = fence_untrusted(answer, NONCE)[0]["plan"]["items"][0]["existing"]
+    return served
+
+
+def _fenced(label: str, text: str) -> str:
+    return f"<<data {label} {NONCE}>>\n{text}\n<</data {NONCE}>>"
+
+
+# The class a target's row stores, the class `existing` names and whether its text is fenced.
+_EXISTING_CLASSES = [
+    ("imported", "imported", True),
+    ("", "imported", True),
+    ("mirrored", "imported", True),
+    ("asserted", "asserted", False),
+]
+
+
+@pytest.mark.parametrize(("stored", "named", "fenced"), _EXISTING_CLASSES)
+def test_a_revise_s_existing_row_names_its_class_so_its_value_is_fenced(
+    monkeypatch: pytest.MonkeyPatch, stored: str, named: str, fenced: bool
+) -> None:
+    """`existing` holds the value of the row a `revise` changes, which may be copied
+    text: it names the class that row is read by, `imported` for a row that stores none
+    or one Loom does not know, and the transport fences a copied row's value. Fails when
+    `existing` names no class and its value is served as Loom's own text."""
+    stored_item = _stored(_item("price"))
+
+    async def by_id(_: Any, **_named: Any) -> SimpleNamespace:
+        return _served(version=7, value="Call the desk.", source_class=stored)
+
+    monkeypatch.setattr("server.memory.app.handlers.handle_memory_get_by_id", by_id)
+    row = {"org": "o", "namespace": "ns", "correction_id": "c1"}
+    current, _ = asyncio.run(plans._existing(row, stored_item))
+    served = _existing_as_mcp(current)
+    assert served.get("source_class", "") == named
+    assert served["value"] == (_fenced("value", "Call the desk.") if fenced else "Call the desk.")
+    assert (served["version"], served["content_sha256"]) == (7, SHA)
+
+
+@pytest.mark.parametrize(("stored", "named", "fenced"), _EXISTING_CLASSES)
+def test_a_procedure_s_existing_graph_and_steps_are_fenced_by_its_row_s_class(
+    monkeypatch: pytest.MonkeyPatch, stored: str, named: str, fenced: bool
+) -> None:
+    """`existing` holds the graph and the steps a procedure serves now: it names the
+    class the procedure's row is read by, and the transport fences every string of a
+    copied one's graph and each of its steps, as a procedure's own answers are fenced.
+    Fails when `existing` names no class and they are served as Loom's own text."""
+    stored_item = _stored(_procedure("steps"))
+    held = {"graph": _graph("Ask", "Refund"), "steps": ["Ask", "Refund"], "revision": 2}
+
+    async def get(_: Any) -> SimpleNamespace:
+        return SimpleNamespace(
+            found=True,
+            agent="cli",
+            user_id="-",
+            session_id="-",
+            memory_type=rules.PROCEDURE_TYPE,
+            value=held,
+            source_class=stored,
+        )
+
+    monkeypatch.setattr("server.memory.app.handlers.handle_memory_get", get)
+    row = {"org": "o", "namespace": "ns", "correction_id": "c1"}
+    current, _ = asyncio.run(plans._existing(row, stored_item))
+    served = _existing_as_mcp(current)
+    assert served.get("source_class", "") == named
+    texts = [node["text"] for node in served["graph"]["nodes"]]
+    if fenced:
+        assert served["steps"] == [_fenced("steps", "Ask"), _fenced("steps", "Refund")]
+        assert texts == [_fenced("graph", "Ask"), _fenced("graph", "Refund")]
+    else:
+        assert (served["steps"], texts) == (["Ask", "Refund"], ["Ask", "Refund"])
+    assert (served["revision"], bool(served["digest"])) == (2, True)
 
 
 @pytest.mark.parametrize(("version", "redacted", "moved"), [(7, False, False), (8, True, True)])

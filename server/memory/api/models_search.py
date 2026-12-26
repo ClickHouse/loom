@@ -823,7 +823,8 @@ class _MemorySearchHit(
     _chunk_typed: bool = False
     # Private: for a hit whose text repeats other rows, whether one of them is an `external`
     # row no attestation covers (`SearchHit.repeats_unattested_external`), which probation
-    # reads in place of the hit's class and `verified`. None for every other hit.
+    # reads in place of the hit's class and `verified`; set on a hit served its source
+    # passage that probation holds (`_expand_source_bodies`). None for every other hit.
     _repeats_unattested_external: bool | None = None
     # Digest recorded by the leg that retrieved this body and digest confirmed by the head.
     _row_content_sha256: str = ""
