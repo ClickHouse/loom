@@ -211,6 +211,10 @@ is JSON on stdin.
   on. It also drops a line the server refuses for good (a 403 or 404 included)
   and a line past 24 hours less two minutes. A line whose cited run the server does
   not know (422 `derivation_unknown`) is posted once more without the citation.
+  Each post may take 15 seconds, or `LOOM_HOOK_TIMEOUT_MS` when that is longer,
+  within the replay's one minute. A line waits for the token that sent it: when a
+  renewed token has another `jti`, the line expires unsent. A server URL that
+  holds a user or password has no spool.
   No hook waits for any of it, and no bound above changes.
   `loom doctor --client` shows what waits and what was dropped.
 - **Conversation turns land in transcript order.** The server stamps a turn

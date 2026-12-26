@@ -620,8 +620,9 @@ the server refuses for good is dropped, as is one of a session that went off the
 record meanwhile, whatever the answer. A write whose cited run the server does not know is sent once
 more without the citation. A usage write waits while `LOOM_USAGE` is off. A write
 waits for the token that sent it: when a renewed token has another `jti`, the
-write expires unsent. Each post of the replay may take 15 seconds, or
-`LOOM_HOOK_TIMEOUT_MS` when that is longer. No hook waits for the spool and no
+write expires unsent. A server URL that holds a user or password has no spool.
+Each post of the replay may take 15 seconds, or `LOOM_HOOK_TIMEOUT_MS` when that
+is longer, within the replay's one minute. No hook waits for the spool and no
 bound above changes.
 `loom doctor --client` shows what waits and what was dropped
 (`client:write-spool`).

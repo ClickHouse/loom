@@ -394,7 +394,8 @@ export function appendWrite(line, { tmp = os.tmpdir(), now = Date.now(), bearer 
       body: line.body,
     });
     if (bearer && raw.includes(bearer)) return false;
-    if (/^\w+:\/\/[^/]*@/.test(line.srv)) return false; // a user or password in the server's URL
+    const { username, password } = new URL(line.srv);
+    if (username || password) return false;
     if (Buffer.byteLength(raw) + 2 > MAX_BYTES) {
       countLost(line.srv, line.tid, { tmp, now });
       return false;
@@ -620,7 +621,8 @@ export async function replayWrites({
         const bound = requestTimeoutMs();
         // Last, so that the time the reads above took counts.
         // The wall clock can be set back during a pass; the monotonic one can stop in a sleep.
-        const left = deadlineMs - Math.max(Date.now() - started, performance.now() - ticks);
+        // Whole, since AbortSignal.timeout throws on a fraction.
+        const left = Math.floor(deadlineMs - Math.max(Date.now() - started, performance.now() - ticks));
         return left > 0 ? send(op, body, { headers, token, timeoutMs: Math.min(bound, left) }) : held;
       };
       let res;

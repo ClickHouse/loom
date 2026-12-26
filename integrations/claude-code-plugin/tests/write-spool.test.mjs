@@ -911,6 +911,25 @@ test("the bound of a replayed post is the request bound, or what is left of the 
     { LOOM_HOOK_TIMEOUT_MS: "1234" },
   ));
 
+test("what is left of the deadline is a whole number, which a request's timer needs", (t) =>
+  inTmp(
+    async ({ tmp }) => {
+      let ticks = 0;
+      t.mock.method(performance, "now", () => (ticks += 1000.25));
+      const now = Date.now();
+      t.mock.method(Date, "now", () => now);
+      appendWrite(write({ ts_ms: now }), { tmp, now });
+      const s = server();
+      await replayWrites({ tmp, now, post: s.post, deadlineMs: 5000, isOff: () => false });
+      t.mock.restoreAll();
+      assert.deepEqual(
+        s.calls.map((c) => c.timeoutMs),
+        [3999],
+      );
+    },
+    { LOOM_HOOK_TIMEOUT_MS: "60000" },
+  ));
+
 test("replay leaves a line whose op the caller does not allow, and goes on with the rest", () =>
   inTmp(async ({ tmp }) => {
     const now = Date.now();
@@ -1113,7 +1132,9 @@ test("a replayed line whose cited run the server does not know goes once more wi
 
 test("a write to a server URL that holds a password never reaches the disk", () =>
   inTmp(({ tmp }) => {
-    assert.equal(appendWrite(write({ srv: "https://user:pw@loom.example" }), { tmp }), false);
+    for (const at of ["https://", "https:/", "https:///", "https:\\\\"]) {
+      assert.equal(appendWrite(write({ srv: `${at}user:pw@loom.example` }), { tmp }), false, at);
+    }
     assert.deepEqual(named(tmp, SPOOL_RE), []);
   }));
 
