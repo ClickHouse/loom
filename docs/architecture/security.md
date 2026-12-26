@@ -4272,20 +4272,30 @@ read. The assistant also checks each tool result against its own label (`_meta.i
 past that bound still never reaches the answer:
 
 - **A result holding an item the audience may not read is withheld whole.** The model
-  reads `{"withheld_for_audience": <n>}`, the number of items it held, and nothing of its
-  content, quotes, pages or calls to read on; a citation of one of its items is not
-  verified. The answer's coverage counts the items under `withheld.audience`, and its
-  summary sentence gives no count, as it gives none of what a read withheld for the
-  audience.
+  reads `{"withheld_for_audience": <n>}`, how many of its items the audience may not
+  read, and nothing of its content, quotes, pages or calls to read on; a citation of one
+  of its items is not verified, and a later search does not count it as an earlier one
+  it widens. The answer's coverage counts those items under `withheld.audience`, not the
+  readable items the result also held, and its summary sentence gives no count, as it
+  gives none of what a read withheld for the audience.
 - **Each item decides by its label, in a closed order.**
 
-  | Item label                                                        | `public` | `everyone` | a group or a person                         |
-  | ----------------------------------------------------------------- | -------- | ---------- | ------------------------------------------- |
-  | `public`                                                          | read     | read       | read                                        |
-  | `internal`                                                        | withheld | read       | read                                        |
-  | `group:<id>` or `user:<person>`, refined for the audience         | withheld | withheld   | read when it is the audience's own spelling |
-  | `members`, `restricted:<namespace>`                               | withheld | withheld   | read when the audience reads the namespace  |
-  | `labelled`, `item_access`, `personal`, `unknown`, any other label | withheld | withheld   | withheld                                    |
+  | Item label                                                        | `public` | `everyone` | a group or a person                                                         |
+  | ----------------------------------------------------------------- | -------- | ---------- | --------------------------------------------------------------------------- |
+  | `public`                                                          | read     | read       | read                                                                        |
+  | `internal`                                                        | withheld | read       | read                                                                        |
+  | `group:<id>` or `user:<person>`, refined for the audience         | withheld | withheld   | read when it is the audience's own spelling, unless refined from `labelled` |
+  | `members`, `restricted:<namespace>`                               | withheld | withheld   | read when the audience reads the namespace                                  |
+  | `labelled`, `item_access`, `personal`, `unknown`, any other label | withheld | withheld   | withheld                                                                    |
+
+  A label refined from `labelled` reads `labelled`, whichever audience it names: a read
+  names a derived shadow's row, or a row of a namespace whose settings carry a default
+  label, by the audience the gate read the namespace for
+  ([under an audience](#under-an-audience)), while `_meta.ifc` does not carry the label
+  set the row needs a reader to hold, so nothing here shows the audience holds it. The
+  read notes each namespace it refined so, and an item labelled the audience's target in
+  one of them, or naming no namespace while the read noted any, is withheld as
+  `labelled`.
 
   Whether the audience reads a namespace is looked up once per result for all its
   `members` and restricted items (`reach.audience_allows`). A lookup that fails ends the
@@ -4307,7 +4317,8 @@ past that bound still never reaches the answer:
 and each result withheld for its echo once as `no_echo`, and each withheld result is
 logged by op, count and audience kind: neither names a namespace, an item or a person.
 The check runs on the replica that streams the answer, so during a rolling upgrade an
-answer a replica of the previous build streams is not checked.
+answer a replica of the previous build streams is not checked
+([upgrades](../operations/upgrades.md#tool-results-checked-for-an-answers-audience)).
 
 The [chat app](chat-app.md#audiences-and-delivery) checks the other end: just before it
 posts an answer in a conversation's thread, it reads the conversation again past every

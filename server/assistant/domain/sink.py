@@ -5,17 +5,21 @@ answers content without echoing the destination it was read for.
 An item's audience label (`server.core.ifc`, the tool result's `_meta.ifc`) decides by a
 closed order. `public` reaches anyone and `internal` any member of the org. A label a read
 for the destination gives a namespace the destination reads (its target: `group:<id>` or
-`user:<person>` as the answer's token spells it) reaches it. `members` and
+`user:<person>` as the answer's token spells it) reaches it, but for a namespace the read
+refined from `labelled`, which reads `labelled` here. `members` and
 `restricted:<namespace>` reach a group or a person only when the destination reads the
 namespace, which the app layer asks. `personal`, `item_access`, `labelled` and `unknown`
-never reach a shared destination, nor does a label this build does not know. An item a
-content result serves with no label is admitted: the read was answered under the token's
-audience, as the echo shows. Pure (docs/architecture/security.md#sinks-for-shared-destinations).
+never reach a shared destination, nor does a label this build does not know: a labelled
+row's label set is not in `_meta.ifc`, so nothing here can show the destination reads it.
+An item a content result serves with no label is admitted: the read was answered under the
+token's audience, as the echo shows. Pure
+(docs/architecture/security.md#sinks-for-shared-destinations).
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -102,13 +106,16 @@ def check(
     *,
     content_op: bool,
     allowed: frozenset[str] = frozenset(),
+    labelled: AbstractSet[str] = frozenset(),
 ) -> SinkCheck:
     """What a tool result labelled `ifc` (None for no `_meta.ifc`) that echoed `echoed`
     holds that `destination` may not read. A content result whose echo is not the
     destination's was not read for it: every item is withheld, at least one. Otherwise
     each labelled item is decided by `label_admits`, and an item whose namespace decides
     is admitted when `allowed`, the namespaces of `pending` the destination reads, holds
-    it."""
+    it. An item labelled the destination's target in one of `labelled`, the namespaces
+    the read refined from `labelled`, reads `labelled`; one that names no namespace
+    reads so whenever the read refined any."""
     items = _items(ifc)
     if content_op and echoed != destination.echo:
         unlabelled = _count(ifc.get("unlabelled")) if isinstance(ifc, Mapping) else 0
@@ -116,6 +123,10 @@ def check(
     labels = []
     for item in items:
         label = str(item.get("audience_label") or "")
+        if label == destination.target and labelled:
+            namespace = str(item.get("namespace") or "")
+            if not namespace or namespace in labelled:
+                label = LABELLED
         admits = label_admits(label, destination)
         if admits is None:
             admits = str(item.get("namespace") or "") in allowed

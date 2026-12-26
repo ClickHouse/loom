@@ -35,6 +35,7 @@ Two design rules, both load-bearing:
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from itertools import product
 from typing import Any, Final, Literal, get_args
@@ -2334,8 +2335,8 @@ def record_assistant_sink_withheld(labels: Sequence[str]) -> None:
     if _assistant_sink_withheld is None:
         return
     try:
-        for label in set(labels):
-            _assistant_sink_withheld.add(labels.count(label), attributes={"label": label})
+        for label, n in Counter(labels).items():
+            _assistant_sink_withheld.add(n, attributes={"label": label})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

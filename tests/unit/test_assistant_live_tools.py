@@ -51,7 +51,14 @@ from server.memory.domain import prompt_fence
 from server.observability.event_args import request_work_columns
 from server.settings import settings
 from tests.fixtures.live.audience import ALONE, GROUP, real_reach
-from tests.unit._assistant_script import ReadAnswer, ScriptedModel, Turn, run_answer, tool_call
+from tests.unit._assistant_script import (
+    ReadAnswer,
+    ScriptedModel,
+    Turn,
+    run_answer,
+    tool_call,
+    unlabelled,
+)
 from tests.unit.clock_fake import ManualClock, idle_time
 from tests.unit.principals import acting_as, principal
 from tests.unit.test_assistant_authorization import HEADERS, NS, QUESTION, ROUTE
@@ -454,7 +461,7 @@ def test_a_cut_live_result_s_next_page_is_read_as_one_call_without_a_deadline(
             return live_reply(_PAGE)
         return live_reply(_cut(page), _ok(OPEN))
 
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     tool = tools.Tools("acme", HOME, "t", "r")
     first = _sent(tool, _calls(2))
     # The model sends the cut's next back as it came.
@@ -569,7 +576,7 @@ def test_the_calls_that_answered_rows_carry_their_cite_marker_in_the_receipt(
     async def request(self: tools.Tools, name: str, args: dict[str, Any]) -> dict[str, Any]:
         return live_reply(_ok(), _ok(status="rate_limited"))
 
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     receipt = _sent(tools.Tools("acme", HOME, "t", "r"), _calls(2)).receipt
     assert receipt is not None
     assert [c.get("cite") for c in receipt.result["calls"]] == [f"[live:{DIGEST[:12]}]", None]
@@ -812,7 +819,7 @@ def test_a_live_request_refused_for_load_may_be_sent_again(
         sent.append(args)
         return answers[len(sent) - 1]
 
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     tool = tools.Tools("acme", HOME, "t", "r")
     refused, again = _sent(tool, _calls(2)), _sent(tool, _calls(2))
     # Sent and counted again: a refusal for load is no completed request.
@@ -1111,7 +1118,7 @@ def test_a_chat_answer_sends_its_live_citation_as_json(
         return live_reply(_ok()) if name == LIVE else {"results": []}
 
     played = ScriptedModel([Turn(calls=[(LIVE, _calls(1))]), f"T-1 [live:{DIGEST[:12]}]."])
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     monkeypatch.setattr(models, "model_for", lambda *_: played)
     # Room for the closing turn, which the price model reserves whole before it is sent.
     monkeypatch.setattr(settings, "assistant_answer_ceiling_usd", 1.0)

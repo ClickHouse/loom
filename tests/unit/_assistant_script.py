@@ -11,7 +11,14 @@ import asyncio
 import contextlib
 import itertools
 import json
-from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Mapping,
+    Sequence,
+)
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any
@@ -25,8 +32,9 @@ from starlette.routing import Route
 from server.assistant.api.models import NO_OPTIONS, AskOptions, AssistantMessage
 from server.assistant.app import routes, runtime, tools
 from server.assistant.domain.answer_set import AnswerSet
-from server.auth import reach
+from server.auth import audience_label, reach
 from server.core.errors import LoomServerError
+from server.core.ifc import LABELLED
 from server.llm import agent as model
 from server.llm import agent_http
 from server.llm.billing import Usage
@@ -37,10 +45,25 @@ from tests.unit.clock_fake import ManualClock, idle_time
 @dataclass(frozen=True)
 class Labelled:
     """A tool's structured `result` with the label the MCP transport sends beside it, its
-    `_meta.ifc` (`server.core.ifc.result_label`)."""
+    `_meta.ifc` (`server.core.ifc.result_label`). `refined`: the namespaces whose
+    `labelled` label the read refined for the answer's audience, noted as such a read
+    notes them (`audience_label.watch_refined_labelled`)."""
 
     result: dict[str, Any]
     ifc: dict[str, Any]
+    refined: frozenset[str] = frozenset()
+
+
+def unlabelled(
+    request: Callable[..., Awaitable[tools.Reply]],
+) -> Callable[..., Awaitable[tools.LabelledReply]]:
+    """A stand-in for `tools.Tools._request` that answers what `request` replies with
+    no result label, as from a server that labels no result."""
+
+    async def answered(self: tools.Tools, *args: Any) -> tools.LabelledReply:
+        return await request(self, *args), None
+
+    return answered
 
 
 # What a tool call answers: its structured result, labelled or not, or the response the
@@ -135,6 +158,8 @@ def _mcp(answer: ToolAnswer, reads: ReadAnswer | None = None) -> Starlette:
         if isinstance(got, Response):
             return got
         if isinstance(got, Labelled):
+            refined = dict.fromkeys(got.refined, LABELLED)
+            audience_label._noted(refined, dict.fromkeys(got.refined, "refined"))
             result = {"content": [], "structuredContent": got.result, "_meta": {"ifc": got.ifc}}
         else:
             result = {"content": [], "structuredContent": got}

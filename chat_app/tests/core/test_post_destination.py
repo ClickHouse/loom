@@ -145,6 +145,41 @@ async def test_a_member_outside_the_group_who_joins_while_the_answer_is_written_
 
 
 @embedded
+async def test_the_check_before_the_post_reads_a_mapped_conversation_once(
+    store: Store,
+    mapped: MemoryPlatform,
+    make_runner: Callable[..., Runner],
+    monkeypatch: pytest.MonkeyPatch,
+    counted: Counter[str],
+) -> None:
+    """Its membership check takes the conversation's kind from the lookup just made, so
+    the post spends one conversation lookup and one read of the members."""
+    runner = make_runner(identity=OWNER, audience=MAPPED)
+    looked_up: list[ConversationRef] = []
+    members_read: list[ConversationRef] = []
+
+    async def counting() -> None:
+        conversation, members = mapped.conversation, mapped.members
+
+        async def counted_conversation(ref: ConversationRef) -> ConversationInfo:
+            looked_up.append(ref)
+            return await conversation(ref)
+
+        async def counted_members(ref: ConversationRef) -> list[str]:
+            members_read.append(ref)
+            return await members(ref)
+
+        monkeypatch.setattr(mapped, "conversation", counted_conversation)
+        monkeypatch.setattr(mapped, "members", counted_members)
+
+    changed_while_answering(monkeypatch, runner, counting)
+    done = await mention(store, mapped, runner)
+    assert (done.state, done.reason, done.delivery) == ("posted", "", "thread")
+    assert (looked_up, members_read) == ([REF], [REF])
+    assert counted["DESTINATION_CHANGED"] == 0
+
+
+@embedded
 async def test_a_guest_who_joins_a_public_conversation_while_the_answer_is_written_gets_none(
     store: Store,
     platform: MemoryPlatform,

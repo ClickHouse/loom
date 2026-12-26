@@ -365,7 +365,8 @@ the loop stops, drops its claim, so the next pass tries again.
 Just before an answer goes to a conversation's thread, after its echo was checked, the
 answering pass reads the conversation again past every cache: the conversation, its
 members and a mapped conversation's membership check, each kept in place of what was
-(`Runner._destination_holds`). The answer is posted in the thread only when the
+(`Runner._destination_holds`). The membership check takes the conversation's kind from
+that lookup instead of looking it up again. The answer is posted in the thread only when the
 conversation still takes its answers there and the audience Loom echoed covers the one
 it now resolves to (`audience.covers`): an answer read for `public` goes anywhere, one
 read for `everyone` to a conversation read under a group, and any other only where the
@@ -379,6 +380,13 @@ direct message. A direct conversation is not read again, and the answer goes to 
 resolved place, whatever its text names. Loom applies the same bound on its side: a tool
 result holding an item the answer's audience may not read never reaches its model
 ([sinks for shared destinations](security.md#sinks-for-shared-destinations)).
+
+Each answer posted in a thread pays for the check in platform calls: one conversation
+lookup and, where the conversation's rules read its members (`audience.reads_members`),
+one listing of them, paged for a large conversation, with a lookup of each member the
+directory does not hold. A public conversation read for its guests is listed on every
+answer. These calls spend the same platform budget as the turns' own lookups, and a call
+the platform refuses for its rate sends the answer to the asker as any failed read does.
 
 ## Order
 

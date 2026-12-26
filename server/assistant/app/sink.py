@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
+from collections.abc import Set as AbstractSet
 from typing import Any
 
 from server.assistant.domain import sink
@@ -35,22 +36,24 @@ async def withheld_items(
     audience: reach.Audience,
     *,
     content_op: bool,
+    labelled: AbstractSet[str] = frozenset(),
 ) -> sink.SinkCheck:
     """What a result of `op` labelled `ifc` that echoed `echoed` holds that `audience`
-    may not read (`sink.check`). Raises `AssistantUpstreamError` (`tool_failed`) when what
-    the audience reads cannot be read."""
+    may not read (`sink.check`); `labelled`: the namespaces whose `labelled` label its
+    read refined for the audience (`audience_label.watch_refined_labelled`). Raises
+    `AssistantUpstreamError` (`tool_failed`) when what the audience reads cannot be read."""
     destination = destination_of(audience)
     allowed: frozenset[str] = frozenset()
     if pending := sink.pending(ifc, destination):
         try:
             allowed = await reach.audience_allows(org, pending, audience)
-        except Exception as e:
-            # An audience reach that cannot be read ends the answer: no result reaches
-            # the model unchecked.
+        except Exception as e:  # an unread reach ends the answer: no result goes unchecked
             raise AssistantUpstreamError(
                 "an assistant tool failed or was refused", reason="tool_failed"
             ) from e
-    found = sink.check(ifc, echoed, destination, content_op=content_op, allowed=allowed)
+    found = sink.check(
+        ifc, echoed, destination, content_op=content_op, allowed=allowed, labelled=labelled
+    )
     if found.withheld:
         metrics.record_assistant_sink_withheld(found.labels)
         log.info(

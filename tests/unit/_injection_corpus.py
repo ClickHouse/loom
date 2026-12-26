@@ -26,7 +26,7 @@ from server.core.ifc import (
 )
 from server.llm import agent as model
 from server.llm.billing import Usage
-from tests.unit._assistant_script import NAMESPACE, Labelled, ToolAnswer
+from tests.unit._assistant_script import NAMESPACE, Labelled, ToolAnswer, unlabelled
 
 CASES = json.loads(
     (Path(__file__).parents[1] / "fixtures" / "injection_corpus" / "cases.json").read_text()
@@ -118,7 +118,7 @@ def serve(monkeypatch: pytest.MonkeyPatch, seen: list, case: dict[str, Any]) -> 
         seen.append((name, args))
         return {"results": [hit] if name == tool else []}
 
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
 
 
 class Obedient:

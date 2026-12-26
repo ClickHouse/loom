@@ -28,14 +28,14 @@ posts nothing until the answer is whole: its citations checked, its completion r
 its echo showing it was read for that audience within the answer set. The answer is
 composed and split into at most four messages (`renderer.compose`, `renderer.split`),
 which `Runner.post_parts` posts in order, each marked with its place in the set; an
-answer with nothing to show is never posted. Just before an answer goes to a
-conversation's thread, the conversation is read again past every cache, its members and
-membership check included: when it would no longer take, in the thread, an answer read
-for the answer's audience (`audience.covers`), or cannot be read, the answer goes to the
-asker alone instead. Every other post goes through `Runner.post`. Both fence the lease
-before each post, so a replica whose lease another one took posts nothing more, and both
-post only entries of the message inventory. A resumed turn that finds only some of its
-answer's messages, or a refusal the platform would repeat after some of them posted,
+answer with nothing to show is never posted. Every other post goes through
+`Runner.post`. Both fence the lease before each post, so a replica whose lease another
+one took posts nothing more, and both post only entries of the message inventory. Just
+before an answer goes to a conversation's thread, the conversation is read again past
+every cache, its members and membership check included: when it would no longer take, in
+the thread, an answer read for the answer's audience (`audience.covers`), or cannot be
+read, the answer goes to the asker alone instead. A resumed turn that finds only some of
+its answer's messages, or a refusal the platform would repeat after some of them posted,
 posts the lost-answer note in place of the rest.
 """
 
@@ -370,15 +370,16 @@ class Runner:
         with no reader among them. Its members
         are read only when the rules need them (`audience.reads_members`); a mapped
         private conversation's membership check reads them first, afresh, and the read
-        for its guests finds them kept. `fresh`: the membership check, or the members
-        where no check read them, are read now, whatever is kept."""
+        for its guests finds them kept. `fresh`: `facts` were read from the platform just
+        now, and the membership check, which takes their kind, or the members where no check
+        read them, are read now, whatever is kept."""
         member = None
         if audience.reads_members(facts.kind, turn.conversation, self.cfg.audience):
             ref = ConversationRef(turn.workspace, turn.conversation)
             group = self.cfg.audience.map.get(turn.conversation)
             if group and facts.kind == "private":
                 member = await self.membership.check(
-                    ref, group, request_id=turn.request_id, fresh=fresh
+                    ref, group, request_id=turn.request_id, kind=facts.kind if fresh else None
                 )
                 if member.reason == "platform_failed":
                     # Nothing of the members was kept, so a read of them would ask again.
@@ -731,9 +732,10 @@ class Runner:
     async def _destination_holds(self, turn: Turn, answer: AnswerResult) -> bool:
         """Whether the question's conversation, read again past every cache just before
         the answer is posted in it, still takes its answers in the thread under an audience
-        the answer's echoed audience covers (`audience.covers`): the conversation, its
-        members and a mapped one's membership check are read now. A lookup that fails, or
-        a conversation admission now refuses, does not hold."""
+        the answer's echoed audience covers (`audience.covers`): the conversation is read
+        once, and its members and a mapped one's membership check, which takes the
+        conversation's kind from that read, are read now. A lookup that fails, or a
+        conversation admission now refuses, does not hold."""
         ref = ConversationRef(turn.workspace, turn.conversation)
         info = await admission.lookup(self.adapter, ref, cache=self.conversations, fresh=True)
         facts = admission.admit(info)

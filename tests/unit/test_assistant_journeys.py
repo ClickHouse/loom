@@ -35,7 +35,7 @@ from server.llm import agent as models
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
-from tests.unit._assistant_script import ScriptedModel
+from tests.unit._assistant_script import ScriptedModel, unlabelled
 from tests.unit.delegation_tokens import BOT, delegation_token
 from tests.unit.test_assistant_answer_set_app import fleet as fleet  # the fixture
 from tests.unit.test_assistant_authorization import client as client  # the fixture
@@ -309,7 +309,7 @@ def test_a_public_answer_bot_cites_only_the_public_collection(
         hits = [{**hit, "namespace": PUBLIC_DOCS} for hit in (REFUNDS, SHIPPING)]
         return {"results": hits, "audience": "public"}
 
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     monkeypatch.setattr(models, "model_for", lambda *_: ScriptedModel([ANSWER]))
     monkeypatch.setattr(settings, "assistant_price_model", "claude-haiku-4-5")
 

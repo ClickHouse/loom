@@ -3,14 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import itertools
 import json
 import math
 import time
 from collections.abc import Coroutine, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
-from contextvars import ContextVar
 from dataclasses import KW_ONLY, dataclass, field
 from typing import Any, Final, Literal, NamedTuple
 
@@ -37,7 +35,7 @@ from server.assistant.domain.repeat import (
     widen_key,
 )
 from server.assistant.domain.searched import page_handle
-from server.auth import reach
+from server.auth import audience_label, reach
 from server.clients._http import new_client
 from server.core import request_work, shielded
 from server.core.errors import (
@@ -170,29 +168,6 @@ def withheld_result(withheld: int) -> dict[str, Any]:
     return {"withheld_for_audience": withheld}
 
 
-@dataclass
-class _Label:
-    """The label (`_meta.ifc`) of the tool result a request answered inside `_labelled`;
-    None for a result that carries none."""
-
-    ifc: dict[str, Any] | None = None
-
-
-_LABEL: ContextVar[_Label | None] = ContextVar("loom_assistant_result_label", default=None)
-
-
-@contextlib.contextmanager
-def _labelled() -> Iterator[_Label]:
-    """The label of the tool result `Tools._request` answers inside the block, kept apart
-    from the structured result the model reads."""
-    held = _Label()
-    token = _LABEL.set(held)
-    try:
-        yield held
-    finally:
-        _LABEL.reset(token)
-
-
 # What became of a call: it answered (`ok`), was refused in a way the model can correct
 # (`recoverable`), repeated an earlier call (`repeat`) or came after the answer began
 # wrapping up (`wrapped_up`). Only an answered call has a receipt.
@@ -264,6 +239,9 @@ class Refusal:
 
 # What a tool answers a request with: its structured result, or its refusal.
 Reply = dict[str, Any] | Refusal
+# A tool's reply with its result's label (`_meta.ifc`); None for a refusal or a result
+# that carries none, as from a server that labels no result.
+LabelledReply = tuple[Reply, dict[str, Any] | None]
 
 
 def _refused_under_audience(op: Operation) -> bool:
@@ -718,17 +696,17 @@ class Tools:
         live = record.op == LIVE_OP
 
         # The tool's cost and its waits on model providers are the answer's too.
-        async def requested() -> tuple[Reply, CostWatch, endpoint_posture.Quotes, _Label]:
+        async def requested() -> tuple[LabelledReply, CostWatch, endpoint_posture.Quotes, set[str]]:
             with (
                 watch_costs() as watch,
                 request_work.watch_provider_waits(),
                 endpoint_posture.watch_quotes() as quoted,
-                _labelled() as label,
+                audience_label.watch_refined_labelled() as labelled,
             ):
-                reply = await self._request(p.tool, {**record.arguments, **p.timing})
-            return reply, watch, quoted, label
+                answered = await self._request(p.tool, {**record.arguments, **p.timing})
+            return answered, watch, quoted, labelled
 
-        reply, watch, quoted, label = await _isolated(requested())
+        (reply, ifc), watch, quoted, labelled = await _isolated(requested())
         if watch.unknown:
             raise AssistantUpstreamError(
                 "an assistant tool used an unpriced model", reason="tool_failed"
@@ -757,7 +735,7 @@ class Tools:
                 self.seen[sent_key(record.op, record.arguments)] = Sent(record.call_id, p.search)
             p.ended = True
             return _refused(record, "recoverable", refusal)
-        withheld = await self._withheld(p.tool, reply, label.ifc)
+        withheld = await self._withheld(p.tool, reply, ifc, labelled)
         if withheld:
             # Nothing of it reaches the model: no content, quote, page or call to read on.
             result: dict[str, Any] = withheld_result(withheld)
@@ -782,10 +760,17 @@ class Tools:
         p.ended = True
         return record
 
-    async def _withheld(self, tool: str, reply: dict[str, Any], ifc: dict[str, Any] | None) -> int:
+    async def _withheld(
+        self,
+        tool: str,
+        reply: dict[str, Any],
+        ifc: dict[str, Any] | None,
+        labelled: AbstractSet[str],
+    ) -> int:
         """How many items of `tool`'s structured `reply`, labelled `ifc`, the answer's
-        destination may not read (`sink.withheld_items`); 0 for an answer to its asker
-        alone, which checks nothing."""
+        destination may not read (`sink.withheld_items`), `labelled` naming the namespaces
+        whose `labelled` label its read refined for the destination; 0 for an answer to its
+        asker alone, which checks nothing."""
         if not self.narrowed:
             return 0
         op = self.operations[tool]
@@ -796,6 +781,7 @@ class Tools:
             reply.get("audience"),
             self.destination,
             content_op=op.returns_content,
+            labelled=labelled,
         )
         return found.withheld
 
@@ -813,7 +799,11 @@ class Tools:
         """Leave out of a search's result the hits the earlier calls of its search returned
         when it is wider than all of them, with `widens`, the widest earlier call, and
         `already_returned`, how many it left out, then add its hits to its search's.
-        Commits run in call order, so calls sent together widen as calls sent one by one."""
+        Commits run in call order, so calls sent together widen as calls sent one by one. A
+        result withheld for the answer's audience holds no hits and widens nothing: the
+        model reads its count alone."""
+        if receipt.withheld:
+            return
         op = self.operations[self.name_of(record.op)]
         if (width_key := widen_key(op.name, record.arguments, _default_width(op))) is None:
             return
@@ -872,10 +862,11 @@ class Tools:
             },
         )
 
-    async def _request(self, name: str, arguments: dict[str, Any]) -> Reply:
-        """The tool's structured answer, or its refusal (`isError`). A failed request, a
-        JSON-RPC error, a malformed envelope and an answer over either size bound end the
-        answer: an oversized result never enters its context."""
+    async def _request(self, name: str, arguments: dict[str, Any]) -> LabelledReply:
+        """The tool's structured answer, or its refusal (`isError`), with the result's
+        label (`_meta.ifc`), which is no model text and is kept apart from what the model
+        reads. A failed request, a JSON-RPC error, a malformed envelope and an answer over
+        either size bound end the answer: an oversized result never enters its context."""
         async with self._client() as client:
             response = await client.post(
                 "/mcp?toolset=assistant",
@@ -898,14 +889,14 @@ class Tools:
                 # A whole live request refused for load is the model's to read.
                 body = error.get("data") if isinstance(error, dict) else None
                 if self.operations[name].name == LIVE_OP and load_refusal(body):
-                    return Refusal(body, "")
+                    return Refusal(body, ""), None
                 raise AssistantUpstreamError(
                     "an assistant tool failed or was refused", reason="tool_failed"
                 )
             result = envelope["result"]
             if result.get("isError"):
                 body = result.get("structuredContent")
-                return Refusal(body if isinstance(body, dict) else None, _text_of(result))
+                return Refusal(body if isinstance(body, dict) else None, _text_of(result)), None
             structured = result["structuredContent"]
             if not isinstance(structured, dict):
                 raise ValueError("not an object")
@@ -917,9 +908,7 @@ class Tools:
                     "a tool exceeded its response bound", reason="result_bound"
                 )
             # The result's own label is no model text, and the bound above leaves it out.
-            if (held := _LABEL.get()) is not None:
-                held.ifc = _result_label(result)
-            return structured
+            return structured, _result_label(result)
         except (ValueError, TypeError, KeyError, AttributeError) as e:
             raise AssistantUpstreamError(
                 "an assistant tool returned a malformed result", reason="tool_failed"

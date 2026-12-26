@@ -32,6 +32,7 @@ from server.observability.consumer import ASSISTANT_CONSUMER
 from server.observability.run_context import current_ledger_run
 from server.operations.base import Role
 from server.settings import settings
+from tests.unit._assistant_script import unlabelled
 
 ORG, NS = "acme", "acme-handbook"
 QUESTION = [{"role": "user", "content": "How many memories?"}]
@@ -143,7 +144,7 @@ def world(monkeypatch):
     monkeypatch.setattr(runtime.source_access, "has_active_mirrored_sources", mirrored)
     monkeypatch.setattr(runtime, "delegate", delegate)
     monkeypatch.setattr(runtime, "_running", {})
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     monkeypatch.setattr(answer_defaults, "stored", stored)
     return w
 
@@ -1285,7 +1286,7 @@ def test_an_answer_runs_under_the_callers_request_id(
         seen["tag"] = current_query_tag()
         return "interactive", "namespace"
 
-    monkeypatch.setattr(tools.Tools, "_request", tool)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(tool))
     monkeypatch.setattr(routes, "classify", classified)
     http, rows = client
     headers = {**HEADERS, "X-Request-Id": "abc-1"}

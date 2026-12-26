@@ -1,10 +1,11 @@
 """An answer that goes beyond its asker hands its model no tool result holding an item its
 destination may not read (`server.assistant.domain.sink`): the result is withheld whole,
-the model reads how many items it held, the answer's coverage counts them under
-`withheld.audience`, and a citation of a withheld item is not verified. A content result
-that does not echo the destination is withheld too, and one that echoes it with no label,
-as a server that labels no result answers, is read. An answer to its asker alone checks
-nothing."""
+the model reads how many of its items the destination may not read, the answer's coverage
+counts them under `withheld.audience`, and a citation of a withheld item is not verified.
+An item the read refined from `labelled` for the destination is withheld as `labelled`. A
+content result that does not echo the destination is withheld too, and one that echoes it
+with no label, as a server that labels no result answers, is read. A person audience is
+checked as the answer's token spells it. An answer to its asker alone checks nothing."""
 
 from __future__ import annotations
 
@@ -130,6 +131,33 @@ def test_an_item_whose_namespace_decides_reaches_a_group_only_where_it_reads() -
     )
 
 
+def test_an_item_the_read_refined_from_labelled_reads_labelled() -> None:
+    """The read names a labelled row by the audience the gate read its target for, not by
+    every namespace of the row's label, which `_meta.ifc` does not carry."""
+    group = DESTINATIONS[GROUP]
+    ifc = result_label(
+        [
+            _item(GROUP, "docs-a"),
+            _item(GROUP, "docs-b", ref="kb://b.md"),
+            _item(INTERNAL, "docs-a"),
+        ],
+        0,
+    )
+    assert sink.check(ifc, GROUP, group, content_op=True) == sink.ADMITTED
+    refined = sink.check(ifc, GROUP, group, content_op=True, labelled={"docs-a"})
+    assert refined == sink.SinkCheck(1, (LABELLED,))
+    # An item that names no namespace may be any of the read's.
+    unnamed = result_label([_item(GROUP, "")], 0)
+    assert sink.check(unnamed, GROUP, group, content_op=True, labelled={"docs-a"}).withheld == 1
+    assert sink.check(unnamed, GROUP, group, content_op=True) == sink.ADMITTED
+    # For everyone a refined label reads `internal`, the destination's own target.
+    everyone = DESTINATIONS["everyone"]
+    internal = result_label([_item(INTERNAL, "docs-a")], 0)
+    assert sink.check(internal, "everyone", everyone, content_op=True, labelled={"docs-a"}) == (
+        sink.SinkCheck(1, (LABELLED,))
+    )
+
+
 @pytest.mark.parametrize(
     ("label", "counted"),
     [
@@ -145,9 +173,12 @@ def test_a_withheld_label_is_counted_without_a_name(label: str, counted: str) ->
     assert sink.metric_label(label) == counted
 
 
-def _search(label: str | None, *, echo: str = GROUP) -> ToolAnswer:
+def _search(
+    label: str | None, *, echo: str = GROUP, refined: frozenset[str] = frozenset()
+) -> ToolAnswer:
     """Each document search answers the deploy hit, labelled `label` (no label for None)
-    and echoing `echo` ('' for none); any other read answers nothing, echoing `echo`."""
+    and echoing `echo` ('' for none), its read having refined `refined` from `labelled`;
+    any other read answers nothing, echoing `echo`."""
 
     def answer(name: str, _arguments: dict[str, Any]) -> dict[str, Any] | Labelled:
         result: dict[str, Any] = {
@@ -157,13 +188,16 @@ def _search(label: str | None, *, echo: str = GROUP) -> ToolAnswer:
             result["audience"] = echo
         if name != SEARCH or label is None:
             return result
-        return Labelled(result, result_label([_item(label, ref=HIT["source_uri"])], 0))
+        ifc = result_label([_item(label, ref=HIT["source_uri"])], 0)
+        return Labelled(result, ifc, refined)
 
     return answer
 
 
 def _answer(
-    monkeypatch: pytest.MonkeyPatch, tools_answer: ToolAnswer, audience: str = GROUP
+    monkeypatch: pytest.MonkeyPatch,
+    tools_answer: ToolAnswer,
+    audience: str | reach.Audience = GROUP,
 ) -> tuple[runtime.Answer, list[Any], ScriptedModel, list[tuple[str, ...]]]:
     """The answer to `QUESTION` going to `audience` ('' for the asker alone), its events,
     its model, and the labels of each result withheld for the audience."""
@@ -171,16 +205,15 @@ def _answer(
     monkeypatch.setattr(
         sink_app.metrics, "record_assistant_sink_withheld", lambda labels: counted.append(labels)
     )
+    to = reach.parse_audience(audience) if isinstance(audience, str) else audience
     scripted = ScriptedModel([Turn(ANSWER)])
     answer, events = run_answer(
         monkeypatch,
         QUESTION,
         agent_model=scripted,
         tools_answer=tools_answer,
-        answer_set=AnswerSet(NAMESPACE, (NAMESPACE,), audience=audience),
-        answer_reach=reach.Reach(org=ORG, audience=reach.parse_audience(audience))
-        if audience
-        else None,
+        answer_set=AnswerSet(NAMESPACE, (NAMESPACE,), audience=to.echo() or ""),
+        answer_reach=reach.Reach(org=ORG, audience=to) if to.kind != "self" else None,
     )
     return answer, events, scripted, counted
 
@@ -219,6 +252,38 @@ def test_a_result_holding_an_item_the_group_may_not_read_never_reaches_the_model
     assert _verified(answer) == [(CITED, False)]
     assert answer.support == "unsupported"
     assert "error" not in events[-1]
+
+
+def test_a_labelled_row_the_read_refined_for_the_group_never_reaches_the_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The search read a derived shadow of the namespace for the group and named its row
+    by the group: the sink holds it to the label set it cannot see, and withholds it."""
+    refined = frozenset({NAMESPACE})
+    answer, _, scripted, counted = _answer(monkeypatch, _search(GROUP, refined=refined))
+    assert all(r.withheld == 1 for r in _searches(answer))
+    assert HIT["content"] not in _read(scripted)
+    assert counted and all(labels == (LABELLED,) for labels in counted)
+    # The same label from a read that refined nothing from `labelled` is read.
+    read, _, scripted, counted = _answer(monkeypatch, _search(GROUP))
+    assert all(r.withheld == 0 for r in _searches(read))
+    assert HIT["content"] in _read(scripted) and counted == []
+
+
+def test_a_person_audience_is_checked_as_the_answer_token_spells_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Asked for a person by address, the answer's token names the login handle, which
+    each content result read under it echoes and labels by."""
+    addressed = reach.Audience("user", name="dana", sent="user:dana@example.com")
+    destination = runtime._destination(reach.Reach(org=ORG, audience=addressed))
+    assert destination.echo() == "user:dana" and destination.wire() == addressed.wire()
+    answer, _, scripted, counted = _answer(
+        monkeypatch, _search("user:dana", echo="user:dana"), audience=addressed
+    )
+    assert all(r.withheld == 0 for r in _searches(answer))
+    assert HIT["content"] in _read(scripted) and counted == []
+    assert _verified(answer) == [(CITED, True)]
 
 
 def test_the_same_result_to_the_asker_alone_is_read_unchecked(
