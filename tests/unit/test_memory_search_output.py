@@ -426,13 +426,114 @@ async def test_refilling_a_lost_match_does_not_need_a_scope_demotion(
 
 
 @pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("mode", ["always", "gated"])
+@pytest.mark.parametrize("size", [1, 2])
+async def test_a_lost_name_can_leave_a_warned_result_on_the_first_memory_page(
+    world: SimpleNamespace, mode: str, size: int
+) -> None:
+    key = "accounts/review"
+    _hold(world, **{"guide": (HERE,), key: (HERE,)})
+    guide, named = world.hits_by_ns["ns"]
+    world.hits_by_ns["ns"] = [
+        replace(
+            guide,
+            status="active",
+            distance=0.74,
+            rank_score=0.26,
+            content_excerpt="Review the invoice details.",
+        ),
+        replace(
+            named,
+            status="active",
+            content_sha256="a" * 64,
+            distance=0.88,
+            rank_score=0.12,
+            content_excerpt="Check the payments.",
+        ),
+    ]
+    world.heads[key] = {"version": 2, "content_sha256": "b" * 64}
+    out = await handler.handle_memory_search_op(
+        _asked(query=key, top_k=size, paging=True, floor_mode="drop", key_match_mode=mode)
+    )
+    assert _keys(out) == ["guide"]
+    assert out.results[0].below_threshold
+    assert not out.next_page
+
+
+def _stale_key(monkeypatch: pytest.MonkeyPatch, key: str) -> list[str]:
+    """Validate the first page against Postgres, where only this key changed."""
+    from server.memory.app.search import pg_validation
+
+    validate = pg_validation.validate
+    seen: list[str] = []
+
+    async def stale(org: str, namespace: str, hits: list[Any]) -> list[bool]:
+        return [h.memory_key == key for h in hits]
+
+    async def validate_page(ctx: Any) -> list[Any]:
+        seen.extend(h.memory_key for h in ctx.final_hits)
+        with monkeypatch.context() as patch:
+            patch.setattr(pg_validation.pg, "enabled", lambda: True)
+            return await validate(ctx)
+
+    monkeypatch.setattr(pg_validation, "stale_flags", stale)
+    monkeypatch.setattr(pg_validation, "validate", validate_page)
+    return seen
+
+
+@pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("explicit", [False, True])
+async def test_a_stale_name_leaves_room_for_a_result_the_unified_answer_can_serve(
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, explicit: bool
+) -> None:
+    from server.memory.app.loom_search.answer_first import precision_floor
+
+    monkeypatch.setattr(settings, "mcp_loom_search_precision_floor", 0.5 if explicit else -1.0)
+    floor = precision_floor()
+    key = "accounts/review"
+    _hold(world, **{"weak": (HERE,), "guide": (HERE,), key: (HERE,)})
+    weak, guide, named = world.hits_by_ns["ns"]
+    # The first substitute survives memory search but falls below the unified floor.
+    world.hits_by_ns["ns"] = [
+        replace(
+            weak,
+            status="active",
+            content_excerpt="Read the invoice details.",
+            distance=1.0 - (floor - 0.01),
+            rank_score=floor + 0.05,
+        ),
+        replace(
+            guide,
+            status="active",
+            content_excerpt="Review the vendor list.",
+            distance=1.0 - (floor + 0.01),
+            rank_score=floor + 0.03,
+        ),
+        replace(
+            named,
+            status="active",
+            content_excerpt="Check the payment terms.",
+            distance=0.48,
+            rank_score=0.3,
+        ),
+    ]
+    seen = _stale_key(monkeypatch, key)
+    plan = await search_plan(org="o", namespace="ns", query=key, top_k=1)
+    out = await handle_memory_search(fanout._memory_input(plan))
+    served = fanout._served_memory(plan, fanout._searched("memory", out))
+    payload = {"memory": served.section}
+    fanout.answer_first(payload, "ns", named=served.named, moved=served.moved)
+    assert seen == [key]
+    assert [h["memory_key"] for h in payload["memory"]["results"]] == ["guide"]
+    assert not out.next_page
+
+
+@pytest.mark.usefixtures("pages")
 @pytest.mark.parametrize("paging", [False, True])
 @pytest.mark.parametrize("refusal", ["floor", "tag", "digest", "body"])
 async def test_a_stale_name_under_postgres_still_needs_an_eligible_replacement(
     world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, paging: bool, refusal: str
 ) -> None:
-    from server.memory.app.search import pg_validation
-
     key = "accounts/review"
     _hold(world, **{"weak": (HERE,), "guide": (HERE,), key: (HERE,)})
     weak, guide, named = world.hits_by_ns["ns"]
@@ -450,20 +551,7 @@ async def test_a_stale_name_under_postgres_still_needs_an_eligible_replacement(
         world.heads["weak"] = {"tags": [HERE, "noise"]}
     if refusal == "digest":
         world.heads["weak"] = {"version": 2, "content_sha256": "changed"}
-    validate = pg_validation.validate
-    seen = []
-
-    async def stale(org: str, namespace: str, hits: list[Any]) -> list[bool]:
-        return [h.memory_key == key for h in hits]
-
-    async def validate_page(ctx: Any) -> list[Any]:
-        seen.extend(h.memory_key for h in ctx.final_hits)
-        with monkeypatch.context() as patch:
-            patch.setattr(pg_validation.pg, "enabled", lambda: True)
-            return await validate(ctx)
-
-    monkeypatch.setattr(pg_validation, "stale_flags", stale)
-    monkeypatch.setattr(pg_validation, "validate", validate_page)
+    seen = _stale_key(monkeypatch, key)
     asked = _asked(
         query=key,
         top_k=1,
@@ -869,6 +957,46 @@ def _path_match(
 
     monkeypatch.setattr(key_match, "_named_rows", read)
     patch_handler_name(monkeypatch, "guidance_heads", heads)
+
+
+@pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("size", [1, 2, 3])
+async def test_a_changed_shared_fact_cannot_replace_a_rejected_name(
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, size: int
+) -> None:
+    from server.memory.app.search import guidance
+    from server.memory.domain.search_types import SHARED_AGENT
+
+    key = "accounts/review"
+    _hold(world, **{"edited": (), "guide": (), key: ()})
+    # Both the name and its first substitute changed after retrieval. Only the guide
+    # retains the same text at the newer version.
+    world.hits_by_ns["ns"] = [
+        replace(
+            row,
+            status="active",
+            identity=(SHARED_AGENT, "-", "-"),
+            content_sha256=digest * 64,
+            distance=1.0 - score,
+            rank_score=score,
+        )
+        for row, digest, score in zip(
+            world.hits_by_ns["ns"], "abc", (0.69, 0.66, 0.16), strict=True
+        )
+    ]
+
+    async def heads(org: str, keys: Any) -> dict[Any, Any]:
+        return {
+            k: {"version": 2, "content_sha256": ("b" if k[-1] == "guide" else "d") * 64}
+            for k in keys
+        }
+
+    monkeypatch.setattr(guidance, "shared_guidance_heads", heads)
+    out = await handler.handle_memory_search_op(
+        _asked(query=key, scope="shared", top_k=size, paging=True)
+    )
+    assert _keys(out) == ["guide"]
+    assert not out.next_page
 
 
 @pytest.mark.usefixtures("pages")
