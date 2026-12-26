@@ -24,7 +24,7 @@ from server.core.naming import (
     store_name_sql,
 )
 from server.core.schema.vector_codec_ddl import codec_width
-from server.core.vectors.index.domain import READY
+from server.core.vectors.index.domain import COPY_ROWS_SQL, READY
 
 if TYPE_CHECKING:
     from clickhouse_connect.driver.client import Client
@@ -201,11 +201,11 @@ def session_backfill_fits(ch: Client) -> None:
 # Postgres's.
 _STATE_TABLE = "loom.chunk_vector_state"
 _COPY_SLOT = "copy/documents"
-# The namespaces whose chunks hold a vector no erasure stamped, of every model, a retired
-# ingestion's too, and how many: `COPY_NAMESPACES` of each model, in one read of the table.
+# The namespaces whose chunk rows the copy is to hold (`COPY_ROWS_SQL`), of every model, a
+# retired ingestion's too, and how many: `COPY_NAMESPACES` of each model, in one read of
+# the table.
 _MODEL_NAMESPACES = (
-    "SELECT embedding_model, org, namespace, count() FROM loom.chunks "
-    f"WHERE embedding_dim > 0 AND doc_superseded_at IS NULL AND NOT {shadow_name_sql()} "
+    f"SELECT embedding_model, org, namespace, count() FROM loom.chunks WHERE {COPY_ROWS_SQL} "
     "GROUP BY embedding_model, org, namespace ORDER BY embedding_model, org, namespace"
 )
 # The codec of the copy's vector column, which a coded install declares with its width.

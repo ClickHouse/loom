@@ -104,11 +104,11 @@ async def run_once(after: build.AfterPass) -> dict[str, int]:
         return {}
     set_query_tag(QUERY_TAG)
     model = get_embedder().model_name
-    deadline = after.started + build.PASS_BUDGET_SECONDS - vector_ivf_maintenance.UPKEEP_SECONDS
+    deadline = vector_ivf_maintenance.upkeep_deadline(after.started)
 
     def spent() -> bool:
         pass_context.check_stop()
-        return time.monotonic() > deadline
+        return time.monotonic() >= deadline
 
     outcome: Counter[str] = Counter()
     for state in asked:

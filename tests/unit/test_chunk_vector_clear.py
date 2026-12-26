@@ -4,17 +4,20 @@ vector is in `loom.chunk_ivf`, one partition a pass, and only once nothing can r
 A defect these fail on: a pass that clears while a replica of an older build runs (it
 reads the chunks' vectors), on a coded column (which refuses an empty array), beside an
 unfinished mutation (an erasure's delete waits behind it), sooner after the last clear
-than a purge's interval (a purge that met it waits that long), more than one partition a
-pass, an access mirror's or a derived shadow's vectors, a partition id spliced into the
-mutation unchecked, a read of the vectors themselves to find the partitions, or a
-statement ClickHouse could not answer that fails the pass at once, or one it refused
-that is sent again.
+than a purge's interval (a purge that met it waits that long), a purge that stops at a
+mutation of the table left out of those intervals, more than one partition a pass, an
+access mirror's or a derived shadow's vectors, a partition id spliced into the mutation
+unchecked, a read of the vectors themselves to find the partitions, or a statement
+ClickHouse could not answer that fails the pass at once, or one it refused that is sent
+again.
 """
 
 from __future__ import annotations
 
+import ast
 import logging
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -176,20 +179,70 @@ async def test_a_table_with_nothing_left_is_read_again_an_hour_later(
 
 
 def test_the_gap_between_two_clears_outlasts_each_purge_that_yields_to_one() -> None:
-    """A purge that meets an unfinished mutation of loom.chunks waits its whole interval
-    (the document purge, the retired-version purge and the source governance worker's
-    revocation purge), so a gap no shorter than the longest lets each run a pass between
-    two clears, whatever its interval."""
+    """A purge that meets an unfinished mutation of loom.chunks waits its whole interval,
+    so a gap no shorter than the longest lets each run a pass between two clears, whatever
+    its interval."""
     from server.workers.registry import worker_spec
 
-    assert set(worker.YIELDS_TO) == {
-        "knowledge_document_purge",
-        "knowledge_retired_purge",
-        "knowledge_source_governance",
-    }
     gap = worker.yield_seconds()
     intervals = [float(worker_spec(name).interval_seconds) for name in worker.YIELDS_TO]
     assert gap == max(intervals) and gap >= 3600
+
+
+# The modules whose `unfinished_mutations` is a purge's check of an unfinished mutation
+# of loom.chunks.
+_CHUNK_MUTATION_CHECKS = frozenset(
+    {"server.knowledge.store.document_purge", "server.knowledge.store.retired_purge"}
+)
+
+
+def _module_tree(module: str) -> ast.Module | None:
+    """The syntax tree of `module`'s source file; None for a package or a missing file."""
+    path = Path(__file__).resolve().parents[2].joinpath(*module.split(".")).with_suffix(".py")
+    return ast.parse(path.read_text()) if path.is_file() else None
+
+
+def _imported(tree: ast.Module) -> dict[str, str]:
+    """Each name a `from x import y` of `tree` binds, to the module path `x.y`."""
+    return {
+        alias.asname or alias.name: f"{node.module}.{alias.name}"
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and node.module
+        for alias in node.names
+    }
+
+
+def _checks_chunk_mutations(tree: ast.Module) -> bool:
+    """Whether `tree` calls a purge's check of an unfinished mutation of loom.chunks."""
+    names = _imported(tree)
+    return any(
+        isinstance(node, ast.Attribute)
+        and node.attr == "unfinished_mutations"
+        and isinstance(node.value, ast.Name)
+        and names.get(node.value.id) in _CHUNK_MUTATION_CHECKS
+        for node in ast.walk(tree)
+    )
+
+
+def _stops_at_a_chunk_mutation(module: str) -> bool:
+    """Whether `module`, or a module of the knowledge plane's `app` it imports, calls such a
+    check."""
+    tree = _module_tree(module)
+    if tree is None:
+        return False
+    names = _imported(tree).values()
+    apps = (_module_tree(m) for m in names if m.startswith("server.knowledge.app."))
+    return any(t is not None and _checks_chunk_mutations(t) for t in (tree, *apps))
+
+
+def test_every_worker_whose_purge_stops_at_a_mutation_of_the_chunks_is_yielded_to() -> None:
+    """The gap between two clears waits for each worker whose pass checks for an
+    unfinished mutation of loom.chunks, and for no other."""
+    from server.workers.registry import _WORKERS
+
+    assert {w.name for w in _WORKERS if _stops_at_a_chunk_mutation(w.module)} == set(
+        worker.YIELDS_TO
+    )
 
 
 async def test_the_next_clear_waits_a_purge_interval_after_the_last_finished(
