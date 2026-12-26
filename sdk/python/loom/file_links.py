@@ -162,6 +162,7 @@ def _roles(query: str, name: str) -> tuple[bool, bool]:
     text = re.sub(
         r"(?<!\w)" + re.escape(name) + r"(?!\w)", "@", query.replace("@", " ").replace("::", ".")
     )
+    text = re.sub(r"@\s*\(\s*\)", "@", text.replace("`", ""))
     return bool(_FORWARD.search(text)), bool(_BACKWARD.search(text))
 
 

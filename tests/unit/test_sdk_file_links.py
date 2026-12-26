@@ -318,7 +318,11 @@ async def test_only_an_explicit_request_uses_links():
         ("Where is send_batch called by the packet encoder and where is it defined?", True),
     ],
 )
-def test_explicit_call_direction_must_agree_with_the_edge(query, reverse):
+@pytest.mark.parametrize(
+    "spelling", ["send_batch", "`send_batch`", "send_batch()", "`send_batch()`"]
+)
+def test_explicit_call_direction_must_agree_with_the_edge(query, reverse, spelling):
+    query = query.replace("send_batch", spelling)
     first, second = _entries()
     forward = _catalog(first, second)
     first["links"] = []
