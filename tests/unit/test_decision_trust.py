@@ -18,7 +18,7 @@ from server.knowledge.app import discussion_reads
 from server.knowledge.app.discussion_reads import ItemFacts
 from server.knowledge.app.document_state import HeadFacts
 from server.memory.api import models_trust
-from server.memory.api.models_crud import _MemoryListEntry
+from server.memory.api.models_crud import MemoryGetOutput, _MemoryListEntry
 from server.memory.api.models_graph import _MemoryRelatedHit
 from server.memory.api.models_temporal import _MemoryTimelineEntry
 from server.memory.app import decision_trust
@@ -31,6 +31,7 @@ from server.memory.app.decision_trust import (
     unread_row_origins,
 )
 from server.memory.domain import lineage
+from server.memory.domain.decision_people import PersonRef
 from server.memory.domain.lineage import EXTRACTOR_AGENT, LineageEdge, Quote
 from server.memory.store import decision_reviews
 from server.observability import degradations
@@ -798,7 +799,7 @@ async def test_a_read_that_wants_a_people_field_reads_each_namespace_once(reads,
     people = found[mine["memory_id"]].people
     assert people is not None and people.owner is not None
     assert (people.owner.name, people.owner_basis) == ("Ana Ruiz", "stated")
-    assert found[theirs["memory_id"]].people is None
+    assert theirs["memory_id"] not in found
     maker = found[away["memory_id"]].people
     assert maker is not None and maker.decision_maker_basis == "self"
 
@@ -837,6 +838,38 @@ async def test_a_read_that_wants_an_address_looks_up_the_page_s_people_once(
     }
     names = await trust_fields(ORG, [mine], want=frozenset({"owner"}))
     assert len(pages) == 1 and names[mine["memory_id"]].people_addresses is None
+
+
+@pytest.mark.asyncio
+async def test_a_people_only_read_of_a_mined_decision_reads_no_edge(reads, records):
+    """Fails when a read that wants people fields alone pays the edge, document, review or
+    fallback reads, or serves an origin it never read."""
+    row = _row()
+    records.by_ns = {NS: [_people_record(row, owner="Ana Ruiz", owner_basis="stated")]}
+    t = await _one(row, want=frozenset({"owner"}), with_links=True, with_actions=True)
+    assert (reads.edge_calls, reads.facts_calls, reads.head_calls, reads.record_calls) == (
+        0,
+        [],
+        0,
+        [],
+    )
+    assert t.people is not None and t.people.owner == PersonRef("Ana Ruiz")
+    assert t.origin == "" and decision_trust.facts_of(t) is None
+    served = MemoryGetOutput.model_construct()
+    apply_trust(served, t)
+    assert (served.owner, served.origin) == ("Ana Ruiz", None)
+
+
+@pytest.mark.asyncio
+async def test_a_mined_decision_with_no_trust_entry_keeps_its_people(reads, records):
+    """Fails when a mined decision whose edge read gave nothing, with no fallback read
+    under a bound, drops the people fields its record holds."""
+    row = _row()
+    records.by_ns = {NS: [_people_record(row, owner="Ana Ruiz")]}
+    found = await trust_fields(ORG, [row], want=frozenset({"origin", "owner"}), timeout_s=5.0)
+    t = found[row["memory_id"]]
+    assert t.origin == "" and t.people is not None and t.people.owner == PersonRef("Ana Ruiz")
+    assert reads.edge_calls == 1 and reads.head_calls == 0
 
 
 @pytest.mark.asyncio

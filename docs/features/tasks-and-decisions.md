@@ -662,8 +662,9 @@ names no decision maker unless a quote of its conversation says who decided
   the blacklist before the model is sent them. A person in their own session needs none: their fields are `reviewed`.
 - **Evidence that cannot be checked**: when the turns cannot be read, whether you may read a namespace or a mirrored
   copy cannot be checked, or the model fails, times out or answers nothing readable, the fields are stored `asserted`,
-  the answer's `degraded` holds `decision_evidence: unread` and `next` says to send `evidence` again. When the org's
-  model calls are switched off, `next` says so instead.
+  the answer's `degraded` holds `decision_evidence: unread` and `next` says to send `evidence` again. When model calls
+  are switched off, for the org or for the whole deployment (`LOOM_LLM_PROVIDER=none`), no turn is read and `next` says
+  so instead.
 - **Bases are the server's**: a body that sends `decision_maker_basis`, `owner_basis` or `due_basis` is served, the
   key is named in `ignored_args`, and nothing of it is stored.
 - **During an upgrade**: a server of an earlier release stores none of `owner`, `due` and `evidence` and names them in

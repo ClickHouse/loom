@@ -2148,8 +2148,9 @@ def test_a_verified_email_or_person_address_is_stored_with_its_person_keys(
     env, monkeypatch
 ) -> None:
     """Fails when a sent email an account holds verified, or a person address, is stored
-    with no person keys, its row with no people tags, or served with no address and named
-    unlinked; or when a name, or an email no account holds verified, gains keys."""
+    with no person keys, under another name than the value sent, its row with no people
+    tags, or served with no address and named unlinked; or when a name, or an email no
+    account holds verified, gains keys."""
     from server.memory.app import person_identity
     from server.memory.domain.person_identity import PersonIdentity
 
@@ -2174,6 +2175,11 @@ def test_a_verified_email_or_person_address_is_stored_with_its_person_keys(
     fields = calls["record"][-1].fields
     assert json.loads(_value(fields, "owner_ref"))["keys"] == ["k-ana"]
     assert json.loads(_value(fields, "decision_maker_ref"))["keys"] == ["k-bob"]
+    # The name stored is the writer's own text, never a person record's.
+    assert (_value(fields, "owner"), _value(fields, "decision_maker")) == (
+        "ana@example.com",
+        "entity:person/bob",
+    )
     assert {"decision:owner:k-ana", "decision:maker:k-bob"} <= set(calls["set"][-1].tags)
     assert (out.people.owner_address, out.people.decision_maker_address) == (
         "entity:person/ana",
@@ -2297,6 +2303,31 @@ def test_a_decision_maker_the_server_proved_is_self_without_sign_in(env, monkeyp
     )
     assert (out.people.decision_maker, out.people.decision_maker_basis) == (by, "self")
     assert _value(calls["record"][-1].fields, "decision_maker_basis") == "self"
+
+
+def test_a_decision_maker_the_server_proved_is_never_looked_up(env, monkeypatch) -> None:
+    """Fails when the decision maker a call sent is looked up though the server proved
+    another (an in-session answer's), so the lookup's answer is never read."""
+    from server.memory.app import decision_people_resolve
+    from server.memory.domain.decision_provenance import DecisionProvenance
+
+    _, _calls, h = env
+    _marks(monkeypatch, h)
+    asked: list[list[str]] = []
+    identify = decision_people_resolve.identify_sent
+
+    async def identify_sent(org, values):
+        asked.append(list(values))
+        return await identify(org, values)
+
+    monkeypatch.setattr(decision_people_resolve, "identify_sent", identify_sent)
+    asyncio.run(
+        h.handle_decision_record(
+            record_input(decision_maker="ana@example.com", owner="Bob Lee"),
+            provenance=DecisionProvenance("cli", question_id="q1", decision_maker="human:sam"),
+        )
+    )
+    assert asked == [["", "Bob Lee"]]
 
 
 def _mined_people() -> Any:

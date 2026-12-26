@@ -203,8 +203,10 @@ async def _decision_rows(
         decision_people_resolve.served_addresses(org, people),
     )
     rows: dict[str, DecisionRow] = {}
-    for (key, rec), found in zip(recs.items(), addresses, strict=True):
-        rows[key] = row = _row(key, rec, sims.get(key, 0.0), namespace=namespace, addresses=found)
+    for (key, rec), p, found in zip(recs.items(), people, addresses, strict=True):
+        rows[key] = row = _row(
+            key, rec, sims.get(key, 0.0), namespace=namespace, people=p, addresses=found
+        )
         if (writer := writers.get(key)) is not None:
             row.source_class = copied_of(writer.source_class)
         head = heads.get(key)
@@ -223,11 +225,12 @@ def _row(
     similarity: float = 0.0,
     *,
     namespace: str,
+    people: People | None = None,
     addresses: PeopleAddresses | None = None,
 ) -> DecisionRow:
     """The decision read from `rec`, a record read in `namespace` with its writer's
-    identity, its people fields as `read_people` serves them with the reader's
-    `addresses` of its persons."""
+    identity, its people fields as `read_people` serves them (`people`, when the caller
+    read them already) with the reader's `addresses` of its persons."""
     conf = rec.get("confidence")
     succ = rec.get("success")
     row = DecisionRow(
@@ -250,7 +253,9 @@ def _row(
         question_id=str(rec.get("question_id") or ""),
         record_id=str(rec.get("record_id") or ""),
     )
-    row.set_people(read_people(rec, writer_agent=rec["_identity"][0]), addresses)
+    if people is None:
+        people = read_people(rec, writer_agent=rec["_identity"][0])
+    row.set_people(people, addresses)
     return row
 
 
@@ -784,8 +789,8 @@ _EVIDENCE_UNREAD = (
     "`evidence` again to have them checked."
 )
 _EVIDENCE_CALLS_OFF = (
-    "The evidence was not checked: model calls are switched off for this org, so no "
-    "people field was stored as stated."
+    "The evidence was not checked: model calls are switched off for this org or the whole "
+    "deployment, so no people field was stored as stated."
 )
 
 
@@ -799,9 +804,8 @@ async def _people(
     `decision_maker` the one stored, which is `self` when `maker_is_writer`. Before a model
     is sent the evidence, the record's fields with the owner pass the blacklist the row
     write applies, so a refused call pays for no model call. A decision maker or owner the
-    call sent is stored with the person keys of the person it names verifiably
-    (`decision_people_resolve.identify_sent`), else as a name; a `decision_maker` of ''
-    stores none."""
+    call sent is stored as sent, with the person keys of the person it names verifiably
+    (`decision_people_resolve.identify_sent`); a `decision_maker` of '' stores none."""
     maker: str = payload["decision_maker"]
     owner = input.owner.strip()
     if not await decision_gates.people_ready():
@@ -822,9 +826,10 @@ async def _people(
         fields = svc.blacklist_fields({**payload, "owner": owner})
         await check_blacklist(input.org, input.namespace, "\n".join(fields))
         verdicts = await decision_evidence.check(input.org, input.namespace, input.evidence, asked)
-    refs = await decision_people_resolve.identify_sent(
-        input.org, [input.decision_maker.strip(), owner]
-    )
+    # Only a maker the call sent is looked up, not the calling agent or a maker the server
+    # proved (an in-session answer's).
+    sent_maker = maker if maker == input.decision_maker.strip() else ""
+    refs = await decision_people_resolve.identify_sent(input.org, [sent_maker, owner])
 
     def basis(field: str) -> Basis | None:
         return record_basis(

@@ -12,7 +12,8 @@ import pytest
 
 from server.core import request_work
 from server.knowledge.domain.discussion import Turn, TurnMap
-from server.llm.customer import ModelCallsDisabled
+from server.llm import customer
+from server.llm.customer import ModelCallsDisabled, SwitchUnread
 from server.memory.api.models_decision import EvidenceRef
 from server.memory.app import decision_evidence
 from server.memory.domain import decision_extract as dx
@@ -137,6 +138,8 @@ class _Docs:
     shadows: dict[str, tuple[int, ...]] = field(default_factory=dict)
     label_sets: dict[str, int] = field(default_factory=dict)
     turn_reads: list[str] = field(default_factory=list)
+    # The org's model-call switch: off, on, or an error its read raises.
+    switched_off: bool | BaseException = False
 
 
 @pytest.fixture
@@ -182,6 +185,12 @@ def docs(monkeypatch: pytest.MonkeyPatch) -> _Docs:
             raise ValueError("no personal collection")
         return namespace
 
+    async def switched_off(org: str) -> bool:
+        if isinstance(world.switched_off, BaseException):
+            raise world.switched_off
+        return world.switched_off
+
+    monkeypatch.setattr(customer, "switched_off", switched_off)
     monkeypatch.setattr(decision_evidence, "readable_subset", readable)
     monkeypatch.setattr(decision_evidence, "personal_namespace", personal)
     monkeypatch.setattr(label_scope, "scope", scope)
@@ -536,6 +545,35 @@ def test_a_call_the_org_switched_off_notes_why(docs, monkeypatch) -> None:
     verdicts, notes = _check({"owner": "Ana Ruiz"}, REF)
     assert verdicts.unread and verdicts.calls_off and verdicts.supported == frozenset()
     assert notes == ["decision_evidence: unread"]
+
+
+@pytest.mark.parametrize("off", ["deployment", "org"])
+def test_calls_switched_off_read_nothing_and_note_why(docs, monkeypatch, off: str) -> None:
+    """Fails when, under LOOM_LLM_PROVIDER=none or with the org's model calls switched off,
+    the check reads a document, notes a read, or reads as one to send again."""
+    from server.settings import settings
+
+    if off == "deployment":
+        monkeypatch.setattr(settings, "llm_provider", "none")
+    else:
+        docs.switched_off = True
+    llm = _llm(monkeypatch)
+    served: set[str] = set()
+    verdicts, notes = _check({"owner": "Ana Ruiz"}, REF, served=served)
+    assert verdicts == decision_evidence.EvidenceVerdicts(unread=True, calls_off=True)
+    assert notes == ["decision_evidence: unread"]
+    assert docs.turn_reads == [] and served == set() and llm.calls == []
+
+
+def test_a_switch_that_cannot_be_read_reads_nothing_and_fails_the_check(docs, monkeypatch) -> None:
+    """Fails when the check reads a document past a switch it could not read, or tells the
+    caller model calls are off rather than to send the evidence again."""
+    docs.switched_off = SwitchUnread("the model-call switch could not be read")
+    llm = _llm(monkeypatch)
+    verdicts, notes = _check({"owner": "Ana Ruiz"}, REF)
+    assert verdicts == decision_evidence.EvidenceVerdicts(unread=True)
+    assert notes == ["decision_evidence: unread"]
+    assert docs.turn_reads == [] and llm.calls == []
 
 
 def test_a_call_past_the_deadline_states_nothing(docs, monkeypatch) -> None:

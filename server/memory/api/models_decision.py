@@ -101,22 +101,16 @@ class DecisionRecordInput(PerItemInput, AudienceInput):
     # "Decided ...", and its row is tagged `decision:proposed`; recording it again as
     # "decided", or recording its outcome with decision.outcome, drops both.
     stage: Stage = "decided"
-    # Who decided, a person or an agent; "" records the calling `agent`. An email of
-    # someone with a Loom account, or a person's address, links the person; other text is
-    # kept as a name and is not linked. The server sets how it is known
-    # (`people.decision_maker_basis`): a decision maker left out or equal to the caller is
-    # `self`.
+    # Who decided: an agent, or a person as a name, an email or a person address (the last
+    # two link the person); "" records the calling `agent`.
     decision_maker: str = Field(default="", max_length=200)
-    # Who carries the decision out; "" records none. An email of someone with a Loom
-    # account, or a person's address, links the person; other text is kept as a name and
-    # is not linked.
+    # Who carries the decision out: a name, an email or a person address (the last two
+    # link the person); "" records none.
     owner: str = Field(default="", max_length=200)
     # The date the owner committed to; null records none.
     due: date | None = None
     # Stored meeting or chat turns that state the decision maker, the owner or the due
-    # date, at most 10: the only way a field is stored as `stated`. Each field is checked
-    # against the turns you can read; one they do not state is stored as `asserted`. A
-    # person signed in to their own session needs none: their fields are `reviewed`.
+    # date, at most 10: the only way a field is stored as `stated`.
     evidence: list[EvidenceRef] = Field(default_factory=list, max_length=10)
     # What prompted the decision; never flagged. Each key becomes a `caused` edge
     # (memory.link) with this call as its evidence. Direction: cause → this decision.
@@ -225,15 +219,19 @@ class DecisionRecordOutput(AudienceEcho):
     resting_documents_total: int = 0
     # The people fields as stored, each with the basis the server set and each person's
     # address for you; a field not stored is left out, and `unlinked` names the persons
-    # stored as a name alone. A basis sent in the request is never stored and is named in
-    # `ignored_args`.
+    # stored as a name alone. An email a Loom account holds verified, or a person address
+    # you can read, links the person, stored as sent; any other text is a name alone. A
+    # decision maker left out or naming the caller is `self`; a field a person sends from
+    # their own session is `reviewed`, one the `evidence` turns you can read state is
+    # `stated`, any other `asserted`. A basis sent in the request is never stored and is
+    # named in `ignored_args`.
     people: DecisionPeopleOut = Field(default_factory=DecisionPeopleOut)
     # Request fields not applied: `answered_via` when it was not stored as sent, and
     # `decision_maker_basis`, `owner_basis` or `due_basis`, which the server sets.
     ignored_args: list[str] = Field(default_factory=list)
-    # Reads that failed and what they left out, as "<plane>: <effect>" notes:
-    # `decision_evidence: unread` when the evidence could not be read or checked, so no
-    # field was stored as `stated`.
+    # Failed reads, as "<plane>: <effect>" notes: `decision_evidence: unread` when the
+    # evidence went unchecked, so no field is `stated`; `decision_people: person_unread`
+    # when a person lookup failed, so a person is a name alone or has no address.
     degraded: list[str] = Field(default_factory=list)
     # Plain-text hint naming the follow-up operations.
     next: str = ""
