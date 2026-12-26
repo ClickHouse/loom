@@ -8488,9 +8488,11 @@ linked items per hit, 1 to 100. `knowledge_links_expand_max` (10 by default) ser
 unset `limit` and caps a larger one, which `applied` names; the setting at 0 turns
 expansion off. Each hit's relations resolve as `knowledge.get` on it resolves them, in
 the namespace the hit is shown in: that namespace's relations resolve `relations`, and a
-hit whose namespace does not register one of them carries no linked item. A name that neither the
-addressed namespace nor any namespace the search may read registers is refused before
-the search runs (422, `relation_unknown`), whichever hits rank. Those are the
+hit whose namespace does not register one of them carries no linked item. A name that
+neither the addressed namespace nor any namespace the search may read registers is
+refused before the search runs (422, `relation_unknown`), whichever hits rank, and a
+later page of a listing by date checks it again, so a page whose caller no longer reads
+the namespace that registers it refuses the same way. Those are the
 `namespaces` you name, a collection and the collections inside it, or your fan-out,
 for `knowledge.search` with those past its namespace limit, where `sources` may read a
 selected source; and the repository a `search.query` code scope adds. When those

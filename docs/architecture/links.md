@@ -1741,10 +1741,12 @@ coverage leg `links_expand`; `item_links_read.expand` reads the links.
   `reply_budget` and the fetch that reads them, then that cut, which leaves the hit as a
   search without `expand` serves it. The fetch is built from the call's own `expand`, so
   a page of a `search.query` listing by date names its next page with the first call's
-  `expand` (`parked._listing_next`), as it names `fields`. The fit does not rewrite the leg, whose `hits`
-  counts the hits as expanded: a budgeted reply with `expand` keeps the hits,
-  `truncated` and `cut` of the same reply without it, and a hit left with neither field
-  is still counted.
+  `expand` (`parked._listing_next`), as it names `fields`. Each page checks that
+  `expand`'s relations again, so a page whose caller no longer reads a namespace that
+  registers one refuses with 422 `relation_unknown`. The fit does not rewrite the leg,
+  whose `hits` counts the hits as expanded: a budgeted reply with `expand` keeps the
+  hits, `truncated` and `cut` of the same reply without it, and a hit left with neither
+  field is still counted.
 
 ### Derived rules
 
