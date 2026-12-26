@@ -64,6 +64,9 @@ S = index_state.sql(DOCUMENT_INDEX)
 NOTE = "knowledge: vector_index_fallback ({})"
 # The path a namespace whose graph does not serve a read takes.
 SCAN = methods.class_scan("documents")
+# The reason a namespace that follows the class default, `hnsw`, is scanned while no
+# graph is asked for: the build's discovery has not found it past the graph minimum.
+BELOW = vi.SKIP_BELOW_MIN
 # The scan of a namespace the copy holds: its copy ranks, and the keyed read takes the
 # chunks of the page.
 SCANNED = ["ranked", "keyed"]
@@ -504,15 +507,15 @@ async def test_the_scan_is_named_as_it_reads(monkeypatch: pytest.MonkeyPatch, co
 
 async def test_a_namespace_with_no_method_row_takes_the_class_default(clock: ManualClock) -> None:
     """A namespace the state holds no row of takes `vector_method_default_documents`:
-    `hnsw`, for which no build begins without a `method` row, so the scan ranks it and
-    names no reason."""
+    `hnsw`, whose graph no build begins below the graph minimum, so the scan ranks it
+    and names `below_min_size`."""
     _hold(_state("wiki"))
     ch = _CH(scan=[_scanned("doc://a", 0.4)])
 
     _hits, report = await _search(_q(), ch)
 
     assert ch.kinds() == SCANNED and report.ranked == {"docs": SCAN}
-    assert report.vector_index_skipped() == []
+    assert report.vector_index_skipped() == [("docs", BELOW)]
 
 
 async def test_a_leg_outside_a_report_records_nothing_and_notes_nothing(clock: ManualClock) -> None:
@@ -2131,7 +2134,7 @@ async def test_a_scanned_namespace_with_a_complete_copy_rescores_from_the_copy(
     assert "vector_search_use_quantized_codes = 1" in sql
     assert "cid IN" not in sql and "user_id" not in sql
     assert report.ranked == {"kb": SCAN, "kc": SCAN}
-    assert report.vector_index_skipped() == []
+    assert report.vector_index_skipped() == [("kb", BELOW), ("kc", BELOW)]
 
 
 async def test_a_namespace_served_exact_reads_its_copy_at_full_precision(
@@ -2821,7 +2824,7 @@ async def test_a_ready_copy_of_another_model_is_not_read(clock: ManualClock) -> 
     hits, report = await _search(_q(namespaces=("kb",)), ch)
 
     assert ch.kinds() == SCANNED and [h.source_uri for h in hits] == ["doc://k"]
-    assert report.vector_index_skipped() == []
+    assert report.vector_index_skipped() == [("kb", BELOW)]
 
 
 @pytest.mark.parametrize(("default", "codes"), [("exact", False), ("codes_first", True)])
@@ -2931,7 +2934,7 @@ async def test_the_copy_read_carries_the_requests_label_term(
     assert ch.kinds() == ["clustered", "keyed"]
     sql, _params, _ = ch.of("clustered")
     assert "hasAny(reach_removed" in sql
-    assert report.ranked == {"kb": SCAN} and report.vector_index_skipped() == []
+    assert report.ranked == {"kb": SCAN} and report.vector_index_skipped() == [("kb", BELOW)]
 
     unheld.clear()
     plain = _CH(clustered=shown)
@@ -3056,7 +3059,7 @@ async def test_a_namespace_with_a_withheld_source_is_scanned_not_read_in_its_cop
     assert params["nss"] == ["kb"] and params["wh_unread"] == ["kb"]
     assert "namespace IN {wh_unread:Array(String)}" in sql
     assert report.ranked == {"kb": SCAN, "wiki": SCAN}
-    assert report.vector_index_skipped() == []
+    assert report.vector_index_skipped() == [("kb", BELOW), ("wiki", BELOW)]
 
 
 async def test_a_plan_reads_the_copies_models_only_where_it_may_read_a_ready_one(
@@ -3107,4 +3110,4 @@ async def test_the_copies_a_request_reads_whole_hold_at_most_the_scan_threshold(
     assert edge.copied(exact=False) == ("edge",)
     plan = await vector_index_read.plan(_q(namespaces=("big", "kb", "kc", "kd")), ch)
     assert (plan.copied(exact=False), plan.copied(exact=True)) == (("kb", "kd"), ())
-    assert [leg.skipped for leg in plan.legs] == [None] * 4
+    assert [leg.skipped for leg in plan.legs] == [BELOW] * 4

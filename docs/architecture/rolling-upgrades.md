@@ -21664,7 +21664,17 @@ in ClickHouse as before.
      `upgrade/documents` row. A build that knows no such detail reads the row as a set
      scan, which it serves the same, and a namespace any build created after the cutoff
      follows the class default. `tests/unit/test_vector_index_upgrade.py` checks that
-     nothing is written before the gate.
+     nothing is written before the gate. The graphs of the class default wait for a gate
+     of their own (`457_vector_default_graph_gate.sql`, which has no statement;
+     `methods.DEFAULT_GRAPH_MIGRATION`), so the rule holds for an N-1 that already runs
+     migration 444: N asks for the graph of a document namespace with no `method`
+     override by a reset and a `build` row naming `hnsw` (`domain.asks_graph`), which
+     N-1 reads as no graph and turns off. So N's discovery (`vector_index_discovery`)
+     queues no such graph, and N's `knowledge.vector_search_set` of `default` that would
+     queue one answers 503 `rollout_incomplete`, while a live process runs below
+     migration 457. `tests/unit/test_vector_index_discovery.py` checks that nothing is
+     written before the gate, and `tests/unit/test_vector_methods.py` ties the constant
+     to the file.
 
 887. **A person erasure judges decisions version by version only once every process
      does** (`445_person_decision_versions_gate.sql`;
