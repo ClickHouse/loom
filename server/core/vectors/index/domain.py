@@ -145,6 +145,12 @@ IVF: Final = "ivf"
 # The word a `method` row holds for a cleared override: the scope reads its class
 # default (`methods.method_for`).
 DEFAULT: Final = "default"
+# The key of a `method` row's `detail` that names who chose the method, and the word it
+# holds on a row the upgrade wrote for a namespace from before the staging build, which
+# keeps the scan it served (`server/knowledge/app/vector_index_upgrade.py`). A row any
+# other writer wrote holds `{}`: an admin's choice.
+SOURCE: Final = "source"
+UPGRADE: Final = "upgrade"
 
 # What a `build` row says. A `queued` build waits for a free build slot; a `held` one
 # has filled its staging table and waits for room in the memory budget, then for a slot
@@ -864,6 +870,26 @@ def keeps_old_graph(row: Mapping[str, Any]) -> bool:
     except ValueError:
         return False
     return isinstance(detail, dict) and serving_graph(value, detail) is not None
+
+
+def by_upgrade(row: Mapping[str, Any]) -> bool:
+    """Whether a state row is a `method` row, of any scope, that the upgrade wrote: by the
+    `by_upgrade` the read selects (Postgres's) or else its `detail`'s `SOURCE`
+    (ClickHouse's). Only a method row whose detail holds the word `UPGRADE` is parsed:
+    every other writer's holds `{}`."""
+    slot = str(row.get("slot") or "")
+    if slot != METHOD and not slot.startswith(f"{METHOD}/"):
+        return False
+    if "by_upgrade" in row:
+        return bool(row["by_upgrade"])
+    raw = row.get("detail")
+    if not isinstance(raw, str) or UPGRADE not in raw:
+        return False
+    try:
+        detail = json.loads(raw)
+    except ValueError:
+        return False
+    return isinstance(detail, dict) and detail.get(SOURCE) == UPGRADE
 
 
 class HeldBytes(NamedTuple):

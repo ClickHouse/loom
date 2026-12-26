@@ -18141,7 +18141,7 @@ export interface VectorIvfStatus {
 }
 
 export interface ScopeWarning {
-  code: "below_min_size" | "budget_share" | "org_share" | "part_budget" | "scoped_graph" | "cold_load" | "no_reference" | "one_cluster" | "default_not_built" | "index_rows_expire";
+  code: "below_min_size" | "budget_share" | "org_share" | "part_budget" | "scoped_graph" | "cold_load" | "no_reference" | "one_cluster" | "default_not_built" | "index_rows_expire" | "kept_by_upgrade";
   text: string;
 }
 
@@ -18171,7 +18171,7 @@ export interface DryRun {
 }
 
 export interface DryRunWarning {
-  code: "below_min_size" | "budget_share" | "org_share" | "part_budget" | "scoped_graph" | "cold_load" | "no_reference" | "one_cluster" | "default_not_built" | "index_rows_expire";
+  code: "below_min_size" | "budget_share" | "org_share" | "part_budget" | "scoped_graph" | "cold_load" | "no_reference" | "one_cluster" | "default_not_built" | "index_rows_expire" | "kept_by_upgrade";
   setting?: string | null;
   text: string;
 }

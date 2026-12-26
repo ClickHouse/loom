@@ -56,6 +56,8 @@ from server.core.vectors.index.domain import (
     READY_AT,
     RESET,
     SERVING,
+    SOURCE,
+    UPGRADE,
     HeldBytes,
     IndexState,
     build_rows,
@@ -83,6 +85,14 @@ _PENDING = f"'{json.dumps(PENDING_DETAIL, sort_keys=True)}'::jsonb"
 _UNLESS_PENDING = f" WHERE EXCLUDED.detail ? 'drop' OR NOT t.detail @> {_PENDING}"
 
 WRITE_METHOD = _INSERT + f"VALUES ($1, $2, '{METHOD}', $3, '{{}}', $4, {_NOW}) " + _REPLACE
+# A `method` row for each namespace that holds none, the rows locked in the key's byte
+# order; a held row stays as it is.
+WRITE_UNSET_METHODS = (
+    _INSERT
+    + f"SELECT $1, ns, '{METHOD}', $3, $4::jsonb, $5, {_NOW} "
+    + 'FROM unnest($2::text[]) AS ns ORDER BY ns COLLATE "C" '
+    + "ON CONFLICT (org, namespace, slot) DO NOTHING"
+)
 WRITE_PURGE = _INSERT + f"VALUES ($1, $2, '{PURGE}', '', '{{}}', $3, {_NOW}) " + _REPLACE
 # The namespaces sorted in the key's byte order, whatever the database's collation.
 WRITE_RESET = (
@@ -176,14 +186,21 @@ _KEEPS_OLD_GRAPH = (
     f"AND b.detail ->> '{SERVING}' = '{HNSW}' "
     f"AND jsonb_typeof(b.detail -> '{GRAPH}') = 'object', false)"
 )
+# A `method` row, of any scope, that the upgrade wrote (`domain.by_upgrade`), of the
+# table aliased `b`.
+_BY_UPGRADE = (
+    f"COALESCE((b.slot = '{METHOD}' OR b.slot LIKE '{METHOD}/%') "
+    f"AND b.detail ->> '{SOURCE}' = '{UPGRADE}', false)"
+)
 # The value of every slot of the org's namespaces, the reason, model and total its detail
-# holds, and whether it serves a graph beside a build: what the cached state holds. A
-# `failed` build row of the release before this one, which gave the reason
-# `cache_too_small`, reads as held (`domain.slot_value`).
+# holds, whether it serves a graph beside a build and whether the upgrade wrote it: what
+# the cached state holds. A `failed` build row of the release before this one, which
+# gave the reason `cache_too_small`, reads as held (`domain.slot_value`).
 STATE = (
     "SELECT namespace, slot, value, detail ->> 'reason' AS reason, "
     "detail ->> 'model' AS model, (detail ->> 'total')::bigint AS total, "
-    f"{_KEEPS_OLD_GRAPH} AS keeps_old_graph FROM loom.chunk_vector_state b WHERE org = $1"
+    f"{_KEEPS_OLD_GRAPH} AS keeps_old_graph, {_BY_UPGRADE} AS by_upgrade "
+    "FROM loom.chunk_vector_state b WHERE org = $1"
 )
 # Postgres's clock in epoch milliseconds, read once for the statement.
 _NOW_MS = "(SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint) AS now_ms"
@@ -307,8 +324,9 @@ def _raw(records: Sequence[Any]) -> tuple[list[dict[str, Any]], int]:
 
 async def read_state(org: str) -> list[dict[str, Any]]:
     """The value of every slot of the org's namespaces (`namespace`, `slot`, `value`,
-    and the `reason`, `model` and `total` of its detail): what a write and a search
-    plan read of an org, with no other detail."""
+    the `reason`, `model` and `total` of its detail, and the `keeps_old_graph` and
+    `by_upgrade` flags): what a write and a search plan read of an org, with no other
+    detail."""
     if pg.unstorable(org):
         return []
     return [dict(r) for r in await pg.fetch(STATE, org)]
@@ -413,6 +431,17 @@ async def write_method(org: str, namespace: str, value: str, *, actor: str) -> N
     if pg.unstorable(org) or pg.unstorable(namespace):
         return
     await pg.execute_in_transaction(WRITE_METHOD, org, namespace, value, _actor(actor))
+
+
+async def write_unset_methods(
+    org: str, namespaces: Sequence[str], value: str, *, detail: str, actor: str
+) -> None:
+    """A `method` row saying `value` with `detail` for each of `namespaces` that holds
+    none; a name Postgres cannot store is left out."""
+    names = [n for n in set(namespaces) if not pg.unstorable(n)]
+    if not names or pg.unstorable(org):
+        return
+    await pg.execute(WRITE_UNSET_METHODS, org, names, value, encoded(detail), _actor(actor))
 
 
 async def write_purge(org: str, namespace: str, *, actor: str) -> None:

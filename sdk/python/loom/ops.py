@@ -33110,6 +33110,7 @@ class ScopeWarning(TypedDict, total=False):
             "one_cluster",
             "default_not_built",
             "index_rows_expire",
+            "kept_by_upgrade",
         ]
     ]
     text: Required[str]
@@ -33159,6 +33160,7 @@ class DryRunWarning(TypedDict, total=False):
             "one_cluster",
             "default_not_built",
             "index_rows_expire",
+            "kept_by_upgrade",
         ]
     ]
     setting: NotRequired[Optional[str]]

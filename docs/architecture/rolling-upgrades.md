@@ -21629,6 +21629,14 @@ in ClickHouse as before.
      this rule: it runs every build with its background workers off until its last step,
      where one process of the newest build holds the workers lease, so no build pass of
      N-1 runs beside N and none leaves a row in the middle of a build for N to restart.
+     The same gate holds the upgrade's pass (`vector_index_upgrade`): only once no live
+     process runs below migration 444 does the index worker write each document
+     namespace with a chunk older than that migration's first ledger row, and no
+     `method` row, a `codes_first` row whose detail names the upgrade, then the org's
+     `upgrade/documents` row. A build that knows no such detail reads the row as a set
+     scan, which it serves the same, and a namespace any build created after the cutoff
+     follows the class default. `tests/unit/test_vector_index_upgrade.py` checks that
+     nothing is written before the gate.
 
 887. **A person erasure judges decisions version by version only once every process
      does** (`445_person_decision_versions_gate.sql`;

@@ -91500,6 +91500,8 @@ pub enum ScopeWarningCode {
     DefaultNotBuilt,
     #[serde(rename = "index_rows_expire")]
     IndexRowsExpire,
+    #[serde(rename = "kept_by_upgrade")]
+    KeptByUpgrade,
     #[serde(other)]
     Unknown,
 }
@@ -91629,6 +91631,8 @@ pub enum DryRunWarningCode {
     DefaultNotBuilt,
     #[serde(rename = "index_rows_expire")]
     IndexRowsExpire,
+    #[serde(rename = "kept_by_upgrade")]
+    KeptByUpgrade,
     #[serde(other)]
     Unknown,
 }
