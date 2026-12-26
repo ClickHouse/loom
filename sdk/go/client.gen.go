@@ -17044,7 +17044,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"extraction_policy.get":                  {{"reply_offset", ""}},
 	"facts.path":                             {{"reply_offset", ""}, {"audience", "audience"}},
 	"governance.declassify":                  {{"audience", "audience"}},
-	"governance.labelled_list":               {{"audience", "audience"}},
+	"governance.labelled_list":               {{"reply_offset", ""}, {"audience", "audience"}},
 	"grants.list":                            {{"reply_offset", ""}},
 	"grants.pending_for_me":                  {{"reply_offset", ""}},
 	"help.get":                               {{"reply_offset", ""}},
