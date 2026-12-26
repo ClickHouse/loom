@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from server.core import pg
+from server.core.ch_writes import sequential_quorum_insert_settings
 from server.memory.store import graph_projections as gp
 
 NOW = datetime(2026, 10, 14, 12, 0, 0)
@@ -33,10 +34,17 @@ class _Keeper:
         # `loom.graph_link_formats`: (org, namespace) -> the formats kept, and its reads.
         self.kept: dict[tuple[str, str], list[int]] = {}
         self.kept_reads: list[tuple[str, str]] = []
-        self.sure_reads = 0
+        # What the next inserts into it raise, first one first.
+        self.refuse_kept: list[Exception] = []
+        # What a read of it raises.
+        self.refuse_read: Exception | None = None
 
     async def insert(self, table: str, rows: list[dict[str, Any]], settings: Any = None) -> None:
-        assert table == gp.FORMATS and settings == {"async_insert": 0}  # stored when it returns
+        # A majority of the replicas hold it when it returns, one such insert at a time.
+        assert table == gp.FORMATS and settings == sequential_quorum_insert_settings()
+        assert settings["insert_quorum"] == "auto" and settings["insert_quorum_parallel"] == 0
+        if self.refuse_kept:
+            raise self.refuse_kept.pop(0)
         for row in rows:
             self.kept.setdefault((row["org"], row["namespace"]), []).append(row["format"])
 
@@ -46,9 +54,11 @@ class _Keeper:
         if "system.tables" in sql:
             return {"engine": "KeeperMap"}
         if gp.FORMATS in sql:  # the format kept beside the links, by its sort key
-            self.sure_reads += "select_sequential_consistency = 1" in sql
+            assert sql.endswith("SETTINGS select_sequential_consistency = 1")
             at = ((params or {})["org"], (params or {})["ns"])
             self.kept_reads.append(at)
+            if self.refuse_read is not None:
+                raise self.refuse_read
             return {"format": min(self.kept[at])} if at in self.kept else None
         if "token = {token:String}" in sql:  # one key, by primary key
             key = (params or {})["token"]
@@ -222,6 +232,10 @@ async def test_a_namespace_with_no_key_is_claimed_again_at_the_format_kept_besid
     await gp.keep_link_format("o", "n", gp.LINK_FORMAT, ch=ch)
     await gp.keep_link_format("o", "old", gp.LEGACY, ch=ch)
     assert ch.keys == {} and ch.sql == []  # keeping a format claims no key
+    # A format already kept is read and not stored again.
+    await gp.keep_link_format("o", "n", gp.LINK_FORMAT, ch=ch)
+    assert ch.kept == {("o", "n"): [gp.LINK_FORMAT], ("o", "old"): [gp.LEGACY]}
+    ch.kept_reads.clear()
 
     assert await gp.link_format("o", "n", ch=ch) == gp.LINK_FORMAT
     assert await gp.link_format("o", "old", ch=ch) == gp.LEGACY
@@ -235,10 +249,56 @@ async def test_a_namespace_with_no_key_is_claimed_again_at_the_format_kept_besid
     assert await gp.link_format("o", "none", ch=ch) is None
     assert ch.kept_reads == [("o", "n"), ("o", "old"), ("o", "none")]
     assert await gp.claim_link_format("o", "n", gp.LEGACY, ch=ch) == gp.LINK_FORMAT
-    # A caller that records a format when it finds none reads the copy sequentially.
-    assert ch.sure_reads == 0
-    assert await gp.link_format("o", "none", ch=ch, sure=True) is None
-    assert ch.sure_reads == 1
+
+
+BUSY = RuntimeError(
+    "Code: 286. DB::Exception: Quorum for previous write has not been satisfied yet. "
+    "(UNSATISFIED_QUORUM_FOR_PREVIOUS_WRITE) (version 26.5.1.1)"
+)
+
+
+@pytest.mark.asyncio
+async def test_a_kept_format_refused_by_a_busy_quorum_is_sent_again_and_any_other_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when the first writes of two namespaces at once fail one of them, or when
+    # an insert no majority acknowledged answers as stored.
+    monkeypatch.setattr(gp, "_BUSY_PAUSE_S", (0.0, 0.0))
+    ch = _Keeper()
+    ch.refuse_kept = [BUSY, BUSY]
+    await gp.keep_link_format("o", "n", gp.LINK_FORMAT, ch=ch)
+    assert ch.kept == {("o", "n"): [gp.LINK_FORMAT]} and ch.refuse_kept == []
+
+    ch.refuse_kept = [RuntimeError("Code: 319. DB::Exception: Unknown quorum status")]
+    with pytest.raises(RuntimeError, match="319"):
+        await gp.keep_link_format("o", "m", gp.LINK_FORMAT, ch=ch)
+    monkeypatch.setattr(gp, "_KEEP_WAIT_S", -1.0)  # the wait is over
+    ch.refuse_kept = [BUSY]
+    with pytest.raises(RuntimeError, match="286"):
+        await gp.keep_link_format("o", "m", gp.LINK_FORMAT, ch=ch)
+    assert ("o", "m") not in ch.kept
+
+
+@pytest.mark.asyncio
+async def test_a_refused_read_of_the_kept_format_does_not_stop_its_insert_and_never_reads_as_none() -> (
+    None
+):
+    # Fails when a table whose last quorum part is gone stays unreadable for good, since
+    # only a quorum insert makes it readable again; or when a refused read answers that
+    # a namespace has no format, which its next write would record as legacy.
+    ch = _Keeper()
+    ch.refuse_read = RuntimeError(
+        "Code: 289. DB::Exception: Replica doesn't have part 'all_0_0_1' which was "
+        "successfully written to quorum of other replicas. (REPLICA_IS_NOT_IN_QUORUM)"
+    )
+    await gp.keep_link_format("o", "n", gp.LINK_FORMAT, ch=ch)
+    assert ch.kept == {("o", "n"): [gp.LINK_FORMAT]}
+    with pytest.raises(RuntimeError, match="REPLICA_IS_NOT_IN_QUORUM"):
+        await gp.link_format("o", "none", ch=ch)
+    ch.refuse_read = TimeoutError("timed out")
+    with pytest.raises(TimeoutError):
+        await gp.keep_link_format("o", "m", gp.LINK_FORMAT, ch=ch)
+    assert ("o", "m") not in ch.kept
 
 
 class _Postgres:
@@ -390,7 +450,7 @@ async def test_a_namespace_with_no_postgres_format_is_claimed_at_the_one_kept_be
     ch = _Keeper()
     ch.kept[("o", "n")] = [gp.LINK_FORMAT]
     assert await gp.link_format("o", "n", ch=ch) == gp.LINK_FORMAT
-    assert await gp.link_format("o", "none", ch=ch, sure=True) is None
+    assert await gp.link_format("o", "none", ch=ch) is None
     claims = [args for sql, args in switched.calls if "INTO loom.graph_writes" in sql]
     assert claims == [("o", "n", gp.LINK_FORMAT)]
     assert ch.keys == {} and ch.sql == []  # no KeeperMap statement under this authority
@@ -419,7 +479,172 @@ async def test_a_namespace_with_no_postgres_format_is_claimed_at_the_one_kept_be
     finally:
         graph_support.forget()
     assert ("o", "written", gp.LINK_FORMAT) in [a for sql, a in switched.calls if "INTO" in sql]
-    assert ch.kept[("o", "written")] == [gp.LINK_FORMAT, gp.LINK_FORMAT]
+    assert ch.kept[("o", "written")] == [gp.LINK_FORMAT]  # kept already: no second row
+
+
+class _Cluster:
+    """`loom.graph_link_formats` on two replicas, and `loom.graph_writes` in Postgres.
+
+    A row is on the replica that took its insert, and on the other once `arrive` runs.
+    A sequential read answers only from rows a quorum insert wrote, as it does on a
+    self-hosted ReplicatedMergeTree: on a replica that lacks one of them it is refused,
+    or, with `waits`, answers once it holds them, as on a shared engine."""
+
+    def __init__(self, *, waits: bool) -> None:
+        self.waits = waits
+        # (org, namespace, format, by a quorum insert, the replicas that hold it)
+        self.rows: list[tuple[str, str, int, bool, set[int]]] = []
+        self.writes: dict[tuple[str, str], int] = {}
+        self.refuse: list[Exception] = []
+        self.replicas = [_Replica(self, 0), _Replica(self, 1)]
+
+    def arrive(self) -> None:
+        for *_, held in self.rows:
+            held.update({0, 1})
+
+    async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any] | None:
+        at = (args[0], args[1])
+        if sql.lstrip().startswith("SELECT link_format"):
+            return {"link_format": self.writes[at]} if at in self.writes else None
+        assert "INTO loom.graph_writes" in sql
+        return {"link_format": self.writes.setdefault(at, args[2])}
+
+
+class _Replica:
+    def __init__(self, cluster: _Cluster, index: int) -> None:
+        self.cluster, self.index = cluster, index
+
+    async def insert(self, table: str, rows: list[dict[str, Any]], settings: Any = None) -> None:
+        assert table == gp.FORMATS
+        if self.cluster.refuse:
+            raise self.cluster.refuse.pop(0)
+        quorum = bool(settings.get("insert_quorum")) and settings.get("insert_quorum_parallel") == 0
+        for row in rows:
+            at = (row["org"], row["namespace"], row["format"], quorum, {self.index})
+            self.cluster.rows.append(at)
+
+    async def query_one(
+        self, sql: str, params: dict[str, Any] | None = None
+    ) -> dict[str, Any] | None:
+        assert gp.FORMATS in sql
+        mine = [r for r in self.cluster.rows if (r[0], r[1]) == (params["org"], params["ns"])]
+        if "select_sequential_consistency = 1" in sql:
+            missing = [r for r in self.cluster.rows if r[3] and self.index not in r[4]]
+            if missing and not self.cluster.waits:
+                raise RuntimeError(
+                    "Code: 289. DB::Exception: Replica doesn't have part which was "
+                    "successfully written to quorum of other replicas. (REPLICA_IS_NOT_IN_QUORUM)"
+                )
+            seen = [r[2] for r in mine if r[3]]
+        else:
+            seen = [r[2] for r in mine if self.index in r[4]]
+        return {"format": min(seen)} if seen else None
+
+
+@pytest.fixture
+def cluster(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> _Cluster:
+    """A deployment that switched to the Postgres authority: `graph_writes` is empty and
+    both replicas hold the namespace's links. The gate and the claim run as they are."""
+    from server.memory.app import graph_support
+    from server.memory.store import graph_relink as relink_store
+    from server.settings import settings
+
+    async def held(*_: Any, **__: Any) -> bool:
+        return True
+
+    made = _Cluster(waits=getattr(request, "param", False))
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    monkeypatch.setattr(pg, "fetchrow", made.fetchrow)
+    monkeypatch.setattr(gp, "link_format", _LINK_FORMAT)
+    monkeypatch.setattr(gp, "_default_client", lambda: made.replicas[1])
+    monkeypatch.setattr(relink_store, "holds_links", held)
+    graph_support.forget()
+    return made
+
+
+@pytest.mark.asyncio
+@pytest.mark.relink_cursor
+@pytest.mark.parametrize("first", ["read", "claim"])
+@pytest.mark.parametrize("cluster", [False, True], indirect=True, ids=["refused", "waits"])
+async def test_a_replica_behind_the_kept_format_never_records_the_namespace_as_legacy(
+    cluster: _Cluster, first: str
+) -> None:
+    # Fails when the format is kept by an insert only its own replica waits for, or is
+    # read without sequential consistency: the other replica then reads no format, its
+    # gate answers False, and its next write finds the links and records `LEGACY` for
+    # good, though every link of the namespace carries its row's key.
+    from server.memory.app import graph_support
+
+    ahead, behind = cluster.replicas
+    await gp.keep_link_format("o", "n", gp.LINK_FORMAT, ch=ahead)
+
+    async def read() -> bool:
+        return await graph_support.born_keyed("o", "n")
+
+    async def claim() -> bool:
+        await graph_support.claim("o", "n", ch=behind)
+        return True
+
+    steps = [read, claim] if first == "read" else [claim, read]
+    for step in steps:
+        if cluster.waits:
+            assert await step()
+        else:
+            with pytest.raises(RuntimeError, match="REPLICA_IS_NOT_IN_QUORUM"):
+                await step()
+            assert cluster.writes == {}  # nothing recorded from a read that was refused
+    cluster.arrive()
+    graph_support.forget()
+    for step in steps:
+        assert await step()
+    assert cluster.writes == {("o", "n"): gp.LINK_FORMAT}
+    assert [r[2] for r in cluster.rows] == [gp.LINK_FORMAT]
+
+
+@pytest.mark.asyncio
+@pytest.mark.relink_cursor
+async def test_a_kept_format_no_majority_holds_fails_the_claim_and_its_replay_claims_the_same(
+    cluster: _Cluster, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails when a claim whose quorum insert failed returns, so its caller writes a link
+    # whose format no other replica and no backup holds; or when the replay, which finds
+    # no link, records another format than the first attempt claimed.
+    from server.memory.app import graph_support
+    from server.memory.store import graph_relink as relink_store
+
+    async def none_held(*_: Any, **__: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(relink_store, "holds_links", none_held)
+    writer = cluster.replicas[0]
+    cluster.refuse = [TimeoutError("Code: 319. Unknown status, client must retry")]
+    with pytest.raises(TimeoutError):
+        await graph_support.claim("o", "new", ch=writer)
+    assert cluster.rows == []
+    await graph_support.claim("o", "new", ch=writer)
+    assert cluster.writes == {("o", "new"): gp.LINK_FORMAT}
+    assert [r[:4] for r in cluster.rows] == [("o", "new", gp.LINK_FORMAT, True)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.relink_cursor
+async def test_a_namespace_that_held_links_before_its_format_stays_legacy_on_both_replicas(
+    cluster: _Cluster,
+) -> None:
+    # Fails when a namespace whose links predate its format reads as keyed from the
+    # first, on the replica that claimed it or on the other after a switch.
+    from server.memory.app import graph_support
+
+    ahead, behind = cluster.replicas
+    await graph_support.claim("o", "old", ch=ahead)
+    assert cluster.writes == {("o", "old"): gp.LEGACY}
+    assert [r[:4] for r in cluster.rows] == [("o", "old", gp.LEGACY, True)]
+    cluster.arrive()
+    cluster.writes.clear()  # a second switch of the authority
+    graph_support.forget()
+    assert not await graph_support.born_keyed("o", "old")
+    await graph_support.claim("o", "old", ch=behind)
+    assert cluster.writes == {("o", "old"): gp.LEGACY} and len(cluster.rows) == 1
 
 
 @pytest.mark.asyncio

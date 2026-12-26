@@ -1271,10 +1271,13 @@ and the projection's replay claims again, so a namespace with no format recorded
 under the ClickHouse authority and `link_format` on the namespace's `loom.graph_writes`
 row under the Postgres authority. No backup holds the KeeperMap, and a switch of the
 memory authority copies no `graph_writes` row while the links stay in ClickHouse, so under
-both authorities each process also stores the format in `loom.graph_link_formats` before
-its first link into a namespace, and a read that finds no format recorded claims it again
+both authorities the format is also stored in `loom.graph_link_formats` before a process's
+first link into a namespace, and a read that finds no format recorded claims it again
 at the format stored there: a restore into an empty Keeper brings the links and their
-format back together, and a namespace keeps its format across a switch. A process keeps a recorded format, which never changes, in a bounded cache and never
+format back together, and a namespace keeps its format across a switch. A majority of the
+table's replicas acknowledge that row before the first link, and every read of it is
+sequential, so a replica that lags answers with the stored format or fails the read; it
+never reads a namespace with a stored format as one with none. A process keeps a recorded format, which never changes, in a bounded cache and never
 the absence of one: while a namespace has none, each graph read of it reads the format
 again, so a reader sees the format another replica's first write recorded. A legacy namespace waits for the sweep. A read of the
 cursor row or of the format that fails fails the walk or the path, and the next one

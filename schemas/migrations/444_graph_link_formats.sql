@@ -7,8 +7,9 @@
 -- keyed from its first one is read under the support test again without a relink sweep:
 -- a read that finds no format recorded takes it from here and records it again.
 --
--- One row per namespace and per process that wrote its first link there, all with the
--- same `format`: 1 for links keyed from the first one, 0 for a namespace that held links
+-- One row per namespace, or one more for each writer that stored it at once, all with
+-- the same `format`, written by a quorum insert and read sequentially, so a replica
+-- behind the one that stored a row answers with it or refuses the read: 1 for links keyed from the first one, 0 for a namespace that held links
 -- before its format was recorded. An org, a namespace and a number: no content, key,
 -- agent or user. Rows are never deleted: a namespace an erasure emptied keeps its
 -- format, as its KeeperMap key does. Old builds never read or write the table.

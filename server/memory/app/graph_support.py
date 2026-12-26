@@ -73,7 +73,9 @@ async def swept(org: str, namespace: str) -> bool:
 async def born_keyed(org: str, namespace: str) -> bool:
     """Whether the namespace's recorded link format is `LINK_FORMAT`. One point read,
     whose answer is kept once a format is recorded; while none is, every call reads
-    again. A read that fails raises, as `swept`'s does."""
+    again. A read that fails raises, as `swept`'s does: with no format recorded under
+    the serving authority that covers the sequential read of the format kept beside the
+    links, which a replica behind the one that stored it refuses."""
     at = (org, namespace)
     known = _formats.get(at)
     if known is not None:
@@ -93,13 +95,14 @@ async def claim(org: str, namespace: str, *, ch: Any) -> None:
     at = (org, namespace)
     if _kept.get(at):
         return
-    found = await graph_projections.link_format(org, namespace, ch=ch, sure=True)
+    found = await graph_projections.link_format(org, namespace, ch=ch)
     if found is None:
         held = await relink_store.holds_links(ch, org=org, namespace=namespace)
         value = graph_projections.LEGACY if held else graph_projections.LINK_FORMAT
         found = await graph_projections.claim_link_format(org, namespace, value, ch=ch)
     # Before the caller's first link, whichever process claimed: a claim whose process
-    # stopped before it kept the format is kept by the next writer.
+    # stopped before it kept the format, or whose quorum insert was refused, is kept by
+    # the next writer or by this write's replay.
     await graph_projections.keep_link_format(org, namespace, found, ch=ch)
     _note(at, found)
     _kept.put(at, True)

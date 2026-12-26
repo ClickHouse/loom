@@ -21557,11 +21557,18 @@ in ClickHouse as before.
      sweep. The KeeperMap key stores the format one up in `finished`, so the sweep of
      stale projection slots, which deletes keys at 0, leaves it. No backup holds the
      KeeperMap, and a switch of the memory authority copies no `loom.graph_writes` row,
-     so under both authorities each process also stores the recorded format in
-     `loom.graph_link_formats` before its first link into a namespace, and a read that
+     so under both authorities the recorded format is also stored in
+     `loom.graph_link_formats` before a process's first link into a namespace, and a read that
      finds no format recorded claims it again at the format stored there: after a
      restore into an empty Keeper or a switch of the authority a namespace keeps its
-     format. N reads a namespace with no format
+     format. That row is written by a quorum insert, one at a time
+     (`sequential_quorum_insert_settings`), unless a sequential read finds it stored, and
+     both the graph read and the claim read it sequentially: a replica behind the one
+     that stored it answers with the row or refuses the read, which fails the graph read
+     or the projection, and never answers that no format is stored, which the next write
+     would record as `LEGACY` for good. An insert no majority acknowledged fails the
+     projection before its first link, and one refused while another namespace's is open
+     is sent again for three seconds first. N reads a namespace with no format
      recorded again at every graph read, so it follows the format another replica's
      first write recorded. Under the Postgres
      authority the claim inserts the namespace's `loom.graph_writes` row at generation
@@ -21571,8 +21578,10 @@ in ClickHouse as before.
      `LEGACY`. A rollback leaves the key, the table and the column: N-1 ignores them.
      `tests/integration/test_graph_born_keyed.py` checks the reads, the race of two
      first writes, a reader beside another replica's first write, a namespace whose
-     key is gone (a namespace with no Postgres format is checked in
-     `tests/unit/test_graph_projections_layouts.py`) and that a relink pass finds nothing to link or key in a namespace N
+     key is gone (a namespace with no Postgres format, a replica behind the stored
+     format and a refused quorum insert are checked in
+     `tests/unit/test_graph_projections_layouts.py`, and two real replicas, one of which
+     cannot fetch the format, in `tests/integration/test_graph_link_format_replicas.py`) and that a relink pass finds nothing to link or key in a namespace N
      recorded at `LINK_FORMAT`, `tests/unit/test_graph_projections_layouts.py` each
      authority's statements, and `tests/unit/test_graph_relink_plan.py` the gate and the
      claim; the mixed-version gate does not check this rule.

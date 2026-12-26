@@ -20,19 +20,23 @@ needs the Keeper's `quorum_reads`: docs/architecture/clickhouse.md).
 No backup holds a KeeperMap, and a switch of the memory authority copies no
 `loom.graph_writes` row, so under both authorities the link format is also kept in
 `loom.graph_link_formats`, beside the links it describes, and a namespace with no format
-recorded is claimed again at the format kept there.
+recorded is claimed again at the format kept there. That copy is written by a quorum
+insert, one at a time, and read sequentially, so a replica that is behind the one that
+stored it answers with the copy or refuses the read, and never with no format.
 """
 
 from __future__ import annotations
 
 import asyncio
 import random
+import time
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from server.core import pg
+from server.core import ch_errors, pg
+from server.core.ch_writes import sequential_quorum_insert_settings
 from server.core.datetimes import as_aware_utc
 from server.core.leases import key_exists, lost_race
 from server.core.repo_base import _CHClient, _default_client
@@ -421,24 +425,41 @@ async def snapshot(
 
 
 # The copy of a namespace's format beside its links, in ClickHouse under both authorities.
+# Read sequentially: the replica that reads may be behind the one that kept the format,
+# and the copy's insert is a quorum insert, which such a read sees on every replica or
+# is refused (docs/architecture/clickhouse.md, "What sequential consistency covers").
 _KEPT = (
     f"SELECT format FROM {FORMATS} WHERE org = {{org:String}} AND namespace = {{ns:String}} "
-    "ORDER BY format LIMIT 1"
+    "ORDER BY format LIMIT 1 SETTINGS select_sequential_consistency = 1"
 )
-# For a claim: the replica that reads may be behind the one that kept the format.
-_KEPT_SURE = f"{_KEPT} SETTINGS select_sequential_consistency = 1"
+# The copy's insert refused, before it wrote anything, because another quorum insert into
+# the table still waits for its replicas: 286 UNSATISFIED_QUORUM_FOR_PREVIOUS_WRITE.
+_QUORUM_BUSY_CODE = 286
+# A sequential read refused on a replica that lacks a part a quorum wrote:
+# 289 REPLICA_IS_NOT_IN_QUORUM.
+_NOT_IN_QUORUM_CODE = 289
+# not a setting: how long a copy's insert is sent again while the table's quorum is busy
+# with another namespace's copy, before the caller's write fails with no link written
+_KEEP_WAIT_S = 3.0
+# not a setting: the pause before the first resend, doubled up to the second, jittered
+_BUSY_PAUSE_S = (0.005, 0.05)
 
 
-async def link_format(
-    org: str, namespace: str, *, ch: _CHClient | None = None, sure: bool = False
-) -> int | None:
+async def _kept(ch: _CHClient, org: str, namespace: str) -> int | None:
+    row = await ch.query_one(_KEPT, {"org": org, "ns": namespace})
+    return int(row["format"]) if row else None
+
+
+async def link_format(org: str, namespace: str, *, ch: _CHClient | None = None) -> int | None:
     """The namespace's recorded link format (`LINK_FORMAT`, `LEGACY`), None for none.
 
     With none recorded under the serving authority, the format kept beside the links:
     a restore into an empty Keeper and a switch of the memory authority leave the links
     and that copy, and not the authority's record. The record is then claimed again at
-    the kept format, so the namespace keeps the format it had. `sure` reads the copy
-    sequentially, for a caller that records a format when it finds none."""
+    the kept format, so the namespace keeps the format it had. The copy is read
+    sequentially, for a reader and for a claim alike: a replica that does not hold a copy
+    another replica acknowledged refuses the read, which raises here, so a copy that is
+    stored never reads as no format."""
     client = ch or _default_client()
     if pg.enabled():
         found = await _pg_layout.link_format(org, namespace)
@@ -446,10 +467,10 @@ async def link_format(
         found = await _layout.link_format(client, org, namespace)
     if found is not None:
         return found
-    kept = await client.query_one(_KEPT_SURE if sure else _KEPT, {"org": org, "ns": namespace})
-    if not kept:
+    kept = await _kept(client, org, namespace)
+    if kept is None:
         return None
-    return await claim_link_format(org, namespace, int(kept["format"]), ch=client)
+    return await claim_link_format(org, namespace, kept, ch=client)
 
 
 async def claim_link_format(
@@ -466,14 +487,44 @@ async def keep_link_format(
     org: str, namespace: str, value: int, *, ch: _CHClient | None = None
 ) -> None:
     """Store the namespace's recorded format beside its links, under both authorities.
-    Waited: the row is stored before the caller's first link, so a backup that holds a
-    link of this build, and a deployment that switches its memory authority, hold the
-    format the link was written under."""
-    await (ch or _default_client()).insert(
-        FORMATS,
-        [{"org": org, "namespace": namespace, "format": value}],
-        settings={"async_insert": 0},
-    )
+    A majority of the table's replicas hold the row before this returns, and so before the
+    caller's first link: a backup that holds a link of this build, and a deployment that
+    switches its memory authority, hold the format the link was written under, and a
+    sequential read on any replica finds it.
+
+    A format already stored there is not stored again, so a namespace takes one insert,
+    not one for each process that writes to it. The table takes one quorum insert at a
+    time: one refused while another namespace's is open is sent again after a short
+    jittered pause, for `_KEEP_WAIT_S`. Any other failure, and a table still busy then,
+    raises, and the caller writes no link.
+
+    A read this replica refuses because it lacks a part a quorum wrote does not stop the
+    insert: the insert is refused too while the replica is behind, and when the part is
+    gone from every replica (its rows were deleted, which Loom never does) only a new
+    quorum insert makes the table readable again."""
+    client = ch or _default_client()
+    try:
+        if await _kept(client, org, namespace) == value:
+            return
+    except Exception as e:
+        if ch_errors.error_code(e) != _NOT_IN_QUORUM_CODE:
+            raise
+    deadline = time.monotonic() + _KEEP_WAIT_S
+    pause, longest = _BUSY_PAUSE_S
+    while True:
+        try:
+            await client.insert(
+                FORMATS,
+                [{"org": org, "namespace": namespace, "format": value}],
+                settings=sequential_quorum_insert_settings(),
+            )
+            return
+        except Exception as e:
+            wait = pause * random.uniform(0.5, 1.5)
+            if ch_errors.error_code(e) != _QUORUM_BUSY_CODE or time.monotonic() + wait > deadline:
+                raise
+        await asyncio.sleep(wait)
+        pause = min(pause * 2, longest)
 
 
 def _reset_for_tests() -> None:
