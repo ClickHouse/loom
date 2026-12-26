@@ -209,7 +209,8 @@ const backfill: KnowledgeSourceProgress = {
   listing_started_at: ago(3600_000),
   listing_ended_at: "",
 };
-// What a source whose copies only some readers read shows anyone but a platform admin.
+// A source whose copies only some readers read, as anyone but a platform admin sees it:
+// its Progress reads a dash, whatever count it carries.
 const admitted: KnowledgeSourceProgress = { engine: "native", scope: "admitted", documents_done: 7 };
 const FIRST_COMPLETE = ago(30 * 86_400_000);
 // A list entry's sync block as far as the Library row reads it.
@@ -808,7 +809,8 @@ describe("Health → Sources listing columns", () => {
 
   // Fails when the Progress cell words a listing otherwise than the Library row and the
   // source's Coverage line, drops the write rate, shows a first complete listing before
-  // one ended, or an older server's row, which sends neither field, shows anything but dashes.
+  // one ended, or when an older server's row, which sends neither field, or a source shown
+  // `admitted` shows anything but dashes.
   it("words each row's progress as the Library does, with its first complete listing", async () => {
     answer(() =>
       page({
@@ -833,7 +835,7 @@ describe("Health → Sources listing columns", () => {
     expect(handbook[first]).toContain(listTime(FIRST_COMPLETE));
     const { container } = render(<ListTime time={FIRST_COMPLETE} quiet />);
     expect(handbook[first]).toBe(container.textContent);
-    expect(cells(await rowOf("Synced sources", "private"))[progress]).toBe("7 documents you can read");
+    expect(cells(await rowOf("Synced sources", "private"))[progress]).toBe("—");
     const older = cells(await rowOf("Synced sources", "older"));
     expect([older[first], older[progress]]).toEqual(["—", "—"]);
   });
@@ -855,7 +857,7 @@ describe("Health → Sources listing columns", () => {
     expect([orders[first], orders[progress]]).toEqual(["—", libraryProgress(listed).row]);
     const handbook = cells(await rowOf("Synced sources", "handbook"));
     expect(handbook[first]).toContain(listTime(FIRST_COMPLETE));
-    expect(handbook[progress]).toBe("7 documents you can read");
+    expect(handbook[progress]).toBe("—");
     expect(listOrgSources).not.toHaveBeenCalled();
   });
 });

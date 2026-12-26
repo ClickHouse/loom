@@ -126,9 +126,9 @@ class Spacing:
     its wait is over, so the next one is counted from the start it had, never further
     ahead of `clock` than `interval_s`; a request whose wait ended less than `interval_s`
     after the last start, as after one that woke late, waits out the rest. `share`
-    answers a spacing on the same schedule
-    that counts its own starts alone (`paced_s`). A replay of a recording, which answers
-    each request at once, is spaced with no interval and no bound."""
+    answers a spacing on the same schedule that counts its own starts alone (`paced_s`).
+    A replay of a recording, which answers each request at once, is spaced with no
+    interval and no bound."""
 
     def __init__(
         self,
@@ -194,6 +194,11 @@ class Spacing:
         # A clock that moved past the start reserved can read the last start too close:
         # the request before this one woke late.
         while now >= start and (rest := schedule.started + schedule.interval_s - now) > 0:
+            if now + rest >= deadline:
+                if schedule.reserved == reserved:
+                    # The start this request reserved goes back to the schedule.
+                    schedule.next = schedule.started + schedule.interval_s
+                raise StepSpent(rest, self.timeout_s)
             await self.sleep(rest)
             now = self.clock()
         if schedule.reserved == reserved:

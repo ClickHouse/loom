@@ -1009,10 +1009,11 @@ The mapping is shortened as in the profile above.
 - The files are read again at each mint, so a rotated secret or key is used from the
   next mint on, with no restart. A token lives only in the worker's memory and is minted
   again five minutes before it expires, or a fifth of its life before then when that is
-  shorter. A mint that fails for now, for a wait the token endpoint asks for, an outage
-  or a timeout, keeps a token that has not expired in use, and the next mint is tried
-  halfway to its expiry. One mint runs at a time, and every turn of the process shares
-  its token.
+  shorter. While a token that has not expired is held, a mint has half the call's time
+  left, and one that fails for now, for a wait the token endpoint asks for, an outage or
+  a timeout, keeps that token in use, and the next mint is tried halfway to its expiry.
+  A token endpoint that does not answer leaves the call the other half. One mint runs at
+  a time, and every turn of the process shares its token.
 - The token endpoint is asked as the origin is: at one public address, with no redirect
   followed and its answer read to 64 KiB. A refusal of the client (`400`, `401`) ends
   the turn `reconnect_required`, a wait it asks for `rate_limited`, an outage
@@ -1294,7 +1295,9 @@ Upgrade the server before you change a per-document profile's `fields`.
   ([a held retirement](#a-held-retirement)). The listing counts the item's rows with its
   first page and again after its last; when the two counts and the rows it named differ,
   as when a feed writes during the listing, the turn retires nothing by absence and the
-  worker's log has the line `table snapshot changed during its listing`. Two rows of one
+  worker's log has the line `table snapshot changed during its listing`. A count the
+  table's ClickHouse does not answer in time, or answers with no number, ends the listing
+  incomplete in the same way, with the line `table row count unread`. Two rows of one
   id, as a `ReplacingMergeTree` holds before a merge unless the profile sets `final`,
   end each full listing with `protocol` before it starts (`unique_id`).
 

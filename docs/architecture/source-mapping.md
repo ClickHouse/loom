@@ -1079,7 +1079,10 @@ listing bounds its rows, from 1970 on, with the walk's first page, as a scalar s
 of that page's statement, and once more after the call's last page. That page is
 `complete` only when both counts and the rows the call named are equal. A row written or
 removed during the call changes one of them, and the reader logs
-`table snapshot changed during its listing` with the three numbers. A row added above
+`table snapshot changed during its listing` with the three numbers. A count that fails
+with `timeout` or `upstream_unavailable`, or answers with no number, says nothing either
+way: the page is not `complete`, the reader logs `table row count unread` with the code,
+and a first page that named no count is followed by no end count. A row added above
 the walk's first row and another removed below its cursor change none, and the call then
 named the table as it ended. A row named twice because an edit moved it after the walk
 passed it, and two rows of one key and one time, named once and counted twice, leave the
@@ -1396,14 +1399,15 @@ the page started from, the turn ends with `listing: partial`, and its last commi
 `held`. The server starts the next turn a minute later, or at once on a request, and
 that turn lists the page again. The server counts the turns that held the cursor since
 it last moved, a turn that ended on it without holding it counting none, and answers
-`cursor_hold_left` as 3 less that count, so after three of them the turn commits the page
-and moves on, the document counted failed until a listing names it again. A commit that moves the checkpoint gives the passes back, and a server that
-answers no `cursor_hold_left` holds no cursor. A full listing held on any page but its
-first goes on from that page's cursor, so, as for any listing that does not fit one
-turn, that pass reports no `absent`. A turn that gives up a file on such a page commits
-no checkpoint inside it (`Listed.checkpoint`), which would pass the failed document too:
-it ends at the file, and its last commit says `held`. Once `cursor_hold_left` is 0, it
-commits the checkpoint before the file.
+`cursor_hold_left` as 3 less that count, so after three of them the turn commits the
+page and moves on, the document counted failed until a listing names it again. A commit
+that moves the checkpoint gives the passes back, and a server that answers no
+`cursor_hold_left` holds no cursor. A full listing held on any page but its first goes
+on from that page's cursor, so, as for any listing that does not fit one turn, that pass
+reports no `absent`. A turn that gives up a file on such a page commits no checkpoint
+inside it (`Listed.checkpoint`), which would pass the failed document too: it ends at
+the file, and its last commit says `held`. Once `cursor_hold_left` is 0, it commits the
+checkpoint before the file.
 
 After `over_cap` and `over_budget` the turn still updates what it can, reports
 removals and ends without an error. When an answer that asks for a wait ends the turn,

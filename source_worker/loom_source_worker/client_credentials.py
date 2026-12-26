@@ -8,13 +8,13 @@ each mint, so a rotated one is used from the next mint on with no restart.
 
 A token lives only in its `TokenSource`, in this process's memory, and is minted again
 `REFRESH_MARGIN_S` before it expires, or a fifth of its life before then when that is
-shorter. A mint the token endpoint fails for now (a rate limit, an outage, a timeout)
-leaves a token that has not expired in use, and the next mint is tried halfway to its
-expiry. One mint runs at a time, so concurrent turns share it. The token endpoint is an
-https URL asked as any origin is (`upstream_http`): its name is resolved at each mint to
-a public address, no redirect is followed, and its answer is read to a bound. A refusal
-carries a code alone: no answer body, form field or token reaches an error, a log line or
-the server.
+shorter. While a token that has not expired is held, a mint has half the call's time
+left, and one the token endpoint fails for now (a rate limit, an outage, a timeout)
+leaves that token in use, the next mint tried halfway to its expiry. One mint runs at a
+time, so concurrent turns share it. The token endpoint is an https URL asked as any
+origin is (`upstream_http`): its name is resolved at each mint to a public address, no
+redirect is followed, and its answer is read to a bound. A refusal carries a code alone:
+no answer body, form field or token reaches an error, a log line or the server.
 """
 
 from __future__ import annotations
@@ -37,7 +37,7 @@ from ._mcp_transport import resolve_public_address
 from ._startup import read_file
 from ._syntax import basic_authorization, https_origin, visible_ascii
 from .sync_types import ReaderError
-from .upstream_http import PinnedOrigin, Resolver, is_path
+from .upstream_http import PinnedOrigin, Resolver, is_path, loop_time
 
 # The bytes of a client secret file and of a private key file read at most.
 SECRET_FILE_MAX: Final = 8_192
@@ -176,15 +176,19 @@ class TokenSource:
             raise ReaderError("timeout") from None
 
     async def _refresh(self, deadline: float) -> None:
-        """Mint a token. A mint that fails for now (`_FOR_NOW`) while the token held has
-        not expired keeps that token, and the next mint is tried halfway to its expiry:
-        the refresh margin is there so that a short outage of the token endpoint costs
-        no turn."""
+        """Mint a token. While the token held has not expired, the mint ends halfway to
+        `deadline`, and one that fails for now (`_FOR_NOW`, a timeout at that half
+        included) keeps that token, the next mint tried halfway to its expiry: the
+        refresh margin is there so that a short outage of the token endpoint costs no
+        turn, and one that does not answer leaves the call the other half."""
+        held = bool(self._token) and self._now() < self._expires_at
+        if held:
+            deadline -= (deadline - loop_time()) / 2
         try:
             await self._mint(deadline)
         except ReaderError as e:
             now = self._now()
-            if not self._token or e.code not in _FOR_NOW or now >= self._expires_at:
+            if not held or e.code not in _FOR_NOW or now >= self._expires_at:
                 raise
             self._refresh_at = now + (self._expires_at - now) / 2
 

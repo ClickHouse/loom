@@ -462,13 +462,30 @@ async def test_an_end_count_that_cannot_be_read_or_differs_leaves_the_listing_pa
 ) -> None:
     """Fails when an end count that is no number, is missing, fails or differs from the
     first reports the listing complete, when one that fails takes the listing's last page
-    with it, or when one that was not read is logged as a table that changed."""
+    with it, or when one that was not read is logged as a table that changed or logged
+    more than once."""
     table = Table(_rows(5))
     table.instead[("count", 1)] = answer
     with caplog.at_level(logging.WARNING, logger="loom_source_worker.readers.table"):
         pages = await _listed(table.reader(profile(password)))
     assert not pages[-1].complete and len(_ids(pages)) == 5
     assert ("table snapshot changed during its listing" in caplog.text) is changed
+    assert caplog.text.count("table row count unread") == (not changed)
+
+
+async def test_a_first_page_that_names_no_count_sends_no_end_count(
+    password: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a snapshot listing whose first page named no count reports the listing
+    complete, sends an end count whose answer could change nothing, or logs the count it
+    did not read more than once."""
+    table = Table(_rows(5))
+    monkeypatch.setattr(table, "_count", lambda statement, values: [{"total": "x"}])
+    with caplog.at_level(logging.WARNING, logger="loom_source_worker.readers.table"):
+        pages = await _listed(table.reader(profile(password)))
+    assert not pages[-1].complete and len(_ids(pages)) == 5
+    assert "count" not in table.kinds()
+    assert caplog.text.count("table row count unread") == 1
 
 
 async def test_rows_listed_twice_or_a_resumed_listing_are_never_complete(password: Path) -> None:

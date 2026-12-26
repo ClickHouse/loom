@@ -358,9 +358,9 @@ class KnowledgeSourceWorkerTurn(BaseModel):
     # under `removal_evidence`, and on what a complete listing leaves unnamed only under
     # `complete_enumeration`.
     proven: list[Word] = Field(default_factory=list)
-    # The turns in a row that may still keep the cursor on a page where a document failed
-    # with `upstream_unavailable` or `timeout`, so the next turn lists that page again; at
-    # 0 the turn moves on and the document stays counted failed.
+    # The turns that may still keep the cursor on a page where a document failed with
+    # `upstream_unavailable` or `timeout`, counted until a commit moves it, so the next turn
+    # lists that page again; at 0 the turn moves on and the document stays counted failed.
     cursor_hold_left: int = Field(default=0, ge=0, le=CURSOR_HOLD_PASSES)
     # The earliest item time a new copy is stored at, ISO 8601 in UTC: the later of the
     # source's retention cut-off and its first-run window's floor. The turn fetches no

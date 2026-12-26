@@ -1530,14 +1530,18 @@ class TableReader:
     async def _row_count(self, deadline: float) -> int | None:
         """The scope's rows now, as a column listing's estimate before its first page and
         a snapshot listing's end count after its last: a count the table's ClickHouse
-        does not answer in time, or at all, reads None and the listing goes on."""
+        does not answer in time, or at all, or answers with no number, reads None, is
+        logged, and the listing goes on."""
+        code = "protocol"
         try:
-            return await self._scope_rows(deadline)
+            if (count := await self._scope_rows(deadline)) is not None:
+                return count
         except ReaderError as error:
             if error.code not in ("timeout", "upstream_unavailable"):
                 raise
-            log.warning("table row count failed: source=%r code=%s", self._source, error.code)
-            return None
+            code = error.code
+        log.warning("table row count unread: source=%r code=%s", self._source, code)
+        return None
 
     async def _snapshot_held(self, total: int | None, seen: int, deadline: float) -> bool:
         """Whether the scope still holds the rows the walk's first page counted after
@@ -1545,15 +1549,13 @@ class TableReader:
         it was read would make its absence say nothing about the table. A row added
         above the walk's first row and another removed below its cursor change neither,
         and the call then named the table as it ended. A count that was not read says
-        nothing either way, and the listing ends incomplete."""
+        nothing either way, and the listing ends incomplete: after a first page that
+        named no count, no end count is sent."""
+        if total is None:
+            log.warning("table row count unread: source=%r code=protocol", self._source)
+            return False
         ended = await self._row_count(deadline)
-        if total is None or ended is None:
-            log.warning(
-                "table snapshot count unread: source=%r total=%s ended=%s",
-                self._source,
-                total,
-                ended,
-            )
+        if ended is None:
             return False
         if ended == total == seen:
             return True

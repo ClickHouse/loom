@@ -200,6 +200,30 @@ async def test_a_mint_that_fails_for_now_keeps_the_token_until_it_expires(tmp_pa
         await tokens(_soon())
 
 
+async def test_a_refresh_the_token_endpoint_never_answers_keeps_the_token(
+    tmp_path: Path,
+) -> None:
+    """Fails when a mint at the refresh point that the token endpoint never answers spends
+    the call's whole time and ends it `timeout` while the token held has not expired, or
+    is tried again at the next call rather than halfway to the expiry."""
+    login = _Login("tok-1", "tok-2")
+    clock = _Clock()
+    tokens = login.source(ClientCredentials(**_secret_block(tmp_path)), clock)
+    assert await tokens(_soon()) == "tok-1"
+
+    login.site.hangs = True
+    clock.t += 3300
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 1
+    assert await tokens(deadline) == "tok-1"
+    assert loop.time() < deadline and len(login.site.requests) == 2
+
+    login.site.hangs = False
+    clock.t += 149
+    assert await tokens(_soon()) == "tok-1"
+    assert len(login.site.requests) == 2
+
+
 async def test_concurrent_callers_share_one_mint(tmp_path: Path) -> None:
     login = _Login("tok-1", "tok-2")
     tokens = login.source(ClientCredentials(**_secret_block(tmp_path)))
