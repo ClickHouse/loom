@@ -2545,9 +2545,14 @@ column under `"C"` instead, which lowers ASCII letters alone in any locale. Only
 longer in bytes than in characters can keep a capital that fold leaves, so each step first
 reads those values once. It then binds the user's spellings together with the `"C"` fold of
 each such value that lowercases to one of them: for `josé@x.io`, a writer `human:JOSÉ@x.io`
-adds `josÉ@x.io` (`server/erasure/store/pg_spellings.py`). A marker naming the user is
-matched by the spellings as given, under the database's locale, so under C a marker's
-capital beyond ASCII is not matched. The count of what a user erasure leaves
+adds `josÉ@x.io` (`server/erasure/store/pg_spellings.py`). A label set's person entry is
+matched the same way, by the persons beyond ASCII its org's sets hold. A `resolve:` marker
+naming the user is matched by a regular expression, as ClickHouse-only's RE2 matches it: the
+pattern writes each character of a spelling beyond ASCII as the bracket of every character
+that folds as it does under Unicode's simple case folding (`jos[Éé]\@x\.io`), and Postgres
+reads the trace under `"C"`, so both stores find the same markers in any locale. A spelling
+of ASCII alone keeps its pattern, so a marker that spells one of its letters with the Kelvin
+sign or a long s is matched in ClickHouse alone. The count of what a user erasure leaves
 (`memories_written_left`) groups such writers in its own statement and lowercases them in
 Python instead, so the polled `erasure.status` reads the heads once.
 
