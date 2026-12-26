@@ -573,6 +573,17 @@ def error_line(status: int, reason: str, raw: bytes) -> str:
     return detail_line(status, reason, detail)
 
 
+def undeclared_hint(raw: bytes) -> str:
+    """`UNDECLARED_HINT` for the refusal `raw` of a call that declared no session
+    protection and needed it; '' for any other body, and for a call that declared."""
+    try:
+        detail = json.loads(raw or b"{}").get("detail")
+    except (ValueError, AttributeError):
+        return ""
+    code = detail.get("code") if isinstance(detail, dict) else None
+    return UNDECLARED_HINT if code == "SESSION_PROTECTION_REQUIRED" and not declares() else ""
+
+
 def shed_wait_s(status: int, raw: bytes) -> float | None:
     """The seconds to wait before sending once more a call the server's request pool
     refused before it ran: a 429 `SERVER_BUSY` that names the call's `criticality`, which
@@ -1115,7 +1126,11 @@ def count_notes(answer: object) -> None:
 # never read as a successful op.
 
 
-def _headers(token: str) -> dict[str, str]:
+def json_headers(token: str) -> dict[str, str]:
+    """The headers of a client command's JSON request: the token's, and the session
+    protection when the call declares it. A command with an HTTP client of its own starts
+    from these. One that posts stored conversations (`ingest-transcript`, `import-recall`)
+    does not: it cannot promise where their text goes."""
     h = {"Content-Type": "application/json"}
     if token:
         h["Authorization"] = f"Bearer {token}"
@@ -1252,21 +1267,21 @@ def _ask(
 
 def get_json(url: str, token: str, timeout: float = 5.0) -> tuple[int, dict[str, Any]]:
     """GET `url`. An error status still carries its JSON body."""
-    return _ask(url, _headers(token), None, timeout)
+    return _ask(url, json_headers(token), None, timeout)
 
 
 def post_json(
     url: str, body: dict[str, Any], token: str, timeout: float = 90.0
 ) -> tuple[int, dict[str, Any]]:
     """POST `body` as JSON to `url`."""
-    return _ask(url, _headers(token), json.dumps(body).encode("utf-8"), timeout)
+    return _ask(url, json_headers(token), json.dumps(body).encode("utf-8"), timeout)
 
 
 def post_bytes(
     url: str, data: bytes, token: str, timeout: float = 90.0
 ) -> tuple[int, dict[str, Any]]:
     """POST `data` as the raw body (`knowledge.upload`, which takes a file's bytes)."""
-    headers = {**_headers(token), "Content-Type": "application/octet-stream"}
+    headers = {**json_headers(token), "Content-Type": "application/octet-stream"}
     return _ask(url, headers, data, timeout)
 
 

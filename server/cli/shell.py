@@ -16,6 +16,7 @@ from server.cli._client import (
     add_client_options,
     connect,
     error_line,
+    json_headers,
     jwt_claims,
     not_signed_in,
     print_notes,
@@ -23,6 +24,7 @@ from server.cli._client import (
     renewed,
     run_notes,
     server_shown,
+    undeclared_hint,
 )
 from server.cli._ingest_http import check_op
 from server.cli._ingest_sessions import (
@@ -65,9 +67,7 @@ def _cmd_memory_search(args: argparse.Namespace) -> int:
     token, source = connect(args, own_client=True)
     if refused_for_agent(source):
         return 2
-    headers = {"Content-Type": "application/json"}
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
+    headers = json_headers(token)
     # The token's org: authz checks the body's org against it.
     body = _search_body(args, args.org or str(jwt_claims(token).get("org") or "") or "dev")
 
@@ -88,6 +88,8 @@ def _cmd_memory_search(args: argparse.Namespace) -> int:
                 print(f"  ✗ memory.search returned {line}", file=sys.stderr)
                 if r.status_code == 401 and not token:
                     print(not_signed_in(args), file=sys.stderr)
+                if hint := undeclared_hint(r.content):
+                    print(hint, file=sys.stderr)
                 return 1
             try:
                 data = r.json()
