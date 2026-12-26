@@ -958,14 +958,11 @@ def _assistant_turn(monkeypatch: pytest.MonkeyPatch, outcome: str) -> tuple[Any,
     turn = models.Turn()
 
     async def scenario() -> None:
+        messages = [{"role": "user", "content": "Hello!"}]
+        definition = service.current_definition()
+        size = agent._size(messages, [])
         with roots.unit_root("chat", "assistant.chat"):
-            async for _ in agent._model(
-                agent.State(),
-                [{"role": "user", "content": "Hello!"}],
-                [],
-                turn,
-                service.current_definition(),
-            ):
+            async for _ in agent._model(agent.State(), messages, [], turn, definition, size=size):
                 pass
 
     with capture(monkeypatch) as cap:
