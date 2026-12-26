@@ -835,14 +835,15 @@ Native user and session ids do not select protection.
 
 ## AG2
 
-An AG2 1.3 agent gets context through assembly policies, which run before each model call,
-and acts through tools. `LoomRecallPolicy` is a policy that adds the Loom memories matching
-the latest user message to the prompt, and `loom_tools` returns Loom's agent verbs as AG2
-tools, the same `AgentTools` as the [OpenAI Agents SDK](#openai-agents-sdk) adapter, so the
-model writes memories with `loom_remember`. Install with
-`pip install 'clickhouse-loom[ag2]==1.4.1'` (`ag2` 1.3.x). This uses the `ag2` API.
-Use the [AutoGen](#autogen) integration for `autogen_agentchat` agents; neither
-adapter supports the legacy `autogen` API.
+An AG2 agent gets context through assembly policies, which run before each model call, and
+acts through tools. `LoomRecallPolicy` is a policy that adds the Loom memories matching the
+latest user message to the prompt, and `loom_tools` returns Loom's agent verbs as AG2 tools,
+the same `AgentTools` as the [OpenAI Agents SDK](#openai-agents-sdk) adapter, so the model
+writes memories with `loom_remember`. Install with
+`pip install 'clickhouse-loom[ag2]==1.4.1'`. In `clickhouse-loom` 1.3.0 through 1.4.2 the
+extra installs `ag2` 1.3.x; later releases allow 1.3.x or 1.4.x. This uses the `ag2` API.
+Use the [AutoGen](#autogen) integration for `autogen_agentchat` agents; neither adapter
+supports the legacy `autogen` API.
 
 In this example, `config` is the application's AG2 model configuration and
 `protection` is its `SessionProtection` instance for this conversation.
@@ -896,12 +897,16 @@ Find more projects using AG2 in [Build with AG2](https://github.com/ag2ai/build-
 
 ## Microsoft Agent Framework
 
-`LoomContextProvider` implements Agent Framework's `ContextProvider`, which an `Agent`
-takes in `context_providers=[...]`: before each run it adds the Loom memories that match
-the user's input to the run's instructions, and after the run it sends the turn's text to
-Loom, which extracts the facts. Install with
-`pip install 'clickhouse-loom[agent-framework]'`. Agent Framework succeeds AutoGen; a new project
-uses this provider, and the [AutoGen](#autogen) memory stays for AutoGen projects.
+`LoomContextProvider` implements Agent Framework's `ContextProvider`, which an `Agent` takes
+in `context_providers=[...]`: before each run it adds the Loom memories that match the
+user's input to the run's instructions, and after the run it sends the turn's text to Loom,
+which extracts the facts. Install with
+`pip install 'clickhouse-loom[agent-framework]==1.4.1' 'opentelemetry-api!=1.46.0'`;
+`agent-framework-core` 1.26 fails to import on `opentelemetry-api` 1.46.0, which the extra
+excludes only in releases after 1.4.2. In `clickhouse-loom` 1.3.0 through 1.4.2 the extra
+installs `agent-framework-core` 1.26.x; later releases allow 1.26.x or 1.29.x. Agent
+Framework succeeds AutoGen; a new project uses this provider, and the [AutoGen](#autogen)
+memory stays for AutoGen projects.
 
 Configure the [Loom SDK connection](../../reference/python-sdk.md#construction) and
 replace `acme` and `support` with your organization and namespace. Await
@@ -1059,7 +1064,8 @@ Give each user their own namespace when users must not read each other's files.
 `memory_service=`. ADK's own memory tools read it: `preload_memory` searches with the
 user's message before each model call and adds the matches to the prompt, and
 `load_memory` lets the model search. A callback saves each turn. Install with
-`pip install 'clickhouse-loom[google-adk]==1.4.1'` (`google-adk` 2.14.x).
+`pip install 'clickhouse-loom[google-adk]==1.4.1'`. In `clickhouse-loom` 1.3.0 through 1.4.2
+the extra installs `google-adk` 2.14.x; later releases allow 2.14.x or 2.17.x.
 
 ```python
 from google.adk.agents import LlmAgent
@@ -1138,12 +1144,13 @@ sent, and neither is `custom_metadata` or an entry's `author` and `id`.
 | `defer`                      | `True`   | queue the extraction on the server instead of waiting for it                                   |
 | `key_prefix`                 | `adk`    | the prefix of `add_memory`'s keys; an empty one is refused                                     |
 
-The TypeScript service implements `@google/adk` 2.5's `BaseMemoryService` interface
-(`npm install @clickhouse/loom@1.4.1 @google/adk@~2.5`; its dependencies need Node 22.17
-or later). It exposes `addSessionToMemory` and `searchMemory`;
-that interface has no individual-memory deletion or event-append method. Both SDKs
-use the same derived Loom session for the same user and ADK session id. TypeScript
-options are `appName`, `topK`, `honourAbstain` and `defer`, with the Python defaults.
+The TypeScript service implements ADK's `BaseMemoryService` interface
+(`npm install @clickhouse/loom@1.4.1 @google/adk@~2.5`; its dependencies need Node 22.17 or
+later). `@clickhouse/loom` 1.3.0 through 1.4.2 accept `@google/adk` 2.5; later releases
+accept 2.5 or 2.7. It exposes `addSessionToMemory` and `searchMemory`; that interface has no
+individual-memory deletion or event-append method. Both SDKs use the same derived Loom
+session for the same user and ADK session id. TypeScript options are `appName`, `topK`,
+`honourAbstain` and `defer`, with the Python defaults.
 
 ```ts
 import { InMemorySessionService, LlmAgent, PRELOAD_MEMORY, Runner } from "@google/adk";
@@ -1180,9 +1187,10 @@ extracted memories and searchable documents in the user's deployment.
 
 ## Agno
 
-`LoomMemoryDb` implements Agno 3.2's `BaseDb` user-memory methods for one user and
-store. Install `pip install 'clickhouse-loom[agno]==1.4.1'` (`agno>=3.2,<3.3`). Pass it to a
-`MemoryManager`; configure the agent's session database separately if needed.
+`LoomMemoryDb` implements Agno's `BaseDb` user-memory methods for one user and store.
+Install with `pip install 'clickhouse-loom[agno]==1.4.1'`. In `clickhouse-loom` 1.3.0
+through 1.4.2 the extra installs `agno` 3.2.x; later releases allow 3.2.x or 3.3.x. Pass the
+database to a `MemoryManager`; configure the agent's session database separately if needed.
 
 ```python
 from agno.db.schemas.memory import UserMemory
@@ -1275,8 +1283,9 @@ refuses a `SyncAgent`. Message history stays with the caller, who passes it to e
 
 `loomTools(agent, scope)` returns Loom's agent verbs as Mastra tools built with
 `createTool`, keyed by name as a Mastra `Agent` takes them: the same `AgentTools` as the
-[OpenAI Agents SDK](#openai-agents-sdk) adapter. `@mastra/core` 1.83.x is an
-optional peer dependency whose dependencies need Node 22.22 or later. Install with
+[OpenAI Agents SDK](#openai-agents-sdk) adapter. `@mastra/core` is an optional peer
+dependency: 1.83.x in `@clickhouse/loom` 1.3.0 through 1.4.2, and 1.83.x or 1.91.x in later
+releases. Its dependencies need Node 22.22 or later. Install with
 `npm install @clickhouse/loom@1.4.1 '@mastra/core@>=1.83.0 <1.84.0'`.
 
 ```ts
@@ -1500,7 +1509,7 @@ closes with the agent. For parallel store calls, run the graph with `ainvoke`, u
 | LangGraph                                    | Loom                                                                                                                           |
 | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
 | namespace `("users", "alice")` + key `prefs` | memory key `lg/users/alice/prefs`, tags `lg:users` and `lg:users/alice` (one per prefix, so a prefix search is one tag filter) |
-| `put(value)`                                 | `memory.set`; the JSON object is the memory's value                                                                            |
+| `put(value)`                                 | `memory.set` with `wait_for_verdict`, so a search right after it finds the item; the JSON object is the memory's value         |
 | `put(..., index=False)`                      | `memory_type="episodic"`: kept, not ranked                                                                                     |
 | `put(..., ttl=minutes)`                      | `ttl_seconds`                                                                                                                  |
 | `search(query=…)`                            | `memory.search`, then one `memory.bulk_get` for the values; `SearchItem.score` is the similarity                               |
@@ -1691,7 +1700,8 @@ async with Agent(org="acme", namespace="support", session_protection=protection)
     )
 ```
 
-Install with `pip install 'clickhouse-loom[pipecat]==1.4.1'` (`pipecat-ai` 1.16.x).
+Install with `pip install 'clickhouse-loom[pipecat]==1.4.1'`. In `clickhouse-loom` 1.3.0
+through 1.4.2 the extra installs `pipecat-ai` 1.16.x; later releases allow 1.16.x or 1.19.x.
 
 The [text-only example](https://github.com/ClickHouse/loom/blob/main/sdk/python/examples/pipecat_text_memory.py)
 uses a canned reply and requires the application's existing trusted session pointer.
@@ -1733,11 +1743,11 @@ searches memories, and searches knowledge documents from a Langflow flow. It is 
 Langflow `Component` with typed inputs for the namespace, the user, and the query,
 plus an action dropdown (`save`, `search memory`, `search documents`). Follow the
 [extension wheel instructions](../../../integrations/langflow/README.md#build-an-extension-wheel)
-to build from source for LFX 1.13.3 on Python 3.11 through 3.14. To load the component
-without the wheel, use the
+to build from source for LFX 1.13.3 through 1.14.x on Python 3.11 through 3.14. To load the
+component without the wheel, use the
 [custom-component instructions](../../../integrations/langflow/README.md#load-the-custom-component)
-for Langflow 1.13.3. The hosted package check tests installation and discovery,
-not a live flow.
+for Langflow 1.13.3 through 1.14.x. The hosted package check tests installation and
+discovery, not a live flow.
 
 The component constructs a `SyncAgent` and calls `memory.set`, `memory.search`, or
 `knowledge.search`; the user input is `user_id` on the memory write and search.

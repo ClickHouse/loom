@@ -57,13 +57,16 @@ Each class has a default method, the live platform setting
 `LOOM_VECTOR_METHOD_DEFAULT_<CLASS>`: `hnsw` for documents and `codes_first` for every
 other class, which reads a table whose column carries no codec (`code_chunks_prefix`,
 `query_nodes`, or every table of an install without the codec) exactly. A setting admits
-only the methods its class serves. A default is reported: no build begins for a scope
-whose row does not name `hnsw` or `ivf`, and such a scope is read by its class's scan. The
-memory default sets the method of a write's conflict check candidate read in a namespace
-with no `method` row. Only a platform admin changes a default (`/v1/admin/settings.set`);
-an org admin who asks is refused with a 403 that names the setting as a platform setting,
-and so is one who asks to change the memory budget, the org share or any other deployment
-setting.
+only the methods its class serves. No build begins for a scope whose row does not name
+`hnsw` or `ivf`. A document search ranks a namespace with no `method` row by the documents
+default, and `hnsw` or `ivf` there by the class's scan
+([a search through the index](clickhouse.md#a-search-through-the-index)). An `exact`
+memory default turns the codes-first read of a memory search's main fact leg off, and a
+write's conflict check candidate read takes the memory default in a namespace with no
+`method` row. No search reads the other classes' defaults. Only a platform admin changes
+a default (`/v1/admin/settings.set`); an org admin who asks is refused with a 403 that
+names the setting as a platform setting, and so is one who asks to change the memory
+budget, the org share or any other deployment setting.
 
 ## Scopes and their state rows
 

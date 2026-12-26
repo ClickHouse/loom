@@ -4,10 +4,13 @@ and bucket objects no row names.
 The one place outside erasure that deletes an original. A document delete, a
 re-upload with other bytes and a retention TTL on `loom.documents` all leave the old
 original behind; this pass deletes every original that no live document
-(`LIVE_ORIGINAL_SQL`) names, nor, under the Postgres authority, a live document of
-an unpublished commit (`blobs.owed_originals`, read before each page) or an unexpired
-upload (`blobs.uploads_holding`, read after it), and nothing has written for at least
-`document_blob_min_age_seconds`. A write stores its original before the document row
+(`LIVE_ORIGINAL_SQL`) names, no unexpired upload holds, no open ingestion job names
+(each keeps the file it was uploaded with, the transcript it reads and the artifact it
+stored) and no open archive import job names, nor, under the Postgres authority, a
+live document of an unpublished commit, and nothing has written for at least
+`document_blob_min_age_seconds`. Under the Postgres authority the unpublished commits
+and the open jobs are read before each page (`blobs.owed_originals`) and the uploads
+after it (`blobs.uploads_holding`). A write stores its original before the document row
 that names it, so a younger original may belong to a write still in flight; the delete
 repeats the age check, so an original stored again between the read and the delete
 keeps its new row.

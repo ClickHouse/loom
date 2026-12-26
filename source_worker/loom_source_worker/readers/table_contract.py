@@ -10,8 +10,9 @@ goes (`deletion_mode`):
   `acl_domains`, `acl_anyone`) and when that list was read upstream (`acl_checked_at`).
   A row whose list was read longer ago than the profile's `permission_lag_s`, or never,
   is sent to nobody.
-- `column`: a row's document goes only when its `deleted` column says so; a row that is
-  no longer in the table keeps its copy.
+- `column`: a row's document goes only when the table marks the row deleted, or private
+  while the profile does not allow private rows; a row that is no longer in the table
+  keeps its copy.
 - `snapshot`: the table holds every document, so a row that is no longer in it loses its
   copy at the end of a whole listing, under the server's share guard.
 """
@@ -29,6 +30,16 @@ from ..sync_types import SyncAccess
 
 # The access columns of a per-document table, as a profile maps them.
 ACCESS_COLUMNS: Final = ("acl_emails", "acl_groups", "acl_domains", "acl_anyone", "acl_checked_at")
+# The columns of an object row, which a profile of text maps none of.
+OBJECT_COLUMNS: Final = (
+    "object_uri",
+    "media_type",
+    "size_bytes",
+    "content_sha256",
+    "recording_link",
+    "started_at",
+    "participants",
+)
 # The media type of each body format a row may name.
 _MEDIA_TYPES: Final = {"text": "text/plain", "markdown": "text/markdown", "html": "text/markdown"}
 _EPOCH: Final = datetime(1970, 1, 1, tzinfo=UTC)
@@ -151,6 +162,7 @@ def row_mime(body_format: str) -> str | None:
 
 __all__ = [
     "ACCESS_COLUMNS",
+    "OBJECT_COLUMNS",
     "Withheld",
     "access_of",
     "answered_ms",

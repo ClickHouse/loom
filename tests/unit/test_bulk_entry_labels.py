@@ -375,6 +375,18 @@ async def test_the_calls_reinforce_reaches_the_batch_and_each_write_alone(
     assert calls.alone[0]._reinforce is reinforce
 
 
+async def test_an_entry_written_alone_waits_for_its_verdict(calls: Calls) -> None:
+    """Fails when a new key written alone answers before its verdict: the batch answers
+    every entry's verdict, and a merge found after the answer would reinforce its row for an
+    import, which reinforces nothing."""
+    await bulk_labels.write_labelled(
+        _input({"memory_key": "labelled", "value": "two", "labels": ["r1"]}),
+        op="memory.import",
+        reinforce=False,
+    )
+    assert calls.alone[0].wait_for_verdict is True
+
+
 async def test_an_entry_written_alone_is_listed_where_the_batch_lists_its_verdict(
     calls: Calls,
 ) -> None:

@@ -594,7 +594,8 @@ _WORKERS: tuple[_Worker, ...] = (
         max_pass_attr="MAX_PASS_S",
         runs_under="postgres",
     ),
-    # Always on: the exports and imports a platform admin queued over the API, one a pass.
+    # Always on: the exports, imports and absorbs a platform admin queued over the API, one a
+    # pass.
     _Worker(
         "instance_transfers",
         "server.cli.instance_jobs",
@@ -1086,6 +1087,18 @@ _WORKERS: tuple[_Worker, ...] = (
         max_pass_attr="MAX_PASS_SECONDS",
         behind_interval="knowledge_source_governance_behind_interval_seconds",
     ),
+    # Refreshes each entity catalogue an approved live source spec declares once it is
+    # due by knowledge_entity_catalog_refresh_s, checked every minute: the operation's
+    # rows become entity records of the declared identity columns only. Removals run
+    # first: a catalogue two complete reads missed, a refresh apart, is marked removed.
+    _Worker(
+        "entity_catalog",
+        "server.knowledge.workers.entity_catalog",
+        None,
+        60,
+        # no run starts that could not finish inside it
+        max_pass_attr="MAX_PASS_SECONDS",
+    ),
     # Backfills the lineage edge of each standing mined decision that has none, and retires,
     # deletes or keeps the mined decisions whose document left every read; a delete for a
     # provider's terms first purges the rows any writer derived from the decision. A
@@ -1098,19 +1111,29 @@ _WORKERS: tuple[_Worker, ...] = (
         behind_interval="decision_cascade_behind_interval_seconds",
     ),
     # Builds, verifies and drops the document vector index of each namespace whose
-    # method is `hnsw`, then completes, clusters and checks the coded copy of each whose
-    # method is `ivf`, then back-fills every other namespace's copy, most searched
-    # first, in the same build slots, then splits the oversized clusters of each
-    # clustered copy and assigns its rows of no cluster, counting each hourly. Once
-    # every copy is ready a pass reads the state table and the copy rows, the
-    # back-fill's order once a day, and each ready copy's rows written since its last
-    # check hourly.
+    # method is `hnsw`, then clusters and checks the coded copy of each whose method is
+    # `ivf`, then counts every namespace's copy once a day, then splits the oversized
+    # clusters of each clustered copy and assigns its rows of no cluster, counting each
+    # hourly.
     _Worker(
         "knowledge_vector_index",
         "server.knowledge.workers.vector_index",
         None,
         60,
         # the work a pass starts inside its budget, and the statements that end it
+        max_pass_attr="MAX_PASS_SECONDS",
+    ),
+    # Empties the vectors the chunk rows still hold for namespaces whose vector is in the
+    # copy (loom.chunk_ivf), one partition a pass, once every replica runs the migration
+    # that moves them there and while the column is plain, a purge's interval after the
+    # last clear finished; one read of the heartbeats while a replica is older, none for
+    # an hour after a pass found nothing left. It runs at the background traffic class
+    # the supervisor binds every worker to.
+    _Worker(
+        "chunk_vector_clear",
+        "server.knowledge.workers.chunk_vector_clear",
+        None,
+        300,
         max_pass_attr="MAX_PASS_SECONDS",
     ),
     # Completes each namespace's postings, checks them hourly and removes the postings
@@ -1527,6 +1550,9 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "knowledge_document_purge": (
         "purges documents removed for privacy, at their owner's instruction"
     ),
+    "chunk_vector_clear": (
+        "empties chunk vectors every namespace's copy already holds; removes no row"
+    ),
     "oauth_signin_state_sweep": "deletes expired sign-in keys",
     "org_directory_sync": "writes the org registry itself, from the router's directory",
     "org_backfill": "registers the cell's orgs in the router's directory",
@@ -1753,6 +1779,7 @@ ORG_PICKS: dict[str, OrgPicks] = {
             "server.knowledge.app.mode_advice.run_pass",
         )
     ),
+    "entity_catalog": _picks("server.knowledge.workers.entity_catalog.run_pass"),
     "discussion_turn_backfill": _picks("server.knowledge.app.turn_backfill.run_backfill"),
     "knowledge_item_derive": _picks("server.knowledge.app.item_derive.run_pass"),
     # the pick read takes `refused`; each namespace is checked with org_registry.takes_work
@@ -1770,14 +1797,14 @@ ORG_PICKS: dict[str, OrgPicks] = {
         "server.knowledge.app.scheduled_probes.run_once",
         "server.knowledge.app.scheduled_probes._candidates",
     ),
-    # The `ivf` pass and the copy back-fill check the orgs of the state the `hnsw` pass
-    # read; they read none.
+    # The `ivf` pass and the copy count check the orgs of the state the `hnsw` pass read;
+    # they read none.
     "knowledge_vector_index": _picks(
         "server.core.vectors.index.build.run_once",
         (
             "server.core.vectors.index.build.run_once",
             "server.knowledge.app.vector_ivf_build.run_once",
-            "server.knowledge.app.vector_copy_backfill.run_once",
+            "server.knowledge.app.vector_copy_state._write",
             "server.knowledge.app.vector_ivf_maintenance.run_once",
         ),
     ),

@@ -23,12 +23,11 @@ from server.knowledge.api.models_source_live import (
 )
 from server.memory.app import read_receipts as rr
 from server.operations.registry import OPERATIONS_BY_NAME as BY_NAME
-from server.operations.reply_shape import OFFSET, ReplyShape
+from server.operations.reply_shape import DEFAULT_SHAPE, OFFSET, ReplyShape
 from server.settings import Settings
 from server.transport.reply_budget import (
     CLIP_MARKER,
     CUT_NEXT_DROPPED,
-    DEFAULT_SHAPE,
     HTTP_MEASURE,
     MIN_MARGIN_CHARS,
     Fitted,

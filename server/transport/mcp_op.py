@@ -112,6 +112,9 @@ def _row(op: Any, purpose: str | None = None) -> dict[str, Any]:
     if optional:
         row["optional"] = optional
     row["purpose"] = _purpose(op) if purpose is None else purpose
+    # A pinned op names its contract: the number rises only with a breaking change.
+    if op.contract >= 1:
+        row["contract"] = op.contract
     return row
 
 
@@ -506,6 +509,11 @@ _INSTEAD: dict[str, str] = {
         "on the dashboard's Users → Bots → the bot → Group consent, which an org admin uses",
         "the CLI's `loom call` with this operation, the bot and the group",
     ),
+    "assistant.feedback.submit": person_decision(
+        "over HTTP or an SDK, where the person who read an answer labels its run with "
+        "their own credential",
+        "the CLI's `loom call` with this operation, the answer's run id and the label",
+    ),
     "cost.summary": operator_read(
         "on the dashboard's Usage page", "the CLI's `loom call` with this operation"
     ),
@@ -533,6 +541,16 @@ _INSTEAD: dict[str, str] = {
         "on the dashboard's Repositories page, where a maintainer picks Remove branch on a "
         "branch or Retire… on the Access tab",
         "the CLI's `loom call` with this operation",
+    ),
+    "deployment.status": operator_read(
+        "on the dashboard's Stores and moves page", "`loom deployment status`"
+    ),
+    # The source's passwords and sealing root: an absorb's credentials never pass a chat.
+    "instance.absorb": _credential_instead(
+        "a platform admin enters them in Absorb a deployment on the dashboard's Instance "
+        "transfers page, or runs `loom instance absorb`, which reads the passwords from "
+        "LOOM_ABSORB_CH_PASSWORD and LOOM_ABSORB_PG_PASSWORD and the sealing root from "
+        "--source-secret-file"
     ),
     "erasure.suppressions_remove": (
         "a namespace admin removes a words-kept-out entry on the Erasures tab of Holds and "
@@ -584,6 +602,11 @@ _INSTEAD: dict[str, str] = {
         "`loom live source remove --namespace <namespace> --name <name> --confirm <name>`",
     ),
     "live.source.approve": person_decision(APPROVE_PLACE, APPROVE_COMMAND),
+    "live.catalogue.confirm": person_decision(
+        "a namespace admin confirms a held catalogue partition in the dashboard (Library → "
+        "Sources → Live → Confirm)",
+        "with the CLI's `loom live catalogue confirm`",
+    ),
     "knowledge.composite.approve": person_decision(
         "on the dashboard's Library → Sources → Catalogue → Approve, which shows the "
         "composite's parts, its lint findings and the digest first",
@@ -772,6 +795,15 @@ _BOT_THREADS = (
     "CLI): the rule replaces the stored one. Tell the user which channels and authors to "
     f"keep. {_NO_WORKAROUND}"
 )
+_PUBLIC_GRANT = (
+    "A collection admin who is also an org admin, or a platform admin, grants a collection "
+    "to public, as viewer, after a dry run: in the dashboard (Documents → the collection → "
+    "Share → Grant readable outside the org…) or with the SDK CLI: `loom call grants.create "
+    "org=<org> namespace=<collection> subject=public role=viewer dry_run=true` prints what "
+    "the grant opens and its preview_sha256, then the same call with `preview_sha256=<hash>` "
+    "in place of `dry_run=true` grants it. Tell the user which collection to open. "
+    f"{_NO_WORKAROUND}"
+)
 # What to do instead of giving a field only a person may give (`Operation.person_fields`).
 _PERSON_FIELD_INSTEAD = {
     "secret_policy": _SECRET_POLICY,
@@ -791,6 +823,11 @@ _PERSON_FIELD_INSTEAD = {
         "with `loom knowledge source update --namespace <ns> --name <source> --tier <tier> "
         "--tier-override-reason <why>`. Tell the user the tiers differ. "
         f"{_NO_WORKAROUND}"
+    ),
+    "unfurl": (
+        "A namespace admin sets which hosts a source unfurls links from, in the dashboard "
+        "(the source's details → Unfurl links) or with `loom knowledge source update "
+        f"--namespace <ns> --name <source> --unfurl-host <host>`. {_NO_WORKAROUND}"
     ),
     "attribution_opt_out_add": _ATTRIBUTION_OPT_OUT,
     "attribution_opt_out_remove": _ATTRIBUTION_OPT_OUT,
@@ -892,8 +929,10 @@ _PERSON_FIELD_INSTEAD = {
     ),
 }
 # The texts of a field whose refusal says something else on one op, by (op, field): an
-# export's `scope_type` is refused only for a person's words and items.
+# export's `scope_type` is refused only for a person's words and items, and a grant's
+# `subject` only for `public`.
 _OP_FIELD_INSTEAD = {
+    ("grants.create", "subject"): _PUBLIC_GRANT,
     ("erasure.export", "scope_type"): (
         "Only the speaker scope is refused here: a person previews a person's words and "
         "items and exports them on the Erasures tab of Holds and erasures in the dashboard "

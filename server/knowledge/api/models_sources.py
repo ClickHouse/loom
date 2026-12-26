@@ -13,6 +13,7 @@ from pydantic import (
     ConfigDict,
     Field,
     SerializerFunctionWrapHandler,
+    StringConstraints,
     field_validator,
     model_serializer,
     model_validator,
@@ -22,6 +23,7 @@ from server.code.domain.index.remote import OptionalRepoReference, RepoReference
 from server.core.content_tag import CONTENT
 from server.core.environment_tier import REASON_CHARS, Tier, TierCheckView
 from server.core.input_bounds import ClosedModel
+from server.core.keyed_hash import contains_contact
 from server.core.principals import READS_AS_MAX_LABELS
 from server.core.read_envelope import Applied, AudienceEcho, AudienceInput, SourceState
 from server.knowledge.api.models_archive_import import KnowledgeSourceArchiveImport
@@ -48,6 +50,13 @@ from server.knowledge.api.models_facets import FacetFieldDeclared
 from server.knowledge.api.models_inspect import CascadeCounts
 from server.knowledge.api.models_knowledge import DocumentChecksHeld
 from server.knowledge.api.models_legal_holds import HOLD_FIELDS, omit_none
+from server.knowledge.api.models_source_progress import (
+    LAST_GOOD_DESCRIPTION,
+    PROGRESS_DESCRIPTION,
+    KnowledgeSourcePass,
+    KnowledgeSourceProgress,
+)
+from server.knowledge.api.models_source_unread import UNREAD_DESCRIPTION, KnowledgeSourceUnread
 from server.knowledge.api.models_worker_setup import WorkerSpecSummary
 from server.knowledge.domain.assigned_source import (
     DEFAULT_MAX_DOCUMENTS,
@@ -55,12 +64,14 @@ from server.knowledge.domain.assigned_source import (
     MAX_ASSIGNED_ITEMS,
     MAX_ITEM_ID_BYTES,
 )
+from server.knowledge.domain.kinds.github import BOARD_RULE_CHARS, BOARD_RULES_MAX
 from server.knowledge.domain.kinds.notion import (
     UNSHARE_BOUND,
     UNSHARE_BOUND_MAX_S,
     UNSHARE_BOUND_MIN_S,
 )
 from server.knowledge.domain.link_checks import REPORT_GROUPS
+from server.knowledge.domain.mail_guard import ADDRESS_MAX, ATTESTATION_TEXT_MAX
 from server.knowledge.domain.mcp_worker_source import WorkerMode
 from server.knowledge.domain.rate_budget import CLASSES_MAX, METHOD_CLASS_RE, RPS_MAX, RPS_MIN
 from server.knowledge.domain.removal_request import MAX_REQUESTER
@@ -99,8 +110,9 @@ from server.knowledge.domain.sources import (
     PRIVATE_CHANNEL_ID_RE,
     READS_AS_MAX_PRINCIPALS,
 )
+from server.knowledge.domain.unfurl import KEY_PATTERN_CHARS, KEY_PATTERNS_MAX, UNFURL_HOSTS_MAX
 from server.operations.arguments import PerItemInput
-from server.operations.base import CREDENTIAL, LEDGER_HIDDEN
+from server.operations.base import CREDENTIAL, LEDGER_HIDDEN, MCP_HIDDEN
 from server.operations.reply_shape import ReplyResume
 from server.settings.catalog import UNRESOLVED_SAMPLES_CEILING
 
@@ -377,11 +389,12 @@ _ACCESS_STALE = (
 )
 _WITHHELD_N1 = (
     "Documents the worker kept back in its last turn because the server stored no access "
-    "lists; namespace admins only."
+    "lists or took no files; namespace admins only."
 )
 # The fields a source read answers only to a namespace admin, dropped when None.
 _ADMIN_FIELDS = (
     *HOLD_FIELDS,
+    "mailboxes",
     *ACCESS_COUNT_FIELDS,
     "store_check",
     "retirements",
@@ -1784,9 +1797,28 @@ class KnowledgeSourceSync(BaseModel):
     )
     last_full_at: str = Field(
         default="",
-        description="Only for a source assigned to a worker subject: when a sync pass that "
-        "lists every document last completed its listing, ISO UTC; empty when none has, and "
-        "while such a listing has started and not completed.",
+        description="When a sync pass that lists every document last completed its listing, "
+        "ISO UTC; empty when none has, and for a source assigned to a worker subject while "
+        "such a listing has started and not completed.",
+    )
+    first_full_at: str = Field(
+        default="",
+        description="When the source's first complete listing ended, ISO UTC: set once and "
+        "never changed; empty until then.",
+    )
+    last_hint_at: str = Field(
+        default="",
+        description="When a change notification (set up with "
+        "`knowledge.source.push_configure`) last recorded a sync request for the source, "
+        "ISO UTC. Answered to a namespace admin alone; empty for anyone else, and when none "
+        "has.",
+    )
+    hint_share: float | None = Field(
+        default=None,
+        description="Since a notification first requested a sync pass: of the documents "
+        "that notifications' passes and scheduled passes wrote, the share that "
+        "notifications' passes wrote, 0 to 1. Answered to a namespace admin alone; null for "
+        "anyone else, and until one of them wrote a document.",
     )
     absent_held: int = Field(
         default=0,
@@ -2083,9 +2115,10 @@ class KnowledgeSourceSync(BaseModel):
     # http_<status> (the source refused or failed that file), unreachable,
     # extraction_failed:<code>, extractor_unavailable, fetch_failed:<error>,
     # write_refused:<code>, write_failed:<error>; for a source assigned to a worker
-    # subject too_large, failed, over_cap (the source is at its document limit) and
+    # subject too_large, failed, over_cap (the source is at its document limit),
     # over_budget (the model gateway refused the embedding call for the namespace's
-    # identity).
+    # identity), and for its originals no_extractor, extraction_failed, object_missing,
+    # object_mismatch, object_refused and object_outside.
     unconverted_reasons: dict[str, int] = Field(default_factory=dict)
     failed_reasons: dict[str, int] = Field(
         default_factory=dict,
@@ -2093,6 +2126,21 @@ class KnowledgeSourceSync(BaseModel):
         f"`failed` documents failed, documents by reason, each one of {', '.join(FAILED_REASONS)}. "
         "Empty when none failed, for a worker that does not report them, for a source whose "
         "copies are in a mirror, and for every other source.",
+    )
+    objects_audio: int = Field(
+        default=0,
+        description="A source assigned to a worker subject: the object rows its last turn "
+        "handled whose media type is audio; 0 otherwise, and on a mirrored source.",
+    )
+    objects_video: int = Field(
+        default=0,
+        description="A source assigned to a worker subject: the object rows its last turn "
+        "handled whose media type is video; 0 otherwise, and on a mirrored source.",
+    )
+    objects_document: int = Field(
+        default=0,
+        description="A source assigned to a worker subject: the object rows its last turn "
+        "handled of any other media type; 0 otherwise, and on a mirrored source.",
     )
     too_large: int = Field(
         default=0,
@@ -2210,6 +2258,16 @@ class KnowledgeSourceSync(BaseModel):
         default_factory=list,
         description="The last 20 machine blocks the last sync pass's derives ignored, "
         "oldest first. Empty when none was, and for a source whose copies are in a mirror.",
+    )
+    unfurl: dict[str, int] | None = Field(
+        default=None,
+        description="The links in the items the last sync pass wrote, by outcome: fetched "
+        "(quoted after the item's text), capability_url (it may carry a key: never "
+        "requested), not_allowlisted (its host is not on the source's unfurl list or the "
+        "outbound allowlist refuses it, or it is not https), over_limit (past the per-item "
+        "limit) and failed (the host did not answer with a page to quote, its breaker is "
+        "open, the pass's time for unreachable hosts ran out, or a person erasure keeps "
+        "the page out). Null when the pass unfurled none.",
     )
     # Files not written because a live document at their address is another writer's
     # or another source's.
@@ -2346,6 +2404,11 @@ class KnowledgeSourceSync(BaseModel):
         description="Only for a source assigned to a worker subject with identity_stream on: "
         "its identity turns, which read its users and groups; null for every other source.",
     )
+
+    @model_serializer(mode="wrap")
+    def _omit_unfurl(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        # A source that unfurled nothing answers no key.
+        return omit_none(handler(self), ("unfurl",))
 
 
 class KnowledgeSourceAccessRule(BaseModel):
@@ -2490,8 +2553,9 @@ class KnowledgeSourceTableContract(BaseModel):
     # Who reads the copies: `namespace` (every reader of the namespace) or `per_document`
     # (each copy's own access list).
     access: str
-    # How a document goes: `column` (a row marked deleted), `snapshot` (a row no longer in
-    # the table) or `listing` (a document a complete listing no longer names).
+    # How a document goes: `column` (a row marked deleted, or private under a profile
+    # without `allow_private`), `snapshot` (a row no longer in the table) or `listing` (a
+    # document a complete listing no longer names).
     deletion_mode: str
     # With `per_document`: the seconds after a row's access list was read upstream that
     # it is sent with it.
@@ -2634,6 +2698,18 @@ class KnowledgeSourceKindOptions(ClosedModel):
         "audience of the source's private repositories, required when the probe finds one "
         "it does not cover; refused over MCP (a person gives it).",
     )
+    board_rules: (
+        list[Annotated[str, StringConstraints(min_length=1, max_length=BOARD_RULE_CHARS)]] | None
+    ) = Field(
+        default=None,
+        max_length=BOARD_RULES_MAX,
+        description="github only: name patterns over the titles of the open boards of the "
+        "source's repository owners (`*` any run, `?` one character, `[...]` one of a set, "
+        "case folded, whole title); a board one matches is proposed for approval "
+        "(`proposed_boards` on inspect) and read only once added to a repository item's "
+        f"`boards`. At most {BOARD_RULES_MAX} rules of {BOARD_RULE_CHARS} characters; [] "
+        "clears them; null keeps the stored value on update.",
+    )
     unshare_bound_s: int | None = Field(
         default=None,
         ge=UNSHARE_BOUND_MIN_S,
@@ -2747,7 +2823,9 @@ class KnowledgeSourceUnresolved(BaseModel):
     truncated: bool = False
     # When the check worker last ended a lap of looking up again the namespace's links no
     # namespace held; the same for every source of the namespace. Null for a source with no
-    # checked link, or before the worker's first recheck lap of the namespace ends.
+    # checked link, or before the worker's first turn of the namespace. That turn ends a
+    # lap before it checks any link, so until the next lap ends this predates the checks
+    # the counts hold.
     checked_at: AwareDatetime | None = None
     # False while the check worker's first walk of the namespace's links runs: links not
     # checked yet are in no count, so an empty report does not mean every link resolves.
@@ -2761,6 +2839,101 @@ _DERIVATION = (
     "runs the link writers, for a mirrored source whose namespace has no live mirror, and "
     "when it could not be read."
 )
+
+
+MAILBOXES_MAX = 500  # not a setting: the wire bound; the deployment's is lower
+_ATTESTATIONS = (
+    "A person admin's attestations to add or replace, by address; others are kept. "
+    "{address, withdraw: true} withdraws one, [] withdraws all. Each answers only a "
+    "mailbox the directory reports no type for, never a person's address, a user mailbox "
+    "or a credential rule. Sent only by a person holding admin on the namespace, over HTTP "
+    "(403 AUTH_INSUFFICIENT `person_only` otherwise); null keeps them."
+)
+_CREDENTIAL_ACK = (
+    "A person admin's acknowledgement that the credential's reach cannot be checked (the "
+    "provider cannot scope it, or the mapping reports no scope): the mailboxes are then "
+    "read and shown as `credential_scope_verified: false`. It never admits a credential "
+    "that reaches more than the named mailboxes. Sent only by a person holding admin on the "
+    "namespace, over HTTP; null keeps it."
+)
+_MAILBOXES = (
+    "The mailboxes or list archives a mail source reads, 1 to the deployment's "
+    "LOOM_KNOWLEDGE_MAIL_MAILBOXES_PER_SOURCE_MAX, each an email address. A mailbox whose "
+    "address is or was any person's, or that the worker reports as a user mailbox, is "
+    "refused 422 (`personal_mailbox`), and one with no evidence yet is stored and pending "
+    "until the worker reports its evidence. A new list replaces the stored one, and an "
+    "attestation of an address it drops is withdrawn. null keeps them."
+)
+
+
+class KnowledgeSourceMailboxAttestation(ClosedModel):
+    """A person admin's statement of one mailbox's purpose and owner, or with `withdraw`
+    the withdrawal of its attestation."""
+
+    address: str = Field(..., max_length=ADDRESS_MAX, description="The mailbox's address.")
+    purpose: str = Field(
+        "",
+        max_length=ATTESTATION_TEXT_MAX,
+        description="What the mailbox is for, never an email address; required unless withdraw.",
+    )
+    owner: str = Field(
+        "",
+        max_length=ATTESTATION_TEXT_MAX,
+        description="The team or function that owns the mailbox, never an email address; "
+        "required unless withdraw.",
+    )
+    withdraw: bool = Field(False, description="Withdraw this mailbox's attestation.")
+
+    @model_validator(mode="after")
+    def _stated(self) -> KnowledgeSourceMailboxAttestation:
+        if self.withdraw and (self.purpose or self.owner):
+            raise ValueError("a withdrawal sends the address alone")
+        if not self.withdraw and not (self.purpose.strip() and self.owner.strip()):
+            raise ValueError("an attestation states the mailbox's purpose and owner")
+        # Both are kept in clear on the card and in the journal, which no erasure reaches.
+        if contains_contact(self.purpose) or contains_contact(self.owner):
+            raise ValueError("an attestation's purpose and owner name no email address")
+        return self
+
+
+class KnowledgeSourceMailboxEvidence(BaseModel):
+    """What the worker last reported of one mailbox."""
+
+    # `shared`, `group`, `list`, `resource` or `user`; '' when the directory reports none.
+    type: str = ""
+    # `user` when the mailbox was converted from a user mailbox; '' otherwise.
+    converted_from: str = ""
+    # `mailboxes`: the credential is scoped to the named set; `wider`: it reaches more;
+    # `unscoped`: the provider cannot scope it; '' when the mapping reports none.
+    credential_scope: str = ""
+    # When the worker reported it, ISO UTC.
+    reported_at: str = ""
+
+
+class KnowledgeSourceMailbox(BaseModel):
+    """One mailbox a mail source names, with the guard's verdict."""
+
+    address: str
+    # `ok`: admitted; `pending`: stored, and each claim names it withheld until the worker
+    # reports evidence that admits it; `refused`: each claim names it withheld, and the
+    # copies kept stay.
+    verdict: Literal["ok", "pending", "refused"]
+    # The pending or refused rule; '' when ok. Never names a person.
+    rule: str = ""
+    # The line the card and the dialog show for the verdict.
+    text: str = ""
+    # "Credential scope unverified" for a mailbox read on the acknowledgement; ''
+    # otherwise.
+    scope_text: str = ""
+    # The refusal's full text for a refused mailbox, as a 422 states it; '' otherwise.
+    refusal: str = ""
+    credential_scope_verified: bool = True
+    # The evidence the worker last reported; null before its first report.
+    evidence: KnowledgeSourceMailboxEvidence | None = None
+    # The attestation's purpose and owner, as a person admin typed them: admin
+    # configuration that names no address; '' when none is given.
+    purpose: str = ""
+    owner: str = ""
 
 
 class KnowledgeSourceEntry(BaseModel):
@@ -2961,7 +3134,17 @@ class KnowledgeSourceEntry(BaseModel):
     table_contract: KnowledgeSourceTableContract | None = Field(
         default=None, description=_TABLE_CONTRACT
     )
+    mailboxes: list[KnowledgeSourceMailbox] | None = Field(
+        default=None,
+        description="Of a mail source, to a namespace admin: each mailbox it names with the "
+        "guard's verdict as of the last check; absent otherwise.",
+    )
     rate: KnowledgeSourceRate | None = Field(default=None, description=_RATE)
+    progress: KnowledgeSourceProgress | None = Field(default=None, description=PROGRESS_DESCRIPTION)
+    last_good_pass: list[KnowledgeSourcePass] = Field(
+        default_factory=list, description=LAST_GOOD_DESCRIPTION
+    )
+    unread: KnowledgeSourceUnread | None = Field(default=None, description=UNREAD_DESCRIPTION)
     access_missing: int | None = Field(default=None, description=_ACCESS_MISSING)
     access_stale: int | None = Field(default=None, description=_ACCESS_STALE)
     withheld_n1: int | None = Field(default=None, description=_WITHHELD_N1)
@@ -3473,6 +3656,48 @@ class KnowledgeSourceGroupEvidenceShown(BaseModel):
     identity_read_at: str = ""
 
 
+_UnfurlHost = Annotated[str, Field(min_length=1, max_length=253, pattern=r"^[A-Za-z0-9.\-\[\]:]+$")]
+_KeyPattern = Annotated[str, Field(min_length=1, max_length=KEY_PATTERN_CHARS)]
+
+
+class UnfurlInput(ClosedModel):
+    """A source's unfurl option, whole: an update replaces the stored one."""
+
+    hosts: list[_UnfurlHost] = Field(
+        max_length=UNFURL_HOSTS_MAX,
+        description="The hosts whose pages a link in this source's items is quoted from: "
+        "exact host names or IP literals, with no scheme, port, path or wildcard; under "
+        "outbound_hosts_mode=enforce, each on the deployment's outbound host allowlist. [] "
+        "turns unfurl off.",
+    )
+    per_item: int | None = Field(
+        default=None,
+        ge=0,
+        le=20,
+        description="Links quoted per item; null takes LOOM_KNOWLEDGE_UNFURL_LINKS_PER_ITEM_MAX, "
+        "and a value above it is refused.",
+    )
+    timeout_s: int | None = Field(
+        default=None,
+        ge=1,
+        le=30,
+        description="Seconds the fetches of one item may take together; null takes "
+        "LOOM_KNOWLEDGE_UNFURL_TIMEOUT_S, and a value above it is refused.",
+    )
+    max_chars: int | None = Field(
+        default=None,
+        ge=1_000,
+        le=100_000,
+        description="Characters kept per quoted page; null takes LOOM_KNOWLEDGE_UNFURL_MAX_CHARS, "
+        "and a value above it is refused.",
+    )
+    key_patterns: list[_KeyPattern] = Field(
+        default_factory=list,
+        max_length=KEY_PATTERNS_MAX,
+        description="RE2 patterns: a link one matches may carry a key, and is never requested.",
+    )
+
+
 class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
     """Add items to a registered document source or remove them, change a gdrive
     source's file kinds, turn a shared source's decision mining on or off
@@ -3788,6 +4013,19 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
         "when the source gives no answer; at most LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS. "
         "0 turns it off; null leaves it as stored.",
     )
+    mailboxes: list[str] | None = Field(
+        None,
+        max_length=MAILBOXES_MAX,
+        description="Of a mail source, a card field: " + _MAILBOXES,
+    )
+    mailbox_attestations: list[KnowledgeSourceMailboxAttestation] | None = Field(
+        None,
+        max_length=MAILBOXES_MAX,
+        description="Of a mail source, a card field: " + _ATTESTATIONS,
+    )
+    mailbox_credential_ack: bool | None = Field(
+        None, description="Of a mail source, a card field: " + _CREDENTIAL_ACK
+    )
     derivation: Literal["cancel", "resume"] | None = Field(
         None,
         description="Cancel the re-derivation of the source's stored items that a profile "
@@ -3803,6 +4041,15 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
     )
     tier_override_reason: str | None = Field(
         None, min_length=1, max_length=REASON_CHARS, description=_TIER_OVERRIDE_REASON
+    )
+    unfurl: UnfurlInput | None = Field(
+        None,
+        json_schema_extra=MCP_HIDDEN,
+        description="Namespace admins only, sent with no other change, on a source Loom syncs "
+        "into its namespace or one assigned to a worker: quote the pages that links in the "
+        "source's items point to, from the listed hosts only, after each item's text, as "
+        "external text. Replaces the stored option whole; hosts [] turns it off; null leaves "
+        "it as stored. Applies to each item the next time it changes.",
     )
 
 
@@ -3944,6 +4191,12 @@ class KnowledgeSourceUpdateOutput(AudienceEcho):
         description="A reads_as dry run: send it with the same mapping to confirm it; '' "
         "otherwise. It covers the source and the mapping, never the counts.",
     )
+    mailboxes: list[KnowledgeSourceMailbox] | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="Of a mail source whose mail fields the call set: each mailbox with its "
+        "verdict; left out otherwise.",
+    )
     profile: ProfileAnswer | None = Field(
         default=None,
         exclude_if=lambda value: value is None,
@@ -3967,6 +4220,16 @@ class KnowledgeSourceUpdateOutput(AudienceEcho):
         "applied profile change that started one; left out otherwise.",
     )
     tier_check: TierCheckView | None = Field(default=None, description=_TIER_CHECK_WRITTEN)
+    boards_added: list[str] = Field(
+        default_factory=list,
+        description="github only: the boards the call selected that no item selected "
+        "before, each `<owner>/<number>`, sorted; [] otherwise.",
+    )
+    boards_removed: list[str] = Field(
+        default_factory=list,
+        description="github only: the boards no item selects any more after the call, each "
+        "`<owner>/<number>`, sorted; the next sync retracts their member links.",
+    )
 
 
 class KnowledgeSourceParseLinksInput(ReplyResume):
@@ -4099,6 +4362,106 @@ class SourceDecisions(BaseModel):
     frozen: int = 0
 
 
+class ProposedBoard(BaseModel):
+    """A board a `board_rules` pattern matched that no repository item selects.
+
+    Its items are read only once an admin adds its number to an item of its owner
+    (`boards`)."""
+
+    # The repository owner's login, lower-cased.
+    owner: str
+    # The board's number within the owner.
+    number: int
+    # Its title as last listed, cut to 256 characters.
+    title: str
+    # The pattern that matched it.
+    rule: str
+    # When it was first proposed, ISO UTC.
+    first_seen: str
+
+
+BoardStatus = Literal["ok", "pending", "no_permission", "no_access", "too_large", "failed"]
+
+
+class BoardView(BaseModel):
+    """One board the source's repository items select, as its last listing left it."""
+
+    # `<owner>/<number>`.
+    board: str
+    # Its title as last listed; '' before the first complete listing.
+    title: str = ""
+    # ok: the last listing was complete and its links written; pending: not listed yet, or
+    # listed while the links could not be written; no_permission: the installation lacks
+    # organization projects read; no_access: the installation cannot see the board;
+    # too_large: past the listing's page bound or one read of its links; failed: the
+    # listing failed, or the link writer refused its links (`error`). Every status but ok
+    # keeps the links already written.
+    status: BoardStatus = "pending"
+    # Why the last listing or its links failed; '' otherwise.
+    error: str = ""
+    # When the last complete listing started, ISO UTC; '' before the first.
+    listed_at: str = ""
+    # Each carried field's name by its id, as the board names it: a link carries the
+    # Status field's value as `status` and every other one as `field.<id>`.
+    fields: Annotated[dict[str, str], CONTENT] = Field(default_factory=dict)
+    # The last complete listing's items: member, withheld (an item the installation may
+    # not see, or one of a repository outside it), not_indexed, drafts and pending (listed,
+    # not stored yet).
+    counts: dict[str, int] = Field(default_factory=dict)
+    # The withheld items of each repository outside the installation the board names.
+    withheld_by_repository: dict[str, int] = Field(default_factory=dict)
+
+
+class UnfurlStoredView(BaseModel):
+    """A source's unfurl option as stored, so an edit starts from it."""
+
+    hosts: list[str]
+    # Null: the limit takes its setting.
+    per_item: int | None = None
+    timeout_s: int | None = None
+    max_chars: int | None = None
+    key_patterns: list[str] = Field(default_factory=list)
+
+
+class UnfurlLimitsView(BaseModel):
+    """This deployment's unfurl settings: the most a source may set."""
+
+    per_item: int = Field(description="LOOM_KNOWLEDGE_UNFURL_LINKS_PER_ITEM_MAX.")
+    timeout_s: int = Field(description="LOOM_KNOWLEDGE_UNFURL_TIMEOUT_S.")
+    max_chars: int = Field(description="LOOM_KNOWLEDGE_UNFURL_MAX_CHARS.")
+
+
+class UnfurlView(BaseModel):
+    """A source's unfurl option as its writes apply it now."""
+
+    hosts: list[str] = Field(description="The hosts whose pages the source's items quote.")
+    per_item: int = Field(
+        description="Links quoted per item, as in force (the lower of the source's and the "
+        "setting); 0 when `active` is false."
+    )
+    timeout_s: int = Field(description="Seconds one item's fetches may take, as in force.")
+    max_chars: int = Field(description="Characters kept per quoted page, as in force.")
+    key_pattern_count: int = Field(
+        description="How many key patterns the source holds; their text is a namespace admin's."
+    )
+    limits: UnfurlLimitsView
+    readable: bool = Field(
+        default=True,
+        description="False when the stored option cannot be read: nothing is unfurled until "
+        "an admin saves it again.",
+    )
+    active: bool = Field(
+        default=True,
+        description="False when the per-item limit in force is 0 (the source's or the "
+        "setting's), so nothing is unfurled although hosts are set.",
+    )
+    stored: UnfurlStoredView | None = Field(
+        default=None,
+        description="The option as stored, nulls taking their setting; namespace admins only, "
+        "null for anyone else and for an unreadable option.",
+    )
+
+
 class KnowledgeSourceInspectOutput(AudienceEcho):
     # The source's name.
     name: str
@@ -4140,7 +4503,8 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     created_at: str = ""
     # The source's sync state: a waiting request and the last pass.
     sync: KnowledgeSourceSync = Field(default_factory=KnowledgeSourceSync)
-    # The source's live documents, most recently ingested first, at most 200.
+    # The source's live documents a read serves the caller, most recently ingested first,
+    # at most 200.
     documents: list[KnowledgeSourceDocument] = Field(default_factory=list)
     # Who reads the source's copies; None from a build that does not state it.
     access_rule: KnowledgeSourceAccessRule | None = None
@@ -4341,6 +4705,11 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     table_contract: KnowledgeSourceTableContract | None = Field(
         default=None, description=_TABLE_CONTRACT
     )
+    mailboxes: list[KnowledgeSourceMailbox] | None = Field(
+        default=None,
+        description="Of a mail source, to a namespace admin: each mailbox it names with the "
+        "guard's verdict as of the last check; absent otherwise.",
+    )
     rate_budget: KnowledgeSourceRateBudget | None = Field(
         default=None,
         description="The source's declared upstream rate as stored, with nulls for none, "
@@ -4348,6 +4717,11 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
         "an admin who owns it; absent otherwise.",
     )
     rate: KnowledgeSourceRate | None = Field(default=None, description=_RATE)
+    progress: KnowledgeSourceProgress | None = Field(default=None, description=PROGRESS_DESCRIPTION)
+    last_good_pass: list[KnowledgeSourcePass] = Field(
+        default_factory=list, description=LAST_GOOD_DESCRIPTION
+    )
+    unread: KnowledgeSourceUnread | None = Field(default=None, description=UNREAD_DESCRIPTION)
     archive_imports: list[KnowledgeSourceArchiveImport] = Field(
         default_factory=list,
         description="Up to five of a chat source's archive import jobs, newest first: its "
@@ -4374,10 +4748,31 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     derivation: KnowledgeSourceDerivation | None = Field(default=None, description=_DERIVATION)
     tier: str | None = Field(default=None, description=_TIER)
     tier_check: TierCheckView | None = Field(default=None, description=_TIER_CHECK)
+    proposed_boards: list[ProposedBoard] = Field(
+        default_factory=list,
+        description="github only, to a caller shown the source's details: the boards its "
+        "`board_rules` propose, as the last listing of the owners' boards found them; [] "
+        "otherwise.",
+    )
+    boards: list[BoardView] = Field(
+        default_factory=list,
+        description="github only, to a caller shown the source's details: each board its "
+        "repository items select, in board order; [] otherwise.",
+    )
+    proposals_capped: int = Field(
+        default=0,
+        description="github only: the matching boards left out of `proposed_boards` past the "
+        "room selection leaves under knowledge_boards_per_source_max; 0 otherwise.",
+    )
+    unfurl: UnfurlView | None = Field(
+        default=None,
+        description="The source's unfurl option, for a source that takes one: the hosts whose "
+        "pages its items quote and the limits in force; absent when none is stored.",
+    )
 
     @model_serializer(mode="wrap")
     def _omit_admin_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        return omit_none(handler(self), _OMITTED)
+        return omit_none(handler(self), (*_OMITTED, "unfurl"))
 
 
 class KnowledgeSourceCheckInput(PerItemInput, AudienceInput):
@@ -4808,6 +5203,17 @@ class WorkerAssignFields(BaseModel):
         "keeps the source's. Set only once every live process stores it (503 OVERLOADED "
         "`rollout_incomplete`).",
     )
+    shape: Literal["email_thread"] | None = Field(
+        None,
+        description="`email_thread`: the source is a mail source, which names the mailboxes "
+        "it reads in `mailboxes`, each thread one document. Sent with mailboxes; taken only "
+        "once every live process reads mail sources (503 OVERLOADED `rollout_incomplete`).",
+    )
+    mailboxes: list[str] | None = Field(None, max_length=MAILBOXES_MAX, description=_MAILBOXES)
+    mailbox_attestations: list[KnowledgeSourceMailboxAttestation] | None = Field(
+        None, max_length=MAILBOXES_MAX, description=_ATTESTATIONS
+    )
+    mailbox_credential_ack: bool | None = Field(None, description=_CREDENTIAL_ACK)
     preview_sha256: str = Field(
         "",
         pattern=r"^([0-9a-f]{64})?$",
@@ -4875,6 +5281,12 @@ class KnowledgeSourceWorkerAssignOutput(AudienceEcho):
     # Whether this call wrote the source's registry row or its card, false when the
     # assignment was already as sent; a contract change shows in `contract`.
     changed: bool = False
+    mailboxes: list[KnowledgeSourceMailbox] | None = Field(
+        None,
+        exclude_if=lambda value: value is None,
+        description="Of a call that sends a mail field: each mailbox with the verdict decided "
+        "now; left out otherwise.",
+    )
     switch: AccessSwitch = Field(
         "",
         description="How this call switched who reads the source's copies: `narrow` "
@@ -4949,6 +5361,12 @@ class KnowledgeSourceWorkerAssignPreviewOutput(BaseModel):
         "holders then read the copies; 0 otherwise. Readers by another path (a group's "
         "members, a grant on a collection the namespace sits under, a service account that "
         "inherits its creator's grants, a token's own claims) are not counted.",
+    )
+    mailboxes: list[KnowledgeSourceMailbox] | None = Field(
+        None,
+        exclude_if=lambda value: value is None,
+        description="Of a call that sends a mail field: each mailbox with the verdict decided "
+        "now, as the assignment would answer it; left out otherwise.",
     )
     preview_sha256: str = Field(
         "",

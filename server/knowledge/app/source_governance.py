@@ -887,6 +887,7 @@ async def _rewrite_threads(
             participants=_unheard(d.turn_map, expired),
             retitle_at=None,
             placeholder="",
+            unfurled=d.unfurled,
         )
         cuts.append((d, r))
     if cuts:
@@ -1032,7 +1033,10 @@ async def _purge_owed(
     """The purges earlier visits' thread rewrites still owe: each runs once ClickHouse has
     its rewrite (no delivery of the head owed) and no hold covers the thread. Settled:
     those that ran, and those with nothing to purge, a document gone whole or a rewrite
-    that never committed (a head below its revision). Answers what stays owed."""
+    that never committed (a head below its revision). Under the Postgres authority the
+    step is refused (`HeadMoved`, 409) before it purges or settles while an address it
+    would settle with nothing purged has a head above the row the facts read answered,
+    or a head and no row there. Answers what stays owed."""
     if not owed:
         return {}
     uris = sorted(owed)
@@ -1048,6 +1052,8 @@ async def _purge_owed(
             settled[uri] = revision
         elif uri not in unpublished and not held.covers(source_names_of(head.tags), uri):
             due[uri] = revision
+    # Asked before the visit purges or drops: `settled` holds only what nothing is purged for.
+    await document_removals.refuse_unpublished(src.org, src.namespace, sorted(settled), heads)
     settled |= _except(due, await _purge_below(src, due))
     await _owe(src, drop=settled)
     return _except(owed, settled)
@@ -1153,7 +1159,9 @@ async def _store_leg(
     """The `store_deleted` candidates of each change id, a batch at a time: a document
     whose head is gone already, or that is still the source's copy (tagged with it, and
     the same document the record names), is removed; any other is cancelled (written
-    again since, which the sync does only when Zoom listed the transcript). Answers
+    again since, which the sync does only when Zoom listed the transcript). Under the
+    Postgres authority a batch is refused (`HeadMoved`, 409) before it cancels while an
+    address it would cancel has a head above the row the facts read answered. Answers
     whether every id was drained; the controls moving stops the leg."""
     tag = domain.source_tag(src.name)
     pass_id = new_pass_id()
@@ -1199,6 +1207,9 @@ async def _store_leg(
                 else:
                     cancel.append(r)
             if cancel:
+                await document_removals.refuse_unpublished(
+                    src.org, src.namespace, [r.source_uri for r in cancel], heads
+                )
                 await document_removals.set_state(src.org, src.namespace, cancel, "cancelled")
             if remove:
                 out = await document_removals.privacy_remove(
@@ -1453,17 +1464,24 @@ async def _stale_copies(
 ) -> None:
     """Each stored copy noted in `rule_stale` (by a turn's exclusion or refused write, or
     by the thread leg's cut) under a swept, active rule: deleted when its head is still
-    the source's; then the handled entries leave the sync state (`_edit_stale`)."""
+    the source's; then the handled entries leave the sync state (`_edit_stale`). Under
+    the Postgres authority the step is refused (`HeadMoved`, 409) before it removes a
+    copy or drops an entry while an address it would drop without a removal has a head
+    above the row the facts read answered, or a head and no row there."""
     ours = {a: r for a, r in stale.items() if rules.active(r) and r in leg.done}
     if not ours or await _rules_moved(src, version):
         return
     heads = await document_state.head_facts(src.org, src.namespace, sorted(ours))
     tag = domain.source_tag(src.name)
     by_rule: dict[str, list[str]] = {}
+    dropped: list[str] = []  # the addresses whose entries leave with no removal
     for address, rule_id in sorted(ours.items()):
         head = heads.get(address)
         if head is not None and not head.deleted and tag in head.tags:
             by_rule.setdefault(rule_id, []).append(address)
+        else:
+            dropped.append(address)
+    await document_removals.refuse_unpublished(src.org, src.namespace, dropped, heads)
     by_id = {r.rule_id: r for r in rules.rules}
     for rule_id, uris in sorted(by_rule.items()):
         await _remove(src, by_id[rule_id], uris, held, result, leg, pass_id)

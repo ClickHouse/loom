@@ -24,6 +24,8 @@ from starlette.routing import Route
 
 from server.assistant.api.models import NO_OPTIONS, AskOptions, AssistantMessage
 from server.assistant.app import routes, runtime, tools
+from server.assistant.domain.answer_set import AnswerSet
+from server.auth import reach
 from server.core.errors import LoomServerError
 from server.llm import agent as model
 from server.llm import agent_http
@@ -60,6 +62,8 @@ class ScriptedModel:
     def __init__(self, turns: Sequence[Turn | str]) -> None:
         self.turns = [Turn(text=t) if isinstance(t, str) else t for t in turns]
         self.requests: list[list[dict[str, Any]]] = []
+        # The names of the tools each request offered.
+        self.offered: list[list[str]] = []
 
     async def stream(
         self,
@@ -68,8 +72,9 @@ class ScriptedModel:
         max_tokens: int,
         turn: model.Turn,
     ) -> AsyncGenerator[str]:
-        del tools, max_tokens
+        del max_tokens
         self.requests.append(messages)
+        self.offered.append([t["function"]["name"] for t in tools])
         step = self.turns[len(self.requests) - 1]
         if step.stall:
             await asyncio.sleep(step.stall)
@@ -145,11 +150,13 @@ def run_answer(
     agent_model: model.AgentModel | None = None,
     tools_answer: ToolAnswer = _no_results,
     reads: ReadAnswer | None = None,
-    live: bool = False,
+    progress: bool = False,
     clock: ManualClock | None = None,
     search_results: bool = False,
     options: AskOptions = NO_OPTIONS,
     ticket: runtime.Ticket | None = None,
+    answer_set: AnswerSet | None = None,
+    answer_reach: reach.Reach | None = None,
     history: Sequence[Mapping[str, Any]] = (),
     **overrides: Any,
 ) -> tuple[runtime.Answer, list[Any]]:
@@ -157,11 +164,13 @@ def run_answer(
     `agent_model`, given instead of them, answers its requests, each tool call is answered by
     `tools_answer` behind the MCP transport's own bounds, each read the host makes for
     itself by `reads` (none is found without it), and `overrides` are settings. The spend
-    gate admits every call. With `clock`, the answer's loop runs on it (`idle_time`): a
-    turn's stall and the answer's deadline move that clock alone. With `search_results`,
-    the scripted route sends document reads as search results, as a route of
-    `SEARCH_RESULT_PROVIDERS` does. `options` are the request's, `ticket` the admitted
-    answer's (one of its own by default), and `history` the messages sent before the
+    gate admits every call. With `progress`, it streams its steps as the streamed chat
+    route does. With `clock`, the answer's loop runs on it (`idle_time`): a turn's stall
+    and the answer's deadline move that clock alone. With `search_results`, the scripted
+    route sends document reads as search results, as a route of `SEARCH_RESULT_PROVIDERS`
+    does. `options` are the request's, `ticket` the admitted answer's (by default one of
+    its own over `answer_set`, its home namespace first, or `acme-handbook` alone, under
+    the request's reach `answer_reach`), and `history` the messages sent before the
     question. Returns the answer and the events a client reads, decoded, a failure ending
     them as the route's error event."""
     if (turns is None) == (agent_model is None):
@@ -192,11 +201,20 @@ def run_answer(
     # Each earlier message as the chat route validates it.
     earlier = [AssistantMessage.model_validate(m).model_dump() for m in history]
 
+    read = answer_set or AnswerSet(NAMESPACE, (NAMESPACE,))
+
     async def answer() -> tuple[runtime.Answer, list[Any]]:
-        answered = runtime.Answer()
         admitted = ticket or runtime.Ticket(
-            ORG, NAMESPACE, "answer-token", 1, "viewer", reader_digest="reader"
+            ORG,
+            read.home,
+            "answer-token",
+            1,
+            "viewer",
+            read,
+            reader_digest="reader",
+            answer_reach=answer_reach,
         )
+        answered = runtime.Answer(admitted.answer_set)
         events: list[Any] = []
         loop = asyncio.get_running_loop()
         with idle_time(loop, clock) if clock else contextlib.nullcontext():
@@ -205,7 +223,7 @@ def run_answer(
                     admitted,
                     [*earlier, {"role": "user", "content": question}],
                     answered,
-                    live=live,
+                    progress=progress,
                     options=options,
                 ):
                     events.append(_event(chunk))
@@ -217,8 +235,8 @@ def run_answer(
 
 
 def whole_response(answer: runtime.Answer, request_id: str = "<request_id>") -> JSONResponse:
-    """The chat route's whole response for `answer`, one `run_answer` ran without `live`,
-    under `request_id`."""
+    """The chat route's whole response for `answer`, one `run_answer` ran without
+    `progress`, under `request_id`."""
 
     async def ended() -> AsyncIterator[bytes]:
         for chunk in ():

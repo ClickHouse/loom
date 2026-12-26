@@ -31,7 +31,6 @@ from pathlib import Path
 import pytest
 
 from server.erasure.app import saga_steps
-from tests.integration.test_entity_person_erasure_ch import writable as writable  # the fixture
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk" / "python"))
@@ -97,15 +96,33 @@ async def test_user_id_erasure_deletes_memory(admin_agent, ch_client) -> None:
         base_url=admin_agent.transport._base_url,
     ) as a:
         # Alice writes a few memories
-        await a.memory.set("prefers_json", True, memory_type="preference", user_id=target_user)
-        await a.memory.set("favorite_table", "events", memory_type="semantic", user_id=target_user)
+        await a.memory.set(
+            "prefers_json",
+            True,
+            memory_type="preference",
+            user_id=target_user,
+            wait_for_verdict=True,  # the erasure below counts its vector
+        )
+        await a.memory.set(
+            "favorite_table",
+            "events",
+            memory_type="semantic",
+            user_id=target_user,
+            wait_for_verdict=True,
+        )
         # Bob also writes (control). Distinct value from alice's
         # "prefers_json: True" — server/memory/app/conflicts.py canonicalizes
         # values and merges across users when the canonical form
         # matches (scope is (org, ns, customer, memory_type) — no
         # user_id filter). bob's True would merge into alice's row
         # and never reach loom.memory under bob's user_id.
-        await a.memory.set("prefers_yaml", "yaml-please", memory_type="preference", user_id="bob")
+        await a.memory.set(
+            "prefers_yaml",
+            "yaml-please",
+            memory_type="preference",
+            user_id="bob",
+            wait_for_verdict=True,  # his vector is read below
+        )
         # The ClickHouse assertions require the committed seeds to be published.
         listed = await a.memory.list(user_id=target_user)
         assert {"prefers_json", "favorite_table"} <= {
@@ -159,7 +176,7 @@ async def test_user_id_erasure_scrubs_agent_events(admin_agent, ch_client) -> No
         agent="dwaine",
         base_url=admin_agent.transport._base_url,
     ) as a:
-        await a.memory.set("k", 1, memory_type="semantic", user_id=target)
+        await a.memory.set("k", 1, memory_type="semantic", user_id=target, wait_for_verdict=True)
 
     # Poll briefly for agent_events flush (100ms emitter cadence)
     import asyncio
@@ -444,7 +461,12 @@ async def test_namespace_erasure_deletes_only_target(admin_agent, ch_client) -> 
             agent="dwaine",
             base_url=admin_agent.transport._base_url,
         ) as a:
-            await a.memory.set("k1", {"data": ns}, memory_type="semantic")
+            await a.memory.set(
+                "k1",
+                {"data": ns},
+                memory_type="semantic",
+                wait_for_verdict=True,  # the kept namespace's vector is read below
+            )
             await a.knowledge.add(
                 "Some content for the namespace",
                 source_uri=f"src://{ns}",
@@ -962,7 +984,6 @@ async def test_a_session_erasure_removes_one_session_and_keeps_its_facts(
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("writable")
 async def test_a_user_erasure_removes_the_entity_record_of_their_email_and_its_mentions(
     mint_test_token, ch_client, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -977,9 +998,17 @@ async def test_a_user_erasure_removes_the_entity_record_of_their_email_and_its_m
     from server.memory.domain.entity_kinds import address_of
     from server.operations.base import Role
     from tests.integration import _in_process
+    from tests.integration._entity_person import (
+        DOC,
+        KIND,
+        mention,
+        open_entity_writes,
+        put,
+        register,
+    )
     from tests.integration._resources import unique_org
-    from tests.integration.test_entity_person_erasure_ch import DOC, KIND, _mention, _put, _register
 
+    open_entity_writes(monkeypatch)
     org = unique_org("erase-entity-person")
     ada = f"ada-{uuid.uuid4().hex[:6]}@example.com"
     record = address_of(KIND, "ada")
@@ -1006,11 +1035,11 @@ async def test_a_user_erasure_removes_the_entity_record_of_their_email_and_its_m
             ).result_rows[0][0]
         )
 
-    _register(ch_client, org, "eng")
+    register(ch_client, org, "eng")
     async with _in_process.served(monkeypatch) as client:
-        await _put(org, "eng", "catalog:hr/list", "ada", email=[ada])
-        await _put(org, "eng", "catalog:hr/list", "bea", email=["bea@example.com"])
-        await _mention(org, "pub", "ada")
+        await put(org, "eng", "catalog:hr/list", "ada", email=[ada])
+        await put(org, "eng", "catalog:hr/list", "bea", email=["bea@example.com"])
+        await mention(org, "pub", "ada")
         assert (await resolved()).targets == (record,)
         r = await client.post(
             "/v1/erasure.request",

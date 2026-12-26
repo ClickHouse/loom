@@ -245,6 +245,11 @@ module ClickHouse
       CODE = "BLOCK_PROMOTION_REFUSED"
     end
 
+    # `BOARDS_MAX`: Server code
+    class BoardsMax < Error
+      CODE = "BOARDS_MAX"
+    end
+
     # `BRIEF_KEY_REQUIRED`: Server code
     class BriefKeyRequired < Error
       CODE = "BRIEF_KEY_REQUIRED"
@@ -1130,6 +1135,11 @@ module ClickHouse
       CODE = "PUBLICATION_PENDING"
     end
 
+    # `PUSH_UNVERIFIED`: Server code
+    class PushUnverified < Error
+      CODE = "PUSH_UNVERIFIED"
+    end
+
     # `QUESTION_ANSWERED`: HTTP 409. 409 — the question was already answered, or an earlier decision settled it; the answer is the decision `decision_key` in `decision_namespace`.
     class QuestionAnswered < Error
       CODE = "QUESTION_ANSWERED"
@@ -1345,7 +1355,7 @@ module ClickHouse
       CODE = "SENSITIVE_DEFINITION_REFUSED"
     end
 
-    # `SERVER_BUSY`: HTTP 429. 429 — this server process is at one of its in-flight limits (requests, held calls, body bytes, upload bytes or uploads, named in `reason`).
+    # `SERVER_BUSY`: HTTP 429. 429 — this server process is at one of its in-flight limits (requests, held calls, body bytes, upload bytes, claim upload bytes or uploads, named in `reason`).
     class ServerBusy < Error
       CODE = "SERVER_BUSY"
     end
@@ -1710,6 +1720,7 @@ module ClickHouse
       "BLACKLIST_PATTERN_INVALID" => BlacklistPatternInvalid,
       "BLOB_GONE" => BlobGone,
       "BLOCK_PROMOTION_REFUSED" => BlockPromotionRefused,
+      "BOARDS_MAX" => BoardsMax,
       "BRIEF_KEY_REQUIRED" => BriefKeyRequired,
       "BRIEF_REVISION_MISMATCH" => BriefRevisionMismatch,
       "BRIEF_SELECTOR_REQUIRED" => BriefSelectorRequired,
@@ -1887,6 +1898,7 @@ module ClickHouse
       "PROVIDER_REFUSED" => ProviderRefused,
       "PROVIDER_UNAVAILABLE" => ProviderUnavailable,
       "PUBLICATION_PENDING" => PublicationPending,
+      "PUSH_UNVERIFIED" => PushUnverified,
       "QUESTION_ANSWERED" => QuestionAnswered,
       "QUESTION_DISMISSED" => QuestionDismissed,
       "QUESTION_INBOX_TAKEN" => QuestionInboxTaken,

@@ -266,8 +266,9 @@ async def stamp_judged(
     mark: datetime = JUDGED_MARK,
     ch: _CHClient | None = None,
 ) -> int:
-    """Stamp the judged write's vector rows `mark` (`JUDGED_MARK`, or `RELEASED_MARK` for a
-    released event; `judged`: a queue row); with `keep_owed`, a row still owed its own
+    """Stamp the judged write's vector rows `mark` (`JUDGED_MARK`, `RELEASED_MARK` for a
+    released event, or `OWED_MARK` for a write checked after its search document went in;
+    `judged`: a queue row or the write's row); with `keep_owed`, a row still owed its own
     turn keeps its mark. Nothing under erasure."""
     ch = ch or _default_client()
     if await under_erasure(str(judged["org"]), ch=ch):

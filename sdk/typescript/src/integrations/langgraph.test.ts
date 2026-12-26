@@ -98,6 +98,7 @@ describe("LoomStore (LangGraph.js adapter)", () => {
       value: { seat: "aisle", nested: { n: [1, 2] } },
       tags: ["project", "lg:users", "lg:users/alice"],
       memory_type: "semantic",
+      wait_for_verdict: true,
     });
     expect(calls[0].body).not.toHaveProperty("ttl_seconds");
   });

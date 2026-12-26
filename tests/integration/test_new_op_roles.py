@@ -56,7 +56,8 @@ _REFUSES_AS: dict[str, tuple[int, str, dict[str, Any], str]] = {
         200,
         "",
         {"status": "none"},
-        "a claim names no source: anyone but its assigned worker is answered as for none",
+        "a claim is answered by assignment: anyone but its assigned worker is answered as for "
+        "none, a source it names included",
     ),
 }
 # Op → the fields that make the body built from its input model one the op accepts: a list
@@ -70,6 +71,7 @@ _PAYLOADS: dict[str, dict[str, Any]] = {
         "code_challenge": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
     },
     "identity.members_in": {"group": "group:eng", "persons": ["p@example.com"]},
+    "instance.export": {"orgs": ["canary"]},
     "knowledge.bulk_add": {"entries": [{"content": "canary", "source_uri": "doc://canary"}]},
     # A fresh id: the role gate refuses a writer before any job is read.
     "knowledge.ingest_retry": {"ingestion_id": str(uuid.uuid4())},
@@ -103,6 +105,8 @@ _PAYLOADS: dict[str, dict[str, Any]] = {
         ]
     },
     "knowledge.source.worker_assign": {"selection": "listed", "items": [{"id": "canary"}]},
+    # The synthesised operation is an op name, which no catalogue operation's pattern takes.
+    "live.catalogue.confirm": {"source_name": "canary", "operation": "accounts"},
     "live.source.approve": {"digest": "a" * 64},
     "memory_schema.register": {"fields": [{"name": "canary"}]},
     "tracker.source.add": {"namespaces": [{"namespace": "qa-canary"}]},

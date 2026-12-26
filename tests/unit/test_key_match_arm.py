@@ -113,9 +113,9 @@ def test_fusion_adds_the_key_match_boost_to_the_raw_score() -> None:
 
 def test_prose_abbreviations_and_bare_letters_are_not_code() -> None:
     for text in (
-        "Pedro Pierluisi worked in the city of Washington, D.C.",
-        "Robert A. Heinlein is a citizen of the U.S.A.",
-        "Pakistan International Airlines was founded in Karachi.",
+        "Marcelo Ostrander worked in the city of Washington, D.C.",
+        "Corwin A. Pettigrew is a citizen of the U.S.A.",
+        "Tarnwick International Airlines was founded in Karachi.",
     ):
         assert has_code_signal(text) is False
         assert extract_code_facets(text) == ([], [])

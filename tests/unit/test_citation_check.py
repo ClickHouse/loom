@@ -1045,16 +1045,26 @@ async def test_under_postgres_a_head_backed_check_reads_without_sequential_consi
 ) -> None:
     """Every write that made a document live committed its head, and the head answers
     for it: a commit no replica has yet is answered by version, with no sequential
-    read."""
-    from server.knowledge.store import pg_documents
+    read of the documents. The head is still owed above ClickHouse's row, so the text
+    read asks once for the `purged` privacy removal records at its address, and with
+    none there the head answers."""
+    from server.knowledge.store import document_removals, pg_documents
+
+    asked: list[list[tuple[str, str, str]]] = []
+
+    async def no_record(addresses: list[tuple[str, str, str]], *, ch: Any = None) -> list[Any]:
+        asked.append(list(addresses))
+        return []
 
     docs.put("doc")
     ch = docs.install(monkeypatch)
     newer = {**docs.texts[(NS, "doc")], "version": 20, "revision": 2}
     _postgres(monkeypatch, {(NS, "doc"): pg_documents.Head(newer, owed=True)})
+    monkeypatch.setattr(document_removals, "purges", no_record)
     assert await _check(_cite(version=2)) == [FOUND]
     assert len(ch.statements(HEADS_SQL)) == 1 and len(ch.statements(TEXT_SQL)) == 1
     assert docs.sequential == [False, False]
+    assert asked == [[(ORG, NS, sha256_text("doc"))]]
     assert not sequential_reads_active()
 
 

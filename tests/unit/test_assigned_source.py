@@ -23,8 +23,9 @@ from server.auth import agents, claim_codes, machines
 from server.auth.context import current_auth
 from server.core.errors import LoomServerError, classified, handler_failure_detail
 from server.core.naming import is_mirror_name
-from server.identity.api.models_grants import GrantsCreateOutput, GrantsShareAgentInput
+from server.identity.api.models_grants import GrantsShareAgentInput
 from server.identity.app import agent_shares
+from server.identity.app.grants import Granted
 from server.knowledge.api.models_sources import (
     KnowledgeSourceAddInput,
     KnowledgeSourceCheckInput,
@@ -406,7 +407,16 @@ _INPUT_FIELDS = (_CONFIG_FIELDS - {"version"}) | {
     # A webhook id the namespace's registry must hold, stored on the card, and a bool.
     "owner_webhook",
     "derived",
+    # A mail source's: a closed choice of one word, email addresses each refused unless
+    # it is one, a person admin's statements of a mailbox's purpose and owning team, and
+    # a bool, all stored on the card.
+    "shape",
+    "mailboxes",
+    "mailbox_attestations",
+    "mailbox_credential_ack",
 }
+# A bool may name the credential it acknowledges: it cannot carry one.
+_NAMED_BOOLS = {"mailbox_credential_ack"}
 # What an endpoint, a tool call and a credential look like.
 _CARRIED = ["https://tools.example/mcp", "host.example:8443", "Bearer abc.def-ghi", "a b"]
 
@@ -420,6 +430,9 @@ def test_no_registration_field_can_carry_an_endpoint_a_tool_name_or_a_credential
     assert set(op.input_model.model_fields) == _INPUT_FIELDS
     assert set(AssignedItem.model_fields) == {"id"}
     for name in _CONFIG_FIELDS | _INPUT_FIELDS:
+        if name in _NAMED_BOOLS:
+            assert op.input_model.model_fields[name].annotation == bool | None
+            continue
         assert not _FORBIDDEN.search(name), name
     assert AssignedSourceConfig.model_config["extra"] == "forbid"
     assert AssignedItem.model_config["extra"] == "forbid"
@@ -994,15 +1007,9 @@ def test_a_row_rewritten_without_the_column_is_not_assigned() -> None:
 def test_an_agent_share_is_refused_while_an_assigned_source_is_active(
     registry: _Registry, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def create_grant(input: Any, may_replace: Any = None) -> GrantsCreateOutput:
+    async def store_grant(input: Any, may_replace: Any = None) -> Granted:
         registry.granted.append(input.subject)
-        return GrantsCreateOutput(
-            org=input.org,
-            namespace=input.namespace,
-            subject=input.subject,
-            role=input.role,
-            granted_at=_CREATED,
-        )
+        return Granted(_CREATED, input.subject, [], None)
 
     async def unrestricted(org: str, namespace: str) -> bool:
         return False
@@ -1013,7 +1020,7 @@ def test_an_agent_share_is_refused_while_an_assigned_source_is_active(
     async def nothing_granted(org: str, subject: str) -> dict[str, str]:
         return {}
 
-    monkeypatch.setattr(agent_shares, "create_grant", create_grant)
+    monkeypatch.setattr(agent_shares, "store_grant", store_grant)
     monkeypatch.setattr("server.auth.authz.may_be_restricted", unrestricted)
     monkeypatch.setattr(agent_shares.machines, "get", no_machine)
     monkeypatch.setattr(agent_shares.agents, "granted", nothing_granted)

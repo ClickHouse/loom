@@ -14,7 +14,7 @@ from typing import Any
 
 import httpx
 from loom_source_worker.field_profile import FieldsSpec
-from loom_source_worker.readers.table import MAX_ID_BYTES, TableSource
+from loom_source_worker.readers.table import MAX_ID_BYTES, SAMPLE_BATCH_ROWS, TableSource
 from loom_source_worker.readers.table_contract import ACCESS_COLUMNS
 from loom_source_worker.service_backend import Profile, parse_profile
 from loom_source_worker.sync_binding import SyncBinding
@@ -64,6 +64,16 @@ OPTIONAL = {
     "facets": "facets",
     "labels": "read_from",
     "derived_from_run": "run_id",
+    "recording_link": "recording_link",
+    "started_at": "started_at",
+    "participants": "participants",
+}
+# The columns a profile of objects maps in place of `body`.
+OBJECT_COLUMNS = {
+    "object_uri": "object_uri",
+    "media_type": "media_type",
+    "size_bytes": "size_bytes",
+    "content_sha256": "object_sha256",
 }
 # The type of the column each logical name maps, as `system.columns` answers it.
 TYPES = {
@@ -91,6 +101,13 @@ TYPES = {
     "facets": "Map(String, Array(String))",
     "labels": "Array(String)",
     "derived_from_run": "String",
+    "object_uri": "String",
+    "media_type": "LowCardinality(String)",
+    "size_bytes": "UInt64",
+    "content_sha256": "FixedString(64)",
+    "recording_link": "Nullable(String)",
+    "started_at": "Nullable(DateTime64(3, 'UTC'))",
+    "participants": "String",
 }
 # The statements of the contract's checks, which `Table.kinds` leaves out by default,
 # and those of them that read the server's own tables, so name no item of the profile.
@@ -157,6 +174,23 @@ def described(held: Profile) -> dict[str, str]:
     return columns
 
 
+def object_document(
+    password_file: Path, objects: dict[str, Any], *optional: str, **keys: Any
+) -> dict[str, Any]:
+    """A table profile's JSON that reads a manifest of the store `objects` describes: the
+    required columns but `body`, the object columns, the `optional` ones, and `keys`."""
+    held = document(password_file, *optional, body_format="object", objects=objects, **keys)
+    columns = {name: value for name, value in held["columns"].items() if name != "body"}
+    return {**held, "columns": {**columns, **OBJECT_COLUMNS}}
+
+
+def object_profile(
+    password_file: Path, objects: dict[str, Any], *optional: str, **keys: Any
+) -> Profile:
+    held = object_document(password_file, objects, *optional, **keys)
+    return parse_profile(json.dumps(held).encode())
+
+
 @dataclass
 class Row:
     """One row of the scripted table. `at` and `date` are milliseconds since 1970. A
@@ -190,6 +224,16 @@ class Row:
     run: str | None = ""
     # The row's other columns, by name: only a field profile reads them.
     extra: dict[str, Any] = field(default_factory=dict)
+    # A manifest row's object: its `s3://` address, media type, size and SHA-256 as the
+    # table holds them, and a recording's link, start in milliseconds since 1970 and
+    # participants as JSON text.
+    object_uri: str | None = None
+    media_type: str | None = None
+    size_bytes: int | str | None = None
+    object_sha256: str | None = None
+    recording_link: str | None = None
+    started_at: int | None = None
+    participants: str | None = None
 
 
 def _json_size(values: list[Any]) -> int:
@@ -298,6 +342,8 @@ class Table(httpx.AsyncBaseTransport):
             return "count"
         if " AS stale" in statement:
             return "stale"
+        if " AS object_uri" in statement:
+            return "objects" if " LIMIT 1 BY " in statement else "object"
         if " AS too_large" in statement:
             return "body"
         if "1 AS found" in statement:
@@ -435,6 +481,8 @@ class Table(httpx.AsyncBaseTransport):
             answer = {"id": row.id, "at": str(row.at), **self._marks_of(statement, row)}
             if " AS acl_at" in statement:
                 answer["acl_at"] = self._ms(row.acl_checked_at)
+            if " AS content_sha256" in statement:
+                answer["content_sha256"] = self._lower(row.object_sha256)
             if " AS total" in statement:
                 answer.update(self._count(statement, values)[0])
             listed.append(answer)
@@ -496,6 +544,70 @@ class Table(httpx.AsyncBaseTransport):
         if " AS facets" in statement:
             answer["facets"] = row.facets
         return [answer]
+
+    @staticmethod
+    def _lower(value: str | None) -> str | None:
+        return None if value is None else value.lower()
+
+    def _object(self, statement: str, values: dict[str, str]) -> list[dict[str, Any]]:
+        """A manifest row's read: its times, marks, access and description as a body
+        read answers them, and its object's columns in place of the body."""
+        row = self._one(values)
+        if row is None:
+            return []
+        assert "text_bytes" not in values and " AS body" not in statement, statement
+        date = row.date if ".`updated_at`" in statement else row.at
+        answer: dict[str, Any] = {
+            "at": str(row.at),
+            "date": None if date is None else str(date),
+            "title": row.title,
+            "link": row.link,
+            "object_uri": row.object_uri,
+            "media_type": self._lower(row.media_type),
+            "size_bytes": None if row.size_bytes is None else str(row.size_bytes),
+            "content_sha256": self._lower(row.object_sha256),
+            **self._marks_of(statement, row),
+        }
+        if " AS tags" in statement:
+            answer["tags"] = row.tags
+        if " AS recording_link" in statement:
+            answer["recording_link"] = row.recording_link
+        if " AS started_at" in statement:
+            answer["started_at"] = self._ms(row.started_at)
+        if " AS participants" in statement:
+            held = row.participants
+            over = held is not None and len(held.encode()) > int(values["participants_bytes"])
+            answer["participants_too_large"] = None if held is None else int(over)
+            answer["participants"] = "" if over else held
+        if " AS acl_emails" in statement:
+            answer.update(
+                acl_emails=row.acl_emails,
+                acl_groups=row.acl_groups,
+                acl_domains=row.acl_domains,
+                acl_anyone=None if row.acl_anyone is None else int(row.acl_anyone != 0),
+                acl_at=self._ms(row.acl_checked_at),
+            )
+        if " AS created_at" in statement:
+            answer["created_at"] = self._ms(row.created_at)
+        if " AS author" in statement:
+            answer["author"] = row.author
+        if " AS labels" in statement:
+            answer["labels"] = row.labels
+        if " AS derived_from_run" in statement:
+            answer["derived_from_run"] = row.run
+        return [answer]
+
+    def _objects(self, statement: str, values: dict[str, str]) -> list[dict[str, Any]]:
+        """The newest row of the item of each asked id, `id_<n>`, as a manifest row's read
+        answers it, with its id."""
+        asked = {name: value for name, value in values.items() if name.startswith("id_")}
+        assert all(f"{{{name}:String}}" in statement for name in asked), statement
+        assert len(asked) <= SAMPLE_BATCH_ROWS, asked
+        return [
+            {"id": key, **answer}
+            for key in sorted(set(asked.values()))
+            for answer in self._object(statement, {**values, "id": key})
+        ]
 
     def _marks(self, statement: str, values: dict[str, str]) -> list[dict[str, Any]]:
         row = self._one(values)

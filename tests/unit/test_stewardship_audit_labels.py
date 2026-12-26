@@ -294,9 +294,10 @@ async def test_a_document_in_a_capped_shadow_is_judged_by_the_entries_it_carries
     documents_from_the_store(monkeypatch, library, shadow)
     assert await _assigned(DOCUMENT, steward=ANA, review_every_days=90) is None
     moved_to_the_shadow(library, shadow)
-    shadow[URI].update(label_set_id=SET_ID + 1, input_namespaces=[held])
+    label = label_scope.label_identity([held], 0)
+    shadow[URI].update(label_set_id=label, input_namespaces=[held])
     assert [(i.target_key, i.state) for i in (await _list()).items] == [(URI, "missing")]
-    entries = {"input_namespaces": [held], "label_set_id": SET_ID + 1, "reach_removed": []}
+    entries = {"input_namespaces": [held], "label_set_id": label, "reach_removed": []}
     assert await _assigned(DOCUMENT, review_every_days=60) == [{"namespace": SHADOW, **entries}]
 
 

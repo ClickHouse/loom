@@ -20,6 +20,7 @@ import type {
   KnowledgeSourceList,
   KnowledgeSourcePauseResult,
   KnowledgeSourceProbe,
+  KnowledgeSourceProgress,
   KnowledgeSourceRate,
   KnowledgeSourceRateBudget,
   KnowledgeSourceRemoveResult,
@@ -40,6 +41,7 @@ import type { ImportArchiveBody, ImportArchiveResult } from "../lib/archiveImpor
 import type { RuleInput } from "../lib/sourceRules";
 import type { TierCheck } from "../lib/environmentTiers";
 import type { RungView, SourceCardSummary } from "./catalog";
+import type { LocateAnswer } from "../lib/sourceLocate";
 import { sourceAddBody } from "../lib/knowledgeSources";
 import { requireApplied } from "../lib/notApplied";
 import type { ProfileAnswer, ProfilePreview, SourceProfile } from "../lib/sourceProfile";
@@ -139,6 +141,18 @@ export interface KnowledgeSourceUpdateChanges {
    *  override reason that lets one of another tier sync; sent with no other change. */
   tier?: string;
   tier_override_reason?: string;
+  /** A namespace admin's unfurl option, whole, sent with no other change: the hosts whose
+   *  pages the links of the source's items are quoted from, each limit (null takes the
+   *  deployment's) and the key patterns; `{hosts: []}` turns it off. */
+  unfurl?: KnowledgeSourceUnfurlChange;
+}
+
+export interface KnowledgeSourceUnfurlChange {
+  hosts: string[];
+  per_item?: number | null;
+  timeout_s?: number | null;
+  max_chars?: number | null;
+  key_patterns?: string[];
 }
 
 /** What a source's document writes do with a credential-shaped value; "" follows the
@@ -173,6 +187,10 @@ export interface KnowledgeSourceUpdateResult {
   card?: Partial<SourceCardSummary> | null;
   /** A tier change: the source's tier check as stored. */
   tier_check?: TierCheck | null;
+  /** A github source: the boards (`<owner>/<number>`) this call added to or removed from
+   *  its repository items; absent from an older server. */
+  boards_added?: string[];
+  boards_removed?: string[];
   /** The request fields the server did not know. */
   ignored_args?: string[];
 }
@@ -302,6 +320,13 @@ export interface OrgSourceRow {
   /** Seconds since its last successful pass, or since it was registered when none has
    *  succeeded; null when no time is known; absent from an older server. */
   last_success_age_s?: number | null;
+  /** When its first complete listing ended, as `knowledge.source.list` shows the caller in
+   *  its `sync`; "" until then and for a source whose sync it is not shown; absent from an
+   *  older server. */
+  first_full_at?: string;
+  /** How far its current listing has come, as `knowledge.source.list` shows it to the
+   *  caller; null or absent from a server that does not report it. */
+  progress?: KnowledgeSourceProgress | null;
 }
 
 /** The sources of every page of the caller's scope together, whatever the filters. */
@@ -388,6 +413,17 @@ export async function explainAccess(
   return post<AccessExplanation>(
     "/v1/knowledge.access.explain",
     { org: id.org, namespace: id.namespace, item, principal },
+    opts.signal,
+  );
+}
+
+/** Where Loom stands on `entries`, links or stored addresses, across the place's sources:
+ *  read from stored state, with no upstream call. Closing the dialog aborts the call
+ *  through `opts.signal`. */
+export async function locateLinks(id: Ns, entries: string[], opts: RequestOpts = {}): Promise<LocateAnswer> {
+  return post<LocateAnswer>(
+    "/v1/knowledge.source.locate",
+    { org: id.org, namespace: id.namespace, entries },
     opts.signal,
   );
 }
@@ -710,6 +746,34 @@ export interface SourceAssignment {
   /** Of a `table` or `push` source: its documents are produced from Loom reads, so each
    *  declares what it came from. Left out, the source keeps its own. */
   derived?: boolean;
+  /** `email_thread`: a mail source, which reads the mailboxes `mailboxes` names. */
+  shape?: "email_thread";
+  /** A mail source's mailboxes or list archives, each an email address. */
+  mailboxes?: string[];
+  /** A person admin's attestation of a mailbox's purpose and owning team, by address, or
+   *  `{address, withdraw: true}`; addresses not sent keep theirs. */
+  mailbox_attestations?: MailboxAttestation[];
+  /** A person admin's acknowledgement that the credential's reach cannot be checked. */
+  mailbox_credential_ack?: boolean;
+}
+
+export type MailboxAttestation =
+  | { address: string; purpose: string; owner: string }
+  | { address: string; withdraw: true };
+
+/** One mailbox of a mail source with the personal-mailbox guard's verdict. The texts are
+ *  the server's: `text` the card's line, `scope_text` a second line, `refusal` a refused
+ *  mailbox's full refusal; never a person's name or address. */
+export interface MailboxVerdict {
+  address: string;
+  verdict: "ok" | "pending" | "refused";
+  rule: string;
+  text: string;
+  scope_text: string;
+  refusal: string;
+  credential_scope_verified: boolean;
+  purpose: string;
+  owner: string;
 }
 
 /** What an assignment would do: whether it makes or changes the source, who reads the
@@ -738,6 +802,11 @@ export interface AssignmentPreview {
   access_stale?: number;
   readers?: number;
   preview_sha256?: string;
+  /** Of a call that sends a mail field: each mailbox with the verdict decided now, as the
+   *  assignment would answer it. Absent from a server a release behind, which names the
+   *  mail fields in `ignored_args`. */
+  mailboxes?: MailboxVerdict[];
+  ignored_args?: string[];
 }
 
 export interface AssignmentSaved {
@@ -745,6 +814,10 @@ export interface AssignmentSaved {
   source_id: string;
   created: boolean;
   changed: boolean;
+  /** Of a call that sends a mail field: each mailbox with the verdict decided now. Absent
+   *  from a server a release behind, which names the mail fields in `ignored_args`. */
+  mailboxes?: MailboxVerdict[];
+  ignored_args?: string[];
   /** How the call switched who reads the copies; "" for no switch. */
   switch?: "" | "narrow" | "widen";
 }

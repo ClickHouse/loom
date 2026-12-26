@@ -75,6 +75,15 @@ class AssistantOps:
             "_ops.AssistantAskOutput", await self._agent.call("assistant.ask", body, **options)
         )
 
+    async def feedback_submit(
+        self, body: _ops.AssistantFeedbackSubmitBody | None = None, /, **options: Any
+    ) -> _ops.AssistantFeedbackSubmitOutput:
+        """`assistant.feedback.submit`."""
+        return cast(
+            "_ops.AssistantFeedbackSubmitOutput",
+            await self._agent.call("assistant.feedback.submit", body, **options),
+        )
+
 
 class AuditOps:
     """The `audit.*` operations."""
@@ -1390,6 +1399,25 @@ class DelegationOps:
         )
 
 
+class DeploymentOps:
+    """The `deployment.*` operations."""
+
+    # SyncAgent proxies a nested client's coroutines as blocking calls.
+    _loom_nested_client = True
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+
+    async def status(
+        self, body: _ops.DeploymentStatusBody | None = None, /, **options: Any
+    ) -> _ops.DeploymentStatusOutput:
+        """`deployment.status`."""
+        return cast(
+            "_ops.DeploymentStatusOutput",
+            await self._agent.call("deployment.status", body, **options),
+        )
+
+
 class EntityOps:
     """The `entity.*` operations."""
 
@@ -1861,6 +1889,12 @@ class InstanceOps:
 
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
+
+    async def absorb(
+        self, body: _ops.InstanceAbsorbBody | None = None, /, **options: Any
+    ) -> _ops.Transfer:
+        """`instance.absorb`."""
+        return cast("_ops.Transfer", await self._agent.call("instance.absorb", body, **options))
 
     async def bundle_get_part(
         self, body: _ops.InstanceBundleGetPartBody | None = None, /, **options: Any
@@ -2549,6 +2583,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.source.live", body, **options),
         )
 
+    async def source_locate(
+        self, body: _ops.KnowledgeSourceLocateBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceLocateOutput:
+        """`knowledge.source.locate`."""
+        return cast(
+            "_ops.KnowledgeSourceLocateOutput",
+            await self._agent.call("knowledge.source.locate", body, **options),
+        )
+
     async def source_parse_links(
         self, body: _ops.KnowledgeSourceParseLinksBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeSourceParseLinksOutput:
@@ -2972,6 +3015,15 @@ class LiveOps:
 
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
+
+    async def catalogue_confirm(
+        self, body: _ops.LiveCatalogueConfirmBody | None = None, /, **options: Any
+    ) -> _ops.LiveCatalogueConfirmOutput:
+        """`live.catalogue.confirm`."""
+        return cast(
+            "_ops.LiveCatalogueConfirmOutput",
+            await self._agent.call("live.catalogue.confirm", body, **options),
+        )
 
     async def query(
         self, body: _ops.LiveQueryBody | None = None, /, **options: Any
@@ -5715,6 +5767,7 @@ _GROUPS: dict[str, Any] = {
     "curator": CuratorOps,
     "decision": DecisionOps,
     "delegation": DelegationOps,
+    "deployment": DeploymentOps,
     "entity": EntityOps,
     "erasure": ErasureOps,
     "experiment": ExperimentOps,
@@ -5780,6 +5833,7 @@ class OpsClient:
     curator: CuratorOps
     decision: DecisionOps
     delegation: DelegationOps
+    deployment: DeploymentOps
     entity: EntityOps
     erasure: ErasureOps
     experiment: ExperimentOps

@@ -34,6 +34,12 @@ not fail the run. A missed bar exits 1.
     PYTHONPATH=$PWD .venv/bin/python -m bench.documents_scale --size fifth \\
         --leg semantic --leg semantic-source --leg lexical --leg hybrid
 
+The loader stores each chunk's copy row (`loom.chunk_ivf`) first, as a write does, and
+the chunk itself with no vector outside an access mirror. The `stored-bytes` leg sends
+no search: it reads the bytes the document vectors take on disk in `loom.chunks`, the
+copy and the `hnsw` index rows, and holds the chunks to 1% of one full-precision copy
+and the three to 10% over that copy, its codes and the index's (`stored_bytes`).
+
 The `permissioned` leg (`bench/documents_scale_remedy.py`) measures permission-filtered
 search on a mirror and picks its remedy by a fixed rule. Mirror reads need a server with
 auth on: the run then signs its own tokens with this checkout's `.env` key, and without
@@ -298,6 +304,26 @@ CHUNK_COLUMNS = {
     "label_set_id": "0",
     "reach_removed": "CAST([] AS Array(String))",
 }
+# Each loom.chunk_ivf column the loader writes, as the chunk's own column: a search reads
+# a namespace's vectors from its copy rows, which a write stores first. `set_id`, `cid`
+# and `band` take their defaults, the fresh tier.
+COPY_COLUMNS = (
+    "org",
+    "namespace",
+    "embedding_model",
+    "source_uri",
+    "chunk_idx",
+    "doc_version",
+    "hidden",
+    "agent",
+    "user_id",
+    "session_id",
+    "label_set_id",
+    "reach_removed",
+    "embed_input_sha256",
+    "embedding",
+    "created_at",
+)
 
 
 def _rows_sql(first: int, count: int, largest: int, versions: int, corpus: str = "") -> str:
@@ -339,9 +365,10 @@ def _rows_sql(first: int, count: int, largest: int, versions: int, corpus: str =
 
 def own_document_stores(ch: Any) -> None:
     """Refuse a ClickHouse that holds any other organization's rows: memory
-    (`scale_load.own_stores`) or a document, chunk or supersession outside `scale-…`."""
+    (`scale_load.own_stores`) or a document, chunk, copy row or supersession outside
+    `scale-…`."""
     own_stores(ch)
-    for table in ("documents", "chunks", "chunk_supersessions"):
+    for table in ("documents", "chunks", "chunk_ivf", "chunk_supersessions"):
         other = ch.query(
             f"SELECT count() FROM loom.{table} WHERE NOT startsWith(org, 'scale-')"
         ).result_rows[0][0]
@@ -380,13 +407,25 @@ def insert_rows(
     chunk_columns: dict[str, str] | None = None,
     document_columns: dict[str, str] | None = None,
 ) -> None:
-    """The chunk of each row `rows` selects (the columns of `_rows_sql`) and the document
-    of each live first chunk, into `namespace`. `chunk_columns` and `document_columns`
-    replace or add columns of `CHUNK_COLUMNS` and `DOCUMENT_COLUMNS`."""
+    """The chunk of each row `rows` selects (the columns of `_rows_sql`), its copy row
+    first, and the document of each live first chunk, into `namespace`, as a write
+    stores them: a chunk of a namespace whose vector is in its copy row
+    (`vector_copy.drops_vector`) stores none of its own. `chunk_columns` and
+    `document_columns` replace or add columns of `CHUNK_COLUMNS` and `DOCUMENT_COLUMNS`.
+    A drawn vector is drawn again for each statement, so an access mirror's chunk and
+    copy row hold the same vector only when it is a corpus's."""
+    from server.core.vectors.placeholders import EMPTY_VECTOR_SQL
+    from server.knowledge.domain.vector_copy import drops_vector
+
     params = {"org": ORG, "ns": namespace, "cls": source_class}
     settings = {"max_insert_threads": 2, "max_threads": 4}
+    chunk = {**CHUNK_COLUMNS, **(chunk_columns or {})}
+    copy = {c: chunk[c] for c in COPY_COLUMNS}
+    if drops_vector(namespace):
+        chunk["embedding"] = EMPTY_VECTOR_SQL
     for table, columns, where in (
-        ("chunks", {**CHUNK_COLUMNS, **(chunk_columns or {})}, ""),
+        ("chunk_ivf", copy, ""),
+        ("chunks", chunk, ""),
         (
             "documents",
             {**DOCUMENT_COLUMNS, **(document_columns or {})},
@@ -528,7 +567,7 @@ def ensure_loaded(ch: Any, shape: Shape, corpus: CorpusSpec | None = None) -> di
         "as_inserted": {"partitions": partitions(ch), "text_index_bytes": text_index_bytes(ch)},
     }
     t0 = time.monotonic()
-    for table in ("chunks", "chunk_supersessions", "documents", "chunk_term_freq"):
+    for table in ("chunks", "chunk_ivf", "chunk_supersessions", "documents", "chunk_term_freq"):
         ch.command(f"OPTIMIZE TABLE loom.{table} FINAL", settings={"alter_sync": 2})
     out["merge_s"] = round(time.monotonic() - t0, 1)
     out["merged"] = {"partitions": partitions(ch), "text_index_bytes": text_index_bytes(ch)}
@@ -1237,6 +1276,60 @@ def backfill(run: Run, _keep: Keep) -> dict[str, Any]:
     }
 
 
+# The tables that hold a document vector, each in its `embedding` column: the chunks, the
+# coded copy every search reads and the `hnsw` index rows.
+VECTOR_TABLES = ("chunks", "chunk_ivf", "chunk_vectors")
+
+
+def stored_bytes(run: Run, _keep: Keep) -> dict[str, Any]:
+    """The bytes the document vectors take on disk, the compressed `embedding` column of
+    each of `VECTOR_TABLES`' active parts (`system.parts_columns`), against what one
+    full-precision copy of each copy row's vector takes (`full`, two bytes a value), the
+    codes of those rows (`codes`, one bit a value) and the index rows' copy (`index`, two
+    bytes a value). The chunks of an access mirror and of a derived shadow keep their
+    vectors (`kept`, two bytes a value) beside their copy rows. Held to: the chunks at
+    most 1% of `full` past `kept`, and the three tables at most 10% over
+    `full + codes + index + kept`. The counts read narrow columns alone; with no copy
+    row the leg is not built."""
+    from server.knowledge.domain.vector_copy import keeps_vector_sql
+
+    ch = run.ch
+    stored = {
+        str(table): int(n)
+        for table, n in ch.query(
+            "SELECT table, sum(column_data_compressed_bytes) FROM system.parts_columns "
+            "WHERE database = 'loom' AND table IN {tables:Array(String)} "
+            "AND column = 'embedding' AND active GROUP BY table",
+            parameters={"tables": list(VECTOR_TABLES)},
+        ).result_rows
+    }
+    copies = int(ch.query("SELECT count() FROM loom.chunk_ivf").result_rows[0][0])
+    if not copies:
+        return {"not_built": "loom.chunk_ivf holds no row"}
+    dim = int(ch.query("SELECT max(embedding_dim) FROM loom.chunks").result_rows[0][0])
+    indexed = int(ch.query("SELECT count() FROM loom.chunk_vectors").result_rows[0][0])
+    kept_rows = int(
+        ch.query(
+            f"SELECT count() FROM loom.chunks WHERE {keeps_vector_sql()} AND notEmpty(embedding)"
+        ).result_rows[0][0]
+    )
+    full, codes = copies * dim * 2, copies * dim // 8
+    index, kept = indexed * dim * 2, kept_rows * dim * 2
+    chunks = stored.get("chunks", 0)
+    total = sum(stored.get(t, 0) for t in VECTOR_TABLES)
+    whole = 1.1 * (full + codes + index + kept)
+    misses = _at_most("the chunks' vector bytes", chunks, 0.01 * full + kept)
+    misses += _at_most("the vector bytes of the three tables", total, whole)
+    return {
+        "stored_bytes": {t: stored.get(t, 0) for t in VECTOR_TABLES},
+        "copy_rows": copies,
+        "index_rows": indexed,
+        "kept_rows": kept_rows,
+        "dim": dim,
+        "misses": misses,
+    }
+
+
 def permissioned(run: Run, keep: Keep) -> dict[str, Any]:
     """Permission-filtered search at four shares on two access models
     (`bench/documents_scale_remedy.py`)."""
@@ -1694,6 +1787,7 @@ SPECIAL: dict[str, Callable[[Run, Keep], dict[str, Any]]] = {
     "backfill": backfill,
     "permissioned": permissioned,
     "analyst-isolation": analyst_isolation,
+    "stored-bytes": stored_bytes,
     WORKER_LEG: worker_backfill,
 }
 LEGS = (
@@ -1711,6 +1805,7 @@ LEGS = (
     "backfill",
     "permissioned",
     "analyst-isolation",
+    "stored-bytes",
     WORKER_LEG,
 )
 

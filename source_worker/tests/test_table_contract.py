@@ -23,8 +23,19 @@ from loom_source_worker.readers.table_kit import KitResult
 from loom_source_worker.service_backend import Profile, ServiceBackend, parse_profile
 from loom_source_worker.sync_binding import SyncBinding
 from loom_source_worker.sync_types import ReaderError, SyncAccess
-from table_fakes import BINDING, START_MS, Row, Table, document, profile, secret
-from test_table_reader import _Held, _ids, _pages, _refused, _rows, _soon, _turn
+from object_fakes import credential, objects_block
+from table_fakes import BINDING, START_MS, Row, Table, document, object_profile, profile, secret
+from test_table_reader import (
+    _Held,
+    _ids,
+    _object_row,
+    _pages,
+    _refused,
+    _rows,
+    _soon,
+    _store,
+    _turn,
+)
 
 # The seconds since 1970 a reader's clock reads: an hour after the first row's time.
 NOW_S = START_MS // 1000 + 3600
@@ -278,11 +289,11 @@ class _Mirrored(_Held):
     def __init__(self) -> None:
         super().__init__()
         self.checked: dict[str, str] = {}
+        self.features = ["access_lists", "put_dates"]
 
     async def claim(self, readers: list[str], digests: list[str]) -> dict[str, Any]:
         answer = await super().claim(readers, digests)
         answer["source"].update(access="mirrored", permission_lag_bound_s=3600)
-        answer["server_features"] = ["access_lists", "put_dates"]
         return answer
 
     async def stored(self, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -291,9 +302,11 @@ class _Mirrored(_Held):
             item["access_checked_at"] = self.checked.get(item["document_id"], "")
         return answer
 
-    async def put(self, arguments: dict[str, Any]) -> dict[str, Any]:
+    async def put(
+        self, arguments: dict[str, Any], *, timeout_s: float | None = None
+    ) -> dict[str, Any]:
         self.checked[arguments["document_id"]] = arguments["access"]["checked_at"]
-        return await super().put(arguments)
+        return await super().put(arguments, timeout_s=timeout_s)
 
 
 async def test_a_mirrored_turn_sends_each_fresh_list_and_counts_the_rest(password: Path) -> None:
@@ -318,6 +331,45 @@ async def test_a_mirrored_turn_sends_each_fresh_list_and_counts_the_rest(passwor
     assert sent["emails"]["emails"] == ["pat@example.com"] and sent["emails"]["groups"] == []
     assert sent["groups"]["groups"] == ["writers"] and sent["groups"]["emails"] == []
     assert loom.sent("commit")[-1]["counts"]["acl_stale"] == 1
+
+
+async def test_a_mirrored_manifest_puts_each_fresh_list_and_reads_no_other_object(
+    password: Path, tmp_path: Path
+) -> None:
+    """Fails when an object row of a mirrored source is put without the list it carries,
+    or a row whose list is stale or was never read is put, or its object read from the
+    store."""
+    now = int(time.time() * 1000)
+    emails = ["pat@example.com"]
+    rows = [
+        _object_row(name, START_MS + n, f"calls/{name}.mp3", name.encode(), **acl)
+        for n, (name, acl) in enumerate(
+            [
+                ("fresh", {"acl_emails": emails, "acl_checked_at": now - 60_000}),
+                ("never", {"acl_emails": emails, "acl_checked_at": None}),
+                ("stale", {"acl_emails": emails, "acl_checked_at": now - 7_200_000}),
+            ]
+        )
+    ]
+    store = _store(*((f"calls/{row.id}.mp3", row.id.encode()) for row in rows))
+    loom = _Mirrored()
+    loom.features = ["access_lists", "put_dates", "originals"]
+    block = objects_block(credential(tmp_path / "objects.json"))
+    keys = {"access": "per_document", "permission_lag_s": 3600}
+    held = object_profile(password, block, *ACCESS_COLUMNS, **keys)
+
+    report = await _turn(loom, Table(rows), held, http=True, store=store)
+
+    counts = report.counts
+    assert (report.error, counts["uploaded"], counts["failed"]) == ("", 1, 0)
+    assert (counts["access_missing"], counts["acl_stale"]) == (1, 1)
+    probe, put = loom.sent("put")
+    assert probe["document_id"] == put["document_id"] == "fresh"
+    assert probe["access"] == put["access"] and put["access"]["emails"] == emails
+    assert loom.uploaded == [b"fresh"]
+    assert [request.url.raw_path for request in store.requests] == [
+        b"/team-recordings/calls/fresh.mp3"
+    ]
 
 
 async def test_a_copy_at_the_listed_revision_holds_the_newest_list(password: Path) -> None:
@@ -361,6 +413,8 @@ async def test_a_snapshot_listing_is_complete_only_while_its_count_holds(
     table = Table(_rows(5, apart_ms=100_000))
     pages = await _listed(table.reader(profile(password, page_rows=1)))
     assert pages[-1].complete and len(_ids(pages)) == 5
+    # Every page carries the count its first page read: the listing's estimate.
+    assert {page.total_estimate for page in pages} == {5}
     # The walk, then the listing by change after its first row.
     assert table.kinds() == ["readonly", *["walk"] * 6, "listing", "count"]
     listings = [statement for kind, statement, _ in table.sent if kind in ("walk", "listing")]
@@ -462,8 +516,40 @@ async def test_rows_no_listing_names_may_share_an_id_or_run_ahead_of_the_clock(
     assert table.of("unique") == [{"id_bytes": bound}]
 
 
+async def test_a_column_listing_from_the_start_estimates_the_rows_it_names(password: Path) -> None:
+    """Fails when a column table's listing from its start sends no estimate, counts other
+    than every row of the scope, a removed one too, reads the count other than on its own
+    before its first page, fails or stops for a count its ClickHouse does not answer, or
+    when a listing that goes on from a checkpoint sends one."""
+    rows = _rows(5)
+    rows[2].deleted = 1  # named by the listing as removed, so counted
+    table = Table(rows)
+    column = profile(password, "deleted", deletion_mode="column", page_rows=2)
+    pages = await _listed(table.reader(column))
+    assert {page.total_estimate for page in pages} == {5} and pages[-1].complete
+    assert table.kinds() == ["readonly", "count", *["walk"] * 3, "listing"]
+    counted = [kind for kind, _, _ in table.sent].index("count")
+    assert all(" AS total" not in statement for _, statement, _ in table.sent[counted + 1 :])
+
+    # A count past the statement's limit: the listing goes on, with no estimate.
+    del table.sent[:]
+    table.instead[("count", 1)] = httpx.Response(500, content=b"TIMEOUT_EXCEEDED")
+    pages = await _listed(table.reader(column))
+    assert {page.total_estimate for page in pages} == {None} and pages[-1].complete
+    assert table.kinds() == ["readonly", "count", *["walk"] * 3, "listing"]
+
+    one_row = profile(password, "deleted", deletion_mode="column", page_rows=1)
+    reader = table.reader(one_row, pages_per_call=1)
+    (first,) = await _pages(reader)
+    assert first.total_estimate == 5
+    del table.sent[:]
+    pages = await _pages(reader, first.checkpoint)
+    assert pages and all(page.total_estimate is None for page in pages)
+    assert "count" not in table.kinds()
+
+
 async def test_a_column_table_retires_only_the_rows_it_marks(password: Path) -> None:
-    """Fails when a column table reads a count, retires the copy of a row it no longer
+    """Fails when a column table reads an end count, retires the copy of a row it no longer
     holds, sends an absence observation, keeps the copy of a row it marks deleted, says
     its listing judged every copy while one it did not name is left, or not once none
     is, or does not say on each turn's last commit that its absence retires nothing, so
@@ -476,7 +562,9 @@ async def test_a_column_table_retires_only_the_rows_it_marks(password: Path) -> 
     report = await _turn(loom, table, held)
     assert (report.error, report.listing, report.counts["absent"]) == ("", "complete", 0)
     assert loom.retired == [] and "row-7" in loom.copies
-    assert "count" not in table.kinds()
+    # Only the estimate's count, before the first page: none after the last.
+    kinds = [kind for kind in table.kinds() if kind in ("count", "listing")]
+    assert kinds.count("count") == 1 and kinds[0] == "count"
     commits = loom.sent("commit")
     assert all(seen["kind"] != "absent" for c in commits for seen in c["observations"])
     assert not commits[-1].get("absence_checked")

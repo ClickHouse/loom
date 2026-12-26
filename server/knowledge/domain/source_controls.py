@@ -16,7 +16,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, NamedTuple
 
-from server.core.datetimes import iso_utc_ms
+from server.core.datetimes import as_aware_utc, iso_utc_ms
 from server.core.errors import BadConfigError
 from server.knowledge.domain import recording_scope
 from server.knowledge.domain.screen import ALLOW_PATTERN_CHARS_MAX, ALLOW_PATTERNS_MAX, POLICIES
@@ -164,6 +164,12 @@ def kind_not_ready(kind: str) -> BadConfigError:
     )
 
 
+def window_anchor(created_at: datetime | None, now: datetime) -> datetime:
+    """Where a source's first-run window counts back from: when the source was added, or
+    `now` for one whose creation time is not known."""
+    return as_aware_utc(created_at) or now
+
+
 def retention_cutoff(retention_days: int, now: datetime) -> datetime | None:
     """Item times strictly before it are past a retention of `retention_days`; None
     without retention (0)."""
@@ -213,6 +219,10 @@ class Controls:
     # An assigned source's first-run backfill window: how many days before the source was
     # added an item with no stored copy is still read; None reads every item.
     backfill_days: int | None = None
+    # The source's unfurl option as stored (`server.knowledge.domain.unfurl.StoredUnfurl`),
+    # '' for off: carried as it is, never decoded here, so a value this build cannot read
+    # unfurls nothing and blocks nothing else.
+    unfurl_json: str = ""
 
     def cutoff(self, now: datetime) -> datetime | None:
         """Item times strictly before it are past retention; None without retention."""
@@ -333,6 +343,7 @@ def decode_controls(row: Mapping[str, Any], *, kind: str, source_id: str) -> Sto
         authors,
         bot_threads,
         backfill,
+        str(row.get("unfurl_json") or ""),
     )
     return StoredControls(controls, raw, version)
 

@@ -278,7 +278,9 @@ _SLI_LAG_SQL = """
 # two only adds to `rolled`: never a false miss, though that probe can hide a
 # real one in those minutes until the next. A ledger row erasure removed makes
 # a minute read short, never long. Marked requests are deliberately absent
-# from both measurement populations; they are not missing rollup rows.
+# from both measurement populations; they are not missing rollup rows. Each org
+# is compared apart: an absorbed org's minutes were copied with its ledger rows,
+# which carry the epoch (`consolidate_ch.RESET`) and so sit outside the window.
 _SLI_MISSED_SQL = f"""
         WITH (SELECT max(ingested_hwm) FROM loom_telemetry.sli_minute
               WHERE slo_class = '' AND minute >= toStartOfMinute(now() - toIntervalDay(31))
@@ -286,19 +288,19 @@ _SLI_MISSED_SQL = f"""
              toStartOfMinute(now() - toIntervalDay(1)) AS since
         SELECT sum(greatest(toInt64(ledger.n) - toInt64(rolled.n), 0))
         FROM (
-            SELECT toStartOfMinute(ts) AS minute, count() AS n
+            SELECT toStartOfMinute(ts) AS minute, org, count() AS n
             FROM loom.agent_events
             WHERE kind = 'request' AND slo_class != '' AND ts >= since
               AND mirror_marked = 0 AND {not_reserved_sql()}
               AND ingested_at > mark - toIntervalDay(1) AND ingested_at <= mark
-            GROUP BY minute
+            GROUP BY minute, org
         ) AS ledger
         LEFT JOIN (
-            SELECT minute, sum(requests) AS n
+            SELECT minute, org, sum(requests) AS n
             FROM loom_telemetry.sli_minute
             WHERE slo_class != '' AND minute >= since
-            GROUP BY minute
-        ) AS rolled USING (minute)
+            GROUP BY minute, org
+        ) AS rolled USING (minute, org)
 """
 
 
@@ -341,24 +343,25 @@ _COST_MISSED_SQL = f"""
 
 
 # Paid ledger spend (USD) of the three hours before the spend rollup's mark that
-# neither the rollup nor the cap reads' tail counts (docs/architecture/cost-budgets.md).
+# neither the rollup nor the cap reads' tail counts (docs/architecture/cost-budgets.md),
+# each org apart, as the SLI probe compares them.
 _SPEND_MISSED_SQL = f"""
         WITH ({SPEND_MARK_SQL}) AS mark,
              toStartOfHour(mark - toIntervalHour(3)) AS since
         SELECT sum(greatest(ledger.usd - rolled.usd, 0))
         FROM (
-            SELECT toStartOfHour(ts) AS hour, sum(upstream_cost_usd) AS usd
+            SELECT toStartOfHour(ts) AS hour, org, sum(upstream_cost_usd) AS usd
             FROM {ALL_EVENTS}
             WHERE upstream_cost_usd > 0 AND ts >= since
               AND ingested_at > mark - toIntervalHour(3) AND ingested_at <= mark
-            GROUP BY hour
+            GROUP BY hour, org
         ) AS ledger
         LEFT JOIN (
-            SELECT hour, sum(cost_usd) AS usd
+            SELECT hour, org, sum(cost_usd) AS usd
             FROM loom.agent_spend_hourly
             WHERE scope = 'n' AND hour >= since
-            GROUP BY hour
-        ) AS rolled USING (hour)
+            GROUP BY hour, org
+        ) AS rolled USING (hour, org)
 """
 
 
@@ -647,6 +650,21 @@ def _probe_namespace_health() -> _Series:
     }
 
 
+# The entity catalogue partitions the removal guard holds across the deployment: one
+# figure with no label, so no tenant value reaches a series.
+_HELD_CATALOGUES_SQL = """
+        SELECT sum(JSONLength(detail, 'held')) FROM loom.code_index_state FINAL
+        WHERE startsWith(state_key, 'entity_catalog:')
+        LIMIT 1
+"""
+
+
+def _probe_held_catalogues(client: Any) -> list[tuple[float, dict[str, str]]]:
+    """`loom.knowledge.entity_catalog_held_partitions`: always one point, 0 with none."""
+    rows = client.query(_HELD_CATALOGUES_SQL).result_rows
+    return [(float((rows[0][0] if rows else 0) or 0), {})]
+
+
 def _probe_storage() -> dict[str, list[tuple[float, dict[str, str]]]]:
     """The storage housekeeping gauges; cached five minutes.
     A refused `system.view_refreshes` (a login without the grant, an engine
@@ -688,6 +706,10 @@ def _probe_storage() -> dict[str, list[tuple[float, dict[str, str]]]]:
         log.debug("spend rollup missed-usd probe failed: %s", e)
     else:
         series["budget_rollup_missed_usd"] = [(float(spend_missed[0][0] or 0), {})]
+    try:
+        series["entity_catalog_held"] = _probe_held_catalogues(client)
+    except Exception as e:  # noqa: BLE001 — one reading must not cost the others
+        log.debug("held catalogue partitions probe failed: %s", e)
     series.update(_probe_namespace_health())
     return series
 

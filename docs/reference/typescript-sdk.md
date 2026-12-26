@@ -102,7 +102,10 @@ const pack = new Datapack("acme", "support", {
 });
 const bot = pack.agent("assistant");
 
-await bot.remember("deploy_window", "Deploys run Tue and Thu only; never Friday.");
+// waits until a search finds the new key
+await bot.remember("deploy_window", "Deploys run Tue and Thu only; never Friday.", {
+  wait_for_verdict: true,
+});
 const hits = await bot.recall("when can we deploy?", { top_k: 5 });
 const answer = await bot.ask("When is the deploy window?");
 if (!answer.abstain) console.log(answer.answer, answer.memory_keys);
@@ -316,14 +319,16 @@ const status = await loom.knowledge.ingestFile({
 ### The assistant
 
 `loom.assistant.stream({ namespace, question, history, answerChars, turnKey,
-historyBudgetChars, effort, signal, readTimeoutMs })` asks the Loom assistant through
-`POST /v1/assistant/chat/completions` as the client's token and yields
-`{ type: "text", text }` for each piece of the answer, then
-one `{ type: "answer", answer }` with its `runId`, usage and the citations the server
+historyBudgetChars, effort, namespaces, audience, live, signal, readTimeoutMs })` asks the
+Loom assistant through `POST /v1/assistant/chat/completions` as the client's token and
+yields `{ type: "text", text }` for each piece of the answer, then one
+`{ type: "answer", answer }` with its `runId`, usage and the citations the server
 checked (`{ kind, text, verified, reason, ref, anchor }`, and for a verified one the
 display fields of the item it matched: `title`, `link`, `date`, `dateKind`,
 `modifiedAt`, `createdAt`, `syncedAt`, `status`, `authority`, `complete`, `origin`,
-`namespace`, `source`, `sourceKind`, `tags`, `snippet`, `sqlDigest` and `docSets`
+`namespace`, `source`, `sourceKind`, `tags`, `snippet`, `sqlDigest` and `docSets`, and
+for a `live` citation the call it verified against: `operation`, `operationTitle`,
+`parameterDigest`, `fetchedAt` and `rowCount`
 ([citation fields](../architecture/assistant.md#citation-fields); empty from an older
 server)), and its `support` (`AssistantSupport`:
 [support](../architecture/assistant.md#support); a value the SDK does not know, or none
@@ -335,14 +340,17 @@ starting the text
 sends, is left out; keep those whose `origin` is not `"host"` for the calls alone), with
 `stepsCut` when `steps` lists only the run's first steps, and what its searches covered:
 `searched`, one entry per distinct set of filters such as `"all sources"`, and `coverage`,
-the union of their coverage blocks with the server's keys, or `null` when no search
-reported one
+the union of the coverage blocks its searches and live requests returned, with the
+server's keys, or `null` when it holds none
 ([what an answer searched](../architecture/assistant.md#what-an-answer-searched); `[]` and
 `null` from an older server), and `completion`, how it ran (`AssistantCompletion`:
 `costUsd`, null when unknown and never 0 for unknown, `costStatus`, `durationMs`,
 `queueMs`, `usage`, `steps`, `toolCalls`, `runId`, `model`, `requestId`, `outcome`,
 `effortApplied`, whether a model turn was sent with a reasoning effort and false from a
-server that does not send it, and `turnKeyChecked`;
+server that does not send it, `turnKeyChecked`, `feedbackRecorded`, whether the run takes
+a label, and `feedbackNoteChars`, the characters a label's note may hold then (0 when the
+run takes none), both absent from a server that predates
+[answer feedback](../architecture/assistant.md#answer-feedback);
 [how an answer ran](../architecture/assistant.md#how-an-answer-ran); `null` from an older
 server), and `historyUsed`, what the server did with `history` to fit its budget
 (`AssistantHistoryUsed`: `read`, `leftOut` and `cut`, counted over the turns that hold
@@ -359,7 +367,16 @@ not read. `turnKey` names the question (1 to 128 letters, digits, `.`, `_`, `:` 
 a repeat with the same key while that answer runs, or after it completed, throws
 `AnswerAlreadyStarted` with `reason` (`running` or `completed`) and the first answer's
 `runId` ([turn keys](../architecture/assistant.md#turn-keys)). A server that predates
-options sends no completion, so with `completion` null they may not have been read. The live
+options sends no completion, so with `completion` null they may not have been read.
+`namespaces` names more namespaces to read and `audience` the reader the answer is written
+for, and `live: false` runs no live operation while `live: true` also has its searches
+read live sources, each sent in the body's `loom` object, the audience in the
+`X-Loom-Audience` header too ([answer sets](../architecture/answer-sets.md)); the answer's
+`namespacesRead`, `namespacesUnreadCount` and `audience` say what it read, and `live` the
+`live` option it applied (empty, or `null`, from an older server), and a server that did
+not apply `namespaces`, `audience` or `live` throws `NotAppliedError` once the answer
+ends, in place of the answer. The audience travels as a header, so it must be printable
+ASCII: for a person whose address is not, send `user:<handle>`. The live
 `loom.step` events, `loom.text_done` and any other `loom.*` event, such as one a newer
 server sends, are skipped, and `loom.done` is read into `completion`. A refusal throws
 its typed error before any text; an `error` event after the answer began throws the same
@@ -369,6 +386,19 @@ token. `readTimeoutMs` (300,000) bounds the request and then each read, as an an
 silent while a tool call runs: past it the stream throws `TimeoutError`. An abort through
 `signal` closes the answer on the server too. `loom.assistant.ask` is the op: one whole
 answer.
+
+`loom.assistant.feedback(runId, label, { note, org })` labels one answer's run through
+`assistant.feedback.submit`, in `org` or else the token's org: `label` (`AnswerLabel`) is
+`"correct"`, `"partly_correct"`, `"wrong"`, `"unsure"`, or `"retracted"` to withdraw the
+caller's label, which takes no note. Send it once the answer's
+`completion.feedbackRecorded` is true. The label is stored under the person the token
+stands for (or acts for) and replaces their earlier label on the run. A run the caller
+cannot read, of another org, past retention or with no record throws the 404
+`RESOURCE_NOT_FOUND` of a missing run. A note longer than `completion.feedbackNoteChars`
+(the server's `answer_feedback_note_chars`, 2,000 by default) throws the 422 with `reason`
+`note_too_long` and the `limit`; it is never cut. It resolves to the server's output
+(`AnswerFeedback`: `run_id`, `label`, `labeler_kind`, `person` or `automation`, and
+`recorded_at`).
 
 ### Audience labels
 
@@ -636,7 +666,7 @@ Writes need a nonempty namespace, and a ranked search asks for at most `searchTo
 
 `loomTools(agent, scope)` from `@clickhouse/loom/integrations/mastra` returns `AgentTools`
 as Mastra tools keyed by name, built with `createTool` from `@mastra/core`, an optional peer
-dependency (`@mastra/core` 1.83.x, whose dependencies need Node 22.22 or later).
+dependency (`@mastra/core` 1.83.x or 1.91.x, whose dependencies need Node 22.22 or later).
 `loomTools(agent, {}, { tools })` serves a loaded `ToolsetTools` in their place, and
 throws beside a scope or the verbs' options.
 `LoomMemoryStorage(agent, { resourceId, storeId? })` from the same entry point implements
@@ -762,6 +792,13 @@ own class answers (`detail` stays what the server sent):
   `dependency` (`PUBLICATION_PENDING`: the write is committed and its rows follow;
   `RETRY_BUDGET_EXHAUSTED`: the server's retries to a model provider are past their share,
   and a resend adds to that load), not retryable;
+- a push turn that cannot go on (`PushError`, `PushNotDue` or `PushTurnExpired`, from
+  [`PushSession`](../guides/document-worker-as-a-service.md#documents-an-owners-service-pushes)
+  is `dependency` and retryable when it carries a wait (`retryAfterS` above 0): run the
+  session again after it. With no wait it is not retryable, and has the category the item
+  above gives its code, or `internal` for any other code: the SDK reads its own list, so a
+  code only the server's body classes `configuration`, such as `PROVIDER_REFUSED`, is
+  `internal` here;
 - a 5xx on an op that is not idempotent is not retryable, since the call may have written,
   unless its code proves the handler never ran (`AUTH_UNAVAILABLE`). This is stricter than
   the server, which also keeps a refusal it makes before dispatch retryable

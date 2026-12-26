@@ -114,7 +114,8 @@ def _registered(args: argparse.Namespace) -> tuple[Any, set[str], set[str], str]
     return endpoint, repos, open_repos, reader
 
 
-async def _connection(args: argparse.Namespace, endpoint: Any, deployment: Any) -> Any:
+async def _connection(args: argparse.Namespace, endpoint: Any, deployment: Any) -> tuple[Any, bool]:
+    """The connected record client, and whether its writer may delete (`_validate_writer`)."""
     from server.cli._ch import connect_external
     from server.core.ch import ExternalCHClient
     from server.core.hosts import vet_host
@@ -145,26 +146,33 @@ async def _connection(args: argparse.Namespace, endpoint: Any, deployment: Any) 
     )
     try:
         await connect_external(client, deployment=deployment, orgs=(args.org,))
-        await _validate_writer(client, endpoint.database)
+        deletes = await _validate_writer(client, endpoint.database)
     except BaseException:  # Keep the opening failure through record cleanup.
         with suppress(BaseException):
             await client.disconnect()
         raise
-    return client
+    return client, deletes
 
 
-async def _validate_writer(client: Any, database: str) -> None:
-    from server.tracker.domain.github_feed import writer_grants
+async def _validate_writer(client: Any, database: str) -> bool:
+    """Refuse a writer whose grants or record tables the feed does not accept; whether
+    it holds `ALTER DELETE` on the record, which a repository that follows a source's
+    retention needs."""
+    from server.tracker.domain.github_feed import can_delete, writer_grants
     from server.tracker.store import github_feed as store
 
+    deletes = True
     for statement in ("SHOW GRANTS", "SHOW GRANTS FINAL"):
         rows = await client.query_all(statement)
-        writer_grants([str(next(iter(row.values()))) for row in rows], database)
+        lines = [str(next(iter(row.values()))) for row in rows]
+        writer_grants(lines, database)
+        deletes = deletes and can_delete(lines, database)
     if any(
         row["engine"] not in {"ReplacingMergeTree", "SharedReplacingMergeTree"}
         for row in await store.table_engines(client)
     ):
         raise FeedInputError("unsupported feed record table engine; use a dedicated feed record")
+    return deletes
 
 
 async def _work(
@@ -174,8 +182,10 @@ async def _work(
     allowed: set[str],
     open_repos: set[str],
     application: Application | None,
+    deletes: bool,
 ) -> dict[str, Any]:
-    """Run the command on the connected record and return what it prints."""
+    """Run the command on the connected record and return what it prints; `deletes` says
+    whether the writer may delete."""
     from server.tracker.app import github_feed as feed
 
     scope = dict(org=args.org, owner_uuid=owner)
@@ -210,6 +220,21 @@ async def _work(
                 "comment_login": args.remove_comment_login,
             },
         )
+    if args.feed_command == "retention":
+        if args.clear:
+            return await feed.unfollow(record, **scope, repo=args.repo)
+        namespace, _, name = args.follow.rpartition("/")
+        if not namespace or not name:
+            raise FeedInputError("--follow takes the source as <namespace>/<name>")
+        return await feed.follow(
+            record,
+            **scope,
+            repo=args.repo,
+            allowed_repos=allowed,
+            namespace=namespace,
+            name=name,
+            deletes=deletes,
+        )
     return await feed.sync(
         record,
         **scope,
@@ -217,6 +242,7 @@ async def _work(
         allowed_repos=allowed,
         application=application,
         say=_say,
+        deletes=deletes,
     )
 
 
@@ -298,8 +324,8 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
                 else:
                     endpoint, allowed, open_repos, _reader = _registered(args)
                     report = args.feed_command == "sync"
-                record = await _connection(args, endpoint, deployment)
-                result = await _work(args, record, owner, allowed, open_repos, application)
+                record, deletes = await _connection(args, endpoint, deployment)
+                result = await _work(args, record, owner, allowed, open_repos, application, deletes)
                 if report:
                     await _report(args, record, owner, None)
             except BaseException as exc:  # Keep work failure through the owned record close.
@@ -376,8 +402,16 @@ def register_tracker_feed(sub: Any) -> None:
             "--comment-login, keeping the issues those logins opened. The tracker's own rows "
             "keep everything."
         ),
+        "retention": (
+            "Follow, for one repository, the retention and first-run window of the knowledge "
+            "table source that reads its documents: each sync of the repository then retires "
+            "the issues and pull requests last updated before the source's retention, and "
+            "starts a stream with no cursor at the later of the retention's cut-off and the "
+            "window's start, or at the cut-off for a stream whose rows the repository holds. "
+            "The writer needs ALTER DELETE on the record."
+        ),
     }
-    for name in ("init", "configure", "sync", "documents", "ignore"):
+    for name in ("init", "configure", "sync", "documents", "ignore", "retention"):
         command = commands.add_parser(name, help=helps[name])
         command.add_argument(
             "--org",
@@ -444,6 +478,27 @@ def register_tracker_feed(sub: Any) -> None:
             }
             for flag, text in lists.items():
                 command.add_argument(flag, action="append", default=[], help=text)
+        elif name == "retention":
+            command.add_argument("--source", required=True, help="Name of the tracker source")
+            command.add_argument(
+                "--repo",
+                required=True,
+                help="A configured repository of the source: owner/name, or workspace/TEAM",
+            )
+            binding = command.add_mutually_exclusive_group(required=True)
+            binding.add_argument(
+                "--follow",
+                metavar="NAMESPACE/NAME",
+                help=(
+                    "The knowledge table source of the record's organization that reads the "
+                    "repository's documents"
+                ),
+            )
+            binding.add_argument(
+                "--clear",
+                action="store_true",
+                help="Stop following a source's retention; the repository keeps its history",
+            )
         else:
             command.add_argument("--source", required=True, help="Name of the tracker source")
             command.add_argument(

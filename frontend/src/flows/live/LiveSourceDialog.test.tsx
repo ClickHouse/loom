@@ -1,6 +1,7 @@
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { addLiveSource, rotateLiveSource, type LiveSourceRow } from "../../api/live";
+import { LIVE_TIER_HINT, TIER_LABEL, TIER_REASON_LABEL, type TierCheck } from "../../lib/environmentTiers";
 import { ApiError } from "../../lib/errors";
 import { ROLLOUT_LINE } from "../../lib/errorWords";
 import {
@@ -10,11 +11,14 @@ import {
   KEEP_CREDENTIAL,
   LIMIT_DEFAULTS,
   LIMIT_LABELS,
+  MAPPED_LABELS,
+  MAPPED_LINE,
   MATCHERS_LINE,
   MAY_HAVE_FINISHED,
   NOTHING_REGISTERED,
   OLD_CREDENTIAL_KEPT,
   ROTATE_LOGIN_LINE,
+  TIER_NOT_STORED_THEN,
 } from "../../lib/liveSources";
 import { liveRow } from "../../test/liveRows";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../../test/rtl";
@@ -397,6 +401,80 @@ describe("editing a live source", () => {
   });
 });
 
+describe("a live source's environment tier", () => {
+  const HELD: TierCheck = { state: "mismatch", tier: "production", deployment_tier: "staging" };
+  const reasonField = () => screen.queryByLabelText(TIER_REASON_LABEL);
+
+  // Fails when a tier refusal hides either tier, or the save after it does not send the
+  // typed reason with the tier.
+  it("names both tiers when the server refuses the tier, then sends the typed reason", async () => {
+    add.mockRejectedValueOnce(
+      refusal("tier_mismatch", "the server's own words", { tier: "production", deployment_tier: "staging" }),
+    );
+    add.mockResolvedValueOnce(liveRow());
+    const { onSaved } = dialog();
+    expect(screen.getByText(LIVE_TIER_HINT)).toBeInTheDocument();
+    fillAdd();
+    await choose(TIER_LABEL, "production");
+    // The deployment's tier is not known yet: nothing asks for a reason.
+    expect(reasonField()).toBeNull();
+    submit("Add");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "This source's tier is production and this deployment's tier is staging.",
+    );
+    expect(screen.queryByText("the server's own words")).toBeNull();
+    expect(body(add)).toMatchObject({ tier: "production" });
+    expect(body(add)).not.toHaveProperty("tier_override_reason");
+    type(TIER_REASON_LABEL, "  a read-only replica for load tests  ");
+    type("Credential", "s3cret-value");
+    submit("Add");
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith("events"));
+    expect(body(add)).toMatchObject({ tier: "production", tier_override_reason: "a read-only replica for load tests" });
+  });
+
+  // Fails when a save that a server a release behind stored without its tier shows as
+  // saved: the source then takes the deployment's tier and may serve where the chosen one
+  // would not.
+  it("fails a save the server stored without its tier, and keeps the dialog open", async () => {
+    add.mockResolvedValue({ ...liveRow(), ignored_args: ["tier", "tier_override_reason"] });
+    const { onSaved, reload } = dialog({ mode: "edit", row: liveRow({ tier: "production", tier_check: HELD }) });
+    await choose(TIER_LABEL, "staging");
+    submit("Save");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      `Saved without the environment tier. ${TIER_NOT_STORED_THEN}`,
+    );
+    expect(body(add)).toEqual({ ...ID, name: "events", tier: "staging" });
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(reload).toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+  });
+
+  // Fails when a source held for its tier cannot record a reason without a change of tier,
+  // or when that save sends its tier again.
+  it("records a held source's override reason and sends nothing else", async () => {
+    add.mockResolvedValue(liveRow());
+    dialog({ mode: "edit", row: liveRow({ tier: "production", tier_check: HELD }) });
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    type(TIER_REASON_LABEL, "a read-only replica");
+    submit("Save");
+    await waitFor(() => expect(add).toHaveBeenCalled());
+    expect(body(add)).toEqual({ ...ID, name: "events", tier_override_reason: "a read-only replica" });
+  });
+
+  // Fails when a source set back to the deployment's tier sends a reason, or a tier other
+  // than the empty one that takes the deployment's.
+  it("sends the deployment's tier as an empty tier and no reason", async () => {
+    add.mockResolvedValue(liveRow());
+    dialog({ mode: "edit", row: liveRow({ tier: "production", tier_check: HELD }) });
+    type(TIER_REASON_LABEL, "left from the other tier");
+    await choose(TIER_LABEL, "inherit");
+    expect(reasonField()).toBeNull();
+    submit("Save");
+    await waitFor(() => expect(add).toHaveBeenCalled());
+    expect(body(add)).toEqual({ ...ID, name: "events", tier: "" });
+  });
+});
+
 describe("a PromQL live source", () => {
   // Fails when the form offers a mode control or a table field the server refuses for
   // PromQL, or sends either; the server derives the mode from Auth.
@@ -522,6 +600,83 @@ describe("a PromQL live source", () => {
   });
 });
 
+const WORKER = "83d061b4-2542-4db7-adc0-4b81b3280c08";
+const PROFILE = "ab".repeat(32);
+
+const mappedRow = (over: Partial<LiveSourceRow> = {}) =>
+  liveRow({
+    name: "status",
+    engine: "mapped",
+    objects: [],
+    host: "",
+    login: "",
+    port: null,
+    database: null,
+    worker_id: WORKER,
+    profile_digest: PROFILE,
+    account_profile_digest: null,
+    placement_values: ["team-a"],
+    ...over,
+  });
+
+describe("a mapped live source", () => {
+  // Fails when the form asks a mapped source for a host, a credential or a table, which the
+  // server refuses for it, or sends one.
+  it("takes the source worker and the live profile in place of a host and a credential", async () => {
+    add.mockResolvedValue(mappedRow());
+    const { onSaved } = dialog();
+    await choose("Engine", "mapped");
+    for (const gone of ["Host", "Port", "Database", "Login", "Credential", "Table 1"])
+      expect(screen.queryByLabelText(gone)).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: "Use TLS" })).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: "Ad hoc SQL" })).toBeNull();
+    expect(screen.queryByLabelText(LIMIT_LABELS.estimate_max_rows)).toBeNull();
+    expect(screen.getByText(MAPPED_LINE)).toBeInTheDocument();
+    type("Name", "status");
+    type(MAPPED_LABELS.workerId, WORKER);
+    type(MAPPED_LABELS.profileDigest, PROFILE);
+    type(MAPPED_LABELS.placementValues, "team-a\nteam-b");
+    submit("Add");
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith("status"));
+    expect(body(add)).toEqual({
+      ...ID,
+      name: "status",
+      engine: "mapped",
+      worker_id: WORKER,
+      profile_digest: PROFILE,
+      placement_values: ["team-a", "team-b"],
+    });
+  });
+
+  // Fails when a worker id or a digest the server refuses is sent.
+  it("shows a bad worker id or digest at its field and sends nothing", async () => {
+    dialog();
+    await choose("Engine", "mapped");
+    type("Name", "status");
+    type(MAPPED_LABELS.workerId, "worker-1");
+    type(MAPPED_LABELS.profileDigest, PROFILE.toUpperCase());
+    submit("Add");
+    expect(await screen.findByText("Use the worker's UUID")).toBeInTheDocument();
+    expect(screen.getByText("Use the 64 hex characters of the digest")).toBeInTheDocument();
+    expect(add).not.toHaveBeenCalled();
+  });
+
+  // Fails when Edit loses the stored options, or re-sends one that did not change.
+  it("pre-fills its fields, and a change of placement values sends only that field", async () => {
+    add.mockResolvedValue(mappedRow());
+    dialog({ mode: "edit", row: mappedRow() });
+    expect(screen.getByLabelText(MAPPED_LABELS.workerId)).toHaveValue(WORKER);
+    expect(screen.getByLabelText(MAPPED_LABELS.profileDigest)).toHaveValue(PROFILE);
+    expect(screen.getByLabelText(MAPPED_LABELS.accountProfileDigest)).toHaveValue("");
+    expect(screen.getByLabelText(MAPPED_LABELS.placementValues)).toHaveValue("team-a");
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    type(MAPPED_LABELS.placementValues, "team-a\nteam-c");
+    submit("Save");
+    await waitFor(() => expect(add).toHaveBeenCalledTimes(1));
+    expect(body(add)).toEqual({ ...ID, name: "status", placement_values: ["team-a", "team-c"] });
+  });
+});
+
 describe("rotating a credential", () => {
   // Fails when rotate offers a field its op refuses, or sends an unchanged login.
   it("shows only Credential and Login and sends the login only when changed", async () => {
@@ -548,5 +703,18 @@ describe("rotating a credential", () => {
     submit("Rotate");
     expect(await screen.findByRole("alert")).toHaveTextContent(OLD_CREDENTIAL_KEPT);
     expect(screen.getByLabelText("Credential")).toHaveValue("");
+  });
+
+  // Fails when a rotate refused for the source's tier asks for a tier choice the rotate
+  // form does not offer, rather than saying what comes first.
+  it("reads the server's words when the source is held for its tier", async () => {
+    const words = "A namespace admin adds it again with tier 'staging', or with an override reason, first.";
+    rotate.mockRejectedValue(refusal("tier_mismatch", words, { tier: "production", deployment_tier: "staging" }));
+    dialog({ mode: "rotate", row: liveRow() });
+    type("Credential", "new-secret");
+    submit("Rotate");
+    expect(await screen.findByRole("alert")).toHaveTextContent(words);
+    expect(screen.queryByText(/Choose tier staging/)).toBeNull();
+    expect(screen.queryByLabelText(TIER_LABEL)).toBeNull();
   });
 });

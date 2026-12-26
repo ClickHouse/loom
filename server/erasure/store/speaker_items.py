@@ -14,7 +14,7 @@ import asyncio
 import json
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
@@ -59,6 +59,13 @@ PREVIEW_IDS = "preview_ids"
 PREVIEW_IDENTIFIED = "preview_identified"
 # The record's rows a saga copies before the namespace's marker.
 PREVIEW_ROWS = (PREVIEW_DOC, PREVIEW_RUNS, PREVIEW_DERIVED, PREVIEW_IDS)
+# The `state` of a `preview_doc` row filed under a mirror: one of the person's copies
+# behind a mirror line the preview matched, with, beside it, its `preview_runs` row of the
+# keyed runs of their words there. No marker covers the mirror and no answer, hash or
+# export reads them: the confirmation's gate reads the state, and a saga copies the run
+# rows of the mirrors its request includes, which its judgement of a row built from a
+# copy reads.
+MIRROR_STATE = "mirror"
 # Beside the namespaces: one row (namespace and key '') with the person's hashes, the
 # namespaces the preview answered and each one's part of its hash, which a later call
 # adding rows reads; and one row per row the requester added from the identifier search,
@@ -448,24 +455,55 @@ async def preview_holds(
     namespaces: Sequence[str],
     values_of: Sequence[str],
     *,
+    flag: str = "",
     ch: _CHClient | None = None,
 ) -> bool:
     """Whether a preview record holds a row of `kind` in one of `namespaces` whose
-    value's own `kind` is one of `values_of`: one statement for every namespace."""
+    value's own `kind` is one of `values_of` and, with `flag`, whose value sets that key
+    true: one statement for every namespace."""
     if not namespaces or not values_of:
         return False
+    params: dict[str, Any] = {
+        "org": org,
+        "id": preview_id,
+        "kind": kind,
+        "nss": sorted(set(namespaces)),
+        "kinds": list(values_of),
+    }
+    flagged = ""
+    if flag:
+        flagged, params["flag"] = " AND JSONExtractBool(value, {flag:String})", flag
     with sequential_reads():
         found = await (ch or _default_client()).query_all(
             f"SELECT 1 AS found FROM {TABLE} FINAL WHERE org = {{org:String}}"
             " AND erasure_id = {id:UUID} AND kind = {kind:String}"
             " AND namespace IN {nss:Array(String)}"
-            " AND JSONExtractString(value, 'kind') IN {kinds:Array(String)} LIMIT 1",
+            f" AND JSONExtractString(value, 'kind') IN {{kinds:Array(String)}}{flagged} LIMIT 1",
+            params,
+        )
+    return bool(found)
+
+
+async def preview_holds_copies(
+    org: str, preview_id: str, mirrors: Sequence[str], *, ch: _CHClient | None = None
+) -> bool:
+    """Whether a preview record holds a row of one of the person's copies behind a mirror
+    line (a `preview_doc` row in state MIRROR_STATE) under one of `mirrors`: one statement
+    for every mirror, none for no mirror."""
+    if not mirrors:
+        return False
+    with sequential_reads():
+        found = await (ch or _default_client()).query_all(
+            f"SELECT 1 AS found FROM {TABLE} FINAL WHERE org = {{org:String}}"
+            " AND erasure_id = {id:UUID} AND kind = {kind:String}"
+            " AND namespace IN {mirrors:Array(String)}"
+            " AND JSONExtractString(value, 'state') = {state:String} LIMIT 1",
             {
                 "org": org,
                 "id": preview_id,
-                "kind": kind,
-                "nss": sorted(set(namespaces)),
-                "kinds": list(values_of),
+                "kind": PREVIEW_DOC,
+                "mirrors": sorted(set(mirrors)),
+                "state": MIRROR_STATE,
             },
         )
     return bool(found)
@@ -578,18 +616,40 @@ async def preview_person(
 
 
 async def preview_keys(
-    org: str, preview_id: str, kind: str, keys: Sequence[str], *, ch: _CHClient | None = None
+    org: str,
+    preview_id: str,
+    kind: str,
+    keys: Sequence[str],
+    *,
+    except_states: Collection[str] = (),
+    except_flag: str = "",
+    flag: str = "",
+    ch: _CHClient | None = None,
 ) -> set[str]:
-    """Of `keys`, those a preview record holds as `kind` in any namespace, read a form
-    field's worth of keys at a time."""
+    """Of `keys`, those a preview record holds as `kind` in any namespace, with
+    `except_states` in a row whose value's `state` is none of them, with `except_flag` in
+    one whose value does not set that key true, and with `flag` in one whose value sets
+    that key true, read a form field's worth of keys at a time."""
     if not keys:
         return set()
+    params: dict[str, Any] = {"org": org, "id": preview_id, "kind": kind, "keys": sorted(set(keys))}
+    other = ""
+    if except_states:
+        other = " AND JSONExtractString(value, 'state') NOT IN {states:Array(String)}"
+        params["states"] = sorted(except_states)
+    if except_flag:
+        other += " AND NOT JSONExtractBool(value, {except_flag:String})"
+        params["except_flag"] = except_flag
+    if flag:
+        other += " AND JSONExtractBool(value, {flag:String})"
+        params["flag"] = flag
     with sequential_reads():
         found = await query_all_sliced(
             ch or _default_client(),
             f"SELECT DISTINCT key FROM {TABLE} FINAL WHERE org = {{org:String}}"
-            " AND erasure_id = {id:UUID} AND kind = {kind:String} AND key IN {keys:Array(String)}",
-            {"org": org, "id": preview_id, "kind": kind, "keys": sorted(set(keys))},
+            " AND erasure_id = {id:UUID} AND kind = {kind:String}"
+            f" AND key IN {{keys:Array(String)}}{other}",
+            params,
             "keys",
         )
     return {str(r["key"]) for r in found}
@@ -664,6 +724,7 @@ async def read_preview(
 
 __all__ = [
     "KINDS",
+    "MIRROR_STATE",
     "OUTSIDE",
     "PREVIEW_ADDED",
     "PREVIEW_CONFIRMABLE",
@@ -697,6 +758,7 @@ __all__ = [
     "page",
     "preview_holders",
     "preview_holds",
+    "preview_holds_copies",
     "preview_keys",
     "preview_marker",
     "preview_markers",

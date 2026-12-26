@@ -542,6 +542,7 @@ UNTIMED_MEMOS: dict[str, str] = {
     "server/identity/domain/relation_map.py::stored_form": (
         "none: a relation spelling an admin's ontology register names"
     ),
+    "server/knowledge/app/knowledge_search.py::_index_head_max": "none: two settings' values",
     "server/knowledge/domain/catalog_card.py::_phrase_patterns": "none: a setting's phrases",
     "server/knowledge/domain/extraction.py::container_of": (
         "none: a source profile's container rule"
@@ -581,6 +582,7 @@ UNTIMED_MEMOS: dict[str, str] = {
     "server/settings/catalog.py::_identity_refusals": "none: a setting's value",
     "server/settings/catalog.py::_local_roots": "none: a setting's value",
     "server/settings/catalog.py::_security_event_transmitters": "none: a setting's value",
+    "server/settings/catalog.py::ascii_host_set": "none: a setting's value",
     "server/settings/catalog.py::parse_insecure_allowed": "none: a setting's value",
     "server/settings/catalog.py::rerank_endpoints": "none: two settings' values",
     "server/settings/catalog.py::rerank_options": "none: a setting's value",

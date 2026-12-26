@@ -800,7 +800,7 @@ async def test_a_pass_counts_each_settled_namespace_into_its_row_and_the_gauge(
     assert await _run_once([state("exact")], 0.0) == {}
     assert methods.MAINTENANCE_SLOT not in w.slots
 
-    # an hnsw namespace with a complete copy and a serving generation is counted, and
+    # an hnsw namespace with a copy and a serving generation is counted, and
     # its oversized cluster split
     w.state = state(vi.HNSW)
     assert await _run_once([state(vi.HNSW)], time.monotonic()) == {"maintenance.split": 1}
@@ -1014,6 +1014,7 @@ async def test_the_means_leave_out_the_erased_rows_and_the_fresh_tier_is_never_t
 
 
 @local
+@pytest.mark.copy_rows
 async def test_a_fresh_tier_row_assigned_keeps_its_set_and_labels(ch: KeptCH) -> None:
     await ch.insert(
         "loom.chunk_ivf",
@@ -1070,6 +1071,7 @@ def _chunk(namespace: str, uri: str) -> dict[str, Any]:
 
 
 @local
+@pytest.mark.copy_rows
 async def test_small_namespaces_share_the_64_buckets_and_a_band_keeps_its_8_partitions(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

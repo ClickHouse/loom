@@ -31,6 +31,7 @@ from server.core import gcra
 from server.core.input_bounds import ClosedModel
 from server.knowledge.api.models_access import AccessListIn
 from server.knowledge.api.models_contract import DeclaredContract, DeclaredContractField
+from server.knowledge.api.models_knowledge import KnowledgeMediaParticipant
 from server.knowledge.domain.assigned_source import MAX_ITEM_ID_BYTES
 from server.knowledge.domain.entry_links import ENTRY_FACETS_MAX, ENTRY_LINKS_MAX
 from server.knowledge.domain.group_cap import GROUP_MEMBERS_MAX
@@ -50,6 +51,8 @@ from server.knowledge.domain.source_worker_schedule import (
     FAILED_REASONS,
     MAX_CHECKPOINT_BYTES,
 )
+from server.knowledge.domain.transcript_upload import MAX_PARTICIPANTS
+from server.knowledge.domain.worker_originals import PayloadKind
 from server.memory.api.models_labels import LABELS_MAX, LabelName
 
 _PRIVATE = ConfigDict(hide_input_in_errors=True)
@@ -293,6 +296,16 @@ class KnowledgeSourceWorkerQualify(BaseModel):
     revision: bool = Field(False, exclude_if=lambda revision: not revision)
 
 
+class KnowledgeSourceWorkerMailbox(BaseModel):
+    """One mailbox a mail source names, as a claim answers it."""
+
+    address: str
+    # '' when the turn reads the mailbox's threads; else why it is withheld: `mailbox_pending`
+    # or `mailbox_unmapped` until the worker's evidence admits it, or `mailbox_refused:<rule>`
+    # for one the guard refused. The worker reports the evidence of every mailbox either way.
+    withheld: str = ""
+
+
 class KnowledgeSourceWorkerTurn(BaseModel):
     """The source a claimed turn syncs, as its assignment registered it."""
 
@@ -354,6 +367,11 @@ class KnowledgeSourceWorkerTurn(BaseModel):
     # listed document older than it that holds no copy; a put of one stores nothing. ''
     # for none.
     item_floor: str = ""
+    # Of a mail source, from a server that lists `mail_sources`: each mailbox it names and
+    # whether this turn withholds it. None for any other source.
+    mailboxes: list[KnowledgeSourceWorkerMailbox] | None = Field(
+        default=None, exclude_if=lambda mailboxes: mailboxes is None
+    )
 
 
 class KnowledgeSourceWorkerAttention(BaseModel):
@@ -397,7 +415,10 @@ class KnowledgeSourceWorkerClaimOutput(BaseModel):
     # `push_contract`: a claim's `name` and `namespace` pick the one source offered, and a
     # push source's turn is full only when its owner asked for a full one.
     # `api_version_hold`: a commit takes the error `api_version_changed` and its
-    # `observed_api_version`.
+    # `observed_api_version`. `originals`: a put takes `payload_kind` `original` and
+    # `transcript`, and POST /v1/knowledge.upload takes an upload under the turn's claim.
+    # `mail_sources`: a mail source's turn names its `mailboxes`, and the last commit's
+    # `mailbox_evidence` is stored.
     server_features: list[str] = Field(default_factory=list, max_length=32)
     # With `claimed` and `budget_want_rps`: the turn's share of its source's upstream budget.
     budget: KnowledgeSourceWorkerBudget | None = _share()
@@ -455,8 +476,9 @@ class KnowledgeSourceWorkerCounts(BaseModel):
     withheld_n1: int = Field(
         default=0,
         ge=0,
-        description="Documents the worker kept back: they carry an access list and the "
-        "server stores none.",
+        description="Documents the worker kept back from a server that cannot store them: "
+        "one that carries an access list where the server stores none, or a file where the "
+        "server takes none.",
     )
     fields_dropped: int = Field(
         default=0,
@@ -479,6 +501,49 @@ class KnowledgeSourceWorkerCounts(BaseModel):
         ge=0,
         description="Documents not sent: their record does not have the shape the reader's "
         "field profile needs.",
+    )
+    queued: int = Field(
+        default=0, ge=0, description="Originals handed to transcription, waiting for it."
+    )
+    no_extractor: int = Field(
+        default=0,
+        ge=0,
+        description="Originals of a format no extractor or transcriber of the deployment reads.",
+    )
+    object_missing: int = Field(
+        default=0, ge=0, description="Objects the worker found missing from their bucket."
+    )
+    object_mismatch: int = Field(
+        default=0,
+        ge=0,
+        description="Objects whose size or SHA-256 differs from what their row names.",
+    )
+    object_refused: int = Field(
+        default=0,
+        ge=0,
+        description="Objects their bucket refused to serve the worker: a 4xx answer other "
+        "than 404, 408 and 429, such as AccessDenied.",
+    )
+    object_outside: int = Field(
+        default=0,
+        ge=0,
+        description="Object rows naming a bucket or prefix outside the worker's profile, "
+        "refused before any request.",
+    )
+    extraction_failed: int = Field(
+        default=0,
+        ge=0,
+        description="Originals the extractor or the transcriber refused; a document is fetched "
+        "again at each listing, audio or video refused for good once its SHA-256 changes.",
+    )
+    objects_audio: int = Field(
+        default=0, ge=0, description="Object rows the turn handled whose media type is audio."
+    )
+    objects_video: int = Field(
+        default=0, ge=0, description="Object rows the turn handled whose media type is video."
+    )
+    objects_document: int = Field(
+        default=0, ge=0, description="Object rows the turn handled of any other media type."
     )
     links_invalid: int = Field(
         default=0,
@@ -512,6 +577,18 @@ class KnowledgeSourceWorkerCounts(BaseModel):
         description="Facet values of the turn's copies their derive did not store, as the "
         "puts answered them: a value its rule's type could not read or past a bound, or "
         "one declared under a field no facet rule's id names.",
+    )
+    pages: int | None = Field(
+        default=None,
+        ge=0,
+        description="Listing pages the turn's commits finished; null from a worker that "
+        "counts none.",
+    )
+    passed: int | None = Field(
+        default=None,
+        ge=0,
+        description="Documents the finished pages named; null from a worker that counts "
+        "none, whose `listed` stands for it.",
     )
 
 
@@ -679,8 +756,9 @@ class KnowledgeSourceWorkerTableContract(BaseModel):
     )
     deletion_mode: Literal["column", "snapshot", "listing"] = Field(
         ...,
-        description="How a document goes: a row marked deleted, a row no longer in the "
-        "table, or a document a complete listing no longer names.",
+        description="How a document goes: a row marked deleted, or private under a profile "
+        "without allow_private; a row no longer in the table; or a document a complete "
+        "listing no longer names.",
     )
     permission_lag_s: int | None = Field(
         None,
@@ -694,6 +772,26 @@ class KnowledgeSourceWorkerTableContract(BaseModel):
     )
 
 
+class KnowledgeSourceWorkerMailboxEvidence(ClosedModel):
+    """What the worker read of one mailbox its mapping names."""
+
+    address: str = Field(..., max_length=254, description="The mailbox's address.")
+    type: Literal["shared", "group", "list", "resource", "user", ""] = Field(
+        "", description="The mailbox's type as the directory reports it; '' for none."
+    )
+    converted_from: Literal["user", ""] = Field(
+        "", description="`user` when the directory reports it converted from a user mailbox."
+    )
+    credential_scope: Literal["mailboxes", "wider", "unscoped", ""] = Field(
+        "",
+        description="What the credential reaches: `mailboxes`, the named set; `wider`, more; "
+        "`unscoped`, the provider cannot scope it; '' when the mapping reports none.",
+    )
+    failed: bool = Field(
+        False, description="The read failed: the mailbox keeps the evidence stored before."
+    )
+
+
 class KnowledgeSourceWorkerCommitInput(BaseModel):
     """Record a claimed turn's progress, and with `done` its outcome, which ends the
     turn. The claim must still be current: 409 CLAIM_LOST once the turn ran past its
@@ -701,17 +799,19 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
     worker subject, and nothing is written. A commit whose `seq` is not above the turn's
     last one changes nothing and answers `ok`, so a retry is safe. `observations` name
     documents the upstream no longer serves: the source's copy of each is retired before
-    the checkpoint is stored. An `absent` one is accepted only in a `full` turn of a
-    `listed` source, with `listing: complete`, no `error` and `counts.listed` above 0;
-    anywhere else the whole commit is refused. When the turn's absent total
-    (`counts.absent`, or the `absent` observations sent so far when that is larger) is
-    over the deployment's `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX` of a source of 20
-    copies or more, the commit's `absent` observations retire nothing, the commit is
-    recorded and the answer's `absent_held` is that total, until
+    the checkpoint is stored, or, on a last commit with `error: access_revoked`, with
+    the source's other copies once the commit is recorded. An `absent` one is accepted
+    only in a `full` turn of a `listed` source, with `listing: complete`, no `error` and
+    `counts.listed` above 0; anywhere else the whole commit is refused. When the turn's
+    absent total (`counts.absent`, or the `absent` observations sent so far when that is
+    larger) is over the deployment's `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX` of a source
+    of 20 copies or more, the commit's `absent` observations retire nothing, the commit
+    is recorded and the answer's `absent_held` is that total, until
     `knowledge.source.sync_now` with `accept_absent` accepts the loss for one turn.
-    Legal holds that cannot be read, or a hold placed while the commit runs, keep a
-    reported copy and refuse the commit with 503 HOLDS_UNREADABLE, and no checkpoint is
-    stored. `error: access_revoked` retires every copy of the source."""
+    Legal holds that cannot be read, or a hold placed since its read, keep a reported
+    copy and refuse the commit with 503 HOLDS_UNREADABLE, and no checkpoint is stored,
+    except on a last commit with `error: access_revoked`, which retires every copy of
+    the source and is recorded while the holds are unread."""
 
     model_config = _PRIVATE
 
@@ -867,6 +967,21 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
         "out so far, by kind, such as `script`, `img` or `table_in_cell`; a kind the server "
         "does not count refuses the commit. Stored with each commit and shown on the source "
         "as `sync.dropped_elements`; empty when the turn left none out.",
+    )
+    mailbox_evidence: list[KnowledgeSourceWorkerMailboxEvidence] | None = Field(
+        None,
+        max_length=500,
+        description="With `done`, of a mail source, to a server that lists `mail_sources`: "
+        "the evidence of every mailbox the worker's mapping names, those the claim withheld "
+        "included; a mailbox of the source the list leaves out is one the mapping does not "
+        "name. None reports nothing.",
+    )
+    total_estimate: int | None = Field(
+        None,
+        ge=0,
+        le=10**12,
+        description="The upstream's estimate of the documents the turn's listing names, "
+        "when it gives one; null keeps the turn's last.",
     )
     budget_want_rps: float | None = _want_rps()
     rate_limit_answers: list[KnowledgeSourceWorkerRateLimitAnswer] = _rate_limit_answers()
@@ -1109,25 +1224,156 @@ class KnowledgeSourceWorkerPutInput(KnowledgeSourceWorkerDocument, _TurnCall):
     input with `reason` `revision_turn`. The well-formed `links` and `facets` are kept
     with the copy, and the answer counts the others (`links_invalid`, `facets_invalid`)
     and what the copy's derive did not store (`links_invalid`, `links_refused`,
-    `links_capped`, `facets_dropped`)."""
+    `links_capped`, `facets_dropped`).
+
+    Once the claim's `server_features` lists `originals`, a put may carry a file instead
+    of text (`payload_kind` `original`), uploaded first with POST /v1/knowledge.upload
+    under the claim (`?source=<name>` and the claim in the `X-Loom-Source-Claim` header),
+    or a transcript in Loom's transcript JSON (`transcript`); before that, such a put is
+    refused 503 `rollout_incomplete`. An original sent with no `upload_id` asks whether
+    its bytes are needed: `unchanged` (the copy was read from the same bytes; at another
+    revision or list its row alone is written again), `stored` (the copy was read from the
+    same bytes and its text is written again under the put's new title, or its new tags
+    at another revision, with no new extraction; `over_budget` when the model gateway
+    refuses that write's embedding),
+    `queued` (a transcription of them is waiting), `upload_required` (upload them, then
+    put again with the `upload_id`), or `no_extractor`, `too_large`, `over_cap`,
+    `extraction_failed` (a transcription of the same bytes ended failed or cancelled and is
+    not submitted again yet, its code as `reason`; a code a raised bound or the day's wait
+    lets through is queued again) and `access_missing`, none of which an upload changes.
+    With the `upload_id`, a document format is extracted in the put and stored with the
+    file as its original (`stored`, `extraction_failed` with the extractor's code,
+    `extractor_unavailable`: put again later), an audio or video format is queued for
+    transcription (`queued`) and its transcript stored as the copy once it is ready, and
+    an upload whose size or SHA-256 is not the put's answers `object_mismatch`, storing
+    nothing. `format` names the format the file is read as."""
 
     model_config = _PRIVATE
 
+    payload_kind: PayloadKind = Field(
+        "text",
+        description="What the put carries: `text` (the document's text in `payload`), "
+        "`original` (a file named by `filename` and `media_type`, uploaded under the claim "
+        "as `upload_id`; with no `upload_id` the put only says whether its bytes are "
+        "needed) or `transcript` (Loom's transcript JSON in `payload`).",
+    )
+    text_sha256: str = Field(
+        "",
+        pattern=r"^([0-9a-f]{64})?$",
+        description="The SHA-256 of the document's text, or of the transcript JSON, as "
+        "UTF-8, lower-case hex; required with `text` and `transcript`.",
+    )
+    mime_type: str = Field(
+        "",
+        pattern=r"^(text/(plain|markdown))?$",
+        description="What the text is: text/plain or text/markdown; required with `text` "
+        "and refused with the other kinds.",
+    )
+    payload: str = Field(
+        "",
+        max_length=MAX_PAYLOAD_CHARS,
+        description="The document's text, or the transcript JSON (`identity`), or base64 of "
+        f"one gzip member of it (`gzip`), at most {MAX_PAYLOAD_CHARS:,} characters; a longer "
+        "payload is refused as invalid input. Required with `text` and `transcript`.",
+    )
     payload_encoding: Literal["identity", "gzip"] = Field(
         "identity", description="How `payload` carries the text."
+    )
+    upload_id: str = Field(
+        "",
+        pattern=r"^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?$",
+        description="With `original`: the `upload_id` a claim upload answered; '' asks "
+        "whether the bytes are needed.",
+    )
+    filename: str = Field(
+        "",
+        max_length=255,
+        description="With `original`: the file's name, which names its format with `media_type`.",
+    )
+    media_type: str = Field("", max_length=255, description="With `original`: its media type.")
+    content_sha256: str = Field(
+        "",
+        pattern=r"^([0-9a-f]{64})?$",
+        description="With `original`: the SHA-256 of the file's bytes, lower-case hex.",
+    )
+    size_bytes: int = Field(
+        0, ge=0, le=2**41, description="With `original`: the file's size in bytes."
+    )
+    started_at: str = Field(
+        "",
+        max_length=MAX_DATE_CHARS,
+        description="With an audio or video `original`: when the recording started, ISO "
+        "8601 with an offset; '' for unknown.",
+    )
+    recording_link: str = Field(
+        "",
+        max_length=2048,
+        description="With an audio or video `original`: an https link to the recording; "
+        "'' for none.",
+    )
+    participants: list[KnowledgeMediaParticipant] = Field(
+        default_factory=list,
+        max_length=MAX_PARTICIPANTS,
+        fail_fast=True,
+        description=f"With an audio or video `original`: the people in the recording, at "
+        f"most {MAX_PARTICIPANTS:,}; they fill the transcript's participant list and are "
+        "never tied to a speaker the transcriber labelled.",
     )
     budget_want_rps: float | None = _want_rps()
     rate_limit_answers: list[KnowledgeSourceWorkerRateLimitAnswer] = _rate_limit_answers()
 
+    @model_validator(mode="after")
+    def _per_kind(self) -> KnowledgeSourceWorkerPutInput:
+        # Each message names the field, never its value.
+        kind = self.payload_kind
+        required, refused = _PUT_FIELDS[kind]
+        for name in required:
+            if not getattr(self, name):
+                raise ValueError(f"{name}: required with payload_kind `{kind}`")
+        # A text may be empty, but is sent, as before the field had a default.
+        if kind == "text" and "payload" not in self.model_fields_set:
+            raise ValueError("payload: required with payload_kind `text`")
+        for name in refused:
+            if getattr(self, name):
+                raise ValueError(f"{name}: not sent with payload_kind `{kind}`")
+        return self
+
+
+# The fields of an original, which a put of text or of a transcript sends none of.
+_ORIGINAL_FIELDS = (
+    "upload_id",
+    "filename",
+    "media_type",
+    "content_sha256",
+    "size_bytes",
+    "started_at",
+    "recording_link",
+    "participants",
+)
+# By `payload_kind`: the fields a put requires, and those it refuses.
+_PUT_FIELDS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "text": (("text_sha256", "mime_type"), _ORIGINAL_FIELDS),
+    "original": (
+        ("filename", "media_type", "content_sha256", "size_bytes"),
+        ("payload", "text_sha256", "mime_type"),
+    ),
+    "transcript": (("payload", "text_sha256"), ("mime_type", *_ORIGINAL_FIELDS)),
+}
+
 
 class KnowledgeSourceWorkerPutOutput(BaseModel):
-    # `stored`, `unchanged`, `too_large`, `over_cap`, `over_budget` or `access_missing`.
+    # `stored`, `unchanged`, `too_large`, `over_cap`, `over_budget` or `access_missing`,
+    # and with an original or a transcript `queued`, `upload_required`, `object_mismatch`,
+    # `no_extractor`, `extraction_failed` or `extractor_unavailable`.
     status: str
     # With `stored` and `unchanged`: the copy's address in the namespace, or in its mirror.
     source_uri: str = ""
-    # With `access_missing`: `absent`, `too_many_entries` or `checked_at`. Left out of
-    # every other answer, so a worker that sends no list reads the answer it read before.
+    # With `access_missing`: `absent`, `too_many_entries` or `checked_at`; with
+    # `extraction_failed`: the extractor's or the transcriber's code. Left out of every
+    # other answer, so a worker that sends no list reads the answer it read before.
     reason: str = Field(default="", exclude_if=lambda reason: not reason)
+    # With an original: the format the server reads it as. Left out of every other answer.
+    format: str = Field(default="", exclude_if=lambda fmt: not fmt)
     # The upload's declared links not kept, malformed or over a bound, and its copy's
     # links its derive held back (`item_links.HELD_BACK`) or whose attribute or address
     # the write found not of its type.

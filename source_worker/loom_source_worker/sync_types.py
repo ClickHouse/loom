@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from typing import Any, ClassVar, Final, Literal, Protocol, runtime_checkable
 
@@ -38,6 +39,9 @@ ReaderCode = Literal[
     # The upstream reports another API version than the one its mapping was reviewed
     # against: a person reviews the mapping again.
     "api_version_changed",
+    # The row names an object outside the buckets and prefixes its profile allows: no
+    # request was made for it.
+    "object_outside",
 ]
 # The codes that concern one document: the engine counts it and goes on with the turn. A
 # code added here that it counts `failed` is a new reason of a commit's `failed_reasons`,
@@ -51,6 +55,7 @@ ONE_DOCUMENT: Final[frozenset[ReaderCode]] = frozenset(
         "profile_refused",
         "access_missing",
         "acl_stale",
+        "object_outside",
     }
 )
 
@@ -91,7 +96,9 @@ class StepSpent(ReaderError):
 
 @dataclass(frozen=True)
 class Listed:
-    """One listed document. A string the listing does not give is empty."""
+    """One listed document. A string the listing does not give is empty. `checkpoint`
+    resumes the listing after this document, from a reader whose documents may name a
+    file (`OriginalReader`); any other resumes only after a page, and gives none."""
 
     id: str
     revision: str
@@ -100,6 +107,7 @@ class Listed:
     link: str
     created_at: str = ""
     author: str = ""
+    checkpoint: str = ""
 
 
 @dataclass(frozen=True)
@@ -111,13 +119,18 @@ class Page:
     asks `still_held` about. `more` is true when the listing has pages after this one,
     so a call that stops before the listing's end leaves it true on its last page.
     `gone` names ids the upstream reported removed. The checkpoint resumes the listing
-    after this page."""
+    after this page. `total_estimate` is how many documents the upstream says the listing
+    names, when it says; None otherwise. `leg` names the part of a listing the page
+    belongs to, such as the table reader's `walk` or `changes`; '' for a listing of one
+    part. A turn passes at most one file it gives up in each."""
 
     items: list[Listed]
     gone: list[str]
     checkpoint: str
     complete: bool
     more: bool = False
+    total_estimate: int | None = None
+    leg: str = ""
 
 
 @dataclass(frozen=True, repr=False)
@@ -160,6 +173,32 @@ class FacetOut:
     value: str
 
 
+# Not settings: the seconds a turn keeps for the put after a file's upload, and the
+# slowest read of a file a turn plans for, in bytes a second. A file starts only when the
+# turn has the time left to carry it at that rate.
+ORIGINAL_RESERVE_S: Final = 120
+ORIGINAL_MIN_BYTES_PER_S: Final = 4 * 1024 * 1024
+
+
+@dataclass(frozen=True, repr=False)
+class OriginalRow:
+    """A file a row names in an object store, as the row states it: the turn uploads its
+    bytes as the document's original and puts it in place of a text. `filename` is the
+    key's last segment; `started_at` (ISO 8601 with an offset), `recording_link` and
+    `participants` (name and email, the email '' for none) describe a recording, and are
+    empty when the row gives none."""
+
+    bucket: str
+    key: str
+    filename: str
+    media_type: str
+    size_bytes: int
+    content_sha256: str
+    started_at: str = ""
+    recording_link: str = ""
+    participants: tuple[tuple[str, str], ...] = ()
+
+
 @dataclass(frozen=True, repr=False)
 class SyncDocument:
     """One fetched document. `tags` are the reader's own, stored after the tags that
@@ -181,7 +220,8 @@ class SyncDocument:
     None when the reader declares nothing; `derived_from_run` a run whose recorded reads
     it derives from, '' for none. `dropped` counts the elements the HTML conversion of its
     text left out, as `(kind, count)` pairs in order of kind (`html_text.DROPPED_KINDS`);
-    empty for a document no conversion made."""
+    empty for a document no conversion made. `original` names the file a document is
+    read from, which the turn uploads in place of `text`; None for a document of text."""
 
     id: str
     title: str
@@ -204,6 +244,33 @@ class SyncDocument:
     labels: tuple[str, ...] | None = None
     derived_from_run: str = ""
     dropped: tuple[tuple[str, int], ...] = ()
+    original: OriginalRow | None = None
+
+
+class ObjectMissing(Exception):
+    """The store holds no object at the row's key."""
+
+
+class ObjectMismatch(Exception):
+    """The object is not the file its row states: its size or SHA-256 differs, or the
+    store serves it under a content encoding. `what` says which."""
+
+    def __init__(self, what: Literal["size", "sha256", "encoding"]) -> None:
+        self.what = what
+        super().__init__(what)
+
+
+class ObjectRefused(Exception):
+    """The store refused to serve the object to the worker, with an answer it gives again
+    at the next read: its policy's, or one about how it keeps the object. The object may
+    still be there."""
+
+
+class SignatureRefused(ObjectRefused):
+    """The store refused the signature of a read before it took any read the turn's
+    credential signed, by serving it or by refusing it with a code other than the
+    signing's: a wrong secret, which every read gets, or a key whose path the store
+    writes otherwise than the signer, which only that key's reads get."""
 
 
 @dataclass(frozen=True)
@@ -353,6 +420,27 @@ class Paced(Protocol):
 
 
 @runtime_checkable
+class OriginalReader(Protocol):
+    """A reader whose documents may name an original (`SyncDocument.original`), each of
+    them when `reads_files` is True. Each listed document that may name one carries its
+    own checkpoint (`Listed.checkpoint`), so a turn that gives up a file can resume the
+    listing after it."""
+
+    reads_files: bool
+
+    def open_original(
+        self, original: OriginalRow, *, deadline: float
+    ) -> AbstractAsyncContextManager[AsyncIterator[bytes]]:
+        """The bytes of `original`, a chunk at a time, read once the context is entered.
+        Entering raises `ObjectMissing` or `ObjectRefused` for an object the store does
+        not serve, `ObjectMismatch` for one whose size is not the row's or that the store
+        serves encoded, and `ReaderError` for any other failure; the chunks raise
+        `ObjectMismatch` for bytes that are not the row's, before the last chunk is
+        given, so a body that carries them ends short."""
+        ...
+
+
+@runtime_checkable
 class ReportsOptions(Protocol):
     """A reader that reports its profile's options and its own counts for the turn,
     which the turn's last commit carries for the source's readers to see. Neither holds
@@ -411,6 +499,16 @@ class RemovalNeedsProof(Protocol):
     only when the claim names `complete_enumeration`."""
 
     removal_needs_proof: bool
+
+
+@runtime_checkable
+class ReadsMailboxes(Protocol):
+    """A reader that reports the evidence of the mailboxes its mapping names: each one's
+    `address`, `type`, `converted_from` and `credential_scope`, '' when unreported, or
+    `failed` when its read failed. The server decides from it which mailboxes the
+    source may read."""
+
+    async def mailbox_evidence(self, *, deadline: float) -> list[dict[str, Any]]: ...
 
 
 @runtime_checkable

@@ -4,9 +4,11 @@
 fields of its answer that hold a clock reading, `UNSTABLE` the counters that move with
 no write to the namespace, and `answered` reads a report until it answers 200, waiting
 out the two refusals an authority that is behind or away answers, the grant map's
-refusal of grants it could not read from it, and a session-content report's refusal of a
-session-protection proof that could not read the latch there. `sets_ledgered` waits for
-the event ledger to hold the writes the audit's summary counts.
+refusal of grants it could not read from it, a session-content report's refusal of a
+session-protection proof that could not read the latch there, a content report's refusal
+of a reply whose run could not be recorded there, and the 403 of a role check whose read
+there (the namespace's classification, or a grant) failed. `sets_ledgered` waits for the
+event ledger to hold the writes the audit's summary counts.
 """
 
 from __future__ import annotations
@@ -72,27 +74,48 @@ def differing(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
 
 
 def refusal(op: str, r: httpx.Response) -> str:
-    """The code of a 503 the report `op` answered that is sent again; fails on any other
-    status or code."""
+    """The code of a refusal the report `op` answered that is sent again: a 503 of the
+    authority or of a read or write that rests on it, or the 403 of a role check that
+    could not run; fails on any other status or code."""
     from server.operations.registry import OPERATIONS_BY_NAME
 
-    detail = r.json().get("detail") if r.status_code == 503 else None
-    code = detail.get("code") if isinstance(detail, dict) else None
-    operation = detail.get("operation") if code == "BACKEND_UNAVAILABLE" else None
-    # The caller's grants are read from the authority too, and the grant map refuses an
-    # unread one with its own retryable code (`grant_cache._load`). A session-content op
-    # first proves session protection, whose latch is a row of the authority: a proof
-    # that could not read it refuses before the op runs (`session_admission.require`).
-    sent_again = operation == "grant_map" or (
-        operation == "session_protection" and OPERATIONS_BY_NAME[op].session_content
-    )
-    assert code in RETRYABLE or sent_again, (op, r.status_code, r.text[:500])
+    detail = r.json().get("detail") if r.status_code in (403, 503) else None
+    detail = detail if isinstance(detail, dict) else {}
+    code = detail.get("code")
+    if r.status_code == 403:
+        # The caller's role is checked on what the authority holds: the namespace's
+        # classification, or a grant. A check whose read failed refuses as the server's
+        # own failure, a dependency's and sent again (`fail_closed.marks_unverified`); a
+        # caller without the role is refused as `auth`, which no resend changes.
+        sent_again = (
+            code == "AUTH_INSUFFICIENT"
+            and detail.get("category") == "dependency"
+            and detail.get("retryable") is True
+        )
+    else:
+        backend = detail if code == "BACKEND_UNAVAILABLE" else {}
+        operation = backend.get("operation")
+        # The caller's grants are read from the authority too, and the grant map refuses an
+        # unread one with its own retryable code (`grant_cache._load`). A session-content op
+        # first proves session protection, whose latch is a row of the authority: a proof
+        # that could not read it refuses before the op runs (`session_admission.require`).
+        # A content op's reply under a run records the namespaces it serves from in the
+        # authority: one whose record could not be read or stored there is refused
+        # (`run_reads.recording`, `run_reads.record_reply`).
+        report = OPERATIONS_BY_NAME[op]
+        sent_again = (
+            code in RETRYABLE
+            or operation == "grant_map"
+            or (operation == "session_protection" and report.session_content)
+            or (backend.get("reason") == "run_label_unavailable" and report.returns_content)
+        )
+    assert sent_again, (op, r.status_code, r.text[:500])
     return str(code)
 
 
 async def answered(call: Call, op: str, namespace: str) -> dict[str, Any]:
-    """The 200 answer of the report `op` for `namespace`: a retryable 503 is sent again
-    for up to `ANSWER_WITHIN_S`, and any other status fails naming the op."""
+    """The 200 answer of the report `op` for `namespace`: a refusal `refusal` accepts is
+    sent again for up to `ANSWER_WITHIN_S`, and any other answer fails naming the op."""
     body = {"namespace": namespace, **REPORTS[op]}
     loop = asyncio.get_running_loop()
     end = loop.time() + ANSWER_WITHIN_S
@@ -100,7 +123,6 @@ async def answered(call: Call, op: str, namespace: str) -> dict[str, Any]:
         r = await past_rate_limit(lambda: call(op, body))
         if r.status_code == 200:
             return dict(r.json())
-        assert r.status_code == 503, (op, r.status_code, r.text[:500])
         code = refusal(op, r)
         assert loop.time() < end, f"{op} still answers {code} after {ANSWER_WITHIN_S:.0f} s"
         await asyncio.sleep(0.2)

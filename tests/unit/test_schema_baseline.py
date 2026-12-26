@@ -18,8 +18,10 @@ from server.identity.domain.type_tree import ONTOLOGY_TYPES_MIGRATION
 from server.identity.domain.vocabulary import CODE_REFS_MIGRATION, VOCABULARY_MIGRATION
 from server.insights.domain.audit_chain import AUDIT_CHAIN_MIGRATION
 from server.knowledge.domain.derived_rules import DERIVED_RULES_MIGRATION
+from server.knowledge.domain.entity_catalog import ENTITY_CATALOG_MIGRATION
 from server.knowledge.domain.item_links import SERVED_TEXT_MIGRATION
 from server.knowledge.domain.link_checks import LINK_CHECKS_MIGRATION
+from server.knowledge.domain.mail_guard import MAIL_SOURCES_MIGRATION
 from server.knowledge.domain.media import SOURCE_MEDIA_MIGRATION
 from server.knowledge.domain.recording_scope import (
     RECORDING_AUDIENCE_MIGRATION,
@@ -54,6 +56,7 @@ TRANSIENT_TABLES = {
     "instance_transfer_orgs": "the orgs a transfer names, kept a day past its ledger row",
     "events": "the raw event stream; the per-event views copy what is kept",
     "knowledge_source_stats": "catalogue counts and clocks per refresh generation, rebuilt",
+    "knowledge_source_passes": "per-pass counts, codes and times, no content, kept 90 days",
     "search_trace_log": "a per-search trace for tuning, not a record anyone wrote",
     "search_misses": "the searches that found nothing, kept to group into knowledge gaps",
     "knowledge_gaps": "the gaps grouped from the misses, rebuilt daily",
@@ -86,6 +89,10 @@ TRANSIENT_TABLES = {
     "run_intents": "advisory intents of active runs, expire 30 days after last seen",
     "memory_suggestion_jobs": "the suggestion pass's queue of captures (ids only)",
     "run_reads": "a run older than run_reads_retention_days can no longer be cited",
+    "answer_feedback": (
+        "answer labels and notes, kept for the retention an admin sets"
+        " (answer_feedback_retention_days)"
+    ),
     "memory_suggestions": (
         "advisory suggestions; every state ages out by retain_until, and a refusal stays in"
         " memory_suggestion_rejections"
@@ -522,7 +529,26 @@ def test_the_journal_files() -> None:
         "422_memory_webhook_tag.sql",
         "423_owner_notice_gate.sql",
         "424_knowledge_source_tier.sql",
-        "425_graph_link_formats.sql",
+        "425_worker_originals_gate.sql",
+        "426_knowledge_source_passes.sql",
+        "427_label_item_sets.sql",
+        "428_entity_catalog_gate.sql",
+        "429_live_source_tier.sql",
+        "430_person_erasure_per_item_rows.sql",
+        "431_standard_webhooks_gate.sql",
+        "432_unfurl.sql",
+        "433_person_erasure_mirrored_rows.sql",
+        "434_knowledge_source_unread.sql",
+        "435_run_read_items.sql",
+        "436_deployment_moves.sql",
+        "437_person_address_history.sql",
+        "438_github_boards_gate.sql",
+        "439_person_erasure_copies_gate.sql",
+        "440_documents_source_link_index.sql",
+        "441_chunk_vectors_in_copy.sql",
+        "442_answer_feedback.sql",
+        "443_namespace_answer_defaults.sql",
+        "444_graph_link_formats.sql",
     ]
 
 
@@ -553,6 +579,8 @@ def test_the_gate_constants_name_their_files() -> None:
     assert (MIGRATIONS / f"{SOURCE_MEDIA_MIGRATION}_source_media_gate.sql").is_file()
     assert (MIGRATIONS / f"{LABELLED_BLOCKS_MIGRATION}_working_memory_labels_gate.sql").is_file()
     assert (MIGRATIONS / f"{ONTOLOGY_TYPES_MIGRATION}_ontology_types.sql").is_file()
+    assert (MIGRATIONS / f"{ENTITY_CATALOG_MIGRATION}_entity_catalog_gate.sql").is_file()
+    assert (MIGRATIONS / f"{MAIL_SOURCES_MIGRATION}_person_address_history.sql").is_file()
 
 
 def test_the_catalogue_index_constant_names_its_file() -> None:

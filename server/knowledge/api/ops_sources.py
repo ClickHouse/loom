@@ -8,6 +8,10 @@ source."""
 
 from __future__ import annotations
 
+from server.knowledge.api.models_source_locate import (
+    KnowledgeSourceLocateInput,
+    KnowledgeSourceLocateOutput,
+)
 from server.knowledge.api.models_sources import (
     KnowledgeSourceAddInput,
     KnowledgeSourceAddOutput,
@@ -52,6 +56,7 @@ from server.knowledge.app.source_exclusions import (
     exclude_audit_subject,
     handle_knowledge_source_exclude,
 )
+from server.knowledge.app.source_locate import handle_knowledge_source_locate
 from server.knowledge.app.source_set_rules import (
     handle_knowledge_source_set_rules,
     set_rules_audit_subject,
@@ -107,6 +112,10 @@ def _update_person_fields(input: KnowledgeSourceUpdateInput) -> tuple[str, ...]:
     # Why a source of another tier than the deployment's belongs here is an admin's word.
     if input.tier_override_reason is not None:
         named.append("tier_override_reason")
+    # Which hosts a source's writes fetch pages from is an admin's choice; turning it off
+    # is not.
+    if input.unfurl is not None and input.unfurl.hosts:
+        named.append("unfurl")
     return tuple(named)
 
 
@@ -173,6 +182,19 @@ knowledge_source_parse_links = Operation(
     handler=handle_knowledge_source_parse_links,
     idempotent=True,
     required_role=Role.VIEWER,
+)
+# Nothing written and no upstream call: it answers from stored state what a namespace
+# admin may see of each document a link names. Above the viewer floor, so not read-only.
+knowledge_source_locate = Operation(
+    name="knowledge.source.locate",
+    maturity="experimental",
+    input_model=KnowledgeSourceLocateInput,
+    output_model=KnowledgeSourceLocateOutput,
+    handler=handle_knowledge_source_locate,
+    idempotent=True,
+    required_role=Role.ADMIN,
+    # An answer names what the caller is admitted to now; a retry reads again.
+    replays=False,
 )
 # The owner may probe their connection; other callers need namespace administration.
 knowledge_source_check = Operation(
@@ -296,6 +318,7 @@ OPERATIONS: list[Operation] = [
     knowledge_source_add,
     knowledge_source_update,
     knowledge_source_parse_links,
+    knowledge_source_locate,
     knowledge_source_check,
     knowledge_source_rotate,
     knowledge_source_remove,

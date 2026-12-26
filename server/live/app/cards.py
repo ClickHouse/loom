@@ -75,13 +75,13 @@ from server.core.errors import (
 )
 from server.core.read_envelope import NextCall
 from server.core.ttl_cache import MISS, TtlCache
-from server.live.app import broker, checklist, column_types, registrations
+from server.live.app import broker, checklist, column_types, registration_tiers, registrations
 from server.live.app.reach import LiveReach
 from server.live.domain import cards as schema_cards
 from server.live.domain import checks, outcomes, probes, schema_text
 from server.live.domain.cards import ColumnValues
 from server.live.domain.leg_identity import PERSON_MODES
-from server.live.domain.model import SYSTEM_ACTOR, Operation, SourceRow
+from server.live.domain.model import SYSTEM_ACTOR, Operation, SourceRow, op_mode
 from server.live.store import remote_clickhouse, specs
 from server.live.store.specs import ActiveOp, DueOp
 from server.llm import customer
@@ -618,7 +618,7 @@ async def run_cards(org: str, ns: str, name: str) -> bool:
     up to OWED_WAITS times in a row. A run ends at a step with nothing left, at one that
     did nothing (only cards a hold keeps are left), when a card's publication outlasts
     those waits, or after CARDS_RUN_STEPS steps; the next change resumes it. A refused or
-    removed registration is left as it is."""
+    removed registration, or one held for its environment tier, is left as it is."""
     values: dict[str, dict[str, ColumnValues]] | None = None
     last_head: tuple[Any, ...] | None = None
     refused: set[str] = set()
@@ -635,7 +635,12 @@ async def run_cards(org: str, ns: str, name: str) -> bool:
                 return False
             # Read under the claim: a step never writes from a stale head.
             row = await registrations.row(org, ns, name, fresh=True)
-            if row is None or row.deleted or row.check_state not in ("pending", "ready"):
+            if (
+                row is None
+                or row.deleted
+                or row.check_state not in ("pending", "ready")
+                or registration_tiers.held(row)
+            ):
                 return True
             head = _head_key(row)
             if last_head is not None and head != last_head:
@@ -881,6 +886,7 @@ def _op_view(row: SourceRow, active: ActiveOp) -> LiveOperationView:
         probe_state=active.shown_state,
         probed_at=active.probed_at,
         probe_reason=active.probe_reason,
+        credential_mode=op_mode(op, row),
         example=_example(address, op),
     )
 
@@ -889,7 +895,10 @@ def _state(row: SourceRow, ops: Sequence[ActiveOp]) -> CardState:
     """A registration's state as a catalogue card names it: a ready one serving is
     current, or failed while one of its active operations `ops`, whether or not the reader
     is shown it, failed its scheduled probe `probes.PROBE_FAILURES_FAILED` times in a row; a
-    pending one unknown, and a refused or stale one not syncing."""
+    pending one unknown, and a refused or stale one, or one held for its environment tier,
+    not syncing."""
+    if registration_tiers.held(row):
+        return "not_syncing"
     serving, _ = registrations.serving_state(row, utc_now())
     if serving != "ready":
         return "unknown" if serving == "pending" else "not_syncing"
@@ -907,19 +916,19 @@ async def _admitted(
     on its namespace, each verdict read once per namespace and audience into `seen`. A
     request narrowed to an audience is admitted to those with no audience alone and reads
     no role an operation's audience names (`LiveReach.audience_admits`); it is admitted to
-    none of a source that reads a person's account (`connected` or `obo`), nor in a
-    namespace the live reach refuses or cannot verify (`LiveReach.admits`), such as a
-    bot's working namespace in its delegated or strict run, which the gate admits though
-    the audience does not read it: every call of these answers `skipped: audience`,
-    `not_found` or `unavailable: reach_unverified` there (`broker._classify`). The card
-    lists none of them, and so no catalogue hit, which is read from the card, serves
-    one."""
-    if reach.narrowed and (
-        row.credential_mode in PERSON_MODES or await reach.admits(row.namespace) is not True
-    ):
+    no operation that reads a person's account (`connected` or `obo`, by the operation's
+    own mode, else its registration's: `model.op_mode`), nor in a namespace the live reach
+    refuses or cannot verify (`LiveReach.admits`), such as a bot's working namespace in its
+    delegated or strict run, which the gate admits though the audience does not read it:
+    every call of these answers `skipped: audience`, `not_found` or `unavailable:
+    reach_unverified` there (`broker._classify`). The card lists none of them, and so no
+    catalogue hit, which is read from the card, serves one."""
+    if reach.narrowed and await reach.admits(row.namespace) is not True:
         return []
     out: list[ActiveOp] = []
     for a in ops:
+        if reach.narrowed and op_mode(a.operation, row) in PERSON_MODES:
+            continue
         key = (row.namespace, a.operation.audience)
         if (verdict := seen.get(key)) is None:
             verdict = seen[key] = await reach.audience_admits(*key) is True

@@ -120,6 +120,7 @@ COLUMNS: tuple[tuple[str, str], ...] = (
     ("clean_up_auto", "LowCardinality(String)"),
     ("facet_person_grouping", "LowCardinality(String)"),
     ("writer_proposals", "LowCardinality(String)"),
+    ("assistant_default_namespaces", "Array(String)"),
 )
 TYPES = dict(COLUMNS)
 NAMES = tuple(TYPES)

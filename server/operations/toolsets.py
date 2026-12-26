@@ -85,6 +85,8 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         "live.source.remove",
         # A person approves a live source's spec by its digest: what agents may run.
         "live.source.approve",
+        # A person confirms a held catalogue partition: its missing records then retire.
+        "live.catalogue.confirm",
         # A person approves a composite read by its digest: it then runs under every
         # reader's authority, and an agent may have declared it.
         "knowledge.composite.approve",
@@ -126,6 +128,8 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # dashboard page that names both: an agent holding an admin's token must not.
         "delegation.admin_consent.set",
         "delegation.admin_consent.revoke",
+        # A person labels an answer: an agent's own label would count as a person's.
+        "assistant.feedback.submit",
         # ---- Operator / admin surface ----
         # Memory housekeeping.
         "memory.dedup_list",
@@ -174,6 +178,7 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         "blacklist.list",
         # A platform admin's instance transfers: whole orgs moved between deployments,
         # from the dashboard, the CLI or the SDK, never by an agent.
+        "instance.absorb",
         "instance.export",
         "instance.import",
         "instance.transfer.get",
@@ -181,6 +186,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         "instance.transfer.delete",
         "instance.bundle.put_part",
         "instance.bundle.get_part",
+        # A platform admin's view of the deployment's stores, moves and absorbs, which run
+        # from the CLI with the deployment stopped.
+        "deployment.status",
         # A platform admin's org administration, from the API or an SDK, never an agent's.
         "org.create",
         "org.delete",
@@ -623,6 +631,9 @@ MCP_ASSISTANT_OPS: frozenset[str] = frozenset(
         "insights.query",
         # Document counts by facet value, from a typed plan.
         "knowledge.query",
+        # Live operations; a native answer runs approved ones only, each call one tool
+        # call of its budget (`server.assistant.app.tools.Tools._live_refusal`).
+        "live.query",
     }
 )
 # Per op, the arguments an assistant call always carries, whatever the model sent: a
@@ -646,8 +657,9 @@ ASSISTANT_FORCED_ARGS: dict[str, dict[str, object]] = {
         "draft_entity_types": False,
         "sources": ["memories"],
     },
-    # The answer's own namespace alone, and no per-hit score breakdown: `namespaces`, which
-    # the listing hides and a call may still send, would name the set in place of the scope.
+    # The answer's own namespace alone, every namespace of its set when it reads several
+    # (`ASSISTANT_SET_SEARCH_OPS`), and no per-hit score breakdown: `namespaces`, which the
+    # listing hides and a call may still send, would otherwise name a set of its own.
     "search.query": {"namespace_scope": "this", "namespaces": [], "explain": False},
     # Fifty grouped rows of a few columns fit one tool result; `truncated` says when more
     # groups matched.
@@ -662,6 +674,13 @@ def namespace_from_connection(op_name: str) -> bool:
     an answer sends none, each by this predicate."""
     return op_name == "search.query"
 
+
+# An answer that reads several namespaces (its answer set, home first): the ops a call may
+# point at one namespace of the set by `namespace`, and the searches that read the whole
+# set in one call, through their `namespaces` field. Every other op reads the home
+# namespace (`server.assistant.app.tools.Tools.allowed`).
+ASSISTANT_SET_MEMBER_OPS: frozenset[str] = frozenset({"knowledge.get", "insights.query"})
+ASSISTANT_SET_SEARCH_OPS: frozenset[str] = frozenset({"knowledge.search", "search.query"})
 
 # Per op, the list arguments an assistant call bounds, with the most values each takes:
 # a worklist call lists one kind's rows.
@@ -711,6 +730,9 @@ ASSISTANT_OP_INPUTS: dict[str, frozenset[str]] = {
     "knowledge.query": frozenset(
         {"datasets", "where", "joins", "group_by", "aggregates", "select", "order_by"}
     ),
+    # Its calls alone: the page read a cut result's `next` names is sent back as it came,
+    # never offered (`server.assistant.app.tools._LIVE_PAGE`).
+    "live.query": frozenset({"calls"}),
 }
 
 
@@ -784,6 +806,7 @@ ASSISTANT_CITABLE_OPS: frozenset[str] = frozenset(
         "code.symbol",
         "insights.query",
         "knowledge.query",
+        "live.query",
     }
 )
 ASSISTANT_NO_NAMESPACE_DATA_OPS: frozenset[str] = frozenset(
@@ -818,6 +841,9 @@ ASSISTANT_FOUND_FIELD: dict[str, tuple[str, ...]] = {
     "code.symbol": ("definitions", "presence"),
     "insights.query": ("rows",),
     "knowledge.query": ("rows",),
+    # A call that answered rows is a find; a refused or empty one is not
+    # (`event_args.HIT_FINDS`).
+    "live.query": ("calls",),
     "help.search": ("hits",),
     "grants.list": ("rows",),
     "namespace.audit": ("findings",),

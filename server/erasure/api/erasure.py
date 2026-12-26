@@ -108,7 +108,8 @@ class ErasureRequestInput(BaseModel):
     reference: str = Field(
         default="",
         max_length=100,
-        description="The request's ticket id, shown in erasure.list; never a name or an email.",
+        description="The request's ticket id, never a name or an email: erasure.list shows it, and "
+        "a legal hold that keeps a document of the erasure shows it to its admins.",
     )
     report_id: str = Field(
         default="",
@@ -384,6 +385,11 @@ class SpeakerReceiptMirror(BaseModel):
     # The person's documents erased there, each rewritten, removed, or purged of every
     # version that named them below a head that no longer does: for a platform admin only.
     count: int | None = None
+    # The rows derived from the person's items behind this mirror that the erasure erased,
+    # scrubbed of the person's words or left outside its reach: rows stored in a mirror,
+    # or whose label carries items, which no other figure of the receipt counts. For a
+    # platform admin only.
+    derived: int | None = None
 
 
 class OwnerNotice(BaseModel):
@@ -524,7 +530,8 @@ class ErasureStatusOutput(BaseModel):
     code_rows_stripped: int | None = None
     # The upstream ids the preview matched, each as its hash, never in clear.
     matched_ids: list[SpeakerReceiptId] | None = None
-    # One line per mirror the request named, included or left.
+    # One line per mirror the request named, included or left; for a platform admin, also
+    # one `leave` line for each mirror it did not name whose line counts a derived row.
     mirror_lines: list[SpeakerReceiptMirror] | None = None
     # The kinds of the sources the erasure covered, whose upstream system keeps its own
     # original of what Loom erased.
@@ -838,6 +845,9 @@ class ErasureListRow(BaseModel):
     derived_scrubbed: dict[str, int] | None = None
     # Its derived rows that quote or name the person outside its reach, left in place.
     derived_outside_scope: int | None = None
+    # Its mirror lines that count a derived row behind a mirror, each with the request's
+    # choice and `derived` alone: for a platform admin only.
+    mirror_lines: list[SpeakerReceiptMirror] | None = None
 
     @model_serializer(mode="wrap")
     def _omit_hold_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:

@@ -198,7 +198,8 @@ shows the items (`item` holds a key or field name, never used as a metric label)
 Stages include `extract.parse`, `extract.judge`, `extract.truncate`, `extract.verify`,
 `extract.scope`, `write`, `entity.extract`, `consolidate.merge`, `records.field`,
 `chunk.split`, `restates.mark` (restatements of a replaced value left unflagged after the
-write answered) and `conflict.deferred`.
+write answered), `set.verdict` (a new key's step after its answer that failed,
+`step_failed`, or was cancelled at shutdown, `cancelled`) and `conflict.deferred`.
 
 An extraction that fails outright is not a drop: `set_from_messages` answers 502
 `EXTRACTION_FAILED`, and partial failures come back in the response's
@@ -252,8 +253,9 @@ if the checkpoint lists it as done, and so do a user erasure's rewrite of the us
 on other writers' documents (`document_people.scrub`) and the record of the documents the
 steps skipped under a legal hold (`erasure_hold_waits.record`).
 Under the Postgres authority a run again of an abandoned saga also runs each Postgres
-step the erasure's Postgres ledger row does not record, and `idempotency.delete` and a
-user erasure's `namespaces.forget_optout_adder`, which mark nothing.
+step the erasure's Postgres ledger row does not record, and `idempotency.delete`, a user
+erasure's `namespaces.forget_optout_adder` and a namespace erasure's
+`label_reached.erase`, which mark nothing.
 `--skip-external` (with `--resume`, failed `namespace_list` sagas only; refused with
 `--completed-since` and `--purge`) finishes the Loom tables when an external backend
 keeps failing. `--completed-since <ISO timestamp>` takes the completed sagas whose
@@ -620,6 +622,37 @@ copy after it) reads every vector of a plain named column (under `FINAL` on a Re
 each consistency check (after the copy or the repair, before the swap, and after it)
 reads every row of both tables, vectors included, so set the timeout to cover one full
 read of the table.
+
+### Moving `chunks` off the codec
+
+A fresh install creates `chunks.embedding` plain: it holds the vectors of access
+mirrors' and derived shadows' chunks alone, every other document chunk's vector being in
+`chunk_ivf`. An install whose `chunks.embedding` was created with the Quantized codec
+keeps it coded, and a coded column cannot store an empty array: each chunk write keeps a
+placeholder as wide as a vector there, and the `chunk_vector_clear` worker empties
+nothing. Rebuild the column plain in a maintenance window, after the upgrade that
+applied migration 441:
+
+```bash
+uv run python -P -m scripts.ops.vector_codec_rebuild --table chunks --columns embedding --plain --dry-run
+uv run python -P -m scripts.ops.vector_codec_rebuild --table chunks --columns embedding --plain --yes
+uv run python -P -m scripts.ops.vector_codec_rebuild --table chunks --columns embedding --plain --drop-pre-rebuild --yes
+```
+
+The twin declares the column `Array(BFloat16) CODEC(NONE)`, as a fresh install does,
+and keeps the vector of an access mirror's and a derived shadow's chunks; every other
+row is copied with an empty array, its `embedding_dim` kept. The copy runs one partition
+a statement, so the abort file stops it between two. The consistency gate hashes the
+source's vectors as the twin stores them and compares each kept vector bit for bit;
+there is no recall gate, since the twin holds no codes. Besides the preconditions above,
+the run refuses (exit 3) until the migration ledger records `chunk_vectors_in_copy.sql`,
+and while a live server process of any deployment runs an older release or the
+processes cannot be read: an older release reads the chunks' vectors. Keep every server
+stopped for the window. The twin needs free disk for the table without the emptied
+vectors (its other columns, the kept vectors and the arrays' offsets), and the swap
+keeps the old table, every vector included, as `chunks_pre_rebuild` until
+`--drop-pre-rebuild`, so keep erasure stopped until then. Without `--plain`, a rebuild
+of `chunks` exits 2.
 
 ### What the checks after a swap find
 
