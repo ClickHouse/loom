@@ -1,0 +1,257 @@
+"""The ClickHouse copy engine of `loom cell move precopy` (server/cli/cell_move_copy.py)
+between two databases of one server, standing for two cells: the first pass's clear
+empties the org at the target and leaves other orgs; each partition's unit lands as the
+source holds it, read with FINAL on an engine that merges rows, with aggregate states and
+computed columns; a table with a projection is deleted by mutation; a view's source and
+target are staged, so the target's view does not fire on the copy; every unit is recorded
+with its fingerprint; a second pass under the same owner, whose first attempt's token the
+target already holds, still lands each unit once; a partition the source no longer holds
+the org in is deleted at the target with its record by the next pass; and a takeover ends
+the statements another process's tag still runs, and passes when the tag runs none.
+
+Needs LOOM_CH_HOST and LOOM_PG_DSN."""
+
+from __future__ import annotations
+
+import contextlib
+import uuid
+from collections.abc import AsyncIterator
+from typing import Any
+
+import pytest
+
+from server.cli import cell_move
+from server.cli import cell_move_copy as copy
+from server.core.ch import ExternalCHClient
+from tests.integration._pg_database import own_database
+from tests.integration._resources import ch_target
+
+MOVE = copy.Move("c" * 32, "d" * 32, "x")
+_WINDOW = "SETTINGS non_replicated_deduplication_window = 1000"
+_TABLES = (
+    "CREATE TABLE {db}.probe (org String, id UInt64, at DateTime64(3, 'UTC'), body String, "
+    "tags Array(String), m Map(String, UInt8), loud String MATERIALIZED upper(body)) "
+    f"ENGINE = MergeTree PARTITION BY toYYYYMM(at) ORDER BY (org, id) {_WINDOW}",
+    "CREATE TABLE {db}.probe_latest (org String, id UInt64, version UInt64, body String) "
+    f"ENGINE = ReplacingMergeTree(version) ORDER BY (org, id) {_WINDOW}",
+    "CREATE TABLE {db}.probe_states (org String, day Date, users AggregateFunction(uniq, "
+    "String)) ENGINE = AggregatingMergeTree PARTITION BY toYear(day) ORDER BY (org, day) "
+    f"{_WINDOW}",
+    "CREATE TABLE {db}.probe_projected (org String, id UInt64, body String, "
+    "PROJECTION by_body (SELECT * ORDER BY body)) "
+    f"ENGINE = MergeTree ORDER BY (org, id) {_WINDOW}",
+    "CREATE TABLE {db}.probe_source (org String, id UInt64) "
+    f"ENGINE = MergeTree ORDER BY (org, id) {_WINDOW}",
+    "CREATE TABLE {db}.probe_counts (org String, n UInt64) "
+    f"ENGINE = SummingMergeTree ORDER BY org {_WINDOW}",
+    "CREATE MATERIALIZED VIEW {db}.probe_counts_mv TO {db}.probe_counts AS "
+    "SELECT org, count() AS n FROM {db}.probe_source GROUP BY org",
+)
+_ROWS = (
+    "INSERT INTO {db}.probe (org, id, at, body, tags, m) SELECT o, number, "
+    "toDateTime64('2030-01-01', 3, 'UTC') + toIntervalDay(number * 31), concat('b', "
+    "toString(number)), ['t', o], map('k', toUInt8(number)) FROM numbers(6) "
+    "ARRAY JOIN ['x', 'y'] AS o",
+    "INSERT INTO {db}.probe_latest SELECT o, number, 1, 'old' FROM numbers(3) "
+    "ARRAY JOIN ['x', 'y'] AS o",
+    "INSERT INTO {db}.probe_latest SELECT o, number, 2, 'new' FROM numbers(2) "
+    "ARRAY JOIN ['x', 'y'] AS o",
+    "INSERT INTO {db}.probe_states SELECT o, toDate('2030-01-01') + number * 200, "
+    "uniqState(toString(number)) FROM numbers(3) ARRAY JOIN ['x', 'y'] AS o "
+    "GROUP BY o, number",
+    "INSERT INTO {db}.probe_projected SELECT o, number, toString(number) FROM numbers(4) "
+    "ARRAY JOIN ['x', 'y'] AS o",
+    "INSERT INTO {db}.probe_source SELECT o, number FROM numbers(5) ARRAY JOIN ['x', 'y'] AS o",
+)
+# The table each probe stands for in a cell's inventory, and whether it is staged.
+_STAGED = {"probe_source": True, "probe_counts": True}
+_READ = {
+    "probe": "SELECT *, loud FROM {db}.probe WHERE org = {org:String} ORDER BY id",
+    "probe_latest": "SELECT * FROM {db}.probe_latest FINAL WHERE org = {org:String} ORDER BY id",
+    "probe_states": "SELECT org, day, uniqMerge(users) FROM {db}.probe_states "
+    "WHERE org = {org:String} GROUP BY org, day ORDER BY day",
+    "probe_projected": "SELECT * FROM {db}.probe_projected WHERE org = {org:String} ORDER BY id",
+    "probe_source": "SELECT * FROM {db}.probe_source WHERE org = {org:String} ORDER BY id",
+    "probe_counts": "SELECT org, sum(n) FROM {db}.probe_counts WHERE org = {org:String} "
+    "GROUP BY org",
+}
+
+
+def _client(database: str) -> ExternalCHClient:
+    found = ch_target()
+    return ExternalCHClient(
+        host=found["host"],
+        port=found["port"],
+        secure=found["secure"],
+        database=database,
+        username=found["username"],
+        password=found["password"],
+    )
+
+
+@contextlib.asynccontextmanager
+async def _cells() -> AsyncIterator[tuple[Any, Any, dict[str, str], dict[str, str]]]:
+    """Two databases with the probe tables, the source's holding rows of `x` and `y`,
+    and a client on each."""
+    suffix = uuid.uuid4().hex[:10]
+    names = {"source": f"move_src_{suffix}", "target": f"move_dst_{suffix}"}
+    admin = _client("default")
+    await admin.connect()
+    try:
+        for db in names.values():
+            await admin.execute(f"CREATE DATABASE {db}")
+            for sql in _TABLES:
+                await admin.execute(sql.replace("{db}", db))
+        for sql in _ROWS:
+            await admin.execute(sql.replace("{db}", names["source"]))
+        source, target = _client(names["source"]), _client(names["target"])
+        await source.connect()
+        await target.connect()
+        try:
+            yield source, target, {"loom": names["source"]}, {"loom": names["target"]}
+        finally:
+            await source.disconnect()
+            await target.disconnect()
+    finally:
+        for db in names.values():
+            await admin.execute(f"DROP DATABASE IF EXISTS {db} SYNC")
+        await admin.disconnect()
+
+
+async def _rows(client: Any, db: str, table: str, org: str) -> list[tuple[Any, ...]]:
+    rows = await client.query_all(_READ[table].replace("{db}", db), {"org": org})
+    return [tuple(r.values()) for r in rows]
+
+
+async def _copy(source: Any, target: Any, pg_conn: Any, dbs: Any, name: str) -> int:
+    table = await copy.ch_table(
+        source, target, f"loom.{name}", dbs, staged=_STAGED.get(name, False)
+    )
+    return await copy.copy_ch_table(source, target, pg_conn, MOVE, table, threads=2)
+
+
+async def _units(pg_conn: Any) -> dict[str, int]:
+    recorded = await pg_conn.fetch(
+        "SELECT source_table, count(*) AS n FROM loom.cell_move_units "
+        "WHERE org = 'x' AND move_id = $1 AND fingerprint LIKE 'f1:%' GROUP BY source_table",
+        MOVE.move_id,
+    )
+    return {r["source_table"]: r["n"] for r in recorded}
+
+
+@pytest.mark.asyncio
+async def test_each_unit_lands_as_the_source_holds_it_and_is_recorded() -> None:
+    import asyncpg
+
+    async with own_database() as dsn, _cells() as (source, target, src, dst):
+        pg_conn = await asyncpg.connect(dsn)
+        try:
+            dbs = (src, dst)
+            # An earlier move's row of x in a partition the source lacks, and y's own.
+            await target.execute(
+                f"INSERT INTO {dst['loom']}.probe (org, id, at, body, tags, m) VALUES "
+                "('x', 99, '2031-06-01', 'stray', [], map()), ('y', 98, '2031-06-01', 'y', [], map())"
+            )
+            await target.execute(
+                f"INSERT INTO {dst['loom']}.probe_projected VALUES ('x', 99, 'stray')"
+            )
+            for name in _READ:
+                table = await copy.ch_table(
+                    source, target, f"loom.{name}", dbs, staged=_STAGED.get(name, False)
+                )
+                assert table.projected == (name == "probe_projected")
+                merges = name in ("probe_latest", "probe_states", "probe_counts")
+                assert (table.source_final, table.target_final) == (merges, merges)
+                await copy.clear_ch(target, table.at_target, MOVE.org)
+            assert await _rows(target, dst["loom"], "probe", "x") == []
+            assert len(await _rows(target, dst["loom"], "probe", "y")) == 1
+
+            for second_pass in (False, True):
+                units = {}
+                for name in _READ:
+                    units[name] = await _copy(source, target, pg_conn, dbs, name)
+                for name in _READ:
+                    assert await _rows(target, dst["loom"], name, "x") == await _rows(
+                        source, src["loom"], name, "x"
+                    ), (name, second_pass)
+                assert units["probe"] == 6  # six months
+                assert await _units(pg_conn) == {f"loom.{n}": u for n, u in units.items()}
+            # The staged copy fired no view at the target: its counts are the copied ones.
+            assert await _rows(target, dst["loom"], "probe_counts", "x") == [("x", 5)]
+            leftover = await target.query_one(
+                "SELECT count() AS n FROM system.tables "
+                "WHERE database = {db:String} AND startsWith(name, '_cell_move_')",
+                {"db": dst["loom"]},
+            )
+            assert leftover["n"] == 0
+
+            # x's rows of one month deleted at the source: the next pass deletes that unit
+            # at the target with its record, and leaves y's rows of the month.
+            await target.execute(
+                f"INSERT INTO {dst['loom']}.probe (org, id, at, body, tags, m) VALUES "
+                "('y', 97, '2030-01-15', 'y', [], map())"
+            )
+            await source.execute(
+                f"DELETE FROM {src['loom']}.probe WHERE org = 'x' AND toYYYYMM(at) = 203001",
+                settings={"lightweight_deletes_sync": 2},
+            )
+            assert await _copy(source, target, pg_conn, dbs, "probe") == 5
+            assert await _rows(target, dst["loom"], "probe", "x") == await _rows(
+                source, src["loom"], "probe", "x"
+            )
+            assert len(await _rows(target, dst["loom"], "probe", "y")) == 2
+            assert (await _units(pg_conn))["loom.probe"] == 5
+        finally:
+            await pg_conn.close()
+
+
+@pytest.mark.asyncio
+async def test_a_takeover_ends_the_statements_of_the_replaced_process() -> None:
+    import asyncio
+
+    from server.core import remote_ch
+
+    found = ch_target()
+    tag = f"loom-replaced-{uuid.uuid4().hex}"
+    replaced = await remote_ch.driver_client(
+        host=found["host"],
+        port=found["port"],
+        secure=found["secure"],
+        username=found["username"],
+        password=found["password"],
+        client_name=tag,
+    )
+    killer = _client("default")
+    await killer.connect()
+    try:
+        running = asyncio.create_task(
+            replaced.query("SELECT sleepEachRow(1) FROM numbers(300) SETTINGS max_block_size = 1")
+        )
+        for _ in range(100):
+            seen = await killer.query_one(
+                "SELECT count() AS n FROM system.processes "
+                "WHERE position(http_user_agent, {tag:String}) > 0",
+                {"tag": tag},
+            )
+            if seen["n"]:
+                break
+            await asyncio.sleep(0.1)
+        assert seen["n"] == 1
+        await cell_move.end_statements(killer, tag, "default")
+        with pytest.raises(Exception, match="QUERY_WAS_CANCELLED|cancelled|killed"):
+            await running
+    finally:
+        await killer.disconnect()
+        await replaced.close()
+
+
+@pytest.mark.asyncio
+async def test_a_takeover_of_a_process_that_runs_nothing_passes() -> None:
+    # A replaced owner has usually exited: from 26.12 a KILL that matches nothing raises
+    # NOTHING_TO_KILL unless `kill_throw_if_noop` is off.
+    killer = _client("default")
+    await killer.connect()
+    try:
+        await cell_move.end_statements(killer, f"loom-gone-{uuid.uuid4().hex}", "default")
+    finally:
+        await killer.disconnect()

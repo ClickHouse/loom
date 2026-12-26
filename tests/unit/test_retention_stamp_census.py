@@ -51,6 +51,9 @@ COMPUTED_TARGETS = {
         "a code index table: a twin's own rows, copied within one (org, namespace)"
     ),
     ("server/core/ch.py", "_fenced_statement"): "ch.insert's own statement, rows stamped",
+    ("server/core/ch.py", "insert_native"): (
+        "a move's copy of an org's rows from another cell, each with the stamps that cell gave it"
+    ),
     ("server/core/chdb.py", "_with_tables"): "a statement's external data, a temporary table",
     ("server/core/chdb.py", "_fenced_insert"): "the embedded client under ch.insert",
     ("server/core/instances.py", "<module>"): "Postgres cell heartbeats",

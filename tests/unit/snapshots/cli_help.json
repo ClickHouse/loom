@@ -4626,8 +4626,8 @@
   "options: -h, --help show this help message and exit"
  ],
  "loom cell": [
-  "usage: loom cell [-h] {scim-token,each,automation,credential,limit,which,remove,place,prepare,attach,restore,update} ...",
-  "positional arguments: {scim-token,each,automation,credential,limit,which,remove,place,prepare,attach,restore,update} scim-token Generate a cell's SCIM token offline. each Run a supported admin command in every cell. automation Prove and register distinct automation and recovery bot keys. credential Make a router credential, or rotate a cell's. limit Close, reopen or bound a cell to new orgs. which Print the lookup's cell and host for an org (the first cell if not placed). remove Remove the directory row of a cell attaching with no placement. place Place an org in this cell and record its tenancy. prepare Register this cell in the router's directory and write its rows. attach Attach a prepared cell: place its orgs, serve. restore Repair a stopped cell's metadata before reconciliation. update Reserve configuration, finish or revert its rollout, or refresh verified addresses.",
+  "usage: loom cell [-h] {scim-token,each,automation,credential,limit,which,remove,place,move,prepare,attach,restore,update} ...",
+  "positional arguments: {scim-token,each,automation,credential,limit,which,remove,place,move,prepare,attach,restore,update} scim-token Generate a cell's SCIM token offline. each Run a supported admin command in every cell. automation Prove and register distinct automation and recovery bot keys. credential Make a router credential, or rotate a cell's. limit Close, reopen or bound a cell to new orgs. which Print the lookup's cell and host for an org (the first cell if not placed). remove Remove the directory row of a cell attaching with no placement. place Place an org in this cell and record its tenancy. move Move an org's rows from another cell into this one. prepare Register this cell in the router's directory and write its rows. attach Attach a prepared cell: place its orgs, serve. restore Repair a stopped cell's metadata before reconciliation. update Reserve configuration, finish or revert its rollout, or refresh verified addresses.",
   "options: -h, --help show this help message and exit"
  ],
  "loom cell scim-token": [
@@ -4668,6 +4668,27 @@
  "loom cell place": [
   "usage: loom cell place [-h] --cell CELL --org ORG [--router ROUTER]",
   "options: -h, --help show this help message and exit --cell CELL This cell's name (LOOM_CELL) --org ORG The org to place --router ROUTER The router's URL (default: LOOM_CELL_ROUTER_URL)"
+ ],
+ "loom cell move": [
+  "usage: loom cell move [-h] {plan,precopy,abort,status} ...",
+  "positional arguments: {plan,precopy,abort,status} plan Check what moving the org needs; change nothing. precopy Copy the org's rows; refused in this build. abort End the org's open move and delete its copy here. status Print the org's moves and this cell's copied units.",
+  "options: -h, --help show this help message and exit"
+ ],
+ "loom cell move plan": [
+  "usage: loom cell move plan [-h] --org ORG --to TO --source-env SOURCE_ENV [--router ROUTER]",
+  "options: -h, --help show this help message and exit --org ORG The org to move --to TO This cell's name (LOOM_CELL) --source-env SOURCE_ENV The env file of the cell that holds the org (the user's own, mode 0600) --router ROUTER The router's URL (default: LOOM_CELL_ROUTER_URL)"
+ ],
+ "loom cell move precopy": [
+  "usage: loom cell move precopy [-h] --org ORG --to TO --source-env SOURCE_ENV [--router ROUTER]",
+  "options: -h, --help show this help message and exit --org ORG The org to move --to TO This cell's name (LOOM_CELL) --source-env SOURCE_ENV The env file of the cell that holds the org (the user's own, mode 0600) --router ROUTER The router's URL (default: LOOM_CELL_ROUTER_URL)"
+ ],
+ "loom cell move abort": [
+  "usage: loom cell move abort [-h] --org ORG --to TO --source-env SOURCE_ENV [--statement-timeout STATEMENT_TIMEOUT] [--router ROUTER]",
+  "options: -h, --help show this help message and exit --org ORG The org to move --to TO This cell's name (LOOM_CELL) --source-env SOURCE_ENV The env file of the cell that holds the org (the user's own, mode 0600) --statement-timeout STATEMENT_TIMEOUT The deadline in seconds of each ClickHouse statement, which may delete one whole partition of the org's rows (default 3600) --router ROUTER The router's URL (default: LOOM_CELL_ROUTER_URL)"
+ ],
+ "loom cell move status": [
+  "usage: loom cell move status [-h] --org ORG [--router ROUTER]",
+  "options: -h, --help show this help message and exit --org ORG The org to move --router ROUTER The router's URL (default: LOOM_CELL_ROUTER_URL)"
  ],
  "loom cell prepare": [
   "usage: loom cell prepare [-h] --cell CELL --host HOST --credential-sha256 SHA256 [--probe-url PROBE_URL] [--upstream-url UPSTREAM_URL] [--wait WAIT] [--router ROUTER]",

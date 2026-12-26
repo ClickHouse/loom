@@ -167,9 +167,10 @@ class Topology:
         return out
 
 
-async def read_topology(ch: Any, *, tag: str = TAG) -> Topology:
-    """The configured cluster as `system.clusters` lists it, read under `tag`."""
-    cluster = settings.ch_cluster
+async def read_topology(ch: Any, *, tag: str = TAG, cluster: str | None = None) -> Topology:
+    """The configured cluster (or `cluster`, another cell's) as `system.clusters` lists it,
+    read under `tag`."""
+    cluster = settings.ch_cluster if cluster is None else cluster
     if not cluster:
         return Topology("", 0)
     with query_tag(tag):

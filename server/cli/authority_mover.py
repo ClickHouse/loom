@@ -31,6 +31,7 @@ from uuid import UUID, uuid4
 
 from clickhouse_connect.driver.exceptions import DatabaseError
 
+from server.cli.copy_units import FORM, READ_SETTINGS
 from server.core import (
     authority_copy,
     cell_ch,
@@ -100,9 +101,6 @@ REFUSAL_COLUMNS = (
     "digest",
     "created_at",
 )
-# The fingerprint's form, which prefixes each recorded one: a partition holding one in
-# another form is read again even when its part set did not change.
-FORM = "f1"
 FINGERPRINTED: Mapping[str, Fingerprinted] = {
     "memory": Fingerprinted(_IDENTITY, f"{_IDENTITY}, {_SMALL}"),
     "memory_versions": Fingerprinted(f"{_IDENTITY}, version", f"{_IDENTITY}, {_SMALL}"),
@@ -685,14 +683,6 @@ _KEY_TYPES = {
 # Each copied table's sort key within a scope.
 HEAD_ORDER = ("agent", "user_id", "session_id", "memory_key")
 VERSION_ORDER = (*HEAD_ORDER, "version")
-# A pass's reads: its thread cap; on a replicated table, the inserts written with a
-# quorum (on SharedMergeTree, every committed insert); and FINAL folding a key's rows
-# across partitions, as a delete and a later write of the key put its heads in two
-# months. The server pin keeps every read of a pass on one server.
-_READ_SETTINGS = (
-    "max_threads = {threads:UInt32}, select_sequential_consistency = 1, "
-    f"do_not_merge_across_partitions_select_final = 0, {WHOLE_SETTINGS}"
-)
 
 
 # Each row a pass read selects, 0 on the row naming the server when there is none (`_read`);
@@ -706,7 +696,7 @@ async def _read(
     sql: str,
     order: str,
     params: Mapping[str, Any],
-    settings: str = _READ_SETTINGS,
+    settings: str = READ_SETTINGS,
 ) -> list[dict[str, Any]]:
     """The rows of `sql`, a read selecting `_MOVER_ROW`, in `order`, on the pass's server.
     Joined to a row naming the server, the read answers that row alone when `sql` finds none
@@ -1327,12 +1317,12 @@ def _covers(request: Mapping[str, Any], row: Mapping[str, Any]) -> bool:
 _LEDGER = (
     "SELECT groupArray(tuple(toString(scope_type), scope_value, completed_at)) AS requests, "
     "hostName() AS mover_host FROM loom.erasure_requests FINAL WHERE org = {org:String} "
-    f"SETTINGS {_READ_SETTINGS}"
+    f"SETTINGS {READ_SETTINGS}"
 )
 _ERASED_CHUNKS = (
     "SELECT groupUniqArray(source_uri) AS uris, hostName() AS mover_host FROM loom.chunks "
     "WHERE org = {org:String} AND namespace = {ns:String} AND source_uri IN {uris:Array(String)} "
-    f"AND doc_superseded_at IS NOT NULL SETTINGS {_READ_SETTINGS}"
+    f"AND doc_superseded_at IS NOT NULL SETTINGS {READ_SETTINGS}"
 )
 # A document's bytes, for a page's bound: the length of every text column and list of texts
 # the page reads, which a test holds to the table's columns.

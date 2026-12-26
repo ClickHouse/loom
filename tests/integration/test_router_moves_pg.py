@@ -1,0 +1,214 @@
+"""The directory's record of a move against a real Postgres (server/router/moves.py,
+schemas/router_migrations/013_org_moves.sql): opening counts the org on the target and
+refuses what the target cannot take, one move per cell at a time, a takeover by the
+current owner only, an abort that gives the count back, the release of both cells, the
+check a move's runs read, the list newest first, and a placement that changes only under a
+`flipping` move whose owner the transaction names.
+
+Needs LOOM_ROUTER_PG_DSN: a database of its own, never a cell's."""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import os
+import secrets
+import uuid
+from collections.abc import AsyncIterator
+from typing import Any
+
+import pytest
+
+from server.router import directory, moves
+from server.settings import settings
+
+
+@pytest.fixture
+async def dsn(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
+    from tests.integration._pg_database import create_database, drop_database
+
+    admin_dsn = os.environ.get("LOOM_ROUTER_PG_DSN") or pytest.skip("LOOM_ROUTER_PG_DSN not set")
+    name, value = await create_database(admin_dsn)
+    monkeypatch.setattr(settings, "router_pg_dsn", value)
+    monkeypatch.setattr(directory, "_pool", None)
+    async with contextlib.AsyncExitStack() as cleanup:
+        cleanup.push_async_callback(drop_database, admin_dsn, name)
+        cleanup.push_async_callback(directory.close)
+        await directory.migrate()
+        yield value
+
+
+async def _cell(conn: Any, name: str, *, limit: int | None = None) -> None:
+    await conn.execute(
+        "INSERT INTO loom_router.cells (cell, host, state, mode, placements_max, "
+        "credential_sha256, deployment_id) VALUES ($1, $2, 'serving', 'enforced', $3, $4, $5)",
+        name,
+        f"{name}.example.test",
+        limit,
+        hashlib.sha256(name.encode()).hexdigest(),
+        f"dep-{name}",
+    )
+
+
+async def _org(conn: Any, org: str, cell: str) -> None:
+    await conn.execute("INSERT INTO loom_router.placements (org, cell) VALUES ($1, $2)", org, cell)
+    await conn.execute("UPDATE loom_router.cells SET placed = placed + 1 WHERE cell = $1", cell)
+    await conn.execute(
+        "INSERT INTO loom_router.org_directory (org, state, display_name, origin, version) "
+        "VALUES ($1, 'active', $1, 'admin', 1)",
+        org,
+    )
+
+
+def _owner(kind: str = "run") -> moves.Owner:
+    return moves.Owner(secrets.token_hex(16), kind, f"loom-participant/{uuid.uuid4().hex}")
+
+
+async def _placed(conn: Any, cell: str) -> int:
+    return int(await conn.fetchval("SELECT placed FROM loom_router.cells WHERE cell = $1", cell))
+
+
+@pytest.mark.asyncio
+async def test_a_move_opens_counts_aborts_and_releases(dsn: str) -> None:
+    import asyncpg
+
+    a, b, c, full = (f"it-{uuid.uuid4().hex[:8]}" for _ in range(4))
+    conn = await asyncpg.connect(dsn)
+    try:
+        for name in (a, b, c):
+            await _cell(conn, name)
+        await _cell(conn, full, limit=0)
+        await _org(conn, "x", a)
+        await _org(conn, "y", a)
+
+        with pytest.raises(moves.MoveRefused, match="placed on"):
+            await moves.open_move("x", b, c, _owner())
+        with pytest.raises(moves.MoveRefused):
+            await moves.open_move("x", a, full, _owner())
+        assert await conn.fetchval("SELECT count(*) FROM loom_router.moves") == 0
+
+        first = _owner()
+        move = await moves.open_move("x", a, b, first)
+        assert (move.state, move.owner, move.from_cell, move.to_cell) == ("open", first.owner, a, b)
+        assert await _placed(conn, b) == 1
+        # One move per cell at a time, and one unfinished move per org.
+        with pytest.raises(moves.MoveRefused, match="one move at a time"):
+            await moves.open_move("y", a, c, _owner())
+        found = await moves.check("x", a, b)
+        assert (found["state"], found["cell"], found["move"]["move_id"]) == (
+            "active",
+            a,
+            move.move_id,
+        )
+        assert found["cells"] == {
+            a: {"state": "serving", "deployment_id": f"dep-{a}"},
+            b: {"state": "serving", "deployment_id": f"dep-{b}"},
+        }
+        nowhere = await moves.check("nobody", a, "it-none")
+        assert (nowhere["state"], nowhere["cell"], nowhere["move"]) == (None, None, None)
+        assert list(nowhere["cells"]) == [a]
+
+        # Only the current owner is replaced, and the replaced one is left to be waited for.
+        second = _owner()
+        with pytest.raises(moves.MoveRefused):
+            await moves.take_over(move.move_id, second.owner, second)
+        taken = await moves.take_over(move.move_id, first.owner, second)
+        assert (taken.owner, list(taken.unwaited)) == (second.owner, [first.owner])
+        assert set(taken.owners) == {first.owner, second.owner}
+        waited = await moves.waited(move.move_id, second.owner, [first.owner])
+        assert list(waited.unwaited) == []
+
+        # A run's owner cannot abort; an abort's owner takes over and aborts.
+        with pytest.raises(moves.MoveRefused):
+            await moves.abort(move.move_id, second.owner)
+        stopper = _owner("abort")
+        await moves.take_over(move.move_id, second.owner, stopper)
+        with pytest.raises(moves.MoveRefused):
+            await moves.take_over(move.move_id, stopper.owner, _owner())
+        aborted = await moves.abort(move.move_id, stopper.owner)
+        assert aborted.state == "aborted"
+        assert await _placed(conn, b) == 0
+        assert (await moves.abort(move.move_id, stopper.owner)).state == "aborted"
+        assert await _placed(conn, b) == 0  # a second abort gives nothing back again
+
+        # Both cells stay held until the abort's owner releases them.
+        async with directory.session() as session:
+            held = await moves.unfinished(session, "x")
+        assert held is not None and (held.move_id, held.state) == (move.move_id, "aborted")
+        await moves.release(move.move_id, stopper.owner)
+        async with directory.session() as session:
+            assert await moves.unfinished(session, "x") is None
+        again = await moves.open_move("y", a, c, _owner())
+        assert again.state == "open"
+        assert [m.move_id for m in await moves.moves_of(None)] == [again.move_id, move.move_id]
+        assert (await moves.check("x", a, b))["move"] is None
+        actions = [
+            r["action"]
+            for r in await conn.fetch(
+                "SELECT action FROM loom_router.audit WHERE action LIKE 'move%' ORDER BY id"
+            )
+        ]
+        assert actions == [
+            "move_open",
+            "move_owner",
+            "move_owner",
+            "move_abort",
+            "move_release",
+            "move_open",
+        ]
+    finally:
+        await conn.close()
+
+
+@pytest.mark.asyncio
+async def test_a_placement_changes_only_under_its_flipping_move_and_owner(dsn: str) -> None:
+    import asyncpg
+
+    a, b = (f"it-{uuid.uuid4().hex[:8]}" for _ in range(2))
+    conn = await asyncpg.connect(dsn)
+    try:
+        await _cell(conn, a)
+        await _cell(conn, b)
+        await _org(conn, "x", a)
+        owner = _owner()
+        move = await moves.open_move("x", a, b, owner)
+        flip = "UPDATE loom_router.placements SET cell = $2 WHERE org = $1"
+        # An open move does not let the placement change.
+        with pytest.raises(asyncpg.RaiseError, match="only at its move"):
+            await conn.execute(flip, "x", b)
+        await conn.execute(
+            "UPDATE loom_router.moves SET state = 'flipping' WHERE move_id = $1", move.move_id
+        )
+        with pytest.raises(asyncpg.RaiseError, match="only at its move"):
+            await conn.execute(flip, "x", b)  # the transaction names no owner
+        async with conn.transaction():
+            await conn.execute(
+                "SELECT set_config('loom_router.move_owner', $1, true)", secrets.token_hex(16)
+            )
+            with pytest.raises(asyncpg.RaiseError, match="only at its move"):
+                await conn.execute(flip, "x", b)
+        async with conn.transaction():
+            await conn.execute("SELECT set_config('loom_router.move_owner', $1, true)", owner.owner)
+            await conn.execute(flip, "x", b)
+        assert await conn.fetchval("SELECT cell FROM loom_router.placements WHERE org = 'x'") == b
+        for sql in (
+            "DELETE FROM loom_router.placements WHERE org = 'x'",
+            "TRUNCATE loom_router.placements CASCADE",
+        ):
+            async with conn.transaction():
+                await conn.execute(
+                    "SELECT set_config('loom_router.move_owner', $1, true)", owner.owner
+                )
+                with pytest.raises(asyncpg.RaiseError):
+                    await conn.execute(sql)
+        await conn.execute(
+            "INSERT INTO loom_router.placement_moves (move_id, org, from_cell, to_cell) "
+            "VALUES ($1, 'x', $2, $3)",
+            move.move_id,
+            a,
+            b,
+        )
+        with pytest.raises(asyncpg.RaiseError, match="appended once"):
+            await conn.execute("DELETE FROM loom_router.placement_moves")
+    finally:
+        await conn.close()
