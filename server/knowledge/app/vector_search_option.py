@@ -970,9 +970,9 @@ async def _class(
     first, then the held scopes in order. The documents class of a namespace with a live
     access mirror lists its scope `mirror` last, alone when the namespace holds neither
     (its mirrored sources' documents live in the mirror). `docs` is the documents class's
-    reads, which `_status` made, and None for any other class; with it, an admin's
-    (`reads`) holds each method's refusal. An admin's scopes also carry what the
-    threshold watch found of them (`watched`, by scope)."""
+    reads, which `_status` made, and None for any other class. An admin's scopes
+    (`reads`) also carry each method's refusal and what the threshold watch found of them
+    (`watched`, by scope)."""
     default = methods.class_default(cls)
     embedder = get_embedder()
     out = ClassStatus(
@@ -992,11 +992,9 @@ async def _class(
         )
         out.vector_copy = await _copy(org, namespace, model=docs.model, rows=docs.live)
     if listed or held:
-        refused: dict[str, str] = {}
-        if reads is not None and docs is not None:
-            facts = await reads.facts(docs)
-            refused = {m: text for m in _INDEXED if (text := rules.refusal(facts, m))}
-        for scope in rules.listed_scopes(cls, held):
+        scopes = rules.listed_scopes(cls, held)
+        refused = await _refused(cls, scopes, reads, docs) if reads is not None else {}
+        for scope in scopes:
             if scope == DERIVED_SCOPE:
                 threshold = watched.get(scope)
                 out.scopes.append(
@@ -1011,7 +1009,7 @@ async def _class(
                     cls,
                     scope,
                     docs=whole,
-                    refused=refused if not scope else {},
+                    refused=refused.get(scope, {}),
                     reads=reads,
                     threshold=watched.get(scope),
                 )
@@ -1098,6 +1096,34 @@ async def _shadow_rows(org: str, namespace: str, cls: VectorClass) -> int:
     return await class_index_build.graph_rows(cls, org, shadow)
 
 
+async def _refused(
+    cls: VectorClass, scopes: Sequence[str], reads: _AdminReads, docs: _Documents | None
+) -> dict[str, dict[str, str]]:
+    """Each of `scopes`' refusals, by method, as the set answers them: a method this
+    release does not serve for the class (`methods.SERVED`), a graph of an agent's scope
+    (`rules.agent_graph`), and a graph or clusters the deployment refuses now
+    (`rules.refusal`), the documents graph also for the part budget of the table its
+    reads `docs` place it in. A class that serves no graph or clusters reads no
+    deployment state."""
+    served = methods.SERVED[cls]
+    unserved: dict[str, str] = {
+        m: rules.unavailable(cls, m) for m in methods.METHODS if m not in served
+    }
+    indexed = [m for m in _INDEXED if m in served]
+    if not indexed:
+        return dict.fromkeys(scopes, unserved)
+    facts = await reads.facts(docs)
+    return {
+        scope: unserved
+        | {
+            m: text
+            for m in indexed
+            if (text := rules.agent_graph(scope, m) or rules.refusal(facts, m))
+        }
+        for scope in scopes
+    }
+
+
 def _redacted(cls: VectorClass, scopes: list[ScopeStatus]) -> list[ScopeStatus]:
     """The scopes as a viewer reads them (`rules.redact`): the sizes of the documents
     whole-namespace scope alone, and each agent scope as `agent#<n>`. The agent scopes
@@ -1143,7 +1169,8 @@ class _AdminReads:
     """What an admin's status reads beyond a viewer's: the memory budget, None when
     unread, and the deployment states that refuse a method and the org's parts and the
     part budget of a graph table, each read once when first asked for: an answer with no
-    documents scope and a change that asks for no graph or clusters read none."""
+    scope of a class that serves a graph or clusters, and a change that asks for no graph
+    or clusters, read none."""
 
     org: str
     namespace: str
@@ -1437,7 +1464,7 @@ def _budget_refusal(
         limit,
         switched_off=weight.limit == 0,
         need=dry.memory_bytes,
-        percent=100 * (dry.org_share or 0.0),
+        used=dry.org_share or 0.0,
         share=settings.vector_index_memory_org_share_max,
     )
     return ValidationError(text, reason=reason)

@@ -63,9 +63,9 @@ function scope(over: Partial<VectorScopeStatus> = {}): VectorScopeStatus {
   };
 }
 
-/** A status whose classes hold the scopes `held` names, each class's default the scan. */
+/** A status whose classes hold the scopes `scopes` names, each class's default the scan. */
 function answer(
-  held: Partial<Record<VectorClass, VectorScopeStatus[]>>,
+  scopes: Partial<Record<VectorClass, VectorScopeStatus[]>>,
   over: Partial<VectorSearchStatus> = {},
   copy: VectorClassStatus["vector_copy"] = null,
 ): VectorSearchStatus {
@@ -77,7 +77,7 @@ function answer(
       embedding_model: "text-embedding-3-small",
       embedding_dim: 1536,
       vector_copy: c === "documents" ? copy : null,
-      scopes: held[c] ?? [],
+      scopes: scopes[c] ?? [],
     })),
     can_change_defaults: false,
     org_budget: { memory_share: 0.42, parts_share: null },
@@ -131,8 +131,8 @@ const fetchMock = vi.fn(async (path: string, init: { body: string }) => {
   if (path !== "/v1/knowledge.vector_search_set") throw new Error(`unexpected call: ${path}`);
   const body = JSON.parse(init.body) as Record<string, unknown>;
   if (setAnswer) return setAnswer(body);
-  const held = statuses[0] as VectorSearchStatus;
-  return respond({ ...held, dry_run: dryRun(), changed: !body.dry_run });
+  const status = statuses[0] as VectorSearchStatus;
+  return respond({ ...status, dry_run: dryRun(), changed: !body.dry_run });
 });
 
 // What each call of `op` sent, without the name the dashboard signs every call with.
@@ -482,11 +482,13 @@ describe("NamespaceVectorSearchControl", () => {
     expect(confirm()).toHaveAttribute("aria-disabled", "true");
     expect(within(dialog()).getByRole("region", { name: "Dry run" })).toHaveAttribute("aria-busy", "true");
     await pick("Clusters (IVF)");
-    const held = answer({ documents: [scope()] });
-    pending[0](respond({ ...held, dry_run: dryRun(), changed: false }));
+    const unchanged = answer({ documents: [scope()] });
+    pending[0](respond({ ...unchanged, dry_run: dryRun(), changed: false }));
     await settle();
     expect(confirm()).toHaveTextContent("Calculating cost…");
-    pending[1](respond({ ...held, dry_run: dryRun({ method: "ivf", clusters: null, warnings: [] }), changed: false }));
+    pending[1](
+      respond({ ...unchanged, dry_run: dryRun({ method: "ivf", clusters: null, warnings: [] }), changed: false }),
+    );
     await settle();
     await settle();
     expect(confirm()).toHaveTextContent("Confirm");
@@ -497,15 +499,15 @@ describe("NamespaceVectorSearchControl", () => {
   // Fails when a refused dry run hides the server's words or its request id, leaves
   // Confirm usable, or is announced twice.
   it("shows a refused dry run in the server's words with its request id", async () => {
+    const refusal =
+      "This build needs 1.4 GiB of loaded memory, past the deployment's index memory budget (vector_index_memory_budget_bytes).";
     setAnswer = () =>
-      respond({ detail: { code: "INVALID_SCOPE", message: "The memory class cannot use IVF yet." } }, 422, {
-        "x-request-id": "req-123",
-      });
+      respond({ detail: { code: "VALIDATION_FAILED", message: refusal } }, 422, { "x-request-id": "req-123" });
     await show(answer({ memory: [scope()] }));
     await change(MEMORY);
-    await pick("Clusters (IVF)");
+    await pick("Graph index (HNSW)");
     const alert = within(dialog()).getByRole("alert");
-    expect(alert).toHaveTextContent("The memory class cannot use IVF yet.");
+    expect(alert).toHaveTextContent(refusal);
     expect(alert).toHaveTextContent("Request id: req-123");
     expect(live(dialog()).textContent).toBe("");
     expect(confirm()).toHaveAttribute("aria-disabled", "true");
@@ -528,18 +530,25 @@ describe("NamespaceVectorSearchControl", () => {
     expect(sets().filter((b) => b.dry_run === false)).toEqual([]);
   });
 
-  // Fails when a refused method can be picked, or its sentence is not shown.
-  it("lists a refused method as unavailable with the server's sentence", async () => {
-    const refusal = "The version of every ClickHouse replica could not be read.";
-    await show(answer({ documents: [scope({ refused: { hnsw: refusal } })] }));
-    await change(WHOLE);
-    const graph = within(dialog()).getByRole("radio", { name: "Graph index (HNSW)" });
-    expect(graph).toHaveAttribute("aria-disabled", "true");
-    expect(within(dialog()).getByText(refusal)).toBeInTheDocument();
-    fireEvent.click(graph);
-    await settle();
-    expect(sets()).toEqual([]);
-  });
+  // Fails when a refused method can be picked, weighed, or shown without its sentence: a
+  // deployment state that refuses a graph, and a method the class does not serve, which the
+  // status names on every scope of the class.
+  it.each([
+    ["documents", WHOLE, "hnsw", "Graph index (HNSW)", "The version of every ClickHouse replica could not be read."],
+    ["memory", MEMORY, "ivf", "Clusters (IVF)", "The memory class cannot use IVF yet."],
+  ] as const)(
+    "lists a method the server refuses on a %s row as unavailable with its sentence",
+    async (cls, button, method, label, refusal) => {
+      await show(answer({ [cls]: [scope({ refused: { [method]: refusal } })] }));
+      await change(button);
+      const radio = within(dialog()).getByRole("radio", { name: label });
+      expect(radio).toHaveAttribute("aria-disabled", "true");
+      expect(within(dialog()).getByText(refusal)).toBeInTheDocument();
+      fireEvent.click(radio);
+      await settle();
+      expect(sets()).toEqual([]);
+    },
+  );
 
   // Fails when a failed build cannot be started again, or the method held is a change.
   it("weighs a failed build at once, and Retry build sends the method it holds", async () => {

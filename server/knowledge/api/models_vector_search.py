@@ -416,7 +416,8 @@ class ScopeStatus(BaseModel):
     # The clusters of a scope configured or serving ivf.
     ivf: VectorIvfStatus | None = None
     # Method -> the sentence a set to it is refused with now, whatever the scope's
-    # size: a deployment state, or clusters over a graph still in place. Admin only.
+    # size: a method the class does not serve, a graph of an agent's scope, or a
+    # deployment state. Admin only.
     refused: dict[str, str] = Field(default_factory=dict)
     warnings: list[ScopeWarning] = Field(default_factory=list, max_length=16)
     # What the threshold watch last found of the scope, for an admin of the namespace. Null

@@ -394,15 +394,15 @@ export function NamespaceVectorSearchControl({
   if ("error" in read) return <StatusError error={read.error} retry={() => setReads((n) => n + 1)} />;
   const { status } = read;
 
-  const held = status.classes.filter((c) => c.scopes.length > 0);
+  const listed = status.classes.filter((c) => c.scopes.length > 0);
   return (
     <div className="min-w-0 space-y-3">
       {status.org_budget && <p className="m-0 text-xs text-text-muted">{budgetText(status.org_budget)}</p>}
       <ClassDefaults status={status} />
-      {held.length === 0 ? (
+      {listed.length === 0 ? (
         <ListState kind="empty" icon="database" title="This namespace holds no vectors yet." />
       ) : (
-        held.map((c) => (
+        listed.map((c) => (
           <ClassTable
             key={c.vector_class}
             cls={c}

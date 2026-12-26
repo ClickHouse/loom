@@ -21,7 +21,8 @@ failed one that does not name its recall; a set of a scope that follows a class 
 of `ivf` that moves from clusters its searches do not read; a dry run that prices a
 build no change starts, or another table's parts; a set that reads the budget again for
 its answer, or a failed write that leaves the cached state; a graph that follows the
-class default reported as coming; a status field left outside its one home; a scope
+class default reported as coming; a scope whose `refused` leaves out a method the set
+refuses on it; a status field left outside its one home; a scope
 listed for the memory chunk index, which no setting names; a reason without its
 sentence, or a sentence that names a method by its id; a status whose `serving`
 disagrees with what a search does; a graph that waits for its copy's clusters reported
@@ -54,6 +55,8 @@ from server.core.vectors.index.classes import (
     CLASS_INDEX_MIGRATION,
     CLASS_INDEXES,
     VECTOR_CLASSES,
+    Method,
+    VectorClass,
 )
 from server.knowledge.api.models_vector_search import (
     DryRun,
@@ -1520,6 +1523,16 @@ async def test_a_graph_past_the_orgs_share_names_its_setting(
     assert VECTOR_ORG_SHARE_SETTING in refused.message and "is 0.1)" in refused.message
 
 
+def test_the_org_share_refusal_rounds_a_half_up_as_the_dry_runs_figure_does() -> None:
+    """An org share on a half reads the percent the dry run's figure and warning read: a
+    format spec would round the refusal's half to even, a point below them."""
+    reason, text = rules.budget_refusal(
+        VECTOR_ORG_SHARE_SETTING, switched_off=False, need=GIB, used=1.125, share=0.1
+    )
+    assert reason == "org_share_exceeded"
+    assert "would use 113% of its share" in text and "is 0.1)" in text
+
+
 @pytest.mark.parametrize("method", ["hnsw", "ivf"])
 async def test_at_budget_zero_a_graph_or_clusters_are_switched_off(
     world: World, method: str
@@ -1547,6 +1560,46 @@ async def test_refused_holds_the_deployment_states_of_each_method(world: World) 
         "hnsw": rules.VERSION_UNREAD,
         "ivf": rules.BUDGET_UNREAD,
     }
+
+
+async def test_refused_names_on_every_scope_the_methods_a_set_of_it_refuses(
+    world: World,
+) -> None:
+    """Every scope of an admin's status refuses what a set of it is refused, in the set's
+    sentence: a method the class does not serve, a graph of an agent's scope, then a
+    deployment state of a graph or clusters it serves. Only documents and memory take
+    clusters, and no agent's conversations take a graph of their own; a viewer reads no
+    refusal."""
+    world.present = frozenset(VECTOR_CLASSES)
+    world.slots_of("conversations")[(NS, "method/conversations/agent:bot-1")] = "exact"
+    world.version = RuntimeError("down")
+    answer = await _status()
+
+    def unavailable(cls: VectorClass, *names: Method) -> dict[str, str]:
+        return {m: rules.unavailable(cls, m) for m in names}
+
+    assert _scope(answer).refused == {"hnsw": rules.VERSION_UNREAD}
+    for scope in ("private", "shared", "chunks"):
+        assert _scope(answer, "memory", scope).refused == {"hnsw": rules.VERSION_UNREAD}, scope
+    for cls in VECTOR_CLASSES[2:]:
+        assert _scope(answer, cls).refused == {
+            "hnsw": rules.VERSION_UNREAD,
+            **unavailable(cls, "ivf"),
+        }, cls
+    agent = _scope(answer, "conversations", "agent:bot-1")
+    assert agent.refused == {"hnsw": rules.AGENT_GRAPH, **unavailable("conversations", "ivf")}
+    for asked, scope, method, error, reason in [
+        ("code", "", "ivf", ValidationError, "method_unavailable"),
+        ("conversations", "agent:bot-1", "hnsw", ValidationError, "method_unavailable"),
+        ("conversations", "agent:bot-1", "ivf", ValidationError, "method_unavailable"),
+        ("memory", "private", "hnsw", PreconditionFailedError, "not_eligible"),
+    ]:
+        refused = await _refused(
+            world, error, reason, method=method, vector_class=asked, scope=scope
+        )
+        assert refused.message == _scope(answer, asked, scope).refused[method]
+    world.admin = False
+    assert not any(s.refused for c in (await _status()).classes for s in c.scopes)
 
 
 async def test_a_namespace_whose_chunks_expire_takes_hnsw(world: World) -> None:
@@ -1662,7 +1715,7 @@ async def test_a_set_reads_the_budget_and_the_deployment_once(
     """The answer of a set reuses the budget and the deployment states the set read, which
     no write changes, and a dry run, which answers its own class alone, reads no other
     class's presence. The deployment states are read only for a graph or clusters, or an
-    answer that holds the documents class's refusals."""
+    answer that holds the refusals of a class that serves one."""
     calls: list[str] = []
     weigh, present, version = (
         budget.weigh,
@@ -1689,7 +1742,7 @@ async def test_a_set_reads_the_budget_and_the_deployment_once(
     assert calls == ["weigh", "version", "present"]
     calls.clear()
     await _set("exact", vector_class="memory", scope="private", dry_run=True)
-    assert calls == ["weigh"]
+    assert calls == ["weigh", "version"]
     calls.clear()
     await _set("exact", vector_class="memory", scope="private")
     assert calls == ["weigh", "present", "version"]

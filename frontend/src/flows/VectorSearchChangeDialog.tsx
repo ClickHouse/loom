@@ -143,9 +143,9 @@ export function VectorSearchChangeDialog({
   const [said, setSaid] = useState("");
   // The method the scope holds: none while it follows a default no build reads, so a pick
   // of that default's own method is the change that builds it.
-  const held = followsUnbuilt(scope) ? null : scope.configured;
-  const again = scope.phase === "failed" && pick === held;
-  const differs = (pick === "default" ? scope.source !== "default" : pick !== held) || again;
+  const current = followsUnbuilt(scope) ? null : scope.configured;
+  const again = scope.phase === "failed" && pick === current;
+  const differs = (pick === "default" ? scope.source !== "default" : pick !== current) || again;
   const target = vectorSetTarget(cls.vector_class, scope.scope);
   const options = { vectorClass: cls.vector_class, scope: scope.scope };
 
@@ -226,7 +226,7 @@ export function VectorSearchChangeDialog({
               label: METHOD_LABEL[m],
               hint: DOES[m],
               // Refused now; the method the scope holds stays offered.
-              unavailable: m !== held ? refused[m] : undefined,
+              unavailable: m !== current ? refused[m] : undefined,
             })),
           ]}
         />

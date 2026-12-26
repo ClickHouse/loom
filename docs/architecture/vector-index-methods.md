@@ -284,8 +284,9 @@ id. Then its figures: `recall`, `rows`, `indexed_rows`, `dead_share`, `parts`,
 `built_at`, `verified_at`, and for clusters `clusters`, `generation`, `fresh_rows`,
 `recentre_due` and the `ivf` block (the cap on the clusters, probes, codes multiplier,
 strict recall, and the band of the coded copy). `refused` holds, for an admin, the
-sentence each method would be refused with now, and `warnings` the facts worth reading
-in one sentence each.
+sentence each method would be refused with now on that scope, a method the class does
+not serve and a graph of an agent's scope included, and `warnings` the facts worth
+reading in one sentence each.
 
 A viewer's status keeps, on every scope, the method, phase, source, reason, detail,
 progress, recall, fallback and warnings, and on documents' whole-namespace scope also
