@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any
 
-from loom.file_selection import _anchors, _complete, looks_named, repository_path
+from loom.file_selection import _complete, _ordered_anchors, looks_named, repository_path
 from loom.file_topics import Topic, match, topic
 from loom.pointers import implementation_path
 
@@ -55,13 +55,12 @@ class FileCatalog:
             if ("." + row.qualified.replace("::", ".")).endswith("." + name)
         ]
 
-    def _linked(self, query: str, anchors: set[str]) -> tuple[str, ...]:
+    def _linked(self, anchors: tuple[str, ...]) -> tuple[str, ...]:
         """Use a path for each distinct named endpoint, preserving mention order."""
         if not 2 <= len(anchors) <= 3:
             return ()
         owners: list[str] = []
-        text = query.replace("::", ".")
-        for name in sorted(anchors, key=lambda n: (text.find(n), n)):
+        for name in anchors:
             paths = {r.path for r in self._matches(name)}
             if len(paths) != 1:
                 return ()
@@ -76,8 +75,8 @@ class FileCatalog:
         if looks_named(query):
             paths = {d.path for d in self._matches(query.replace("::", "."))}
             return tuple(paths) if len(paths) == 1 else ()
-        if anchors := _anchors(query):
-            return self._linked(query, anchors)
+        if anchors := _ordered_anchors(query):
+            return self._linked(anchors)
         if query.isidentifier():
             matches = self._matches(query)
             if matches:

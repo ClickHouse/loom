@@ -355,3 +355,22 @@ def test_a_repeated_method_must_have_a_single_owner():
     other = _file("src/jobs.py", start, _symbol("_run_worker", "src.worker::Event::_run_worker"))
     assert not _catalog(other).shortlist(topic, expected_commit=_HEAD)
     assert not _catalog(item, _file("src/base.py", start)).shortlist(topic, expected_commit=_HEAD)
+
+
+def test_overlapping_names_keep_the_order_of_whole_identifiers():
+    parse = _file("pkg/parser.py", _symbol("read_frame_header", "pkg.parser::read_frame_header"))
+    read = _file("pkg/reader.py", _symbol("read_frame"))
+    cat = _catalog(parse, read)
+    check = cat.shortlist
+    assert check("Does read_frame_header call read_frame?", expected_commit=_HEAD) == (
+        "pkg/parser.py",
+        "pkg/reader.py",
+    )
+    assert check("Does read_frame call read_frame_header?", expected_commit=_HEAD) == (
+        "pkg/reader.py",
+        "pkg/parser.py",
+    )
+    assert check(
+        "Can pkg.parser::read_frame_header use read_frame twice, then read_frame?",
+        expected_commit=_HEAD,
+    ) == ("pkg/parser.py", "pkg/reader.py")
