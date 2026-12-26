@@ -722,7 +722,7 @@ async def _judge_counted(item: QueuedAnswer) -> None:
 
 
 # Traced: each judgment is paid model calls whose generations need a trace, made only
-# after capture consent `all` was checked for every namespace the answer read.
+# after capture consent `all` was checked for every scope whose text they carry.
 _q = LoopBoundQueue(name="answer-judge", maxsize=_MAX_QUEUE, handle=_judge_counted, traced=True)
 
 
