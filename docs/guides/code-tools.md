@@ -61,6 +61,44 @@ The application fixes the organization and code namespace. The model may send on
 and budgets, are rejected before a request. Authorization errors propagate without
 retrying a different scope. Memory tools still address the Agent's memory namespace.
 
+## Select implementation files in a Python host
+
+When the next step needs a file name, the host can check the index before it
+asks a model to choose. Pass a search question or a definition name and one
+code namespace. The SDK sends the query text to the server.
+
+```python
+choice = await bot.code.file_selection("RecordReader", namespace="code-repo")
+if choice.path is not None:
+    print(choice.path)
+elif choice.preview:
+    # Inspect the search warnings and evidence before deciding what to read.
+    print(choice.shortlist, choice.preview["results"])
+```
+
+For an identifier with a capital or underscore, or a qualified name, the
+host asks `code.symbol` for locations. A single unambiguous implementation
+definition matching the spelling and requested scope supplies `path`.
+Python stubs and TypeScript declaration files cannot supply an implementation
+path or a shortlist entry. Check the indexed revision before editing a checkout.
+Keep `definition` for the original reply and its trace.
+
+A miss or ambiguity costs a second request. It returns the same `code.search`
+preview as a question, which goes straight to search. The host keeps
+the complete `preview` for a model or a person, including any abstention,
+partial results, source locations and revision hints. The SDK requests
+neither model reranking nor text generation. The server may embed the query.
+
+For triage, `shortlist` suggests the definition path or a tuple of likely files.
+A search suggestion needs a fresh, low-risk preview, a common revision and
+both lexical and vector support for each proposed file. The leading source
+file can match a word by its file name, plural or prefix. A competing
+file or directory name can rule that out. Several names in the question
+can point to distinct owners in the index. An empty tuple leaves the
+choice open. A suggestion can omit relevant files, especially for a
+question that spans modules. Use the full evidence for a change or an
+explanation. Existing search calls keep their own behavior.
+
 ## Read bounded results
 
 The returned JSON contains `op`, `request_id`, `scope` and the server's `data`. Request IDs

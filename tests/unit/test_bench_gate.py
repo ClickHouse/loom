@@ -1,5 +1,6 @@
 """bench/_gate.py — the accuracy gate every judged bench reads: majority
-labels, per-item flip rate, run health and the withheld verdict, the paired
+labels, per-item flip rate, run health and the withheld verdict, the undecided
+cap after an abstaining judge's cascade, the paired
 clustered bootstrap over majority labels, the pass|fail|unresolved verdict,
 the few-cluster sign-flip confirmation, the score gate for fractional items,
 the judge TPR/FPR correction, the judged-set size under a judge's J, and the
@@ -22,6 +23,7 @@ from bench._gate import (
     ASK_MEASUREMENT_FIELDS,
     DEFAULT_BAND_PP,
     DEFAULT_FAILURE_LIMIT,
+    DEFAULT_UNDECIDED_LIMIT,
     FEW_CLUSTERS,
     SEARCH_MEASUREMENT_FIELDS,
     VERDICTS,
@@ -81,6 +83,87 @@ def test_majority_is_conservative_on_ties_and_outvotes_errors() -> None:
     assert majority_label(["correct", "wrong", "correct"]) == "CORRECT"
     assert majority_label([True, False, False]) == "WRONG"  # type: ignore[list-item]
     assert majority_label(["abstained", "correct"]) == "WRONG"
+
+
+def test_an_undecided_vote_wins_its_ties_and_outvotes_errors() -> None:
+    assert majority_label(["UNDECIDED", "UNDECIDED", "CORRECT"]) == "UNDECIDED"
+    assert majority_label(["CORRECT", "UNDECIDED"]) == "UNDECIDED"
+    assert majority_label(["CORRECT", "WRONG"]) == "WRONG"
+    assert majority_label(["ERROR", "UNDECIDED"]) == "UNDECIDED"
+    assert majority_label(["CORRECT", "WRONG", "UNDECIDED"]) == "UNDECIDED"
+    # A strict plurality wins, and a tie UNDECIDED is not in stays WRONG.
+    assert majority_label(["CORRECT", "CORRECT", "UNDECIDED"]) == "CORRECT"
+    assert majority_label(["CORRECT", "WRONG", "WRONG", "CORRECT", "UNDECIDED"]) == "WRONG"
+    assert majority_label(["ERROR", "ERROR"]) == "ERROR"
+    assert normalize_label("undecided") == "UNDECIDED"
+    # An answer that abstained is wrong; a judge that abstained is undecided.
+    assert normalize_label("ABSTAINED") == "WRONG"
+    assert is_unstable(["CORRECT", "UNDECIDED"]) and not is_unstable(["UNDECIDED", "ERROR"])
+    # The flip rate counts what `is_unstable` counts: an undecided repeat is a flip.
+    assert flip_rate([["CORRECT", "UNDECIDED", "CORRECT"], ["UNDECIDED", "UNDECIDED"]]) == 0.5
+    assert flip_rate([["UNDECIDED", "ERROR"]]) is None
+
+
+def _with_undecided(n: int, undecided: int) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+    """Two arms of `n` items, every label CORRECT but `undecided` of arm B's, UNDECIDED."""
+    a = {f"q{i:03d}": ["CORRECT"] * 3 for i in range(n)}
+    return a, {
+        **a,
+        **{f"q{i:03d}": ["UNDECIDED", "UNDECIDED", "CORRECT"] for i in range(undecided)},
+    }
+
+
+def test_an_arm_past_the_undecided_cap_is_withheld() -> None:
+    a, b = _with_undecided(100, 12)
+    result = paired_gate(a, b, judge=None)
+    assert isinstance(result, WithheldResult)
+    assert result.reason == "an arm's undecided share after the cascade exceeds the undecided cap"
+    assert (result.health_b.undecided, result.health_b.broken) == (12, 0)
+    assert result.health_b.reasons == {"undecided": 12}
+    record = result.as_dict()
+    assert (record["undecided_limit"], record["health_b"]["undecided_share"]) == (0.1, 0.12)
+    lines = result.lines()
+    assert lines[0].endswith(f"undecided_limit={DEFAULT_UNDECIDED_LIMIT}")
+    assert "undecided=12 (0.1200)" in lines[2]
+
+
+def test_undecided_items_under_the_cap_are_neither_broken_nor_paired() -> None:
+    a, b = _with_undecided(100, 8)
+    result = paired_gate(a, b, judge=None, failure_limit=0.0)
+    assert isinstance(result, GateResult)
+    assert (result.n, result.excluded) == (92, 8)
+    assert (result.health_b.undecided, result.health_b.broken, result.health_b.unfinished) == (
+        8,
+        0,
+        0,
+    )
+    assert not any(k in result.keys for k in b if b[k][0] == "UNDECIDED")
+    assert "undecided=8 (0.0800)" in "\n".join(result.lines())
+    assert result.as_dict()["undecided_limit"] == DEFAULT_UNDECIDED_LIMIT
+    assert result.lines()[0].endswith(f"undecided_limit={DEFAULT_UNDECIDED_LIMIT}")
+    # An arm with no undecided item carries no undecided field or text, and a pair with
+    # none carries no cap.
+    assert "undecided" not in result.as_dict()["health_a"]
+    assert "undecided" not in result.lines()[1]
+    plain = paired_gate(a, a, judge=None)
+    assert "undecided_limit" not in plain.as_dict()
+    assert "undecided" not in "\n".join(plain.lines())
+
+
+def test_the_undecided_cap_is_a_gate_flag() -> None:
+    p = argparse.ArgumentParser()
+    add_gate_arguments(p)
+    a, b = _with_undecided(100, 12)
+    assert gate_from_args(p.parse_args([]), a, b, judge=None).verdict == "withheld"
+    loose = p.parse_args(["--gate-undecided-limit", "0.2"])
+    assert loose.gate_undecided_limit == 0.2
+    published = gate_from_args(loose, a, b, judge=None)
+    # The record names the wider cap that let the arm through.
+    assert isinstance(published, GateResult) and published.as_dict()["undecided_limit"] == 0.2
+    score = paired_score_gate({"q": [1.0]}, {"q": [1.0]}, judge=None, undecided_limit=0.0)
+    assert isinstance(score, ScoreGateResult)
+    with pytest.raises(ValueError, match="undecided_limit"):
+        paired_gate(a, b, judge=None, undecided_limit=1.5)
 
 
 def test_missing_result_withholds_without_headline() -> None:
@@ -162,7 +245,10 @@ def test_every_verdict_a_gate_gives_is_in_the_vocabulary() -> None:
     }
     assert given == {"pass", "fail", "unresolved"}
     health = RunHealth(expected=0, unfinished=0, broken=0, reasons={})
-    assert WithheldResult(0, health, health, 0.05, "no items").verdict in VERDICTS
+    assert (
+        WithheldResult(0, health, health, 0.05, DEFAULT_UNDECIDED_LIMIT, "no items").verdict
+        in VERDICTS
+    )
 
 
 def test_the_worst_of_several_verdicts_follows_the_verdict_order() -> None:
@@ -1025,7 +1111,9 @@ def test_verdict_for_gives_only_verdict_members() -> None:
 
 def test_withheld_result_keeps_its_record() -> None:
     health = RunHealth(expected=4, unfinished=1, broken=0, reasons={})
-    result = WithheldResult(1, health, health, 0.05, "an arm has unfinished items")
+    result = WithheldResult(
+        1, health, health, 0.05, DEFAULT_UNDECIDED_LIMIT, "an arm has unfinished items"
+    )
     assert result.verdict == "withheld"
     one = {"expected": 4, "unfinished": 1, "broken": 0, "reasons": {}, "broken_share": 0.0}
     assert result.as_dict() == {

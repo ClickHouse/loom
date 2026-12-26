@@ -51,10 +51,22 @@ run as the guide prints it (`../transcript_files.py`).
   of those examples shows: text after the header, a `STYLE` and a `NOTE` block, a cue
   identifier, cue settings, a voice span with a class, one without its end tag, inline
   tags, an entity, a timestamp tag, a cue of two lines and two cues that overlap.
+- `meet.json`: a transcript as the Meet REST API serves it, after its reference
+  (https://developers.google.com/workspace/meet/api/reference/rest/v2/conferenceRecords.transcripts),
+  in the object the guide's Meet recipe reads: the transcript (`transcripts.get`), the
+  conference's `participants` (`participants.list`) and the transcript's
+  `transcriptEntries` (`transcripts.entries.list`). A participant of each kind the
+  reference names speaks: a signed-in user, an anonymous one and a phone user, whose name
+  is a partly hidden number. The times carry 0, 3, 6 and 9 decimals, as the API's JSON
+  times may, and one entry starts before the one above it ends. The words, names, ids
+  and the number are written for the file.
 
-Google documents no `.vtt` file for Meet: a Meet transcript is a Google Docs file, which
-the Drive source reads, or the entries of the Meet REST API, and the tests hold no copy of
-one under a licence they can use.
+Google documents no `.vtt` file for Meet. A Meet transcript is a Google Docs file, which
+the Drive source reads. The Meet REST API also serves its entries; `meet.json` holds them
+with the transcript and its participants, as the guide's Meet recipe reads them.
+The tests hold no real Meet transcript as Meet or Drive writes it under a licence they
+can use: the real ones published under such a licence are text copied out of the Google
+Docs file, which an upload reads as a document with no turns.
 
 ## The meeting exports
 

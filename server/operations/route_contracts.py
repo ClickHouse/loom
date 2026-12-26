@@ -9,6 +9,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from server.assistant.api.models_chat import (
+    CHAT_EVENTS,
+    ChatCompletionAnswer,
+    ChatCompletionsRequest,
+)
 from server.auth.route_models import OAuthErrorBody, TokenExchangeAnswer, WhoamiAnswer
 
 if TYPE_CHECKING:
@@ -31,6 +36,15 @@ ROUTE_CONTRACTS: tuple[RouteContract, ...] = (
     RouteContract("/v1/whoami", 1, response=WhoamiAnswer),
     # The token-exchange grant's answer, and the error body every grant answers.
     RouteContract("/oauth/token", 1, response=TokenExchangeAnswer, error=OAuthErrorBody),
+    # The assistant's chat answer, whole or streamed. Its refusals answer the shared error
+    # envelope, whose outcome rows `tests/unit/snapshots/assistant_contract.json` pins.
+    RouteContract(
+        "/v1/assistant/chat/completions",
+        1,
+        request=ChatCompletionsRequest,
+        response=ChatCompletionAnswer,
+        events=CHAT_EVENTS,
+    ),
 )
 
 

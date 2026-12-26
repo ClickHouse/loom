@@ -93,6 +93,7 @@ async def _verify(
     spans: list[CodeReadRange],
     indexed_extents: dict[str, tuple[int, str | None]],
     budget: Budget | None,
+    reader: read.PreviewReader | None,
 ) -> bool:
     seconds = _MAX_SECONDS
     if budget is not None:
@@ -110,6 +111,7 @@ async def _verify(
                     spans,
                     max_source_bytes=_MAX_BYTES,
                     indexed_extents=indexed_extents,
+                    preview_reader=reader,
                 )
         return True
     except Exception as exc:
@@ -179,7 +181,7 @@ async def serve_preview(
     extents = {
         u.path: (u.end_line, res.preview_revisions.get((u.unit_id, u.pointer))) for u in res.units
     }
-    if not await _verify(repo, org, ns, spans, extents, res.budget):
+    if not await _verify(repo, org, ns, spans, extents, res.budget, res.preview_reader):
         return
     # Give each file one line before spending any remaining tokens on its neighbours.
     windows = [_lines(span) for span in spans]
