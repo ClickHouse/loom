@@ -2441,12 +2441,15 @@ class KnowledgeListInput(ReplyChars, PerItemInput, AudienceInput):
     delimiter: Literal["/"] | None = None
     # The output fields the caller reads (a whitelist
     # resolved against the row model, as memory.list's is); unset,
-    # every field. `namespace` and `source_uri` always ride, and so do the
-    # `source_link`, `source_modified_at`, `anchor_warnings` and `properties` a document
-    # has and its living-document fields (`text_owner`, `marks`, `tracks_code_in`,
-    # `steward`, `responsible`) unless null or an empty list, and a held document's
-    # `on_hold` and `hold_ids`. The Documents page names the eleven fields its rows render
-    # and drops the 24 kB of content_preview.
+    # every field. `namespace`, `source_uri` and `source_class` always ride, and so does
+    # each of these a document holds a value of: `topic`, `source_link`,
+    # `source_modified_at`, `anchor_warnings`, `decision_warnings`, `properties`, the
+    # living-document fields (`text_owner`, `marks`, `tracks_code_in`, `steward`,
+    # `responsible`), the hidden-text fields (`hidden_checked`, `holds_hidden_text`,
+    # `hidden_new_since_review`, `hidden_reviewed_by`), `replaced_by`, the protection
+    # fields (`protected`, `protected_by`, `protected_at`, `protected_prefix`) and
+    # `open_drafts`, and a held document's `on_hold` and `hold_ids`. The Documents page
+    # names the eleven fields its rows render and drops the 24 kB of content_preview.
     fields: list[str] | None = Field(default=None, fail_fast=True)
     # Only documents with an open draft (writers of their namespace only); `drafts` then
     # lists every author's drafts of the last 30 days.
