@@ -24,6 +24,13 @@ Two more gates stand at the end: no read of a team tells of a person's private n
 it, and no agent's call changes a memory a person pinned or verified. The second names
 every op the protection rule judges in one of two tables: `_CHANGES`, a call that changes
 a memory, or `_NO_CHANGE`, why the op changes nothing that only a person may change.
+
+The vector class graph tables (`loom.<class>_hnsw`) hold the copies of every namespace's
+and every agent's rows. That a read through them of one namespace, or of one agent's
+conversation, gets no row of another is checked in
+tests/integration/test_class_index_methods.py (`test_class_index_namespace`,
+`test_class_index_agent`): a graph serves only once its build is `ready`, so those cases
+run the build's turns and the read sites' own statements in the test's process.
 """
 
 from __future__ import annotations
