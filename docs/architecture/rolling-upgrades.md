@@ -20831,11 +20831,12 @@ in ClickHouse as before.
      deletes it, after which the original-blob GC deletes what nothing names once the
      namespace has no active hold. A worker of either build whose job a purge of N deleted
      reads no row at its next read or save and stops, as both do for a job an erasure
-     deleted. A worker of N then deletes the chunk version it saved and sent no document
-     row for; one of N-1 deletes none, the purge's residue read counts the chunk rows
-     stored at that read, the record stays `removed`, and the next pass deletes them.
-     Under the ClickHouse authority both builds delete those jobs. A rollback needs no
-     step of its own. `tests/integration/test_document_purge_pg.py`,
+     deleted. A worker of N then deletes the chunk version it saved as its own clock stamp
+     and sent no document row for (a version numbered one past the row the run read is
+     left as it is stored); one of N-1 deletes none, the purge's residue read counts the
+     chunk rows stored at that read, the record stays `removed`, and the next pass deletes
+     them. Under the ClickHouse authority both builds delete those jobs. A rollback needs
+     no step of its own. `tests/integration/test_document_purge_pg.py`,
      `tests/integration/test_document_purge.py` and `tests/unit/test_knowledge_ingest.py`
      check N's side; the mixed-version gate runs no purge by N-1.
 

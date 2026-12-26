@@ -2226,6 +2226,20 @@ def _deleted_after_its_chunks(w: World, job_id: str) -> list[int]:
     return versions
 
 
+def _deleted_before_its_save(w: World, monkeypatch: pytest.MonkeyPatch, job_id: str) -> None:
+    """The job's row is deleted once its run has cut its chunk rows, just before the run
+    saves their version on the job at the publish stage."""
+    chunk_rows = ingest_run._chunk_rows
+
+    def delete_job(job: dict[str, Any], *a: Any, **k: Any) -> Any:
+        if job["ingestion_id"] == job_id:
+            w.held.pop(job_id, None)
+            w.jobs[:] = [j for j in w.jobs if j["ingestion_id"] != job_id]
+        return chunk_rows(job, *a, **k)
+
+    monkeypatch.setattr(ingest_run, "_chunk_rows", delete_job)
+
+
 def test_a_job_erased_after_its_chunks_writes_no_document_row(
     world: World, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -2242,25 +2256,95 @@ def test_a_job_erased_after_its_chunks_writes_no_document_row(
     assert logged == [("INFO", _DELETED.format(job_id))]
 
 
+def test_a_run_whose_job_row_is_gone_leaves_a_version_numbered_one_past_the_row_it_read(
+    world: World, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The source's latest row carries a version ahead of this host's clock, so the run
+    numbers its chunk version one past it, a number another writer that read the same
+    row takes too: the run notes no version, and once its job's row is gone it deletes
+    nothing and leaves the chunks as stored. A version that is the run's own clock stamp
+    is deleted (`test_a_job_erased_after_its_chunks_writes_no_document_row`)."""
+    _run(world, _ingest(world, _upload(world)))
+    ahead = time.time_ns() + 10**12  # written by a host 1000 s ahead
+    world.documents[-1] = {**world.documents[-1], "version": ahead}
+    job_id = _ingest(world, _upload(world))
+    versions = _deleted_after_its_chunks(world, job_id)
+    forgotten = list(world.forgotten)
+    logged = _run_logged(world, caplog, job_id)
+    assert versions == [ahead + 1] and world.job(job_id) is None
+    assert world.deleted == [] and world.forgotten == forgotten and world.retired == []
+    assert [c for c in world.chunks if c["doc_version"] == ahead + 1]
+    assert logged == [("INFO", _DELETED.format(job_id))]
+
+
 def test_a_job_gone_after_the_document_row_was_sent_deletes_nothing(
     world: World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Once the run has sent its document row the version is no longer the run's to
-    delete: a job found gone after that leaves its chunks to the row."""
+    delete: a published version keeps its chunks when the save after the row finds the
+    job gone."""
     job_id = _ingest(world, _upload(world))
+    insert_one = ingest_run.documents_repo.insert_one
 
-    async def refused_as_the_job_goes(row: dict[str, Any], **_: Any) -> None:
+    async def landed_as_the_job_goes(row: dict[str, Any], **kw: Any) -> None:
+        await insert_one(row, **kw)
         world.jobs[:] = [j for j in world.jobs if j["ingestion_id"] != job_id]
-        raise ValueError("defect")
 
-    monkeypatch.setattr(ingest_run.documents_repo, "insert_one", refused_as_the_job_goes)
+    monkeypatch.setattr(ingest_run.documents_repo, "insert_one", landed_as_the_job_goes)
     logged = _run_logged(world, caplog, job_id)
-    assert world.deleted == [] and world.forgotten == [] and world.chunks
-    assert world.documents == []
-    assert logged == [
-        ("ERROR", f"knowledge_ingest: job {job_id} failed"),
-        ("INFO", _DELETED.format(job_id)),
-    ]
+    [doc] = world.documents
+    assert world.deleted == [] and doc["version"] not in world.dead
+    assert world.chunks and {c["doc_version"] for c in world.chunks} == {doc["version"]}
+    assert logged == [("INFO", _DELETED.format(job_id))]
+
+
+def test_a_job_gone_before_its_chunk_version_is_saved_notes_and_deletes_nothing(
+    world: World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A run notes its chunk version once the save that records it has answered: a job
+    whose row is gone at that save holds no note, inserts no chunk and deletes nothing."""
+    job_id = _ingest(world, _upload(world))
+    _deleted_before_its_save(world, monkeypatch, job_id)
+    logged = _run_logged(world, caplog, job_id)
+    assert world.deleted == [] and world.forgotten == [] and world.chunks == []
+    assert world.documents == [] and world.job(job_id) is None
+    assert logged == [("INFO", _DELETED.format(job_id))]
+
+
+@pytest.mark.parametrize("row", ["there", "gone"])
+def test_a_run_with_no_token_that_lost_its_lease_reads_its_job_once(
+    world: World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, row: str
+) -> None:
+    """Under the ClickHouse authority a run holds no token: one that lost its lease reads
+    its job once, with sequential consistency. With the row there it deletes nothing and
+    logs the lost lease; with no row it deletes the chunk version it saved and logs that
+    the job was deleted."""
+    from server.core import ch
+
+    job_id = _ingest(world, _upload(world))
+    get_ingestion = ingestions.get_ingestion
+    reads: list[bool] = []
+
+    async def read(*a: Any, **k: Any) -> Any:
+        reads.append(ch.sequential_reads_active())
+        return await get_ingestion(*a, **k)
+
+    def claimed() -> None:  # the run's last check of its lease follows, and finds it lost
+        reads.clear()
+        if row == "gone":
+            world.jobs[:] = [j for j in world.jobs if j["ingestion_id"] != job_id]
+
+    monkeypatch.setattr(ingestions, "get_ingestion", read)
+    world.lose_lease_in_claim, world.in_claim = True, claimed
+    logged = _run_logged(world, caplog, job_id)
+    assert reads == [True] and world.documents == [] and world.retired == []
+    if row == "gone":
+        [(uri, version)] = world.deleted
+        assert uri == "repo://retention.sql" and (uri, 0, version) in world.forgotten
+        assert world.chunks == [] and logged == [("INFO", _DELETED.format(job_id))]
+    else:
+        assert world.deleted == [] and world.forgotten == [] and world.chunks
+        assert logged == [("WARNING", _LEASE_LOST.format(job_id))]
 
 
 def test_a_cancel_during_the_delete_leaves_it_to_finish(
@@ -3597,17 +3681,55 @@ def test_a_lease_another_run_took_deletes_nothing(
     assert len(logged) == (2 if read == "refused" else 1)
 
 
+def test_under_postgres_a_lost_lease_whose_job_is_still_the_runs_deletes_nothing(
+    world: World, on_pg: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A run that lost its lease and reads its job under its own token deletes nothing:
+    the job's row is there, and its next run retires the version."""
+    world.lose_lease_in_claim = True
+    job_id = _ingest(world, _upload(world))
+    logged = _run_logged(world, caplog, job_id)
+    assert world.held[job_id]["token"] == 1  # the take's: no other run took the job
+    assert world.deleted == [] and world.forgotten == [] and world.chunks
+    assert world.retired == [] and world.documents == []
+    assert logged == [("WARNING", _LEASE_LOST.format(job_id))]
+
+
+def test_a_run_holds_no_note_of_the_job_its_task_ran_before(
+    world: World, on_pg: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One task runs two jobs in turn, as a worker pass does. The first loses its lease to
+    another run after its chunk insert and ends with its chunk version noted; the second
+    finds its row gone before it saves a version. The second run holds no note of the
+    first's version and deletes nothing."""
+    first = _ingest(world, _upload(world))
+    second = _ingest(world, _upload(world), source_uri="repo://other.sql")
+
+    def taken() -> None:
+        world.held[first]["token"] += 1
+
+    _lease_lost_at_the_datasets(monkeypatch, taken)
+    _deleted_before_its_save(world, monkeypatch, second)
+
+    async def one_after_the_other() -> list[str | None]:
+        return [await ingest_run.take_and_run(world.job(job)) for job in (first, second)]  # type: ignore[arg-type]
+
+    assert asyncio.run(one_after_the_other()) == [None, None]
+    assert world.job(second) is None and world.deleted == []
+    assert {c["source_uri"] for c in world.chunks} == {"repo://retention.sql"}
+
+
 @pytest.mark.parametrize("failing", ["chunks", "datasets"])
 def test_a_delete_that_fails_is_logged_and_the_other_still_runs(
     world: World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, failing: str
 ) -> None:
     """A run whose job row is gone ends the same way when a delete of its chunk version
-    fails: the failure is a warning that names the job, the other delete still runs, and
-    nothing is raised."""
+    fails: the failure is a warning that names the job, its org and namespace and the
+    version, and not the address; the other delete still runs, and nothing is raised."""
     from server.knowledge.store import chunks as chunks_repo
 
     job_id = _ingest(world, _upload(world))
-    _deleted_after_its_chunks(world, job_id)
+    versions = _deleted_after_its_chunks(world, job_id)
 
     async def refused(*_a: Any, **_k: Any) -> None:
         raise BackendUnavailableError("ClickHouse is down", operation="delete")
@@ -3619,6 +3741,8 @@ def test_a_delete_that_fails_is_logged_and_the_other_still_runs(
     logged = _run_logged(world, caplog, job_id)
     [(level, text), last] = logged
     assert level == "WARNING" and job_id in text and "BackendUnavailableError" in text
+    assert f"job {job_id} of o/ns: " in text and f"version {versions[0]} " in text
+    assert "retention.sql" not in text
     assert last == ("INFO", _DELETED.format(job_id))
     if failing == "chunks":
         assert world.deleted == [] and len(world.forgotten) == 1
