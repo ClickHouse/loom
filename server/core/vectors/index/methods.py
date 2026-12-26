@@ -514,7 +514,7 @@ async def plan(
     )
     stored = values.get((ns, slot("method", cls, scope)), "")
     built = stored
-    if not stored and cls == spec.scope_class and scope in spec.scopes:
+    if not stored and spec.builds_scope(cls, scope):
         built = values.get((ns, slot("method", cls)), "")
     value = vi.DEFAULT if clear else method
     return Switch(
@@ -541,7 +541,7 @@ def _graph_in_place(
     a namespace-wide scope's bare slots, or a build unit's of a spec with scopes
     (`IndexSpec.scopes`: its own `method` row, else the namespace's, and its own `build`
     row). No other scope serves a graph."""
-    if cls == spec.scope_class and scope in spec.scopes:
+    if spec.builds_scope(cls, scope):
         method = values.get((ns, slot("method", cls, scope))) or values.get((ns, vi.METHOD))
         return vi.graph_in_place(method, values.get((ns, slot("build", cls, scope))))
     if slot("method", cls, scope) != vi.METHOD:
@@ -593,7 +593,7 @@ async def _write(org: str, ns: str, change: Switch, *, spec: vi.IndexSpec, actor
                 spec, org, ns, vi.QUEUED, detail=detail, keep=keep, stamp=stamp, actor=actor
             )
         else:
-            if change.value == vi.HNSW and cls == spec.scope_class and scope in spec.scopes:
+            if change.value == vi.HNSW and spec.builds_scope(cls, scope):
                 reset = json.dumps({"reason": vi.RESET_SET})
                 await state.write_slot(
                     spec, org, ns, slot("reset", cls, scope), "", detail=reset, actor=actor

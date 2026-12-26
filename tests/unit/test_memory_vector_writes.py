@@ -12,7 +12,7 @@ an index insert that follows a state older than the wait for the publication's
 locks, a key row written while a process below the key leg's migration is live, or of
 a key vector of another width, a write that leaves out the graph a process that
 builds namespaces whole serves while one is live, and a read of that process's fleet
-gate for a batch of no org with a memory graph.
+gate for a batch of no org with a memory graph, or more than once for a batch.
 """
 
 from __future__ import annotations
@@ -227,8 +227,9 @@ async def test_a_batch_with_no_memory_graph_reads_no_whole_build_gate(
     install: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The gate of a build that fills namespaces whole is read only for an org with a
-    scope whose method is `hnsw`: a write of an org with no memory graph, or whose state
-    cannot be read, reads no heartbeat."""
+    scope whose method is `hnsw`, and once for a batch however many orgs it spans: a
+    write of an org with no memory graph, or whose state cannot be read, reads no
+    heartbeat."""
     asked: list[Any] = []
 
     async def whole_builds_live(spec: Any) -> bool:
@@ -247,6 +248,11 @@ async def test_a_batch_with_no_memory_graph_reads_no_whole_build_gate(
     assert asked == []
     assert await write(_state()) == ["loom.memory_vectors", "loom.memory_embeddings"]
     assert asked and set(asked) == {MEMORY_INDEX}
+    # A batch of several orgs with a memory graph reads the gate once.
+    asked.clear()
+    targets = await repo.read_targets([_row(org=org) for org in ("o", "p", "q")])
+    assert sorted(targets.orgs) == ["o", "p", "q"]
+    assert asked == [MEMORY_INDEX]
 
 
 def _keyed(key: str = "k", width: int = WIDTH) -> dict[str, Any]:

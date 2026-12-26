@@ -120,6 +120,10 @@ class IndexSpec:
         """The actor of the rows the build writes."""
         return "process:" + self.worker.replace("_", "-")
 
+    def builds_scope(self, cls: str, scope: str) -> bool:
+        """Whether a scope of a class is a build unit of its own (`scopes`)."""
+        return cls == self.scope_class and scope in self.scopes
+
 
 METHOD: Final = "method"
 RESET: Final = "reset"

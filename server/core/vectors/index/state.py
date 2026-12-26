@@ -194,7 +194,7 @@ def _write_slot_sql(t: str, slot: str) -> str:
     return write_layered_sql(t, writable_slot(slot))
 
 
-def _slot_is(slots: Sequence[str]) -> str:
+def slot_is(slots: Sequence[str]) -> str:
     """A statement's test of a row's slot against `slots`, names from code."""
     if len(slots) == 1:
         return f"slot = '{slots[0]}'"
@@ -220,7 +220,7 @@ def fill_wait_sql(table: str, *, slot: str | Sequence[str], limit_s: int) -> str
         f"SELECT max(multiIf(NOT JSONHas(detail, '{FILL_STARTED_AT}'), 0, "
         f"started IS NULL, {limit_ms}, least({limit_ms}, greatest(0, {limit_ms} - "
         "dateDiff('millisecond', assumeNotNull(started), now64(3, 'UTC')))))) AS wait_ms "
-        f"FROM {table} FINAL WHERE org = {{org:String}}<of> AND {_slot_is(slots)}"
+        f"FROM {table} FINAL WHERE org = {{org:String}}<of> AND {slot_is(slots)}"
     )
 
 
@@ -408,7 +408,7 @@ def sql(spec: IndexSpec) -> StateSql:
     fill_wait = fill_wait_sql(t, slot=unit_slots(spec, BUILD), limit_s=FILL_TIME_LIMIT_SECONDS)
     build_state = build_state_sql(spec)
     # A namespace whose own `method` row or a scope's names `hnsw`, once.
-    distinct, method_rows = "DISTINCT " if spec.scopes else "", _slot_is(unit_slots(spec, METHOD))
+    distinct, method_rows = "DISTINCT " if spec.scopes else "", slot_is(unit_slots(spec, METHOD))
     newest = (
         f"FROM (SELECT max(written_at) AS newest FROM {t} FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} AND slot = '<slot>')"
@@ -1120,29 +1120,36 @@ async def indexed_namespaces(spec: IndexSpec, org: str) -> frozenset[str]:
     return frozenset() if state is None else state.indexed
 
 
-async def index_targets(spec: IndexSpec, org: str) -> dict[tuple[str, str], tuple[str, int]]:
-    """The model and width each build unit of `org`, (namespace, scope), takes index rows
-    of, from its build row, and while a process that builds the namespaces whole is live
-    (`whole_builds_live`) from the namespace-wide one where it has none (`_State.targets`,
-    `_State.whole_targets`), worked out once for the read the cache keeps. None when the
-    state is unreadable or no unit's method is `hnsw`, with no read of the fleet, and when
-    the index is turned off for the deployment, with no statement at all."""
+class IndexTargets(NamedTuple):
+    """The model and width each build unit of an org, (namespace, scope), takes index rows
+    of: `own` by its own `build` row (`_State.targets`), and `whole` also by the
+    namespace-wide one where it has none (`_State.whole_targets`), for a write while a
+    process that builds namespaces whole is live (`whole_builds_live`)."""
+
+    own: dict[tuple[str, str], tuple[str, int]]
+    whole: dict[tuple[str, str], tuple[str, int]]
+
+
+async def index_targets(spec: IndexSpec, org: str) -> IndexTargets | None:
+    """The index targets of `org`'s build units, worked out once for the read the cache
+    keeps. None when the state is unreadable or no unit's method is `hnsw`, and when the
+    index is turned off for the deployment, with no statement at all."""
     if switched_off():
-        return {}
+        return None
     state = await _state(spec, org)
     if state is None or not state.indexed:
-        return {}
-    return state.whole_targets if await whole_builds_live(spec) else state.targets
+        return None
+    return IndexTargets(state.targets, state.whole_targets)
 
 
 async def whole_builds_live(spec: IndexSpec) -> bool:
     """Whether a process that builds the spec's namespaces whole, one below
     `IndexSpec.scopes_migration`, is live, as the cached read of the fleet found it
-    (`instances.fleet_state_cached`); False for a fleet that cannot be read. Its graph
-    then takes a write's rows (`index_targets`) and counts in the budget
-    (`budget_states`, `graph_bytes_held`). An unread fleet answers False as the key leg's
-    gate does: a stale namespace-wide `build` row would otherwise count once that process
-    is gone. False, with no read, for a spec whose scopes always built apart."""
+    (`instances.fleet_state_cached`). Its graph then takes a write's rows
+    (`IndexTargets.whole`) and counts in the budget (`budget_states`,
+    `graph_bytes_held`). A fleet that cannot be read answers False, as the key leg's gate
+    does: a stale namespace-wide `build` row would otherwise count once that process is
+    gone. False, with no read, for a spec whose scopes always built apart."""
     if not spec.scopes_migration:
         return False
     return await instances.fleet_state_cached(spec.scopes_migration) is False

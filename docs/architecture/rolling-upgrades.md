@@ -22127,7 +22127,9 @@ in ClickHouse as before.
      lists the memory scopes `private`, `shared` and `chunks`, which an N-1 client reads
      as any list of scopes. A rollback writes a `reset` over every memory namespace once
      N-1 serves alone, so N-1 builds each graph again whole and its searches scan until
-     then; N-1 builds a graph by the namespace-wide `method` row alone, so it scans a
+     then; it skips a namespace whose newest `reset` is an erasure's with its drop to
+     come, as `state.write_reset` keeps that row, and the erasure's own reset rebuilds
+     it. N-1 builds a graph by the namespace-wide `method` row alone, so it scans a
      scope whose own row alone names `hnsw`, and N reads those rows again after a roll
      forward
      ([rollback](../operations/upgrades.md#rollback)).

@@ -3480,7 +3480,10 @@ scope's own row, write a `reset` over every memory namespace once only the previ
 That build then builds each graph again from an empty partition, and its searches scan
 until it is ready: this build built and dropped the partitions per scope, which the
 namespace-wide `build` row vouches for none of
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 906):
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 906). The statement skips
+a namespace whose newest `reset` is an erasure's with its partition drop to come: a reset
+written over it would let a build begin before the drop and hide the drop from the
+erasure. That erasure's own reset gives the namespace the same rebuild.
 
 ```sql
 INSERT INTO loom.memory_vector_state (org, namespace, slot, value, detail, actor, written_at)
@@ -3488,6 +3491,8 @@ SELECT org, namespace, 'reset', '', '{}', 'operator',
        greatest(now64(3), max(written_at) + toIntervalMillisecond(1))
 FROM loom.memory_vector_state FINAL
 GROUP BY org, namespace
+HAVING NOT anyIf(JSONExtractString(detail, 'reason') = 'erasure'
+                 AND JSONExtractString(detail, 'drop') = 'pending', slot = 'reset')
 ```
 
 The previous build builds a graph by the namespace-wide `method` row alone, so it scans

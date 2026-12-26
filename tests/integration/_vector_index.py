@@ -6,8 +6,9 @@ Postgres authority); and the build's turns for that one namespace, run in the te
 process against the test's stores. Each is called inside `tests.integration._in_process`,
 which connects the client and closes the Postgres pool. `build_until_ready` runs the
 build's turns until the index is `ready`, `build_until` until the state is as a test
-needs it; a memory graph is built per scope, so its calls name the scope. `audit_due` makes the ready index's hourly audit due at its next turn, and
-`restarted` makes its graphs read as every replica reads them after a restart.
+needs it; a memory graph is built per scope, so its calls name the scope. `audit_due`
+makes the ready index's hourly audit due at its next turn, and `restarted` makes its
+graphs read as every replica reads them after a restart.
 `ivf_until_ready` runs the `ivf` build's turns for a namespace until it is `ready`: as one
 cluster below the scan threshold, past it once its clusters pass their recall check.
 `ivf_turn` runs one more, and `fills_aged` makes the build's last fill batch two hours

@@ -992,10 +992,6 @@ def test_only_the_memory_index_reads_the_build_targets() -> None:
     for prop in ("targets", "whole_targets"):
         body = text.split(f"    def {prop}(self)")[1].split("\n    @")[0]
         assert "build_targets(self.rows, self.spec" in body, prop
-    index_targets = text.split("async def index_targets(")[1].split("\nasync def ")[0]
-    assert "state.whole_targets if await whole_builds_live(spec) else state.targets" in (
-        index_targets
-    )
 
 
 def test_a_search_reads_no_namespace_that_holds_only_postings_rows() -> None:

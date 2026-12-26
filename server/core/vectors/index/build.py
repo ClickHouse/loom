@@ -747,6 +747,14 @@ async def _drop_partitions(
         await plane.hooks.drop_partitions(org, namespace, table, keep, scope)
 
 
+async def _delete_build_row(plane: Plane, org: str, namespace: str, slot: str) -> None:
+    """Delete a `build` row no build unit reads any more, unless the pass was stopped:
+    housekeeping, as for `_drop`."""
+    plane.hooks.check_stop()
+    with governance_journal.not_journalled("vector_index.build"):
+        await plane.hooks.delete_build_row(org, namespace, slot)
+
+
 class _Turn:
     """One namespace's turn: the `detail` it is changing and the times the state store
     is to stamp into it with the next write."""
@@ -1828,20 +1836,16 @@ async def sweep(plane: Plane, states: Sequence[IndexState], *, disabled: bool = 
             swept += 1
     for state in states:
         if state.build and not state.method:
-            plane.hooks.check_stop()
             # The build's own row, written behind an erasure of the namespace's state.
-            with governance_journal.not_journalled("vector_index.build"):
-                slot = vi.unit_slot(plane.spec, vi.BUILD, state.scope)
-                await plane.hooks.delete_build_row(state.org, state.namespace, slot)
+            slot = vi.unit_slot(plane.spec, vi.BUILD, state.scope)
+            await _delete_build_row(plane, state.org, state.namespace, slot)
             swept += 1
         elif disabled and state.method == vi.HNSW and state.build == vi.OFF:
             await _drop(plane, state.org, state.namespace, state.scope)
     if plane.spec.scopes_migration:
         for whole in await index_state.whole_build_states(plane.spec):
             if whole.build:
-                plane.hooks.check_stop()
-                with governance_journal.not_journalled("vector_index.build"):
-                    await plane.hooks.delete_build_row(whole.org, whole.namespace, vi.BUILD)
+                await _delete_build_row(plane, whole.org, whole.namespace, vi.BUILD)
                 swept += 1
     return swept
 

@@ -424,12 +424,12 @@ def _reads(staged: bool, days: int = 0) -> staging.BuildReads:
 
 # The namespaces that hold a row of the index table and no `method` row of any build
 # unit: neither the namespace's nor a scope's.
-_METHOD_SLOTS = ", ".join(f"'{slot}'" for slot in index_state.unit_slots(MEMORY_INDEX, METHOD))
 ORPHANS = (
     "SELECT org, namespace FROM "
     "(SELECT org, namespace FROM loom.memory_vectors GROUP BY org, namespace) "
     "WHERE (org, namespace) NOT IN (SELECT org, namespace FROM loom.memory_vector_state FINAL "
-    f"WHERE slot IN ({_METHOD_SLOTS})) ORDER BY org, namespace"
+    f"WHERE {index_state.slot_is(index_state.unit_slots(MEMORY_INDEX, METHOD))}) "
+    "ORDER BY org, namespace"
 )
 
 
@@ -457,19 +457,24 @@ async def read_targets(rows: Sequence[Mapping[str, Any]]) -> Targets:
     """The index targets of the orgs of a batch of `loom.memory_embeddings` rows, from
     each org's cached state (`index_state.index_targets`), the orgs read concurrently,
     and, when one takes rows, the key leg's gate (`key_leg`). While a process that
-    builds each namespace whole is live (`index_state.whole_builds_live`, read only for
-    an org with a scope whose method is `hnsw`), a scope with no target of its own takes
-    the one of the graph that process serves for it, so that process's searches propose
-    the batch's keys too. An org whose state cannot be read takes none: the build's walk
-    copies its rows. With the index turned off for the deployment no statement is sent.
-    A caller that holds locks to write the batch reads these once before it takes them,
-    to warm the caches, and again inside them right before the index insert, which reads
-    no state of its own."""
+    builds each namespace whole is live (`index_state.whole_builds_live`, read once for
+    the batch and only when an org has a scope whose method is `hnsw`), a scope with no
+    target of its own takes the one of the graph that process serves for it, so that
+    process's searches propose the batch's keys too. An org whose state cannot be read
+    takes none: the build's walk copies its rows. With the index turned off for the
+    deployment no statement is sent. A caller that holds locks to write the batch reads
+    these once before it takes them, to warm the caches, and again inside them right
+    before the index insert, which reads no state of its own."""
     if switched_off():
         return Targets({})
     orgs = sorted({str(r["org"]) for r in rows})
     found = await asyncio.gather(*(index_state.index_targets(MEMORY_INDEX, org) for org in orgs))
-    targets = {org: of_org for org, of_org in zip(orgs, found, strict=True) if of_org}
+    indexed = [(org, t) for org, t in zip(orgs, found, strict=True) if t is not None]
+    if not indexed:
+        return Targets({})
+    whole = await index_state.whole_builds_live(MEMORY_INDEX)
+    chosen = ((org, t.whole if whole else t.own) for org, t in indexed)
+    targets = {org: of_org for org, of_org in chosen if of_org}
     return Targets(targets, await key_leg()) if targets else Targets({})
 
 
