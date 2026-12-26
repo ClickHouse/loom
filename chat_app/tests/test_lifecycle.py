@@ -18,12 +18,15 @@ from loom_chat_app.adapters.base import (
 )
 from loom_chat_app.adapters.testing import MemoryPlatform, member
 from loom_chat_app.lifecycle import Runner
+from loom_chat_app.renderer import ir
 from loom_chat_app.store.base import Store, Turn, posted_item, turn_id
 
 pytestmark = pytest.mark.parametrize("backend", ["embedded"], indirect=True)
 
 TTL = 30
 QUESTION = "When are deploys frozen?"
+ANSWER_PART = (ir.Paragraph((ir.Text("Deploys freeze on Fridays [1]."),)),)
+HANDBOOK = "https://wiki.example.com/handbook/deploys"
 
 
 async def put(store: Store, platform: MemoryPlatform, key: str = "m1", kind: str = "direct") -> str:
@@ -36,9 +39,14 @@ async def put(store: Store, platform: MemoryPlatform, key: str = "m1", kind: str
 async def posted_earlier(
     platform: MemoryPlatform, tid: str, entry: str, part: str, run_id: str = ""
 ) -> Posted:
-    """A post of the turn made before this attempt: the entry's example, rendered."""
-    payload = inventory.render(platform, entry, inventory.load()[entry].example)
+    """A post of the turn made before this attempt: the entry's example, rendered; the
+    answer as one message."""
     metadata = {"type": "loom_answer", "run_id": run_id, "turn_id": tid, "part": part}
+    if entry == "answer":
+        [payload] = inventory.render_parts(platform, entry, [ANSWER_PART], {})
+        metadata["seq"] = "1/1"
+    else:
+        payload = inventory.render(platform, entry, inventory.load()[entry].example)
     return await platform.post(Target("channel-1", "m1"), payload, metadata=metadata)
 
 
@@ -101,20 +109,26 @@ async def test_the_admission_pass_asks_nothing_and_the_answer_pass_posts(
     assert post.target == Target("channel-1", "m1")
     assert (post.payload.entry, post.payload.place) == ("answer", "thread")
     assert post.payload.entry in inventory.ids()
-    assert post.payload.vars == {
-        "answer": "Deploys freeze from Friday noon [1].",
-        "omitted": "",
-        "sources": "[1] Deploy handbook (Mar 2026)",
-    }
-    assert post.text == "Deploys freeze from Friday noon [1].\n[1] Deploy handbook (Mar 2026)"
+    assert post.payload.vars == {"answer": "Deploys freeze from Friday noon [1].", "part": "1/1"}
+    assert post.text == (
+        "Deploys freeze from Friday noon [1].\nSources\n"
+        f"[1] Deploy handbook (Mar 2026) ({HANDBOOK})"
+    )
     assert post.metadata == {
         "type": "loom_answer",
         "run_id": "run-1",
         "turn_id": tid,
         "part": "answer",
+        "seq": "1/1",
     }
     assert done.marks["posted"] == [
-        {"conversation": "channel-1", "key": post.posted.key, "kind": "message", "part": "answer"}
+        {
+            "conversation": "channel-1",
+            "key": post.posted.key,
+            "kind": "message",
+            "part": "answer",
+            "seq": "1/1",
+        }
     ]
     assert turn_events == ["stored", "posted"]
 
@@ -141,16 +155,17 @@ async def test_an_answer_that_wrapped_up_is_posted_and_settles_as_ok_partial(
     assert fake_loom.completions[tid] == 1
     [post] = platform.posts
     assert (post.payload.entry, post.payload.place) == ("answer", "thread")
-    assert post.payload.vars == {
-        "answer": "Deploys freeze from Friday noon [1].",
-        "omitted": "",
-        "sources": "[1] Deploy handbook (Mar 2026)",
-    }
+    assert post.payload.vars == {"answer": "Deploys freeze from Friday noon [1].", "part": "1/1"}
+    # The answer stopped early, and says so above its sources.
+    lines = post.text.split("\n")
+    stopped = lines.index("I stopped early; not checked: Searching memories.")
+    assert stopped < lines.index("Sources")
     assert post.metadata == {
         "type": "loom_answer",
         "run_id": "run-1",
         "turn_id": tid,
         "part": "answer",
+        "seq": "1/1",
     }
     assert turn_events == ["stored", "posted"]
 
@@ -193,7 +208,13 @@ async def test_a_resumed_turn_settles_from_its_answer_post_before_any_check(
     done = await turn(store, tid)
     assert (done.state, done.outcome, done.reason) == ("posted", "ok", "found_post")
     assert done.marks["posted"] == [
-        {"conversation": "channel-1", "key": earlier.key, "kind": "message", "part": "answer"}
+        {
+            "conversation": "channel-1",
+            "key": earlier.key,
+            "kind": "message",
+            "part": "answer",
+            "seq": "1/1",
+        }
     ]
     assert len(platform.posts) == 1
     assert fake_loom.requests == []

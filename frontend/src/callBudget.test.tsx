@@ -312,6 +312,22 @@ const BUDGET: Record<
     body: QUESTIONS_WAITING,
     allow: { "/v1/namespace.worklist": 1, "/v1/task.list": 1 },
   },
+  // A caller with labelled outputs to review: the badge adds one count of their kind.
+  "Sidebar for a caller who declassifies": {
+    render: () => <Sidebar />,
+    view: "memories",
+    who: { ...whoami, declassifies: true },
+    allow: {
+      // The Review queue badge's count of every queue, in two calls of at most 20 kinds each,
+      // and the labelled outputs' count.
+      "/v1/namespace.worklist": 3,
+      "/v1/cost.budget_status": 1,
+      "/v1/agents.connected": 1,
+      "/v1/memory.health": 1,
+      "/v1/health": 1,
+      "/v1/run.active": 1,
+    },
+  },
   "Sidebar + Header (every page)": {
     render: () => (
       <>

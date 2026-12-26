@@ -31,6 +31,7 @@ from server.memory.app import labels
 from server.memory.app import write as memory_write
 from server.memory.app.set_commit import _SetWrite
 from server.memory.app.write import _set_build_memory_row
+from server.memory.app.write_notes import Noted
 from server.memory.domain.conflicts import ConflictPeer, ConflictResult
 from server.memory.domain.labels import LabelSet, Pair
 from server.memory.store import search_document_row
@@ -320,6 +321,7 @@ async def test_a_labelled_write_that_merges_into_a_target_row_adds_nothing_to_it
         new_sha="h",
         memory_id="new",
         stored_apart=label is not None,
+        noted=Noted([], None),
     )
     result = SimpleNamespace(existing_memory_id="m1", merge_scope="", peers=[], refines=[])
     out = await set_commit._set_merge(w, None, None, result, [])  # type: ignore[arg-type]

@@ -74,6 +74,55 @@ describe("an answer's completion", () => {
     expect((await answered())?.completion).toBeUndefined();
     expect((await answered(done({ cost_usd: 0.01, cost_status: "reported" })))?.completion).toBeUndefined();
   });
+
+  it("appends each chart to its turn in order, and sets the charts left out", async () => {
+    const body = [
+      { id: "msg-1", choices: [{ delta: { content: "Twelve in January." } }] },
+      { object: "loom.text_done", id: "msg-1", choices: [] },
+      ...["By month", "By week"].map((title) => ({
+        object: "loom.chart",
+        id: "msg-1",
+        choices: [],
+        chart: {
+          title,
+          mark: "bar",
+          x: "month",
+          y: "count",
+          color: null,
+          receipt: "sha256:ab12/40",
+          points: 2,
+          lower_bound: false,
+          spec: {},
+        },
+      })),
+      {
+        object: "loom.citations",
+        id: "msg-1",
+        choices: [],
+        citations: [],
+        support: "none",
+        charts_dropped: [{ title: "By region", reason: "too_many_series" }],
+      },
+    ]
+      .map((e) => `data: ${JSON.stringify(e)}\n\n`)
+      .join("");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(`${body}data: [DONE]\n\n`, { status: 200, headers: { "Content-Type": "text/event-stream" } }),
+      ),
+    );
+    ask("How many?", "team");
+    await vi.waitFor(() => expect(useChat.getState().answering).toBe(false));
+    const turn = useChat.getState().turns.at(-1);
+    expect(turn?.charts?.map((c) => c.title)).toEqual(["By month", "By week"]);
+    expect(turn?.chartsDropped).toEqual([{ title: "By region", reason: "too_many_series" }]);
+    // A server that sends no charts leaves the turn without them.
+    const plain = await answered();
+    expect(plain).not.toHaveProperty("charts");
+    expect(plain).not.toHaveProperty("chartsDropped");
+  });
 });
 
 describe("an answer's steps", () => {

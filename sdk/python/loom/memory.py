@@ -1122,6 +1122,7 @@ class MemoryClient:
         if_version: int | None = None,
         fields: builtins.list[str] | None = None,
         follow: bool = False,
+        with_entity_types: bool = False,
     ) -> MemoryGetOutput | None:
         """Fetch a memory entry. Returns None if not found.
 
@@ -1139,7 +1140,12 @@ class MemoryClient:
         `stated_dates_only` withholds a version whose world start its writer did
         not state. With a time field the whole answer is returned, never None:
         `verdict` says what the key answers and `coverage` what the answer covers.
-        `follow` and `if_version` read today's state and are refused with one.
+        `follow`, `if_version` and `with_entity_types` read today's state and are
+        refused with one.
+
+        `with_entity_types=True` also returns `entity_types`: entity -> the type
+        the namespace serves for each entity of the memory that has one, as facts
+        reads label it; `None` when the type read failed.
 
         `fields` whitelists the output fields — e.g.
         `["value", "tags", "status"]` — so the response carries only
@@ -1162,6 +1168,8 @@ class MemoryClient:
             payload["if_version"] = int(if_version)
         if follow:
             payload["follow"] = True
+        if with_entity_types:
+            payload["with_entity_types"] = True
         result = await self._agent.transport.post("/v1/memory.get", payload)
         if not result.get("found") and not at_a_time:
             return None
@@ -1192,6 +1200,7 @@ class MemoryClient:
         valid_to: datetime | None = None,
         char_limit: int | None = None,
         relations: list[tuple[str, str, str]] | None = None,
+        entity_types: dict[str, str] | None = None,
         dry_run: bool = False,
         wait_for_verdict: bool = False,
         proposed: bool = False,
@@ -1235,9 +1244,9 @@ class MemoryClient:
         `char_limit`: server-enforced cap on the stringified value length.
         Server returns 422 if exceeded.
 
-        `relations`: the (subject, relation, object) facts the value states,
-        written to the fact graph and linked to the row. A set carrying them
-        is sent on its own, never coalesced into a bulk write.
+        `relations`: the (subject, relation, object) facts the value states, linked to the row in
+        the fact graph; `entity_types`, at most 32: the accepted type, by name or alias, of each
+        entity it names there or in `entities`, `{}` clearing them. Either is sent alone.
 
         `source_resource_id`: provenance pointer to the primary source this
         fact was cited from — a file path, document id, or URL. Bloom-indexed
@@ -1275,12 +1284,11 @@ class MemoryClient:
         `clear` answer to `wait_for_verdict=True` may also list `older`, earlier memories
         near this one that it may have made untrue, and `next` then says how to end one.
 
-        `ontology_notes`, present when there is one, lists each verb in
-        `relations` the namespace's vocabulary does not hold as written: an
-        alias (stored under its verb, `stored_as`), a verb it holds pending or
-        retired (stored as written), or one it does not register (stored as
-        written, with the closest registered verb in `suggest`). A note never
-        means the write failed; nothing needs retrying.
+        `ontology_notes`, present when there is one, lists each verb in `relations` the namespace's
+        vocabulary does not hold as written: an alias (stored under its verb, `stored_as`), a verb
+        it holds pending or retired (stored as written), or one it does not register (stored as
+        written, with the closest registered verb in `suggest`), and each pair of `entity_types` not
+        stored. A note never means the write failed; nothing needs retrying.
 
         `dry_run=True` runs the write's checks and returns the verdict, peers
         and `next` without writing anything — no row, no embedding, no audit
@@ -1345,6 +1353,7 @@ class MemoryClient:
             valid_to=valid_to,
             char_limit=char_limit,
             relations=[list(f) for f in relations or []],
+            entity_types=entity_types,
             dry_run=dry_run,
             wait_for_verdict=wait_for_verdict,
             proposed=proposed,
@@ -1359,12 +1368,10 @@ class MemoryClient:
             payload["files"] = list(files)  # [] explicitly clears prior references
         coalescer = self._set_coalescer()
         if coalescer is not None and set(payload) - set(_IDENTITY_KEYS) <= _BULK_ENTRY_KEYS:
-            # From the third set inside one 200 ms window this
-            # identity's sets travel as one memory.bulk_set (the same four
-            # verdicts). The result then carries the bulk
-            # row's `memory_key` / `version` plus `coalesced`,
-            # `conflict_verdict` and `noop`; `memory_id` / `content_sha256`
-            # are point-path fields a coalesced write does not return.
+            # From the third set inside one 200 ms window this identity's sets travel as one
+            # memory.bulk_set (the same four verdicts). The result then carries the bulk row's
+            # `memory_key` / `version` plus `coalesced`, `conflict_verdict` and `noop`;
+            # `memory_id` / `content_sha256` are point-path fields a coalesced write omits.
             return cast("MemorySetResult", await coalescer.submit(payload))
         return cast("MemorySetResult", await self._agent.transport.post("/v1/memory.set", payload))
 
@@ -1489,6 +1496,7 @@ class MemoryClient:
         valid_to: datetime | None = None,
         char_limit: int | None = None,
         relations: list[tuple[str, str, str]] | None = None,
+        entity_types: dict[str, str] | None = None,
         dry_run: bool = False,
         proposed: bool = False,
         citations: list[Citation] | None = None,
@@ -1532,6 +1540,7 @@ class MemoryClient:
             valid_to=valid_to,
             char_limit=char_limit,
             relations=[list(f) for f in relations or []],
+            entity_types=entity_types,
             dry_run=dry_run,
             proposed=proposed,
             citations=citations,
@@ -2270,6 +2279,7 @@ class MemoryClient:
         known_as_of: datetime | None = None,
         as_of: datetime | None = None,
         stated_dates_only: bool = False,
+        with_entity_types: bool = False,
     ) -> MemoryGetByIdOutput | None:
         """Fetch a memory by opaque UUID — the one returned from
         `memory.set` (or surfaced by an external system that received
@@ -2279,10 +2289,13 @@ class MemoryClient:
 
         `known_as_of`, `as_of` and `stated_dates_only` read the version history
         of the id's key, as on `get`: with one the whole answer is returned,
-        never None, with its `verdict` and `coverage`.
+        never None, with its `verdict` and `coverage`. `with_entity_types=True`
+        also returns `entity_types`, as on `get`.
         """
         payload: dict[str, Any] = {"org": self._agent.org, "memory_id": memory_id}
         at_a_time = _time_fields(payload, known_as_of, as_of, None, stated_dates_only)
+        if with_entity_types:
+            payload["with_entity_types"] = True
         result = await self._agent.transport.post(
             "/v1/memory.get_by_id",
             payload,
@@ -2553,6 +2566,7 @@ class MemoryClient:
         concepts: Sequence[str] | None = None,
         entities: Sequence[str] | None = None,
         relations: Sequence[tuple[str, str, str]] | None = None,
+        entity_types: Mapping[str, str] | None = None,
         revive: bool = False,
     ) -> MemoryUpdateByIdOutput:
         """Update a memory's `value` by opaque memory_id. Preserves
@@ -2573,8 +2587,11 @@ class MemoryClient:
         `relations`: the facts the new value states, as `set()` takes them.
         `entities`: the entities the new value names, as `set()` takes them
         (`[]` names none); unset, the row keeps its entities the new value
-        still names. An update that lands answers the `ontology_notes` of its
-        `relations`, as `set()` does. A note never means the write failed;
+        still names. `entity_types`: the types of the entities the new value
+        names, as `set()` takes them; unset, the row keeps the types of the
+        entities the new value still names, and `{}` clears them. An update
+        that lands answers the `ontology_notes` of its `relations` and
+        `entity_types`, as `set()` does. A note never means the write failed;
         nothing needs retrying.
         """
         payload: dict[str, Any] = {
@@ -2597,6 +2614,8 @@ class MemoryClient:
             payload["entities"] = list(entities)
         if relations:
             payload["relations"] = [list(f) for f in relations]
+        if entity_types is not None:
+            payload["entity_types"] = dict(entity_types)
         return cast(
             "MemoryUpdateByIdOutput",
             await self._agent.transport.post("/v1/memory.update_by_id", payload),
@@ -2619,6 +2638,7 @@ class MemoryClient:
         reason: str = "",
         entities: Sequence[str] | None = None,
         relations: Sequence[tuple[str, str, str]] | None = None,
+        entity_types: Mapping[str, str] | None = None,
         revive: bool = False,
         run_id: str | None = None,
     ) -> MemoryUpdateOutput:
@@ -2634,9 +2654,10 @@ class MemoryClient:
         (detail lists the candidate rows) or PRECONDITION_FAILED.
 
         `run_id` stamps the revision with a run; unset, the active
-        `run_scope`'s. `entities`: as `update_by_id()` takes them. An update
-        that lands answers the `ontology_notes` of its `relations`, as `set()`
-        does. A note never means the write failed; nothing needs retrying.
+        `run_scope`'s. `entities` and `entity_types`: as `update_by_id()` takes
+        them. An update that lands answers the `ontology_notes` of its
+        `relations` and `entity_types`, as `set()` does. A note never means the
+        write failed; nothing needs retrying.
         """
         payload: dict[str, Any] = {
             "org": self._agent.org,
@@ -2666,6 +2687,8 @@ class MemoryClient:
             payload["entities"] = list(entities)
         if relations:
             payload["relations"] = [list(f) for f in relations]
+        if entity_types is not None:
+            payload["entity_types"] = dict(entity_types)
         run_id = run_id or current_run_id()
         if run_id:
             payload["run_id"] = run_id
@@ -2799,7 +2822,8 @@ class MemoryClient:
 
         Each entry is a dict with at least `memory_key`, `value`, `memory_type`.
         Optional per-entry: `confidence`, `source_trace`, `ttl_seconds`,
-        `tags`, `entities`, `valid_at`, `char_limit`, `pinned`.
+        `tags`, `entities`, `relations`, `entity_types` (as `set()` takes it),
+        `valid_at`, `char_limit`, `pinned`.
 
         Returns the server response: `written` in input order (each row's
         `memory_key`, `version`, `conflict_verdict`), and the keys that were
@@ -2821,9 +2845,12 @@ class MemoryClient:
         require this caller to submit proposals, the batch also answers
         `proposed` (keys stored for an admin to review) and
         `skipped_review_required` (keys already holding an accepted fact).
-        Each `written` entry carries the `ontology_notes` of its `relations`,
-        as `set()` answers them. A note never means the write failed; nothing
-        needs retrying.
+        Each `written` entry carries the `ontology_notes` of its `relations`
+        and `entity_types`, as `set()` answers them. A note never means the write
+        failed; nothing needs retrying. With an entry that sent `entity_types`,
+        `types_resolved` counts the pairs that resolved (a failed store is
+        reported under `entity_types_dropped`; a dry run resolves none); a
+        server a release behind drops them and the SDK raises `NotAppliedError`.
 
         `idempotency_key`: unlike `set` (idempotent on identity+memory_key),
         a bulk insert is replayed verbatim — an app-level retry of a failed

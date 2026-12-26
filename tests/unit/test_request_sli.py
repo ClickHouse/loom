@@ -1437,9 +1437,6 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/memory/app/instructions.py", "_reaches", cond),
         # Who may switch a namespace's recording: an unread admin check marks.
         ("server/identity/app/conversation_logging.py", "check_may_set_logging", cond),
-        # An answer's home namespace, where a passing check files a label's call: an asker or
-        # audience member labels either way, and an unread grant there marks any other caller.
-        ("server/assistant/app/feedback.py", "readable_answer", cond),
         # The wording of a refusal another check decided.
         ("server/memory/app/decision_extract.py", "_readable_names", never),
         # (a legal hold refuses either way; this picks whether the refusal names the hold)
@@ -1485,6 +1482,21 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # `grants_unread` before any saga starts, the server's on its own: the saga keeps the
         # plan, so no target or label set is left out on an unread grant.
         ("server/memory/app/labels.py", "reach_plan", never),
+        # A read's label view lists the lapsed removals Loom finds itself: one whose
+        # namespace's reach cannot be read is left out, and the row is served whole.
+        ("server/memory/app/labels.py", "view_of", never),
+        # A declassify's role checks, a dropped namespace, the readers of a target's
+        # Declared complete writes and the namespaces a list names: a refusal or a hidden
+        # name an unread grant decided marks the request the server's.
+        ("server/memory/app/declassify.py", "_reach", cond),
+        ("server/memory/app/declassify.py", "reach", cond),
+        ("server/memory/app/declassify.py", "authorize_drop", cond),
+        ("server/memory/app/declassify.py", "answers_for_target", cond),
+        ("server/memory/app/declassify.py", "viewer", cond),
+        ("server/memory/app/labelled_list.py", "handle_governance_labelled_list", cond),
+        # (the targets of the `namespaces` view, which Loom finds itself: one whose admin
+        # check cannot be read is judged by its declassify role, whose check marks)
+        ("server/memory/app/labelled_list.py", "_namespaces", never),
         # A default label naming a namespace whose reach cannot be read refuses the change
         # 503 `label_reach_unread`, the server's on its own.
         ("server/identity/app/label_settings.py", "_validated", never),
@@ -1498,7 +1510,7 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/code/app/repo_groups.py", "handle_code_repo_group_list", never),
         # A source is listed in the org's health either way; this picks whether its
         # retry flag is set.
-        ("server/knowledge/app/source_health.py", "_synced_rows", never),
+        ("server/knowledge/app/source_health.py", "_judged", never),
         # The code namespaces of an org a caller reads, each checked for admin without
         # the caller naming it: an unread check counts as not admin and is named in
         # `degraded` (`identity: code_reach_unverified`, no namespace).
@@ -1618,6 +1630,10 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A namespace's change requests are listed either way; this picks whether each card
         # says the caller may decide it, which only a person who writes the namespace may.
         ("server/memory/app/change_requests.py", "list_cards", never),
+        # A labelled answer is listed either way; this picks whether its notes and cited
+        # items are shown. An unread grant withholds them and is named in `degraded`
+        # (`identity: answer_reach_unverified`).
+        ("server/assistant/app/feedback.py", "_reach_of", never),
     }
 
 

@@ -332,7 +332,7 @@ async def test_a_revision_purge_deletes_the_copies_of_the_revisions_it_names(con
     assert [r["revision"] for r in await conn.fetch(revisions)] == [1, 2]
     assert await pg_documents.revision_copies_left("o", "n", [("kb://a", 1)]) == 1
 
-    await pg_documents.delete_revision_copies("o", "n", [("kb://a", 1), ("kb://b", 1)])
+    await pg_documents.delete_revisions("o", "n", [("kb://a", 1), ("kb://b", 1)])
     assert [r["revision"] for r in await conn.fetch(revisions)] == [2]
     assert await pg_documents.revision_copies_left("o", "n", [("kb://a", 1)]) == 0
     assert await pg_documents.revision_copies_left("o", "n", [("kb://a", 2)]) == 1

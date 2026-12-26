@@ -41,7 +41,8 @@ async def test_a_question_of_a_kept_subtype_is_stored_then_acked(
 
 @embedded
 @pytest.mark.parametrize(
-    "change", [{"subtype": "member_joined"}, {"from_bot": True}, {"kind": "edit"}]
+    "change",
+    [{"subtype": "member_joined"}, {"from_bot": True}, {"kind": "edit"}, {"kind": "deleted"}],
 )
 async def test_an_event_that_asks_nothing_is_acked_without_a_turn(
     store: Store, platform: MemoryPlatform, change: dict[str, Any]

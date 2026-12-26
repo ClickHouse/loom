@@ -42,6 +42,7 @@ from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.grounding import CITED
 from server.memory.domain.memory_types import is_embedded
 from server.memory.domain.record_kinds import CLEAN_UP, PRIVATE_TO
+from server.memory.store import protection_gate
 from server.memory.store.lifecycle import hear_new_rows
 from server.memory.store.rows import ROW_SIGNALS, next_version, search_document_row, version_over
 from server.settings import settings
@@ -633,7 +634,8 @@ async def _shared_row(
     columns when `label` names a namespace, with its label's removals otherwise, and filed
     under `user`. Also the live versions of its key under the other name, which the write
     supersedes once the row is in. The versions it replaces or supersedes are judged first
-    (`_refuse_held`), then a labelled label's set and removal entries are written
+    (`_refuse_held`, and for a labelled copy the namespace's protection, which judges any
+    other at its commit), then a labelled label's set and removal entries are written
     (`labels.record_write`)."""
     import server.memory.store as memory_repo
 
@@ -657,6 +659,7 @@ async def _shared_row(
     )
     await _refuse_held(row, pair, op, ch=ch)
     if label is not None and labels.carries_label(label):
+        await protection_gate.refuse_row(row, pair.live, ch=ch)
         await labels.record_write(org, namespace, label, actor=actor)
     return row, list(pair.others(stored))
 

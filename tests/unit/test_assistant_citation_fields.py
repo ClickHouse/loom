@@ -66,6 +66,9 @@ EVERY_FIELD = {
     "namespace": HOME,
     "source": "team-wiki",
     "source_kind": "wiki",
+    # A discussion's fields, empty on a document that is none.
+    "discussion": "",
+    "topic": "",
     "tags": ["deploys", "policy"],
     "snippet": "Deploys freeze from Friday noon until Monday morning.",
     "sql_digest": "",
@@ -247,6 +250,46 @@ def test_a_live_row_with_only_a_created_date_shows_it(reads: Reads) -> None:
     reads.rows = [_row("handbook/oncall.md", source_modified_at=None)]
     (cited,), _ = _checked("[doc:handbook/oncall.md]", [_grep((HOME, "handbook/oncall.md"))])
     assert (cited.modified_at, cited.date, cited.date_kind) == ("", CREATED, "created")
+
+
+CHAT_HIT = {
+    **HIT,
+    "source_uri": "chat/design/2026-03-03",
+    "section": "",
+    "discussion": {"kind": "chat", "topic": "#design", "time_precision": "turn"},
+}
+
+
+def test_a_search_query_chat_hit_cites_a_discussion_and_its_topic(reads: Reads) -> None:
+    result = {"knowledge": {"results": [CHAT_HIT]}, "memory": {"results": []}}
+    receipt = _receipt("search.query", result, query="design review")
+    (cited,), _ = _checked("[doc:chat/design/2026-03-03]", [receipt])
+    assert cited.verified and (cited.discussion, cited.topic) == ("chat", "#design")
+
+
+def test_a_discussion_kind_the_wire_does_not_know_cites_none(reads: Reads) -> None:
+    odd = {**CHAT_HIT, "discussion": {"kind": "podcast", "topic": "#design"}}
+    (cited,), _ = _checked("[doc:chat/design/2026-03-03]", [_search(odd)])
+    assert (cited.discussion, cited.topic) == ("", "#design")
+
+
+def test_a_live_row_names_its_discussion_from_its_metadata_and_no_topic(reads: Reads) -> None:
+    metadata = {"source_kind": "slack", "source_modified_at": MODIFIED}
+    reads.rows = [_row("chat/ops/2026-03-03", metadata=json.dumps(metadata))]
+    (cited,), _ = _checked("[doc:chat/ops/2026-03-03]", [_grep((HOME, "chat/ops/2026-03-03"))])
+    assert (cited.discussion, cited.topic) == ("chat", "")
+
+
+def test_a_mirrored_chat_line_in_an_answer_that_is_not_mirrored_cites_no_discussion(
+    reads: Reads,
+) -> None:
+    # A mirror's namespace is never in the set of an answer that is not mirrored, so the
+    # row that would name the discussion is never read.
+    mirror, uri = "acme-mirror", "chat/ops/2026-03-03"
+    metadata = {"source_kind": "slack", "source_modified_at": MODIFIED}
+    reads.rows = [_row(uri, namespace=mirror, metadata=json.dumps(metadata))]
+    (cited,), _ = _checked(f"[doc:{uri}]", [_grep((mirror, uri))])
+    assert (cited.discussion, cited.topic) == ("", "") and reads.row_reads == []
 
 
 def test_tags_and_the_snippet_are_cut_to_their_bounds(reads: Reads) -> None:

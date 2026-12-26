@@ -60,6 +60,7 @@ List the read receipts of the namespaces the caller administers, a page at a tim
 | `source_id` | `str \| None` | `None` | Only the items of this source. |
 | `item` | `ItemFilter \| None` | `None` | Only the receipts of one item. |
 | `request_id` | `str \| None` | `None` | Only the receipts of one request. |
+| `run` | `str \| None` | `None` | Only the receipts of one run. |
 | `since` | `datetime \| None` | `None` | The window's start, inclusive; unset: 24 hours before `until`. |
 | `until` | `datetime \| None` | `None` | The window's end, exclusive; unset: now. |
 | `limit` | `int` | `50` | At most this many receipts a page, newest first; 1 to 500. |

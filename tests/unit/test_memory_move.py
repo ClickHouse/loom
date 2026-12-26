@@ -32,6 +32,7 @@ from server.memory.api.models_move import MemoryMoveInput
 from server.memory.app import conflicts as cf
 from server.memory.app import set_commit
 from server.memory.app import write as write_mod
+from server.memory.app.write_notes import Noted
 from server.memory.domain.fact_scope import EVERYWHERE_KEY
 from server.memory.store import (
     EMBEDDING_PERSISTED_COLS,
@@ -382,7 +383,12 @@ async def _merge_answer(monkeypatch: pytest.MonkeyPatch, inp: Any, into: MemoryR
     monkeypatch.setattr(cf, "auto_reinforce_peer", _reinforce)
     monkeypatch.setattr(set_commit, "record_drop", lambda *_, **__: None)
     w = SimpleNamespace(
-        input=inp, retyped_from="", version=778, new_sha="n" * 64, stored_apart=False
+        input=inp,
+        retyped_from="",
+        version=778,
+        new_sha="n" * 64,
+        stored_apart=False,
+        noted=Noted([], None),
     )
     verdict = SimpleNamespace(existing_memory_id=str(into.memory_id), merge_scope="")
     return await set_commit._set_merge(w, None, None, verdict, [])

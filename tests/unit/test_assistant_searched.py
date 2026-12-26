@@ -40,7 +40,14 @@ from server.llm import agent as model
 from server.observability.event_args import coverage_columns, request_work_columns
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import ASSISTANT_OP_INPUTS
-from tests.unit._assistant_script import ScriptedModel, Turn, run_answer, tool_call, whole_response
+from tests.unit._assistant_script import (
+    ScriptedModel,
+    Turn,
+    run_answer,
+    tool_call,
+    unlabelled,
+    whole_response,
+)
 from tests.unit.nesting_transports import wire
 from tests.unit.test_assistant_authorization import HEADERS, NS, ORG, ROUTE, _caller
 from tests.unit.test_assistant_authorization import client as client  # the fixture
@@ -546,7 +553,7 @@ def _answering_model(monkeypatch: pytest.MonkeyPatch, turns: list[Turn | str]) -
         assert isinstance(answer, dict)
         return answer
 
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
 
 
 TWO_SEARCHES = [
@@ -690,7 +697,7 @@ def _calls(monkeypatch: pytest.MonkeyPatch) -> tuple[tools.Tools, list[dict[str,
         sent.append(args)
         return {"results": []}
 
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     return tools.Tools("acme", "acme-handbook", "t", "r"), sent
 
 
@@ -777,7 +784,7 @@ def test_after_an_expired_page_its_filtered_search_runs_again(
     async def request(self: tools.Tools, name: str, args: dict[str, Any]) -> tools.Reply:
         return next(answers)
 
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     tool = tools.Tools("acme", "acme-handbook", "t", "r")
     filtered = {"query": "freeze", "sources": ["team-wiki"], "kinds": ["wiki"]}
 
@@ -807,7 +814,7 @@ def test_a_page_repeats_only_the_same_page(monkeypatch: pytest.MonkeyPatch) -> N
         sent.append(args)
         return next(answers)
 
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     tool = tools.Tools("acme", "acme-handbook", "t", "r")
     handbook = {"query": "freeze", "sources": ["handbook"]}
 
