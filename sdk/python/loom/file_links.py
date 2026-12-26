@@ -137,6 +137,46 @@ def _evidence(query: str, clauses: list[str], name: str) -> tuple[set[str], set[
     return words, _terms(opposite)
 
 
+_FORWARD = re.compile(
+    r"(?:@\s+(?:calls?|invokes?|uses?|creates?|instantiates?|delegates? to|"
+    r"inherits?|extends?|subclasses?)\b|"
+    r"\b(?:called|invoked|used|created|instantiated|extended|inherited) by @|"
+    r"\b(?:caller|subclass|derived (?:type|class))\s+@|"
+    r"\b(?:callee|base (?:class|type)) of @|"
+    r"\b(?:it (?:calls|invokes|extends|uses)|its (?:\w+\s+){0,4}(?:callee|base (?:class|type)))\b)",
+    re.I,
+)
+_BACKWARD = re.compile(
+    r"(?:@\s+(?:(?:is|was|gets)\s+)?(?:called|used|invoked|extended|instantiated)\b|"
+    r"\b(?:calls?|invokes?|extends?|uses?|inherits? from|derived from|subclasses?)\s+@|"
+    r"\b(?:callee|base (?:type|class))\s+@|"
+    r"\b(?:caller|subclass|derived (?:type|class)) of @|"
+    r"\b(?:its (?:\w+\s+){0,4}(?:caller|subclass|derived (?:type|class))|"
+    r"that (?:calls|invokes|extends|uses) it)\b)",
+    re.I,
+)
+
+
+def _roles(query: str, name: str) -> tuple[bool, bool]:
+    # The order of the questions and the direction of the dependency can differ.
+    text = re.sub(
+        r"(?<!\w)" + re.escape(name) + r"(?!\w)", "@", query.replace("@", " ").replace("::", ".")
+    )
+    return bool(_FORWARD.search(text)), bool(_BACKWARD.search(text))
+
+
+def _fits_sides(
+    pair: tuple[str, str],
+    sides: tuple[tuple[str, ...], ...],
+    candidates: dict[str, set[str]],
+) -> bool:
+    return all(
+        path in candidates.get(name, ())
+        for path, names in zip(pair, sides, strict=False)
+        for name in names
+    )
+
+
 def connected(
     query: str,
     anchors: tuple[str, ...],
@@ -171,7 +211,9 @@ def connected(
     if not fixed:
         return ()
     kind = "inherits" if _TYPE.search(query) else "calls"
-    second_side = set(_ordered_anchors(clauses[2])) if len(clauses) == 3 else set()
+    roles = {name: _roles(query, name) for name in fixed}
+    sides = tuple(_ordered_anchors(part) for part in clauses[1:]) if len(clauses) == 3 else ()
+    second_side = sides[1] if sides else ()
     pairs: set[tuple[str, str]] = set()
     for link in links:
         source, target = link.caller, link.target
@@ -184,11 +226,13 @@ def connected(
             for name in fixed:
                 if not _matches(named, name) or not _supports(other, *clues[name]):
                     continue
+                forward, backward = roles[name]
+                if (forward and named is target) or (backward and named is source):
+                    continue
                 if len({d.path for d in owners.get(other.name, ())}) != 1:
                     return ()
                 # Reverse edges between the same files confirm the same pair.
-                if name in second_side:
-                    pairs.add((other.path, named.path))
-                else:
-                    pairs.add((named.path, other.path))
+                pair = (other.path, named.path) if name in second_side else (named.path, other.path)
+                if _fits_sides(pair, sides, candidates):
+                    pairs.add(pair)
     return next(iter(pairs)) if len(pairs) == 1 else ()

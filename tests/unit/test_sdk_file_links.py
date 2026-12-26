@@ -305,3 +305,45 @@ async def test_only_an_explicit_request_uses_links():
         call("/v1/code.files", request),
         call("/v1/code.files", {**request, "include_links": True}),
     ]
+
+
+@pytest.mark.parametrize(
+    ("query", "reverse"),
+    [
+        ("Where does send_batch call the packet encoder and where is it implemented?", False),
+        ("Where is the packet encoder and where does send_batch invoke it?", False),
+        ("Trace send_batch to the packet encoder it calls", False),
+        ("Trace the packet encoder called by send_batch", False),
+        ("Trace send_batch and its caller, the packet encoder", True),
+        ("Where is send_batch called by the packet encoder and where is it defined?", True),
+    ],
+)
+def test_explicit_call_direction_must_agree_with_the_edge(query, reverse):
+    first, second = _entries()
+    forward = _catalog(first, second)
+    first["links"] = []
+    second["links"] = [[0, 0, 0, "calls"]]
+    backward = _catalog(first, second)
+    valid, invalid = (backward, forward) if reverse else (forward, backward)
+    assert valid.shortlist(query, expected_commit=_HEAD)
+    assert not invalid.shortlist(query, expected_commit=_HEAD)
+
+
+def test_a_subclass_cannot_answer_a_base_class_question():
+    base = _entry("lib/a.py", "CsvExport", kind="class")
+    child = _entry("lib/b.py", "RecordWriter", [0, 0, 0, "inherits"], kind="class")
+    catalog = _catalog(base, child)
+    assert not catalog.shortlist(
+        "Trace CsvExport to its record writer base class", expected_commit=_HEAD
+    )
+    assert catalog.shortlist(
+        "Trace CsvExport to its record writer subclass", expected_commit=_HEAD
+    ) == ("lib/a.py", "lib/b.py")
+
+
+def test_two_explicit_owners_in_one_file_cannot_be_split_across_clauses():
+    first, second = _entries()
+    first["declarations"].append(_entry(first["path"], "write_entry")["declarations"][0])
+    catalog = _catalog(first, second)
+    query = "Where is send_batch defined and where does write_entry handle the packet encoder?"
+    assert not catalog.shortlist(query, expected_commit=_HEAD)
