@@ -1608,6 +1608,19 @@ cannot remove one document yet; nothing was removed." and do not resend. Resend 
 runs the new build. Never resend with the entry id as `confirm`: an older build takes that as a
 removal of the whole entry, and the person's words come back in every later sync of the namespace.
 
+## Tool results checked for an answer's audience
+
+From this release an assistant answer for a group, a person, everyone or the public
+withholds each tool result that holds an item the audience may not read, before its model
+reads it
+([sinks for shared destinations](../architecture/security.md#sinks-for-shared-destinations)).
+The check runs on the replica that streams the answer. During a rolling upgrade, an answer
+a replica of the previous release streams is bounded by its reads alone, as it was before;
+the check holds for every answer once every replica runs this release. No step is needed.
+
+The chat app's check of a conversation just before it posts an answer holds whatever
+release the server runs: it reads only the platform and the audience the answer echoes.
+
 ## Upgrade procedure
 
 Upgrading to the first release after 1.4 does not roll: it is

@@ -2661,6 +2661,43 @@ def test_a_default_answer_set_names_no_namespace_its_reader_cannot_read(
     assert seed.ns_a not in r.text
 
 
+_LABELLED_VIEWS = (
+    "namespaces",
+    "rows",
+    "removal_lapsed",
+    "target_counts",
+    "declared_complete",
+    "external_content",
+)
+
+
+@pytest.mark.parametrize("who", ["b_writer", "b_viewer", "other_org", "b_scoped"])
+def test_the_labelled_outputs_of_namespace_a_tell_nothing_of_it(
+    control_plane_url, seed, tokens, who
+) -> None:
+    """Every view of `governance.labelled_list` on namespace A, and the dry runs of a
+    declassify of A's rows and of one that drops A from B's, answer a principal without A
+    a refusal or nothing: no canary, no other status."""
+    calls = [
+        ("governance.labelled_list", {"org": seed.org, "namespace": seed.ns_a, "view": view})
+        for view in _LABELLED_VIEWS
+    ]
+    dry = {"org": seed.org, "dry_run": True}
+    calls += [
+        ("governance.declassify", {**dry, "namespace": seed.ns_a, "filter": {"lapsed": True}}),
+        (
+            "governance.declassify",
+            {**dry, "namespace": seed.ns_b, "run": "r1", "drop_namespaces": [seed.ns_a]},
+        ),
+    ]
+    for op, body in calls:
+        r = _past_own_pace(control_plane_url, tokens[who], op, body)
+        label = f"{who} {op} {body.get('view') or body['namespace']}"
+        refused = who == "b_scoped" and _identity_incomplete(r)
+        assert r.status_code in _OK_STATUSES or refused, f"{label}: {r.status_code} {r.text[:200]}"
+        assert not seed.leaked(r.text), f"{label}: {seed.leaked(r.text)}"
+
+
 def test_org_level_lookups_do_not_bypass_the_namespace(control_plane_url, seed, tokens) -> None:
     """Ops addressed by an org-wide id (memory_id) must still refuse or hide a
     row whose namespace the token cannot read. The gate admits a token scoped to

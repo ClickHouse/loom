@@ -717,6 +717,7 @@ async def copy_revision(
     to_revision: int,
     stamp: tuple[int, int, int],
     flags: ChunkFlags | None = None,
+    labels: tuple[int, Sequence[str]] | None = None,
     drop_vector: bool = False,
     ch: _CHClient | None = None,
 ) -> bool:
@@ -724,9 +725,10 @@ async def copy_revision(
     `upto_version` (a metadata edit writes a new row version and leaves the chunks at
     theirs), into `to_namespace` at `to_version` and `to_revision`, every column and
     vector with them, inside ClickHouse: a moved document's chunks, or a revision's
-    chunks re-flagged in place with `flags`. With `drop_vector` the copies store no
-    vector (`_no_vector_sql`): their copy rows, written first, hold it. Whether every
-    one landed."""
+    chunks re-flagged in place with `flags`. `labels` (a label set id and removal
+    entries) replaces the chunks' label columns: a declassified document's. With
+    `drop_vector` the copies store no vector (`_no_vector_sql`): their copy rows, written
+    first, hold it. Whether every one landed."""
     ch = ch or _default_client()
     params = revision_params(
         org,
@@ -741,6 +743,10 @@ async def copy_revision(
     ) | {"to_rev": to_revision}
     if flags is not None:
         params |= {"f_reason": list(flags.reason), "f_passage": list(flags.passage)}
+    relabelled = ""
+    if labels is not None:
+        params |= {"l_set": labels[0], "l_removed": list(labels[1])}
+        relabelled = ", {l_set:UInt64} AS label_set_id, {l_removed:Array(String)} AS reach_removed"
     # The rows are picked in an inner query: an outer WHERE would read the replaced
     # columns, not the stored ones. `SELECT *` keeps a column a newer build added.
     # `created_at` is when they were written there: what the erasure ledger is read
@@ -752,7 +758,7 @@ async def copy_revision(
         f" {{to_v:UInt64}} AS doc_version, {_WITH_REVISION_SQL} AS chunk_metadata,"
         " now() AS created_at, {rd:UInt16} AS retention_days,"
         " {ord:UInt16} AS org_retention_days, {wd:UInt16} AS warm_days"
-        f"{_FLAGGED_SQL if flags is not None else ''}{_dropped(drop_vector)})"
+        f"{_FLAGGED_SQL if flags is not None else ''}{relabelled}{_dropped(drop_vector)})"
         " FROM (SELECT * FROM loom.chunks WHERE org = {org:String}"
         f" AND source_uri = {{uri:String}} AND {REVISION_PICK})",
         params=params,

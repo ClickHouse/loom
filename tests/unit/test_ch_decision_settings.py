@@ -252,6 +252,7 @@ from server.memory.app import (
     decision_people_read,
     decision_purge,
     decision_versions_read,
+    declassify,
     derived_erasure,
     entity_person_erasure,
     labels,
@@ -271,6 +272,7 @@ from server.memory.store import (
     review_gate,
 )
 from server.memory.store import decision_purge as decision_purge_store
+from server.memory.store import declassify as declassify_store
 from server.memory.store import shared as shared_repo
 from server.observability import invocation
 from server.tracker.app import github_feed as tracker_feed
@@ -3463,6 +3465,17 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "source card mail fields": lambda c: catalog.read_mail("acme", "docs", [("notes", "s1")], ch=c),  # type: ignore[arg-type]
+    # A declassification's confirm widens exactly the rows its selection reads, and a
+    # reviewed confirm settles the writes these read.
+    "declassify selection": lambda c: declassify_store.select(
+        "acme",
+        "team",
+        declassify_store.Selector(run="r1"),
+        entries=["legal#0"],
+        removals=["legal#0:public"],
+        cap=11,
+    ),
+    "reviewed declared writes": lambda c: declassify.reviewed_writes("acme", "team", "r1", cap=10),
 }
 
 

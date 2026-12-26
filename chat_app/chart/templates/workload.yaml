@@ -33,7 +33,8 @@ spec:
       labels:
         {{- include "loom-chat-app.selector" . | nindent 8 }}
       annotations:
-        checksum/config: {{ include "loom-chat-app.config" . | sha256sum | quote }}
+        {{- /* The app reads the welcome file once at start, so a new text rolls the Pods. */}}
+        checksum/config: {{ print (include "loom-chat-app.config" .) .Values.homeMarkdown | sha256sum | quote }}
     spec:
       os:
         name: linux
@@ -112,6 +113,9 @@ spec:
             defaultMode: 288
             items:
               - {key: config.yaml, path: config.yaml}
+              {{- if .Values.homeMarkdown }}
+              - {key: home.md, path: home.md}
+              {{- end }}
         - name: secrets
           projected:
             defaultMode: 288

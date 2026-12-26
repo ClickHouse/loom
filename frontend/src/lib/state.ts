@@ -143,11 +143,12 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // The Tasks view links an inbox with `?inbox=` and an open task with `?task=` (the bell
   // deep-links a triage queue).
   tasks: ["inbox", "task"],
-  // The Audit log carries the filters of its Events tab: the period read, one actor, one
-  // event type and one team vocabulary term (`?term=<kind>/<name>`). Boot rewrites the
-  // address to the keys its view owns, so a reload or a copied link keeps the filters only
-  // while they are listed here.
-  "admin:activity": ["period", "actor", "event", "term"],
+  // The Audit log carries its open tab, the filters of its Events tab (the period read, one
+  // actor, one event type and one team vocabulary term, `?term=<kind>/<name>`) and its
+  // Reads tab's run filter (`?run_id=`, which a labelled output's "Reads of this run" link
+  // sets; Runs owns `run`). Boot rewrites the address to the keys its view owns, so a
+  // reload or a copied link keeps the tab and the filters only while they are listed here.
+  "admin:activity": ["tab", "period", "actor", "event", "term", "run_id"],
   // Settings carries its open tab (`?tab=memory|system`), the team vocabulary's filters
   // (`?filter=retired|stale`, `?origin=namespace|seed`) and the term a worklist link opens at
   // (`?term=<kind>/<name>`), which Structure drops once the term's row has the focus. The
@@ -608,6 +609,9 @@ export interface AdminBadges {
   review?: number | null;
   /** Open conflicts the role decides wait: the Review queue entry warns. */
   conflicts?: boolean;
+  /** The labelled outputs waiting for the caller's review (`LABELLED_KIND`), read for a
+   *  caller whose whoami says it reviews some; null or absent when not known. */
+  labelled?: number | null;
   overCap: boolean;
   newAgents: number;
 }

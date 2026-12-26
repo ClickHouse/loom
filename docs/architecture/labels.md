@@ -2114,6 +2114,158 @@ write sent with `user_id` `-` is stored under the person instead; a block stored
 would be missing to its writer's next read, and an `append` resent after that read would
 add a second copy to the person's block.
 
+## Declassify
+
+`governance.declassify` removes namespaces from the labels of selected rows of one target:
+by `items` (`memory`, `working_memory` or `document`, each by its id: a memory id, the
+hash of a block's key, a document's address hash, so an id never names a row's content),
+by the `run` that wrote them (`''` for the rows written in no run), or by a `filter`
+(tags, `source_class`, writer, run, a time range, and `lapsed` for rows carrying a removal
+entry that lapsed). It rewrites the three tables a labelled write stores rows in: `memory`,
+`working_memory` and `documents`. The other labelled tables keep the label columns of the
+head they are built from, so no selection finds a labelled row there
+(`server/memory/store/declassify.py`, `NOT_REWRITTEN`). A row whose label carries
+[per-item entries](#per-item-entries) is never selected: a narrowed label holds entries
+alone, so it would serve the row to readers its items refuse.
+
+Every call is first a dry run (`dry_run` defaults to true). It answers the count, the
+title of each row the caller's own label scope admits (at most 50), the other rows grouped
+by how many of their label namespaces the caller does not read, the namespaces dropped,
+and `preview_sha256`. The hash covers the target, the selector, the entries dropped and
+each selected row's table, key and version, never counts or titles. A confirm sends the
+hash back; a selection that changed since is refused 409 `PRECONDITION_FAILED`, reason
+`preview_changed`. A selection past `declassify_rows_max` rows (100 by default) is
+refused 422 `SCOPE_TOO_LARGE`. Under the Postgres memory authority the selection reads
+memory heads, working-memory blocks and document heads from Postgres: the versions a
+rewrite holds each row to. A row's written time, which the time range and the lists read,
+is its version's write: a memory's or a block's `updated_at`, a document's `ingested_at`.
+
+Who may drop a namespace:
+
+- the caller is a person: a bot or service token is refused 403;
+- the caller reads the namespace, else it answers as a missing namespace (404);
+- the caller holds its [declassify role](#declassify-role), else 403 naming the role.
+
+A lapsed filter with no namespace named drops the lapsed namespaces whose role the caller
+holds; with none it answers an empty selection, never whether lapsed rows exist. A drop
+removes only the current incarnation's entry and its removal entries: a person's entry and
+an entry of an earlier incarnation stay.
+
+A confirm stores each new label set first, then rewrites each row through its table's
+writer: under the target's shadow while the label still names a namespace, under the
+target once it is empty, with the version under the other name retired, so the key keeps
+one current version. A memory row that stays keeps its vectors and chunks, relabelled; one
+that moves is queued for embedding, as a copy is. A document that stays is stored again
+with its chunks relabelled; one that moves goes as `knowledge.move` moves it, and a
+document a source sync owns refuses. The confirm lowers each dropped removal entry's
+`est_rows` by the rows rewritten that carried it, and never clears one: the label upkeep
+worker's count does. A rewritten row keeps its writer as its actor, and the audit row and
+the journal record name who declassified it. The actor names who wrote the content, so the
+writer of a memory row left in the shadow keeps its access to revise or delete it
+(`label_scope.OWN_ACTOR_COLUMNS`), the declassifier gains none to content it did not
+write, and the selection's writer filter and a listed row's `writer` go on naming who
+wrote it. It is not atomic across rows: a row that fails stops the confirm and leaves the
+rows before it declassified, and a row that changed after the confirm's selection was
+read, or a document another write holds at that moment, is left as it was, so
+`declassified` counts fewer rows than `count` and the next dry run shows it. A row counts
+as rewritten once its new version is stored. A memory row's version under the other name
+that fails to retire is logged and left, and the confirm goes on: reads resolve the two
+names by the version served. A moved memory row whose embedding fails to queue stops the
+confirm, counted as rewritten; a document the move refuses for any reason but another
+write holding it stops the confirm with nothing of it changed. A failed relabel of a row's
+vectors or chunks is logged and leaves them under the old label, which serves fewer
+readers. The confirm writes one `governance.declassified` audit row (the id of each row it
+wrote, by kind, a digest of the selector, counts, never a title) and a widening governance
+journal record for the rows it wrote (counts alone: the ids, up to `declassify_rows_max`,
+are more than a journal record holds), also when a later row failed, each counting those
+rows, and only then lowers the estimates, a failure of which is logged. The selection and
+the reviewed confirm's read of the audit log decide what a confirm does, so they read with
+the decision settings and sequential consistency. The lists decide nothing and read with
+the default settings, but their reads of the label sets and of what waits for review (the
+`labelled_output` kind, the `namespaces` view's `pending` and the backlog) read with
+sequential consistency, as a read after the caller's own confirm does.
+
+With `reviewed` and a `run` (`''` for the writes made in no run), the call marks the
+target's Declared complete writes of that run reviewed as they are, which rewrites
+nothing; the target's admins and its declassify-role holders may. Its hash covers each
+write's time, its memory id or document source, and the document revision it stored. It
+marks at most 10,000 writes since the run's last review, the oldest first, whatever
+`declassify_rows_max` says, and leaves out the writes of the time where that bound falls,
+since a review marks through a time; the run's item stays until another review marks the
+rest. An op's audit row is an unawaited insert
+stamped before it lands, so of two writes the newer can land first: the review reads only
+the writes stamped a minute or more before it, by when every such write has landed, and
+a later write waits for the next review. Its audit row is the review: it records the time
+of the newest write the hash covered (`reviewed_through`), and a write is reviewed when
+it is no later than that, never when it is earlier than the review itself, so no write
+the review did not read counts as reviewed. A failure to write that row answers an error
+rather than a review that settles nothing.
+
+### Labelled outputs
+
+`governance.labelled_list` is the dashboard's Review queue → Labelled outputs:
+
+| view                | caller                                | answer                                                                                                                                                  |
+| ------------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `namespaces`        | any viewer                            | the label namespaces whose declassify role the caller holds, and the targets it administers or holds the declassify role of, each with its waiting runs |
+| `rows`              | the label namespace's declassify role | the rows labelled with it, in the targets the caller reads, with the items each write cited                                                             |
+| `removal_lapsed`    | the namespace's declassify role       | the rows carrying a removal entry of it that lapsed, with why                                                                                           |
+| `target_counts`     | the target's admin                    | how many of its rows the caller does not read                                                                                                           |
+| `declared_complete` | the target's admin or declassify role | its writes declared complete, with the namespaces their runs read that the label left out                                                               |
+| `external_content`  | the same                              | its writes of external content by writer and day, and one writer's day                                                                                  |
+
+A title is served only for a row the caller's own label scope admits, and a row's id never
+names its content; a label namespace or a cited item is named only when the caller reads
+it, and the rest are counted. A document whose address a read leaves out (a copy of an
+assigned source whose connection nobody verified within the bound, or a native source's
+document while its withhold applies: `copy_freshness`) is listed, in a dry run too, as a
+row the caller does not read, and a cited one is counted. A Declared complete row names
+the namespaces of its label whose declassify role the caller holds, which its Declassify
+drops. Removal lapsed lists a row for an entry that lapsed in the row's own target: one
+entry can lapse in one target, where the default label was narrowed, and still hold in
+another. The audit log is read by namespace, from at most 90 days back: one target, a
+page's targets, or the review targets the `namespaces` view lists. The `namespaces` view
+runs a fixed number of statements whatever it lists. Its `pending` counts what each role
+reviews: a label namespace's runs of labelled rows, a target's runs of Declared complete
+writes. A row's cited items are those its last `memory.set` or `knowledge.upsert` sent.
+They are read from the page's oldest version, then, for the rows whose write that read did
+not find, from when what they hold was first written (a memory's key, a document's
+revision), so a later version of the row, such as a declassify, keeps them; a row last
+written by either op more than 90 days ago shows none.
+
+With `declassify_review` on a target, the worklist kind `labelled_output` lists one item
+per run of its labelled rows to each label namespace's declassify-role holders, however
+many of the run's label sets hold that namespace, waiting since the run's oldest such
+row, and one per run with Declared complete writes since the run's last review to the
+target's admins and declassify-role holders. A memory row or a block waits from its
+version's write (`updated_at`), so a later version of it restarts its wait: a revision, a
+lock, or a declassify of another of its label namespaces. A document waits from its
+revision's ingest. A working namespace lists none. Each read of the waiting runs takes
+the longest waiting first up to a bound, and the read of the review targets' label sets
+stops at one too, as does the read of the org's label namespaces and shadowed targets,
+where a shadow's person entries take one place however many people they name; past any of
+them the kind answers `capped` and its count is a floor. Each `label_upkeep` pass first
+counts the items of every org, whoever reviews them, and the age of the oldest
+(`loom.governance.labelled_awaiting_review`, `..._oldest_s`), in at most half of the
+pass's time, so the recount of the removal summary always has the rest. It leaves out an
+org that is suspended, being deleted or deleted, whose items nobody can clear, and counts
+nothing while the cell's gate is shut. The gauges
+publish a whole sweep of the orgs: one the pass's share does not finish goes on in the
+next pass after the last org counted, and one left unfinished for over an hour starts
+again. The gauges are reported for an hour after the last whole sweep, so while a sweep
+takes longer they are absent and `LoomLabelledReviewBacklog` has no data. An org whose
+count fails is read once more while the pass's share has room; one still not counted is a
+failed leg of the pass, so one that keeps failing shows in the worker's failures, and it
+ends its sweep, which publishes nothing, as a sweep missing an org would read as a smaller
+backlog; the next pass starts a new sweep.
+`LoomLabelledReviewBacklog` fires once one has waited 7 days. `whoami` answers
+`declassifies: true` only to a caller with labelled outputs to review.
+
+A read served a labelled row (`memory.get`, `memory.get_by_id`, `memory.list`,
+`memory.bulk_get`, `knowledge.get`) answers its `label`: the label namespaces, whether
+the label holds a person's entry, and the lapsed removals whose namespace the reader
+reads, each with why.
+
 ## Erasure
 
 A namespace erasure names each namespace's shadow beside it (`saga_steps.erased_scope`),

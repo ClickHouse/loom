@@ -715,6 +715,9 @@ ALLOWED = {
     "server/knowledge/api/models_conversations.py": "wire models",
     "server/memory/api/models_context.py": "wire models",
     "server/memory/app/context_pack.py": "the request's user, read through session search",
+    "server/memory/store/declassify.py": (
+        "names loom.conversations among the tables it never rewrites, and reads none of it"
+    ),
     "server/settings/catalog.py": "setting comments",
     "server/transport/lean_results.py": "wire fields",
     "server/transport/mcp_tools.py": "wire fields",

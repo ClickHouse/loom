@@ -21718,7 +21718,21 @@ in ClickHouse as before.
      `tests/unit/test_sdk_suppressions_remove.py` check N's side, and the mixed-version
      gate checks the refusal (`one_document_remove_on_the_base`).
 
-892. **An appended turn's vector follows the answer** (no migration;
+892. **`audit.reads` filters by run** (no migration, nothing stored): N's `audit.reads`
+     takes `run` and lists only the receipts of that run. The field is not `run_id`, the
+     identity key every SDK call carries, which N would read as a filter and N-1 would
+     drop without naming it. N-1 names `run` in `ignored_args` and lists the receipts of
+     every run, so a page an N-1 replica answers is not filtered; a client that filters
+     during a rollout reads `ignored_args` on each answer. A continuation's filters digest
+     holds `run` only when the request sets it, so the `next` cursor of a request without
+     it pages across both builds. The cursor N issues for a request with it is refused as
+     not issued by N-1, which digests the request without the field; the `next` call N-1
+     issues for such a request carries no `run`, since N-1 dropped it. The Audit log's
+     Reads tab sends `run` only while its Run filter is set. A rollback needs no step.
+     `tests/unit/test_audit_reads.py` checks N's side; the mixed-version gate does not
+     check this rule.
+
+893. **An appended turn's vector follows the answer** (no migration;
      `conversations._embed_after_answer`, the `conversation_embed_repair` worker). N's
      `conversation.append` answers once the message row is stored, with `not_indexed`
      `pending`, and stores the turn's vector after the answer; N-1 embeds before it answers.

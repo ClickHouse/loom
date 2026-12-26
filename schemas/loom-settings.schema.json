@@ -3394,6 +3394,13 @@
           "type": "boolean",
           "description": "Runs the cascade of decision_cascade: decisions mined from a document that left every read are retired (a restorable removal), deleted (a privacy removal) or kept (a person stood behind them). False stops it in an incident: no row is retired, deleted or kept while off, edges stay as they are, and the next pass after it is turned on resumes."
         },
+        "declassify_rows_max": {
+          "default": 100,
+          "maximum": 10000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Most rows one governance.declassify call may select; a larger selection is refused 422 SCOPE_TOO_LARGE and is narrowed by run or time range."
+        },
         "default_daily_cost_cap_usd": {
           "default": 1.0,
           "type": "number",

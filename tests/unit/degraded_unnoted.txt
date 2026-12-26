@@ -613,6 +613,8 @@ server/memory/app/decision_review.py::_repair_pairs::1                          
 server/memory/app/decision_trust.py::_guidance_reads::gather::2                        noted_by_caller  # unknown for a failed code read: the loop above it notes guidance_unread under the op with degradations.partial
 server/memory/app/decision_trust.py::_guidance_reads::gather::3                        noted_by_caller  # unknown for a failed source read: the loop above it notes guidance_unread under the op with degradations.partial
 server/memory/app/decision_trust.py::_guidance_reads::gather::4                        noted_by_caller  # no event for a failed event read: the loop above it notes guidance_unread under the op with degradations.partial
+server/memory/app/declassify.py::_lower_summary::1                                     write  # lowers the removal estimates after the audit row and the journal record: the next recount corrects them
+server/memory/app/declassify_places.py::_memory::1                                     write  # relabels a declassified row's vectors: the row's new version stands, and vectors under the old label serve fewer readers
 server/memory/app/digest_chain.py::link_digest::1                                      write
 server/memory/app/drops.py::_count::1                                                  telemetry
 server/memory/app/drops.py::_flush_and_rearm::1                                        telemetry
@@ -822,6 +824,7 @@ server/memory/app/set_after_answer.py::_audit_verdict::1                        
 server/memory/app/set_after_answer.py::judge_after_answer::1                           write  # the step after the answer: a failure is logged and recorded as a drop
 server/memory/app/set_chunks.py::_embed_chunks::1                                      full_answer_fallback
 server/memory/app/set_chunks.py::_embed_chunks::2                                      write
+server/memory/app/set_chunks.py::relabel_row_chunks::1                                 write  # relabels a declassified row's own chunks: the row's new version stands, and chunks under the old label serve fewer readers
 server/memory/app/set_chunks.py::tombstone_set_chunks_fail_open::1                     write
 server/memory/app/set_chunks.py::write_set_chunks_fail_open::1                         write
 server/memory/app/set_commit.py::_project_set_entities_fail_open::1                    write

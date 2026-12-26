@@ -190,10 +190,14 @@ class _Blocks:
 
 def render(doc: ir.Document) -> ir.Payload:
     """The payload of `doc`, minus where it goes: its blocks, and the escaped plain text
-    of the whole document as the fallback. A block with no text adds none."""
+    of the whole document as the fallback. A block with no text adds none. A Home
+    document is a view of type `home`, which takes neither the fallback nor the post
+    options."""
     built = _Blocks()
     for block in doc.nodes:
         built.add(block)
     fallback, cut = _cut(escape(ir.plain(doc)), FALLBACK_MAX)
+    if doc.place == "home":
+        return ir.Payload({"type": "home", "blocks": built.out}, fallback, built.omitted)
     body = {"blocks": built.out, "text": fallback, **POST_OPTIONS}
     return ir.Payload(body, fallback, built.omitted + cut)

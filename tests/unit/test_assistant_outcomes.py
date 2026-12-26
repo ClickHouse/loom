@@ -41,7 +41,7 @@ from server.llm.billing import Usage
 from server.llm.customer import ModelCallsDisabled
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.settings import settings
-from tests.unit._assistant_script import Turn, run_answer
+from tests.unit._assistant_script import Turn, run_answer, unlabelled
 from tests.unit.clock_fake import ManualClock
 from tests.unit.test_assistant_authorization import HEADERS, QUESTION, ROUTE, _caller
 from tests.unit.test_assistant_authorization import client as client  # the fixture
@@ -490,7 +490,7 @@ def test_an_error_no_check_names_is_an_internal_error_naming_the_request(
     async def broken(*_: Any) -> dict[str, Any]:
         raise RuntimeError("probe-exception-text at /var/lib/loom/probe.db")
 
-    monkeypatch.setattr(tools.Tools, "_request", broken)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(broken))
     http, rows = client
     r = http.post(ROUTE, headers=HEADERS, json={"messages": QUESTION, "stream": stream})
     if stream:

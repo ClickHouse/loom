@@ -60,12 +60,27 @@ def test_the_events_and_socket_mode_match_the_code() -> None:
     listed = manifest()
     listed["settings"]["event_subscriptions"]["bot_events"].append("reaction_added")
     listed["settings"]["socket_mode_enabled"] = False
+    read = sorted(scopes.EVENTS)
+    assert read == [
+        "agent_session_stopped",
+        "app_home_opened",
+        "app_mention",
+        "assistant_thread_started",
+        "message.im",
+    ]
     assert problems(listed) == [
-        "manifest events differ: "
-        "['agent_session_stopped', 'app_mention', 'message.im', 'reaction_added'] "
-        "!= ['agent_session_stopped', 'app_mention', 'message.im']",
+        f"manifest events differ: {sorted([*read, 'reaction_added'])} != {read}",
         "socket mode off while apps.connections.open is called",
     ]
+
+
+def test_the_home_tab_and_the_agent_view_are_on() -> None:
+    features = manifest()["features"]
+    assert features["app_home"]["home_tab_enabled"] is True
+    assert features["assistant_view"]["assistant_description"]
+    assert scopes.EVENTS["assistant_thread_started"] == {"assistant:write"}
+    assert METHODS["assistant.threads.setSuggestedPrompts"].scopes == {"assistant:write"}
+    assert METHODS["views.publish"].scopes == frozenset()
 
 
 def test_the_stop_button_needs_interactivity() -> None:

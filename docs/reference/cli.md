@@ -703,9 +703,10 @@ python scripts/codegen/docs_reference.py
 
 | Command | Summary | Arguments and flags |
 | --- | --- | --- |
-| `loom compliance` | Export an org's evidence pack and verify a pack offline (loom compliance --help); the operator's loom compliance verify-chain checks the audit chain with database access. |  |
+| `loom compliance` | Export an org's evidence pack and verify a pack offline; remove namespaces from the labels of a target's labelled rows, or mark a run's Declared complete writes reviewed, after a dry run (loom… |  |
 | `loom compliance export` | write the org's evidence pack for a window to a file | `--from`, `--to`, `--sections`, `--read-rows`, `--out`, `--check`, `--json`, `--org`, `--server`, `--profile` |
 | `loom compliance verify` | check a pack offline: its signature, manifest and every file | `<PACK>`, `--trusted-key` |
+| `loom compliance declassify` | remove namespaces from the labels of a target's selected rows | `--namespace`, `--item`, `--run`, `--filter`, `--drop`, `--reviewed`, `--reason`, `--dry-run`, `--confirm`, `--json`, `--org`, `--server`, `--profile` |
 | `loom compliance verify-chain` | Recount every audit checkpoint window of a range (the audit rows and the read receipts), check each signed note and link, and recompute every audit row's hash; one state per window, never a count or… | `--from`, `--to`, `--all`, `--json`, `--journal` |
 | `loom login` | Sign in to a Loom server on any browser with a one-time code. | `--profile`, `--server`, `--no-browser`, `--org`, `--wait` |
 | `loom logout` | End the stored session on the server and forget it here. | `--profile` |

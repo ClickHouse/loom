@@ -14,6 +14,7 @@ from typing import Any, Final, Literal, NamedTuple
 
 import httpx
 
+from server.assistant.app import sink
 from server.assistant.app.charts import CHART_TOOL
 from server.assistant.domain import budgets, context, live_cites
 from server.assistant.domain.budgets import WRAPPED_UP_CODE, WRAPPED_UP_TEXT
@@ -34,6 +35,7 @@ from server.assistant.domain.repeat import (
     widen_key,
 )
 from server.assistant.domain.searched import page_handle
+from server.auth import audience_label, reach
 from server.clients._http import new_client
 from server.core import request_work, shielded
 from server.core.errors import (
@@ -154,6 +156,16 @@ class Receipt:
     # call (`endpoint_posture.watch_quotes`).
     quoted: frozenset[tuple[str, str]] = frozenset()
     quoted_records: frozenset[endpoint_posture.RecordKind] = frozenset()
+    # How many items of the result its answer's audience may not read
+    # (`sink.withheld_items`): above zero, `result` is `withheld_result`'s and nothing the
+    # call answered reached the model.
+    withheld: int = 0
+
+
+def withheld_result(withheld: int) -> dict[str, Any]:
+    """What the model and the receipt read of a result withheld for the answer's audience:
+    how many of its items the audience may not read, and none of its content."""
+    return {"withheld_for_audience": withheld}
 
 
 # What became of a call: it answered (`ok`), was refused in a way the model can correct
@@ -227,6 +239,9 @@ class Refusal:
 
 # What a tool answers a request with: its structured result, or its refusal.
 Reply = dict[str, Any] | Refusal
+# A tool's reply with its result's label (`_meta.ifc`); None for a refusal or for a
+# result that serves no labelled item, as any result of an op that labels none.
+LabelledReply = tuple[Reply, dict[str, Any] | None]
 
 
 def _refused_under_audience(op: Operation) -> bool:
@@ -246,18 +261,21 @@ class Tools:
         run_id: str,
         members: tuple[str, ...] = (),
         *,
-        narrowed: bool = False,
+        destination: reach.Audience = reach.SELF,
         repeat_results: bool = False,
         ends: float = math.inf,
         live: bool | None = None,
     ) -> None:
-        """`narrowed`: the answer's token is bound to a narrowed audience. `ends`: the
+        """`destination`: the audience the answer's token is bound to, spelled as the
+        token carries it, when it narrows what the asker reads; `reach.SELF` for an answer
+        to its asker alone. A result it may not read is withheld (`dispatch`). `ends`: the
         loop time the answer is cut at. `live`: the request's `live` option, which every
         `search.query` call carries when it is set."""
         self.org, self.namespace, self.token, self.run_id = org, namespace, token, run_id
         # The answer's set, the home namespace first: what its token reads.
         self.members = members or (namespace,)
-        self.narrowed = narrowed
+        self.destination = destination
+        self.narrowed = destination.kind != "self"
         # Whether a repeat carries the result it repeats: where the provider may clear old
         # tool results from its context, the model may no longer see it.
         self.repeat_results = repeat_results
@@ -274,7 +292,7 @@ class Tools:
             op.mcp_tool_name: op
             for op in ops
             if (sql or op.name != "insights.query")
-            and not (narrowed and _refused_under_audience(op))
+            and not (self.narrowed and _refused_under_audience(op))
         }
         self._tool_names = {op.name: op.mcp_tool_name for op in ops}
         # Every call in the order it ran, a turn's chart declarations after its op calls,
@@ -678,16 +696,17 @@ class Tools:
         live = record.op == LIVE_OP
 
         # The tool's cost and its waits on model providers are the answer's too.
-        async def requested() -> tuple[Reply, CostWatch, endpoint_posture.Quotes]:
+        async def requested() -> tuple[LabelledReply, CostWatch, endpoint_posture.Quotes, set[str]]:
             with (
                 watch_costs() as watch,
                 request_work.watch_provider_waits(),
                 endpoint_posture.watch_quotes() as quoted,
+                audience_label.watch_refined_labelled() as labelled,
             ):
-                reply = await self._request(p.tool, {**record.arguments, **p.timing})
-            return reply, watch, quoted
+                answered = await self._request(p.tool, {**record.arguments, **p.timing})
+            return answered, watch, quoted, labelled
 
-        reply, watch, quoted = await _isolated(requested())
+        (reply, ifc), watch, quoted, labelled = await _isolated(requested())
         if watch.unknown:
             raise AssistantUpstreamError(
                 "an assistant tool used an unpriced model", reason="tool_failed"
@@ -716,10 +735,16 @@ class Tools:
                 self.seen[sent_key(record.op, record.arguments)] = Sent(record.call_id, p.search)
             p.ended = True
             return _refused(record, "recoverable", refusal)
-        result = self._live_answered(reply, record.arguments, p.search) if live else reply
-        self.handed.update(_next_calls(result))
-        if parked := _next_page(result):
-            self.pages[parked] = p.search
+        withheld = await self._withheld(p.tool, reply, ifc, labelled)
+        if withheld:
+            # Nothing of it reaches the model: no content, quote, page or call to read on.
+            result: dict[str, Any] = withheld_result(withheld)
+            quoted = endpoint_posture.Quotes()
+        else:
+            result = self._live_answered(reply, record.arguments, p.search) if live else reply
+            self.handed.update(_next_calls(result))
+            if parked := _next_page(result):
+                self.pages[parked] = p.search
         record.outcome, record.result = "ok", result
         record.receipt = Receipt(
             record.op,
@@ -730,9 +755,35 @@ class Tools:
             record.cost_usd,
             quoted=frozenset(quoted.scopes),
             quoted_records=frozenset(quoted.records),
+            withheld=withheld,
         )
         p.ended = True
         return record
+
+    async def _withheld(
+        self,
+        tool: str,
+        reply: dict[str, Any],
+        ifc: dict[str, Any] | None,
+        labelled: AbstractSet[str],
+    ) -> int:
+        """How many items of `tool`'s structured `reply`, labelled `ifc`, the answer's
+        destination may not read (`sink.withheld_items`), `labelled` naming the namespaces
+        whose `labelled` label its read refined for the destination; 0 for an answer to its
+        asker alone, which checks nothing."""
+        if not self.narrowed:
+            return 0
+        op = self.operations[tool]
+        found = await sink.withheld_items(
+            self.org,
+            op.name,
+            ifc,
+            reply.get("audience"),
+            self.destination,
+            content_op=op.returns_content,
+            labelled=labelled,
+        )
+        return found.withheld
 
     def commit(self, records: Sequence[CallRecord]) -> None:
         """Keep `records` and the receipts of those that answered, in call order, a wider
@@ -748,7 +799,11 @@ class Tools:
         """Leave out of a search's result the hits the earlier calls of its search returned
         when it is wider than all of them, with `widens`, the widest earlier call, and
         `already_returned`, how many it left out, then add its hits to its search's.
-        Commits run in call order, so calls sent together widen as calls sent one by one."""
+        Commits run in call order, so calls sent together widen as calls sent one by one. A
+        result withheld for the answer's audience holds no hits and widens nothing: the
+        model reads its count alone."""
+        if receipt.withheld:
+            return
         op = self.operations[self.name_of(record.op)]
         if (width_key := widen_key(op.name, record.arguments, _default_width(op))) is None:
             return
@@ -807,10 +862,11 @@ class Tools:
             },
         )
 
-    async def _request(self, name: str, arguments: dict[str, Any]) -> Reply:
-        """The tool's structured answer, or its refusal (`isError`). A failed request, a
-        JSON-RPC error, a malformed envelope and an answer over either size bound end the
-        answer: an oversized result never enters its context."""
+    async def _request(self, name: str, arguments: dict[str, Any]) -> LabelledReply:
+        """The tool's structured answer, or its refusal (`isError`), with the result's
+        label (`_meta.ifc`), which is no model text and is kept apart from what the model
+        reads. A failed request, a JSON-RPC error, a malformed envelope and an answer over
+        either size bound end the answer: an oversized result never enters its context."""
         async with self._client() as client:
             response = await client.post(
                 "/mcp?toolset=assistant",
@@ -833,14 +889,14 @@ class Tools:
                 # A whole live request refused for load is the model's to read.
                 body = error.get("data") if isinstance(error, dict) else None
                 if self.operations[name].name == LIVE_OP and load_refusal(body):
-                    return Refusal(body, "")
+                    return Refusal(body, ""), None
                 raise AssistantUpstreamError(
                     "an assistant tool failed or was refused", reason="tool_failed"
                 )
             result = envelope["result"]
             if result.get("isError"):
                 body = result.get("structuredContent")
-                return Refusal(body if isinstance(body, dict) else None, _text_of(result))
+                return Refusal(body if isinstance(body, dict) else None, _text_of(result)), None
             structured = result["structuredContent"]
             if not isinstance(structured, dict):
                 raise ValueError("not an object")
@@ -851,7 +907,8 @@ class Tools:
                 raise AssistantUpstreamError(
                     "a tool exceeded its response bound", reason="result_bound"
                 )
-            return structured
+            # The result's own label is no model text, and the bound above leaves it out.
+            return structured, _result_label(result)
         except (ValueError, TypeError, KeyError, AttributeError) as e:
             raise AssistantUpstreamError(
                 "an assistant tool returned a malformed result", reason="tool_failed"
@@ -947,6 +1004,14 @@ def _unmarked(defs: dict[str, Any]) -> dict[str, Any]:
         else body
         for name, body in defs.items()
     }
+
+
+def _result_label(result: Mapping[str, Any]) -> dict[str, Any] | None:
+    """A tool result's label, its `_meta.ifc`; None for a result that serves no labelled
+    item, as any result of an op that labels none (`result_labels.op_meta`)."""
+    meta = result.get("_meta")
+    ifc = meta.get("ifc") if isinstance(meta, dict) else None
+    return ifc if isinstance(ifc, dict) else None
 
 
 def _text_of(result: Mapping[str, Any]) -> str:
