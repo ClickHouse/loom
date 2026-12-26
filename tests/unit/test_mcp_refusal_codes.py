@@ -151,12 +151,14 @@ def test_a_registry_read_between_gate_and_handler_never_defaults_the_namespace(
 
 def _refusal(row: Refusal) -> LoomServerError:
     """The error a handler raises for `row`: its code, status and reason, and a value for
-    each key the row carries."""
-    raised = type("Refused", (LoomServerError,), {"code": row.code, "status_code": row.status})
+    each key the row carries. The code and status are set on the instance: a subclass made
+    here would stay among `LoomServerError.__subclasses__()`, which other tests walk."""
     carried = {k: "x" for k in row.carries if k != "next_step"}
     if "consent_link" in row.carries:
         carried["consent_link"] = CONSENT_LINK
-    return raised("refused", reason=row.reason, **carried)
+    raised = LoomServerError("refused", reason=row.reason, **carried)
+    raised.code, raised.status_code = row.code, row.status
+    return raised
 
 
 def _mcp_answer(monkeypatch: pytest.MonkeyPatch, error: Exception) -> dict[str, Any]:
