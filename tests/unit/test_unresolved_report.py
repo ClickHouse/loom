@@ -33,8 +33,10 @@ from server.knowledge.app import sources as app
 from server.knowledge.domain.link_checks import (
     CURSOR_NS,
     REPORT_GROUPS,
+    STAMP,
     cursor_key,
     lapped_at,
+    stamp,
     walked,
 )
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
@@ -48,11 +50,20 @@ from tests.unit.test_knowledge_sources import fake as fake  # the fixture
 
 ENG = "eng"
 AT = datetime(2026, 3, 2, 9, 30, tzinfo=UTC)
-WALKED = {
+
+
+def _stamped(state: dict[str, Any]) -> dict[str, Any]:
+    """`state` as the worker's cursor write stores it, with its digest."""
+    return state | {STAMP: stamp(state)}
+
+
+# A walk an older build ended: its cursor write kept no digest of the state.
+OLDER_WALK = {
     "after": [7, "", "", "", 0, 0],
     "recheck": ["", "", "", "", 0, 0],
     "lap_at": int(AT.timestamp()),
 }
+WALKED = _stamped(OLDER_WALK)
 
 
 class _Checks:
@@ -241,6 +252,9 @@ def test_complete_says_the_workers_first_walk_of_the_namespace_ended() -> None:
     # the backfill starts before the tail's cursor is set, and ends by setting it
     assert not walked({"after": [0, "", "", "", 0, 0], "backfill": {"to": 9, "key": []}})
     assert walked(WALKED)
+    # an older build wrote the cursor last: its rows are walked again before they count
+    assert not walked(OLDER_WALK)
+    assert not walked(WALKED | {"after": [9, "", "", "", 0, 0]})
 
 
 def test_the_check_time_is_when_the_rotation_last_ended_a_lap() -> None:
@@ -267,7 +281,12 @@ async def test_every_source_with_check_rows_carries_the_laps_time_whatever_the_r
 
 @pytest.mark.parametrize(
     ("cursor", "complete"),
-    [({}, False), ({"backfill": {"to": 9, "key": ["", "", "", 0, 0]}}, False), (WALKED, True)],
+    [
+        ({}, False),
+        ({"backfill": {"to": 9, "key": ["", "", "", 0, 0]}}, False),
+        (OLDER_WALK, False),
+        (WALKED, True),
+    ],
 )
 async def test_every_report_of_one_answer_carries_the_cursors_complete(
     checks: _Checks, cursor: dict[str, Any], complete: bool
@@ -408,7 +427,7 @@ async def test_a_report_cached_before_the_walk_or_a_lap_ended_is_read_again(
     checks.cursor = dict(WALKED)
     done = (await _fill([_source("tracker_a")]))[1][0].unresolved
     later = AT + timedelta(minutes=20)
-    checks.cursor = WALKED | {"lap_at": int(later.timestamp())}
+    checks.cursor = _stamped(WALKED | {"lap_at": int(later.timestamp())})
     lapped = (await _fill([_source("tracker_a")]))[1][0].unresolved
     # counts read while the walk ran are never served as complete, nor older ones with a
     # later lap's time

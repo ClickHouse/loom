@@ -5050,6 +5050,188 @@ def test_the_sync_write_is_set_up_as_a_server_before_it_writes(
     assert json.loads(capsys.readouterr().out.splitlines()[-1]) == {"wrote": True, "deferred": 0}
 
 
+def test_the_link_pass_walks_its_namespace_alone_and_prints_its_cursor(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The check pass a build runs in its tree, wired as a server is, walks the sources of
+    the gate's namespace alone, so no other check's namespace gets a check row, and prints
+    its counts with the namespace's cursor after it."""
+    import sys
+    from contextlib import asynccontextmanager
+
+    from server import wiring
+    from server.code.app import anchor_reads
+    from server.knowledge.app import link_checks
+    from server.knowledge.domain.link_checks import cursor_key
+    from server.knowledge.store import sources
+    from tests.integration import _in_process
+
+    listed = [
+        SimpleNamespace(org="org", namespace="ns"),
+        SimpleNamespace(org="org", namespace="other"),
+        SimpleNamespace(org="else", namespace="ns"),
+    ]
+    walked: list[object] = []
+    wired: list[bool] = []
+
+    async def every(**_kw: object) -> list[object]:
+        return listed
+
+    async def run_pass() -> dict[str, int]:
+        assert wired == [True], "the process is not wired"
+        walked.extend(await sources.all_active_sources())
+        return {"unresolved": 1}
+
+    async def read(cursor: anchor_reads.Cursor[Any]) -> object:
+        return {"after": [5, "", "", "", 0, 0]} if cursor.name == cursor_key("org", "ns") else {}
+
+    @asynccontextmanager
+    async def stores() -> Any:
+        yield None
+
+    # The script replaces the source list; the original comes back after the test.
+    monkeypatch.setattr(sources, "all_active_sources", every)
+    monkeypatch.setattr(link_checks, "run_pass", run_pass)
+    monkeypatch.setattr(anchor_reads.Cursor, "read", read)
+    monkeypatch.setattr(wiring, "wire", lambda: wired.append(True))
+    monkeypatch.setattr(_in_process, "stores", stores)
+    monkeypatch.setattr(sys, "argv", ["-c", "org", "ns"])
+    exec(compile(mixed_version.LINK_PASS, "link_pass", "exec"), {"__name__": "__main__"})
+    assert walked == listed[:1]
+    assert json.loads(capsys.readouterr().out.splitlines()[-1]) == {
+        "counts": {"unresolved": 1},
+        "cursor": {"after": [5, "", "", "", 0, 0]},
+    }
+
+
+class _CheckPasses:
+    """The link check passes of N-1 and N over the link rows the case inserts, and the
+    `complete` each build reports. N-1 writes a row of each live link without its removals.
+    N idles while N-1 serves and for `idle` passes after its stop, then walks the live
+    links again, each row with its link's removals unless `drops`, and replays the link
+    versions after N-1's tail as tombstones unless `stays`. `steps` lists the passes, the
+    stop and the start."""
+
+    def __init__(self, *, idle: int = 0, drops: bool = False, stays: bool = False) -> None:
+        self.idle, self.drops, self.stays = idle, drops, stays
+        self.stopped = False
+        self.links: list[dict[str, Any]] = []
+        self.rows: dict[str, tuple[int, list[str]]] = {}
+        self.tail = 0
+        self.walked = ""  # the build that wrote the cursor last
+        self.steps: list[str] = []
+
+    def stop(self) -> None:
+        self.stopped = True
+        self.steps.append("stop")
+
+    def start(self) -> None:
+        self.stopped = False
+        self.steps.append("start")
+
+    async def insert(self, table: str, rows: list[dict[str, Any]]) -> None:
+        if table == "loom.item_links":
+            self.links += rows
+
+    def _newest(self) -> dict[str, dict[str, Any]]:
+        return {r["to_address"]: r for r in sorted(self.links, key=lambda r: r["version"])}
+
+    def link_pass(self, build: str, _org: str, _ns: str) -> dict[str, Any]:
+        self.steps.append(f"{build} pass")
+        if build == "N-1":
+            self.rows = {to: (0, []) for to, r in self._newest().items() if not r["removed"]}
+            self.tail, self.walked = max(r["version"] for r in self.links) + 10, build
+        elif self.stopped and self.idle:
+            self.idle -= 1
+            return {"counts": {}, "cursor": {}}
+        elif self.stopped:
+            for to, r in self._newest().items():
+                if not r["removed"]:
+                    self.rows[to] = (0, [] if self.drops else list(r["reach_removed"]))
+                elif r["version"] > self.tail and not self.stays:
+                    self.rows[to] = (1, list(r["reach_removed"]))
+            self.walked = build
+        else:
+            return {"counts": {}, "cursor": {}}
+        return {"counts": {"unresolved": 2}, "cursor": {"after": [self.tail, "", "", "", 0, 0]}}
+
+    def sql(self, _port: int, query: str, _params: dict[str, str]) -> str:
+        assert "FROM loom.link_target_checks FINAL" in query
+        return "\n".join(
+            json.dumps({"to_address": to, "removed": removed, "reach_removed": entries})
+            for to, (removed, entries) in self.rows.items()
+        )
+
+    def call(self, build: str, op: str, body: dict[str, object], _token: str) -> dict[str, Any]:
+        assert op == "knowledge.source.list" and body["unresolved"] is True
+        report = {"complete": self.walked == build}
+        return {"sources": [{"name": "gate-checks", "unresolved": report}]}
+
+
+@pytest.mark.parametrize(
+    ("behaviour", "failures"),
+    [
+        pytest.param({}, 0, id="rebuilds-and-replays"),
+        pytest.param({"idle": 2}, 0, id="waits-for-n-1s-stop"),
+        pytest.param({"drops": True}, 1, id="drops-the-removal"),
+        pytest.param({"stays": True}, 1, id="replays-nothing"),
+    ],
+)
+def test_n_rebuilds_the_check_rows_n_1_wrote_once_it_stops(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, behaviour: dict[str, Any], failures: int
+) -> None:
+    """Fails when N's pass, once N-1 has stopped, writes a row without its link's removal
+    or leaves live the row of a link retracted after N-1's tail. N-1 starts again after."""
+    from server.knowledge.store import sources as sources_store
+
+    passes = _CheckPasses(**behaviour)
+    (tmp_path / "server" / "knowledge" / "app").mkdir(parents=True)
+    (tmp_path / "server" / "knowledge" / "app" / "link_checks.py").write_text("")
+    (tmp_path / "schemas" / "migrations").mkdir(parents=True)
+    clock = ManualClock()
+    now = SimpleNamespace(
+        monotonic=clock.monotonic, sleep=clock.sleep, time_ns=lambda: 2_000_000_000 * 10**9
+    )
+
+    async def insert_source(_src: object, *, ch: object) -> None:
+        return None
+
+    monkeypatch.setattr(mixed_version, "time", now)
+    monkeypatch.setattr(mixed_version, "mint", lambda *_a, **_kw: "admin")
+    monkeypatch.setattr(mixed_version, "StoreRows", lambda _port: passes)
+    monkeypatch.setattr(mixed_version, "sql", passes.sql)
+    monkeypatch.setattr(sources_store, "insert_source", insert_source)
+    scenario = object.__new__(mixed_version.Scenario)
+    base = SimpleNamespace(tree=tmp_path, stop=passes.stop, start=passes.start)
+    scenario.builds = {"N-1": base}  # type: ignore[dict-item]
+    scenario.failures, scenario.ch_port, scenario.org = [], 1, "acme"
+    scenario.call = passes.call  # type: ignore[method-assign]
+    scenario.link_pass = passes.link_pass  # type: ignore[method-assign]
+    scenario.link_target_checks_labels_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    # one pass after N-1's stop, and one more after each wait for its stop row
+    after_stop = ["N pass"] * (1 + len(clock.sleeps))
+    assert passes.steps == ["N-1 pass", "N pass", "stop", *after_stop, "start"]
+    assert len(clock.sleeps) == behaviour.get("idle", 0)
+
+
+@pytest.mark.parametrize("carried", [False, True])
+def test_no_check_pass_runs_beside_a_base_build_without_the_pass_or_with_the_columns(
+    tmp_path, capsys: pytest.CaptureFixture[str], carried: bool
+) -> None:
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    if carried:
+        (tmp_path / "server" / "knowledge" / "app").mkdir(parents=True)
+        (tmp_path / "server" / "knowledge" / "app" / "link_checks.py").write_text("")
+        (migrations / "457_link_check_labels.sql").write_text("SELECT 1;\n")
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": SimpleNamespace(tree=tmp_path)}  # type: ignore[dict-item]
+    scenario.failures = []
+    scenario.link_target_checks_labels_across()
+    assert scenario.failures == [] and "skip  link check labels" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize(
     ("carried", "rows", "base_answer", "failures"),
     [

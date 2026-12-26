@@ -382,7 +382,7 @@ class _Sent:
         self.sent.append((sql, dict(params or {})))
 
 
-async def _every_statement() -> list[tuple[str, dict[str, Any]]]:
+async def _every_statement() -> dict[str, tuple[str, dict[str, Any]]]:
     """Each statement of the store once, the report with and without the holders' term."""
     ch: Any = _Sent()
     link_key = ("kb://a.md", "field:refs", "mentions", 1, 2)
@@ -396,17 +396,34 @@ async def _every_statement() -> list[tuple[str, dict[str, Any]]]:
     await store.holder_namespaces(ORG, NS, n=10, ch=ch)
     await store.report(ORG, NS, ["tracker"], [NS], samples=20, groups=50, ch=ch)
     await store.report(ORG, NS, ["tracker"], [NS], strict=True, samples=20, groups=50, ch=ch)
-    return ch.sent
+    names = (
+        "backfill",
+        "tail",
+        "owners",
+        "page",
+        "page_of_sources",
+        "fence_read",
+        "fence_delete",
+        "holders",
+        "report",
+        "report_hiding",
+    )
+    return dict(zip(names, ch.sent, strict=True))
+
+
+# The statements that reach every version of a key whatever a caller may read: the tail's
+# raw link versions, the erasure fence's read and its delete.
+_EVERY_VERSION = ("tail", "fence_read", "fence_delete")
 
 
 async def test_every_page_read_turns_the_condition_cache_off_and_final_pins_one_thread() -> None:
     pinned = "SETTINGS max_threads = 1, max_block_size = 1000, use_query_condition_cache = 0"
-    backfill, tail, _, page, of_sources = (sql for sql, _ in (await _every_statement())[:5])
-    assert backfill.endswith(pinned)
-    assert page.endswith(pinned) and of_sources.endswith(pinned)
-    assert tail.endswith("SETTINGS use_query_condition_cache = 0")
+    sent = {name: sql for name, (sql, _) in (await _every_statement()).items()}
+    assert sent["backfill"].endswith(pinned)
+    assert sent["page"].endswith(pinned) and sent["page_of_sources"].endswith(pinned)
+    assert sent["tail"].endswith("SETTINGS use_query_condition_cache = 0")
     # the cursor binds per key column, which key analysis reads
-    assert "owner_uri > {a0:String}" in backfill
+    assert "owner_uri > {a0:String}" in sent["backfill"]
 
 
 _BOUND = re.compile(r"\{(\w+):")
@@ -415,19 +432,35 @@ _BOUND = re.compile(r"\{(\w+):")
 async def test_with_no_caller_every_statement_reads_the_plain_namespace_term(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The worker has no caller: each statement keeps the namespace term it had, on the
-    same key prefix, and binds every parameter it names."""
+    """The worker has no caller: each statement keeps a plain namespace term on the same
+    key prefix, and binds every parameter it names."""
     monkeypatch.setattr(label_scope, "_loader", None)
     sent = await _every_statement()
-    assert len(sent) == 10
-    for sql, params in sent:
-        assert "org = {org:String} AND (namespace = {ls_t0:String})" in sql
-        assert (params["org"], params["ls_t0"]) == (ORG, NS)
+    for name, (sql, params) in sent.items():
+        if name in _EVERY_VERSION:
+            assert "org = {org:String} AND namespace IN {lk_n:Array(String)}" in sql
+            assert params["lk_n"] == [NS]
+        else:
+            assert "org = {org:String} AND (namespace = {ls_t0:String})" in sql
+            assert params["ls_t0"] == NS
+        assert params["org"] == ORG
         assert set(_BOUND.findall(sql)) <= set(params)
         assert "reach_removed" not in sql.split("FROM", 1)[1]
-    plain, hiding = sent[-2][0], sent[-1][0]
+    plain, hiding = sent["report"][0], sent["report_hiding"][0]
     assert "holder_removed" not in plain and plain == plain.replace("/*", "")
     assert "hasAny(holder_removed, {hidden:Array(String)})" in hiding
+
+
+async def test_the_tail_and_the_fence_reach_every_version_under_a_scope_that_hides_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A version the caller's scope hides is still read by the tail and the fence and
+    deleted by the fence; the reads that resolve versions leave it out."""
+    _scoped(monkeypatch, (LAPSED,))
+    sent = await _every_statement()
+    for name, (sql, _) in sent.items():
+        where = sql.split("WHERE", 1)[1]
+        assert ("reach_removed" in where) is (name not in _EVERY_VERSION), name
 
 
 def _held(owner: str, to: str, *holders: str, mirrored: bool = False, **kw: Any) -> dict[str, Any]:

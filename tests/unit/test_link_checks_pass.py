@@ -84,7 +84,7 @@ def _link(
 
 def _stamped(state: dict[str, Any]) -> dict[str, Any]:
     """`state` as this build's cursor write stores it."""
-    return state | {"labels": lc._stamp(state)}
+    return state | {domain.STAMP: domain.stamp(state)}
 
 
 @dataclass
@@ -1184,7 +1184,7 @@ async def test_a_cursor_this_build_wrote_walks_no_more(world: World) -> None:
     _seed(world)
     await lc.run_pass()
     state = world.cursors[CURSOR]
-    assert state["labels"] == lc._stamp(state)
+    assert state[domain.STAMP] == domain.stamp(state)
     _later(world, 60)
     await lc.run_pass()
     assert ("backfill", NS) not in world.reads and "resume_after" not in world.cursors[CURSOR]
@@ -1221,7 +1221,7 @@ async def test_a_cursor_an_older_build_wrote_restarts_the_walk_and_keeps_the_res
     assert state["backfill"] == {"to": settled, "key": list(domain.LINK_KEY_ZERO)}
     assert state["resume_after"] == old_after and "after" not in state
     assert state["lap_at"] == int(NOW) and {k: state[k] for k in kept} == kept
-    assert state["labels"] == lc._stamp(state)
+    assert state[domain.STAMP] == domain.stamp(state)
 
 
 async def test_a_cursor_an_older_build_left_mid_backfill_replays_from_its_bound(

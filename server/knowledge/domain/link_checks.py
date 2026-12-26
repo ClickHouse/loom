@@ -1,8 +1,10 @@
 """Target checks of source-asserted links (docs/architecture/links.md#target-checks): an
 address's scheme and container, a source's declared unresolvable schemes, how a target's
 holders settle a check, the rows of `loom.link_target_checks`, and what the check
-worker's cursor of a namespace says to a report of them: whether its first walk of the
-namespace is done (`walked`) and when its recheck rotation last ended a lap (`lapped_at`).
+worker's cursor of a namespace says: whether a build without the check rows' label columns
+wrote it last (`stale`), so its links are walked again (`rewalk`), and to a report of the
+rows, whether the first walk of the namespace is done (`walked`) and when the recheck
+rotation last ended a lap (`lapped_at`).
 
 A link a source's item asserts gets one check row, keyed as the link is: whether its
 target resolves to a stored document or entity, which ordinary namespaces hold it, and
@@ -18,6 +20,7 @@ Pure: no I/O.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from collections.abc import Iterable, Mapping, Sequence
@@ -43,6 +46,8 @@ TABLE: Final = "loom.link_target_checks"
 # until the turn ends (`fence_key`). Both name the keys of rows the worker read, so they go
 # with their namespace and their org.
 CURSOR_NS: Final = "link_target_check"
+# The key of a cursor state's digest (`stamp`), which each cursor write stores in it.
+STAMP: Final = "stamp"
 HOLDERS_MAX: Final = 16  # not a setting: the ordinary namespaces one row lists
 UNRESOLVABLE_SCHEMES_MAX: Final = 64  # not a setting: the wire bound of the declared schemes
 # not a setting: the groups (relation, scheme, container) one source's unresolved-reference
@@ -311,11 +316,43 @@ def tombstone_row(end: LinkEnd, *, source_name: str, at: datetime) -> dict[str, 
     return row | {"removed": 1}
 
 
+def stamp(state: Mapping[str, Any]) -> str:
+    """The digest of a namespace's cursor state that each cursor write of the check worker
+    stores in it (`STAMP`). A build without the check rows' label columns rewrites the
+    state and keeps the digest it found, so the state reads `stale` here after."""
+    body = json.dumps({k: v for k, v in state.items() if k != STAMP}, sort_keys=True)
+    return hashlib.sha256(body.encode()).hexdigest()[:16]
+
+
+def stale(state: Mapping[str, Any]) -> bool:
+    """Whether a build without the check rows' label columns wrote a namespace's cursor
+    state last, so the rows it wrote lack their link's removals: the state holds a walk
+    position but not its digest (`stamp`). An empty state is a first visit."""
+    return bool(state.get("after") or state.get("backfill")) and state.get(STAMP) != stamp(state)
+
+
+def rewalk(state: dict[str, Any], settled: int) -> bool:
+    """Restart the walk of a namespace's links when its cursor state is `stale`: the
+    backfill again from the zero key below `settled`, then the tail from where the older
+    build left it (`resume_after`: its tail position, or its unfinished backfill's bound),
+    not from the backfill's bound, since the backfill reads live links alone and a link
+    retracted since must still be tombstoned. An earlier re-walk's resume point is older
+    and is kept, as are the rotation's and the reconcile walk's. True when it restarted
+    the walk."""
+    if not stale(state):
+        return False
+    old = state.pop("after", None) or [int(state["backfill"]["to"]), "", "", "", 0, 0]
+    state.setdefault("resume_after", old)
+    state["backfill"] = {"to": settled, "key": list(LINK_KEY_ZERO)}
+    return True
+
+
 def walked(state: Mapping[str, Any]) -> bool:
     """Whether the check worker's cursor state of a namespace says its first walk of the
-    namespace's links is done: the version tail runs (`after`) and no backfill is under
-    way. Empty before the worker's first visit."""
-    return bool(state.get("after")) and not state.get("backfill")
+    namespace's links is done: the version tail runs (`after`), no backfill is under way,
+    and no build without the check rows' label columns wrote the state last (`stale`),
+    whose rows the walk rebuilds. Empty before the worker's first visit."""
+    return bool(state.get("after")) and not state.get("backfill") and not stale(state)
 
 
 def lapped_at(state: Mapping[str, Any]) -> datetime | None:

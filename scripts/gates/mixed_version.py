@@ -543,6 +543,12 @@ Then it writes from each build and reads from the other, and checks:
   admin, and `applied` naming the field for a writer; a base build that does not know
   the field answers the plain list and names it in `ignored_args`, so makes the Python
   SDK raise `NotAppliedError` (a base build that knows it answers as N);
+- N-1's link target check pass, run in its tree, writes a namespace's check rows without
+  their link's removals; while N-1 serves N's pass idles, N reports the namespace
+  incomplete and N-1 complete; once N-1 stops, N's pass walks the links again, so a row
+  carries its link's removals, and replays the tail from where N-1 left it, so a link
+  retracted after N-1's tail is tombstoned, and N reports the namespace complete (rule
+  917; skipped where N-1 has no check pass or carries the check rows' label columns);
 - a build that boots on a ledger with migrations it does not carry logs the
   WARNING naming them;
 - every asset a build's dashboard page names loads from a replica of the other
@@ -743,6 +749,40 @@ async def main():
         with pipeline_actor(SYNC_WORKER_ACTOR):
             wrote = await source_sync.write_document(src, item, uri, text, ingested_format="")
     print(json.dumps({"wrote": wrote, "deferred": sum(deferred)}))
+
+
+asyncio.run(main())
+"""
+# One pass of the link target check worker in a build's own tree, as its worker runs one,
+# over the sources of one namespace alone, so no other check's namespace gets a check row.
+# Arguments: org, namespace. Prints the pass's counts ({} while it idles) and the
+# namespace's cursor state after it.
+LINK_PASS = """
+import asyncio, json, sys
+from server.code.app.anchor_reads import Cursor
+from server.knowledge.app import link_checks
+from server.knowledge.domain.link_checks import CURSOR_NS, cursor_key
+from server.knowledge.store import sources
+from server.wiring import wire
+from tests.integration._in_process import stores
+
+org, namespace = sys.argv[1:]
+every = sources.all_active_sources
+
+
+async def of_namespace(**kw):
+    return [s for s in await every(**kw) if (s.org, s.namespace) == (org, namespace)]
+
+
+sources.all_active_sources = of_namespace
+wire()  # as a server does at import: the pass's inserts stamp rows through its seams
+
+
+async def main():
+    async with stores():
+        counts = await link_checks.run_pass()
+        state = await Cursor(cursor_key(org, namespace), {}, namespace=CURSOR_NS).read()
+    print(json.dumps({"counts": counts, "cursor": state}))
 
 
 asyncio.run(main())
@@ -1344,6 +1384,7 @@ class Scenario:
         self.lifecycle_across()
         self.link_target_checks_across()
         self.unresolved_report_across()
+        self.link_target_checks_labels_across()
         self.derived_relations_across()
         self.findings_across()
         self.person_grouping_waits_for_the_fleet()
@@ -5669,6 +5710,150 @@ class Scenario:
                 "the Python SDK raises NotAppliedError for the report N-1 did not apply",
             )
 
+    def link_target_checks_labels_across(self) -> None:
+        """Link target checks carry their link's removals (rule 917). N-1's own check pass,
+        run in its tree, walks a namespace whose link carries a removal and writes its row
+        without it. While N-1 serves, N's pass idles, and N reports the namespace
+        incomplete, since N-1 wrote its cursor last, where N-1 reports it complete. A link
+        is retracted after N-1's tail position, and N-1 stops: N's pass walks the links
+        again, so the row carries its link's removal, and replays the tail from where N-1
+        left it, so the retracted link's row is a tombstone, and N then reports the
+        namespace complete. Skipped where N-1 has no check pass, or carries the check rows'
+        label columns, since the fleet is then at them."""
+        from server.knowledge.domain.item_links import (
+            Authority,
+            Basis,
+            DerivationCounts,
+            ItemRef,
+            LinkAssertion,
+            Writer,
+            field_asserter,
+        )
+        from server.knowledge.domain.sources import KnowledgeSource
+        from server.knowledge.store import sources as sources_store
+        from server.knowledge.store.item_links import derivation_row, link_row
+
+        base = self.builds["N-1"]
+        if not (base.tree / "server" / "knowledge" / "app" / "link_checks.py").is_file():
+            print("  skip  link check labels: N-1 runs no link target check pass")
+            return
+        if any((base.tree / "schemas" / "migrations").glob("*_link_check_labels.sql")):
+            print("  skip  link check labels: N-1 carries the check rows' label columns")
+            return
+        # a namespace of its own, the only one whose sources the passes walk (LINK_PASS)
+        org, ns = self.org, f"checks-{uuid.uuid4().hex[:6]}"
+        admin = mint(org, ns)
+        source = KnowledgeSource(
+            org=org,
+            namespace=ns,
+            name="gate-checks",
+            kind="gdrive",
+            source_id=str(uuid.uuid4()),
+            items=[{"type": "folder", "id": "gate-checks-folder"}],
+            credential_enc="not-a-sealed-value",
+            created_at=datetime.now(UTC).replace(microsecond=0),
+            active=True,
+        )
+        store = StoreRows(self.ch_port)
+        asyncio.run(sources_store.insert_source(source, ch=store))
+        entry = "mixed-elsewhere#0:default_label"
+        writer = Writer(actor="human:gate", source_class="imported", user_id="gate")
+        at = datetime.now(UTC).replace(tzinfo=None, microsecond=0) - timedelta(hours=1)
+        version = time.time_ns() - 3600 * 10**9
+        # an item derived from content a removal reaches, and a plain one
+        held = ItemRef(org, ns, "kb://checks/held.md", 1, source.name, reach_removed=(entry,))
+        plain = ItemRef(org, ns, "kb://checks/plain.md", 1, source.name)
+        carried, gone = "kb://checks/missing-1.md", "kb://checks/missing-2.md"
+
+        def link(item: ItemRef, to: str, at_version: int, removed: bool = False) -> dict[str, Any]:
+            a = LinkAssertion(
+                "references",
+                item.owner_uri,
+                to,
+                Basis.STATED,
+                Authority.LEAD,
+                field_asserter("refs"),
+            )
+            gone_at = at if removed else None
+            return link_row(item, a, writer, asserted_at=at, version=at_version, removed_at=gone_at)
+
+        records = [
+            derivation_row(
+                item,
+                writer,
+                content_sha256="ab" * 32,
+                profile_version=1,
+                profile_digest="d",
+                state="current",
+                counts=DerivationCounts(links_written=1),
+                version=version,
+            )
+            for item in (held, plain)
+        ]
+        asyncio.run(store.insert("loom.item_derivations", records))
+        links = [link(held, carried, version), link(plain, gone, version)]
+        asyncio.run(store.insert("loom.item_links", links))
+
+        def checks() -> dict[str, tuple[int, list[str]]]:
+            """Each check row of the namespace: whether it is a tombstone, its removals."""
+            out = sql(
+                self.ch_port,
+                "SELECT to_address, removed, reach_removed FROM loom.link_target_checks FINAL "
+                "WHERE org = {org:String} AND namespace = {ns:String} FORMAT JSONEachRow",
+                {"org": org, "ns": ns},
+            )
+            rows = (json.loads(line) for line in out.splitlines())
+            return {r["to_address"]: (int(r["removed"]), list(r["reach_removed"])) for r in rows}
+
+        def complete(build: str) -> Any:
+            """`complete` of the source's unresolved-reference report on `build`; None
+            where the build answers none."""
+            body = {"org": org, "namespace": ns, "unresolved": True}
+            out = self.call(build, "knowledge.source.list", body, admin)
+            found = [e for e in out.get("sources") or [] if e.get("name") == source.name]
+            return (found[0].get("unresolved") or {}).get("complete") if found else None
+
+        old = self.link_pass("N-1", org, ns)
+        written = checks()
+        self.check(
+            written == {carried: (0, []), gone: (0, [])},
+            f"N-1's pass writes each link's check row without its removals ({written})",
+        )
+        idle = self.link_pass("N", org, ns)
+        self.check(
+            idle["counts"] == {} and checks() == written,
+            f"N's pass idles while N-1 serves ({idle['counts']})",
+        )
+        self.check(complete("N") is False, "N reports incomplete a namespace N-1 walked last")
+        if (shown := complete("N-1")) is not None:
+            self.check(shown is True, "N-1 reports the namespace its pass walked complete")
+        # retracted after N-1's tail position, so its walk never saw it
+        tail = int((old["cursor"].get("after") or [version])[0])
+        asyncio.run(store.insert("loom.item_links", [link(plain, gone, tail + 1, removed=True)]))
+        base.stop()
+        try:
+            deadline = time.monotonic() + REOPEN_WAIT_S
+            new = self.link_pass("N", org, ns)
+            while not new["counts"] and time.monotonic() < deadline:
+                time.sleep(2)  # until N-1's stop row lands and N reads the fleet again
+                new = self.link_pass("N", org, ns)
+            rebuilt = checks()
+            self.check(
+                rebuilt == {carried: (0, [entry]), gone: (1, [])},
+                "N's pass rebuilds the row with its link's removal and tombstones the link "
+                f"retracted after N-1's tail ({rebuilt})",
+            )
+            state = new["cursor"]
+            self.check(
+                bool(state.get("after"))
+                and "backfill" not in state
+                and "resume_after" not in state,
+                "N's walk ends, and its tail replays from where N-1 left it",
+            )
+            self.check(complete("N") is True, "N reports the namespace complete once it walked")
+        finally:
+            base.start()
+
     def derived_relations_across(self) -> None:
         """A derived rule sent to `namespace.register_ontology`, and `links.derived` on
         `knowledge.get`. N-1 does not know the rule: it names `derived` in `ignored_args`
@@ -8752,13 +8937,24 @@ class Scenario:
 
     def sync_write(self, build: str, source: Any, uri: str, text: str) -> dict[str, Any]:
         """What `build`'s sync write of `uri` with `text` in `source` answered
-        (SYNC_WRITE), run in that build's tree on its environment. RuntimeError, with
-        what it printed last, when the process fails or outlasts two calls."""
+        (SYNC_WRITE), run in that build's tree (`in_tree`)."""
+        args = [source.org, source.namespace, source.name, uri, text]
+        return self.in_tree(build, "sync write", SYNC_WRITE, args)
+
+    def link_pass(self, build: str, org: str, namespace: str) -> dict[str, Any]:
+        """What `build`'s link target check pass over `namespace` answered (LINK_PASS),
+        run in that build's tree (`in_tree`): its counts and the namespace's cursor state
+        after it."""
+        return self.in_tree(build, "link check pass", LINK_PASS, [org, namespace])
+
+    def in_tree(self, build: str, what: str, script: str, args: list[str]) -> dict[str, Any]:
+        """The JSON object `script` printed last, run with `args` in `build`'s tree on its
+        environment. RuntimeError, with what it printed last, when the process fails or
+        outlasts two calls."""
         srv = self.builds[build]
         try:
             done = subprocess.run(
-                [sys.executable, "-c", SYNC_WRITE, source.org, source.namespace, source.name]
-                + [uri, text],
+                [sys.executable, "-c", script, *args],
                 cwd=srv.tree,
                 env=srv.env(),
                 capture_output=True,
@@ -8766,9 +8962,9 @@ class Scenario:
                 timeout=CALL_TIMEOUT_S * 2,
             )
         except subprocess.TimeoutExpired as e:
-            raise RuntimeError(f"{build}'s sync write did not end in {e.timeout:.0f} s") from e
+            raise RuntimeError(f"{build}'s {what} did not end in {e.timeout:.0f} s") from e
         if done.returncode != 0:
-            raise RuntimeError(f"{build}'s sync write failed:\n{done.stderr[-LOGGED_MAX:]}")
+            raise RuntimeError(f"{build}'s {what} failed:\n{done.stderr[-LOGGED_MAX:]}")
         return dict(json.loads(done.stdout.strip().rsplit("\n", 1)[-1]))
 
     def put_batch_across(self) -> None:

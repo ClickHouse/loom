@@ -81,6 +81,7 @@ def _every_source_exists(**answers: Answer) -> RecordingCH:
                     "user_id": "-",
                     "revision": 1,
                     "deleted": 0,
+                    "reach_removed": [],
                 }
                 for u in p["uris"]
             ],
