@@ -201,7 +201,7 @@ test(
   },
 );
 
-test("the MCP headers helper the host runs looks the checkout up as the plugin's own read", async (t) => {
+test("the MCP headers helper looks the checkout up as the plugin's own read, in a flagged session too", async (t) => {
   const seen = [];
   const server = http.createServer((req, res) => {
     let body = "";
@@ -220,28 +220,36 @@ test("the MCP headers helper the host runs looks the checkout up as the plugin's
   execFileSync("git", ["remote", "add", "origin", "https://github.com/acme/app.git"], { cwd });
   // The Codex copy: its entry is the fixed one, so the helper looks up the directory it runs in.
   const helper = fileURLToPath(new URL("../../codex-plugin/bin/loom-mcp-headers.mjs", import.meta.url));
-  const env = hostEnv({
-    PATH: process.env.PATH,
-    HOME: made("loom-automatic-home-"),
-    TMPDIR: made("loom-automatic-tmp-"),
-    LOOM_API_KEY: "t",
-    LOOM_BASE_URL: `http://127.0.0.1:${server.address().port}`,
-    LOOM_MCP_CONTEXT_WAIT_MS: "0",
-    LOOM_MCP_HOOK_WAIT_MS: "0",
-  });
-  await new Promise((resolve, reject) =>
-    execFile(process.execPath, [helper], { cwd, env, timeout: 10000 }, (e) => (e ? reject(e) : resolve())),
-  );
-  assert.deepEqual(seen, [
-    {
-      url: "/v1/code.repos",
-      read: "automatic",
-      body: { consumer: "claude-code-mcp-headers", repos: ["github.com/acme/app"], include_per_item: "own" },
-    },
-  ]);
+  // A home and temp directory of its own each run, so no run reads another's cached lookup.
+  const runHelper = (vars = {}) => {
+    const env = hostEnv({
+      PATH: process.env.PATH,
+      HOME: made("loom-automatic-home-"),
+      TMPDIR: made("loom-automatic-tmp-"),
+      LOOM_API_KEY: "t",
+      LOOM_BASE_URL: `http://127.0.0.1:${server.address().port}`,
+      LOOM_MCP_CONTEXT_WAIT_MS: "0",
+      LOOM_MCP_HOOK_WAIT_MS: "0",
+      ...vars,
+    });
+    return new Promise((resolve, reject) =>
+      execFile(process.execPath, [helper], { cwd, env, timeout: 10000 }, (e) => (e ? reject(e) : resolve())),
+    );
+  };
+  const lookup = {
+    url: "/v1/code.repos",
+    read: "automatic",
+    body: { consumer: "claude-code-mcp-headers", repos: ["github.com/acme/app"], include_per_item: "own" },
+  };
+  await runHelper();
+  assert.deepEqual(seen, [lookup]);
+  // Started from a flagged session's shell (a root that reads flagged), the helper still
+  // looks the checkout up: its lookup serves the agent's connection, whose calls go on.
+  await runHelper({ [PROTECTION_ENV]: UNKEPT_ROOT });
+  assert.deepEqual(seen, [lookup, lookup]);
 });
 
-test("SessionStart's detached offer refresh asks its count-only plan as the plugin's own read", async (t) => {
+test("SessionStart's offer refresh asks its count-only plan as the plugin's own read, held in a flagged session", async (t) => {
   const seen = [];
   const server = http.createServer((req, res) => {
     let body = "";
@@ -271,24 +279,32 @@ test("SessionStart's detached offer refresh asks its count-only plan as the plug
   git(cwd, "add", "-A");
   git(cwd, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "base");
   const job = path.join(home, "loom-instructions-offer-1-1.json");
-  fs.writeFileSync(job, JSON.stringify({ root: cwd, client: "claude-code" }));
   const bin = fileURLToPath(new URL("../bin/loom-instructions.mjs", import.meta.url));
-  const env = hostEnv({
-    PATH: process.env.PATH,
-    HOME: home,
-    TMPDIR: home,
-    LOOM_AUTO_SIGNUP: "off",
-    LOOM_API_KEY: "t",
-    LOOM_ORG: "acme",
-    LOOM_NAMESPACE: "dev",
-    LOOM_BASE_URL: `http://127.0.0.1:${server.address().port}`,
-    LOOM_AUTOMATIC_PER_ITEM: "true",
-  });
-  await new Promise((resolve, reject) =>
-    execFile(process.execPath, [bin, "offer-refresh", job], { cwd: home, env, timeout: 20000 }, (e) =>
-      e ? reject(e) : resolve(),
-    ),
-  );
+  const refresh = (vars = {}) => {
+    // The refresh reads and removes its job file first.
+    fs.writeFileSync(job, JSON.stringify({ root: cwd, client: "claude-code" }));
+    const env = hostEnv({
+      PATH: process.env.PATH,
+      HOME: home,
+      TMPDIR: home,
+      LOOM_AUTO_SIGNUP: "off",
+      LOOM_API_KEY: "t",
+      LOOM_ORG: "acme",
+      LOOM_NAMESPACE: "dev",
+      LOOM_BASE_URL: `http://127.0.0.1:${server.address().port}`,
+      LOOM_AUTOMATIC_PER_ITEM: "true",
+      ...vars,
+    });
+    return new Promise((resolve, reject) =>
+      execFile(process.execPath, [bin, "offer-refresh", job], { cwd: home, env, timeout: 20000 }, (e) =>
+        e ? reject(e) : resolve(),
+      ),
+    );
+  };
+  // Started by a flagged session's start (a root that reads flagged), it is held as its hooks are.
+  await refresh({ [PROTECTION_ENV]: UNKEPT_ROOT });
+  assert.deepEqual(seen, []);
+  await refresh();
   const plans = seen.filter((r) => r.url === "/v1/memory.instructions_plan");
   assert.equal(plans.length, 1, JSON.stringify(seen));
   assert.equal(plans[0].read, "automatic");
@@ -358,6 +374,25 @@ test(
       sent.map((s) => s.op),
       ["context.pack", "run.begin"],
     );
+  },
+);
+
+test(
+  "a mirrored answer flags the session whose hook sent the request, though another hook began meanwhile",
+  POSIX,
+  async () => {
+    const sender = hookPayload();
+    const next = hookPayload();
+    startHookFor(sender);
+    const fetchImpl = async () => {
+      // A process that serves many sessions attributes its next hook before the answer arrives.
+      attributeHook(next);
+      return { status: 200, json: async () => ({ mirrored: true, sections: [] }) };
+    };
+    await requestJson("http://h/v1/context.pack", { body: {}, fetchImpl });
+    // By their aliases alone: the process's environment names the root just flagged.
+    const flagged = (payload) => sessionProtection("claude-code", payload.session_id, { env: {} }).protected;
+    assert.deepEqual([flagged(sender), flagged(next)], [true, false]);
   },
 );
 

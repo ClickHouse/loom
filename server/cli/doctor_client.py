@@ -2090,11 +2090,11 @@ def _session_state_entries(state: Path) -> Iterator[tuple[Path, bool, int]]:
 
 def _session_state_fault(path: Path, *, directory: bool, access: int) -> tuple[str, Path | None]:
     """Why the hooks read `path` as damaged state, as `privateDirectory`, `privateText`
-    and `readPrivateFile` check it, with what to delete once the sessions it serves are
-    over where no mode or owner brings it back: an entry of the wrong type (a symbolic
-    link, or a file where a directory belongs), or the root of a `state` or `root.json`
-    that is of the wrong type or not there, as a start stopped between making the root
-    and its files leaves it. ('', None) when they read it."""
+    and `readPrivateFile` check it, with what to delete, once no session it serves will
+    be resumed or forked, where no mode or owner brings it back: an entry of the wrong
+    type (a symbolic link, or a file where a directory belongs), or the root of a `state`
+    or `root.json` that is of the wrong type or not there, as a start stopped between
+    making the root and its files leaves it. ('', None) when they read it."""
     # What a delete fixes: the entry, or for a root's `state` or `root.json`, the root.
     owner = path.parent if _SESSION_ROOT.fullmatch(path.parent.name) else path
     try:
@@ -2130,10 +2130,10 @@ def _session_record(path: Path, keys: frozenset[str]) -> dict[str, Any] | None:
 
 def _session_record_fault(state: Path, path: Path) -> tuple[str, Path | None]:
     """Why the hooks read an alias or a root's `root.json` as damaged, as `readAlias` and
-    `location` parse it, with what to delete once the sessions it serves are over: the
-    alias, or the root's directory. An alias names its own key (its file name) and a root
-    that is there; a `root.json` its root's id (the directory's name). ('', None) for
-    any other entry and for a record they read."""
+    `location` parse it, with what to delete once no session it serves will be resumed or
+    forked: the alias, or the root's directory. An alias names its own key (its file
+    name) and a root that is there; a `root.json` its root's id (the directory's name).
+    ('', None) for any other entry and for a record they read."""
     if path.parent == state / "aliases":
         alias = _session_record(path, _ALIAS_KEYS)
         root = alias["root"] if alias else None
@@ -2193,10 +2193,13 @@ def session_state_check(home: Path) -> Check:
     except OSError as e:
         fault = f"{tilde(Path(e.filename or state))} cannot be read ({e.strerror})"
     if fault and damaged:
+        # A session with no alias reads unflagged, so the delete unflags those it served.
         return (
             name,
             FAIL,
-            f"{fault}: {cost} Fix: once the sessions it serves are over, delete {tilde(damaged)}.",
+            f"{fault}: {cost} Fix: delete {tilde(damaged)} only once no session it serves will "
+            "be resumed or forked again, since such a session then starts unflagged and its "
+            "hooks may send per-item content it saw.",
         )
     if fault:
         return (

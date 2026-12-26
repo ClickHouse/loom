@@ -182,10 +182,11 @@ export function endpointModeNotice(env = process.env) {
 }
 
 /** The line of a Claude Code install whose MCP endpoint asks other per-item
- *  content than its `automatic_per_item` setting, or names a value that is none
- *  of `own`, `false` and `true`: the plugin cannot change the URL the client
- *  connects to, so the person sets it there. A URL that names none asks `own`.
- *  "" where they agree, for an invalid endpoint and for any other entry. */
+ *  content than its `automatic_per_item` setting, or names a value that reads as
+ *  none of `own`, `false` and `true` (the words parseEndpoint takes for each):
+ *  the plugin cannot change the URL the client connects to, so the person sets it
+ *  there. A URL that names none asks `own`. "" where they agree, for an invalid
+ *  endpoint and for any other entry. */
 export function endpointPerItemNotice(env = process.env, config = loomConfig()) {
   if (!claudeEntryInUse(env)) return "";
   const endpoint = claudeEndpointOrNull(env);
@@ -194,7 +195,8 @@ export function endpointPerItemNotice(env = process.env, config = loomConfig()) 
   const fix = `set include_per_item=${value} in server_url`;
   if (endpoint.includePerItem === INVALID_PER_ITEM)
     return (
-      "Loom: this install's MCP endpoint names an include_per_item that is not own, false or true; " +
+      "Loom: this install's MCP endpoint names an include_per_item that is not own, false or true " +
+      "(on, yes or 1 for true; off, no or 0 for false); " +
       `${fix}, as automatic_per_item asks.`
     );
   const asked = endpoint.includePerItem ?? "own";

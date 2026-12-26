@@ -10,7 +10,7 @@ import { appendEnvLine } from "./env-file.mjs";
 import { hookClient } from "./hook-client.mjs";
 import { planeEnabled } from "./loom-client.mjs";
 import { RUN_ID_RE, runLedgerEnabled, sessionRunId } from "./run-hook.mjs";
-import { PROTECTION_ENV, isRootName, protectionName } from "./session-protection.mjs";
+import { PROTECTION_ENV, identityOf, isRootName, protectionName } from "./session-protection.mjs";
 
 // Ends every line this module writes: the last one is the id the shell holds.
 const RUN_ID_MARKER = "# loom: session run id";
@@ -71,7 +71,7 @@ export function exportProtection(
  *  own, so they do not stop sending when the session does (lib/attention.mjs). */
 export const unsharedNotice = (session) => ({
   priority: 2,
-  key: `session-protection-unshared:${String(session ?? "").toLowerCase()}`,
+  key: `session-protection-unshared:${identityOf(session)}`,
   text:
     "Loom could not write CLAUDE_ENV_FILE, so a `claude -p` started from this session's shell does not " +
     "share this session's rule: once this session keeps nothing automatically, such a child may still " +

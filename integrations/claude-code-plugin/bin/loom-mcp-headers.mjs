@@ -252,7 +252,8 @@ export async function connectionHeaders(token, project, { fixed = entryIsFixed()
 }
 
 async function main() {
-  // Claude Code runs the helper for the MCP connection: its lookups are the plugin's own reads.
+  // Claude Code runs the helper for the MCP connection: its lookups are the plugin's
+  // own reads, and the session rule does not hold them, since the agent's calls go on.
   hostRunsThisProcess();
   let token = "";
   let out = {};

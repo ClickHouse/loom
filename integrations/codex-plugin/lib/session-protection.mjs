@@ -301,7 +301,8 @@ export const payloadProtection = (payload, options) =>
 export const protectionKept = (platform = process.platform) =>
   platform !== "win32" && typeof process.getuid === "function";
 
-const identityOf = (session) => String(session ?? "").toLowerCase();
+/** The identity the session rule keys `session` by: its id, lowercased. */
+export const identityOf = (session) => String(session ?? "").toLowerCase();
 
 /** The name of the root `env` names (PROTECTION_ENV), "" for none. */
 export const envRootName = (env = process.env) => String(env?.[PROTECTION_ENV] ?? "").trim();

@@ -411,9 +411,9 @@ run ledger's marks and the captures that answer no content (`run.begin`,
 `working_memory.*`, `cost.record_turns`, `code.outcome`, `code.hook_events`
 and the like) get neither, as does SessionStart's `GET /v1/health`, which has
 no body. A script under `bin/` that the agent runs sends neither; the MCP
-headers helper, which Claude Code runs, and SessionStart's detached
-`loom-instructions offer-refresh` mark their requests as the hooks do
-(`hostRunsThisProcess`).
+headers helper, which Claude Code runs (`hostRunsThisProcess`), and
+SessionStart's detached `loom-instructions offer-refresh`
+(`hookRunsThisProcess`) mark their requests as the hooks do.
 
 - **The session rule.** An answer with `mirrored: true` served per-item
   content. When one reaches an automatic request, `requestJson` flags the
@@ -427,7 +427,10 @@ headers helper, which Claude Code runs, and SessionStart's detached
   the script's own later requests go on. A PostToolUse payload whose Loom tool
   answer is mirrored flags the session the same way, in `attributeHook`: any
   object the answer holds (`resultObjects` in `lib/mentor-hint.mjs`) with
-  `mirrored: true` at its top.
+  `mirrored: true` at its top. The rule holds the processes that serve a
+  session's hooks, the offer refresh included, and not the MCP headers
+  helper: its checkout lookup serves the agent's connection, whose calls go
+  on, also where its environment names a flagged root.
 - **State.** A session's flag lives on a root under
   `~/.loom/session-protection/v1`, private to the user: one alias per
   `(host, session)` names the root. SessionStart binds the session's alias to

@@ -1223,21 +1223,32 @@ const _hookScript = new AsyncLocalStorage();
 // Set in asHookScript: the requests serve no hook call.
 const _noCall = new AsyncLocalStorage();
 const hookCall = () => (_noCall.getStore() ? NO_CALL : _hookCall);
-// Set by a bin/ script the host or a hook starts on its own (the MCP headers
-// helper, SessionStart's offer refresh).
+// Set by the MCP headers helper, which the host runs for the agent's connection.
 let _hostRun = false;
-// Whether this process's requests are made without the agent choosing them: a
-// process started from hooks/ (a hook, a flusher), one that read a hook's
-// payload, a hook script its host runs in its own process, or a bin/ script
-// the host or a hook starts. A script the agent runs from its shell is none of
-// them (lib/automatic-reads.mjs).
-const automaticCall = () =>
-  Boolean(_hookCall.payload || _hookScript.getStore() || _hostRun || Object.keys(_hookEntryHeaders).length);
+// Set by a bin/ script a hook starts for its session (SessionStart's offer refresh).
+let _hookRun = false;
+// Whether this process serves a session's hooks, whose sends the session rule
+// holds: a process started from hooks/ (a hook, a flusher), one that read a
+// hook's payload, a hook script its host runs in its own process, or a bin/
+// script a hook starts.
+const servesHooks = () =>
+  Boolean(_hookCall.payload || _hookScript.getStore() || _hookRun || Object.keys(_hookEntryHeaders).length);
+// Whether this process's requests are made without the agent choosing them: one
+// that serves a session's hooks, or the MCP headers helper. A script the agent
+// runs from its shell is neither (lib/automatic-reads.mjs).
+const automaticCall = () => _hostRun || servesHooks();
 
-/** Marks this process's requests as the plugin's own: for a bin/ script the
- *  host or a hook starts, never one the agent runs. */
+/** Marks the MCP headers helper's requests as the plugin's own. The session rule
+ *  does not hold them: its lookup serves the agent's connection, whose calls go
+ *  on in a flagged session. */
 export function hostRunsThisProcess() {
   _hostRun = true;
+}
+
+/** Marks the requests of a bin/ script a hook starts for its session as the
+ *  plugin's own, held by the session rule as the hook's are. */
+export function hookRunsThisProcess() {
+  _hookRun = true;
 }
 // Each payload's checkout and line of work, by its session and directory: the
 // checkout (checkoutAt) is looked up when the hook or a request first needs
@@ -1367,9 +1378,13 @@ export async function requestJson(
   { method = "POST", body, token = "", timeoutMs = requestTimeoutMs(), headers = {}, fetchImpl = httpFetch } = {},
 ) {
   const automatic = automaticCall();
+  const held = servesHooks();
+  // The hook call this request serves, as it starts: a host's process may attribute
+  // another before the answer arrives.
+  const call = hookCall();
   // A session the session rule flagged since this process armed its gate, here
   // or in another process of the session, sends only its ledger mark from now on.
-  if (automatic && envProtected()) holdProtected();
+  if (held && envProtected()) holdProtected();
   // A session off the record sends only its ledger mark (lib/off-record-gate.mjs).
   const blocked = sendBlocked(url, body);
   if (blocked) return blocked;
@@ -1385,7 +1400,7 @@ export async function requestJson(
       headers: {
         ...(body === undefined ? {} : { "content-type": "application/json" }),
         ...(token ? { authorization: `Bearer ${token}` } : {}),
-        ...hookCall().headers,
+        ...call.headers,
         ...toolsetHeaders(),
         ...asked.headers,
         ...hookNameHeaders(_hookScript.getStore()),
@@ -1402,13 +1417,14 @@ export async function requestJson(
       /* an error body may not be JSON */
     }
     // An answer that served per-item content flags the session before its caller
-    // reads it: in an automatic process, which then holds its sends, and in a script
-    // the agent runs from a shell that names the session's root, whose output the
-    // transcript keeps. One whose flag could not be kept is withheld, as an answer
-    // whose outcome is unknown: the server did the work.
+    // reads it: in an automatic process, which holds its sends from then on where it
+    // serves the session's hooks, and in a script the agent runs from a shell that
+    // names the session's root, whose output the transcript keeps. One whose flag
+    // could not be kept is withheld, as an answer whose outcome is unknown: the
+    // server did the work.
     if (parsed?.mirrored === true && (automatic || envRootName())) {
-      const kept = keepFlag(_hookCall.payload);
-      if (automatic) holdProtected();
+      const kept = keepFlag(call.payload);
+      if (held) holdProtected();
       if (!kept)
         return { status: 0, body: null, error: "the session rule's flag could not be kept", code: "PROTECTION_UNKEPT" };
     }

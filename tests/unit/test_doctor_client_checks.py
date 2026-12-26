@@ -1706,6 +1706,16 @@ def test_stranded_flush_jobs_are_a_warning_with_the_cause(tmp_path: Path) -> Non
     assert grade == "PASS" and "1 in flight" in detail
 
 
+def _delete_fix(entry: Path) -> str:
+    """The fix the doctor gives for a damaged session state entry: the delete, and what it
+    costs, since a session with no alias reads unflagged."""
+    return (
+        f"Fix: delete {dc.tilde(entry)} only once no session it serves will be resumed or "
+        "forked again, since such a session then starts unflagged and its hooks may send "
+        "per-item content it saw."
+    )
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="the plugins keep no session state on Windows")
 def test_session_state_that_is_not_private_fails_naming_what_it_needs(tmp_path: Path) -> None:
     """Fails when a state directory the plugins' session rule cannot keep private passes,
@@ -1787,9 +1797,7 @@ def test_session_state_names_a_record_the_hooks_cannot_parse(tmp_path: Path) -> 
         _name, grade, detail = dc.session_state_check(tmp_path)
         assert grade == "FAIL"
         assert detail.startswith(f"{dc.tilde(alias)} is not an alias the hooks can read: ")
-        assert detail.endswith(
-            f"Fix: once the sessions it serves are over, delete {dc.tilde(alias)}."
-        )
+        assert detail.endswith(_delete_fix(alias))
     gone = "1" * 8 + "-1111-4111-8111-" + "1" * 12
     private(alias, json.dumps({"version": 1, "identity": key, "root": gone}))
     assert dc.session_state_check(tmp_path)[2].startswith(
@@ -1805,15 +1813,13 @@ def test_session_state_names_a_record_the_hooks_cannot_parse(tmp_path: Path) -> 
         _name, grade, detail = dc.session_state_check(tmp_path)
         assert grade == "FAIL"
         assert detail.startswith(f"{dc.tilde(manifest)} is not a root record the hooks can read: ")
-        assert detail.endswith(f"delete {dc.tilde(root)}.")
+        assert detail.endswith(_delete_fix(root))
     # Left out by a start stopped between making the root and its files.
     for file in (manifest, root / "state"):
         file.unlink()
         _name, grade, detail = dc.session_state_check(tmp_path)
         assert grade == "FAIL" and detail.startswith(f"{dc.tilde(file)} cannot be read (")
-        assert detail.endswith(
-            f"Fix: once the sessions it serves are over, delete {dc.tilde(root)}."
-        )
+        assert detail.endswith(_delete_fix(root))
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the plugins keep no session state on Windows")
@@ -1838,19 +1844,19 @@ def test_session_state_names_an_entry_of_the_wrong_type_to_delete(tmp_path: Path
         return detail
 
     assert fix().startswith(f"{dc.tilde(root / 'state')} is not a regular file: ")
-    assert fix().endswith(f"Fix: once the sessions it serves are over, delete {dc.tilde(root)}.")
+    assert fix().endswith(_delete_fix(root))
     (root / "state").rmdir()
     (root / "state").write_text("0\n")
     (root / "state").chmod(0o600)
     alias = aliases / f"{'a' * 64}.json"
     alias.symlink_to(root / "root.json")
     assert fix().startswith(f"{dc.tilde(alias)} is not a regular file: ")
-    assert fix().endswith(f"delete {dc.tilde(alias)}.")
+    assert fix().endswith(_delete_fix(alias))
     alias.unlink()
     aliases.rmdir()
     aliases.write_text("")
     assert fix().startswith(f"{dc.tilde(aliases)} is not a directory: ")
-    assert fix().endswith(f"delete {dc.tilde(aliases)}.")
+    assert fix().endswith(_delete_fix(aliases))
 
 
 @pytest.mark.skipif(

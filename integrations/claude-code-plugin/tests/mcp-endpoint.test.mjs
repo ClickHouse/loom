@@ -84,6 +84,9 @@ test("the endpoint names what its automatic reads ask of per-item content", () =
   assert.equal(asked("&include_per_item=own"), "own");
   assert.equal(asked("&include_per_item=false"), false);
   assert.equal(asked("&include_per_item=TRUE"), true);
+  // As the server reads the URL: on, yes and 1 are true, off, no and 0 false.
+  assert.equal(asked("&include_per_item=1"), true);
+  assert.equal(asked("&include_per_item=off"), false);
   assert.equal(asked("&include_per_item=some"), INVALID_PER_ITEM);
   assert.equal(asked("&include_per_item="), INVALID_PER_ITEM);
 });

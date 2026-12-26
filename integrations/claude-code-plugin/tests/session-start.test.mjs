@@ -4103,6 +4103,11 @@ test("a new session on a branch with exactly one workstream gets the pointer", a
     }),
   });
   assert.equal(prefixed.items[0]?.person, POINTER);
+  // And an answer from a server that reads the filters but not the automatic read's field.
+  const fieldOnly = await pointer(dir, home, {
+    answer: (now) => ({ briefs: [workItem("ledger-move", 2 * DAY, now)], ignored_args: ["include_per_item"] }),
+  });
+  assert.equal(fieldOnly.items[0]?.person, POINTER);
 
   // The hook as the host runs it: the agent's line in the attention section, the person's notice.
   let saved = "ledger-move";
@@ -4135,6 +4140,10 @@ test("no pointer when the branch brief is newer, when two match, on the default 
     ["none matches", () => ({ briefs: [] })],
     ["no branch filter applied", (now) => ({ briefs: [{ ...one(now), branch_saved_at: null }] })],
     ["an older server", (now) => ({ briefs: [one(now)], ignored_args: ["branch", "state"] })],
+    [
+      "a server that ignores one filter",
+      (now) => ({ briefs: [one(now)], ignored_args: ["include_per_item", "saved_within_days"] }),
+    ],
     ["a failed request", null],
   ]) {
     const { items, sent } = await pointer(dir, home, { answer });
