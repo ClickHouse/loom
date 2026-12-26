@@ -1712,11 +1712,26 @@ def test_write_spool_check_counts_a_key_held_twice_once(tmp_path: Path) -> None:
     assert detail.startswith("2 writes waiting for the server (oldest 2 min)")
 
 
-def test_write_spool_check_counts_a_line_whose_key_is_not_text(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"key": {"not": "text"}},
+        {"key": ""},
+        {"tid": ""},
+        {"op": ""},
+        {"srv": ""},
+        {"ts_ms": float("inf")},
+        {"ts_ms": float("nan")},
+        {"ts_ms": 10**400},
+    ],
+)
+def test_write_spool_check_leaves_out_a_line_the_hooks_never_replay(
+    tmp_path: Path, bad: dict[str, Any]
+) -> None:
     _spool(tmp_path, 60)
     spool = tmp_path / "loom-write-spool-ba9876543210.writes.jsonl"
-    spool.write_text(_spool_line(30, key={"not": "text"}))
-    assert dc.write_spool_check(tmp_path, NOW)[2].startswith("2 writes waiting")
+    spool.write_text(_spool_line(30, **bad))
+    assert dc.write_spool_check(tmp_path, NOW)[2].startswith("1 write waiting")
 
 
 def test_write_spool_check_warns_when_the_oldest_waits_over_an_hour(tmp_path: Path) -> None:
@@ -1746,6 +1761,13 @@ def test_write_spool_check_ignores_drop_counts_older_than_a_day(tmp_path: Path) 
     _drops(tmp_path, age_s=24 * 3600 + 1, refused=9)
     assert dc.write_spool_check(tmp_path, NOW)[1] == "PASS"
     assert (tmp_path / "loom-write-spool-0123456789ab.drops.json").exists(), "the doctor reads only"
+
+
+def test_write_spool_check_skips_a_drop_time_no_float_holds(tmp_path: Path) -> None:
+    (tmp_path / "loom-write-spool-0123456789ab.drops.json").write_text(
+        json.dumps({"refused": {"n": 2, "ts": 10**400}})
+    )
+    assert dc.write_spool_check(tmp_path, NOW)[1] == "PASS"
 
 
 def test_write_spool_check_forgets_each_reason_a_day_after_its_own_last_drop(

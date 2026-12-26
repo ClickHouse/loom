@@ -82,9 +82,11 @@ const NETWORK_CODES = new Set([
 ]);
 // A full spool is trimmed to this share of each cap, so one rewrite serves many appends.
 const TRIM_TO = 0.9;
-// The server keeps the answer of a key for 24 h from its store, which is after the
-// write was sent: a replay a minute short of MAX_AGE_MS is still a replay.
-const REPLAY_MAX_AGE_MS = MAX_AGE_MS - 60 * 1000;
+// The server keeps the answer of a key for 24 h from its store, which follows the
+// send. A line at most this old when a pass starts, sent within the pass's deadline
+// counted from the same moment, reaches the server, its request bound included,
+// before the key expires.
+const REPLAY_MAX_AGE_MS = MAX_AGE_MS - REPLAY_DEADLINE_MS;
 
 /** Whether a write whose answer was `res` ({status, body, error, code}, as
  *  lib/loom-client.mjs requestJson gives it) waits in the spool: no answer for
@@ -121,18 +123,23 @@ function parsed(raw) {
   }
 }
 
-/** `use()`, the refusal of `file` for a second name answered by removing our
- *  temporary names of it and trying once more: a write-back (mergeBack) whose
- *  own removal failed left one, and every read and append would refuse the file.
- *  Safe at any age, as it is the removal that write-back still owes. */
+/** Run `use()` and give its result. When it refuses `file` for a second link
+ *  (ELINKED), remove our own temporary names of the same inode and run it once
+ *  more. Such a name is left by a write-back (mergeBack) that stopped, or could
+ *  not remove it, after linking it into place, and every read and append refuses
+ *  the file while it stays. Removing it is safe at any age: it is the removal
+ *  that write-back still owes. */
 function unlinked(file, use) {
   try {
     return use();
   } catch (e) {
     if (e?.code !== "ELINKED") throw e;
-    const at = fs.lstatSync(file);
-    for (const t of ownFilesAnyLinks(path.dirname(file), SPOOL_TMP_RE)) {
-      if (t.st.dev === at.dev && t.st.ino === at.ino) removeFile(t.file);
+    // None when a claim renamed it away since the refusal: use() meets the path afresh.
+    const at = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (at) {
+      for (const t of ownFilesAnyLinks(path.dirname(file), SPOOL_TMP_RE)) {
+        if (t.st.dev === at.dev && t.st.ino === at.ino) removeFile(t.file);
+      }
     }
     return use();
   }
@@ -250,18 +257,12 @@ function settle(lines, now, { events = MAX_EVENTS, bytes: maxBytes = MAX_BYTES }
  *  at: a failed send is appended when it fails, with the time it was sent, so a
  *  later line can be the older one. */
 function scanLines(file) {
-  const fd = fs.openSync(file, "r");
-  try {
-    // latin1: one character a byte, and only the ASCII start of each line is matched.
-    const text = fs.readFileSync(fd, "latin1");
-    let count = 0;
-    for (let at = text.indexOf("\n"); at !== -1; at = text.indexOf("\n", at + 1)) count += 1;
-    let oldest = Infinity;
-    for (const [, ts] of text.matchAll(/^\{"v":1,"ts_ms":(\d+),/gm)) oldest = Math.min(oldest, Number(ts));
-    return { count, oldest };
-  } finally {
-    fs.closeSync(fd);
-  }
+  const text = readPrivateFile(file);
+  let count = 0;
+  for (let at = text.indexOf("\n"); at !== -1; at = text.indexOf("\n", at + 1)) count += 1;
+  let oldest = Infinity;
+  for (const [, ts] of text.matchAll(/^\{"v":1,"ts_ms":(\d+),/gm)) oldest = Math.min(oldest, Number(ts));
+  return { count, oldest };
 }
 
 /** Whether a line of `file` is older than MAX_AGE_MS; false when it cannot be
@@ -430,7 +431,10 @@ export function appendWrite(line, { tmp = os.tmpdir(), now = Date.now(), bearer 
  *  the counts by reason, each forgotten MAX_AGE_MS after the last drop of that
  *  reason (sweepExpiredSpools removes the file once all are). It only reads, and the hooks do not
  *  call it: it is the read the tests check the spool through (`loom doctor`
- *  reads the files itself). Never throws. */
+ *  reads the files itself). A spool that still has a write-back's temporary name
+ *  as a second link (a process stopped between the link and the removal) is not
+ *  counted until the next append, replay or session start removes that name.
+ *  Never throws. */
 export function spoolBacklog({ tmp = os.tmpdir(), now = Date.now() } = {}) {
   const out = { events: 0, bytes: 0, oldestMs: 0, drops: Object.fromEntries(DROP_KEYS.map((k) => [k, 0])) };
   const seen = new Set();
@@ -502,7 +506,8 @@ function postOp(srv) {
 /**
  * Post the current server's and token's spooled writes again, oldest first,
  * each with the headers it was sent with and its own Idempotency-Key, until
- * `deadlineMs` (a duration) is used up. The spool is claimed by rename, so a
+ * `deadlineMs` (a duration, counted from the call, claiming and reading the
+ * lines included) is used up. The spool is claimed by rename, so a
  * second replayer finds nothing; a claim left by a process that died is taken
  * over after CLAIM_STALE_MS. Per line: older than MAX_AGE_MS less a minute is
  * dropped (`expired`); an op that is not in SPOOLED_OPS is dropped
@@ -527,6 +532,7 @@ export async function replayWrites({
   isOff = sessionOff,
   allowed = () => true,
 } = {}) {
+  const started = Date.now();
   const sum = { sent: 0, kept: 0, expired: 0, off_record: 0, conflict: 0, refused: 0 };
   const claims = [];
   const drops = new Map();
@@ -579,7 +585,6 @@ export async function replayWrites({
         .filter(Boolean)
         .sort((a, b) => a.ts - b.ts),
     );
-    const started = Date.now();
     const tally = (l, reason) => {
       const id = `${l.line.srv}|${l.line.tid}`;
       const counts = drops.get(id) ?? { srv: l.line.srv, tid: l.line.tid };

@@ -968,6 +968,46 @@ test("replay expires a line a minute before the server's record of its key does"
     assert.equal(out.expired, 1);
   }));
 
+test("replay's deadline counts the claim and read, so no post starts or waits past the server's record of its key", (t) =>
+  inTmp(async ({ tmp }) => {
+    let clock = Date.now();
+    const sentAt = clock - 86_339_900;
+    seed(
+      tmp,
+      Array.from({ length: 60 }, (_, i) => ({ key: `late-${i}`, ts_ms: sentAt })),
+    );
+    const realRead = fs.readFileSync;
+    let slow = 1;
+    t.mock.method(Date, "now", () => clock);
+    // Reading the claim takes two seconds, and each post one.
+    t.mock.method(fs, "readFileSync", (...args) => {
+      const got = realRead(...args);
+      if (slow && String(got).startsWith('{"v":1,')) {
+        slow = 0;
+        clock += 2000;
+      }
+      return got;
+    });
+    const ages = [];
+    const s = server(() => {
+      ages.push(clock - sentAt);
+      clock += 1000;
+      return 200;
+    });
+    const out = await replayWrites({ tmp, post: s.post, isOff: () => false });
+    t.mock.restoreAll();
+    assert.equal(slow, 0, "the claim was read");
+    // Ages only grow, so the last post started oldest.
+    assert.ok(ages.at(-1) < MAX_AGE_MS, `the last post started at age ${ages.at(-1)}`);
+    for (const [i, age] of ages.entries()) {
+      assert.ok(age + s.calls[i].timeoutMs <= MAX_AGE_MS, `post ${i} may wait to age ${age + s.calls[i].timeoutMs}`);
+    }
+    assert.equal(s.calls.length, 58);
+    assert.equal(out.kept, 2);
+    assert.equal(keys(tmp).length, 2);
+    assert.equal(spoolBacklog({ tmp, now: sentAt }).drops.expired, 0);
+  }));
+
 test("startReplay: a claim a dead replayer left starts one only when asked for orphans", () =>
   inTmp(async ({ tmp }) => {
     const now = Date.now();
@@ -991,8 +1031,10 @@ test("a replay that claims the spool between a trim's stat and its read leaves t
     const spool = spoolFile(tmp);
     const real = fs.openSync;
     let armed = true;
+    let reads = 0;
     t.mock.method(fs, "openSync", (...args) => {
-      if (armed && args[0] === spool && args[1] === "r") {
+      // The first read-only open is the append's look at the last byte, the second the trim's scan.
+      if (armed && args[0] === spool && !(args[1] & fs.constants.O_WRONLY) && (reads += 1) === 2) {
         armed = false;
         claimFile(spool, { kind: "write-spool-claim", ext: ".writes.jsonl", tmp });
       }
@@ -1182,12 +1224,12 @@ test("a replay whose put-back writes a short count writes every line whole, and 
   }));
 
 /** Make the next read of a file by descriptor, which is how every spool read goes, fail with EIO. */
-const failNextRead = (t) => {
+const failNextRead = (t, tmp) => {
   const real = fs.readFileSync;
   let failed = false;
   t.mock.method(fs, "readFileSync", (...args) => {
-    // The line scan before a trim reads latin1: the read that fails is the next one of the lines.
-    if (failed || args[1] === "latin1") return real(...args);
+    // The line scan before a trim reads with no claim yet: the read that fails is a claim's.
+    if (failed || !named(tmp, CLAIM_RE).length) return real(...args);
     failed = true;
     throw Object.assign(new Error("input/output error"), { code: "EIO" });
   });
@@ -1197,13 +1239,13 @@ test("a replay that cannot read its claim, or a stale one, leaves it for the nex
   inTmp(async ({ tmp }) => {
     const now = Date.now();
     seed(tmp, [{ key: "kept", ts_ms: now - 1000 }]);
-    failNextRead(t);
+    failNextRead(t, tmp);
     const s = server();
     await replayWrites({ tmp, now, post: s.post, isOff: () => false });
     assert.equal(s.calls.length, 0);
     assert.deepEqual(claimKeys(tmp), ["kept"]);
     // A stale claim that cannot be read is taken over again, not dropped.
-    failNextRead(t);
+    failNextRead(t, tmp);
     await replayWrites({ tmp, now: now + 11 * 60 * 1000, post: s.post, isOff: () => false });
     assert.equal(s.calls.length, 0);
     assert.deepEqual(claimKeys(tmp), ["kept"]);
@@ -1219,7 +1261,7 @@ test("a trim that cannot read its claim leaves it with its lines for a later pas
   inTmp(async ({ tmp }) => {
     const now = Date.now();
     seed(tmp, [{ key: "stale", ts_ms: now - 25 * HOUR }]);
-    failNextRead(t);
+    failNextRead(t, tmp);
     // The day-old first line sends the append to trim, which claims the spool and reads it.
     assert.equal(appendWrite(write({ key: "new", ts_ms: now }), { tmp, now }), true);
     assert.deepEqual(claimKeys(tmp), ["stale", "new"]);
@@ -1247,7 +1289,7 @@ test("a sweep that cannot read its claim leaves it, and the next sweep counts an
       "u",
     );
     fs.utimesSync(spoolFile(tmp, "u"), old, old);
-    failNextRead(t);
+    failNextRead(t, tmp);
     assert.equal(sweepExpiredSpools({ tmp, now }), 0);
     assert.deepEqual(claimKeys(tmp), ["stale", "fresh"]);
     // The claim's ctime is the rename's: the next sweep is once it is stale.
@@ -1510,6 +1552,30 @@ test(
       t.mock.restoreAll();
       assert.equal(opens, 2);
       assert.deepEqual(keys(tmp), ["old", "new"]);
+    }),
+);
+
+test(
+  "an append whose linked spool a claim renames away before the second names are looked up starts a new one",
+  { skip: process.platform === "win32" },
+  (t) =>
+    inTmp(({ tmp }) => {
+      const now = Date.now();
+      seed(tmp, [{ key: "old", ts_ms: now - 1000 }]);
+      const spool = spoolFile(tmp);
+      fs.linkSync(spool, `${spool}.4242.a1b2c3.tmp`);
+      const real = fs.lstatSync;
+      let claim = "";
+      t.mock.method(fs, "lstatSync", (file, ...rest) => {
+        if (file === spool && !claim)
+          claim = claimFile(spool, { kind: "write-spool-claim", ext: ".writes.jsonl", tmp });
+        return real(file, ...rest);
+      });
+      assert.equal(appendWrite(write({ key: "new", ts_ms: now }), { tmp, now }), true);
+      t.mock.restoreAll();
+      assert.ok(claim, "the claim ran");
+      assert.deepEqual(keys(tmp), ["new"]);
+      assert.equal(spoolBacklog({ tmp, now }).drops.evicted, 0);
     }),
 );
 

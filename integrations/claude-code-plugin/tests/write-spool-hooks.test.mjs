@@ -656,10 +656,7 @@ test("session start with the primer off still expires a day-old spool and replay
       await until(() => loom.seen.some((x) => x.key === "00000000-0000-4000-8000-000000000001"), 10000),
       "the replayer never posted",
     );
-    // The replayer holds its claim until its post is answered; a server closed before that makes it
-    // put the line back, writing into box.tmp while cleanup removes it.
-    const replayed = loom.seen.find((x) => x.key === "00000000-0000-4000-8000-000000000001");
-    assert.ok(await until(() => replayed.answeredAt > 0, 10000));
+    // Cleanup must not race the replayer, which holds its claim until its post is answered.
     assert.ok(
       await until(() => spoolFiles(box).length === 0 && replayers(box).length === 0 && claims(box).length === 0, 10000),
     );

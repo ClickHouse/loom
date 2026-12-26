@@ -2055,8 +2055,10 @@ def _age(seconds: float) -> str:
 
 def _spool_waiting(tmp: Path, now_ms: float, max_ms: float) -> tuple[int, float]:
     """The writes waiting in the spool and its claims, none older than `max_ms`, and the ts_ms
-    of the oldest (`now_ms` for none)."""
-    seen: set[str] = set()
+    of the oldest (`now_ms` for none). A spool that still has a write-back's temporary name as
+    a second link (a process stopped between the link and the removal) is not counted until the
+    next append, replay or session start removes that name."""
+    seen: set[tuple[str, str, str]] = set()
     oldest = now_ms
     for path in _own_files(tmp, _SPOOL_RE):
         try:
@@ -2074,11 +2076,18 @@ def _spool_waiting(tmp: Path, now_ms: float, max_ms: float) -> tuple[int, float]
                 continue
             if not isinstance(line, dict) or line.get("v") != 1:
                 continue
-            if isinstance(ts, bool) or not isinstance(ts, int | float) or now_ms - ts > max_ms:
+            # A line the hooks never replay is not waiting (write-spool.mjs parsed). The float
+            # bound refuses NaN, Infinity and an integer the hooks read as Infinity.
+            ids = [line.get(k) for k in ("srv", "tid", "op", "key")]
+            if not all(isinstance(v, str) and v for v in ids):
+                continue
+            if isinstance(ts, bool) or not isinstance(ts, int | float):
+                continue
+            if not now_ms - max_ms <= ts <= sys.float_info.max:
                 continue
             # A key appended twice (a re-append after a claim moved the file) is one write.
-            # As text: a malformed line may hold an object there, which a set refuses.
-            seen.add(str((line.get("srv"), line.get("tid"), line.get("key"))))
+            srv, tid, _, key = ids
+            seen.add((srv, tid, key))
             oldest = min(oldest, ts)
     return len(seen), oldest
 
@@ -2107,7 +2116,9 @@ def write_spool_check(tmp: Path, now: float) -> Check:
             if not isinstance(drop, dict):
                 continue
             n, ts = drop.get("n"), drop.get("ts")
-            if isinstance(ts, bool) or not isinstance(ts, int | float) or now_ms - ts > max_ms:
+            if isinstance(ts, bool) or not isinstance(ts, int | float):
+                continue
+            if not now_ms - max_ms <= ts <= sys.float_info.max:
                 continue
             if isinstance(n, int) and not isinstance(n, bool) and n > 0:
                 dropped[key] += n

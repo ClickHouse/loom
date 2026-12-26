@@ -42,7 +42,8 @@ export function writeSessionState(kind, sessionId, value, opts = {}) {
   return writeJsonFile(sessionStatePath(kind, sessionId, opts), value);
 }
 
-// Opens of a path whose file has a second link, or was removed after the open.
+// How many times a path is opened when its file has a second link, or had none
+// left because it was removed after the open.
 const OPEN_TRIES = 4;
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
