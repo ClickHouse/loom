@@ -4977,7 +4977,8 @@
           "link_suggestions",
           "coverage_sweep",
           "document_review",
-          "facet_person_grouping"
+          "facet_person_grouping",
+          "assistant_default_namespaces"
         ],
         "register_category": [
           "name",

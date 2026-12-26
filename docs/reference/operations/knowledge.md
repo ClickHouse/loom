@@ -90,7 +90,7 @@ WHAT: Ingest a document into the knowledge base for later retrieval via loom_sea
 
 Batched ingestion: many documents in one CH round-trip.
 
-`POST /v1/knowledge.bulk_add` · MCP `loom_knowledge_bulk_add` · role `writer` · idempotent · stable
+`POST /v1/knowledge.bulk_add` · MCP `loom_knowledge_bulk_add` · role `writer` · idempotent · contract 1 (stable)
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

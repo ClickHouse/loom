@@ -13468,6 +13468,16 @@ fn namespace_get() {
         "namespace.get:archived_down_rank_factor"
     );
     assert_eq!(
+        encoded["assistant_default_namespaces"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.get:assistant_default_namespaces"
+    );
+    assert_eq!(
+        encoded["assistant_max_namespaces"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.get:assistant_max_namespaces"
+    );
+    assert_eq!(
         encoded["attribution_opt_out"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.get:attribution_opt_out"

@@ -21479,7 +21479,34 @@ in ClickHouse as before.
      N-1's 404; once N-1 stops, N's next answer recorded and labelled and N's 404 for the
      run it left unrecorded; beside an N-1 with the table, an answer recorded at once.
 
-883. **A Go module the tier moved past without building** (no migration): N's
+883. **A namespace's default answer set** (`443_namespace_answer_defaults.sql`, and the
+     namespace registry's `173_namespace_answer_defaults.sql` under the Postgres
+     authority; `answer_defaults.ANSWER_DEFAULTS_MIGRATION`): a namespace gains
+     `assistant_default_namespaces`, the namespaces an answer on it reads when its request
+     names none. Under the ClickHouse authority N-1's `namespace.register` writes the row
+     without the column, which resets the set; under the Postgres authority N-1's upsert
+     replaces only the columns it names (`pg_registry._upsert_sql`), so the set keeps its
+     stored value. N-1 answers an assistant request that names no namespaces from the home
+     namespace alone, and N from the home namespace and its default set. So N changes the
+     set, through `namespace.register` or `collection.settings_set`, only once
+     `machines.fleet_at` says every live replica runs the migration: until then the call
+     answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`, `retry_after_s` 30) and
+     writes nothing. A call that sends the stored set, or none, and a dry run wait for
+     nothing. N reads a row N-1 wrote under the ClickHouse authority, which holds the
+     column's default, as an empty set, and N's `registry_row` carries the stored set on
+     every other write. N-1 ignores the field and names it in `ignored_args`;
+     `APPLIED_FIELDS` names it on both ops, told by `ignored_args` alone, so the SDKs raise
+     their not-applied error on N-1's answer to a `namespace.register`, or to a
+     `collection.settings_set` that sends another setting too, and `loom namespace set`
+     exits 1. N-1 answers 422 `VALIDATION_FAILED` ("supply at least one collection
+     setting") to a `collection.settings_set` that sends the set alone. A rollback leaves
+     the column, which N-1 does not serve; after it, under the ClickHouse authority an
+     N-1 `namespace.register` resets a set stored while N served, and under the Postgres
+     authority keeps it. `tests/unit/test_answer_defaults.py` and
+     `tests/unit/test_collection_settings_set.py` check the gate, and the mixed-version
+     gate checks N-1's `ignored_args`, N's 503 while N-1 serves and that N stores nothing.
+
+884. **A Go module the tier moved past without building** (no migration): N's
      `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
      every such file of it when the window changed its own `go.mod` or `go.sum`, a
      `go.work` or `go.work.sum` in its directory or above it, or, below a `go.work` the
@@ -21487,7 +21514,7 @@ in ClickHouse as before.
      value `unbuilt:` and the run's base), before it moves `scip_commit_go`, and a later
      run from that base that builds the module ends the mark, also for a file whose change
      was reverted, which no apply names, unless the file's fast-tier row holds bytes the
-     run's target lacks: the mark then becomes the target's revision mark (rule 884), one
+     run's target lacks: the mark then becomes the target's revision mark (rule 885), one
      an unbuilt mark may have replaced. N-1 reads
      the mark as in force, as it reads any non-empty one, and empties it when it applies
      the file. A base build older than rule 150 neither reads nor empties any mark, and
@@ -21518,7 +21545,7 @@ in ClickHouse as before.
      lacks or the batch's read of the builds' manifests passed 100,000 names before that
      build's. It takes and
      gives up the namespace's
-     file-rows fence (rule 884) before its first read, then inside the fence reads the rows
+     file-rows fence (rule 885) before its first read, then inside the fence reads the rows
      stamped since and writes the
      watermark, stamped two seconds before the second it took the fence in again. N-1's
      apply worker writes no mark, takes no fence and stamps the watermark when it writes
@@ -21557,7 +21584,7 @@ in ClickHouse as before.
      module it would run from a commit, or does not run: unless a run of the pass builds
      the module in full, the pass marks each file of the module with compiler rows
      (`scip_stale:go:<path>`, value `unbuilt:` and an empty base) before its move, keeps
-     a mark that stands there other than a revision mark (rule 884), which the move can
+     a mark that stands there other than a revision mark (rule 885), which the move can
      end, ends none of the module's marks after the move, and leaves the module owed in
      full past it. N also keeps each other entry another pass wrote there after its read:
      a module it does not name stays owed from that entry's base past its move unless a
@@ -21663,7 +21690,7 @@ in ClickHouse as before.
      N-1 alone, until a window N runs that changes the file or that config, or N's next
      full run. The mixed-version gate does not check this rule.
 
-884. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
+885. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
      compiler delta of any tier but the JVM's marks each file it applied whose fast-tier
      row, no newer than the tier's watermark, was indexed at a commit the delta's commit
      does not contain, with a blob other than the file's there, by the entry's mirror
@@ -21678,7 +21705,7 @@ in ClickHouse as before.
      commit, where N-1 reads the rows by their age. An apply that finds the row covered ends
      the mark, and so does a later N move that finds the row holding the bytes of the mark's
      commit; a Go module that does not build replaces the mark with its unbuilt one (rule
-     883), and so does an uploaded Go batch for a file of a module whose `go.mod` or
+     884), and so does an uploaded Go batch for a file of a module whose `go.mod` or
      `go.sum` changed, or in the directory of a `go.work` or `go.work.sum` that did or below
      it, or in that of any `go.work` of the batch's commit where any `go.mod` or `go.sum`
      changed, and a batch past an unbuilt window for a file it marks. N's fast tier stamps every live file row, and inserts it, inside the namespace's

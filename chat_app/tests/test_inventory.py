@@ -26,6 +26,16 @@ ENTRY = """
     - text: "Hello {name}."
   example: {name: "Ada"}
 """
+BUTTON = """
+- id: working
+  trigger: a test
+  visibility: thread
+  template:
+    - text: "{label}"
+  buttons:
+    - {text: "Stop", action: stop, value: "{stop}", style: danger}
+  example: {label: "Reading", stop: "turn-1"}
+"""
 
 
 @dataclass
@@ -97,6 +107,11 @@ def test_an_entry_fills_its_vars_into_its_nodes(monkeypatch: pytest.MonkeyPatch)
         (ENTRY.replace("id: greeting", "id: Greeting"), "0.id"),
         (ENTRY.replace("trigger: a test", "trigger: a test\n  colour: red"), "0.colour"),
         ("greeting: {}", "messages refused at the top"),
+        (BUTTON.replace("style: danger", "style: loud"), "0.buttons.0.style"),
+        (BUTTON.replace("action: stop", "action: Stop it"), "0.buttons.0.action"),
+        (BUTTON.replace('value: "{stop}"', 'value: "{stop}", colour: red'), "0.buttons.0.colour"),
+        (BUTTON.replace('value: "{stop}"', 'value: "x"'), "exactly the template's vars"),
+        (BUTTON + '  words: {queued: "Queued {label}"}\n', "words fill no var"),
         ("- [", "not valid YAML"),
     ],
 )
@@ -104,6 +119,24 @@ def test_a_faulty_messages_file_is_refused(text: str, fault: str) -> None:
     with pytest.raises(InventoryError, match="^messages refused") as refused:
         inventory.parse(text)
     assert fault in str(refused.value)
+
+
+def test_a_button_follows_the_nodes_and_an_empty_value_leaves_it_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    entries = inventory.parse(BUTTON)
+    monkeypatch.setattr(inventory, "load", lambda: entries)
+    shown = inventory.document("working", {"label": "Reading", "stop": "turn-1"})
+    assert shown.nodes == (ir.Text("Reading"), ir.Button("stop", "Stop", "turn-1", "danger"))
+    plain = inventory.document("working", {"label": "Reading", "stop": ""})
+    assert plain.nodes == (ir.Text("Reading"),)
+    assert inventory.render(MemoryPlatform(), "working", plain.vars).body == {"text": "Reading"}
+
+
+def test_the_progress_words_cover_every_phase_a_step_names() -> None:
+    words = inventory.words("progress")
+    phases = {"searching", "reading", "querying", "counting", "charting", "answering"}
+    assert phases | {"wrapping_up", "queued", "working"} == words.keys()
 
 
 def test_an_unknown_entry_or_a_missing_var_is_refused() -> None:
