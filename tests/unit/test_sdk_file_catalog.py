@@ -1,0 +1,357 @@
+"""A local file suggestion stays with one complete listing and one commit."""
+
+from __future__ import annotations
+
+from typing import Any
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+from loom.code import CodeClient
+from loom.file_catalog import FileCatalog, from_files
+
+_HEAD = "a" * 40
+
+
+def _symbol(name: str, qualified: str = "", **changes: Any) -> dict[str, Any]:
+    return {
+        "name": name,
+        "qualified_name": qualified or "pkg.reader::" + name,
+        "kind": "function",
+        "start_line": 2,
+        "end_line": 6,
+        "tier": "treesitter",
+        **changes,
+    }
+
+
+def _file(path: str, *rows: Any) -> dict[str, Any]:
+    return {"path": path, "loc": 7, "indexed_commit": "b" * 40, "declarations": list(rows)}
+
+
+def _reply(*rows: Any) -> dict[str, Any]:
+    return {
+        "files": list(rows),
+        "total": len(rows),
+        "truncated": False,
+        "as_of": {"commit": _HEAD, "status": "fresh", "stale": False},
+        "trace_run_id": "trace",
+    }
+
+
+def _catalog(*rows: Any) -> FileCatalog:
+    result = from_files("org", "code-a", _reply(*rows))
+    assert result is not None
+    return result
+
+
+@pytest.mark.asyncio
+async def test_one_scoped_read_for_many_local_questions():
+    answer = _reply(
+        _file("pkg/reader.py", _symbol("read_frame")),
+        _file("lib/writer.ts", _symbol("writeFrame", "lib.writer::writeFrame", tier="scip")),
+        _file("tests/test_reader.py", _symbol("read_frame")),
+        _file("lib/writer.d.ts", _symbol("writeFrame")),
+        _file("assets/icon.png"),
+    )
+    agent = Mock(org="org")
+    agent.transport.post = AsyncMock(return_value=answer)
+    catalog = await CodeClient(agent).file_catalog(namespace="code-a")
+    assert catalog is not None
+    assert (catalog.org, catalog.namespace, catalog.commit, catalog.trace_run_id) == (
+        "org",
+        "code-a",
+        _HEAD,
+        "trace",
+    )
+    answer["files"][0]["declarations"][0]["name"] = "replaced"
+    for query in ("read_frame", "reader.read_frame", "pkg.reader::read_frame"):
+        assert catalog.shortlist(query, expected_commit=_HEAD) == ("pkg/reader.py",)
+        assert not catalog.shortlist(query, expected_commit="b" * 40)
+    assert catalog.shortlist("writeFrame", expected_commit=_HEAD) == ("lib/writer.ts",)
+    assert catalog.shortlist("Where do writeFrame and read_frame meet?", expected_commit=_HEAD) == (
+        "lib/writer.ts",
+        "pkg/reader.py",
+    )
+    assert "reader.py" not in repr(catalog)
+    agent.transport.post.assert_awaited_once_with(
+        "/v1/code.files",
+        {
+            "org": "org",
+            "namespace": "code-a",
+            "glob": "**",
+            "limit": 500,
+            "include_declarations": True,
+        },
+    )
+
+
+@pytest.mark.asyncio
+async def test_lack_of_a_namespace_never_reads_the_default():
+    agent = Mock(org="org")
+    agent.transport.post = AsyncMock()
+    for ns in ("", " ", "-", " code-a", "code-a "):
+        with pytest.raises(ValueError, match="namespace"):
+            await CodeClient(agent).file_catalog(namespace=ns)
+    agent.transport.post.assert_not_awaited()
+
+
+def test_overloads_on_one_file_and_conflicting_owners():
+    left = _file(
+        "reader.ts",
+        _symbol("readFrame", "reader::readFrame"),
+        _symbol("readFrame", "reader::readFrame", start_line=4),
+    )
+    assert _catalog(left).shortlist("readFrame", expected_commit=_HEAD) == ("reader.ts",)
+    index = _catalog(left, _file("other.ts", _symbol("readFrame", "other::readFrame")))
+    assert not index.shortlist("readFrame", expected_commit=_HEAD)
+    assert not index.shortlist("ghost::readFrame", expected_commit=_HEAD)
+    assert index.shortlist("other.readFrame", expected_commit=_HEAD) == ("other.ts",)
+    assert not index.shortlist(
+        "Where do readFrame and other.readFrame meet?", expected_commit=_HEAD
+    )
+
+
+def test_a_module_function_and_a_member_with_a_common_verb():
+    module = _file("pkg/reader.py", _symbol("read"))
+    owner = _file("pkg/stream.py", _symbol("read", "pkg.stream::Stream::read"))
+    assert _catalog(module, owner).shortlist("read", expected_commit=_HEAD) == ("pkg/reader.py",)
+    assert not _catalog(owner).shortlist("read", expected_commit=_HEAD)
+    other = _file("lib/compat.py", _symbol("read", "lib.compat::read"))
+    assert not _catalog(module, owner, other).shortlist("read", expected_commit=_HEAD)
+
+
+def test_a_module_and_its_declarations_must_agree_on_a_topic():
+    file = _file("lib/streams.go", _symbol("OpenStream", "lib.io::OpenStream"))
+    assert _catalog(file).shortlist("stream handling", expected_commit=_HEAD) == ("lib/streams.go",)
+    weak = _file("lib/streams.go", _symbol("OpenFile"))
+    assert not _catalog(weak).shortlist("stream handling", expected_commit=_HEAD)
+    for competitor in ("other/streams.ts", "pkg/stream/events.go", "pkg/handlers.ts"):
+        assert not _catalog(file, _file(competitor)).shortlist(
+            "stream handling", expected_commit=_HEAD
+        )
+
+
+def test_another_filename_or_directory_can_be_the_more_specific_topic():
+    parse = _file("lib/_paths.py", _symbol("Path"))
+    for name in ("lib/pathparse.py", "lib/paths/util.py"):
+        catalog = _catalog(parse, _file(name))
+        assert not catalog.shortlist("path parsing", expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "",
+        "a" * 257,
+        "OpenStream\u0301",
+        "unknown_name",
+        "how streams work with UnknownMethod",
+        "where does OpenStream call BuildIndex",
+    ],
+)
+def test_missing_anchors_and_unbounded_questions_ask_the_live_index(query):
+    file = _file("lib/streams.go", _symbol("OpenStream", "lib.io::OpenStream"))
+    assert not _catalog(file).shortlist(query, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"org": "other"},
+        {"namespace": "other"},
+        {"as_of": {}},
+        {"as_of": {"commit": _HEAD, "status": "behind"}},
+        {"as_of": {"commit": "123", "status": "fresh"}},
+        {"as_of": {"commit": "0" * 40, "status": "fresh"}},
+        {"as_of": {"commit": _HEAD, "status": "fresh", "stale": True}},
+        {"as_of": {"commit": _HEAD, "status": "fresh", "failing_tiers": ["scip"]}},
+        {"not_covered": True},
+        {"cut": {"next": "more"}},
+        {"set_changed": True},
+        {"ignored_args": ["path_prefix"]},
+        {"namespaces_unread_count": 1},
+        {"coverage": {"complete": False}},
+        {"total": True},
+        {"partial": True},
+        {"truncated": True},
+        {"truncated": None},
+        {"total": 2},
+        {"degraded": True},
+        {"note": "uncertain"},
+        {"epistemic": "partial"},
+        {"fanout": True},
+    ],
+)
+def test_incomplete_listing_has_no_directory(change):
+    reply = _reply(_file("pkg/reader.py", _symbol("read_frame")))
+    assert from_files("org", "code-a", {**reply, **change}) is None
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"path": "../other.py"},
+        {"path": "/outside.py"},
+        {"indexed_commit": "unknown"},
+        {"indexed_commit": "0" * 40},
+        {"loc": False},
+        {"declarations": None},
+        {"declarations": [None]},
+        {"declarations": [_symbol("a", start_line=True)]},
+        {"declarations": [_symbol("a", end_line=10)]},
+        {"declarations": [_symbol("a", tier="unknown")]},
+        {"declarations": [_symbol("bad\nname")]},
+        {"declarations": [_symbol("ok", qualified_name="")]},
+    ],
+)
+def test_an_invalid_sibling_could_hide_another_owner(change):
+    file = _file("lib/other.py", _symbol("read_frame"))
+    first = _file("pkg/reader.py", _symbol("read_frame"))
+    assert from_files("org", "code-a", _reply(first, {**file, **change})) is None
+
+
+def test_missing_declarations_and_duplicate_paths_are_not_a_complete_catalog():
+    file = _file("pkg/reader.py", _symbol("read_frame"))
+    assert from_files("org", "code-a", _reply(file, file)) is None
+    old = _file("sibling.py")
+    del old["declarations"]
+    assert from_files("org", "code-a", _reply(file, old)) is None
+    assert from_files("org", "code-a", _reply(_file("empty.py"))) is None
+    assert (
+        from_files("org", "code-a", _reply(file, _file("large.py", *[_symbol("f")] * 8192))) is None
+    )
+    many = [_file(f"file{i}.py") for i in range(500)]
+    assert from_files("org", "code-a", _reply(file, *many)) is None
+
+
+@pytest.mark.asyncio
+async def test_scoped_listing_does_not_accept_a_sibling_or_a_different_extension():
+    matches = _file("lib/reader.go", _symbol("ReadFrame", "lib.io::ReadFrame"))
+    agent = Mock(org="org")
+    agent.transport.post = AsyncMock(
+        side_effect=[
+            _reply(matches),
+            _reply(matches, _file("other/reader.go")),
+            _reply(matches, _file("lib/reader.py")),
+            _reply(matches, dict(_file("lib/other.go"), namespace="code-b")),
+        ]
+    )
+    client = CodeClient(agent)
+
+    async def load():
+        return await client.file_catalog(namespace="code-a", path_prefix="lib/", extension=".go")
+
+    index = await load()
+    assert index is not None and index.path_prefix == "lib/" and index.extension == ".go"
+    assert index.shortlist("ReadFrame", expected_commit=_HEAD) == ("lib/reader.go",)
+    agent.transport.post.assert_awaited_once_with(
+        "/v1/code.files",
+        {
+            "org": "org",
+            "namespace": "code-a",
+            "glob": "**/*.go",
+            "limit": 500,
+            "path_prefix": "lib/",
+            "include_declarations": True,
+        },
+    )
+    for _ in range(3):
+        assert await load() is None
+
+
+@pytest.mark.asyncio
+async def test_invalid_extension_or_directory_cannot_broaden_the_scope():
+    agent = Mock(org="org")
+    agent.transport.post = AsyncMock()
+    for ext, prefix in [
+        ("go", ""),
+        (".*", ""),
+        (".{cpp,go}", ""),
+        ("", "lib"),
+        ("", "../"),
+        ("", "/"),
+    ]:
+        with pytest.raises(ValueError):
+            await CodeClient(agent).file_catalog(
+                namespace="code-a", extension=ext, path_prefix=prefix
+            )
+    agent.transport.post.assert_not_awaited()
+
+
+def test_two_actions_have_to_share_the_same_owner():
+    start = _symbol("start", "app.jobs::Queue::start")
+    stop = _symbol("stop", "app.jobs::Queue::stop")
+    query = "how does a queue start and stop"
+    owner = _file("app/jobs.py", start, stop)
+    assert _catalog(owner).shortlist(query, expected_commit=_HEAD) == ("app/jobs.py",)
+    split = _file("app/jobs.py", start, _symbol("stop", "app.jobs::Timer::stop"))
+    assert not _catalog(split).shortlist(query, expected_commit=_HEAD)
+    assert not _catalog(owner).shortlist("how do jobs start and stop", expected_commit=_HEAD)
+    assert not _catalog(owner, _file("lib/alternate.py", start, stop)).shortlist(
+        query, expected_commit=_HEAD
+    )
+
+
+def test_a_pair_preserves_word_order_and_modifiers():
+    file = _file("lib/codec.ts", _symbol("readHeader", "lib.codec::readHeader"))
+    assert _catalog(file).shortlist("how to read headers", expected_commit=_HEAD) == (
+        "lib/codec.ts",
+    )
+    for query in ("header read", "read a header", "reader and header"):
+        assert not _catalog(file).shortlist(query, expected_commit=_HEAD)
+    longer = _file("lib/codec.ts", _symbol("readIDHeader", "lib.codec::readIDHeader"))
+    assert not _catalog(longer).shortlist("read header", expected_commit=_HEAD)
+
+
+def test_competing_modules_block_an_abbreviation():
+    file = _file("lib/transport.py", _symbol("cert_verify"))
+    query = "certificate verification"
+    assert _catalog(file).shortlist(query, expected_commit=_HEAD) == ("lib/transport.py",)
+    assert not _catalog(file, _file("lib/certificates.py")).shortlist(query, expected_commit=_HEAD)
+
+
+def test_a_pair_of_topic_matches_needs_a_third_distinct_word():
+    a = _symbol("build_frame_table")
+    b = _symbol("verify_frame_length")
+    query = "frame format with table and length"
+    assert _catalog(_file("lib/codec.py", a, b)).shortlist(query, expected_commit=_HEAD) == (
+        "lib/codec.py",
+    )
+    assert not _catalog(_file("lib/codec.py", a, a)).shortlist(query, expected_commit=_HEAD)
+    assert not _catalog(_file("lib/codec.py", a), _file("lib/input.py", b)).shortlist(
+        query, expected_commit=_HEAD
+    )
+
+
+def test_a_longer_name_elsewhere_can_own_the_same_phrase():
+    owner = _file("lib/codec.py", _symbol("read_packet"))
+    alternative = _file("lib/network.py", _symbol("can_read_packet"))
+    assert not _catalog(owner, alternative).shortlist("read packet", expected_commit=_HEAD)
+
+
+def test_a_type_name_can_be_more_specific_than_the_directory():
+    item = _file(
+        "src/errors.py", _symbol("ProtocolError", "src.errors::ProtocolError", kind="class")
+    )
+    base = _file("pkg/protocol/core.py", _symbol("connect"))
+    q = "how are protocol errors handled"
+    assert _catalog(item, base).shortlist(q, expected_commit=_HEAD) == ("src/errors.py",)
+    other = _file("pkg/protocol.py", _symbol("connect"))
+    assert not _catalog(item, other).shortlist(q, expected_commit=_HEAD)
+    other = _file("pkg/extra.py", _symbol("make_protocol_error"))
+    assert not _catalog(item, other).shortlist(q, expected_commit=_HEAD)
+
+
+def test_a_repeated_method_must_have_a_single_owner():
+    register = _symbol("register", "src.worker::Job::register")
+    topic = "how are workers registered"
+    start = _symbol("worker", "src.worker::Job::worker")
+    named = _symbol("_run_worker", "src.worker::Job::_run_worker")
+    item = _file("src/jobs.py", start, named)
+    assert _catalog(item).shortlist(topic, expected_commit=_HEAD) == ("src/jobs.py",)
+    assert not _catalog(_file("src/jobs.py", start, register)).shortlist(
+        topic, expected_commit=_HEAD
+    )
+    other = _file("src/jobs.py", start, _symbol("_run_worker", "src.worker::Event::_run_worker"))
+    assert not _catalog(other).shortlist(topic, expected_commit=_HEAD)
+    assert not _catalog(item, _file("src/base.py", start)).shortlist(topic, expected_commit=_HEAD)

@@ -3252,6 +3252,11 @@
           "symbol_id",
           "top_k"
         ],
+        "file_catalog": [
+          "namespace",
+          "path_prefix",
+          "extension"
+        ],
         "file_selection": [
           "query",
           "namespace"
