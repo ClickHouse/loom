@@ -303,7 +303,8 @@ async def test_an_unread_budget_begins_no_build_and_weighs_none(
     await ns.set_hnsw()
     before = await _vector_index.state_rows(ns.org)
 
-    env = await engine.read_pass(build.DOCUMENTS, [await ns.state()], [])
+    state = await ns.state()
+    env = await engine.read_pass(build.DOCUMENTS, [state], [state], [])
 
     assert env.limit is None and env.room is None
     assert await ns.turn(env) == "waiting"

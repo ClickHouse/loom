@@ -101,6 +101,7 @@ import { ensureCredential, renderFirstSessionNotice } from "../lib/first-session
 import { duplicateNotice } from "../lib/mcp-duplicate.mjs";
 import { localFirstOn } from "../lib/code-shunt.mjs";
 import { blockItems } from "../lib/prompt-recall.mjs";
+import { startConnectionRun } from "../lib/run-citation.mjs";
 import { promptHookWired, runLedgerEnabled, sessionRunId } from "../lib/run-hook.mjs";
 import { writeRunFlags } from "../lib/run-flags.mjs";
 import { presenceNotice } from "../lib/run-presence.mjs";
@@ -225,6 +226,10 @@ async function main() {
   // session that ran before, then rewrites it: every client's.
   const proc = clientProcess();
   const priorHost = hostContext(proc)?.session || "";
+  // Before the headers helper can read this session: a start in a client that
+  // ran another session keeps that session's MCP connection, and so the run it
+  // reads under (startConnectionRun).
+  startConnectionRun(payload.session_id, priorHost);
   const published = proc ? publishProject(payload, { client: proc }) : null;
   // An invalid endpoint has no plane.
   const project = projectContextOn() ? published : null;
@@ -726,7 +731,10 @@ async function startPack(scope, payload, { tokenBudget, token, serverUrl, synced
   const recallAhead = opensConversation(payload) && recallFollows();
   const runId = sessionRunId(payload.session_id) || "";
   // The server leaves out what the checkout's instruction file already says and another
-  // repository's memories, and files the pack under the session's run.
+  // repository's memories. The primer's reads go under the run the session's writes cite
+  // (recallHeaders), so a write that restates the primer carries its labels: after a
+  // /clear, the cleared session's begun run. At a session's first start no run has begun,
+  // and the server records none.
   const headers = {
     ...repoHeader(scope),
     ...recallHeaders(payload, {

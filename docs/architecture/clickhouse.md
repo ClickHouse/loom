@@ -577,6 +577,9 @@ memory tables of a Postgres-mode deployment, whose merged parts mix ages, it mov
 The memory window reaches `memory_versions` too, as `created_at + N days` with no warm
 tier, so a key's version history leaves with the key
 ([retention and erasure](../features/memory/retention-and-erasure.md#configured-retention)).
+The windows of `memory_embeddings` and `chunks` reach their vector index tables and those
+tables' staging tables the same way, with no warm tier, so a graph never moves to the warm
+volume ([the index build](#the-index-row-is-written-first)).
 `LOOM_RETENTION_MEMORY_USAGE_EVENTS_DAYS` gives `memory_usage_events` one window for every
 namespace, with no stamps and no warm tier, and its readers count credits by it
 ([the usage ledger](../features/memory/retention-and-erasure.md#the-usage-ledger)).
@@ -1055,7 +1058,8 @@ Two tables declare a `vector_similarity` index: `chunk_vectors`, the index table
 document vectors, and `memory_vectors`, the one for memory search documents
 ([the memory vector index](#the-memory-vector-index)). This section describes
 `chunk_vectors`; the memory index follows its layout. A row is a chunk's key, its
-identity columns and a copy of its vector from `chunks`. A write inserts a chunk's row
+identity columns, its `created_at` and retention stamps, and a copy of its vector from
+`chunks`. A write inserts a chunk's row
 there when the namespace's document vector search method is `hnsw`
 ([the index row is written first](#the-index-row-is-written-first)), and the index
 build copies the chunks that were there before.
@@ -1345,11 +1349,27 @@ and a restore copy the rows of the chunks they make live. A build fills and chec
 staging table of the same columns, keys and index, `chunk_vectors_staging`, which no
 search reads; on the index table, which searches read, it issues the catch-up's and the
 audit's `INSERT`, `REPLACE PARTITION` from the staging table and `DROP PARTITION ID`,
-and nothing else: no row delete, no mutation and no `OPTIMIZE`. A pass reads the state
-table once, one row per
-namespace with every age computed by ClickHouse from its own clock. With no namespace
-whose method is `hnsw` that read is the whole pass, and once an hour a read of the
-table's partition metadata.
+and nothing else: no row delete, no mutation and no `OPTIMIZE`. Rows leave the index
+table one by one only by the TTL of `chunks`, which both tables share: an index row
+carries its chunk's `created_at`, a revision copy gives the chunk and its index row one
+time, and in a namespace whose chunks expire neither the build nor a restore's fill
+copies a chunk past its expiry, and the build builds the index again when its audit
+counts rows more than twice `merge_with_ttl_timeout` past it, the old graph serving
+until the new one moves in. ClickHouse picks a partition's TTL merge at most every
+`merge_with_ttl_timeout`, and on the index table that merge builds the merged part's
+graph, which can take as long again: a row that waits less may be in a merge that runs.
+A part `REPLACE PARTITION` moves keeps the TTL it was written under, and the rows that
+expired while its build ran wait for its TTL merge: the audit begins no such build
+until the parts are twice `merge_with_ttl_timeout` and an audit period old, or it would
+begin one after every build that runs longer than that. A `MATERIALIZE TTL` on
+these tables records each part's expiry and rewrites no part
+(`materialize_ttl_recalculate_only`), so it builds no graph again. The staging table's
+merges leave the graph out, so its TTL drops only a part whose every row expired
+(`ttl_only_drop_parts`): the rows that expire during a build move in with their part,
+and the index table's TTL merge removes them. A pass reads the state table once, one row
+per namespace with every age computed by ClickHouse from its own clock. With no
+namespace whose method is `hnsw` that read is the whole pass, and once an hour a read of
+the table's partition metadata.
 
 The worker runs one index engine that any source table can use
 (`server/core/vectors/index/`). The engine takes an `IndexSpec`: a plane's index and
@@ -1888,8 +1908,9 @@ among those candidates too, so an index row whose chunk was retired or deleted c
 spare key or a fallback and never a silent miss. A candidate statement that returns
 fewer rows than it was asked for, and fewer than the builds counted when they last
 vouched for the indexes (`rows` in each `build` row's `detail`), is no page:
-`chunk_vectors` loses rows only by a partition drop or a build's swap, so such an index
-is empty or being built again. A filtered read whose page is short asks the graph once more at the
+`chunk_vectors` loses rows only by a partition drop, a build's swap or a TTL merge of
+rows past their expiry, so such an index is empty, being built again or lost rows the
+next pass records. A filtered read whose page is short asks the graph once more at the
 ceiling, when the rows its namespaces rescore there stay under the rescoring bound, and
 reads every key of that answer the first read did not, so no chunk the first read found
 is served ahead of a nearer one only the refill returned; still short, or with no such
@@ -2105,8 +2126,9 @@ copy follows each (`tests/unit/test_memory_vector_delete_sites.py`):
   window, the same namespace overrides and no warm tier, so the graphs stay on the hot
   volume, and another on `memory_vectors_staging`: a part keeps the TTL facts it was
   written under when the build moves it into the index table, and a TTL merge selects a
-  part by them. An index row carries its source row's retention stamps. Under the Postgres
-  authority neither table has a TTL.
+  part by them. The staging table's TTL drops only whole parts, as the documents' does.
+  An index row carries its source row's retention stamps. Under the Postgres authority
+  neither table has a TTL.
 
 A tombstone keeps the row's version and its vector in `memory_embeddings`, so it needs
 no change in the index: the audit counts the copy dead.

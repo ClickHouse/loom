@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import time
 from collections import defaultdict
+from collections.abc import AsyncIterator
 
 from server.code.api.models_common import _safe_path
 from server.code.api.models_read import (
@@ -149,6 +150,51 @@ def _fill_ranges(raw: bytes, ranges: list[CodeReadRange], remaining: int) -> int
     return remaining
 
 
+type PreviewReader = asyncio.Task[gitrepo.LocalBlobBatch | None]
+
+
+async def _start_reader(org: str, ns: str) -> gitrepo.LocalBlobBatch | None:
+    git_dir = await present_dir(repo_for_namespace(org, ns))
+    if not git_dir:
+        return None
+    batch = gitrepo.LocalBlobBatch(git_dir)
+    await batch.start()
+    return batch
+
+
+@contextlib.asynccontextmanager
+async def prepare_preview(
+    org: str, ns: str, *, enabled: bool
+) -> AsyncIterator[PreviewReader | None]:
+    """Overlap only local Git startup with ranking. No reader survives the search."""
+    if not enabled:
+        yield None
+        return
+    pending = asyncio.create_task(_start_reader(org, ns))
+    try:
+        yield pending
+    finally:
+        pending.cancel()
+        (reader,) = await asyncio.gather(pending, return_exceptions=True)
+        if isinstance(reader, gitrepo.LocalBlobBatch):
+            await reader.discard()
+
+
+async def _preview_batch(git_dir: str, pending: PreviewReader | None) -> gitrepo.LocalBlobBatch:
+    if pending is not None and git_dir:
+        # The current mirror and file rows still decide which sources we can read.
+        # A failed speculative open leaves the ordinary on-demand open in place.
+        try:
+            reader = await pending
+            if reader and await reader.ready_for(git_dir):
+                return reader
+        except PermissionError:
+            raise
+        except (OSError, gitrepo.GitError):
+            pass
+    return gitrepo.LocalBlobBatch(git_dir)
+
+
 async def fill_verified_ranges(
     repo: CodeRepo,
     org: str,
@@ -158,6 +204,7 @@ async def fill_verified_ranges(
     expected_revisions: dict[str, str] | None = None,
     max_source_bytes: int | None = None,
     indexed_extents: dict[str, tuple[int, str | None]] | None = None,
+    preview_reader: PreviewReader | None = None,
 ) -> int:
     """Fill verified ranges once per path and return the bytes spent reading blobs.
     A preview can require the entire ranked span to fit in a successfully indexed file."""
@@ -181,7 +228,7 @@ async def fill_verified_ranges(
     remaining = gitrepo.SOURCE_BYTES_PER_REQUEST
     # A preview's local reads share a process and the original byte budget.
     async with (
-        contextlib.aclosing(gitrepo.LocalBlobBatch(git_dir))
+        contextlib.aclosing(await _preview_batch(git_dir, preview_reader))
         if indexed_extents is not None
         else contextlib.nullcontext()
     ) as batch:

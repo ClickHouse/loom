@@ -30,12 +30,14 @@ from server.core.schema import vector_index_ddl
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.erasure.app import saga_steps
+from server.identity.app import retention_stamp
 from server.knowledge.app import chunk_writes
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import chunks as chunks_repo
 from server.knowledge.store import vector_index as vector_index_repo
 
 MODEL, WIDTH = "fake-ngram-4", 4
+WRITTEN_AT = datetime(2026, 1, 2, 3, 4, 5)
 S = index_state.sql(DOCUMENT_INDEX)
 
 
@@ -134,7 +136,7 @@ def _chunk(namespace: str = "docs", idx: int = 0, **over: Any) -> dict[str, Any]
         "session_id": "s1",
         "actor": "user:alice",
         "source_class": "user",
-        "created_at": datetime(2026, 1, 2, 3, 4, 5),
+        "created_at": WRITTEN_AT,
     }
     return {**row, **over}
 
@@ -154,7 +156,8 @@ def install(monkeypatch: pytest.MonkeyPatch):
 @pytest.mark.copy_rows
 async def test_the_index_row_is_inserted_before_the_chunk(install: Any) -> None:
     """A namespace whose method is `hnsw` gets the index row first, in an insert that
-    leaves the graph to a merge; the row is the chunk's key, identity and vector."""
+    leaves the graph to a merge; the row is the chunk's key, identity, vector and time,
+    which its expiry counts from."""
     ch = install(_CH([_method("docs")]))
     rows = [_chunk(idx=0), _chunk(idx=1)]
 
@@ -178,6 +181,7 @@ async def test_the_index_row_is_inserted_before_the_chunk(install: Any) -> None:
             "user_id": "alice",
             "session_id": "s1",
             "embedding": [0.5] * WIDTH,
+            "created_at": WRITTEN_AT,
         }
         for idx in (0, 1)
     ]
@@ -279,9 +283,18 @@ async def test_the_declared_width_is_read_with_the_state_and_kept_as_long(instal
     assert [c[1] for c in ch.calls if c[0] == "read"].count(vector_index_ddl.DECLARED) == 1
 
 
-async def test_a_move_copies_the_index_rows_first(install: Any) -> None:
+async def test_a_move_copies_the_index_rows_first(
+    install: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The copy into a namespace whose method is `hnsw` writes the index rows of the
-    copied chunks first, inside ClickHouse, under the key the copy gives them."""
+    copied chunks first, inside ClickHouse, under the key the copy gives them, with the
+    target's retention stamps and the time the chunk copy gives its rows: the two expire
+    together."""
+
+    async def stamps(keys: set[tuple[str, str]], **_: Any) -> dict[Any, Any]:
+        return {key: retention_stamp.Stamp(30, 90, 7, 0.0) for key in keys if key[1] == "dst"}
+
+    monkeypatch.setattr(retention_stamp, "stamps", stamps)
     ch = install(_CH([_method("dst")]))
     move = dict(revision=3, upto_version=9, to_namespace="dst", to_version=11, to_revision=4)
 
@@ -294,6 +307,7 @@ async def test_a_move_copies_the_index_rows_first(install: Any) -> None:
     # one row a chunk, the newest ingestion's: the choice is the statement's
     assert " ORDER BY chunk_idx, doc_version DESC LIMIT 1 BY chunk_idx) AS k " in sql
     assert settings["materialize_skip_indexes_on_insert"] == 0
+    created_at = params.pop("created_at")
     assert params == {
         "org": "o",
         "ns": "src",
@@ -304,7 +318,13 @@ async def test_a_move_copies_the_index_rows_first(install: Any) -> None:
         "to_v": 11,
         "model": MODEL,
         "dim": WIDTH,
+        "rd": 30,
+        "ord": 90,
+        "wd": 7,
     }
+    chunk_copy = ch.executed()[1]
+    assert chunk_copy[2]["created_at"] == created_at and created_at.microsecond == 0
+    assert (chunk_copy[2]["rd"], chunk_copy[2]["ord"], chunk_copy[2]["wd"]) == (30, 90, 7)
 
     # the place it leaves has the method, the place it goes has not: chunks only
     ch = install(_CH([_method("src")]))
@@ -358,9 +378,20 @@ async def test_a_reflagged_copy_indexes_the_chunks_its_flags_leave_visible(insta
     assert "f_idx" not in chunks[2] and "indexOf" not in chunks[1]
 
 
-async def test_a_restore_fills_the_index_rows_before_it_unretires(install: Any) -> None:
+@pytest.mark.parametrize("days", [0, 30])
+async def test_a_restore_fills_the_index_rows_before_it_unretires(
+    install: Any, monkeypatch: pytest.MonkeyPatch, days: int
+) -> None:
     """The restored ingestions' index rows are filled from `loom.chunks` before their
-    supersession rows are deleted: between the two the version is not live yet."""
+    supersession rows are deleted: between the two the version is not live yet. In a
+    namespace whose rows expire, the fill leaves out the chunks past their expiry, as a
+    build's does: their rows would be overdue on arrival."""
+
+    async def index_ttl_days(table: str, scopes: Any) -> dict[tuple[str, str], int]:
+        assert table == DOCUMENT_INDEX.index_table
+        return dict.fromkeys(scopes, days)
+
+    monkeypatch.setattr(retention_stamp, "index_ttl_days", index_ttl_days)
     ch = install(_CH([_method("docs")]))
     at = datetime(2026, 1, 2, 3, 4, 5)
 
@@ -368,7 +399,8 @@ async def test_a_restore_fills_the_index_rows_before_it_unretires(install: Any) 
 
     assert ch.writes() == ["loom.chunk_vectors", "DELETE"]
     kind, sql, params, settings = next(c for c in ch.calls if c[0] == "execute")
-    assert sql == vector_index_repo.FILL_VERSIONS
+    fill = vector_index_repo.FILL_VERSIONS_UNEXPIRED if days else vector_index_repo.FILL_VERSIONS
+    assert sql == fill
     assert settings["materialize_skip_indexes_on_insert"] == 0
     assert params == {
         "org": "o",
@@ -377,6 +409,7 @@ async def test_a_restore_fills_the_index_rows_before_it_unretires(install: Any) 
         "vs": [5, 6],
         "model": MODEL,
         "dim": WIDTH,
+        **({"days": days} if days else {}),
     }
     # only what the index lacks, and no chunk an erasure stamped
     assert "NOT IN (SELECT chunk_idx, doc_version FROM loom.chunk_vectors" in sql

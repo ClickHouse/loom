@@ -3039,8 +3039,8 @@ def test_the_attestation_flag_names_its_three_values(capsys: pytest.CaptureFixtu
     with pytest.raises(SystemExit):
         run_source(["update", "--help"])
     out = " ".join(capsys.readouterr().out.split())
-    assert "--attest-mailbox ADDRESS PURPOSE OWNER" in out
-    assert "--withdraw-attestation ADDRESS" in out
+    assert "--attest-mailbox MAILBOX PURPOSE OWNER" in out
+    assert "--withdraw-attestation MAILBOX" in out
 
 
 # ---- --item and --kind-option -------------------------------------------------------------

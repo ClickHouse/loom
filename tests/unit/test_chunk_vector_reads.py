@@ -80,6 +80,7 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("server/knowledge/store/vector_index.py", "COPY_REVISION_SHOWN"): _INDEX_FILL,
     ("server/knowledge/store/vector_index.py", "COPY_REVISIONS"): _INDEX_FILL,
     ("server/knowledge/store/vector_index.py", "FILL_VERSIONS"): _INDEX_FILL,
+    ("server/knowledge/store/vector_index.py", "FILL_VERSIONS_UNEXPIRED"): _INDEX_FILL,
     ("server/knowledge/store/vector_index.py", "FILL"): _INDEX_FILL,
     ("server/knowledge/store/vector_index.py", "FILL_STAGING"): _INDEX_FILL,
     ("server/knowledge/store/chunk_vector_clear.py", "PENDING"): _CLEAR,
