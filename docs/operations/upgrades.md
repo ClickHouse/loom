@@ -654,8 +654,11 @@ build before answers the op 404, and the worker sends the rest of that turn by
 `knowledge.source.worker.put`, one document a call and a token of the namespace's
 `source.worker.write` bucket each, until the turn's deadline. Such a turn uploads fewer
 documents; the next turn goes on from its checkpoint and sends batches again. Upgrade
-the worker binary before a settings file names `batch_entries`: a worker release without
-the key stops at start on a key it does not know.
+the worker binary before a settings file names `batch_entries` or sets
+`documents_per_turn` above 1,000: a worker release without the key stops at start on a
+key it does not know, and one whose bound is 1,000 on a value past it. Before rolling a
+worker back to such a release, remove `batch_entries` and set `documents_per_turn` to
+1,000 or less.
 
 ## Table walks and turns at once in source workers
 

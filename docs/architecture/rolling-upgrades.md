@@ -21921,6 +21921,29 @@ in ClickHouse as before.
      file, and `tests/unit/test_decision_ops.py` checks that a write before it stamps
      nothing; the mixed-version gate does not check this rule.
 
+901. **A worker turn's uploads in batches** (`knowledge.source.worker.put_batch`;
+     `put_batch` in the `server_features` of every `knowledge.source.worker.claim`
+     answer; no migration). The op is new: N-1 answers it 404 as an op it does not
+     serve, and its claim answer lists no `put_batch`. A worker of N sends batches only
+     after a claim answer that lists the word, so it sends none on a turn N-1 claimed.
+     A batch of a turn N claimed that an N-1 replica answers 404 sends the rest of that
+     turn by `knowledge.source.worker.put`, which both builds serve, none past the
+     turn's deadline, and the next turn goes on from its checkpoint and sends batches
+     again. A batch spends one token of the namespace's `source.worker.write` bucket and
+     each put one, so a turn sent by put while both builds serve uploads fewer
+     documents. A worker of N-1 reads no `put_batch` and sends the puts it sent before.
+     A batch stores the rows a put of the same entries stores, in the same tables, so
+     either build reads and replaces a copy the other wrote; after a rollback every
+     turn goes by put. A worker binary is upgraded before its settings file names
+     `batch_entries` or sets `documents_per_turn` above 1,000
+     ([upgrades](../operations/upgrades.md#source-worker-settings)).
+     `tests/unit/test_source_worker_put_batch.py` checks N's side and compares a batch's
+     copy with a put's column by column, `source_worker/tests/test_sync_batches.py`
+     checks that a worker sends puts to a server whose claim answer does not list
+     `put_batch`, and after a 404 none past the turn's deadline, and the mixed-version
+     gate (`put_batch_across`) that N-1 answers a batch 404 and stores its document by
+     put, and that N then stores the document's next revision in a batch.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -22207,8 +22230,8 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - a worker turn this build claimed lists `put_batch`; a base build that does not serve
   the op answers a batch 404, the answer on which the worker sends the rest of its turn
   by put, none past the turn's deadline, and stores the batch's document by put; this
-  build then stores the document's next revision in a batch (`put_batch_across`;
-  skipped where the base build lists `put_batch` or serves no worker turn);
+  build then stores the document's next revision in a batch (`put_batch_across`, rule
+  901; skipped where the base build lists `put_batch` or serves no worker turn);
 - a worker turn the base build claimed, whose claim answer does not list
   `api_version_hold`, ends `mapping_changed` with no `observed_api_version`; the base
   build answers that last commit ok, and this build shows the source blocked as
