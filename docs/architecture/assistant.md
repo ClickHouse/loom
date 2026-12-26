@@ -1881,10 +1881,14 @@ reply returns nothing of the row. So a person can still label an answer they ask
 after their role changes, and an answer read for an audience they belong to, which was
 served to them. The call's ledger row is filed under the home namespace, and that
 namespace's history rules judge the call before the label is stored, only once a viewer
-check of the caller on the home namespace passed. That check runs last, after the caller
-was admitted: an asker or audience member it refuses still labels, and the call is filed
-under no namespace and judged by no namespace's rules. A team's ledger and rules so see
-only the calls of callers its namespace admits.
+check of the caller on the home namespace passed. That check runs last, after the asker,
+audience or other-namespace checks admitted the caller: an asker or audience member it
+refuses still labels, and the call is filed under no namespace and judged by no
+namespace's rules. An asker or audience member whose check there cannot be verified,
+because a grant read failed, is refused with a retry (503): filed under no namespace,
+the label would skip the rules that may deny it there. Any other caller whose check
+cannot be verified gets the 404 of a missing run. So a team's ledger and rules see only
+the calls of callers its namespace admits.
 
 Each labeler keeps one label per run:
 a newer label replaces the earlier one, and `retracted` takes no note. The label copies
