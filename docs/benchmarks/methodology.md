@@ -1002,6 +1002,24 @@ per answer with a label per repeat (`--judgments`), and people's labels, from a 
   rows, and, for a judge with a grounding checker, refuses rows that are not of a
   `--full-cascade` run.
 
+`--mode online-judge` writes those judgments for the server's online answer judge, so
+`--mode snapshot` can measure it ([calibrate the judge](../architecture/assistant.md#calibrate-the-judge)).
+Each `--answers` line holds an answer people labelled: `answer_id`, `cohort`, `question`,
+`answer` and `evidence`, the excerpts the judge reads beside it in the shape the server
+builds for a live answer: the cited items' text first, at most `excerpts` items of at most
+`excerpt_chars` characters (the judge's user template). A line outside those bounds is
+refused by number. Every repeat grades through `answer_judge.grade`, the call the server's
+worker makes, with the judge model's own client and no fallback, the judge's output
+budget and a JSON reply, so the rows carry the fingerprint the server reports for that
+model and those budgets (`--judge-model`, `--max-input-tokens`, `--max-output-tokens`).
+A repeat's label is the scoring table's: `correct` is CORRECT, `partly_correct` and
+`wrong` are WRONG, `unknown` is UNDECIDED, and a failed call is ERROR. An answer over the
+input budget costs no call and gets no row. The run prints the fingerprint first and
+spends nothing without `--paid`, which needs `--max-spend-usd` at or above the high
+estimate (every call at both budgets) and the provider's key; each case reserves its
+high estimate before its first call. No question, answer or evidence text reaches the
+rows or the output.
+
 `--mode thresholds` chooses the claim verifier's [abstention](#abstention) thresholds from
 the rows of a `run --record-confidence` (`--judgments`) and people's labels. Its `--spec`
 and `--scoring` must describe the rows' fingerprint, so the thresholds bound the judge

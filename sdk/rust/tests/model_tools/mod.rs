@@ -307,7 +307,9 @@ fn subsets_and_budget_configuration_are_checked() {
 #[tokio::test]
 async fn six_verbs_execute_with_application_identity() {
     let replies = [
-        json!({"memory_id":"m1", "version":VERSION, "memory_key":"fact", "conflict_verdict":"accepted"}),
+        // From a server that labels writes, so the label fields a fact sends are applied.
+        json!({"memory_id":"m1", "version":VERSION, "memory_key":"fact", "conflict_verdict":"accepted",
+            "label_checked":true}),
         json!({"results":[{"memory_key":"fact", "memory_type":"semantic", "distance":0.01,"content_excerpt":"A fact", "similarity":0.98765}], "embedding_model":"test","abstain":false}),
         json!({"answer":"A fact", "abstain":false, "memory_keys":["fact"]}),
         offload_receipt("parked log"),
@@ -327,7 +329,8 @@ async fn six_verbs_execute_with_application_identity() {
     let cases = [
         (
             "loom_remember",
-            json!({"memory_key":"fact","value":"A fact","files":[],"tags":["tag"],"source_resource_id":"source"}),
+            json!({"memory_key":"fact","value":"A fact","files":[],"tags":["tag"],"source_resource_id":"source",
+                "labels":[]}),
             "memory.set",
         ),
         (
@@ -378,6 +381,7 @@ async fn six_verbs_execute_with_application_identity() {
             assert_eq!(sent.body["tags"], json!(["tag"]));
             assert_eq!(sent.body["source_resource_id"], "source");
             assert_eq!(sent.body["wait_for_verdict"], true);
+            assert_eq!(sent.body["labels"], json!([]));
         }
         if name == "loom_note" {
             assert_eq!(sent.body["labels"], json!([]));

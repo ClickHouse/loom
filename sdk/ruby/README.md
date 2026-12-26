@@ -22,8 +22,10 @@ on this machine (`http://localhost:7777`, org `dev`, namespace `local`, no token
 require "clickhouse/loom"
 
 loom = ClickHouse::Loom::Client.new(org: "dev", namespace: "local", agent: "assistant")
-# wait_for_verdict: answers once a search finds the memory
-loom.memory.set(memory_key: "deploy_window", value: "Deploys run Tue and Thu only.", wait_for_verdict: true)
+# labels: [] says the value was not read through Loom, which a bot's write that read nothing
+# declares; wait_for_verdict: answers once a search finds the memory
+loom.memory.set(memory_key: "deploy_window", value: "Deploys run Tue and Thu only.",
+                labels: [], wait_for_verdict: true)
 puts loom.memory.get(memory_key: "deploy_window")["value"]   # Deploys run Tue and Thu only.
 puts loom.memory.search(query: "when do we deploy?")["results"].first["memory_key"]
 loom.memory.delete(memory_key: "deploy_window")

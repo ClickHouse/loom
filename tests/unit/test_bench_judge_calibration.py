@@ -753,3 +753,277 @@ def test_a_judge_with_a_checker_is_measured_on_a_full_cascade(
     other = _cascade_rows(tmp_path, "jf1:" + "0" * 32, grounding=True)
     assert jc.main([*argv, "--judgments", str(other), "--out", str(tmp_path / "o.json")]) == 2
     assert "--spec and --scoring describe" in capsys.readouterr().err
+
+
+# ------------------------------------------------------------- online-judge mode
+
+PRICED = "gpt-4o-mini"
+_SECRET = "acme-quartz"  # in every text a case carries; never in what the run writes
+
+
+class _OnlineJudge:
+    """The judge model's client: each call books a priced completion and answers every
+    criterion of an answer `yes`, but `supported` of one saying WRONG (`no`), of one
+    saying MAYBE (`unknown`) and of one saying PARTLY (`answers_question` `no`). The
+    first call on an answer saying FLAKY fails."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str, dict[str, Any]]] = []
+        self.failed: set[str] = set()
+
+    async def complete(self, system: str, user: str, **kw: Any) -> Any:
+        from server.assistant.app import answer_judge as aj
+        from server.observability import cost_accumulator
+
+        self.calls.append((system, user, kw))
+        await asyncio.sleep(0)  # a provider call yields to the other cases
+        cost_accumulator.report_llm(PRICED, 1000, 20)
+        if "FLAKY" in user and user not in self.failed:
+            self.failed.add(user)
+            raise RuntimeError("the provider did not answer")
+        criterion = next(c for c in aj.CRITERIA if system == aj.judge_files().system_for(c))
+        verdict = {
+            ("supported", "WRONG"): "no",
+            ("supported", "MAYBE"): "unknown",
+            ("answers_question", "PARTLY"): "no",
+        }
+        said = next((v for (c, w), v in verdict.items() if c == criterion and w in user), "yes")
+        return argparse.Namespace(text=json.dumps({"reason": _SECRET, "verdict": said}))
+
+
+def _case(answer_id: str, answer: str, cohort: str = "cohort-a") -> dict[str, Any]:
+    return {
+        "answer_id": answer_id,
+        "cohort": cohort,
+        "question": f"What does the {_SECRET} runbook say?",
+        "answer": f"{answer} per the {_SECRET} runbook.",
+        "evidence": [f"The {_SECRET} runbook, section {answer_id}."],
+    }
+
+
+# The most one case can cost at the default budgets and repeats.
+_ONE_CASE = jc.case_budget_usd(PRICED, max_input_tokens=32_000, max_output_tokens=400, repeats=2)
+
+
+def _answers(path: Path, cases: list[dict[str, Any]]) -> Path:
+    path.write_text("".join(json.dumps(c) + "\n" for c in cases))
+    return path
+
+
+@pytest.fixture
+def online(monkeypatch: pytest.MonkeyPatch) -> _OnlineJudge:
+    """The judge model's client, built only through the no-fallback factory, with its
+    provider's key set."""
+    judge = _OnlineJudge()
+    built: list[str] = []
+
+    def client_for(model: str) -> _OnlineJudge:
+        built.append(model)
+        return judge
+
+    monkeypatch.setattr(jc, "get_llm_client_without_fallback", client_for)
+    monkeypatch.setattr(jc, "provider_key_missing", lambda provider: False)
+    return judge
+
+
+def _online(answers: Path, *argv: str) -> int:
+    return jc.main(
+        ["--mode", "online-judge", "--answers", str(answers), "--judge-model", PRICED, *argv]
+    )
+
+
+def _judge_fp(max_input_tokens: int = 32_000, max_output_tokens: int = 400) -> str:
+    from server.assistant.app import answer_judge as aj
+    from server.observability.judge_trust import fingerprint
+
+    return fingerprint(aj.config_for(PRICED, max_input_tokens, max_output_tokens))
+
+
+def test_online_judge_is_dry_without_paid_and_prints_the_judge_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def no_client(model: str) -> Any:
+        raise AssertionError("a dry run built a model client")
+
+    monkeypatch.setattr(jc, "get_llm_client_without_fallback", no_client)
+    answers = _answers(tmp_path / "answers.jsonl", [_case("ans-1", "Yes"), _case("ans-2", "No")])
+    out = tmp_path / "judgments.jsonl"
+    assert _online(answers, "--out", str(out)) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        f"judge {_judge_fp()}",
+        f"online-judge: dry; 2 answers x 3 criteria x 2 repeats = 12 calls, at most "
+        f"${2 * _ONE_CASE:,.2f}; add --paid --max-spend-usd USD to spend",
+    ]
+    assert not out.exists()
+    # The budgets are the judge's: another one is another fingerprint.
+    assert _online(answers, "--max-output-tokens", "300") == 0
+    assert capsys.readouterr().out.splitlines()[0] == f"judge {_judge_fp(32_000, 300)}"
+
+
+def test_online_judge_sends_the_servers_calls_and_maps_each_repeats_label(
+    tmp_path: Path, online: _OnlineJudge, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from server.assistant.app import answer_judge as aj
+
+    cases = [
+        _case("ans-right", "RIGHT"),
+        _case("ans-wrong", "WRONG"),
+        _case("ans-partly", "PARTLY"),
+        _case("ans-maybe", "MAYBE"),
+        _case("ans-flaky", "FLAKY"),
+        _case("ans-large", "LARGE " * 60_000),
+    ]
+    answers = _answers(tmp_path / "answers.jsonl", cases)
+    out = tmp_path / "out" / "judgments.jsonl"
+    assert _online(answers, "--paid", "--max-spend-usd", "5", "--out", str(out)) == 0
+    rows = {r["answer_id"]: r for r in map(json.loads, out.read_text().splitlines())}
+    assert {a: r["repeat_labels"] for a, r in rows.items()} == {
+        "ans-right": ["CORRECT", "CORRECT"],
+        "ans-wrong": ["WRONG", "WRONG"],
+        "ans-partly": ["WRONG", "WRONG"],
+        "ans-maybe": ["UNDECIDED", "UNDECIDED"],
+        "ans-flaky": ["ERROR", "CORRECT"],
+    }
+    assert {r["judge"] for r in rows.values()} == {_judge_fp()}
+    assert all(0 < r["usd"] <= r["budget_usd"] for r in rows.values())
+    # Each call is the server worker's: a criterion's system text, the blind message, the
+    # judge's output budget and a JSON reply.
+    first = cases[0]
+    user = aj.user_prompt(first["question"], first["answer"], first["evidence"])
+    systems = [aj.judge_files().system_for(c) for c in aj.CRITERIA]
+    assert [(s, u) for s, u, _ in online.calls if u == user] == [(s, user) for s in systems] * 2
+    assert {json.dumps(kw, sort_keys=True) for _, _, kw in online.calls} == {
+        json.dumps({"max_tokens": 400, "response_format": {"type": "json_object"}})
+    }
+    # The flaky case's first repeat ends at its failed call; the large case calls nothing.
+    assert len(online.calls) == 4 * 2 * 3 + 1 + 3
+    printed = capsys.readouterr()
+    assert printed.out.splitlines()[-1].startswith(
+        "online-judge: 5 answers judged, 1 over --max-input-tokens, 0 cut by the spend cap; $"
+    )
+    for text in (printed.out, printed.err, out.read_text()):
+        assert _SECRET not in text
+
+
+def test_a_run_its_cap_cannot_cover_judges_what_it_reserved(online: _OnlineJudge) -> None:
+    from bench.agent_loop import SpendLedger
+
+    ledger = SpendLedger(_ONE_CASE * 1.5)
+    cases = [jc.AnswerCase(f"ans-{n}", "cohort-a", "Q", "RIGHT", ()) for n in range(3)]
+    rows, too_large, cut = asyncio.run(
+        jc.judge_answers(
+            cases,
+            model=PRICED,
+            max_input_tokens=32_000,
+            max_output_tokens=400,
+            repeats=2,
+            concurrency=1,
+            ledger=ledger,
+        )
+    )
+    assert ([r.answer_id for r in rows], too_large, cut) == (["ans-0"], 0, 2)
+    assert 0 < ledger.spent <= _ONE_CASE and ledger.reserved == {}
+
+
+@pytest.mark.parametrize(
+    ("argv", "key_missing", "refusals"),
+    [
+        (["--paid"], False, ["--paid needs --max-spend-usd"]),
+        (
+            ["--paid", "--max-spend-usd", "0.01"],
+            True,
+            [
+                f"the high estimate ${_ONE_CASE:,.2f} is above --max-spend-usd $0.01",
+                f"model {PRICED} runs on openai and its API key is not set",
+            ],
+        ),
+    ],
+)
+def test_online_judge_refuses_every_reason_before_any_call(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    argv: list[str],
+    key_missing: bool,
+    refusals: list[str],
+) -> None:
+    def no_client(model: str) -> Any:
+        raise AssertionError("a refused run built a model client")
+
+    monkeypatch.setattr(jc, "get_llm_client_without_fallback", no_client)
+    monkeypatch.setattr(jc, "provider_key_missing", lambda provider: key_missing)
+    answers = _answers(tmp_path / "answers.jsonl", [_case("ans-1", "Yes")])
+    out = tmp_path / "judgments.jsonl"
+    assert _online(answers, *argv, "--out", str(out)) == 2
+    assert capsys.readouterr().err.splitlines() == refusals
+    assert not out.exists()
+    # A model the price table lacks cannot be held to a cap, paid or not.
+    unpriced = ["--mode", "online-judge", "--answers", str(answers), "--judge-model", "acme-1"]
+    assert jc.main(unpriced) == 2
+    assert "acme-1 has no price" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("line", "message"),
+    [
+        ('{"answer_id": "ans-1"}', "answers.jsonl:1: not an object of the keys"),
+        (json.dumps({**_case("ans 1", "Yes")}), "answers.jsonl:1: answer_id 'ans 1' is not"),
+        (json.dumps({**_case("ans-1", "Yes"), "cohort": " "}), "answers.jsonl:1: cohort is"),
+        (json.dumps({**_case("ans-1", "Yes"), "evidence": [""]}), "evidence is not a list"),
+        (json.dumps({**_case("ans-1", "Yes"), "evidence": ["e"] * 11}), "evidence has 11"),
+        (json.dumps({**_case("ans-1", "Yes"), "evidence": ["e" * 601]}), "has 601 characters"),
+        (json.dumps(_case("ans-1", "Yes")) + "\n" + json.dumps(_case("ans-1", "No")), ":2:"),
+    ],
+)
+def test_an_answers_file_the_server_judge_could_not_see_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], line: str, message: str
+) -> None:
+    answers = tmp_path / "answers.jsonl"
+    answers.write_text(line + "\n")
+    assert _online(answers) == 2
+    err = capsys.readouterr().err
+    assert message in err and _SECRET not in err
+
+
+def test_an_online_judgment_run_calibrates_the_server_judge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, online: _OnlineJudge
+) -> None:
+    """The bench's rows, turned into a snapshot against people's labels, make the server
+    judge of that model and budgets ready."""
+    from server.assistant.app import answer_judge as aj
+    from server.settings import settings
+
+    cases, labels = [], []
+    for n in range(120):
+        right = n % 2 == 0
+        answer_id = f"ans-{n:03d}"
+        cases.append(_case(answer_id, "RIGHT" if right else "WRONG", f"cohort-{'ab'[n % 4 // 2]}"))
+        labels += [
+            jc.HumanLabel(answer_id, "correct" if right else "wrong", p, "person")
+            for p in ("p1", "p2")
+        ]
+    answers = _answers(tmp_path / "answers.jsonl", cases)
+    judgments = tmp_path / "judgments.jsonl"
+    argv = ["--repeats", "2", "--paid", "--max-spend-usd", "100", "--out", str(judgments)]
+    assert _online(answers, *argv) == 0
+    jc.write_labels(tmp_path / "labels.jsonl", labels)
+    snapshot = tmp_path / "snapshot.json"
+    assert (
+        jc.main(
+            ["--mode", "snapshot", "--judgments", str(judgments)]
+            + ["--labels", str(tmp_path / "labels.jsonl"), "--out", str(snapshot)]
+        )
+        == 0
+    )
+    monkeypatch.setattr(settings, "assistant_provider", "fake")
+    monkeypatch.setattr(settings, "assistant_model", "")
+    monkeypatch.setattr(settings, "llm_max_tokens_overrides", "")
+    monkeypatch.setattr(settings, "answer_judge_model", PRICED)
+    monkeypatch.setattr(settings, "answer_judge_max_input_tokens", 32_000)
+    monkeypatch.setattr(settings, "answer_judge_calibration", snapshot.read_text())
+    monkeypatch.setattr(aj, "provider_key_missing", lambda provider: False)
+    assert aj.readiness() == (True, "")
+    assert json.loads(snapshot.read_text())["labels_by_cohort"] == [
+        ["cohort-a", 60],
+        ["cohort-b", 60],
+    ]

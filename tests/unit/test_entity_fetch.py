@@ -9,6 +9,7 @@ anything is read."""
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 from datetime import UTC, datetime
 from typing import Any
@@ -88,11 +89,18 @@ class Records:
         self.held: dict[str, RecordView] = {}
         self.asked: list[str] = []
         self.described: list[str] = []
+        self.source_class = ""  # the stored writer class of every record
 
     async def served_records(self, org: str, addresses: Any) -> dict[str, Served]:
         self.asked += addresses
         return {
-            a: Served(_stored(view.namespace, view.key, kind=view.kind), view.live)
+            a: Served(
+                dataclasses.replace(
+                    _stored(view.namespace, view.key, kind=view.kind),
+                    source_class=self.source_class,
+                ),
+                view.live,
+            )
             for a in addresses
             if (view := self.held.get(a)) is not None and view.namespace in self.world.reach
         }
@@ -204,6 +212,20 @@ async def test_an_entity_answers_its_identity_and_its_live_call(
     assert [out.get(name) for name in ("content", "revision", "content_sha256")] == [None] * 3
     # The read writes no row.
     assert [s for s in ch.calls if s.kind in ("insert", "execute")] == []
+
+
+async def test_the_answer_is_labelled_by_its_records_writer_class(
+    records: Records, ch: RecordingCH
+) -> None:
+    """A catalogue's record holds upstream text: with no live call run, the answer names
+    the class its writer stored, `imported`, in `source_class` and in its label."""
+    records.source_class = "imported"
+    inp = KnowledgeGetInput(org=ORG, namespace="pub", source_uri=ADDRESS)
+    dumped = json.loads(
+        (await document_reads.handle_knowledge_get(inp)).model_dump_json(by_alias=True)
+    )
+    assert dumped["source_class"] == "imported"
+    assert dumped["_meta"]["ifc"]["source_class"] == "imported"
 
 
 def test_the_entity_answer_holds_identity_fields_only() -> None:
@@ -542,6 +564,30 @@ async def test_the_live_call_runs_beside_the_walk_of_the_mentions(
     assert out["fresh"]["rows"] == ROWS and out["graph"]["nodes"]
 
 
+async def test_the_records_reads_run_beside_the_walk_of_the_mentions(
+    world: LinkWorld, records: Records, ch: RecordingCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the walk waits for the record's reads: the record here is described only
+    once the walk has started."""
+    walking = asyncio.Event()
+    walk, describe = item_links_read.read_links, records.describe_served
+
+    async def read_links(*args: Any, **kw: Any) -> Any:
+        walking.set()
+        return await walk(*args, **kw)
+
+    async def describe_served(org: str, served: Served) -> RecordView:
+        await walking.wait()
+        return await describe(org, served)
+
+    monkeypatch.setattr(item_links_read, "read_links", read_links)
+    monkeypatch.setattr(entity_read, "describe_served", describe_served)
+
+    out = await asyncio.wait_for(_get(), 5)
+
+    assert out["entity_record"]["address"] == ADDRESS and out["graph"]["nodes"]
+
+
 async def test_the_fetch_counts_found_and_missing(
     world: LinkWorld, records: Records, ch: RecordingCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -691,6 +737,26 @@ async def test_a_reader_with_every_class_reads_the_record_whole(
 
     assert record["attributes"]["account"] == "acct-4417"
     assert record["names"] == ["abc-01 for acct-4417"]
+
+
+def test_a_record_masked_under_no_hidden_name_is_left_whole() -> None:
+    """Fails when masking under no hidden name raises (a 500) or changes a value."""
+    entity = EntityOut(
+        address=ADDRESS,
+        kind="instance",
+        key="abc",
+        namespace="cat",
+        names=["abc-01"],
+        attributes={"region": "eu-west"},
+        state="live",
+        first_seen=SEEN,
+        last_seen=LAST,
+        origin="catalog:inventory/instances",
+        joined=["entity:instance/abc-copy"],
+    )
+    whole = entity.model_copy(deep=True)
+    field_masking.mask_entity(entity, {}, None)
+    assert entity == whole
 
 
 async def test_an_item_of_several_answers_its_record_and_the_call_walks_from_it(

@@ -4,7 +4,9 @@ and nothing about such an entry kept per process (server/code/app/shipments.py).
 
 from __future__ import annotations
 
+import argparse
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -15,7 +17,16 @@ from server.code.app.shipments import ShipmentWatch
 from server.core import request_work
 from server.core.errors import BackendUnavailableError, OverloadedError
 from tests.unit.ch_fake import RecordingCH
-from tests.unit.code_paths_kit import COMMIT, NOW_NS, NS, ORG, entry, serve_state, state_reads
+from tests.unit.code_paths_kit import (
+    COMMIT,
+    NOW_NS,
+    NS,
+    ORG,
+    PATH,
+    entry,
+    serve_state,
+    state_reads,
+)
 
 HEAD, NEXT = COMMIT, "e" * 40
 APPLIED = {"git_head": HEAD, "index_shipment": "s1"}
@@ -454,6 +465,42 @@ async def test_a_bundle_reads_the_state_twice_built_or_kept(
 
 
 @pytest.mark.asyncio
+async def test_a_bundle_built_again_at_a_new_shipment_is_not_stale(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A shipment applied while a bundle is built has it built again from the read after
+    that build. The bundle serves that second build alone, so its block is judged from
+    the read the second build started from."""
+    from server.code.app import common, read_bundle
+    from tests.unit.code_bundle_fakes import HEAD as BUNDLE_HEAD
+    from tests.unit.code_bundle_fakes import FakeRepo, World, install, py_file
+
+    index_as_of = common.index_as_of
+    world = World()
+    text, units = py_file(["f", "g"])
+    world.add("src/a.py", text, units=units)
+    env = install(monkeypatch, world)
+    monkeypatch.setattr(common, "index_as_of", index_as_of)
+    monkeypatch.setattr(read_bundle, "index_as_of", index_as_of)
+    applied: list[str] = []
+
+    async def state_with_clock(_self: Any, _org: str, namespaces: list[str]) -> Any:
+        applied.append("s2" if applied else "s1")  # s2 is applied during the first build
+        state = {
+            "git_head": {"value": BUNDLE_HEAD, "detail": "", "version": 1},
+            "index_shipment": {"value": applied[-1], "detail": "", "version": 1},
+        }
+        return dict.fromkeys(namespaces, state), 0
+
+    monkeypatch.setattr(FakeRepo, "state_with_clock", state_with_clock, raising=False)
+    monkeypatch.setattr(shipments, "external", lambda _org, _ns: True)
+    _call()
+    out = await env.acall(prefix="src/")
+    assert out.bundle is not None and applied == ["s1", "s2", "s2"]  # one read per build
+    assert out.as_of["commit"] == BUNDLE_HEAD and not out.as_of["stale"]
+
+
+@pytest.mark.asyncio
 async def test_symbol_reads_the_state_once(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.code.api.models_symbol import CodeSymbolInput
     from server.code.app.symbol import handle_code_symbol
@@ -863,6 +910,80 @@ async def test_tests_for_at_the_head_takes_two_state_reads(monkeypatch: pytest.M
         )
     )
     assert out.as_of["commit"] == HEAD
+    assert len(state_reads(ch)) == 2
+
+
+@pytest.mark.asyncio
+async def test_warm_keys_each_question_as_code_ask_does(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`loom code warm` asks each question as a call of its own, with the head and the
+    shipment applied last that code.ask keys an abstain by."""
+    from server.cli import code_maintenance
+    from server.code.app import answers, common
+    from server.settings import settings
+
+    _shipped(monkeypatch, NS)
+    states = {NS: dict(APPLIED)}
+    _store(monkeypatch, states)
+    asked: list[tuple[str, str | None]] = []
+
+    async def ask(*_a: Any, index_head: str, across: Any, **_k: Any) -> Any:
+        asked.append((index_head, across.applied))
+        states[NS] = {"git_head": NEXT, "index_shipment": "s2"}  # before the next question
+        return SimpleNamespace(source="synthesized", abstain=True)
+
+    async def thresholds(*_a: Any) -> tuple[float, float, float]:
+        return 0.0, 0.0, 0.0
+
+    async def connect(*_a: Any) -> None:
+        return None
+
+    monkeypatch.setattr(answers, "ask", ask)
+    monkeypatch.setattr(common, "resolve_code_thresholds", thresholds)
+    monkeypatch.setattr(code_maintenance, "connect_code_plane", connect)
+    monkeypatch.setattr(code_maintenance, "_identity", lambda _args: (ORG, NS))
+    monkeypatch.setattr(code_maintenance, "_note", lambda **_k: None)
+    monkeypatch.setattr("server.embedding.embedder.get_embedder", lambda: None)
+    monkeypatch.setattr("server.llm.client.get_llm_client", lambda: None)
+    monkeypatch.setattr(settings, "llm_provider", "openai")
+    monkeypatch.setattr(settings, "code_ask_llm_model", "")
+    questions = tmp_path / "questions.txt"
+    questions.write_text("how does retry work\nwhere is the retry limit set\n")
+    assert await code_maintenance._warm(argparse.Namespace(file=str(questions))) == 0
+    assert asked == [(HEAD, "s1"), (NEXT, "s2")]
+
+
+@pytest.mark.asyncio
+async def test_grep_at_commit_at_the_head_takes_two_state_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A grep whose match leads with a definition places `at_commit` from the state the
+    call read before its reads, and confirms it from the block's read after them."""
+    from server.code.api.models_grep import CodeGrepInput
+    from server.code.app import grep, lead
+
+    _shipped(monkeypatch, NS)
+    ch = _store(monkeypatch, {NS: APPLIED})
+
+    async def bodies(*_a: Any, **_k: Any) -> dict[str, Any]:
+        # the enclosing definition of a match, which the pattern names
+        add = {"symbol": "add", "qualified_name": "add", "symbol_id": "s:add", "path": PATH}
+        return {"definitions": [{**add, "kind": "function", "start_line": 1, "end_line": 2}]}
+
+    pinned: list[str] = []
+    pin = lead.pin
+
+    async def placed(org: str, ns: str, at: str, **kwargs: Any) -> Any:
+        pinned.append(at)
+        return await pin(org, ns, at, **kwargs)
+
+    monkeypatch.setattr(grep, "definitions_for", bodies)
+    monkeypatch.setattr(lead, "pin", placed)
+    _call()
+    inp = CodeGrepInput(org=ORG, namespace=NS, pattern="add", at_commit=HEAD)
+    out = await grep.handle_code_grep(inp)
+    assert out.as_of["commit"] == HEAD and pinned == [HEAD]
     assert len(state_reads(ch)) == 2
 
 

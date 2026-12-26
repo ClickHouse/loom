@@ -147,6 +147,11 @@ LOOM_TOOL_SPECS: tuple[dict[str, Any], ...] = (
                     "type": "string",
                     "description": "Supporting source path, document identifier or URL.",
                 },
+                "labels": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Namespaces the fact came from that this run did not read; [] for text from outside Loom, such as the user's words.",
+                },
             },
             "required": ["memory_key", "value"],
             "additionalProperties": False,
@@ -468,7 +473,7 @@ class AgentTools:
             }
             if a.get("memory_type"):
                 body["memory_type"] = str(a["memory_type"])
-            for field in ("files", "tags"):
+            for field in ("files", "tags", "labels"):
                 if field in a and a[field] is not None:
                     body[field] = _strings(a, field)
             if a.get("source_resource_id") not in (None, ""):

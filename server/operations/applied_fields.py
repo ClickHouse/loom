@@ -486,10 +486,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind stores a one-off as a rule that applies everywhere, an
     # open idea as decided and a private note in the team's namespace, and names the fields
     # in `ignored_args`. Python raises `PrivateNotKept` for the note. A server that labels
-    # writes answers `label_checked` (true, or false with the reason); one a release behind
-    # names the label fields in `ignored_args` and stores the write unlabelled. It stores
-    # no entity type and names `entity_types` there too, as memory.update and
-    # memory.update_by_id do. memory.pin takes memory.set's fields.
+    # writes answers `label_checked`; one a release behind names the label fields in
+    # `ignored_args` and stores the write unlabelled. It stores no entity type and names
+    # `entity_types` there too, as memory.update and memory.update_by_id do. memory.pin
+    # takes memory.set's fields.
     "memory.pin": {
         **_LABEL_FIELDS,
         "entity_types": "",
