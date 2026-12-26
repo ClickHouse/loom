@@ -13617,7 +13617,7 @@ type KnowledgeReport struct {
 	UpdatedAt         string                         `json:"updated_at"`
 	RemoveWhat        *string                        `json:"remove_what,omitempty"`
 	ResolutionAction  Optional[ResolutionActionWire] `json:"resolution_action,omitempty"`
-	TargetDiscussion  *string                        `json:"target_discussion,omitempty"`
+	RemovalItem       *string                        `json:"removal_item,omitempty"`
 }
 
 // KnowledgeReportDetail is a model used by Loom operations.
@@ -13636,7 +13636,7 @@ type KnowledgeReportDetail struct {
 	UpdatedAt           string                                `json:"updated_at"`
 	RemoveWhat          *string                               `json:"remove_what,omitempty"`
 	ResolutionAction    Optional[ResolutionActionWire]        `json:"resolution_action,omitempty"`
-	TargetDiscussion    *string                               `json:"target_discussion,omitempty"`
+	RemovalItem         *string                               `json:"removal_item,omitempty"`
 	TargetChanged       *bool                                 `json:"target_changed,omitempty"`
 	Problem             string                                `json:"problem"`
 	SuggestedCorrection *string                               `json:"suggested_correction,omitempty"`

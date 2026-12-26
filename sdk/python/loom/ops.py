@@ -27450,7 +27450,7 @@ class KnowledgeReportDetail(TypedDict, total=False):
     updated_at: Required[str]  # date-time as ISO-8601 text
     remove_what: NotRequired[str]
     resolution_action: NotRequired[Optional["ResolutionActionWire"]]
-    target_discussion: NotRequired[Literal["", "meeting", "chat", "page"]]
+    removal_item: NotRequired[Literal["", "meeting", "chat", "page"]]
     target_changed: NotRequired[bool]
     problem: Required[str]
     suggested_correction: NotRequired[str]
@@ -27573,7 +27573,7 @@ class KnowledgeReport(TypedDict, total=False):
     updated_at: Required[str]  # date-time as ISO-8601 text
     remove_what: NotRequired[str]
     resolution_action: NotRequired[Optional["ResolutionActionWire"]]
-    target_discussion: NotRequired[Literal["", "meeting", "chat", "page"]]
+    removal_item: NotRequired[Literal["", "meeting", "chat", "page"]]
 
 
 class KnowledgeReportTarget(TypedDict, total=False):

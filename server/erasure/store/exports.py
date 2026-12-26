@@ -738,15 +738,13 @@ async def export_audit_by_subject_substring(
     shown_sql, shown_params = shown.clause()
     erasures, erasure_params = erasure_rows_shown(org, shown.hidden, shown.collections)
     bound_sql, bound_params = _event_bounds(AUDIT_KEY, after, as_of)
-    if earlier:
-        bound_sql += " AND NOT multiSearchAny(subject, {earlier:Array(String)})"
-        bound_params["earlier"] = list(earlier)
+    served_sql = " AND NOT multiSearchAny(subject, {earlier:Array(String)})" if earlier else ""
     rows = await ch.query_all(
         f"""
         SELECT ts, event_type, org, namespace, actor, subject, request_id
         FROM loom.audit_log
         WHERE org = {{org:String}}
-          AND position(subject, {{needle:String}}) > 0{shown_sql}{erasures}{bound_sql}
+          AND position(subject, {{needle:String}}) > 0{served_sql}{shown_sql}{erasures}{bound_sql}
         ORDER BY {AUDIT_KEY.order()}
         LIMIT {{lim:UInt64}} WITH TIES
         """,
@@ -754,6 +752,7 @@ async def export_audit_by_subject_substring(
             "org": org,
             "needle": needle,
             "lim": int(limit),
+            **({"earlier": list(earlier)} if earlier else {}),
             **shown_params,
             **erasure_params,
             **bound_params,

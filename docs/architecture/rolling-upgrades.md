@@ -176,13 +176,16 @@ in ClickHouse as before.
    to send instead, and the read started again is served by either build.
    The `code_ingest` resume cursor names each cut as `org/namespace` in N; the other
    build finds no entry of that name and serves its entries in configured order for
-   that pass. The `knowledge_source_retire` resume cursor carries the copy age scan's
-   position in N, after the org hash in its second string. N-1 reads that string whole
-   as the queue's position, where it sorts as the hash does, so its page is the same; it
-   writes the cursor back without the scan's position, and N's scan starts over
-   (rule 81). The `adoption_telemetry` resume cursor appends the last processed snapshot
-   timestamp after the report window. The suffix preserves N-1's report window comparison.
-   If N-1 advances the report cursor, N can send a snapshot on its next pass.
+   that pass. N also cuts its dependents drain leg as `org/namespace:drain`: N-1's
+   `cut_points` finds no phase in that cut and skips it, and a cursor N-1 writes holds no
+   drain cut, so N's next drain leg starts at its first entry. The `knowledge_source_retire`
+   resume cursor carries the copy age scan's position in N, after the org hash in its second
+   string. N-1 reads that string whole as the queue's position, where it sorts as the hash
+   does, so its page is the same; it writes the cursor back without the scan's position, and
+   N's scan starts over (rule 81). The `adoption_telemetry` resume cursor appends the last
+   processed snapshot timestamp after the report window. The suffix preserves N-1's report
+   window comparison. If N-1 advances the report cursor, N can send a snapshot on its next
+   pass.
    The re-extraction's progress record (the `extractor_stamp` row's detail in
    `code_index_state`) names in N the last path healed (`through`) and the language families
    healed (`languages`). N writes both at once, an exception to this rule that is safe
@@ -18431,10 +18434,11 @@ in ClickHouse as before.
      back; an entry that did not narrow the document selects every matched turn and entry
      on both builds. An erasure confirmed while the upgrade ran, and one whose turns or
      entries N-1 left or wrote back after such a rollback, is previewed and requested again
-     once every replica runs N. The answer adds no field N-1's clients do not read, and an `unchecked` line's
-     hint, which names the id to give, is text either build's clients show as sent. A
-     `notion` source answers `no_author_ids` under a name alone too
-     (`KindSpec.names_authors`): its blocks name no speaker. `tests/unit/test_speaker_preview_added_kinds.py` and
+     once every replica runs N. The answer adds no field N-1's clients do not read, and an
+     `unchecked` line's hint, which names the id to give, is text either build's clients
+     show as sent. A `notion` source answers `no_author_ids` under a name alone too
+     (`KindSpec.names_authors`): its blocks name no speaker.
+     `tests/unit/test_speaker_preview_added_kinds.py` and
      `tests/unit/test_speaker_preview_ids.py` check the preview,
      `tests/unit/test_native_speaker_keys.py` and `tests/unit/test_speaker_saga_steps.py`
      the unnamed label, and `tests/unit/test_speaker_prepare_refusals.py` the gate; the
@@ -19835,13 +19839,13 @@ in ClickHouse as before.
      `knowledge.reports.request_removal` files a request about a page whose turn map names
      who wrote its blocks, which N-1 refuses 422 `not_discussion`: the same call succeeds
      once it reaches an N replica, and N-1 lists, resolves and settles the stored request
-     as any other about a document. N's `knowledge.reports.update` stores `discussion`
+     as any other about a document. N's `knowledge.reports.update` stores `item`
      (`meeting`, `chat` or `page`, from the item's newest stored row) beside `address` in
      the JSON of an `excluded`, `deleted_for_good` or `rule_added` action, and N's
      `knowledge.reports.list` and `knowledge.reports.get` name a purged item's
-     `target_discussion` from it. N-1 reads a stored action by its own keys and ignores
+     `removal_item` from it. N-1 reads a stored action by its own keys and ignores
      this one; its writes of the request keep the action's text whole or clear it, as
-     they do any action. An action N-1 recorded holds no `discussion`, so N names its item
+     they do any action. An action N-1 recorded holds no `item`, so N names its item
      from the document's newest stored row alone, `''` once that is purged. A rollback
      needs no step: a request filed about a page stays readable and resolvable.
      `tests/unit/test_knowledge_reports.py`, `tests/unit/test_removal_requests.py` and

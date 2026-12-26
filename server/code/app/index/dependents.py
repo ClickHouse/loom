@@ -21,7 +21,8 @@ closes that hole per commit, bounded:
                      table the same commit is still changing.
                      Capped per commit; the overflow waits in code_index_state
                      as paths in `dependents_pending` or reverse lookups in
-                     `dependents_scans`. Reconciliation drains both.
+                     `dependents_scans`. Each ingest pass drains both, before
+                     its walk.
     re-extraction    ingest_file(edges_only=True) at the same commit: content
                      unchanged, so chunks/symbols/file row are untouched and
                      only edges + declined sites are re-derived and key-diffed
@@ -805,6 +806,9 @@ class DrainResult:
     errors: int = 0
     remaining: int = 0
     scans: int = 0
+    # the drain moved nothing on: it re-extracted or skipped no path and left no fewer
+    # lookups than it found, as a target past the read ceiling or a failing retry does
+    held: bool = False
 
 
 async def _stage_scan(
@@ -856,16 +860,18 @@ async def drain_pending(
     load_rules: Any = None,
     stop_after: float | None = None,
 ) -> DrainResult:
-    """Re-extract up to `budget` queued paths at `head` and write the rest
-    back. Reconciliation shares its budget with stale-path healing.
-    Bootstrap drains before indexing the next slice."""
+    """Re-extract up to `budget` queued paths at `head` and write the rest back. A drain
+    that starts on an empty path queue first stages the next saved lookup's page;
+    `drain_staged` drains again while lookups remain."""
     paths, detail = await read_pending(repo, org, ns)
     out = DrainResult(remaining=len(paths), scans=len(detail["scans"]))
+    before = out.scans
     if budget <= 0 or (stop_after is not None and time.monotonic() >= stop_after):
         return out
     if not paths and out.scans:
         paths, detail = await _stage_scan(repo, org, ns, head, detail)
         out.scans = len(detail["scans"])
+        out.held = not paths and out.scans >= before
     if not paths:
         return out
     denylist = await load_rules() if load_rules is not None else None
@@ -911,4 +917,53 @@ async def drain_pending(
             dropped_total=int(detail.get("dropped_total") or 0),
         )
     out.remaining = len(rest)
+    out.held = not (out.files or out.skipped) and out.scans >= before
     return out
+
+
+async def drain_staged(
+    repo: Any,
+    org: str,
+    ns: str,
+    *,
+    head: str,
+    git_dir: str,
+    budget: int,
+    show_file: Any,
+    ingest_file: Any,
+    embedding_model: str,
+    load_rules: Any = None,
+    stop_after: float | None = None,
+    rounds: int | None = None,
+) -> int:
+    """`drain_pending` until `budget` paths are spent, `stop_after` passes or `rounds`
+    drains ran, again only while a drain emptied the path queue and lookups remain, and
+    until as many drains as lookups remain were held (`DrainResult.held`), so a target past
+    the read ceiling or a retry that fails again is tried at most once for each lookup
+    remaining, not once per path of the budget. Every path a drain tried spends the budget,
+    skipped or failed too, and a drain that tried none, such as one whose page held no
+    paths, spends one. Returns the paths re-extracted."""
+    drained = done = held = 0
+    while budget > 0 and (rounds is None or done < rounds):
+        if stop_after is not None and time.monotonic() >= stop_after:
+            break
+        result = await drain_pending(
+            repo,
+            org,
+            ns,
+            head=head,
+            git_dir=git_dir,
+            budget=budget,
+            show_file=show_file,
+            ingest_file=ingest_file,
+            embedding_model=embedding_model,
+            load_rules=load_rules,
+            stop_after=stop_after,
+        )
+        drained += result.files
+        budget -= max(1, result.files + result.skipped + result.errors)
+        done += 1
+        held += result.held
+        if result.remaining or not result.scans or held >= result.scans:
+            break
+    return drained
