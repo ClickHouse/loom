@@ -1,0 +1,291 @@
+{
+  "op": "knowledge.source.list",
+  "answer": {
+    "sources": [
+      {
+        "name": "acme-issues",
+        "kind": "github",
+        "credential_mode": "shared",
+        "access": "namespace",
+        "config": {},
+        "items": [
+          {
+            "type": "repository",
+            "id": "acme/api",
+            "owner": "acme",
+            "name": "api"
+          }
+        ],
+        "include": [],
+        "created_by": "e2e@example.com",
+        "created_at": "2026-12-01T08:00:00Z",
+        "sync": {
+          "requested_at": "",
+          "last_synced_at": "2026-12-01T09:00:00Z",
+          "status": "ok",
+          "documents_seen": 12,
+          "changed": 12,
+          "removed": 0,
+          "unconverted": 0,
+          "unconverted_reasons": {},
+          "skipped": 0,
+          "error": "",
+          "first_full_at": "2026-12-01T08:30:00Z"
+        },
+        "access_rule": {
+          "reader_policy": "collection_wide",
+          "reason": "",
+          "stores_copy": true,
+          "later_matches": true,
+          "limits": []
+        }
+      },
+      {
+        "name": "acme-chat",
+        "kind": "slack",
+        "credential_mode": "shared",
+        "access": "namespace",
+        "config": {},
+        "items": [
+          {
+            "type": "follow"
+          }
+        ],
+        "include": [],
+        "created_by": "e2e@example.com",
+        "created_at": "2026-12-01T08:00:00Z",
+        "sync": {
+          "requested_at": "",
+          "last_synced_at": "2026-12-01T09:00:00Z",
+          "status": "ok",
+          "documents_seen": 12,
+          "changed": 12,
+          "removed": 0,
+          "unconverted": 0,
+          "unconverted_reasons": {},
+          "skipped": 0,
+          "error": "",
+          "first_full_at": "2026-12-01T08:30:00Z"
+        },
+        "access_rule": {
+          "reader_policy": "collection_wide",
+          "reason": "",
+          "stores_copy": true,
+          "later_matches": true,
+          "limits": []
+        },
+        "channels": [
+          {
+            "id": "C0123DSGN",
+            "name": "design",
+            "status": "ok",
+            "follow": "pending_notice",
+            "pending_since": "2026-12-01T08:00:00Z",
+            "origin": "follow"
+          }
+        ],
+        "backfill_days": 0,
+        "notice": "Loom reads this channel's threads into the bench namespace.",
+        "follow": {
+          "include": [],
+          "exclude": [],
+          "resolved_at": "2026-12-01T08:30:00Z",
+          "read": "ok",
+          "pending": 1,
+          "oldest_pending_since": "2026-12-01T08:00:00Z"
+        },
+        "rules": [
+          {
+            "rule_id": "r_1",
+            "kind": "thread",
+            "value": {
+              "permalink": "https://acme.slack.com/archives/C0123DSGN/p1733050000000100"
+            },
+            "note": "Salary thread",
+            "created_by": "e2e@example.com",
+            "created_at": "2026-12-01T08:00:00Z",
+            "removed": 0,
+            "excluded": 1,
+            "unchecked": 0,
+            "pending_change": ""
+          }
+        ]
+      },
+      {
+        "name": "acme-wiki",
+        "kind": "notion",
+        "credential_mode": "shared",
+        "access": "namespace",
+        "config": {},
+        "items": [
+          {
+            "type": "workspace"
+          }
+        ],
+        "include": [],
+        "created_by": "e2e@example.com",
+        "created_at": "2026-12-01T08:00:00Z",
+        "sync": {
+          "requested_at": "",
+          "last_synced_at": "2026-12-01T09:00:00Z",
+          "status": "ok",
+          "documents_seen": 12,
+          "changed": 12,
+          "removed": 0,
+          "unconverted": 0,
+          "unconverted_reasons": {},
+          "skipped": 0,
+          "error": "",
+          "first_full_at": "2026-12-01T08:30:00Z"
+        },
+        "access_rule": {
+          "reader_policy": "collection_wide",
+          "reason": "",
+          "stores_copy": true,
+          "later_matches": true,
+          "limits": []
+        }
+      },
+      {
+        "name": "acme-tracker",
+        "kind": "linear",
+        "credential_mode": "shared",
+        "access": "namespace",
+        "config": {},
+        "items": [
+          {
+            "type": "workspace"
+          }
+        ],
+        "include": [],
+        "created_by": "e2e@example.com",
+        "created_at": "2026-12-01T08:00:00Z",
+        "sync": {
+          "requested_at": "",
+          "last_synced_at": "2026-12-01T09:00:00Z",
+          "status": "ok",
+          "documents_seen": 12,
+          "changed": 12,
+          "removed": 0,
+          "unconverted": 0,
+          "unconverted_reasons": {},
+          "skipped": 0,
+          "error": "",
+          "first_full_at": "2026-12-01T08:30:00Z"
+        },
+        "access_rule": {
+          "reader_policy": "collection_wide",
+          "reason": "",
+          "stores_copy": true,
+          "later_matches": true,
+          "limits": []
+        }
+      },
+      {
+        "name": "acme-handbook",
+        "kind": "mcp",
+        "credential_mode": "worker",
+        "access": "namespace",
+        "config": {},
+        "items": [
+          {
+            "id": "space-1"
+          }
+        ],
+        "include": [],
+        "created_by": "e2e@example.com",
+        "created_at": "2026-12-01T08:00:00Z",
+        "sync": {
+          "requested_at": "",
+          "last_synced_at": "2026-12-01T09:00:00Z",
+          "status": "ok",
+          "documents_seen": 12,
+          "changed": 12,
+          "removed": 0,
+          "unconverted": 0,
+          "unconverted_reasons": {},
+          "skipped": 0,
+          "error": "",
+          "first_full_at": "2026-12-01T08:30:00Z"
+        },
+        "access_rule": {
+          "reader_policy": "collection_wide",
+          "reason": "",
+          "stores_copy": true,
+          "later_matches": true,
+          "limits": []
+        },
+        "worker_subject": "sa:docs-sync",
+        "managed_by": "e2e@example.com",
+        "reader": "wiki",
+        "max_documents": 2000,
+        "paused": false,
+        "contract": {
+          "version": 2,
+          "engine": "worker",
+          "spec_digest": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "words": {
+            "listing": {
+              "declared": true,
+              "proven": true,
+              "proven_at": "2026-12-01T09:00:00Z",
+              "reason": ""
+            }
+          },
+          "lag_bounds": {
+            "content_s": 900,
+            "permissions_s": 3600,
+            "discoverability_s": 3600,
+            "deletion_s": 86400
+          },
+          "terms": {
+            "storage": "allowed",
+            "bounded_days": null,
+            "note": ""
+          },
+          "credential_mode": "service",
+          "data_sets": [
+            {
+              "name": "documents",
+              "mode": {
+                "computed": {
+                  "name": "cache",
+                  "days": null,
+                  "ttl_s": 900
+                },
+                "capability_ceiling": {
+                  "name": "cache",
+                  "days": null,
+                  "ttl_s": 900
+                },
+                "terms_ceiling": {
+                  "name": "cache",
+                  "days": null,
+                  "ttl_s": 900
+                },
+                "admin_choice": null,
+                "missing": []
+              }
+            }
+          ],
+          "deletion_lag_action": "withhold",
+          "qualification": {
+            "stage": "live",
+            "api_version": "2024-06",
+            "ran_at": "2026-12-01T09:00:00Z",
+            "requalify": false
+          },
+          "qualify_requested_at": null,
+          "link_pattern": null,
+          "revision": null
+        }
+      }
+    ],
+    "enabled": true,
+    "accepts_sources": true,
+    "self_service": true,
+    "slack_private_channels": true,
+    "slack_private_channel_members": false,
+    "linear_private_team_members": false
+  }
+}

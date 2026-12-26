@@ -5,8 +5,7 @@
  * workspace's exclusions) from the same modules, so the two forms cannot drift apart.
  */
 import type { ReactNode } from "react";
-import type { SourceForm } from "../../lib/knowledgeSources";
-import type { SetField } from "../SourceRegistrationFields";
+import type { SetField, SourceForm } from "../../lib/knowledgeSources";
 import { GithubItemsFields, GithubOptionsFields } from "./github";
 import { LinearItemsFields, LinearOptionsFields } from "./linear";
 import { NotionItemsFields } from "./notion";
@@ -24,6 +23,9 @@ export interface KindFieldsProps {
   restricted: boolean;
   /** The deployment lets a tracker source keep its private teams for each team's members. */
   teamMembers: boolean;
+  /** Opens a second Add a source for the customer requests this place does not read; absent
+   *  where none can be opened. */
+  onRouteCustomerRequests?: () => void;
 }
 
 export interface KindFields {

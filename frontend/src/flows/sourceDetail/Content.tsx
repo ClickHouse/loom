@@ -21,6 +21,7 @@ import { HeldCases } from "../../components/SuiteHoldNotice";
 import { SectionHeading, Unavailable } from "../../components/ui";
 import { heldWords } from "../../views/admin/ProposalChecksCell";
 import { SourceProfileSection } from "../SourceProfileSection";
+import type { RowActionControl } from "./view";
 
 /** What the Content section says while a required regression suite holds none of the
  *  source's files. */
@@ -31,14 +32,6 @@ export const EXTRACTORS_SINCE = "Since this version first ran";
 
 /** The button that opens Edit items over the details. */
 export const EDIT_ITEMS_AND_OPTIONS = "Edit items and options";
-
-/** Edit items as the row menu offers it to this caller: unavailable with its `reason`, and
- *  `disabled` while another change on the page runs. */
-export interface EditItemsControl {
-  reason: string | null;
-  disabled: boolean;
-  onPress: () => void;
-}
 
 /**
  * The place's administrator's view of what the source's copies hold: the files a required
@@ -64,7 +57,7 @@ export function Content({
   namespace: string;
   detail: KnowledgeSourceDetail;
   /** The row menu's Edit items; absent where it offers none to this caller. */
-  editItems?: EditItemsControl;
+  editItems?: RowActionControl;
   /** The page's list answer for the source; absent when the page holds none. */
   listed?: ExtractorListing;
   /** The server stored a change of the source's profile. */

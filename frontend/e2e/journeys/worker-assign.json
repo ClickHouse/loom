@@ -1,0 +1,9 @@
+{
+  "op": "knowledge.source.worker_assign",
+  "answer": {
+    "name": "acme-handbook",
+    "source_id": "0b9d7c1e-5a55-4a0e-9a53-6f0f4d1f3c11",
+    "created": true,
+    "changed": true
+  }
+}

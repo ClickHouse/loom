@@ -1,0 +1,418 @@
+{
+  "op": "knowledge.catalog",
+  "answer": {
+    "coverage": null,
+    "applied": [],
+    "truncated": false,
+    "cut": null,
+    "ignored_args": null,
+    "namespaces_unread_count": null,
+    "set_changed": null,
+    "next": null,
+    "sources": [
+      {
+        "type": "source",
+        "name": "acme-private",
+        "namespace": "col-restricted",
+        "kind": "slack",
+        "engine": "native",
+        "authority": "authoritative",
+        "owner": "namespace",
+        "state": "current",
+        "description": "The private support channels, read by the desk's readers alone.",
+        "tags": [],
+        "date_kind": "updated",
+        "documents": 60,
+        "facet_prefixes": ["created:", "path:"],
+        "mode": {
+          "computed": {
+            "name": "rolling",
+            "days": 28,
+            "ttl_s": null
+          },
+          "capability_ceiling": {
+            "name": "index",
+            "days": null,
+            "ttl_s": null
+          },
+          "terms_ceiling": {
+            "name": "index",
+            "days": null,
+            "ttl_s": null
+          },
+          "admin_choice": null,
+          "missing": ["list_changes"]
+        },
+        "quality_tier": "rolling",
+        "capabilities": {
+          "listing": {
+            "declared": true,
+            "proven": true,
+            "proven_at": "2026-12-01T09:30:00Z",
+            "reason": ""
+          },
+          "list_changes": {
+            "declared": true,
+            "proven": false,
+            "proven_at": null,
+            "reason": "no_report"
+          }
+        },
+        "clocks": {
+          "content": {
+            "at": "2026-12-01T09:30:00Z",
+            "bound_s": 900,
+            "state": "current"
+          },
+          "permissions": null,
+          "discoverability": {
+            "at": null,
+            "bound_s": 0,
+            "state": "not_applicable"
+          },
+          "deletion": {
+            "at": "2026-12-01T09:30:00Z",
+            "bound_s": 259200,
+            "state": "behind"
+          }
+        },
+        "data_sets": [
+          {
+            "name": "documents",
+            "mode": {
+              "computed": {
+                "name": "rolling",
+                "days": 28,
+                "ttl_s": null
+              },
+              "capability_ceiling": {
+                "name": "index",
+                "days": null,
+                "ttl_s": null
+              },
+              "terms_ceiling": {
+                "name": "index",
+                "days": null,
+                "ttl_s": null
+              },
+              "admin_choice": null,
+              "missing": ["list_changes"]
+            }
+          }
+        ],
+        "contract": {
+          "version": 2,
+          "engine": "native",
+          "spec_digest": "",
+          "words": {
+            "listing": {
+              "declared": true,
+              "proven": true,
+              "proven_at": "2026-12-01T09:30:00Z",
+              "reason": ""
+            },
+            "list_changes": {
+              "declared": true,
+              "proven": false,
+              "proven_at": null,
+              "reason": "no_report"
+            }
+          },
+          "lag_bounds": {
+            "content_s": 900,
+            "permissions_s": 3600,
+            "discoverability_s": 3600,
+            "deletion_s": 259200
+          },
+          "terms": {
+            "storage": "bounded",
+            "bounded_days": 30,
+            "note": "Copies kept 30 days."
+          },
+          "credential_mode": "service",
+          "data_sets": [
+            {
+              "name": "documents",
+              "mode": {
+                "computed": {
+                  "name": "rolling",
+                  "days": 28,
+                  "ttl_s": null
+                },
+                "capability_ceiling": {
+                  "name": "index",
+                  "days": null,
+                  "ttl_s": null
+                },
+                "terms_ceiling": {
+                  "name": "index",
+                  "days": null,
+                  "ttl_s": null
+                },
+                "admin_choice": null,
+                "missing": ["list_changes"]
+              }
+            }
+          ],
+          "deletion_lag_action": "flag",
+          "qualification": {
+            "stage": "live",
+            "api_version": "v2",
+            "ran_at": "2026-12-01T09:30:00Z",
+            "requalify": true
+          },
+          "qualify_requested_at": "2026-12-01T09:30:00Z",
+          "link_pattern": null,
+          "revision": {
+            "spec_digest": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+            "requested_at": "2026-12-01T09:30:00Z",
+            "words": {
+              "listing": {
+                "declared": true,
+                "proven": true,
+                "proven_at": "2026-12-01T09:30:00Z",
+                "reason": ""
+              },
+              "list_changes": {
+                "declared": true,
+                "proven": false,
+                "proven_at": null,
+                "reason": "no_report"
+              }
+            },
+            "link_pattern": {
+              "pattern": "https://docs.example.com/p/{id}",
+              "proven": false,
+              "proven_at": null,
+              "reason": "link_pattern:no_match (fixture e0/page-2.json)"
+            },
+            "qualification": {
+              "stage": "live",
+              "api_version": "v2",
+              "ran_at": "2026-12-01T09:30:00Z",
+              "requalify": false
+            },
+            "approvable": false,
+            "refusal": "link_pattern_failed"
+          }
+        },
+        "items": [],
+        "pending_notice": [],
+        "tags_pending": false,
+        "lifecycle": null,
+        "card_lint": null,
+        "examples": [],
+        "probe": null,
+        "missing_fields": [],
+        "rate": null,
+        "cost_30d": null,
+        "live": null,
+        "composite": null,
+        "mode_advice": null
+      },
+      {
+        "type": "source",
+        "name": "acme-tracker-requests",
+        "namespace": "col-restricted",
+        "kind": "linear",
+        "engine": "native",
+        "authority": "authoritative",
+        "owner": "namespace",
+        "state": "current",
+        "description": "The workspace's customer requests.",
+        "tags": [],
+        "date_kind": "updated",
+        "documents": 30,
+        "facet_prefixes": ["created:", "path:"],
+        "mode": {
+          "computed": {
+            "name": "rolling",
+            "days": 28,
+            "ttl_s": null
+          },
+          "capability_ceiling": {
+            "name": "index",
+            "days": null,
+            "ttl_s": null
+          },
+          "terms_ceiling": {
+            "name": "index",
+            "days": null,
+            "ttl_s": null
+          },
+          "admin_choice": null,
+          "missing": ["list_changes"]
+        },
+        "quality_tier": "rolling",
+        "capabilities": {
+          "listing": {
+            "declared": true,
+            "proven": true,
+            "proven_at": "2026-12-01T09:30:00Z",
+            "reason": ""
+          },
+          "list_changes": {
+            "declared": true,
+            "proven": false,
+            "proven_at": null,
+            "reason": "no_report"
+          }
+        },
+        "clocks": {
+          "content": {
+            "at": "2026-12-01T09:30:00Z",
+            "bound_s": 900,
+            "state": "current"
+          },
+          "permissions": null,
+          "discoverability": {
+            "at": null,
+            "bound_s": 0,
+            "state": "not_applicable"
+          },
+          "deletion": {
+            "at": "2026-12-01T09:30:00Z",
+            "bound_s": 259200,
+            "state": "behind"
+          }
+        },
+        "data_sets": [
+          {
+            "name": "documents",
+            "mode": {
+              "computed": {
+                "name": "rolling",
+                "days": 28,
+                "ttl_s": null
+              },
+              "capability_ceiling": {
+                "name": "index",
+                "days": null,
+                "ttl_s": null
+              },
+              "terms_ceiling": {
+                "name": "index",
+                "days": null,
+                "ttl_s": null
+              },
+              "admin_choice": null,
+              "missing": ["list_changes"]
+            }
+          }
+        ],
+        "contract": {
+          "version": 2,
+          "engine": "native",
+          "spec_digest": "",
+          "words": {
+            "listing": {
+              "declared": true,
+              "proven": true,
+              "proven_at": "2026-12-01T09:30:00Z",
+              "reason": ""
+            },
+            "list_changes": {
+              "declared": true,
+              "proven": false,
+              "proven_at": null,
+              "reason": "no_report"
+            }
+          },
+          "lag_bounds": {
+            "content_s": 900,
+            "permissions_s": 3600,
+            "discoverability_s": 3600,
+            "deletion_s": 259200
+          },
+          "terms": {
+            "storage": "bounded",
+            "bounded_days": 30,
+            "note": "Copies kept 30 days."
+          },
+          "credential_mode": "service",
+          "data_sets": [
+            {
+              "name": "documents",
+              "mode": {
+                "computed": {
+                  "name": "rolling",
+                  "days": 28,
+                  "ttl_s": null
+                },
+                "capability_ceiling": {
+                  "name": "index",
+                  "days": null,
+                  "ttl_s": null
+                },
+                "terms_ceiling": {
+                  "name": "index",
+                  "days": null,
+                  "ttl_s": null
+                },
+                "admin_choice": null,
+                "missing": ["list_changes"]
+              }
+            }
+          ],
+          "deletion_lag_action": "flag",
+          "qualification": {
+            "stage": "live",
+            "api_version": "v2",
+            "ran_at": "2026-12-01T09:30:00Z",
+            "requalify": true
+          },
+          "qualify_requested_at": "2026-12-01T09:30:00Z",
+          "link_pattern": null,
+          "revision": {
+            "spec_digest": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+            "requested_at": "2026-12-01T09:30:00Z",
+            "words": {
+              "listing": {
+                "declared": true,
+                "proven": true,
+                "proven_at": "2026-12-01T09:30:00Z",
+                "reason": ""
+              },
+              "list_changes": {
+                "declared": true,
+                "proven": false,
+                "proven_at": null,
+                "reason": "no_report"
+              }
+            },
+            "link_pattern": {
+              "pattern": "https://docs.example.com/p/{id}",
+              "proven": false,
+              "proven_at": null,
+              "reason": "link_pattern:no_match (fixture e0/page-2.json)"
+            },
+            "qualification": {
+              "stage": "live",
+              "api_version": "v2",
+              "ran_at": "2026-12-01T09:30:00Z",
+              "requalify": false
+            },
+            "approvable": false,
+            "refusal": "link_pattern_failed"
+          }
+        },
+        "items": [],
+        "pending_notice": [],
+        "tags_pending": false,
+        "lifecycle": null,
+        "card_lint": null,
+        "examples": [],
+        "probe": null,
+        "missing_fields": [],
+        "rate": null,
+        "cost_30d": null,
+        "live": null,
+        "composite": null,
+        "mode_advice": null
+      }
+    ],
+    "repository_sets": [],
+    "pushed_sets": [],
+    "summary": []
+  }
+}

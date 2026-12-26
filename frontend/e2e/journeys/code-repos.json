@@ -1,0 +1,59 @@
+{
+  "op": "code.repos",
+  "answer": {
+    "repos": [
+      {
+        "org": "dev",
+        "namespace": "code-acme-api",
+        "repo": "acme/api",
+        "branch": "main",
+        "default_branch": "main",
+        "git_head": "780b519ea1234567",
+        "clone_head": "780b519ea1234567",
+        "fast_tier_lag": 0,
+        "scip_lag": 0,
+        "scip_py_lag": 0,
+        "indexed_at": "2026-12-01 07:00:00",
+        "last_refresh_at": "2026-12-01 07:00:00",
+        "counts": {
+          "code_files": 1200,
+          "code_symbols": 18000
+        },
+        "join_policy": "open",
+        "my_status": "member",
+        "my_role": "admin",
+        "source": "config",
+        "searchable": true,
+        "primary_namespace": "code-acme-api",
+        "trunk_namespace": "code-acme-api",
+        "docs_namespace": "code-acme-api",
+        "inheritance": "",
+        "inherits_trunk_access": null,
+        "inheritance_blocked_by": "",
+        "documents": {
+          "enabled": true,
+          "paths": ["docs/**/*.md"],
+          "link_template": "",
+          "namespace": "code-acme-api",
+          "collection": "",
+          "link_strip_prefix": "",
+          "link_extension": "",
+          "link_index_names": [],
+          "path_tag_segments": 0,
+          "unavailable": "",
+          "leaving": false,
+          "count": 12,
+          "head": "780b519ea1234567",
+          "left_out": 0,
+          "auto_anchors": false,
+          "auto_anchor_exclude": [],
+          "body_marks": "demote",
+          "repo_id": "github.com/acme/api",
+          "can_enable": true,
+          "notice": "",
+          "enable_effects": ""
+        }
+      }
+    ]
+  }
+}

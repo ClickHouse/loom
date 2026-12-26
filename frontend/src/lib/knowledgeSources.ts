@@ -1604,6 +1604,36 @@ export interface KnowledgeSourceList {
   facet_count_fields_max?: number | null;
 }
 
+/** What a place's source list offers a source added there: a tracker source's private
+ *  teams kept for each team's members, and a chat source's private channels of a
+ *  restricted place, kept for each channel's members or not. */
+export interface SourceSwitches {
+  teamMembers: boolean;
+  slackPrivateChannels: boolean;
+  slackPrivateChannelMembers: boolean;
+}
+
+/** The switches a source list answers; each is off where an older server answers none. */
+export function sourceSwitches(
+  list: Pick<
+    KnowledgeSourceList,
+    "linear_private_team_members" | "slack_private_channels" | "slack_private_channel_members"
+  >,
+): SourceSwitches {
+  return {
+    teamMembers: list.linear_private_team_members === true,
+    slackPrivateChannels: list.slack_private_channels === true,
+    slackPrivateChannelMembers: list.slack_private_channel_members === true,
+  };
+}
+
+/** A place whose source list is not read: nothing private is offered. */
+export const NO_SOURCE_SWITCHES: SourceSwitches = {
+  teamMembers: false,
+  slackPrivateChannels: false,
+  slackPrivateChannelMembers: false,
+};
+
 export interface CopyCounts {
   expired_sources_week: number;
   silent_sources: number;
@@ -3980,6 +4010,9 @@ export interface SourceForm {
   tierReason: string;
 }
 
+/** Sets one field of a source form; each form's fields take it. */
+export type SetField = <K extends keyof SourceForm>(key: K, value: SourceForm[K]) => void;
+
 /** Whether the form adds a tracker source of team or workspace items: a shared one. */
 export function linearTeams(f: SourceForm): boolean {
   return f.kind === "linear" && f.credentialMode === "shared" && f.linearScope !== "projects";
@@ -4002,6 +4035,25 @@ export function sourceCredential(f: SourceForm): string {
 
 /** Every credential field of the form, empty: what a switch of kind or account clears. */
 export const CLEARED_CREDENTIAL = { credential: "", clientId: "", clientSecret: "" } as const;
+
+/** The form of a second tracker source that reads only the customer requests of `form`'s
+ *  teams or workspace, with its credential: the place `form` is added to does not read
+ *  them, and a restricted place picked for this one does. */
+export function customerRequestsForm(form: SourceForm): SourceForm {
+  return {
+    ...emptySourceForm(),
+    kind: "linear",
+    credentialMode: "shared",
+    name: form.name ? `${form.name}-requests` : "",
+    linearScope: form.linearScope,
+    teams: form.teams,
+    linearInclude: ["customer_requests"],
+    linearCredential: form.linearCredential,
+    credential: form.credential,
+    clientId: form.clientId,
+    clientSecret: form.clientSecret,
+  };
+}
 
 /** A tracker form's data sets with `set` ticked or unticked, in LINEAR_DATA_SETS order. */
 export function toggleLinearInclude(include: readonly string[], set: string): string[] {

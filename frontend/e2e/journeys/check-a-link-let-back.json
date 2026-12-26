@@ -1,0 +1,25 @@
+{
+  "op": "knowledge.source.locate",
+  "answer": {
+    "entries": [
+      {
+        "entry": "https://acme.slack.com/archives/C0123DSGN/p1733050000000200",
+        "matches": [
+          {
+            "source": "acme-chat",
+            "kind": "slack",
+            "state": "not_seen",
+            "address": "https://acme.slack.com/archives/C0123DSGN/p1733050000000200",
+            "reason": "",
+            "rule_id": "",
+            "holders": [],
+            "listing_state": "",
+            "seen_at": ""
+          }
+        ],
+        "more": false,
+        "unrecognised": null
+      }
+    ]
+  }
+}

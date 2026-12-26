@@ -1,43 +1,74 @@
 import { expect, test } from "@playwright/test";
 import {
   addGithubSource,
-  addLinearTeams,
   addNotionWorkspace,
+  addRestrictedPrivateChannels,
+  addSlackFollowing,
+  addTrackerRoutingRequests,
+  approveSpecRevision,
+  assignToWorker,
+  checkLinkAfterApproval,
   checkLinksFromCoverage,
-  closeDetails,
+  confirmWaitingChannels,
   editItemsFromDetails,
   expectOnSources,
   installSourceSetup,
-  openExclusionRules,
+  letDocumentBackIn,
+  liftExclusionRule,
   syncNowFromDetails,
 } from "./sourceSetupSteps";
 
-// A namespace admin adds a source of each kind and sets each one up from its details,
-// with every step in a dialog over Library → Sources: the address keeps the Sources tab
-// open and no step loads another page.
+// A namespace admin adds a source of each kind and sets each one up from its details, with
+// every step in a dialog over Library → Sources: after each, the address keeps the Sources
+// tab open on the Library, no step loaded another page and no dialog is left open.
 test("a namespace admin sets up sources from Library → Sources without leaving it", async ({ page }) => {
+  test.setTimeout(180_000);
   const setup = await installSourceSetup(page);
   const steps = [
     addGithubSource,
+    addSlackFollowing,
+    confirmWaitingChannels,
+    addRestrictedPrivateChannels,
+    addTrackerRoutingRequests,
     addNotionWorkspace,
-    addLinearTeams,
+    assignToWorker,
     editItemsFromDetails,
-    syncNowFromDetails,
     checkLinksFromCoverage,
-    openExclusionRules,
+    liftExclusionRule,
+    syncNowFromDetails,
+    approveSpecRevision,
+    checkLinkAfterApproval,
+    letDocumentBackIn,
   ];
   for (const step of steps) {
     await step(page, setup);
     await expectOnSources(page, setup);
   }
-  await closeDetails(page, "acme-issues");
-  await expectOnSources(page, setup);
-  // Each step's own writes, once each: the adds with their checks (the github one checked
-  // twice), one update and one sync.
-  const writes = setup.ops.filter((op) => /\/knowledge\.source\.(add|update|sync_now)$/.test(op));
+  // Each step's own writes, once each, in step order.
+  const writes = setup.calls
+    .map((c) => c.op)
+    .filter((op) =>
+      /^(knowledge\.source\.(add|update|sync_now|set_rules|worker_assign)|erasure\.suppressions_remove)$/.test(op),
+    );
   expect(writes).toEqual([
-    ...Array(7).fill("/v1/knowledge.source.add"),
-    "/v1/knowledge.source.update",
-    "/v1/knowledge.source.sync_now",
+    ...Array(4).fill("knowledge.source.add"),
+    "knowledge.source.update",
+    ...Array(8).fill("knowledge.source.add"),
+    "knowledge.source.worker_assign",
+    "knowledge.source.update",
+    "knowledge.source.set_rules",
+    "knowledge.source.set_rules",
+    "knowledge.source.sync_now",
+    "knowledge.source.sync_now",
+    "knowledge.source.worker_assign",
+    "erasure.suppressions_remove",
+  ]);
+  // The corpus never lists the sources the restricted collection holds.
+  expect(setup.listed.get(setup.corpus)?.map((s) => s.name)).toEqual([
+    "acme-issues",
+    "acme-chat",
+    "acme-tracker",
+    "acme-wiki",
+    "acme-handbook",
   ]);
 });

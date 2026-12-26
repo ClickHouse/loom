@@ -769,14 +769,24 @@ it takes; Edit items changes what a source holds, and sends only what changed:
 | `linear` | **Projects**, or **Teams** or the whole workspace with the **Data sets to read**, **Private teams** and **Archived issues**                       | each team's data sets, **Archived issues**, and who reads its private teams, shown without a control                                 |
 
 Both forms offer customer requests on a restricted namespace only, and Add a source draws
-**Private channels** only on a restricted namespace whose deployment allows them. Edit
-items opens from a source's row menu and from its details, whose **Content** section has
-**Edit items and options** for whoever the row menu offers Edit items; **Sync now** is in
-the details' **Last sync** row for whoever the row menu offers it. Each opens over the
-details, which read the source again when it closes, so a namespace admin sets up a source
-without leaving Library → Sources. A save an older server answered without a field it
-sent, such as `kind_options`, says which one and keeps it in the form for Save to send
-again.
+**Private channels** only on a restricted namespace whose deployment allows them. Off a
+restricted namespace, Add a source's **Data sets to read** for a Linear team or workspace
+has **Route customer requests to another source…**: a second Add a source opens over the
+first with the same teams or workspace and credential and only **Customer requests**
+checked. Pick the restricted collection it goes to; its Check waits until that collection
+reads as restricted. The first dialog keeps what was typed under it.
+
+![Add a source over Library → Sources: a GitHub source's repositories, its Pull requests switch and Filters, and the source's options](../images/dashboard-add-source.png)
+
+Edit items opens from a source's row menu and from its details, whose **Content** section,
+for the namespace's administrator, has **Edit items and options** (**Edit settings** for a
+`recording` source) where the row menu offers Edit items; **Sync now** is in the details'
+**Last sync** row for whoever the row menu offers it. Each opens over the details, which
+read the source again when it closes, so a namespace admin sets up a source without
+leaving Library → Sources. The details also hold **Check a link** in **Coverage**,
+**Privacy and retention…** in **Access** and the spec revision in **Contract**. A save an
+older server answered without a field it sent, such as `kind_options`, says which one and
+keeps it in the form for Save to send again.
 
 A `gdrive` source's **File types to pull** field holds the `include` it sends as file
 patterns separated by commas, semicolons or spaces, `*.gdoc, *.gslides, *.pdf, *.pptx` by

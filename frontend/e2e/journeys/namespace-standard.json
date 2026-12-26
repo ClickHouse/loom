@@ -1,0 +1,8 @@
+{
+  "op": "namespace.get",
+  "answer": {
+    "found": true,
+    "namespace": "bench",
+    "classification": "standard"
+  }
+}

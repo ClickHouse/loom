@@ -54,7 +54,7 @@ import { ListTime, MetaList, MetaRow, SectionHeading, Unavailable } from "../../
 import { CardBlock } from "./CardBlock";
 import { MailboxList } from "../MailSourceFields";
 import { CutList } from "./CutList";
-import { UNVERIFIED, type DetailView } from "./view";
+import { UNVERIFIED, type DetailView, type RowActionControl } from "./view";
 
 const OWNER_LIVE = "As its owner you also get live results from the provider in your own searches.";
 
@@ -104,7 +104,7 @@ export function Overview({
    *  list of them is on the page. */
   onShowDocuments?: () => void;
   /** The row menu's Sync now; absent where it offers none to this caller. */
-  syncNow?: { reason: string | null; disabled: boolean; onPress: () => void };
+  syncNow?: RowActionControl;
 }) {
   const { worker, assigned, hidden, unavailable, rule } = view;
   const evidence = evidenceWords(detail);

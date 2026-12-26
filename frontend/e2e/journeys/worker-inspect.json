@@ -1,0 +1,21 @@
+{
+  "op": "knowledge.source.inspect",
+  "answer": {
+    "name": "acme-handbook",
+    "kind": "mcp",
+    "documents": [],
+    "exclusions": [],
+    "assignment": {
+      "ref": "conn-7",
+      "generation": 3,
+      "profile_digest": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+      "selection": "listed",
+      "changed_since": true
+    },
+    "card": {
+      "description": null,
+      "tags": [],
+      "authority": "unrated"
+    }
+  }
+}

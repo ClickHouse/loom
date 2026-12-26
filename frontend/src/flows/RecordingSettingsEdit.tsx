@@ -12,11 +12,12 @@ import {
   recordingProblems,
   recordingRefusal,
   type KnowledgeSource,
+  type SetField,
 } from "../lib/knowledgeSources";
 import { notApplied, notAppliedLine } from "../lib/notApplied";
 import { useStore } from "../lib/state";
 import { RecordingAttestation } from "./SlackNotice";
-import { RecordingFields, type SetField } from "./SourceRegistrationFields";
+import { RecordingFields } from "./SourceRegistrationFields";
 import { CancelButton, DialogFrame, ErrorNote } from "./TaskDialogFrame";
 
 interface Props {

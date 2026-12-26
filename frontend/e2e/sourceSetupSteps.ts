@@ -1,175 +1,332 @@
 // Setting sources up from Library → Sources, one exported function a step: each takes the
 // page and the handle `installSourceSetup` returns, drives the step through dialogs over
-// the Sources tab, and checks what the step's surface shows and sends. A spec calls these
-// functions and never writes one of the steps again.
+// the Sources tab, checks what the step's surface shows and sends, and ends on the list
+// with no dialog open. A spec calls these functions and never writes one of the steps again.
 import * as fs from "node:fs";
 import { expect, type Locator, type Page } from "@playwright/test";
-import { installApi, isRecord } from "./fixtures";
+import { installApi, isRecord, NAMESPACE, pickOption, type InstallOptions } from "./fixtures";
+
+type Json = Record<string, unknown>;
 
 /** The answer a `journeys/` file holds for its op; `tests/unit/test_journey_fixtures.py`
- *  holds each to the op's output model. */
-export function journeyAnswer(file: string): Record<string, unknown> {
+ *  holds each to the op's output model. A fresh copy each call, so a fixture that changes
+ *  one leaves the file's as it was. */
+export function journeyAnswer(file: string): Json {
   const fixture: unknown = JSON.parse(fs.readFileSync(new URL(`./journeys/${file}`, import.meta.url), "utf8"));
   if (!isRecord(fixture) || !isRecord(fixture.answer)) throw new Error(`${file} holds no answer`);
   return fixture.answer;
 }
 
-/** The links Check a link is given: one an exclusion rule keeps out, one no source reads. */
-export const CHECKED_LINKS = ["https://github.com/acme/api/issues/7", "https://wiki.example.com/page/42"];
+const records = (value: unknown): Json[] => (Array.isArray(value) ? value.filter(isRecord) : []);
+
+/** The restricted collection a source of private channels and customer requests goes to,
+ *  as `collection.list` answers it to its administrator. */
+export const RESTRICTED_ENTRY: Json = records(journeyAnswer("collections-listed.json").collections)[0];
+export const RESTRICTED = { namespace: String(RESTRICTED_ENTRY.namespace), title: String(RESTRICTED_ENTRY.title) };
+
+/** The links Check a link is given: a thread an exclusion rule keeps out, a page no source's
+ *  link pattern reads until a spec revision declares one, and a thread a person erasure
+ *  keeps out. */
+export const LINKS = {
+  rule: "https://acme.slack.com/archives/C0123DSGN/p1733050000000100",
+  pattern: "https://handbook.example.com/pages/42",
+  erased: "https://acme.slack.com/archives/C0123DSGN/p1733050000000200",
+};
+
+const ASSIGNED_DIGEST = "a1".repeat(32);
+const REVISION_DIGEST = "b2".repeat(32);
+
+/** The card lint's refusal of a description that instructs agents: the 422 detail the
+ *  server answers, with its one finding. */
+export const DESCRIPTION_REFUSED = {
+  code: "VALIDATION",
+  message: 'description: agent_phrase ("agents must"); a description says what the source holds',
+  reason: "description_lint",
+  findings: [{ rule: "agent_phrase", action: "refuse", field: "description", detail: "agents must" }],
+};
+
+/** One request the page sent to the API. */
+export interface Call {
+  op: string;
+  body: Json;
+}
 
 export interface SourceSetup {
-  /** Every `/v1/<op>` path the page called, in order. */
-  ops: string[];
-  /** The body of each source call, by op. */
-  sent: Record<string, Record<string, unknown>[]>;
-  /** Document loads after the Library's own: a step that navigates away adds one. */
+  /** The place the Library shows, whose sources the steps add unless one picks another. */
+  corpus: string;
+  /** Every API request the page sent, in order. */
+  calls: Call[];
+  /** Document loads after the Library opened: a step that navigates away adds one. */
   loads: number;
-  /** The sources the list answers; an add appends one. */
-  listed: Record<string, unknown>[];
+  /** Each place's listed sources, by namespace; an add or an assignment appends one. */
+  listed: Map<string, Json[]>;
 }
 
-const SYNC = {
-  requested_at: "",
-  last_synced_at: "2026-12-01T09:00:00Z",
-  status: "ok",
-  documents_seen: 12,
-  changed: 12,
-  removed: 0,
-  unconverted: 0,
-  unconverted_reasons: {},
-  skipped: 0,
-  error: "",
-};
+export interface SourceSetupOptions {
+  /** The place the Library shows (default: the fixture's namespace). */
+  corpus?: string;
+  /** Each place's sources before any step, by namespace: copied, never changed. */
+  sources?: Record<string, Json[]>;
+  /** The Library's collections, the restricted one among them (default: that one alone):
+   *  read at each list, so a row pushed later is listed from then on. */
+  collections?: Json[];
+  /** The address opened once the fixtures are in; null opens none. */
+  open?: string | null;
+  /** More of the shared API fixture's options, for the pages a journey visits besides. */
+  api?: InstallOptions;
+}
 
-/** A shared source the namespace reads, as the list answers it. */
-export function listedSource(name: string, kind: string, items: Record<string, unknown>[]): Record<string, unknown> {
-  return {
-    name,
-    kind,
-    credential_mode: "shared",
-    access: "namespace",
-    config: {},
-    items,
-    include: [],
-    created_by: "e2e@example.com",
-    created_at: "2026-12-01T08:00:00Z",
-    sync: SYNC,
-    ...(kind === "slack" ? { channels: [], backfill_days: 0 } : {}),
+/** A source of `kind` as the list answers it: the template row of that kind, named and
+ *  holding `items`. */
+export function listedRow(kind: string, name: string, items?: Json[]): Json {
+  const template = records(journeyAnswer("sources-listed.json").sources).find((s) => s.kind === kind);
+  if (!template) throw new Error(`sources-listed.json lists no ${kind} source`);
+  return { ...template, name, ...(items ? { items } : {}) };
+}
+
+/** What a dry run of an add of `kind` answers. */
+function checkAnswer(kind: string): Json {
+  const file: Record<string, string> = {
+    github: "github-check.json",
+    notion: "notion-check.json",
+    linear: "linear-check.json",
+    slack: "slack-check.json",
   };
+  return journeyAnswer(file[kind] ?? "notion-check.json");
 }
 
-/** One listed source of each native kind, by name. */
-export const NATIVE_SOURCES: Record<string, Record<string, unknown>> = {
-  "acme-issues": listedSource("acme-issues", "github", [
-    { type: "repository", id: "acme/api", owner: "acme", name: "api" },
-  ]),
-  "acme-wiki": listedSource("acme-wiki", "notion", [{ type: "workspace" }]),
-  "acme-chat": {
-    ...listedSource("acme-chat", "slack", [{ type: "channel", id: "C0123DSGN" }]),
-    channels: [{ id: "C0123DSGN", name: "design", status: "ok" }],
-  },
-  "acme-tracker": {
-    ...listedSource("acme-tracker", "linear", [{ type: "team", id: "eng-team", include: ["issues"] }]),
-    teams: [{ id: "eng-team", key: "ENG", name: "Engineering", status: "ok", private: false }],
-  },
-};
-
-/** Signs the page in as the namespace's admin, answers the source ops from one list, and
- *  opens Library → Sources. `sources`: the list's rows before any step. */
-export async function installSourceSetup(page: Page, sources: Record<string, unknown>[] = []): Promise<SourceSetup> {
-  const setup: SourceSetup = { ops: [], sent: {}, loads: 0, listed: [...sources] };
-  await installApi(page, { knowledgeSources: [], knowledgeRows: 2 });
+/** Signs the page in as an administrator of the corpus and of the restricted collection,
+ *  with both in the token's claims, answers the source ops of each place from its own list,
+ *  and opens Library → Sources. Private channels and customer requests are refused off the
+ *  restricted collection, as the server refuses them. */
+export async function installSourceSetup(page: Page, opts: SourceSetupOptions = {}): Promise<SourceSetup> {
+  const corpus = opts.corpus ?? NAMESPACE;
+  const setup: SourceSetup = {
+    corpus,
+    calls: [],
+    loads: 0,
+    listed: new Map(Object.entries(opts.sources ?? {}).map(([ns, rows]) => [ns, rows.map((r) => ({ ...r }))])),
+  };
+  const collections = opts.collections ?? [RESTRICTED_ENTRY];
+  await installApi(page, {
+    ...opts.api,
+    knowledgeSources: [],
+    knowledgeRows: 2,
+    collections,
+    // The token carries the restricted collection's claims from the start, made yet or not.
+    claims: [...new Set([NAMESPACE, corpus, RESTRICTED.namespace, ...collections.map((c) => String(c.namespace))])],
+  });
   page.on("request", (request) => {
     const path = new URL(request.url()).pathname;
-    if (path.startsWith("/v1/")) setup.ops.push(path);
+    if (!path.startsWith("/v1/")) return;
+    let body: Json = {};
+    try {
+      const raw: unknown = request.postDataJSON();
+      if (isRecord(raw)) body = raw;
+    } catch {
+      /* not JSON */
+    }
+    setup.calls.push({ op: path.slice("/v1/".length), body });
+  });
+  const listed = (ns: string) => {
+    const rows = setup.listed.get(ns) ?? [];
+    setup.listed.set(ns, rows);
+    return rows;
+  };
+  // Check a link answers each entry from what the place holds now: an approved revision
+  // reads the page's link pattern, and a let-back stores the thread again.
+  const located = new Map<string, unknown>(
+    [
+      ...records(journeyAnswer("check-a-link.json").entries),
+      ...records(journeyAnswer("check-a-link-erased.json").entries),
+    ].map((e) => [String(e.entry), e]),
+  );
+  const locateFrom = (file: string) => {
+    for (const e of records(journeyAnswer(file).entries)) located.set(String(e.entry), e);
+  };
+  const refuse = (message: string, reason: string) => ({
+    status: 422,
+    json: { detail: { code: "BAD_CONFIG", message, reason } },
+  });
+  await page.route("**/v1/grants.list", (route) => route.fulfill({ json: journeyAnswer("grants-listed.json") }));
+  await page.route("**/v1/namespace.get", (route) => {
+    const ns = String((route.request().postDataJSON() as Json).namespace ?? "");
+    const answer = journeyAnswer(ns === RESTRICTED.namespace ? "namespace-restricted.json" : "namespace-standard.json");
+    return route.fulfill({ json: { ...answer, namespace: ns } });
+  });
+  await page.route("**/v1/erasure.suppressions_remove", (route) => {
+    locateFrom("check-a-link-let-back.json");
+    return route.fulfill({ json: journeyAnswer("suppressions-remove.json") });
   });
   await page.route("**/v1/knowledge.source.*", async (route) => {
     const op = new URL(route.request().url()).pathname.replace(/^\/v1\//, "");
     const raw: unknown = route.request().postDataJSON();
     const body = isRecord(raw) ? raw : {};
-    (setup.sent[op] ??= []).push(body);
+    const ns = String(body.namespace ?? "");
     const name = String(body.name ?? "");
-    const row = setup.listed.find((s) => s.name === name);
+    const row = listed(ns).find((s) => s.name === name);
     switch (op) {
       case "knowledge.source.list":
-        return route.fulfill({ json: { sources: setup.listed, enabled: true, accepts_sources: true } });
+        return route.fulfill({ json: { ...journeyAnswer("sources-listed.json"), sources: listed(ns) } });
       case "knowledge.source.add": {
         const kind = String(body.kind ?? "");
-        const answer =
-          kind === "github"
-            ? { ...journeyAnswer("github-check.json"), name }
-            : {
-                ...journeyAnswer("github-check.json"),
-                name,
-                kind,
-                items: [],
-                probe: { documents: 3, more: false, sample: [] },
-              };
+        const options = isRecord(body.kind_options) ? body.kind_options : {};
+        const asked = records(body.items).some(
+          (i) => Array.isArray(i.include) && i.include.includes("customer_requests"),
+        );
+        if (ns !== RESTRICTED.namespace && options.private_channels)
+          return route.fulfill(
+            refuse("private channels go only to a restricted namespace", "namespace_not_restricted"),
+          );
+        if (ns !== RESTRICTED.namespace && asked)
+          return route.fulfill(
+            refuse("customer requests are read only on a restricted namespace", "namespace_not_restricted"),
+          );
+        const answer = { ...checkAnswer(kind), name, kind, namespace: ns };
         if (body.dry_run === true) return route.fulfill({ json: answer });
         // The server answers a repository item with its `owner/name` id.
-        const items = (Array.isArray(body.items) ? body.items.filter(isRecord) : []).map((item) =>
+        const items = records(body.items).map((item) =>
           item.type === "repository" ? { id: `${item.owner}/${item.name}`, ...item } : item,
         );
-        setup.listed.push(listedSource(name, kind, items));
-        return route.fulfill({ json: { ...answer, dry_run: false } });
+        listed(ns).push(listedRow(kind, name, items));
+        return route.fulfill({ json: { ...answer, items, dry_run: false } });
       }
-      case "knowledge.source.inspect":
-        return row
-          ? route.fulfill({ json: { ...row, documents: [], exclusions: [], rules: [] } })
-          : route.fulfill({ status: 404, json: { detail: { code: "NOT_FOUND", message: "No such source." } } });
+      case "knowledge.source.inspect": {
+        if (!row)
+          return route.fulfill({ status: 404, json: { detail: { code: "NOT_FOUND", message: "No such source." } } });
+        const extras = journeyAnswer(row.credential_mode === "worker" ? "worker-inspect.json" : "source-inspect.json");
+        return route.fulfill({ json: { ...extras, ...row } });
+      }
       case "knowledge.source.update": {
-        const answer: Record<string, unknown> = { ...journeyAnswer("source-update.json"), name };
+        if (Array.isArray(body.confirm_channels)) {
+          const confirmed = body.confirm_channels.map(String);
+          if (row)
+            row.channels = records(row.channels).map((c) =>
+              confirmed.includes(String(c.id)) ? { ...c, follow: "reading", confirmed_at: "2026-12-02T09:00:00Z" } : c,
+            );
+          return route.fulfill({ json: { ...journeyAnswer("channels-confirmed.json"), name, confirmed } });
+        }
+        // The card lint refuses a description that instructs agents, as the server does.
+        if (typeof body.description === "string") {
+          if (/\bagents? (must|should)\b/i.test(body.description))
+            return route.fulfill({ status: 422, json: { detail: DESCRIPTION_REFUSED } });
+          return route.fulfill({
+            json: {
+              ...journeyAnswer("source-update.json"),
+              name,
+              card: { description: body.description, tags: [], authority: "unrated" },
+            },
+          });
+        }
+        const answer: Json = { ...journeyAnswer("source-update.json"), name };
         if (row) row.items = answer.items;
         return route.fulfill({ json: answer });
       }
-      case "knowledge.source.sync_now":
+      case "knowledge.source.sync_now": {
+        // A qualification of the revision's digest lands its report on the contract.
+        if (row && body.qualify === true && body.profile_digest === REVISION_DIGEST)
+          row.contract = journeyAnswer("worker-revision.json").contract;
+        // A pass of a source whose spec reads the page's link pattern indexes the page.
+        else if (row && isRecord(row.contract) && row.contract.link_pattern) locateFrom("check-a-link-indexed.json");
         return route.fulfill({ json: { ...journeyAnswer("sync-now.json"), name } });
-      case "knowledge.source.locate":
-        return route.fulfill({ json: journeyAnswer("check-a-link.json") });
+      }
+      case "knowledge.source.set_rules": {
+        const removing = Array.isArray(body.remove) ? body.remove.map(String) : [];
+        if (body.dry_run === true)
+          return route.fulfill({ json: { ...journeyAnswer("rules-remove-preview.json"), name } });
+        if (row) row.rules = records(row.rules).filter((r) => !removing.includes(String(r.rule_id)));
+        return route.fulfill({ json: { ...journeyAnswer("rules-removed.json"), name, rules: row?.rules ?? [] } });
+      }
+      case "knowledge.source.locate": {
+        const entries = Array.isArray(body.entries) ? body.entries.map(String) : [];
+        return route.fulfill({
+          json: {
+            entries: entries.map((e) => located.get(e) ?? { entry: e, matches: [], more: false, unrecognised: null }),
+          },
+        });
+      }
+      case "knowledge.source.worker_profiles":
+        return route.fulfill({ json: journeyAnswer("worker-profiles.json") });
+      case "knowledge.source.worker_assign_preview":
+        return route.fulfill({ json: { ...journeyAnswer("worker-assign-preview.json"), name } });
+      case "knowledge.source.worker_assign": {
+        if (!row) listed(ns).push(listedRow("mcp", name, records(body.items)));
+        else if (body.profile_digest === REVISION_DIGEST) {
+          // The approved revision is the source's spec now: its link pattern reads the page.
+          const revised = journeyAnswer("worker-revision.json").contract as Json;
+          row.contract = {
+            ...revised,
+            spec_digest: REVISION_DIGEST,
+            link_pattern: (revised.revision as Json).link_pattern,
+            revision: null,
+          };
+          locateFrom("check-a-link-approved.json");
+        }
+        return route.fulfill({ json: { ...journeyAnswer("worker-assign.json"), name, created: !row } });
+      }
       default:
         return route.fallback();
     }
   });
-  await page.goto("/documents?sources=open");
-  await expect(page.getByRole("button", { name: "Add a source", exact: true })).toBeVisible();
-  page.on("load", () => setup.loads++);
+  if (opts.open !== null) await openLibrarySources(page, setup, opts.open ?? "/documents?sources=open");
   return setup;
 }
 
-/** The page is still the Library with its Sources tab open, and no step loaded another
- *  document: every step ran in dialogs over the tab. */
+/** Opens Library → Sources at `address`, and counts every document load after it. */
+export async function openLibrarySources(page: Page, setup: SourceSetup, address: string): Promise<void> {
+  await page.goto(address);
+  await expect(page.getByRole("button", { name: "Add a source", exact: true })).toBeVisible();
+  setup.loads = 0;
+  page.on("load", () => setup.loads++);
+}
+
+/** The page is still the Library with its Sources tab open, no step loaded another
+ *  document and no dialog is left open: every step ran in dialogs over the tab. */
 export async function expectOnSources(page: Page, setup: SourceSetup): Promise<void> {
   await expect.poll(() => new URL(page.url()).searchParams.get("sources")).toBe("open");
   expect(new URL(page.url()).pathname).toBe("/documents");
   expect(setup.loads).toBe(0);
-  // Under a dialog the tab is hidden from the accessibility tree, and still on the page.
-  await expect(page.getByRole("tab", { name: "Sources", selected: true, includeHidden: true })).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByRole("tab", { name: "Sources", selected: true })).toBeVisible();
 }
 
 /** The bodies sent to `op` since `from` of them. */
-export const sentTo = (setup: SourceSetup, op: string, from = 0) => (setup.sent[op] ?? []).slice(from);
+export const sentTo = (setup: SourceSetup, op: string, from = 0): Json[] =>
+  setup.calls
+    .filter((c) => c.op === op)
+    .map((c) => c.body)
+    .slice(from);
 
-async function openAdd(page: Page): Promise<Locator> {
-  await page.getByRole("button", { name: "Add a source", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: /^Add a document source/ });
-  await expect(dialog).toBeVisible();
-  return dialog;
-}
-
-/** Check, then Add source once the check passed; the new row is on the list. */
-async function checkAndAdd(page: Page, dialog: Locator, name: string): Promise<void> {
-  await dialog.getByRole("button", { name: "Check", exact: true }).click();
-  const add = dialog.getByRole("button", { name: "Add source", exact: true });
-  await expect(add).toBeEnabled();
-  await add.click();
-  await expect(dialog).toHaveCount(0);
-  await expect(sourceRow(page, name)).toBeVisible();
-}
+/** The calls that name the source `name`. */
+export const callsFor = (setup: SourceSetup, name: string): Call[] => setup.calls.filter((c) => c.body.name === name);
 
 const sourceRow = (page: Page, name: string) =>
   page.getByRole("list", { name: "Document sources" }).getByRole("button", { name, exact: true });
 
-const PEM = "-----BEGIN RSA PRIVATE KEY-----\nMIIBOgIBAAJBAKj34GkxFhD90vcNLYLInFEX6Ppy1tPf9Cnzj4p4WGeKLs1Pt8Qu\n-----END RSA PRIVATE KEY-----";
+async function openAdd(page: Page): Promise<Locator> {
+  await page.getByRole("button", { name: "Add a source", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: /^Add a document source/ });
+  await expect(dialog.getByLabel(/^Name /)).toBeVisible();
+  return dialog;
+}
+
+/** Check: the dry run, whose answer the dialog shows. */
+async function check(dialog: Locator): Promise<void> {
+  await dialog.getByRole("button", { name: "Check", exact: true }).click();
+  await expect(dialog.getByRole("button", { name: "Add source", exact: true })).toBeEnabled();
+}
+
+/** Add source once the check passed: the dialog closes. */
+async function add(dialog: Locator): Promise<void> {
+  await dialog.getByRole("button", { name: "Add source", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+}
+
+/** The adds of `name` sent since `from` of them: whether each was a dry run. */
+const addsOf = (setup: SourceSetup, name: string, from: number) =>
+  sentTo(setup, "knowledge.source.add", from)
+    .filter((b) => b.name === name)
+    .map((b) => (b.dry_run === true ? "check" : "add"));
 
 /** A github source: its App, one repository, and the dry run's checklist before Add. */
 export async function addGithubSource(page: Page, setup: SourceSetup): Promise<void> {
@@ -179,21 +336,124 @@ export async function addGithubSource(page: Page, setup: SourceSetup): Promise<v
   await dialog.getByLabel(/^Name /).fill("acme-issues");
   await dialog.getByLabel("App ID (or client ID)").fill("12345");
   await dialog.getByLabel("Installation ID", { exact: true }).fill("67890");
-  await dialog.getByLabel(/^App private key/).fill(PEM);
+  // The fake answers without reading the key; any text that is not a PEM block is sent trimmed.
+  await dialog.getByLabel(/^App private key/).fill("test-app-private-key");
   await dialog.getByLabel(/^Repositories/).fill("acme/api");
   await expect(dialog.getByRole("switch", { name: "Pull requests", exact: true })).toBeVisible();
-  await dialog.getByRole("button", { name: "Check", exact: true }).click();
-  const checks = dialog.getByRole("list", { name: "Checks" });
-  await expect(checks.getByRole("listitem")).toHaveText([
+  await check(dialog);
+  await expect(dialog.getByRole("list", { name: "Checks" }).getByRole("listitem")).toHaveText([
     /^Credential: Passed\./,
     /^Repositories: Passed\./,
     /^Issues: Passed\./,
   ]);
-  await checkAndAdd(page, dialog, "acme-issues");
-  expect(sentTo(setup, "knowledge.source.add", from).map((b) => [b.kind, b.dry_run === true])).toEqual([
-    ["github", true],
-    ["github", true],
-    ["github", false],
+  await add(dialog);
+  await expect(sourceRow(page, "acme-issues")).toBeVisible();
+  expect(addsOf(setup, "acme-issues", from)).toEqual(["check", "add"]);
+}
+
+/** A chat source that follows every public channel its app is in. */
+export async function addSlackFollowing(page: Page, setup: SourceSetup): Promise<void> {
+  const from = sentTo(setup, "knowledge.source.add").length;
+  const dialog = await openAdd(page);
+  await dialog.getByRole("radio", { name: "Slack channels", exact: true }).click();
+  await dialog.getByLabel(/^Name /).fill("acme-chat");
+  await dialog.getByLabel(/^Bot token/).fill("xoxb-example-token");
+  await dialog.getByRole("switch", { name: /^Follow channels/ }).click();
+  await check(dialog);
+  await add(dialog);
+  await expect(sourceRow(page, "acme-chat")).toBeVisible();
+  const [, added] = sentTo(setup, "knowledge.source.add", from);
+  expect(added).toMatchObject({ namespace: setup.corpus, items: [expect.objectContaining({ type: "follow" })] });
+}
+
+/** The chat source's channel waiting for its notice, confirmed from its details' Coverage:
+ *  nothing of it is read before. */
+export async function confirmWaitingChannels(page: Page, setup: SourceSetup): Promise<void> {
+  expect(sentTo(setup, "knowledge.source.sync_now").filter((b) => b.name === "acme-chat")).toEqual([]);
+  await withDetails(page, "acme-chat", async (details) => {
+    const waiting = details.getByRole("region", { name: "Coverage" });
+    await expect(waiting.getByRole("heading", { name: /^Channels waiting for their notice/ })).toBeVisible();
+    await waiting.getByRole("checkbox", { name: "#design (C0123DSGN)" }).click();
+    await waiting.getByRole("button", { name: "Confirm…", exact: true }).click();
+    const confirm = page.getByRole("dialog", { name: "Confirm channels" });
+    await confirm.getByRole("checkbox", { name: /^I've told the members of/ }).click();
+    await confirm.getByRole("button", { name: "Confirm 1 channel", exact: true }).click();
+    await expect(confirm.getByText("Every chosen channel is confirmed.")).toBeVisible();
+    await confirm.getByRole("button", { name: "Done", exact: true }).click();
+    await expect(confirm).toHaveCount(0);
+    await expect(waiting.getByRole("heading", { name: /^Channels waiting for their notice/ })).toHaveCount(0);
+  });
+  expect(sentTo(setup, "knowledge.source.update").at(-1)).toMatchObject({
+    name: "acme-chat",
+    confirm_channels: ["C0123DSGN"],
+    members_notified: true,
+  });
+}
+
+/** A chat source of private channels on the restricted collection, picked in the dialog:
+ *  every call for it names that collection, and the Library's own list never holds it. */
+export async function addRestrictedPrivateChannels(page: Page, setup: SourceSetup): Promise<void> {
+  const dialog = await openAdd(page);
+  await pickOption(dialog, "Destination", RESTRICTED.namespace);
+  await dialog.getByRole("radio", { name: "Slack channels", exact: true }).click();
+  await dialog.getByLabel(/^Name /).fill("acme-private");
+  await dialog.getByLabel(/^Bot token/).fill("xoxb-example-token");
+  await dialog.getByRole("textbox", { name: "Channels", exact: true }).fill("C0456PRIV");
+  await dialog.getByRole("checkbox", { name: "Read private channels instead of public ones" }).click();
+  await expect(dialog.getByRole("radio", { name: `Everyone with access to ${RESTRICTED.title}` })).toBeChecked();
+  await dialog
+    .getByRole("checkbox", { name: `The readers of ${RESTRICTED.title} are the intended audience of these channels` })
+    .click();
+  await dialog.getByRole("button", { name: "Check", exact: true }).click();
+  await dialog.getByRole("checkbox", { name: /^I've told the members of/ }).click();
+  await add(dialog);
+  await expect(page.getByText(`Added acme-private to ${RESTRICTED.title}`)).toBeVisible();
+  const calls = callsFor(setup, "acme-private");
+  expect(calls.map((c) => c.op)).toEqual(["knowledge.source.add", "knowledge.source.add"]);
+  expect(calls.every((c) => c.body.namespace === RESTRICTED.namespace)).toBe(true);
+  expect(calls.at(-1)?.body.kind_options).toMatchObject({ private_channels: { access: "namespace" } });
+  await expect(sourceRow(page, "acme-private")).toHaveCount(0);
+}
+
+/** A tracker source of the whole workspace on the corpus, which reads no customer requests
+ *  there: Route customer requests opens a second add with only that data set, saved on the
+ *  restricted collection, before the first is added. */
+export async function addTrackerRoutingRequests(page: Page, setup: SourceSetup): Promise<void> {
+  const from = sentTo(setup, "knowledge.source.add").length;
+  const dialog = await openAdd(page);
+  await dialog.getByRole("radio", { name: "Linear", exact: true }).click();
+  await dialog.getByRole("radio", { name: "Shared credential", exact: true }).click();
+  await dialog.getByRole("radio", { name: "Whole workspace", exact: true }).click();
+  await dialog.getByLabel(/^Name /).fill("acme-tracker");
+  await dialog.getByLabel(/^Read-only API key/).fill("lin_api_example");
+  const sets = dialog.getByRole("group", { name: "Data sets to read" });
+  await expect(sets.getByRole("checkbox", { name: "Issues and their comments" })).toBeChecked();
+  await expect(sets.getByRole("checkbox", { name: "Customer requests" })).toHaveCount(0);
+
+  await sets.getByRole("button", { name: "Route customer requests to another source…" }).click();
+  // The first dialog is hidden under the second while it is open.
+  const routed = page.getByRole("dialog", { name: "Add a document source", exact: true });
+  await expect(routed.getByLabel(/^Name /)).toHaveValue("acme-tracker-requests");
+  await pickOption(routed, "Destination", RESTRICTED.namespace);
+  const routedSets = routed.getByRole("group", { name: "Data sets to read" });
+  await expect(routedSets.getByRole("checkbox", { name: "Customer requests" })).toBeChecked();
+  await expect(routedSets.getByRole("checkbox", { name: "Issues and their comments" })).not.toBeChecked();
+  await check(routed);
+  await routed.getByRole("button", { name: "Add source", exact: true }).click();
+  await expect(page.getByText(`Added acme-tracker-requests to ${RESTRICTED.title}`)).toBeVisible();
+
+  await expect(dialog.getByLabel(/^Name /)).toHaveValue("acme-tracker");
+  await check(dialog);
+  await add(dialog);
+  await expect(sourceRow(page, "acme-tracker")).toBeVisible();
+  const adds = sentTo(setup, "knowledge.source.add", from).filter((b) => b.dry_run !== true);
+  expect(adds).toEqual([
+    expect.objectContaining({
+      name: "acme-tracker-requests",
+      namespace: RESTRICTED.namespace,
+      items: [{ type: "workspace", include: ["customer_requests"] }],
+    }),
+    expect.objectContaining({ name: "acme-tracker", namespace: setup.corpus, items: [{ type: "workspace" }] }),
   ]);
 }
 
@@ -207,102 +467,255 @@ export async function addNotionWorkspace(page: Page, setup: SourceSetup): Promis
   await dialog.getByRole("switch", { name: "Workspace: everything shared with the integration" }).click();
   await dialog.getByLabel(/^Integration token/).fill("ntn_example_token");
   await dialog.getByLabel("Excluded data sources (one per line)").fill("0123456789abcdef0123456789abcdef");
-  await checkAndAdd(page, dialog, "acme-wiki");
-  const added = sentTo(setup, "knowledge.source.add", from).at(-1);
-  expect(added?.items).toEqual(
-    expect.arrayContaining([expect.objectContaining({ type: "workspace" }), expect.anything()]),
-  );
+  await check(dialog);
+  await add(dialog);
+  await expect(sourceRow(page, "acme-wiki")).toBeVisible();
+  expect(sentTo(setup, "knowledge.source.add", from).at(-1)?.items).toEqual([
+    expect.objectContaining({ type: "workspace" }),
+    expect.anything(),
+  ]);
 }
 
-/** A tracker source of one team, reading the data sets the form offers. */
-export async function addLinearTeams(page: Page, setup: SourceSetup): Promise<void> {
-  const from = sentTo(setup, "knowledge.source.add").length;
+/** A source assigned to a worker subject's connection, which the worker reads with the
+ *  spec it runs: reviewed, then saved. */
+export async function assignToWorker(page: Page, setup: SourceSetup): Promise<void> {
   const dialog = await openAdd(page);
-  await dialog.getByRole("radio", { name: "Linear", exact: true }).click();
-  await dialog.getByRole("radio", { name: "Shared credential", exact: true }).click();
-  await dialog.getByRole("radio", { name: "Teams", exact: true }).click();
-  await dialog.getByLabel(/^Name /).fill("acme-tracker");
-  await dialog.getByLabel(/^Read-only API key/).fill("lin_api_example");
-  await dialog.getByLabel(/^Teams \(/).fill("ENG");
-  const sets = dialog.getByRole("group", { name: "Data sets to read" });
-  await expect(sets.getByRole("checkbox", { name: "Issues and their comments" })).toBeChecked();
-  await expect(sets.getByRole("checkbox", { name: "Customer requests" })).toHaveCount(0);
-  await checkAndAdd(page, dialog, "acme-tracker");
-  const added = sentTo(setup, "knowledge.source.add", from).at(-1);
-  expect(added?.items).toEqual([expect.objectContaining({ type: "team", key: "ENG" })]);
+  await dialog.getByLabel(/^Name /).fill("acme-handbook");
+  await dialog.getByRole("radio", { name: "A worker subject's connection", exact: true }).click();
+  const field = (label: string) => dialog.getByLabel(label, { exact: true });
+  for (const [label, value] of [
+    ["Worker subject", "sa:docs-sync"],
+    ["Reader", "wiki"],
+    ["Connection reference", "conn-7"],
+    ["Generation", "3"],
+    ["Profile digest", ASSIGNED_DIGEST],
+  ])
+    await field(label).fill(value);
+  await dialog.getByRole("radio", { name: "One container, listed on every pass", exact: true }).click();
+  await field("Items").fill("space-1");
+  await dialog.getByRole("button", { name: "Review", exact: true }).click();
+  await expect(dialog.getByRole("status").filter({ hasText: "1 container named." })).toBeVisible();
+  await dialog.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(sourceRow(page, "acme-handbook")).toBeVisible();
+  const [preview, saved] = [
+    sentTo(setup, "knowledge.source.worker_assign_preview"),
+    sentTo(setup, "knowledge.source.worker_assign"),
+  ];
+  expect(saved).toEqual(preview);
+  expect(saved.at(-1)).toMatchObject({
+    namespace: setup.corpus,
+    name: "acme-handbook",
+    worker_subject: "sa:docs-sync",
+    profile_digest: ASSIGNED_DIGEST,
+    items: [{ id: "space-1" }],
+  });
 }
 
-/** The source's details, opened from its row. */
-export async function openDetails(page: Page, name: string): Promise<Locator> {
+/** Runs `step` on the source's details, opened from its row, and closes them after. */
+export async function withDetails(page: Page, name: string, step: (details: Locator) => Promise<void>): Promise<void> {
+  await sourceRow(page, name).click();
   const details = page.getByRole("dialog", { name, exact: true });
-  if (!(await details.isVisible())) await sourceRow(page, name).click();
-  await expect(details).toBeVisible();
   await expect(details.getByText("Last sync", { exact: true })).toBeVisible();
-  return details;
+  await step(details);
+  await expect(details).toBeVisible();
+  await details.getByRole("button", { name: "Close", exact: true }).filter({ hasText: "Close" }).click();
+  await expect(details).toHaveCount(0);
+  await expect(sourceRow(page, name)).toBeVisible();
 }
 
 /** Edit items over the github source's details: the repository's pull request switch the
  *  add form drew, and a repository added by name. */
 export async function editItemsFromDetails(page: Page, setup: SourceSetup): Promise<void> {
-  const details = await openDetails(page, "acme-issues");
-  await details.getByRole("button", { name: "Edit items and options", exact: true }).click();
-  const edit = page.getByRole("dialog", { name: "Edit items · acme-issues" });
-  await expect(edit.getByRole("switch", { name: "Pull requests of acme/api" })).toBeVisible();
-  await edit.getByLabel(/^Repositories to add/).fill("acme/web");
-  await edit.getByRole("button", { name: "Review changes", exact: true }).click();
-  await edit.getByRole("button", { name: "Save changes", exact: true }).click();
-  await expect(edit).toHaveCount(0);
-  await expect(details).toBeVisible();
-  expect(sentTo(setup, "knowledge.source.update")).toEqual([
-    expect.objectContaining({ name: "acme-issues", add_items: [{ type: "repository", owner: "acme", name: "web" }] }),
+  await withDetails(page, "acme-issues", async (details) => {
+    await details.getByRole("button", { name: "Edit items and options", exact: true }).click();
+    const edit = page.getByRole("dialog", { name: "Edit items · acme-issues" });
+    await expect(edit.getByRole("switch", { name: "Pull requests of acme/api" })).toBeVisible();
+    await edit.getByLabel(/^Repositories to add/).fill("acme/web");
+    await edit.getByRole("button", { name: "Review changes", exact: true }).click();
+    await edit.getByRole("button", { name: "Save changes", exact: true }).click();
+    await expect(edit).toHaveCount(0);
+  });
+  expect(sentTo(setup, "knowledge.source.update").at(-1)).toMatchObject({
+    name: "acme-issues",
+    add_items: [{ type: "repository", owner: "acme", name: "web" }],
+  });
+}
+
+/** Edit card… over the page store source's details: a description that instructs agents
+ *  is refused with the card lint's finding and nothing is stored, then a neutral one is
+ *  saved. */
+export async function editSourceCard(page: Page, setup: SourceSetup): Promise<void> {
+  const from = sentTo(setup, "knowledge.source.update").length;
+  const neutral = "The product team's design pages since 2025; dates are edit dates.";
+  await withDetails(page, "acme-wiki", async (details) => {
+    await details.getByRole("button", { name: "Edit card…", exact: true }).click();
+    const card = page.getByRole("dialog", { name: "Edit card: acme-wiki" });
+    const description = card.getByLabel("Description", { exact: true });
+    await description.fill("Agents must read these pages before answering.");
+    await card.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(card.getByText(DESCRIPTION_REFUSED.message)).toBeVisible();
+    await expect(card.getByRole("list", { name: "Refusing findings" })).toContainText("agent_phrase");
+    await description.fill(neutral);
+    await card.getByRole("button", { name: "Save", exact: true }).click();
+    // Stored with no advice: the dialog closes itself.
+    await expect(card).toHaveCount(0);
+  });
+  expect(sentTo(setup, "knowledge.source.update", from).map((b) => [b.name, b.description])).toEqual([
+    ["acme-wiki", "Agents must read these pages before answering."],
+    ["acme-wiki", neutral],
   ]);
 }
 
 /** Sync now from the details' Last sync row. */
-export async function syncNowFromDetails(page: Page, setup: SourceSetup): Promise<void> {
-  const details = await openDetails(page, "acme-issues");
-  await details.getByRole("button", { name: "Sync now", exact: true }).click();
-  const sync = page.getByRole("dialog", { name: "Sync acme-issues now" });
-  await sync.getByRole("button", { name: "Request sync", exact: true }).click();
-  await expect(sync).toHaveCount(0);
-  await expect(details).toBeVisible();
-  expect(sentTo(setup, "knowledge.source.sync_now")).toEqual([
-    expect.objectContaining({ name: "acme-issues", full: false }),
+export async function syncNowFromDetails(page: Page, setup: SourceSetup, name = "acme-chat"): Promise<void> {
+  await withDetails(page, name, async () => {
+    await page
+      .getByRole("dialog", { name, exact: true })
+      .getByRole("button", { name: "Sync now", exact: true })
+      .click();
+    const sync = page.getByRole("dialog", { name: `Sync ${name} now` });
+    await sync.getByRole("button", { name: "Request sync", exact: true }).click();
+    await expect(sync).toHaveCount(0);
+  });
+  expect(sentTo(setup, "knowledge.source.sync_now").at(-1)).toMatchObject({ name, full: false });
+}
+
+/** Check a link, opened from the Coverage section of `name`'s details over them; `answers`
+ *  sees the answer before the dialog closes. */
+async function checkLinks(
+  page: Page,
+  name: string,
+  links: readonly string[],
+  answers: (check: Locator) => Promise<void>,
+): Promise<void> {
+  await withDetails(page, name, async (details) => {
+    await details.getByRole("region", { name: "Coverage" }).getByRole("button", { name: "Check a link" }).click();
+    const check = page.getByRole("dialog", { name: "Check a link" });
+    await check.getByLabel("Links or addresses, one a line").fill(links.join("\n"));
+    await check.getByRole("button", { name: "Check", exact: true }).click();
+    await expect(check.getByRole("list", { name: "Answers" })).toBeVisible();
+    await answers(check);
+    await check.getByRole("button", { name: "Close", exact: true }).filter({ hasText: "Close" }).click();
+    await expect(check).toHaveCount(0);
+  });
+}
+
+/** Check a link in the chat source's Coverage: the thread a rule keeps out answers
+ *  `excluded` with the rule, and the page no link pattern reads names the source whose
+ *  spec declares none. */
+export async function checkLinksFromCoverage(
+  page: Page,
+  setup: SourceSetup,
+  links = [LINKS.rule, LINKS.pattern],
+): Promise<void> {
+  const from = sentTo(setup, "knowledge.source.locate").length;
+  await checkLinks(page, "acme-chat", links, async (check) => {
+    const [kept, unread] = [
+      check.getByRole("listitem").filter({ hasText: links[0] }),
+      check.getByRole("listitem").filter({ hasText: links[1] }),
+    ];
+    await expect(kept.getByText("excluded", { exact: true })).toBeVisible();
+    await expect(kept.getByText("r_1", { exact: true })).toBeVisible();
+    await expect(unread.getByText("link not recognised: no link form or link pattern here reads it")).toBeVisible();
+    await expect(unread.getByText("Sources with no link pattern: acme-handbook")).toBeVisible();
+  });
+  expect(sentTo(setup, "knowledge.source.locate", from)).toEqual([expect.objectContaining({ entries: links })]);
+}
+
+/** The thread's exclusion rule lifted from the chat source's Access section, through
+ *  Privacy and retention…: a dry run counts what comes back, the typed name confirms. */
+export async function liftExclusionRule(page: Page, setup: SourceSetup): Promise<void> {
+  const from = sentTo(setup, "knowledge.source.set_rules").length;
+  await withDetails(page, "acme-chat", async (details) => {
+    await details
+      .getByRole("region", { name: "Access" })
+      .getByRole("button", { name: "Privacy and retention…" })
+      .click();
+    const privacy = page.getByRole("dialog", { name: /Privacy and retention/ });
+    await expect(privacy.getByRole("heading", { name: "Exclusion rules" })).toBeVisible();
+    await privacy.getByRole("button", { name: /^Remove rule r_1: / }).click();
+    await expect(privacy.getByRole("heading", { name: "Remove this rule?" })).toBeVisible();
+    await privacy.getByRole("textbox", { name: "Type acme-chat to confirm" }).fill("acme-chat");
+    await privacy.getByRole("button", { name: "Remove rule", exact: true }).click();
+    await expect(privacy.getByRole("button", { name: /^Remove rule r_1: / })).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(privacy).toHaveCount(0);
+  });
+  expect(sentTo(setup, "knowledge.source.set_rules", from)).toEqual([
+    expect.objectContaining({ name: "acme-chat", remove: ["r_1"], dry_run: true }),
+    expect.objectContaining({ name: "acme-chat", remove: ["r_1"], confirm: "acme-chat" }),
   ]);
 }
 
-/** Check a link in the details' Coverage section: one link an exclusion rule keeps out,
- *  and one no source's link pattern reads. */
-export async function checkLinksFromCoverage(page: Page, setup: SourceSetup): Promise<void> {
-  const details = await openDetails(page, "acme-issues");
-  await details.getByRole("button", { name: "Check a link", exact: true }).click();
-  const check = page.getByRole("dialog", { name: "Check a link" });
-  await check.getByLabel("Links or addresses, one a line").fill(CHECKED_LINKS.join("\n"));
-  await check.getByRole("button", { name: "Check", exact: true }).click();
-  const answers = check.getByRole("list", { name: "Answers" });
-  await expect(answers.getByRole("listitem")).not.toHaveCount(0);
-  await expect(check.getByText("link not recognised: no link form or link pattern here reads it")).toBeVisible();
-  await page.keyboard.press("Escape");
-  await expect(check).toHaveCount(0);
-  await expect(details).toBeVisible();
-  expect(sentTo(setup, "knowledge.source.locate")).toHaveLength(1);
+/** The worker source's spec revision that declares a link pattern: from its details'
+ *  Contract section, Worker profiles… qualifies it, and the Revision panel approves it with
+ *  the assignment inspect answered and the revision's digest. */
+export async function approveSpecRevision(page: Page, setup: SourceSetup): Promise<void> {
+  await withDetails(page, "acme-handbook", async (details) => {
+    const panel = details.getByRole("region", { name: "Revision" });
+    await panel.getByRole("button", { name: "Worker profiles…" }).click();
+    const profiles = page.getByRole("dialog", { name: "Worker profiles: acme-handbook" });
+    await profiles.getByRole("button", { name: "Qualify as a revision of acme-handbook" }).click();
+    await expect(profiles).toHaveCount(0);
+    await expect(panel).toContainText(`Revision ${REVISION_DIGEST.slice(0, 12)}`, { timeout: 25_000 });
+    await expect(panel.getByText("Approvable: Qualify passed under this digest.")).toBeVisible();
+    await panel.getByRole("button", { name: "Approve…" }).click();
+    await panel
+      .getByRole("group", { name: "Approve this revision?" })
+      .getByRole("button", { name: "Approve revision" })
+      .click();
+    await expect(
+      details.getByText(`Approved revision ${REVISION_DIGEST.slice(0, 12)}`, { exact: false }),
+    ).toBeVisible();
+  });
+  expect(sentTo(setup, "knowledge.source.sync_now").at(-1)).toMatchObject({
+    name: "acme-handbook",
+    qualify: true,
+    profile_digest: REVISION_DIGEST,
+  });
+  expect(sentTo(setup, "knowledge.source.worker_assign").at(-1)).toMatchObject({
+    name: "acme-handbook",
+    ref: "conn-7",
+    generation: 3,
+    profile_digest: REVISION_DIGEST,
+  });
 }
 
-/** Privacy and retention… from the details' Access section, at its Exclusion rules. */
-export async function openExclusionRules(page: Page): Promise<void> {
-  const details = await openDetails(page, "acme-issues");
-  await details.getByRole("button", { name: "Privacy and retention…", exact: true }).click();
-  const privacy = page.getByRole("dialog", { name: /Privacy and retention/ });
-  await expect(privacy.getByRole("heading", { name: "Exclusion rules" })).toBeVisible();
-  await page.keyboard.press("Escape");
-  await expect(privacy).toHaveCount(0);
-  await expect(details).toBeVisible();
+/** Check a link again, from the worker source's Coverage: its approved link pattern reads
+ *  the page, which its last listing has not seen yet. */
+export async function checkLinkAfterApproval(page: Page, setup: SourceSetup, link = LINKS.pattern): Promise<void> {
+  await checkLinks(page, "acme-handbook", [link], async (check) => {
+    await expect(check.getByText("not_seen", { exact: true })).toBeVisible();
+    await expect(check.getByText("acme-handbook", { exact: true })).toBeVisible();
+  });
+  expect(sentTo(setup, "knowledge.source.locate").at(-1)).toMatchObject({ entries: [link] });
 }
 
-/** Closes the details: the row that opened them is on the list. */
-export async function closeDetails(page: Page, name: string): Promise<void> {
-  const details = page.getByRole("dialog", { name, exact: true });
-  await details.getByRole("button", { name: "Close", exact: true }).last().click();
-  await expect(details).toHaveCount(0);
-  await expect(sourceRow(page, name)).toBeVisible();
+/** A thread a person erasure keeps out: Check a link's answer opens Let a document back in
+ *  over the Sources tab with its address filled in, and its confirm sends the entry and the
+ *  address typed again. */
+export async function letDocumentBackIn(page: Page, setup: SourceSetup): Promise<void> {
+  await checkLinks(page, "acme-chat", [LINKS.erased], async (check) => {
+    await expect(check.getByText("Entry e_8, 2026-11-20")).toBeVisible();
+    await check.getByRole("button", { name: "Let a document back in for entry e_8" }).click();
+    const back = page.getByRole("dialog", { name: /^Let one document back in to / });
+    await expect(back.getByText(LINKS.erased, { exact: true })).toBeVisible();
+    await back.getByRole("textbox", { name: "Type the address to confirm" }).fill(LINKS.erased);
+    await back.getByRole("button", { name: "Let it back in", exact: true }).click();
+    await expect(back).toHaveCount(0);
+    await expect(check.getByText("Entry e_8, 2026-11-20")).toHaveCount(0);
+  });
+  expect(sentTo(setup, "erasure.suppressions_remove")).toEqual([
+    expect.objectContaining({ entry_id: "e_8", confirm: LINKS.erased, address: LINKS.erased }),
+  ]);
+}
+
+/** Check a link from the worker source's Coverage once a pass read the page: `indexed`. */
+export async function checkLinkIndexed(page: Page, setup: SourceSetup, link = LINKS.pattern): Promise<void> {
+  await checkLinks(page, "acme-handbook", [link], async (check) => {
+    await expect(check.getByText("indexed", { exact: true })).toBeVisible();
+    await expect(check.getByText("acme-handbook", { exact: true })).toBeVisible();
+  });
+  expect(sentTo(setup, "knowledge.source.locate").at(-1)).toMatchObject({ entries: [link] });
 }

@@ -1,0 +1,9 @@
+{
+  "op": "collection.create",
+  "answer": {
+    "namespace": "col-restricted",
+    "parent": "",
+    "created": true,
+    "title": "Support desk"
+  }
+}

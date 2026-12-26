@@ -38,7 +38,7 @@ import { Coverage } from "./sourceDetail/Coverage";
 import { Jobs } from "./sourceDetail/Jobs";
 import { Overview } from "./sourceDetail/Overview";
 import { SECTION_ORDER, SECTION_TITLE, sectionShown, type SourceSection } from "./sourceDetail/sections";
-import { detailView } from "./sourceDetail/view";
+import { detailView, type RowAction } from "./sourceDetail/view";
 import { MINING_GROUP_ID } from "./sourceDetail/WaitingChannels";
 
 const ReadAgainDialog = lazy(() => import("./ReadAgainDialog").then((m) => ({ default: m.ReadAgainDialog })));
@@ -52,23 +52,21 @@ const EditSourceItemsDialog = lazy(() =>
 );
 const SyncNowDialog = lazy(() => import("./KnowledgeSourceDialog").then((m) => ({ default: m.SyncNowDialog })));
 
-/** A row action the details offer as the source's row menu does: unavailable with its
- *  `reason`, and `disabled` while another change on the page runs. */
-interface RowAction {
-  reason: string | null;
-  disabled: boolean;
-}
+/** Edit items as the row menu opens it: the source as the list answered it, which the
+ *  edit diffs against, and whether the caller manages it. */
+type EditTarget = { source: KnowledgeSource; canManage: boolean };
 
 /** What the source's row menu offers this caller, which the details offer too, over
- *  themselves: Edit items, with the source as the list answered it, which the edit diffs
- *  against; and Sync now. A caller the menu offers neither is given neither. */
+ *  themselves: Edit items and Sync now. A caller the menu offers neither is given neither. */
 export interface SourceRowActions {
-  edit: (RowAction & { source: KnowledgeSource; canManage: boolean }) | null;
+  edit: (RowAction & EditTarget) | null;
   sync: (RowAction & { worker: WorkerKind | null }) | null;
   /** An edit closed: the list reads its rows again before Edit items opens once more. */
-  onEdited: () => void;
+  onEditClosed: () => void;
   /** An edit was saved. */
   onUpdated: () => void;
+  /** A sync was requested: the list reads the source's row again. */
+  onSynced: () => void;
 }
 
 /** A button's key among the dialog's exclusion buttons: what it does and to which address. */
@@ -160,8 +158,12 @@ export function SourceDetailsDialog({
   const [privacyOpen, setPrivacyOpen] = useState(false);
   const [cardOpen, setCardOpen] = useState(false);
   const [unfurlOpen, setUnfurlOpen] = useState(false);
-  const [editOpen, setEditOpen] = useState(false);
-  const [syncOpen, setSyncOpen] = useState(false);
+  // Edit items and Sync now hold what the row menu offered when pressed, so a list read
+  // while their dialog is open neither remounts it nor closes it.
+  const [editing, setEditing] = useState<EditTarget | null>(null);
+  const [syncing, setSyncing] = useState<{ worker: WorkerKind | null } | null>(null);
+  const edit = actions?.edit;
+  const sync = actions?.sync;
   // Open the rule: Privacy and retention… opens at that rule's Remove…; Open the setting
   // at a Slack source's opt-out reaction.
   const [privacyAt, setPrivacyAt] = useState<{ rule: string } | { setting: "optout_reaction" } | undefined>(undefined);
@@ -357,7 +359,7 @@ export function SourceDetailsDialog({
                     exclusions && caller.admin ? (uri, title) => changeButton("exclude", uri, title) : undefined
                   }
                   onEditCard={caller.admin ? () => setCardOpen(true) : undefined}
-                  syncNow={actions?.sync ? { ...actions.sync, onPress: () => setSyncOpen(true) } : undefined}
+                  syncNow={sync ? { ...sync, onPress: () => setSyncing({ worker: sync.worker }) } : undefined}
                   onEditUnfurl={caller.admin && takesUnfurl(detail) ? () => setUnfurlOpen(true) : undefined}
                   onShowDocuments={
                     onShowDocuments
@@ -441,7 +443,11 @@ export function SourceDetailsDialog({
                   detail={detail}
                   listed={listed}
                   onChanged={onChanged}
-                  editItems={actions?.edit ? { ...actions.edit, onPress: () => setEditOpen(true) } : undefined}
+                  editItems={
+                    edit
+                      ? { ...edit, onPress: () => setEditing({ source: edit.source, canManage: edit.canManage }) }
+                      : undefined
+                  }
                 />
               )}
               {section === "jobs" && (
@@ -514,36 +520,36 @@ export function SourceDetailsDialog({
           />
         </Suspense>
       )}
-      {editOpen && actions?.edit && (
+      {editing && (
         <Suspense fallback={null}>
           <EditSourceItemsDialog
             org={org}
             namespace={namespace}
-            source={actions.edit.source}
-            canManage={actions.edit.canManage}
+            source={editing.source}
+            canManage={editing.canManage}
             layer="confirm"
-            onUpdated={actions.onUpdated}
+            onUpdated={() => actions?.onUpdated()}
             onClose={() => {
-              setEditOpen(false);
+              setEditing(null);
               setNonce((n) => n + 1);
-              actions.onEdited();
+              actions?.onEditClosed();
             }}
           />
         </Suspense>
       )}
-      {syncOpen && actions?.sync && (
+      {syncing && (
         <Suspense fallback={null}>
           <SyncNowDialog
             open
             org={org}
             namespace={namespace}
             name={name}
-            worker={actions.sync.worker}
+            worker={syncing.worker}
             layer="confirm"
-            onOpenChange={(v) => !v && setSyncOpen(false)}
+            onOpenChange={(v) => !v && setSyncing(null)}
             onRequested={() => {
               setNonce((n) => n + 1);
-              onChanged();
+              actions?.onSynced();
             }}
           />
         </Suspense>

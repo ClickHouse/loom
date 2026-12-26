@@ -1,0 +1,11 @@
+{
+  "op": "grants.create",
+  "answer": {
+    "org": "dev",
+    "namespace": "col-product",
+    "subject": "group:support",
+    "role": "viewer",
+    "granted": true,
+    "granted_at": "2026-12-01T08:05:00Z"
+  }
+}

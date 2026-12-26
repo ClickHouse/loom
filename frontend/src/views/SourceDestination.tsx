@@ -5,7 +5,7 @@
  *
  * It owns the pick and its two reads: who can see the pick, which is the Library header's
  * read (`useAudience`, over its grants and each parent's), and the pick's source list, for
- * whether it takes sources and whether it offers member access to a tracker's private teams.
+ * whether it takes sources and what it offers a source added there (`SourceSwitches`).
  * The dialog gets one `destination` and sends every call to it. Nothing here authorizes: the
  * server authorizes each call on the place it names.
  */
@@ -26,7 +26,13 @@ import { ApiError } from "../lib/errors";
 import { errorLine } from "../lib/errorWords";
 import { mySpellings, namesMe } from "../lib/grantSubject";
 import { useAbortableEffect } from "../lib/hooks";
-import type { PlaceNoun } from "../lib/knowledgeSources";
+import {
+  NO_SOURCE_SWITCHES,
+  sourceSwitches,
+  type PlaceNoun,
+  type SourceForm,
+  type SourceSwitches,
+} from "../lib/knowledgeSources";
 import { isOpAbsent } from "../lib/opAbsent";
 import { useStore } from "../lib/state";
 import { wait } from "../lib/wait";
@@ -63,10 +69,9 @@ export function audienceStamp(grants: ReadAt[], above: string | null): string {
   ]);
 }
 
-/** Whether the place picked takes a new source, and whether a tracker source of teams added
- *  there may keep its private teams for their members (`linear_private_team_members`): read
+/** Whether the place picked takes a new source, and what it offers one added there: read
  *  once per pick, from its source list. */
-type Takes = { namespace: string; answer: "yes" | "no" | { error: unknown }; teamMembers: boolean };
+type Takes = { namespace: string; answer: "yes" | "no" | { error: unknown }; switches: SourceSwitches };
 
 /** Whether this deployment adds document sources, as the source list of a person's own
  *  place answers it. */
@@ -124,13 +129,15 @@ export function AddSourceToDestination({
   onOpenChange,
   onAdded,
   onAssigned,
+  seed,
+  layer,
+  onRouteCustomerRequests,
 }: {
   org: string;
   /** The place the dialog opened from: offered first, whatever the list's state. Null from a
-   *  person's own place (`own`), which takes no source: nothing is picked yet. `teamMembers`:
-   *  its source list, which the view that opened the dialog read, answers
-   *  `linear_private_team_members`. */
-  opened: { namespace: string; label: string; noun: PlaceNoun; teamMembers?: boolean } | null;
+   *  person's own place (`own`), which takes no source: nothing is picked yet. `switches`:
+   *  what its source list, which the view that opened the dialog read, offers. */
+  opened: { namespace: string; label: string; noun: PlaceNoun; switches?: SourceSwitches } | null;
   /** The person's own place, when the dialog opened from it. */
   own?: string;
   /** The caller administers the place it opened from. */
@@ -143,6 +150,12 @@ export function AddSourceToDestination({
   /** A source was assigned to a worker subject at `to`. `answered`: the server answered the
    *  save; false when its answer was lost. */
   onAssigned?: (name: string, to: { namespace: string; title: string } | undefined, answered: boolean) => void;
+  /** The form the dialog opens with, in place of an empty one. */
+  seed?: SourceForm;
+  /** Opened over another dialog. */
+  layer?: "dialog" | "confirm";
+  /** Opens a second Add a source with this form, for a tracker's customer requests. */
+  onRouteCustomerRequests?: (form: SourceForm) => void;
 }) {
   const subject = useStore((s) => s.whoami?.subject ?? "");
   const { collections } = destinations;
@@ -323,13 +336,13 @@ export function AddSourceToDestination({
             setTakes({
               namespace: elsewhere,
               answer: r.accepts_sources !== false ? "yes" : "no",
-              teamMembers: r.linear_private_team_members === true,
+              switches: sourceSwitches(r),
             });
           return;
         } catch (error) {
           if (!live()) return;
           if (!fresh || attempt >= REFRESH_TRIES || !notYet(error)) {
-            setTakes({ namespace: elsewhere, answer: { error }, teamMembers: false });
+            setTakes({ namespace: elsewhere, answer: { error }, switches: NO_SOURCE_SWITCHES });
             return;
           }
         }
@@ -340,11 +353,17 @@ export function AddSourceToDestination({
   );
   // The opening place offered Add, so it takes sources.
   const taking = elsewhere === null ? "yes" : takes?.namespace === elsewhere ? takes.answer : "reading";
-  // Members of each private team, offered where the pick's source list offers it: the opening
-  // place's as its view read it, another pick's once that place's list has answered. None
-  // before that, when the read failed, or with nothing picked.
-  const teamMembers =
-    elsewhere !== null ? takes?.namespace === elsewhere && takes.teamMembers : pick !== null && !!opened?.teamMembers;
+  // What the pick's source list offers: the opening place's as its view read it, another
+  // pick's once that place's list has answered. Nothing before that, when the read failed,
+  // or with nothing picked.
+  const switches =
+    elsewhere !== null
+      ? takes?.namespace === elsewhere
+        ? takes.switches
+        : NO_SOURCE_SWITCHES
+      : pick !== null
+        ? (opened?.switches ?? NO_SOURCE_SWITCHES)
+        : NO_SOURCE_SWITCHES;
 
   // Who can see the pick, in the review's words, and what a check of it answers for. A
   // collection the list does not hold, or whose grants are unread, has neither.
@@ -557,7 +576,12 @@ export function AddSourceToDestination({
         label={opened?.label ?? ""}
         noun={openedNoun ?? "collection"}
         destination={destination}
-        linearPrivateTeamMembers={teamMembers}
+        slackPrivateChannels={switches.slackPrivateChannels}
+        slackPrivateChannelMembers={switches.slackPrivateChannelMembers}
+        linearPrivateTeamMembers={switches.teamMembers}
+        seed={seed}
+        layer={layer}
+        onRouteCustomerRequests={onRouteCustomerRequests}
         onOpenChange={onOpenChange}
         onAdded={(name, to, shared, complete) => {
           if (!to) return;

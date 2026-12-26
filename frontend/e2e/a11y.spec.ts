@@ -24,7 +24,7 @@ import {
   ROUTES,
   settled,
 } from "./fixtures";
-import { closeDetails, installSourceSetup, NATIVE_SOURCES, openDetails } from "./sourceSetupSteps";
+import { installSourceSetup, listedRow, withDetails } from "./sourceSetupSteps";
 
 // axe-core on the rendered dashboard (e2e/axe.ts): every route at desktop and phone width,
 // and the shell's dialog and menu open. Any violation fails. Contrast is only measurable
@@ -1573,20 +1573,27 @@ for (const width of [1400, 375]) {
 }
 
 // Edit items over a source's details, with each native kind's fields.
+const NATIVE_SOURCES = {
+  "acme-issues": "github",
+  "acme-wiki": "notion",
+  "acme-chat": "slack",
+  "acme-tracker": "linear",
+};
 for (const width of [1400, 375]) {
   test(`Edit items of each native kind at ${width} px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
-    await installSourceSetup(page, Object.values(NATIVE_SOURCES));
+    const sources = Object.entries(NATIVE_SOURCES).map(([name, kind]) => listedRow(kind, name));
+    await installSourceSetup(page, { sources: { [NAMESPACE]: sources } });
     for (const name of Object.keys(NATIVE_SOURCES)) {
-      const details = await openDetails(page, name);
-      await details.getByRole("button", { name: "Edit items and options", exact: true }).click();
-      const edit = page.getByRole("dialog", { name: `Edit items · ${name}` });
-      await expect(edit.getByRole("button", { name: "Save changes" })).toBeVisible();
-      await page.waitForLoadState("networkidle");
-      expect(await violations(page), name).toEqual([]);
-      await edit.getByRole("button", { name: "Cancel", exact: true }).click();
-      await expect(edit).toHaveCount(0);
-      await closeDetails(page, name);
+      await withDetails(page, name, async (details) => {
+        await details.getByRole("button", { name: "Edit items and options", exact: true }).click();
+        const edit = page.getByRole("dialog", { name: `Edit items · ${name}` });
+        await expect(edit.getByRole("button", { name: "Save changes" })).toBeVisible();
+        await page.waitForLoadState("networkidle");
+        expect(await violations(page), name).toEqual([]);
+        await edit.getByRole("button", { name: "Cancel", exact: true }).click();
+        await expect(edit).toHaveCount(0);
+      });
     }
   });
 }

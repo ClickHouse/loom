@@ -9,6 +9,7 @@ import {
   type HeldDocument,
   type KnowledgeSourceDetail,
   type KnowledgeSourceExclusion,
+  type KnowledgeSourceSyncNowResult,
   type RuleOut,
   type SourceCaller,
 } from "../lib/knowledgeSources";
@@ -2673,8 +2674,9 @@ describe("the row's Edit items and Sync now in the details", () => {
   const actions = (over: Partial<SourceRowActions> = {}): SourceRowActions => ({
     edit: { reason: null, disabled: false, source: LISTED, canManage: true },
     sync: { reason: null, disabled: false, worker: null },
-    onEdited: vi.fn(),
+    onEditClosed: vi.fn(),
     onUpdated: vi.fn(),
+    onSynced: vi.fn(),
     ...over,
   });
   const open = (given: SourceRowActions | undefined, onChanged = vi.fn()) =>
@@ -2705,26 +2707,61 @@ describe("the row's Edit items and Sync now in the details", () => {
     const reads = vi.mocked(api.inspectKnowledgeSource).mock.calls.length;
     await user.click(within(edit).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Edit items · design-docs" })).toBeNull());
-    expect(given.onEdited).toHaveBeenCalledTimes(1);
+    expect(given.onEditClosed).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(vi.mocked(api.inspectKnowledgeSource).mock.calls.length).toBe(reads + 1));
   });
 
-  // Fails when Sync now is not offered in the details, or sends another request than the
-  // row menu's.
+  // Fails when a list read while Edit items is open, which moves the row or fails, remounts
+  // the dialog and drops what the person changed, or closes it.
+  it("keeps Edit items and its input over a list read that changes the row or fails", async () => {
+    const view = open(actions());
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Edit items and options" }));
+    const edit = await screen.findByRole("dialog", { name: "Edit items · design-docs" });
+    // Checked marks the item for removal.
+    await user.click(within(edit).getByRole("checkbox", { name: /abc/ }));
+    const moved = { ...LISTED, sync: { ...LISTED.sync, last_synced_at: "2026-12-01T09:00:00Z" } };
+    const rerender = (given: SourceRowActions | undefined) =>
+      view.rerender(
+        <SourceDetailsDialog
+          org="acme"
+          namespace="team"
+          name="design-docs"
+          noun="namespace"
+          caller={ADMIN}
+          actions={given}
+          onChanged={() => {}}
+          onClose={() => {}}
+        />,
+      );
+    rerender(actions({ edit: { reason: null, disabled: false, source: moved, canManage: true } }));
+    expect(
+      within(screen.getByRole("dialog", { name: "Edit items · design-docs" })).getByRole("checkbox", { name: /abc/ }),
+    ).toBeChecked();
+    rerender(undefined);
+    expect(
+      within(screen.getByRole("dialog", { name: "Edit items · design-docs" })).getByRole("checkbox", { name: /abc/ }),
+    ).toBeChecked();
+  });
+
+  // Fails when Sync now is not offered in the details, sends another request than the
+  // row menu's, or has the page read its documents again, which a sync request leaves as
+  // they were.
   it("requests a sync from Overview, over the details", async () => {
-    vi.mocked(api.syncKnowledgeSourceNow).mockResolvedValue({ name: "design-docs", requested: true } as never);
+    const answer: KnowledgeSourceSyncNowResult = { name: "design-docs", enabled: true, starts_after: "" };
+    vi.mocked(api.syncKnowledgeSourceNow).mockResolvedValue(answer);
+    const given = actions();
     const onChanged = vi.fn();
-    open(actions(), onChanged);
+    open(given, onChanged);
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "Sync now" }));
     const sync = await screen.findByRole("dialog", { name: "Sync design-docs now" });
     await user.click(within(sync).getByRole("button", { name: "Request sync" }));
-    await waitFor(() => expect(api.syncKnowledgeSourceNow).toHaveBeenCalledWith(
-      { org: "acme", namespace: "team" },
-      "design-docs",
-      false,
-    ));
-    await waitFor(() => expect(onChanged).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(api.syncKnowledgeSourceNow).toHaveBeenCalledWith({ org: "acme", namespace: "team" }, "design-docs", false),
+    );
+    await waitFor(() => expect(given.onSynced).toHaveBeenCalledTimes(1));
+    expect(onChanged).not.toHaveBeenCalled();
   });
 
   // Fails when a control the row menu gives a reason, or does not offer, is offered as

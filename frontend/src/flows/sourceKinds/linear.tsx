@@ -8,6 +8,7 @@
  * attestation, sent as `private_teams_attested`.
  */
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
+import { Link } from "@clickhouse/click-ui/Link";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { ChoiceGroup } from "../../components/ui/ChoiceGroup";
 import {
@@ -21,9 +22,9 @@ import {
   toggleLinearInclude,
   type ArchivedChoice,
   type PrivateAccess,
+  type SetField,
   type SourceForm,
 } from "../../lib/knowledgeSources";
-import type { SetField } from "../SourceRegistrationFields";
 import type { KindFieldsProps } from "./index";
 
 /** The data sets a tracker team or workspace reads, as checkboxes: customer requests only
@@ -51,9 +52,13 @@ export function DataSetChecks({
   );
 }
 
+/** The link that opens a second Add a source for customer requests. */
+export const ROUTE_CUSTOMER_REQUESTS = "Route customer requests to another source…";
+
 /** A new tracker source's teams (unless it reads the whole workspace) and the data sets
- *  each reads; or, read by project, its projects. */
-export function LinearItemsFields({ form, set, restricted }: KindFieldsProps) {
+ *  each reads; or, read by project, its projects. Where the place is not restricted, its
+ *  customer requests can go to a second source on a restricted place. */
+export function LinearItemsFields({ form, set, restricted, onRouteCustomerRequests }: KindFieldsProps) {
   if (!linearTeams(form))
     return (
       <TextAreaField
@@ -87,7 +92,14 @@ export function LinearItemsFields({ form, set, restricted }: KindFieldsProps) {
           />
         </div>
         {!restricted && (
-          <p className="mt-1 text-xs text-text-muted">Customer requests are offered on a restricted namespace only.</p>
+          <p className="mt-1 flex flex-wrap items-center gap-x-2 text-xs text-text-muted">
+            <span>Customer requests are offered on a restricted namespace only.</span>
+            {onRouteCustomerRequests && (
+              <Link component="button" type="button" size="sm" onClick={onRouteCustomerRequests}>
+                {ROUTE_CUSTOMER_REQUESTS}
+              </Link>
+            )}
+          </p>
         )}
       </fieldset>
     </>

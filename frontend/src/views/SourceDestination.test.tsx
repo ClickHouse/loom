@@ -27,10 +27,13 @@ import { ApiError } from "../lib/errors";
 import {
   ATTENDEES_READ,
   KIND_OPTIONS,
+  NO_SOURCE_SWITCHES,
   PRIVATE_TEAMS_ATTESTATION,
   PRIVATE_TEAMS_WORDS,
   privateRepositoriesLabel,
+  SLACK_PRIVATE_WORDS,
   type SourceForm,
+  type SourceSwitches,
   sourceAddBody,
 } from "../lib/knowledgeSources";
 import { needsRole } from "../lib/namespaceRole";
@@ -44,6 +47,7 @@ const api = vi.hoisted(() => ({
   listGrants: vi.fn(),
   isAuthDisabled: vi.fn(() => false),
   createCollection: vi.fn(),
+  getNamespace: vi.fn(),
 }));
 vi.mock("../api", async (load) => ({ ...(await load<typeof import("../api")>()), ...api }));
 vi.mock("../components/Toast", async (load) => ({
@@ -95,6 +99,10 @@ const hintFor = (title: string) =>
 beforeEach(() => {
   vi.resetAllMocks();
   api.isAuthDisabled.mockReturnValue(false);
+  api.getNamespace.mockImplementation(async ({ namespace }: { namespace: string }) => ({
+    namespace,
+    classification: "standard",
+  }));
   grantsAt = {
     "col-team": [grant(ME, "admin")],
     "col-research": [grant(ME, "writer"), grant("bob")],
@@ -178,7 +186,7 @@ function Harness({
 }: {
   list: ListState;
   /** Null from a person's own place, named by `own`. */
-  opened: { namespace: string; label: string; noun: "collection" | "namespace"; teamMembers?: boolean } | null;
+  opened: { namespace: string; label: string; noun: "collection" | "namespace"; switches?: SourceSwitches } | null;
   own?: string;
   admin: boolean;
 }) {
@@ -1528,7 +1536,12 @@ describe("member access to a tracker's private teams", () => {
     lists({ "col-ops": false });
     open({
       list: LISTED,
-      opened: { namespace: "col-team", label: "Team library", noun: "collection", teamMembers: true },
+      opened: {
+        namespace: "col-team",
+        label: "Team library",
+        noun: "collection",
+        switches: { ...NO_SOURCE_SWITCHES, teamMembers: true },
+      },
     });
     await trackerTeams();
     expect(members()).toBeInTheDocument();
@@ -1642,5 +1655,33 @@ describe("a statement given for the place picked", () => {
       ["col-team", true],
       ["col-team", false],
     ]);
+  });
+});
+
+describe("a chat source's private channels on the place picked", () => {
+  const privateChannels = () => screen.queryByRole("checkbox", { name: SLACK_PRIVATE_WORDS.read });
+  // A slack source takes a shared credential alone.
+  const slack = async () => userEvent.click(await screen.findByRole("radio", { name: "Slack channels" }));
+
+  // Fails when the Library's add offers no private channels on a restricted pick whose list
+  // allows them, or offers them on a pick that is not restricted or whose list does not.
+  it("are offered on a restricted pick whose list allows them, and on no other", async () => {
+    vi.mocked(listKnowledgeSources).mockImplementation(async ({ namespace }) => ({
+      enabled: true,
+      sources: [],
+      slack_private_channels: namespace !== "col-ops",
+    }));
+    api.getNamespace.mockImplementation(async ({ namespace }: { namespace: string }) => ({
+      namespace,
+      classification: namespace === "col-ops" ? "standard" : "restricted",
+    }));
+    await openOwn(LISTED);
+    await pick("Team library");
+    await slack();
+    await userEvent.click(await screen.findByRole("checkbox", { name: SLACK_PRIVATE_WORDS.read }));
+    expect(screen.getByRole("radio", { name: SLACK_PRIVATE_WORDS.namespace("Team library") })).toBeChecked();
+    await pick("Operations");
+    await waitFor(() => expect(privateChannels()).toBeNull());
+    expect(api.getNamespace).toHaveBeenCalledWith({ org: "acme", namespace: "col-team" }, expect.anything());
   });
 });

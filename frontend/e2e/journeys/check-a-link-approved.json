@@ -1,0 +1,25 @@
+{
+  "op": "knowledge.source.locate",
+  "answer": {
+    "entries": [
+      {
+        "entry": "https://handbook.example.com/pages/42",
+        "matches": [
+          {
+            "source": "acme-handbook",
+            "kind": "mcp",
+            "state": "not_seen",
+            "address": "https://handbook.example.com/pages/42",
+            "reason": "",
+            "rule_id": "",
+            "holders": [],
+            "listing_state": "",
+            "seen_at": ""
+          }
+        ],
+        "more": false,
+        "unrecognised": null
+      }
+    ]
+  }
+}

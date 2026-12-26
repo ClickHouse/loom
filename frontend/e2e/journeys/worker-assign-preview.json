@@ -1,0 +1,19 @@
+{
+  "op": "knowledge.source.worker_assign_preview",
+  "answer": {
+    "name": "acme-handbook",
+    "source_id": "0b9d7c1e-5a55-4a0e-9a53-6f0f4d1f3c11",
+    "created": true,
+    "changed": true,
+    "access_rule": {
+      "reader_policy": "collection_wide",
+      "reason": "",
+      "stores_copy": true,
+      "later_matches": true,
+      "limits": []
+    },
+    "stores_copy": true,
+    "includes_later_matches": true,
+    "item_count": 1
+  }
+}

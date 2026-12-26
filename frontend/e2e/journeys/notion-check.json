@@ -1,0 +1,27 @@
+{
+  "op": "knowledge.source.add",
+  "answer": {
+    "name": "acme-wiki",
+    "kind": "notion",
+    "namespace": "bench",
+    "items": [
+      {
+        "type": "workspace"
+      }
+    ],
+    "config": {},
+    "dry_run": true,
+    "probe": {
+      "documents": 3,
+      "more": false,
+      "sample": []
+    },
+    "access_rule": {
+      "reader_policy": "collection_wide",
+      "reason": "",
+      "stores_copy": true,
+      "later_matches": true,
+      "limits": []
+    }
+  }
+}

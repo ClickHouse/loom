@@ -64,6 +64,7 @@ import {
   type RecordingAudience,
   type RecordingScope,
   type RecordingTranscripts,
+  type SetField,
   type SourceForm,
 } from "../lib/knowledgeSources";
 import { needsRole } from "../lib/namespaceRole";
@@ -77,8 +78,6 @@ import { SourceAccountField, type useSourceAccount } from "./SourceAccountField"
 import { TierField } from "./TierField";
 import { GithubCredentialFields } from "./sourceKinds/github";
 import { kindFieldsFor } from "./sourceKinds";
-
-export type SetField = <K extends keyof SourceForm>(key: K, value: SourceForm[K]) => void;
 
 /** The File types field's label, what it says under the field, an example for an empty
  *  field, and the action that puts the defaults back. */
@@ -160,16 +159,18 @@ function SourceFields({
   set,
   restricted,
   teamMembers,
+  onRouteCustomerRequests,
 }: {
   form: SourceForm;
   set: SetField;
   restricted: boolean;
   teamMembers: boolean;
+  onRouteCustomerRequests?: () => void;
 }) {
   const fields = kindFieldsFor(form.kind);
   if (fields) {
     const { ItemsFields, OptionsFields } = fields;
-    const props = { form, set, restricted, teamMembers };
+    const props = { form, set, restricted, teamMembers, onRouteCustomerRequests };
     return (
       <>
         <ItemsFields {...props} />
@@ -442,6 +443,7 @@ export function SourceRegistrationFields({
   slackPrivate,
   restricted = false,
   teamMembers = false,
+  onRouteCustomerRequests,
   deploymentTier = "",
 }: {
   form: SourceForm;
@@ -462,6 +464,9 @@ export function SourceRegistrationFields({
   restricted?: boolean;
   /** A tracker source of teams may keep its private teams for each team's members. */
   teamMembers?: boolean;
+  /** Opens a second Add a source for a tracker's customer requests, which this place does
+   *  not read. */
+  onRouteCustomerRequests?: () => void;
   /** The deployment's tier as the last check or a refusal named it; "" before either, or
    *  when it sets none. A tier that differs from it shows the override reason field. */
   deploymentTier?: string;
@@ -657,7 +662,13 @@ export function SourceRegistrationFields({
                 {form.kind === "gdrive" && <SourceFileTypes form={form} set={set} />}
               </>
             ) : (
-              <SourceFields form={form} set={set} restricted={restricted} teamMembers={teamMembers} />
+              <SourceFields
+                form={form}
+                set={set}
+                restricted={restricted}
+                teamMembers={teamMembers}
+                onRouteCustomerRequests={onRouteCustomerRequests}
+              />
             )}
             {form.kind === "slack" && form.credentialMode === "shared" && slackPrivate}
             {/* A connected account's copies are mirrored, which are never mined: no switch.
