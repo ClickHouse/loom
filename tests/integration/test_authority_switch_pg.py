@@ -1,9 +1,10 @@
 """`loom authority switch`'s copies, from a live ClickHouse into a Postgres database of the
 test's own (`server/cli/authority_switch.py`): each column of a stored answer lands as
-`idempotency._pg_store` leaves a done one but plain, the roles a replay checks and the
-namespaces and the mirrored documents it served included, and once the first boot's seal
-ran over it the Postgres store's replay opens it with them (`_copy_idempotency`); each ended erasure of
-the ledger lands in the Postgres ledger's shape, completed or abandoned (`_copy_ledger`)."""
+`idempotency._pg_store` leaves a done one but plain, the roles a replay checks, the
+namespaces it served from and the documents it served included, and once the first boot's
+seal ran over it the Postgres store's replay opens it with them (`_copy_idempotency`); each
+ended erasure of the ledger lands in the Postgres ledger's shape, completed or abandoned
+(`_copy_ledger`)."""
 
 from __future__ import annotations
 
@@ -29,8 +30,6 @@ pytestmark = [
         reason="LOOM_CH_HOST not set — integration tests require a live CH",
     ),
 ]
-# The access mirror of the document a stored answer served.
-MIRROR = "acl-" + "1" * 24
 
 
 @pytest.fixture
@@ -62,7 +61,7 @@ async def test_the_switch_copies_every_column_of_a_stored_answer(ch: Any) -> Non
         "row_namespace": "team",
         "handler_checks": {"ops": "reader", "notes": "writer"},
         "served_namespaces": ["team", "ops"],
-        "served_items": [(MIRROR, "gdrive:file#native")],
+        "served_items": [("docs", "s3://a"), ("docs", "s3://b")],
     }
     plain = {
         **checked,
@@ -131,7 +130,7 @@ async def test_the_switch_copies_every_column_of_a_stored_answer(ch: Any) -> Non
             "row_namespace": "team",
             "handler_checks": {"ops": "reader", "notes": "writer"},
             "served_namespaces": ["team", "ops"],
-            "served_items": [[MIRROR, "gdrive:file#native"]],
+            "served_items": [["docs", "s3://a"], ["docs", "s3://b"]],
         },
         f"{org}-plain": {
             "org": org,
@@ -164,9 +163,16 @@ async def test_the_switch_copies_every_column_of_a_stored_answer(ch: Any) -> Non
     assert checked.handler_checks == {"ops": "reader", "notes": "writer"}
     assert checked.row_namespace == "team"
     assert checked.served_namespaces == ("team", "ops")
-    assert checked.served_items == (ItemRef(MIRROR, "gdrive:file#native"),)
-    assert (plain.body, plain.handler_checks, plain.served_namespaces) == (None, {}, ())
-    assert plain.served_items == ()
+    assert checked.served_items == (
+        ItemRef("docs", "s3://a"),
+        ItemRef("docs", "s3://b"),
+    )
+    assert (plain.body, plain.handler_checks, plain.served_namespaces, plain.served_items) == (
+        None,
+        {},
+        (),
+        (),
+    )
 
 
 async def test_the_switch_copies_each_ended_erasure_of_the_ledger(

@@ -809,6 +809,19 @@ def _sides(args: argparse.Namespace) -> tuple[Side, Side, Steps]:
     return source, target, steps
 
 
+def _prepare_authority(target: Side, steps: Steps, args: argparse.Namespace) -> None:
+    if steps.switch_authority:
+        # Run as the mover runs: under the ClickHouse authority, naming the Postgres.
+        env = _target_env(target, "clickhouse", steps)
+        env["LOOM_PG_DSN"] = target.pg_dsn
+        forget = [authority_switch.FORGET_DELETED] if args.forget_deleted_orgs else []
+        switch = ["authority", "switch", "--apply", *forget]
+        _run(switch, env, "switch the memory authority to Postgres")
+    if target.shape == POSTGRES:
+        env = _target_env(target, "postgres", steps)
+        _run(["migrate"], env, "run the Postgres authority's first boot steps")
+
+
 def _move(args: argparse.Namespace) -> int:
     source, target, steps = _sides(args)
     print(f"Move this deployment ({source.shape} → {target.shape})")
@@ -823,7 +836,19 @@ def _move(args: argparse.Namespace) -> int:
     if steps.copy_clickhouse and (landed := _unfenced(tgt, target, source)):
         # The target recorded the move and the source's fence did not follow (unreachable,
         # refused, or the process ended between the two): write it alone.
-        return _fence_landed(source, target, steps, str(landed["move_id"]), started)
+        _write_move(
+            move_ch.connect(source.clickhouse),
+            source.clickhouse.database,
+            move_id=str(landed["move_id"]),
+            role="source",
+            source=source,
+            target=target,
+            state="moved",
+            started=started,
+        )
+        print("✓ the move had landed here; the source's record is written now: it refuses to serve")
+        _print_next(source, target, steps)
+        return 0
     resumed = _resumed(tgt, target, source)
     resuming = resumed is not None
     taken = resuming and _check_resumed(tgt, source, target, steps)
@@ -858,7 +883,7 @@ def _move(args: argparse.Namespace) -> int:
         return 0
     if steps.copy_postgres and not taken:
         _copy_postgres(tgt, source, target, args)
-    _postgres_steps(target, steps, args)
+    _prepare_authority(target, steps, args)
     record(tgt, target.clickhouse.database, role="target", state="moved")
     if steps.copy_clickhouse:
         # The source's ClickHouse is the target's when only Postgres moved: the epoch
@@ -871,39 +896,6 @@ def _move(args: argparse.Namespace) -> int:
         )
     _print_next(source, target, steps)
     return 0
-
-
-def _fence_landed(source: Side, target: Side, steps: Steps, move_id: str, started: datetime) -> int:
-    """Write the source's `moved` record of move `move_id`, which landed on the target
-    without it, so the source refuses to serve."""
-    _write_move(
-        move_ch.connect(source.clickhouse),
-        source.clickhouse.database,
-        move_id=move_id,
-        role="source",
-        source=source,
-        target=target,
-        state="moved",
-        started=started,
-    )
-    print("✓ the move had landed here; the source's record is written now: it refuses to serve")
-    _print_next(source, target, steps)
-    return 0
-
-
-def _postgres_steps(target: Side, steps: Steps, args: argparse.Namespace) -> None:
-    """The switch of the memory authority to Postgres, when the move runs it, then the
-    Postgres authority's first boot steps on a Postgres target."""
-    if steps.switch_authority:
-        # Run as the mover runs: under the ClickHouse authority, naming the Postgres.
-        env = _target_env(target, "clickhouse", steps)
-        env["LOOM_PG_DSN"] = target.pg_dsn
-        forget = [authority_switch.FORGET_DELETED] if args.forget_deleted_orgs else []
-        switch = ["authority", "switch", "--apply", *forget]
-        _run(switch, env, "switch the memory authority to Postgres")
-    if target.shape == POSTGRES:
-        env = _target_env(target, "postgres", steps)
-        _run(["migrate"], env, "run the Postgres authority's first boot steps")
 
 
 def _check_targets(tgt: Any, target: Side, steps: Steps) -> None:
