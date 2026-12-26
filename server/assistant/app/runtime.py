@@ -879,6 +879,21 @@ async def _close_owned(action: Awaitable[None], *, name: str) -> None:
     await shielded.to_its_end(bounded(), name=name)
 
 
+def _begin(ticket: Ticket, messages: list[dict[str, Any]], answer: Answer) -> agent.State:
+    """The answer's run state, its deadline counted from now: the slot is taken, so the
+    wait ends and the answer starts."""
+    state = agent.State(
+        run_id=ticket.run_id,
+        ends=asyncio.get_running_loop().time() + float(settings.assistant_answer_ttl_s),
+    )
+    answer.state, answer.run_id = state, state.run_id
+    answer.question = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
+    set_ledger_run(state.run_id)
+    answer.queue_ms = request_work.ms_since(ticket.received)
+    state.started = time.perf_counter()
+    return state
+
+
 async def _stream(
     ticket: Ticket,
     messages: list[dict[str, Any]],
@@ -887,16 +902,7 @@ async def _stream(
     progress: bool,
     options: AskOptions,
 ) -> AsyncGenerator[bytes]:
-    state = agent.State(
-        run_id=ticket.run_id,
-        ends=asyncio.get_running_loop().time() + float(settings.assistant_answer_ttl_s),
-    )
-    answer.state, answer.run_id = state, state.run_id
-    answer.question = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
-    set_ledger_run(state.run_id)
-    # The slot is taken: the wait ends and the answer starts.
-    answer.queue_ms = request_work.ms_since(ticket.received)
-    state.started = time.perf_counter()
+    state = _begin(ticket, messages, answer)
     source = agent.run(
         ticket.org,
         ticket.namespace,
