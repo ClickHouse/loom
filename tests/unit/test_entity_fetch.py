@@ -218,14 +218,14 @@ async def test_the_answer_is_labelled_by_its_records_writer_class(
     records: Records, ch: RecordingCH
 ) -> None:
     """A catalogue's record holds upstream text: with no live call run, the answer names
-    the class its writer stored, `external`, in `source_class` and in its label."""
-    records.source_class = "external"
+    the class its writer stored, `imported`, in `source_class` and in its label."""
+    records.source_class = "imported"
     inp = KnowledgeGetInput(org=ORG, namespace="pub", source_uri=ADDRESS)
     dumped = json.loads(
         (await document_reads.handle_knowledge_get(inp)).model_dump_json(by_alias=True)
     )
-    assert dumped["source_class"] == "external"
-    assert dumped["_meta"]["ifc"]["source_class"] == "external"
+    assert dumped["source_class"] == "imported"
+    assert dumped["_meta"]["ifc"]["source_class"] == "imported"
 
 
 def test_the_entity_answer_holds_identity_fields_only() -> None:

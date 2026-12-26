@@ -231,9 +231,10 @@ async def _charged(
     pass charges it: one that names no dependency, or names one that answers now, each
     dependency asked once (`dependency_checks.down`). An extractor failure is charged: a
     re-strip asks no extractor service."""
-    deps = {d for _, e in later if (d := failures.dependency_of(e)) not in (None, "extractor")}
-    held = {d for d in sorted(deps) if d is not None and await dependency_checks.down(d, src=src)}
-    return {r.source_uri for r, e in later if failures.dependency_of(e) not in held}
+    named = {r.source_uri: failures.dependency_of(e) for r, e in later}
+    asked = {d for d in named.values() if d is not None and d != "extractor"}
+    down = {d for d in sorted(asked) if await dependency_checks.down(d, src=src)}
+    return {uri for uri, d in named.items() if d not in down}
 
 
 async def _rewrite(row: DocumentRow, cut: _Cut, digest: str, turn_map: TurnMap | None) -> bool:

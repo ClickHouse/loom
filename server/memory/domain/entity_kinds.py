@@ -589,8 +589,8 @@ class EntityRecord:
     last_seen: datetime
     version: int
     person_keys: tuple[str, ...] = ()
-    # The writer's class (`server.memory.domain.provenance`): `external` for a
-    # catalogue's records.
+    # The writer's class (`server.memory.domain.provenance`): `imported` for a
+    # catalogue's records, `external` for an identity stream's.
     source_class: str = ""
 
     @property

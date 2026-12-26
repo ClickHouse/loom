@@ -1035,7 +1035,8 @@ class DeriveInput:
     # the profile's facet rule patterns and map lookups by rule id, built before the
     # wave's contributors run, and the facet values one item keeps
     # (`knowledge_facets_per_item_max`), read on the event loop; None for an input whose
-    # derive runs no facet rule, which the facets contributor refuses
+    # derive runs no facet rule: the facets contributor refuses None when the profile has
+    # facet rules
     facet_compiled: Mapping[str, Any] = field(default_factory=dict)
     facet_limit: int | None = None
     # the passages `text` keeps (a hidden slide or sheet, a passage a person shows to

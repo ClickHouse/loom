@@ -74,7 +74,7 @@ async def fetch_entity(
         return out
     r = served.record
     request_work.note_served(r.namespace)
-    # Labelled by its writer's class (`external` for a catalogue's), as a document is.
+    # Labelled by its writer's class (`imported` for a catalogue's), as a document is.
     out = KnowledgeGetOutput(
         found=True, source_uri=r.address, namespace=r.namespace, source_class=r.source_class or None
     )
