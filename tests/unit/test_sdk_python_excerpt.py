@@ -758,6 +758,77 @@ def test_compact_keeps_a_helper_that_explains_the_error_in_a_short_caller() -> N
     assert 'raise ValueError("empty input")' in result.context
 
 
+def test_compact_keeps_guarded_helper_calls_and_the_stronger_match() -> None:
+    body = (
+        """    values = []
+    if arg0:
+        values.append(encode(
+            arg0,
+        ))
+    if arg1:
+        values.append(encode(arg1))
+"""
+        + "    step()\n" * 25
+        + """    if audit_trail:
+        record(audit_trail)
+    return values
+"""
+    )
+    source = _wide("deliver", 16, body) + "def encode(item):\n    return str(item)\n"
+    args = ("Keep the audit trail in deliver()", [("a.py", 2)], {"a.py": source})
+    default = python_edit_excerpt(*args)
+    assert "values.append" not in default.context
+    result = python_edit_excerpt(*args, compact=True)
+    assert len(result.lines) <= 32
+    assert body.split("    step()")[0] in result.context
+    assert "    if audit_trail:\n        record(audit_trail)\n    return values" in result.context
+    assert "def encode(item):\n    return str(item)" in result.context
+    assert all(line.text == source.splitlines()[line.number - 1] for line in result.lines)
+
+
+def test_linked_statements_on_one_physical_line_are_shown_once() -> None:
+    call = "    saved = item; encode(item)"
+    source = (
+        "def deliver(item):\n"
+        + call
+        + "\n"
+        + "    step()\n" * 35
+        + "    return audit_trail\ndef encode(item):\n    return str(item)\n"
+    )
+    result = python_edit_excerpt(
+        "Keep the audit trail in deliver()", [("a.py", 1)], {"a.py": source}, compact=True
+    )
+    assert [line.text for line in result.lines].count(call) == 1
+
+
+@pytest.mark.parametrize("args", [23, 24])
+@pytest.mark.parametrize(
+    ("clue", "line", "hit"),
+    [
+        ("", "    snapshot()", True),
+        ("and X-Id", '    read("x-id")', False),
+        ("and data.id", "    read(data.id)", False),
+        ("and `ID`", "    read(ID)", False),
+    ],
+)
+def test_a_linked_call_cannot_displace_exact_evidence(
+    args: int, clue: str, line: str, hit: bool
+) -> None:
+    body = "    if arg0:\n        encode(arg0)\n" + "    step()\n" * 30
+    source = _wide("deliver", args, body + line + "\n    return audit_trail\n")
+    source += "def encode(item):\n    return str(item)\n"
+    anchor = source.splitlines().index(line) + 1 if hit else 2
+    result = python_edit_excerpt(
+        f"Keep the audit trail in deliver() {clue}",
+        [("a.py", anchor)],
+        {"a.py": source},
+        compact=True,
+    )
+    assert line in result.context and "    return audit_trail" in result.context
+    assert ("    if arg0:\n        encode(arg0)" in result.context) is (args == 23)
+    assert len(result.lines) <= 32
+
+
 def test_compact_keeps_the_guard_and_finishes_a_multiline_statement() -> None:
     source = (
         "def transfer(balance, amount):\n"

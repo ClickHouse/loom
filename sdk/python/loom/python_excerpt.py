@@ -689,16 +689,59 @@ def _statement_span(
     return [n for n in method.body if begin <= n <= end]
 
 
+def _linked_window(
+    method: _Method, window: list[int], query: _Question, keep: set[int], calls: set[int]
+) -> list[int]:
+    """Reconnect a displayed helper without losing the evidence in the original window."""
+    needed = calls | keep.intersection(window)
+    needed.update(n for n in window if _tokens(method.file.lines[n]) & query.words)
+    # Whole statements keep the guard and all arguments of a split call.
+    retained: set[int] = set()
+    for node in method.fn.body:
+        start = bisect_left(method.body, node.lineno)
+        stop = bisect_right(method.body, node.end_lineno or node.lineno)
+        lines = method.body[start:stop]
+        if not needed.isdisjoint(lines):
+            retained.update(lines)
+    if len(retained) > len(window) or not needed.issubset(retained):
+        return window
+    # Include the setup and final result when they fit.
+    first = bisect_left(method.body, min(retained))
+    last = bisect_right(method.body, max(retained))
+    if len(retained) + first <= len(window):
+        retained.update(method.body[:first])
+    if len(retained) + len(method.body) - last <= len(window):
+        retained.update(method.body[last:])
+    return sorted(retained)
+
+
 def _focus(method: _Method, width: int, query: _Question, shown: dict[_Method, int]) -> list[int]:
     window = _window(method, width, query.words)
-    # A repeated name in code gives a more precise location than a word
-    # in a diagnostic string. Complete bodies need no second pass.
-    budget = _PER_FILE // 2
-    if not query.repeated or len(window) <= budget or len(window) == len(method.body):
+    if not query.compact or len(window) == len(method.body):
         return window
+    keep = {hit for _, hit in method.file.hits}
+    local: set[int] = set()
+    for helper in shown:
+        if _calls_method(method, helper):
+            calls = {c.lineno for c in method.calls[helper.owner, helper.fn.name]}
+            keep.update(calls)
+            if method is not helper and method.file is helper.file:
+                local.update(calls)
+    reconnect = bool(local) and local.isdisjoint(window)
+    budget = _PER_FILE // 2
+    if not reconnect and (not query.repeated or len(window) <= budget):
+        return window
+    keep.update(_named_lines(method, query))
+    exact = query.specific | query.explicit
+    keep.update(
+        n for n in window if exact.intersection(re.findall(rf"\b{_NAME}\b", method.file.lines[n]))
+    )
+    if reconnect:
+        return _linked_window(method, window, query, keep, local)
+    # A repeated name in code gives a more precise location than a word
+    # in a diagnostic string.
     hits: Counter[int] = Counter()
     ranges: list[tuple[int, int]] = []
-    keep = {hit for _, hit in method.file.hits}
     for node in _nodes(method.fn):
         if isinstance(node, (ast.Name, ast.Attribute)):
             identifier = node.id if isinstance(node, ast.Name) else node.attr
@@ -740,14 +783,6 @@ def _focus(method: _Method, width: int, query: _Question, shown: dict[_Method, i
             retained.update(_statement_span(method, width - len(retained), ranges, n, n))
             if len(retained) > width:
                 return window
-    for helper in shown:
-        if _calls_method(method, helper):
-            keep.update(c.lineno for c in method.calls[helper.owner, helper.fn.name])
-    keep.update(_named_lines(method, query))
-    exact = query.specific | query.explicit
-    keep.update(
-        n for n in window if exact.intersection(re.findall(rf"\b{_NAME}\b", method.file.lines[n]))
-    )
     return sorted(retained) if keep.intersection(window) <= retained else window
 
 
