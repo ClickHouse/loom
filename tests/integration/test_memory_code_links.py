@@ -29,6 +29,7 @@ import pytest
 from tests.integration._indexed_repo import Repo as _Repo
 from tests.integration._indexed_repo import index_commit, registry_snapshot
 from tests.integration._resources import unique_org
+from tests.integration._session_protection import declared
 
 pytestmark = pytest.mark.asyncio
 
@@ -4938,24 +4939,25 @@ async def test_a_manual_mcp_lesson_links_with_a_repo_tag(env, scoped, tag_kind) 
     )
     scope = set_code_scope(f"{ORG}/{TRUNK}" if scoped else None)
     try:
-        response = await _call_tool(
-            1,
-            {
-                "name": "loom_memory_set",
-                "arguments": {
-                    "org": ORG,
-                    "namespace": MEM,
-                    "agent": "manual-agent",
-                    "session_id": "coding-session",
-                    "memory_key": "reader-lesson",
-                    "value": "`Reader.read_rows` returns the requested limit",
-                    "tags": tags,
+        with declared():  # `memory.set` is session content, and no request declares here
+            response = await _call_tool(
+                1,
+                {
+                    "name": "loom_memory_set",
+                    "arguments": {
+                        "org": ORG,
+                        "namespace": MEM,
+                        "agent": "manual-agent",
+                        "session_id": "coding-session",
+                        "memory_key": "reader-lesson",
+                        "value": "`Reader.read_rows` returns the requested limit",
+                        "tags": tags,
+                    },
                 },
-            },
-            auth=auth,
-            client_name="Claude Code",
-            toolset="coding",
-        )
+                auth=auth,
+                client_name="Claude Code",
+                toolset="coding",
+            )
     finally:
         reset_code_scope(scope)
         set_current_auth(None)

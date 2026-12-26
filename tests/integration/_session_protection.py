@@ -13,6 +13,13 @@ The mark does not reach a module-scoped fixture, which is set up before it;
 `conftest._undeclared_mark` says why no marked file needs it to. A marked case needs a
 deployment without the latch, so `make test` and CI select those cases by the mark and run
 them before any mirror is made.
+
+The server binds the header's declaration where it owns the request
+(`server.transport.request_scope.HTTPApplication`), so an application a case serves in this
+process is that class: a bare `FastAPI` binds none, and its session-content calls are
+refused with the header on them. A client the wrapper does not reach declares itself: one in
+a process a case starts sends `DECLARED` as its headers, and a call of a transport's function
+with no request around it runs inside `declared()`.
 """
 
 from __future__ import annotations
@@ -26,6 +33,8 @@ HEADER = "X-Loom-Session-Protection"
 ENV = "LOOM_SESSION_PROTECTION"
 _OPT_OUT = "X-Loom-Test-Undeclared"
 UNDECLARED = {_OPT_OUT: "1"}
+# The headers of a client in a process of its own, where no wrapper is installed.
+DECLARED = {HEADER: "v1"}
 
 _off = 0
 
@@ -51,4 +60,14 @@ def declare(request: httpx.Request) -> None:
         request.headers.setdefault(HEADER, "v1")
 
 
-__all__ = ["ENV", "HEADER", "UNDECLARED", "declare", "undeclared"]
+@contextlib.contextmanager
+def declared() -> Iterator[None]:
+    """A call of a transport's function with no request around it runs inside the block as
+    inside the request of a client that declares."""
+    from server.auth.session_protection import request_declaration
+
+    with request_declaration({"headers": [(HEADER.lower().encode(), b"v1")]}):
+        yield
+
+
+__all__ = ["DECLARED", "ENV", "HEADER", "UNDECLARED", "declare", "declared", "undeclared"]
