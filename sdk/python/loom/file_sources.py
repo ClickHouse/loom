@@ -60,12 +60,14 @@ _SKIP = (
 )
 _REQUEST = re.compile(r"\b(?:find|how|identify|locate|show|what|where|which|who|why)\b", re.I)
 _AUXILIARY = r"\b(?:can|could|did|do|does|may|might|must|should|will|would)"
+_SUBJECT = re.compile(rf"{_AUXILIARY}\s+(?:(?:an?|the)\s+)?(\w+)", re.I)
 _RECORD_SUBJECT = re.compile(rf"({_AUXILIARY})\s+(?:an?|the)(?=\s+\w+\s+record\b)", re.I)
 _PRONOUN = re.compile(rf"(?i:{_AUXILIARY})\s+I(?=\s+[a-z])")
 _ARTICLE = re.compile(r"^A(?=\s+(?!(?:is|was|has)\b)[a-z])")
 # A noun can name a target anywhere in a request. A matching reference is not a declaration.
 _DECLARATION_NOUN = re.compile(
-    r"\b(?:class(?:es)?|propert(?:y|ies)|alias(?:es)?|(?:a|an|the)\s+(?:\w+\s+)?records?"
+    r"\b(?:class(?:es)?|propert(?:y|ies)|alias(?:es)?"
+    rf"|(?:a|an|the)\s+(?:(?!{_AUXILIARY}\b)\w+\s+)*records?"
     r"|records?(?=\s+(?:on|in|for|of|named)\b|[.?]?$)"
     r"|(?:function|func|fn|def|method|procedure|routine|subroutine|helper|callable|callback|handler"
     r"|constructor|destructor|accessor|getter|setter|struct|structure|interface|protocol|enum"
@@ -139,7 +141,9 @@ def _question(query: str) -> bool:
 
 def _parts(query: str) -> tuple[list[tuple[bytes, ...]], set[bytes]]:
     parts = []
-    modifiers: set[bytes] = set()
+    # "Does the queue store ..." requires the queue, even when only the
+    # action and the object occur in this checkout.
+    modifiers = {w for subject in _SUBJECT.findall(query) for w in _terms(subject)}
     # The target of a definition request must stand on its own. The verb is
     # verified against declaration metadata, not words in a source passage.
     if _DEFINITION_TARGET.match(query):
@@ -457,7 +461,7 @@ class SourceCatalog:
         # A strong passage cannot explain a term found only in other files.
         if any(w in self._weights and w not in best.doc.positions for w in terms):
             return ()
-        if not self._supports_names(query, terms, anchor, best.doc):
+        if not self._supports_names(prose, terms, anchor, best.doc):
             return ()
         if len(parts) > 1 and any(not self._supports_part(part, best.doc) for part in parts):
             return ()

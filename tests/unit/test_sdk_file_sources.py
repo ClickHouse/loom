@@ -570,11 +570,29 @@ def test_an_unknown_adjective_alone_does_not_point_to_another_source() -> None:
     ],
 )
 def test_an_article_pronoun_or_verb_can_introduce_a_source_question(question: str) -> None:
-    catalog = _catalog(_SOURCES)
-    assert not catalog.shortlist(question, expected_commit=_COMMIT)
-    local = catalog.with_sources(_SOURCES, expected_commit=_COMMIT)
+    for extra in ("", "def I(): pass\n", "def A(): pass\n"):
+        sources = {**_SOURCES, "src/other.py": extra}
+        catalog = _catalog(sources)
+        assert not catalog.shortlist(question, expected_commit=_COMMIT)
+        local = catalog.with_sources(sources, expected_commit=_COMMIT)
+        assert local is not None
+        assert local.shortlist(question, expected_commit=_COMMIT) == ("src/jobs.py",)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Where does the refund record store invoice currency?",
+        "Does the refund record contain invoice currency?",
+        "Where is the customer refund record containing invoice currency?",
+        "Where does refund record invoice currency?",
+        "Where does the cart handle invoice currency before rounding fractional charges?",
+    ],
+)
+def test_the_subject_of_a_question_must_also_have_source_support(question: str) -> None:
+    local = _catalog(_SOURCES).with_sources(_SOURCES, expected_commit=_COMMIT)
     assert local is not None
-    assert local.shortlist(question, expected_commit=_COMMIT) == ("src/jobs.py",)
+    assert not local.shortlist(question, expected_commit=_COMMIT)
 
 
 @pytest.mark.parametrize("flag", ["A", "I", "B"])
