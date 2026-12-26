@@ -570,17 +570,17 @@ An answer whose checks passed sends `loom.done` after `loom.citations` and befor
 `[DONE]`, and `assistant.ask` and the whole chat response carry the same object as
 `completion` (`server/assistant/app/completion.py`):
 
-| Field                           | Meaning                                                                                                                                                                                                                                       |
-| ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `cost_usd`, `cost_status`       | what the answer cost, and how sure that is: `reported`, `estimated` or `unknown`; `cost_usd` is null when unknown                                                                                                                             |
-| `duration_ms`                   | from the answer's start, once its slot was taken, to its end                                                                                                                                                                                  |
-| `queue_ms`                      | from the request's arrival to the answer's start                                                                                                                                                                                              |
-| `usage`                         | over its model turns: `input` read uncached, `output`, `cache_read`, `cache_write`, and `reasoning`, null unless every turn reported a count (the `anthropic` route reports none)                                                             |
-| `steps`, `tool_calls`           | its model turns, and the tool calls its tool budget counted, host context, each call of a live request, chart declarations and calls refused as the model can correct included; a repeat and a call refused after the wrap-up are not counted |
-| `run_id`, `model`, `request_id` | the answer's run, the model it answered with, and the request's id                                                                                                                                                                            |
-| `turn_key_checked`              | with a [turn key](#turn-keys), whether its claim ran: false when the claim store could not answer and the answer ran unchecked; null without a key                                                                                            |
-| `effort_applied`                | whether a model turn was sent with a [reasoning effort](#reasoning-effort); false on a route that sends none                                                                                                                                  |
-| `outcome`                       | `ok`, `ok_partial` when it [wrapped up](#wrap-up) before a hard budget, `ok_unsupported` when what it read does not back it, or `no_answer` when it claims nothing; the type also names `needs_choice`, which this build does not send        |
+| Field                           | Meaning                                                                                                                                                                                                                                                                           |
+| ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cost_usd`, `cost_status`       | what the answer cost, and how sure that is: `reported`, `estimated` or `unknown`; `cost_usd` is null when unknown                                                                                                                                                                 |
+| `duration_ms`                   | from the answer's start, once its slot was taken, to its end                                                                                                                                                                                                                      |
+| `queue_ms`                      | from the request's arrival to the answer's start                                                                                                                                                                                                                                  |
+| `usage`                         | over its model turns: `input` read uncached, `output`, `cache_read`, `cache_write`, and `reasoning`, null unless every turn reported a count (the `anthropic` route reports none)                                                                                                 |
+| `steps`, `tool_calls`           | its model turns, and the tool calls its tool budget counted, host context, each call of a live request, chart declarations and calls refused as the model can correct included; a repeat, a call refused after the wrap-up and a declaration past the tool budget are not counted |
+| `run_id`, `model`, `request_id` | the answer's run, the model it answered with, and the request's id                                                                                                                                                                                                                |
+| `turn_key_checked`              | with a [turn key](#turn-keys), whether its claim ran: false when the claim store could not answer and the answer ran unchecked; null without a key                                                                                                                                |
+| `effort_applied`                | whether a model turn was sent with a [reasoning effort](#reasoning-effort); false on a route that sends none                                                                                                                                                                      |
+| `outcome`                       | `ok`, `ok_partial` when it [wrapped up](#wrap-up) before a hard budget, `ok_unsupported` when what it read does not back it, or `no_answer` when it claims nothing; the type also names `needs_choice`, which this build does not send                                            |
 
 The cost is the answer's model turns priced from their reported usage, plus the cost
 each tool call it sent observed, a call refused as the model can correct included, plus
@@ -743,15 +743,15 @@ names nothing.
 
 The host checks a declaration in this order, and the first check that fails refuses it:
 
-| Reason            | The declaration                                                                                                           |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `too_many_charts` | comes when the answer already holds `assistant_charts_per_answer` charts                                                  |
-| `unknown_receipt` | names no result of the answer, or a receipt outside its schema                                                            |
-| `rows_cut`        | names a result whose rows were cut: truncated, cut to a page, or a live call that ended `cut_off`                         |
-| `missing_column`  | names an `x`, `y` or `color` that is not a column of the result, or one outside its schema                                |
-| `non_numeric`     | plots a `y` column that holds a value that is no finite number or numeric text, only nulls, or for an arc a value below 0 |
-| `too_many_points` | plots more rows than `assistant_chart_max_points`                                                                         |
-| `too_many_series` | splits the rows on `color`, or an arc on `x`, into more series than `assistant_chart_max_series`                          |
+| Reason            | The declaration                                                                                                                |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `too_many_charts` | comes when the answer already holds `assistant_charts_per_answer` charts                                                       |
+| `unknown_receipt` | names no result of the answer, or a receipt outside its schema                                                                 |
+| `rows_cut`        | names a result whose rows were cut: truncated, cut to a page, a later page of a cut reply, or a live call that ended `cut_off` |
+| `missing_column`  | names an `x`, `y` or `color` that is not a column of the result, or one outside its schema                                     |
+| `non_numeric`     | plots a `y` column that holds a value that is no finite number or numeric text, only nulls, or for an arc a value below 0      |
+| `too_many_points` | plots more rows than `assistant_chart_max_points`                                                                              |
+| `too_many_series` | splits the rows on `color`, or an arc on `x`, into more series than `assistant_chart_max_series`                               |
 
 A live reduction's reply names the handle of the input it grouped, so a handle alone cuts
 no row: a reduction that returned every group is charted, and one capped at its group
@@ -775,21 +775,25 @@ shown (`lower_bound`), its `mark`, `x`, `y` and `color`, the `receipt` digest as
 returned it, `points`, the rows it plots, and `spec`, a Vega-Lite v5 spec. The spec's
 `data.values` hold one object per row of the result, in its order, under the fixed keys
 `x`, `y` and `color`, so a column name with a dot or a bracket is never read as a field
-path, and each value as the row holds it; a `y` written as text, as a decimal or a large
-integer is, is parsed by the spec (`format.parse`). It holds no URL, named dataset or
-transform, so a chart never adds, drops or changes a row. A bar's `x` is ordinal in the
-result's order; a line's or a point's is temporal over dates, quantitative over numbers
-and ordinal otherwise; an arc puts `y` on `theta` and `x` on `color`; bars of one `x`
-split by `color` stand side by side.
+path, and each value as the row holds it; a `y`, or an `x` on a number scale, written as
+text, as a decimal or a large integer is, is parsed by the spec (`format.parse`). It
+holds no URL, named dataset or transform, so a chart never adds, drops or changes a row.
+A bar's `x` is ordinal in the result's order; a line's or a point's is temporal over
+dates, quantitative over numbers and ordinal otherwise; an arc puts `y` on `theta` and
+`x` on `color`; bars of one `x` split by `color` stand side by side.
 
 A declaration counts as one tool call against `assistant_max_tool_calls` and
-[repeats](#repeats) as a call does: the same arguments as an accepted declaration are
-answered with the first call's id and not counted. A refused declaration is checked again
-when it is sent again, and counted, because a later query may give it the result it
-names. It spends nothing, so the [wrap-up](#wrap-up) never refuses it. It leaves no
-receipt, so no citation, support, coverage or name check reads it. Its step is in the
-`charting` phase, "Drawing a chart", or "A chart was dropped" for a refusal, and never
-holds its title ([steps](#steps)).
+[repeats](#repeats) as a call does: the same arguments again are answered with the first
+call's id and not counted. A refused declaration sent again repeats its refusal,
+uncounted, until the answer holds a new query result; after one, it is checked against
+what the answer then holds, and counted, because that result may be the one it names or
+change its rows. It spends nothing, so the [wrap-up](#wrap-up) never refuses it and the
+tool budget never ends the answer for it: past the budget it is refused unrun as
+`TOOL_BUDGET`, uncounted and listed in no `charts_dropped`. After the wrap-up a turn with
+a declaration that draws no chart counts toward switching the tools off. It leaves no
+receipt, so no citation, support, coverage or name check reads it. A declaration the host
+runs takes a step in the `charting` phase, "Drawing a chart", or "A chart was dropped" for
+a refusal, which never holds its title ([steps](#steps)).
 
 The charts go out once the answer passes its checks, after its text: a streamed answer
 sends one `loom.chart` event per chart, `{"object": "loom.chart", "id", "choices": [],
@@ -1065,11 +1069,13 @@ follows the turn's results.
 Once the answer is wrapping up, each call the model asks for is answered with
 `{"error": {"code": "WRAPPED_UP", "message": "This answer is wrapping up: answer from the
 evidence you hold."}}`, unsent and uncounted, unless it is outside the answer's plan,
-which still ends it with `tool_outside_plan`. After two turns of such calls the next turn
+which still ends it with `tool_outside_plan`. A [chart declaration](#charts) is never
+refused for the wrap-up, but one that draws no chart, a declaration past the tool budget
+included, makes its turn one of such calls. After two turns of such calls the next turn
 is sent with tools switched off where the route has a switch (`tool_choice` `none` on the
-Anthropic and OpenAI routes, function calling mode `NONE` on Vertex); the tool list is the
-same on every turn, so the provider's cached prefix stays warm. The hard budgets still end
-an answer that does not fit, with the reasons under
+Anthropic and OpenAI routes, function calling mode `NONE` on Vertex); the tool list is
+the same on every turn, so the provider's cached prefix stays warm. The hard budgets
+still end an answer that does not fit, with the reasons under
 [failures and next steps](#failures-and-next-steps).
 
 An answer that wrapped up completes with `outcome` `ok_partial` unless it claims nothing,
@@ -1178,14 +1184,15 @@ memory key and version, else its document address, section and chunk.
 
 ### Parallel tool calls
 
-The calls of one model turn pass the host's checks one at a time, in call order: the
+The op calls of one model turn pass the host's checks one at a time, in call order: the
 tool budget and its wrap-up share, the inputs and the repeat keys, so a call that repeats
-another of the same turn is caught before anything is sent. Those that pass are sent
-together, at most `assistant_parallel_tool_calls` at a time (4 by default, from 1 to 16,
-live; 1 sends them one after another), and the host plan's reads are sent the same way
-before the first model turn. The spend check runs once for the batch, which then draws on
-one share of the answer's cost allowance: each send reserves its upper bound from it with
-no wait between the check and the debit, so calls running together cannot spend past it.
+another of the same turn is caught before anything is sent; a turn's chart declarations
+run after its op calls ([charts](#charts)). The op calls that pass are sent together, at
+most `assistant_parallel_tool_calls` at a time (4 by default, from 1 to 16, live; 1 sends
+them one after another), and the host plan's reads are sent the same way before the
+first model turn. The spend check runs once for the batch, which then draws on one share
+of the answer's cost allowance: each send reserves its upper bound from it with no wait
+between the check and the debit, so calls running together cannot spend past it.
 
 An answer sends its `insights.query` calls one at a time, beside its other calls. The op
 refuses a statement past its org's slots on the replica
@@ -1195,15 +1202,17 @@ sent in turn answer. Its calls wait for each other without holding any of the ba
 slots.
 
 Results keep call order whatever order the calls end in: the receipts, the steps, the
-`loom.tool` and `loom.context` events and the tool messages the model reads next. A call
-refused as the model can correct comes back as its result while the others run on. A
-failure that ends the answer, such as a refused read or a send past the allowance,
-cancels the calls still running and waits for them to stop; the answer then ends with
-the first failure in call order among the calls that had ended. The calls that ended
-before it are kept, so the failed answer's ledger row counts what they searched and the
-codes they were refused with; the failed call and the cancelled ones are not. The
-answer's deadline cuts each call as it cuts one sent alone. Each batch logs its run id,
-its size, the limit and how long it ran.
+`loom.tool` and `loom.context` events and the tool messages the model reads next, except
+that a turn's chart declarations run after its op calls ([charts](#charts)), so their
+steps and `loom.tool` events follow the op calls'. A call refused as the model can
+correct comes back as its result while the others run on. A failure that ends the
+answer, such as a refused read or a send past the allowance, cancels the calls still
+running and waits for them to stop; the answer then ends with the first failure in call
+order among the calls that had ended. The calls that ended before it are kept, so the
+failed answer's ledger row counts what they searched and the codes they were refused
+with; the failed call and the cancelled ones are not. The answer's deadline cuts each
+call as it cuts one sent alone. Each batch logs its run id, its size, the limit and how
+long it ran.
 
 ### Corpus mode
 

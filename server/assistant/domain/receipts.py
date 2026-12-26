@@ -18,6 +18,7 @@ from typing import Any, Final, Literal
 
 from server.assistant.domain import live_cites
 from server.core.hashing import sha256_value
+from server.core.read_envelope import continues
 
 QUERY_OPS: Final = frozenset({"insights.query", "knowledge.query", "live.query"})
 # How a column's values read on an axis.
@@ -26,8 +27,10 @@ Kind = Literal["number", "temporal", "text", "other"]
 # chart over them is refused, with that reason.
 LIVE_USABLE: Final = frozenset({"ok", "partial", "cut_off"})
 
-# A reference to a receipt, once bare: the shortest prefix a chart may name it by.
-_REF: Final = re.compile(r"[0-9a-f]{12,64}")
+# The fewest hex digits of a digest a reference may name its receipt by.
+REF_MIN: Final = 12
+# A reference to a receipt, once bare: a digest whole, or a prefix of one.
+_REF: Final = re.compile(rf"[0-9a-f]{{{REF_MIN},64}}")
 _LENGTH_SUFFIX: Final = re.compile(r"/[0-9]+$")
 # A date or date-time as ISO 8601 writes it.
 _ISO_DATE: Final = re.compile(
@@ -52,16 +55,12 @@ _KNOWLEDGE_KINDS: Final[Mapping[str, Kind]] = {
 @dataclass(frozen=True)
 class QueryReceipt:
     """One query result a chart may plot: the digest it is named by, as the op returned
-    it (a `knowledge.query` result's is the host's, shown as `loom_receipt`), its op, the
-    live call's id ('' for the other ops), the digest of the statement it ran, its
-    columns, how each reads (`kinds`, one per column) and its rows, each the width of the
-    columns. `lower_bound`: a document set or a dataset read was cut, so a count is at
-    least the one shown. `rows_cut`: not every row of the result is in `rows`."""
+    it (a `knowledge.query` result's is the host's, shown as `loom_receipt`), its columns,
+    how each reads (`kinds`, one per column) and its rows, each the width of the columns.
+    `lower_bound`: a document set or a dataset read was cut, so a count is at least the
+    one shown. `rows_cut`: not every row of the result is in `rows`."""
 
     digest: str
-    op: str
-    part: str
-    statement_digest: str
     columns: tuple[str, ...]
     kinds: tuple[Kind, ...]
     rows: tuple[tuple[Any, ...], ...]
@@ -76,9 +75,9 @@ def bare(digest: str) -> str:
 
 
 def find_receipt(receipts: Sequence[QueryReceipt], ref: str) -> QueryReceipt | None:
-    """The one receipt `ref` names: its digest whole, or a prefix of at least 12 hex
-    digits, compared bare. None for a shorter or malformed ref, for one no receipt has,
-    and for a prefix several receipts share, which is never guessed."""
+    """The one receipt `ref` names: its digest whole, or a prefix of at least `REF_MIN`
+    hex digits, compared bare. None for a shorter or malformed ref, for one no receipt
+    has, and for a prefix several receipts share, which is never guessed."""
     ref = bare(ref)
     if not _REF.fullmatch(ref):
         return None
@@ -113,9 +112,6 @@ def _insights(_arguments: Mapping[str, Any], result: Mapping[str, Any]) -> tuple
     return (
         QueryReceipt(
             digest=digest,
-            op="insights.query",
-            part="",
-            statement_digest=digest,
             columns=tuple(name for name, _ in columns),
             kinds=tuple(_clickhouse_kind(kind) for _, kind in columns),
             rows=rows,
@@ -134,19 +130,17 @@ def _knowledge(arguments: Mapping[str, Any], result: Mapping[str, Any]) -> tuple
     if rows is None:
         return ()
     ran = {"sql": receipt.get("sql"), "params": receipt.get("params")}
-    statement = "sha256:" + sha256_value(ran)
     names = tuple(name for name, _ in columns)
     return (
         QueryReceipt(
-            digest=sha256_value(["knowledge.query", arguments, statement, names, rows]),
-            op="knowledge.query",
-            part="",
-            statement_digest=statement,
+            digest=sha256_value(["knowledge.query", arguments, ran, names, rows]),
             columns=names,
             kinds=tuple(_KNOWLEDGE_KINDS.get(kind, "other") for _, kind in columns),
             rows=rows,
             lower_bound=result.get("complete") is False,
-            rows_cut=_cut(result),
+            # A page that continues a cut reply holds only the rows earlier pages left
+            # out, though the last of them names no cut.
+            rows_cut=_cut(result) or continues(arguments),
         ),
     )
 
@@ -166,13 +160,8 @@ def _live_call(call: Mapping[str, Any]) -> QueryReceipt | None:
     if table is None:
         return None
     columns, rows = table
-    statement = call.get("operation_digest") or call.get("statement_digest")
-    part = call.get("id")
     return QueryReceipt(
         digest=digest,
-        op="live.query",
-        part=part if isinstance(part, str) else "",
-        statement_digest=statement if isinstance(statement, str) else "",
         columns=columns,
         kinds=tuple(_inferred_kind(row[at] for row in rows) for at in range(len(columns))),
         rows=rows,
@@ -266,6 +255,7 @@ _READERS: Final[
 __all__ = [
     "LIVE_USABLE",
     "QUERY_OPS",
+    "REF_MIN",
     "Kind",
     "QueryReceipt",
     "bare",

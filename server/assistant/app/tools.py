@@ -122,6 +122,9 @@ LIVE_CLOSING_RESERVE_MS: Final = 15_000
 # not a setting: the least time worth sending a live call in, after that reserve; with
 # less left, the call is refused
 LIVE_MIN_DEADLINE_MS: Final = 1000
+# The refusal of a chart declaration past the tool budget, uncounted: it spends nothing,
+# so it never ends the answer as an op call past the budget does.
+_NO_CALLS_LEFT: Final = Recoverable("TOOL_BUDGET", "the answer has no tool calls left")
 # A whole live request refused for load or availability: the model is told and answers
 # without it, as from a partial read. Any other op's refusal ends the answer. A 429 (the
 # live plane's rate limit, or the server's own admission, `SERVER_BUSY`) comes back as an
@@ -283,6 +286,9 @@ class Tools:
         # from the moment its call passes its checks; a call the op refused as the model
         # can correct holds its `repeat.sent_key` instead.
         self.seen: dict[str, Sent] = {}
+        # The repeat keys of the chart declarations refused since the answer last held a
+        # new query result (`hold_refusal`, `recheck`).
+        self.refusals: list[str] = []
         # Each page handle a reply's `cut.next` named, mapped to the key of the search it
         # continues: a page call carries no filters to key that search by. A live call's
         # handle maps to the key of the request that stored it.
@@ -520,27 +526,35 @@ class Tools:
 
     def _declaration(self, record: CallRecord) -> Prepared | CallRecord:
         """A chart declaration (`charts.CHART_TOOL`) checked: it calls no op and spends
-        nothing, so no scope, schema or wrap-up check applies. As an op call, a repeat of
-        an identical one is answered with that call's id, uncounted, and past the tool
-        budget the answer ends; any other is counted. The host runs it, never `dispatch`,
-        and frees the key of one it refused (`release`)."""
+        nothing, so no scope, schema or wrap-up check applies, and past the tool budget it
+        is refused unrun and uncounted (`_NO_CALLS_LEFT`), never ending the answer. As an
+        op call, a repeat of an identical one is answered with that call's id, uncounted;
+        any other is counted. The host runs it, never `dispatch`, and holds the key of one
+        it refused only until the answer holds a new query result (`hold_refusal`)."""
         key = repeat_key(record.op, record.arguments)
         if (first := self.seen.get(key)) is not None:
             record.outcome, record.result = "repeat", self._repeat_of(first.call_id)
             return record
         if self.calls_used >= settings.assistant_max_tool_calls:
-            raise AssistantUpstreamError(
-                "the answer exceeded its tool budget", reason="tool_budget"
-            )
+            metrics.record_assistant_recoverable(_NO_CALLS_LEFT.code)
+            return _refused(record, "recoverable", _NO_CALLS_LEFT)
         self.seen[key] = Sent(record.call_id, key)
         self.calls_used += 1
         return Prepared(record, record.op, key, key)
 
-    def release(self, p: Prepared) -> None:
-        """Free a prepared call's repeat key, so the same call sent again is checked again
-        and counted: a refused declaration's, whose refusal turns on the results the answer
-        holds, which a later query may change."""
-        self.seen.pop(p.key, None)
+    def hold_refusal(self, p: Prepared) -> None:
+        """Hold a refused declaration's repeat key until `recheck`: until then the same
+        declaration sent again repeats its refusal, uncounted, as nothing it is checked
+        against has changed."""
+        self.refusals.append(p.key)
+
+    def recheck(self) -> None:
+        """Free the repeat keys of the declarations refused so far, so each one sent again
+        is checked again and counted: the answer holds a new query result, which may be
+        what it names or change the rows it names."""
+        for key in self.refusals:
+            self.seen.pop(key, None)
+        self.refusals.clear()
 
     def _live_checked(
         self, record: CallRecord, args: dict[str, Any], key: str

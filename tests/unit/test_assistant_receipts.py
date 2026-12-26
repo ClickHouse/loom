@@ -78,13 +78,8 @@ def test_an_insights_query_result_is_one_receipt_named_by_its_sql_digest() -> No
     assert receipt.columns == ("tickets", "day", "region")
     assert receipt.rows == ((12, "2026-01-01", "eu"), (7, "2026-01-02", None))
     assert receipt.kinds == ("number", "temporal", "text")
-    assert receipt.digest == receipt.statement_digest == SQL_DIGEST
-    assert (receipt.op, receipt.part, receipt.rows_cut, receipt.lower_bound) == (
-        "insights.query",
-        "",
-        False,
-        False,
-    )
+    assert receipt.digest == SQL_DIGEST
+    assert (receipt.rows_cut, receipt.lower_bound) == (False, False)
 
 
 @pytest.mark.parametrize(
@@ -132,7 +127,6 @@ def test_a_knowledge_query_result_is_one_receipt_with_the_host_digest() -> None:
     (receipt,) = query_receipts("knowledge.query", arguments, _knowledge())
     assert receipt.columns == ("team", "open") and receipt.kinds == ("text", "number")
     assert len(receipt.digest) == 64 and int(receipt.digest, 16) >= 0
-    assert receipt.statement_digest.startswith("sha256:")
     again = query_receipts("knowledge.query", dict(arguments), _knowledge())
     assert again[0].digest == receipt.digest
     changed = _knowledge(rows=[["core", 4], ["edge", 3]])
@@ -143,13 +137,35 @@ def test_a_knowledge_query_result_is_one_receipt_with_the_host_digest() -> None:
     assert (truncated[0].lower_bound, truncated[0].rows_cut) == (False, True)
 
 
-def test_a_knowledge_statement_digest_does_not_depend_on_the_order_of_its_params() -> None:
+@pytest.mark.parametrize(
+    ("resume", "rows_cut"),
+    [
+        ({"reply_offset": 40, "reply_set": "s" * 64}, True),
+        ({"reply_offset": 40, "reply_item_offset": 12, "reply_set": "s" * 64}, True),
+        ({"reply_offset": 0}, False),
+    ],
+)
+def test_a_later_page_of_a_cut_knowledge_reply_says_its_rows_were_cut(
+    resume: dict[str, Any], rows_cut: bool
+) -> None:
+    """A page that continues a cut reply holds only the rows earlier pages left out, and
+    the last page names no cut; a `reply_offset` of 0 names no position, so its page is
+    a first one."""
+    arguments = {"datasets": [{"alias": "t"}], "limit": 600, **resume}
+    (receipt,) = query_receipts("knowledge.query", arguments, _knowledge())
+    assert receipt.rows_cut is rows_cut
+
+
+def test_a_knowledge_digest_covers_the_statement_and_not_the_order_of_its_params() -> None:
     plain = _knowledge()
     reordered = _knowledge()
     reordered["receipt"] = {**plain["receipt"], "params": {"p1": "x", "p0": "open"}}
+    rebound = _knowledge()
+    rebound["receipt"] = {**plain["receipt"], "params": {"p0": "closed", "p1": "x"}}
     (a,) = query_receipts("knowledge.query", {}, plain)
     (b,) = query_receipts("knowledge.query", {}, reordered)
-    assert a.statement_digest == b.statement_digest
+    (c,) = query_receipts("knowledge.query", {}, rebound)
+    assert a.digest == b.digest != c.digest
 
 
 def test_each_usable_live_call_is_a_receipt_named_by_its_own_digest() -> None:
@@ -160,12 +176,10 @@ def test_each_usable_live_call_is_a_receipt_named_by_its_own_digest() -> None:
     csv = _call("c5", [["T-4", "open", 2]], rows="ticket,state,age_days\nT-4,open,2\n")
     result = {"request_id": "r", "calls": [first, cut, refused, skipped, csv]}
     receipts = query_receipts("live.query", {}, result)
-    assert [r.part for r in receipts] == ["c1", "c2"]
     assert [r.digest for r in receipts] == [first["receipt"]["digest"], cut["receipt"]["digest"]]
     assert [r.rows_cut for r in receipts] == [False, True]
     assert receipts[0].rows == (("T-1", "open", 3), ("T-2", "closed", 9))
     assert receipts[0].kinds == ("text", "text", "number")
-    assert receipts[0].statement_digest == "op-c1"
 
 
 @pytest.mark.parametrize("receipt", [None, {}, {"digest": ""}, {"digest": "not hex"}])
