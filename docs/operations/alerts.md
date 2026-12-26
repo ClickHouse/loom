@@ -1068,8 +1068,9 @@ index worker loads each ready index's graphs on every replica in each pass, the 
 indexes first, until the pass's budget is spent, so a restart or an eviction is cold for
 a pass or two; one that stays cold is a replica that does not finish loading the graphs
 within the warm-up read's 60 seconds, a cache too small to keep them, more cold indexes
-than a pass's budget warms, or a warm-up read that fails, which marks the index cold on
-every replica. The replica `unread` counts every index of a pass that could not read the
+than a pass's budget warms, or a warm-up read that fails on the index itself, not at
+its time limit or on a ClickHouse that is busy or not reached, which marks the index
+cold on every replica. The replica `unread` counts every index of a pass that could not read the
 replica list, or whose warm-up a server outside that list answered: every graph is cold
 then.
 

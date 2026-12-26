@@ -1582,13 +1582,14 @@ when the read returned, by that replica's clock (`nowInBlock64`, since `now64` i
 statement's start), and whether a search's cache miss marked it cold since. Once the
 pass's budget is spent the read is not sent, since it waits for the slowest replica and
 the indexes after it still need their stamps: the row keeps its entries, with the cache
-misses marked. A read that fails other than by its time limit marks every replica's
-entry cold, so searches take the scan rather than a graph read that fails, and the index
-keeps its stamp. A search reads the graph only while every replica has such an entry
-newer than its own start (`replicas`, from each replica's uptime, read again every 5 s
-behind the list a process holds, which serves until the new one lands, 7 s from its own
-read at most), so a replica that restarts reads cold until a pass warms it again, and
-one that does not answer leaves every graph cold. Each pass first reads which replicas a
+misses marked. A read that fails on the index itself, not at its time limit or on a
+ClickHouse that is busy or not reached (`ch_errors.retry_may_pass`), marks every
+replica's entry cold, so searches take the scan rather than a graph read that fails, and
+the index keeps its stamp. A search reads the graph only while every replica has such an
+entry newer than its own start (`replicas`, from each replica's uptime, read again every
+5 s behind the list a process holds, which serves until the new one lands, 7 s from its
+own read at most), so a replica that restarts reads cold until a pass warms it again,
+and one that does not answer leaves every graph cold. Each pass first reads which replicas a
 search's read of the index table missed the vector index cache on in the last 160 s, the
 pass interval and its budget (`system.query_log`, a read that finished or failed while
 it ran, leaving out the worker's own reads), and marks them cold, and it warms the cold
@@ -1947,7 +1948,10 @@ pass mark that replica cold and warm it again in the same row write, so only a r
 that warm-up does not reach stays cold. A graph read that still passes
 `LOOM_VECTOR_INDEX_READ_TIMEOUT_MS` is answered by the scan, named `cold` in
 `vector_index_skipped` and in the leg's `coverage.legs[].tier`, and recorded as
-`out_vector_fallback` on the request's `loom.agent_events` row. A process one release
+`out_vector_fallback` on the request's `loom.agent_events` row. `cold` is the plan's
+last reason, decided only for a graph every other row of the table leaves to the read,
+with the cold graphs counted towards the rescoring bound: a graph the request could not
+read when warm keeps that other row's reason. A process one release
 behind ranks a graph namespace of a filtered or past-time request, or one the caller's
 label removals narrow, by its scan, named `filtered`: it names neither `permission` nor
 `version_resolved`.

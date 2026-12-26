@@ -204,9 +204,9 @@ replica, records which replicas answered and when the read returned, by each rep
 own clock, and reads the cold indexes first, the most searched in the last hour first.
 Once the pass's 100-second budget is spent it sends no more of these reads: the indexes
 left keep the replicas as their rows recorded them, with the pass's cache misses marked
-cold, until a later pass reads them. A read that fails other than by its time limit
-marks the index cold on every replica, so its searches take the scan rather than a graph
-read that fails. A replica reads as cold within 7 seconds of a restart, from its uptime,
+cold, until a later pass reads them. A read that fails on the index itself, not at its
+time limit or on a ClickHouse that is busy or not reached, marks the index cold on every
+replica, so its searches take the scan rather than a graph read that fails. A replica reads as cold within 7 seconds of a restart, from its uptime,
 and is warm again once a pass reads it. When a search on a replica missed the cache on
 an index's graphs, a graph the cache dropped, whether the search finished or passed its
 time limit, the next pass marks that replica cold for every index of the table and warms
@@ -223,7 +223,10 @@ the search is ranked by the scan; that namespace's searches then read the scan f
 seconds in that process. A search the scan answered for either reason names the
 namespace with `cold` in `vector_index_skipped`, its documents leg's
 `coverage.legs[].tier` is `cold`, and its `loom.agent_events` row carries
-`out_vector_fallback` = `cold`.
+`out_vector_fallback` = `cold`. A search that could not read the graph even were it
+loaded everywhere, such as one past the candidate ceiling or one whose filters keep too
+few of its rows, names that reason instead: `cold` names only a scan the warm-up would
+have spared.
 
 `replicas` in the status names each replica: by host name to a platform administrator,
 and by its place among the replicas (`1`, `2`, ...) to anyone else. `warmup_seconds` is

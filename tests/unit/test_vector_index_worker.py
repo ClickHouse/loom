@@ -35,7 +35,9 @@ sent again, a finished one ClickHouse no longer lists read as killed, a mutation
 ended between the build's reads sent again, an old graph served past an audit period
 from the build's start or by figures its parts left behind, and a ready index left
 without its stamp behind the fleet gate. Of the warm-ups: a graph whose warm-up read
-fails other than by its time limit still called warm on any replica. The statements run on a real ClickHouse in
+fails on the index itself still called warm on any replica, one whose read met a busy
+or unreachable ClickHouse called cold, and search counts read for an index no search
+reads. The statements run on a real ClickHouse in
 tests/integration/test_vector_index_build.py.
 """
 
@@ -51,9 +53,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.core import governance_journal
 from server.core.ch import statement_timeout_var
+from server.core.errors import BackendUnavailableError, OverloadedError
 from server.core.governance_journal import GovernanceBypass
 from server.core.schema import vector_index_ddl
 from server.core.vectors.index import budget, methods, staging, warm
@@ -4164,6 +4168,40 @@ async def test_a_warm_up_that_fails_but_by_its_time_limit_marks_every_replica_co
     assert not any(e["cold"] for e in _warm(ch).values())
 
 
+@pytest.mark.parametrize(
+    "error",
+    [
+        DatabaseError("Code: 202. DB::Exception: Too many simultaneous queries"),
+        OverloadedError("every pooled connection was busy"),
+        BackendUnavailableError("ClickHouse is unavailable"),
+        ConnectionError("connection reset"),
+        RuntimeError("Code: 210. DB::NetException: Connection refused"),
+    ],
+    ids=["too_many_queries", "busy_pool", "unavailable", "reset", "not_reached"],
+)
+async def test_a_warm_up_clickhouse_cannot_answer_now_leaves_every_entry(
+    ch: _CH, error: Exception
+) -> None:
+    """A warm-up read that meets a busy ClickHouse, a busy pool or a server it does not
+    reach says nothing of the index's files: every replica keeps its entry, so searches
+    go on reading the graphs, the index keeps its stamp, and the next pass warms it."""
+    _two_replicas(ch)
+    ch.add(1)
+    ch.method(vi.HNSW)
+    ch.ready()
+    await build.run_once()
+    held = _warm(ch)
+
+    ch.warm_reaches = error
+    ch.elapse(60)
+    ch.builds.clear()
+    await build.run_once()
+
+    assert ch.written() == [vi.READY] and _vouched(ch.state())
+    assert _warm(ch) == held and not any(e["cold"] for e in held.values())
+    assert warm.cold_scopes() == {DOCUMENT_INDEX.index_name: {"ch-1": 0, "ch-2": 0}}
+
+
 async def test_a_warm_up_on_a_replica_the_list_lacks_leaves_the_list_unread(ch: _CH) -> None:
     """A warm-up answered on a server the replica list does not name: statements reach
     servers the list does not cover (a cluster the connected server does not know,
@@ -4191,11 +4229,12 @@ async def test_a_warm_up_on_a_replica_the_list_lacks_leaves_the_list_unread(ch: 
     assert warm.cold_scopes() == {DOCUMENT_INDEX.index_name: {warm.UNREAD: 3}}
 
 
-async def test_only_an_index_searches_read_reports_its_cold_graphs(
+async def test_only_an_index_searches_read_reports_its_cold_graphs_or_reads_its_searches(
     ch: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The alert on cold indexes counts the graphs a search waits for: the memory index's
-    are warmed, and no search reads them."""
+    are warmed, and no search reads them, so its pass neither counts them cold nor reads
+    their searches to order its turns."""
     from server.memory.app import vector_index_build as memory_build
 
     assert build.DOCUMENTS.searched and not memory_build.MEMORY.searched
@@ -4209,6 +4248,7 @@ async def test_only_an_index_searches_read_reports_its_cold_graphs(
     await build.run_once()
 
     assert set(_warm(ch)) == {"ch-1"} and warm.cold_scopes() == {}
+    assert ch.statements("FROM loom.agent_events") == []
 
 
 async def test_cold_indexes_take_their_turn_first_the_most_searched_first(ch: _CH) -> None:

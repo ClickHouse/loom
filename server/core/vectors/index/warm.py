@@ -52,7 +52,7 @@ from server.core.logging_config import log_value
 from server.core.repo_base import _default_client
 from server.core.schema.preflight import CLUSTER_DOESNT_EXIST
 from server.core.single_flight import SingleFlight
-from server.core.ttl_cache import MISS, TtlCache
+from server.core.ttl_cache import TtlCache
 from server.core.vectors.index import budget
 from server.core.vectors.index.domain import WARM
 from server.settings import settings
@@ -227,15 +227,15 @@ async def replicas(*, ch: _Reader | None = None) -> tuple[ReplicaStart, ...] | N
     at most. Only a caller with no answer that recent waits, and the callers that miss it
     at once share one read: a replica that is down or slow to answer costs a process one
     read and one warning every `REPLICA_CACHE_SECONDS`, and no search a wait."""
+    began, found = _starts.get("", (None, None))
+    if began is not None and time.monotonic() - began < REPLICA_CACHE_SECONDS:
+        return found
     # Every org's answer: read outside the first caller's scan slots and best-effort claim
     # (`shared_context`), so one org's refusal or cut is never kept for the others.
     read = functools.partial(_read_replicas, ch or _default_client())
-    held = _starts.get("", MISS)
-    if held is MISS:
+    if began is None:
         return await _reads.run("", read, context=shared_context())
-    began, found = held
-    if time.monotonic() - began >= REPLICA_CACHE_SECONDS:
-        _reads.start("", read, context=shared_context())
+    _reads.start("", read, context=shared_context())
     return found
 
 

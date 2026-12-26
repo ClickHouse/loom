@@ -132,7 +132,7 @@ from typing import Any, Final, Protocol
 
 from server.core import governance_journal, instances, org_registry
 from server.core.ch import get_client, own_write_reads, write_limit_s
-from server.core.ch_errors import timed_out
+from server.core.ch_errors import retry_may_pass, timed_out
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
 from server.core.vectors.index import budget, methods, staging, warm
@@ -1462,15 +1462,18 @@ async def _warm(turn: _Turn) -> None:
     vector, sent to each replica, and record in the detail which replicas hold them
     (`warm.warmed`): a search reads the graphs only while every replica does. A replica
     the pass found missing the cache is cold unless it answered. A read that passes its
-    time limit, or a replica that does not answer, changes no other entry: a restarted
-    replica is cold by its start, and a slow graph read by the search's own time limit.
-    A read that fails otherwise marks every replica cold: searches then take the scan
-    rather than a graph read that fails, and the alert on cold indexes fires. Once the
-    pass's budget is spent the turn sends no read and records the replicas as if none
-    answered: a read waits for its slowest replica, and the turns after it still need
-    their stamps. The cold indexes took their turns first (`_turn_order`). A replica
-    that answered and that the pass's replica list lacks leaves the list unread for the
-    rest of the pass. The replicas still cold are counted for the pass's gauge."""
+    time limit, one ClickHouse could not answer now (`retry_may_pass`: busy, short of
+    shared memory, out of connections or not reached), or a replica that does not answer,
+    changes no other entry: a restarted replica is cold by its start, a slow graph read by
+    the search's own time limit, and the next pass reads the graphs again. A read that
+    fails otherwise, such as on index files a replica cannot read, marks every replica
+    cold: searches then take the scan rather than a graph read that fails, and the alert
+    on cold indexes fires. Once the pass's budget is spent the turn sends no read and
+    records the replicas as if none answered: a read waits for its slowest replica, and
+    the turns after it still need their stamps. The cold indexes took their turns first
+    (`_turn_order`). A replica that answered and that the pass's replica list lacks
+    leaves the list unread for the rest of the pass. The replicas still cold are counted
+    for the pass's gauge."""
     env, store = turn.env, turn.plane.store
     org, namespace = turn.scope
     answered: dict[str, float] = {}
@@ -1485,7 +1488,7 @@ async def _warm(turn: _Turn) -> None:
                 log_value(namespace),
                 error_summary(e),
             )
-            if not timed_out(e):
+            if not (timed_out(e) or retry_may_pass(e)):
                 cold = {*cold, *(turn.detail.get(vi.WARM) or {})}
     reps = env.replicas
     if reps is not None and not answered.keys() <= {r.replica for r in reps}:
@@ -1697,7 +1700,10 @@ def _waiting(outcome: Counter[str], state: str) -> int:
 
 async def _cold_order(states: Sequence[IndexState], env: Pass) -> dict[tuple[str, str], int]:
     """The ready indexes some replica has not loaded, or that the pass found missing the
-    cache, each with the searches it served in the last hour (`warm.read_shares`)."""
+    cache, each with the searches it served in the last hour (`warm.read_shares`); none
+    for a plane whose graphs no search reads (`Plane.searched`), which reads no count."""
+    if not env.plane.searched:
+        return {}
     cold = [
         (s.org, s.namespace)
         for s in states

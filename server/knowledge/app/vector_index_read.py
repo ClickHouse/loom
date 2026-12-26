@@ -13,11 +13,9 @@ named with the reason:
   reads a past record time (`version_resolved`) or hidden chunks (`filtered`);
 - the graph is not built (`building`);
 - neither a `ready` row nor the `graph_verified_at` of a build that keeps the graph
-  serving vouches for it in the last ten minutes (`unverified`), a replica of the
-  cluster has not loaded it since that replica started or missed it in its cache since
-  (`cold`, as the build's warm-ups record it: `server/core/vectors/index/warm.py`), a
-  source of the namespace is withheld (`filtered`), or this process saw a read of it
-  fail (`failed`) or pass `vector_index_read_timeout_ms` (`cold`) in the last 30 s;
+  serving vouches for it in the last ten minutes (`unverified`), a source of the
+  namespace is withheld (`filtered`), or this process saw a read of it fail in the last
+  30 s (`failed`);
 - the request needs more candidates than `vector_index_candidate_ceiling` (`page_size`);
 - the label removals the request does not hold leave less than
   `vector_filter_postfilter_min_share` of the graph's rows, or their count fails
@@ -25,7 +23,12 @@ named with the reason:
   read or not, leave, or their count fails (`filtered`), each by a count of the
   namespace's chunk rows, the graph's own unit, that stops at a quarter second and is
   kept a minute;
-- the rows the graphs rescore pass the bound (`merging`).
+- the rows the graphs rescore pass the bound (`merging`), those of cold graphs counted;
+- last, of the graphs every reason above leaves to the read: a replica of the cluster
+  has not loaded it since that replica started or missed it in its cache since (`cold`,
+  as the build's warm-ups record it: `server/core/vectors/index/warm.py`), or this
+  process saw a read of it pass `vector_index_read_timeout_ms` in the last 30 s
+  (`cold`). So `cold` names only a scan the graph's warm-up would have spared.
 
 A namespace whose `hnsw` or `ivf` is the class default, with no `method` row, is ranked
 by its scan with no reason: a build begins only for a namespace whose `method` row names
@@ -216,7 +219,7 @@ class Report:
         namespace read its scan because its graph was not loaded on every replica or read
         too slowly (`SKIP_COLD`); `warm` when the runs' statements were measured and
         neither holds, None when no vector leg ran."""
-        graph = vi.SKIP_COLD if vi.SKIP_COLD in self.skipped.values() else None
+        graph: leg_work.Tier | None = "cold" if vi.SKIP_COLD in self.skipped.values() else None
         return leg_work.colder([graph, *(work.tier() for work in self.legs)])
 
     def applied(self) -> list[Applied]:
@@ -630,7 +633,7 @@ async def _graph_legs(
     verified = await index_state.verified_states(DOCUMENT_INDEX, q.org)
     if verified is None:
         return [LegPlan(ns, scan, vi.SKIP_UNVERIFIED) for ns in graph]
-    out, kept = _refused(q, graph, verified, held, reps, scan=scan)
+    out, kept = _refused(q, graph, verified, held, scan=scan)
     base = _graph_count(q)
     if base is None:
         return [*out, *(LegPlan(ns, scan, vi.SKIP_PAGE_SIZE) for ns in kept)]
@@ -646,7 +649,16 @@ async def _graph_legs(
     out += [leg for leg in legs if leg.method != "hnsw"]
     if _rescored(read) >= vi.RESCORING_BOUND_ROWS:
         return [*out, *(LegPlan(leg.namespace, scan, vi.SKIP_MERGING) for leg in read)]
-    return [*out, *read]
+    # Last: `cold` names only a scan the graph's warm-up would have spared.
+    return [
+        *out,
+        *(
+            LegPlan(leg.namespace, scan, vi.SKIP_COLD)
+            if _cold(q.org, leg.namespace, kept[leg.namespace], reps)
+            else leg
+            for leg in read
+        ),
+    ]
 
 
 def _refused(
@@ -654,15 +666,14 @@ def _refused(
     graph: list[str],
     verified: index_state.Verified,
     held: frozenset[str],
-    reps: Sequence[warm.ReplicaStart] | None,
     *,
     scan: Method,
 ) -> tuple[list[LegPlan], dict[str, vi.IndexState]]:
     """The namespaces of `graph` whose graph may not serve the request, each sent to
     `scan` with why, and the states of the others. The term that leaves withheld copies
     out (`held`) is a filter the graph cannot count: those namespaces are scanned, and
-    the leg's WHERE reads the same kept stamps. A graph is read only once every replica
-    of `reps` holds it: an unread list (None) holds none."""
+    the leg's WHERE reads the same kept stamps. A cold graph is kept: `_graph_legs`
+    names it once no other reason has."""
     out: list[LegPlan] = []
     kept: dict[str, vi.IndexState] = {}
     for ns in graph:
@@ -673,16 +684,25 @@ def _refused(
             why = verified.refusal(ns, model=q.embedding_model, width=len(q.query_vec))
         if not why and ns in held:
             why = vi.SKIP_FILTERED
-        if not why:
-            why = _skipped(q.org, ns)
-        # Last: `cold` names only a scan the graph's warm-up would have spared.
-        if not why and state is not None and not warm.is_warm(state.detail, reps):
-            why = vi.SKIP_COLD
+        if not why and _skipped(q.org, ns) == vi.SKIP_FAILED:
+            why = vi.SKIP_FAILED
         if state is None or why:
             out.append(LegPlan(ns, scan, why))
         else:
             kept[ns] = state
     return out, kept
+
+
+def _cold(
+    org: str,
+    namespace: str,
+    state: vi.IndexState,
+    reps: Sequence[warm.ReplicaStart] | None,
+) -> bool:
+    """Whether the namespace's graph is not loaded on every replica of `reps` (an unread
+    list holds none), or this process saw a read of it pass `vector_index_read_timeout_ms`
+    in the last `INDEX_SKIP_SECONDS`."""
+    return _skipped(org, namespace) == vi.SKIP_COLD or not warm.is_warm(state.detail, reps)
 
 
 async def _leg(

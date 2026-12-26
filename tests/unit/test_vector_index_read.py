@@ -18,7 +18,8 @@ or the reason; a fallback counted against a provider; a distance that differs be
 the two tables; an index that lost rows since its build counted them served as a whole
 page; a rescoring bound checked for fewer candidates than the read asks for, or raised
 by removals that were not read; a fleet read for every org; and a graph read before
-every replica has loaded it, or a slow graph read named anything but `cold`.
+every replica has loaded it, a slow graph read named anything but `cold`, or a graph
+the request could not read when warm named `cold`.
 """
 
 from __future__ import annotations
@@ -1426,6 +1427,86 @@ async def test_a_withheld_source_or_a_failed_read_comes_before_cold(
     _hold(_state())
     _hits, report = await _search(_q(), _CH(scan=[_scanned("doc://a", 0.4)]))
     assert report.vector_index_skipped() == [("docs", vi.SKIP_FAILED)]
+
+
+@pytest.mark.parametrize("cause", ["unloaded", "timed_out"])
+@pytest.mark.parametrize(
+    ("over", "removed", "matches", "reason"),
+    [
+        ({"top_k": 126}, False, 1000, vi.SKIP_PAGE_SIZE),
+        ({}, True, 299, vi.SKIP_PERMISSION),
+        ({"tags": ["policy"]}, False, 299, vi.SKIP_FILTERED),
+        ({"tags": ["policy"]}, False, 1000, vi.SKIP_COLD),
+    ],
+    ids=["page_size", "permission", "filtered", "read_when_warm"],
+)
+async def test_a_cold_graph_keeps_any_other_reason_the_request_gives(
+    clock: ManualClock,
+    monkeypatch: pytest.MonkeyPatch,
+    replicas: list[Any],
+    cause: str,
+    over: dict[str, Any],
+    removed: bool,
+    matches: int,
+    reason: str,
+) -> None:
+    """A graph the request could not read were it loaded on every replica keeps the
+    reason it could not: a page past the candidate ceiling, or label removals or filters
+    that keep less than `vector_filter_postfilter_min_share` of its rows. `cold`, from
+    the replicas or from a read past its time limit, names only a scan the warm-up would
+    have spared, and only then reaches the ledger and the leg's tier."""
+    if cause == "unloaded":
+        replicas[0] = None
+    else:
+        _hold(_state(detail={"rows": 1000}))
+        slow = _CH(candidate_error=BackendTimeoutError("read past its deadline"))
+        slow.scan = [_scanned("doc://a", 0.4)]
+        await _search(_q(), slow)
+    if removed:
+
+        async def scoped(org: str, targets: Any) -> label_scope.LabelScope:
+            return label_scope.LabelScope(targets=("docs",), unheld={"docs": ("acme/private",)})
+
+        monkeypatch.setattr(label_scope, "scope", scoped)
+    _hold(_state(detail={"rows": 1000}))
+    ch = _CH(scan=[_scanned("doc://a", 0.4)], matches=matches)
+
+    work = request_work.RequestWork()
+    with request_work.bind(work):
+        _hits, report = await _search(_q(**over), ch)
+
+    assert "candidates" not in ch.kinds()
+    assert report.vector_index_skipped() == [("docs", reason)]
+    cold = reason == vi.SKIP_COLD
+    assert work.vector_fallback == ([vi.SKIP_COLD] if cold else [])
+    assert (report.tier() == "cold") == cold
+
+
+async def test_a_cold_graph_counts_towards_the_rescoring_bound(clock: ManualClock) -> None:
+    """The graphs' rescored rows are held against the bound as if every graph were
+    loaded: a cold graph whose rows, with a warm one's, pass it sends both to the scan
+    as `merging`, the plan its warm-up would leave. Under the bound the cold one alone
+    is `cold`, and the warm one is read through its graph."""
+    half = vi.RESCORING_BOUND_ROWS // 2
+    scan = [_scanned("doc://a", 0.4), _scanned("doc://n", 0.5, "notes")]
+    both = _q(namespaces=("docs", "notes"))
+
+    _hold(
+        _state("docs", detail={"estimate": half}),
+        _state("notes", detail={"estimate": half, vi.WARM: {}}),
+    )
+    _hits, report = await _search(both, _CH(scan=scan))
+    assert report.vector_index_skipped() == [("docs", "merging"), ("notes", "merging")]
+
+    under = half - 1
+    _hold(
+        _state("docs", detail={"estimate": under}),
+        _state("notes", detail={"estimate": under, vi.WARM: {}}),
+    )
+    ch = _CH(candidates=[_candidate("doc://a", 0.1)], scan=scan)
+    _hits, report = await _search(both, ch)
+    assert report.vector_index_skipped() == [("notes", vi.SKIP_COLD)]
+    assert report.ranked["docs"] == vi.HNSW and ch.of("candidates")[1]["idx"] == ["docs"]
 
 
 @pytest.mark.parametrize(
