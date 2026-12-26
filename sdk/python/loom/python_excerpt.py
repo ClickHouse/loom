@@ -92,7 +92,10 @@ def _parse(source: str) -> ast.Module:
     try:
         width = 0
         for count, token in enumerate(tokenize.generate_tokens(io.StringIO(source).readline), 1):
-            width = 0 if token.type == tokenize.NEWLINE else width + 1
+            if token.type == tokenize.NEWLINE:
+                width = 0
+            elif token.type not in (tokenize.COMMENT, tokenize.NL):
+                width += 1
             if width > 1024 or count > 65_536:
                 raise ValueError("Python source exceeds the token limit")
         return ast.parse(source)

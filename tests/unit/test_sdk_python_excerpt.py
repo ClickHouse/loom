@@ -194,6 +194,30 @@ def test_no_eligible_function_gives_no_source() -> None:
     assert python_edit_excerpt("Example", [("a.py", 2)], {"a.py": source}) == PythonExcerpt((), "")
 
 
+@pytest.mark.parametrize("prefix", ["\n", "# note\n"])
+def test_blank_and_comment_lines_do_not_widen_a_function(prefix: str) -> None:
+    source = prefix * 1025 + "def read():\n    return 1\n"
+    result = python_edit_excerpt("read", [("a.py", 1026)], {"a.py": source})
+    assert [line.number for line in result.lines] == [1026, 1027]
+
+
+def test_comments_and_nonterminating_newlines_count_toward_the_file_limit() -> None:
+    source = "#\n" * 33_000 + "def read():\n    return 1\n"
+    with pytest.raises(ValueError, match="token limit"):
+        python_edit_excerpt("read", [("a.py", 33_001)], {"a.py": source})
+
+
+def test_continuation_lines_share_a_single_expression_limit() -> None:
+    # Four tokens in the assignment and brackets, two per element.
+    def source(size: int) -> str:
+        return "items = [\n" + "    1,  # item\n" * size + "]\ndef read():\n    return items\n"
+
+    result = python_edit_excerpt("read", [("a.py", 1)], {"a.py": source(510)})
+    assert result.lines[-1].text == "    return items"
+    with pytest.raises(ValueError, match="token limit"):
+        python_edit_excerpt("read", [("a.py", 1)], {"a.py": source(511)})
+
+
 @pytest.mark.parametrize(
     "path",
     [
