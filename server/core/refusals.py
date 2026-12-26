@@ -94,6 +94,13 @@ REFUSALS: Final[tuple[Refusal, ...]] = (
         "group_not_registered", "grants_only", status=403, code="AUTH_INSUFFICIENT", next_step=""
     ),
     *_rows(
+        "audience_unsupported",
+        status=403,
+        code="AUTH_INSUFFICIENT",
+        next_step="Name an audience only on an op that keeps its answer to one, over MCP in "
+        "the tool call's `audience` argument, or name none.",
+    ),
+    *_rows(
         "audience_required",
         "audience_conflict",
         status=400,
@@ -194,6 +201,70 @@ REFUSALS: Final[tuple[Refusal, ...]] = (
         status=422,
         code="VALIDATION_FAILED",
         next_step="Grant `public` only on content cleared for readers outside the org.",
+    ),
+    *_rows(
+        "public_grant_admin",
+        status=403,
+        code="AUTH_INSUFFICIENT",
+        next_step="An admin of the collection who is also an org admin grants `public`.",
+    ),
+    *_rows(
+        "alias_taken",
+        status=409,
+        code="PRECONDITION_FAILED",
+        next_step="Remove the alias from the other person first.",
+    ),
+    *_rows(
+        "limit_reached",
+        status=422,
+        code="VALIDATION_FAILED",
+        next_step="Stay under the limit, or a platform admin raises the setting.",
+        carries=("setting",),
+    ),
+    *_rows(
+        "reads_as_person",
+        status=422,
+        code="VALIDATION_FAILED",
+        next_step="Read as a person only through their consented delegation; map a service "
+        "identity, shared identity or group.",
+        carries=("targets",),
+    ),
+    *_rows(
+        "personal_mailbox",
+        status=422,
+        code="VALIDATION_FAILED",
+        next_step="Read a shared, group, list or resource mailbox that no person holds or held.",
+        carries=("mailboxes",),
+    ),
+    *_rows(
+        "credential_too_wide",
+        status=422,
+        code="VALIDATION_FAILED",
+        next_step="Scope the credential to the named mailboxes, or a person admin "
+        "acknowledges one whose reach cannot be checked.",
+        carries=("mailboxes",),
+    ),
+    *_rows(
+        "mailbox_evidence_missing",
+        status=422,
+        code="VALIDATION_FAILED",
+        next_step="Map the mailbox's type, or a person admin attests its purpose.",
+        carries=("mailboxes",),
+    ),
+    *_rows(
+        "cadence_unmeetable",
+        status=422,
+        code="VALIDATION_FAILED",
+        next_step="Set the cadence or bound to at least `smallest_s` seconds.",
+        carries=("smallest_s",),
+    ),
+    *_rows(
+        "bound_above_cap",
+        status=422,
+        code="BAD_CONFIG",
+        next_step="Send a bound of at most `limit` seconds, or a platform admin raises the "
+        "setting.",
+        carries=("setting", "limit"),
     ),
     *_rows(
         "run_label_unavailable",

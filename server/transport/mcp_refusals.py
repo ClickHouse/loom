@@ -19,6 +19,8 @@ import json
 from collections.abc import Callable
 from typing import Any
 
+from server.core.refusals import next_step_for
+
 
 def refusal_body(e: BaseException) -> dict[str, Any] | None:
     """The structured refusal for a handler's 4xx, or None when `e` is not
@@ -80,8 +82,6 @@ def step_of(body: dict[str, Any]) -> str | dict[str, Any] | None:
     """The next step a refusal names: the body's `next_step`, else its reason's row
     (`server.core.refusals`), else the sentence or the tool call a rendered `next` or
     `instead` names; None when it names none, so a caller adds a retry hint of its own."""
-    from server.core.refusals import next_step_for
-
     nxt = body.get("next_step") or next_step_for(body) or body.get("next") or body.get("instead")
     if isinstance(nxt, str) and nxt:
         return nxt
@@ -99,16 +99,21 @@ def refusal_text(body: dict[str, Any]) -> str:
     )
     line = f"{head}: {body.get('message') or ''}".strip()
     nxt = step_of(body)
-    if isinstance(nxt, dict):
-        line += f" Next: call {nxt['tool']} with {json.dumps(nxt.get('arguments') or {})}"
-    elif nxt and nxt not in line:
-        line += f" Next: {nxt}"
+    if isinstance(nxt, dict) or (nxt and nxt not in line):
+        line += _next_clause(nxt)
     return line
 
 
-def _with_line(block: dict[str, Any], line: str) -> dict[str, Any]:
+def _next_clause(nxt: str | dict[str, Any]) -> str:
+    """The text `refusal_text` ends with for the step `nxt` (`step_of`)."""
+    if isinstance(nxt, dict):
+        return f" Next: call {nxt['tool']} with {json.dumps(nxt.get('arguments') or {})}"
+    return f" Next: {nxt}"
+
+
+def _rewritten(block: dict[str, Any], rewrite: Callable[[str], str]) -> dict[str, Any]:
     if block.get("type") == "text" and isinstance(block.get("text"), str):
-        return {**block, "text": block["text"] + line}
+        return {**block, "text": rewrite(block["text"])}
     return block
 
 
@@ -118,48 +123,59 @@ def classify_tool_errors(resp: dict[str, Any]) -> dict[str, Any]:
     A fault carries its code (`INTERNAL_ERROR` for one Loom does not name)."""
     from server.core.errors import classified
 
-    return _on_refusal(resp, classified, _class_line)
+    return _on_refusal(resp, classified, _class_text)
 
 
-def _class_line(body: dict[str, Any]) -> str:
+def _class_text(text: str, _before: dict[str, Any], body: dict[str, Any]) -> str:
     # The text says it too, for a host that shows the model only the text.
     said = "do not retry unchanged"
     if body["retryable"]:
         wait = body.get("retry_after_s")
         said = "retry later" if wait is None else f"retry after {wait} s"
-    return f"\n({body['category']}: {said})"
+    return f"{text}\n({body['category']}: {said})"
 
 
 def with_error_detail(
     resp: dict[str, Any], annotate: Callable[[dict[str, Any], int], dict[str, Any]]
 ) -> dict[str, Any]:
     """`resp` with the op's own fields (`Operation.error_detail`) on its coded refusal
-    body, and its `next_step` as a line of each text block, or on its JSON-RPC error
-    `data`, as HTTP's `detail` carries them."""
-    return _on_refusal(resp, annotate, _step_line)
+    body, and its `next_step` as a line of each text block in place of the step the text
+    named (`_step_text`), or on its JSON-RPC error `data`, as HTTP's `detail` carries
+    them."""
+    return _on_refusal(resp, annotate, _step_text)
 
 
-def _step_line(body: dict[str, Any]) -> str:
-    step = body.get("next_step")
-    return f"\n{step}" if isinstance(step, str) and step else ""
+def _step_text(text: str, before: dict[str, Any], after: dict[str, Any]) -> str:
+    """`text` with the op's own step (`after`'s `next_step`) on a line of its own, less the
+    step `refusal_text` named from the body `before` the op's fields: the text names one
+    step, the one HTTP's body carries."""
+    step = after.get("next_step")
+    if not isinstance(step, str) or not step:
+        return text
+    if (named := step_of(before)) is not None:
+        text = text.replace(_next_clause(named), "", 1)
+    return f"{text}\n{step}"
 
 
 def _on_refusal(
     resp: dict[str, Any],
     change: Callable[[dict[str, Any], int], dict[str, Any]],
-    line: Callable[[dict[str, Any]], str],
+    rewrite: Callable[[str, dict[str, Any], dict[str, Any]], str],
 ) -> dict[str, Any]:
-    """`resp` with `change(body, status)` in place of its coded refusal body, and `line`
-    of the changed body added to each text block; or `change(data, status)` in place of
-    its coded JSON-RPC error `data`. Anything else is returned unchanged."""
+    """`resp` with `change(body, status)` in place of its coded refusal body, and each text
+    block rewritten from the body and the changed body (`rewrite(text, body, changed)`);
+    or `change(data, status)` in place of its coded JSON-RPC error `data`. Anything else
+    is returned unchanged."""
     result = resp.get("result")
     if isinstance(result, dict) and result.get("isError"):
         body = result.get("structuredContent")
         if not isinstance(body, dict) or not body.get("code"):
             return resp
         changed = change(body, _status_of(body, 0))
-        said = line(changed)
-        content = [_with_line(c, said) for c in result.get("content") or []]
+        content = [
+            _rewritten(c, lambda text: rewrite(text, body, changed))
+            for c in result.get("content") or []
+        ]
         return {**resp, "result": {**result, "structuredContent": changed, "content": content}}
     error = resp.get("error")
     data = error.get("data") if isinstance(error, dict) else None
