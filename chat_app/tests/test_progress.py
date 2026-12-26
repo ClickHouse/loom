@@ -141,7 +141,7 @@ async def test_the_signals_come_before_loom_answers_and_clear_after_it(
     kind, thread_key = SURFACES[surface]
     conversation = "dm-1" if kind == "direct" else "channel-1"
     if kind != "direct":
-        platform.conversations[conversation] = ConversationInfo(kind, external=False)
+        in_channel(platform, kind)
     # A private conversation's answer is read for everyone in it, in its thread.
     runner = make_runner(audience={"private": "everyone"})
     asked = {"conversation": conversation, "thread_key": thread_key}
