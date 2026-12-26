@@ -26,6 +26,7 @@ RECIPE_OF = {
     "assemblyai-identified.json": "assemblyai",
     "whisperx.json": "whisper",
     "ami-es2002b-whisper.json": "whisper",
+    "meet.json": "meet",
 }
 VTT = (
     "zoom.vtt",
