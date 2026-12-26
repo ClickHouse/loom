@@ -3245,6 +3245,19 @@ def error_class(code: str, status: int) -> tuple[ErrorCategory, bool]:
     return "input", False
 
 
+def coded_statuses() -> dict[str, int]:
+    """Every `LoomServerError` code and its HTTP status, for a failure recorded by its
+    code alone. Walked on each call, not cached: a subclass imported later must not read
+    as a code no class declares."""
+    out: dict[str, int] = {}
+    stack: list[type[LoomServerError]] = [LoomServerError]
+    while stack:
+        cls = stack.pop()
+        out[cls.code] = int(cls.status_code)
+        stack.extend(cls.__subclasses__())
+    return out
+
+
 def classified(detail: dict[str, Any], status: int) -> dict[str, Any]:
     """`detail` with the `category` and `retryable` every coded error body carries,
     unless the error set them itself, and the `next_step` of its reason's row
