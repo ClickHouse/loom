@@ -39,6 +39,9 @@ learnings_review = Operation(
     required_role=Role.ADMIN,
     audit=True,
     audit_subject=learnings_review_audit_subject,
+    # Promoting a proposed live operation runs its live source's golden check (up to 60 s)
+    # and the spec writes around it before the review's own claim.
+    client_timeout_s=120,
 )
 
 

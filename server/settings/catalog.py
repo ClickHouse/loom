@@ -4638,6 +4638,14 @@ class LiveSettings(BaseModel):
     # Distinct values of one admin-selected column that join its table's schema card. A
     # column with more is left out of the index. Zero turns the value index off.
     live_value_index_max_values: Annotated[int, LIVE] = Field(default=1000, ge=0, le=100_000)
+    # Proven-query runs of one statement shape on a live source, within
+    # live_promotion_window_days, before Loom proposes the shape as a named operation for
+    # a namespace admin to approve.
+    live_promotion_min_runs: Annotated[int, LIVE] = Field(default=10, ge=1, le=1_000_000)
+    # Distinct people among those runs before the shape is proposed.
+    live_promotion_min_principals: Annotated[int, LIVE] = Field(default=3, ge=1, le=100_000)
+    # Days of proven queries the live_promotion worker counts.
+    live_promotion_window_days: Annotated[int, LIVE] = Field(default=14, ge=1, le=365)
     # The operator's settings profile a live ClickHouse registration's user must have
     # enabled, else its checklist refuses it. Empty = none.
     ch_profile_live: OperatorProfile = ""
@@ -11534,8 +11542,11 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # 365 ms after 10,000 counter updates and decisions with autovacuum off.
     "learnings.quality": {"org_wide": 400},
     # "rewrite": a curator draft's rewrite, which holds one `memory.set` of the reviewer's
-    # text: that op's 250 ms on the review's 150 ms. Not measured.
-    "learnings.review": {"rewrite": 400},
+    # text: that op's 250 ms on the review's 150 ms. "live_operation": a proposed live
+    # operation's promote, which holds `live.source.set_spec` and `live.source.approve`, its
+    # golden check included: those ops' 1,000 ms and 65,000 ms on the review's 150 ms. Not
+    # measured.
+    "learnings.review": {"live_operation": 66150, "rewrite": 400},
     # "code_links": a served row names an indexed repository, so the code links of the rows
     # were read last, within 250 ms (`code_state.WITHIN_S`). Priced as that wait on top of
     # the op's largest shape it can follow: "audited" here, the base budget for memory.list,

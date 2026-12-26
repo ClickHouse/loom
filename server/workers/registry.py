@@ -1373,6 +1373,8 @@ _WORKERS: tuple[_Worker, ...] = (
         # due, and a re-check starts only with RECHECK_NEEDS_S left of the pass.
         60,
     ),
+    # Always on: a shape below the live_promotion_* thresholds is never proposed.
+    _Worker("live_promotion", "server.live.workers.promotion", None, 3600),
 )
 
 
@@ -1920,6 +1922,7 @@ ORG_PICKS: dict[str, OrgPicks] = {
         ("server.live.workers.checks.run_pass", "server.live.store.specs.probes_due"),
         ("server.live.workers.checks.run_pass", "server.live.workers.checks._probe_registration"),
     ),
+    "live_promotion": _picks("server.live.workers.promotion.run_pass"),
 }
 
 # The publication lanes (server/memory/app/pg_lanes.py) follow the same rule: their claim
