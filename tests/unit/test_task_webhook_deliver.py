@@ -18,6 +18,7 @@ import httpx
 import pytest
 
 from server.core import webhooks
+from server.tasks.app import per_item
 from server.tasks.store.rows import EventPage
 from server.tasks.workers import webhook_deliver as wd
 from tests.unit._hosts import resolves
@@ -46,6 +47,8 @@ class FakeRepo:
         self.events: list[dict[str, Any]] = []
         self.writes: list[dict[str, Any]] = []
         self.reads: list[int] = []
+        # The item set of each task whose row's line is labelled, by task id.
+        self.task_lines: dict[str, int] = {}
 
     next_version = staticmethod(lambda: 1_700_000_000_000_000_000)
 
@@ -71,11 +74,15 @@ class FakeRepo:
             return EventPage(kept, kept[-1]["seq"])
         return EventPage(kept, rows[-1]["seq"] if rows else since_seq)
 
+    async def task_line_sets(self, org: str, pairs: Any) -> dict[str, int]:
+        return {tid: self.task_lines[tid] for _, tid in pairs if tid in self.task_lines}
+
 
 @pytest.fixture
 def fake(monkeypatch: pytest.MonkeyPatch) -> FakeRepo:
     fr = FakeRepo()
     monkeypatch.setattr(wd, "repo", fr)
+    monkeypatch.setattr(per_item, "repo", fr)
     monkeypatch.setattr(webhooks, "vet_host", _public)
     wd._warned_missing_secret.clear()
     fr.inboxes.append(
@@ -305,6 +312,30 @@ async def test_a_labelled_event_reaches_no_receiver_and_the_cursor_moves_past_it
     cursor = fake.cursors[("acme", "private-bot")]
     assert cursor["last_seq"] == 104 and cursor["last_status"] == 204
     assert fake.reads == [0, 103]
+
+
+@pytest.mark.asyncio
+async def test_no_event_of_a_task_whose_line_is_labelled_reaches_a_receiver(
+    fake: FakeRepo,
+) -> None:
+    """A claim or a status move carries no line, but its task's row does: the event would
+    show a receiver checked against no list the id and status of a task its reads answer
+    as missing."""
+    labelled_task = _event(101)["task_id"]
+    fake.task_lines[labelled_task] = 7
+    fake.events[:] = [_event(101, "claimed"), _event(102, "claimed")]
+    bodies: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return httpx.Response(204)
+
+    env = {"LOOM_WEBHOOK_SECRET_ACME__PRIVATEBOT": SECRET}
+    async with _client(handler) as client:
+        result = await wd.deliver_once(transport=client, now=NOW, env=env)
+    assert result.delivered == 1
+    assert [n["task_id"] for n in bodies[0]["events"]] == [_event(102)["task_id"]]
+    assert fake.cursors[("acme", "private-bot")]["last_seq"] == 102
 
 
 @pytest.mark.asyncio

@@ -634,6 +634,7 @@
 1736b452a029	SELECT named.name AS name, toString(link.evidence_id) AS evidence_id, link.char_start AS char_start, link.char_end AS char_end FROM ( SELECT namespace, memory_key, memory_id, evidence_id, min(created_
 173beb07efec	SELECT memory_key, argMax(identity, (served, kept, newest)) AS holder FROM ( SELECT memory_key, (agent, user_id, session_id) AS identity, max(version) AS newest, argMax(tombstoned_at IS NULL AND statu
 174bdced032f	SELECT ts, event_type, org, namespace, actor, subject, request_id, row_hash FROM loom.audit_log WHERE org = {org:String} AND namespace = {ns:String} AND JSONExtractString(subject, ?) IN {reasons:Array
+174c23b70687	SELECT toString(task_id) AS tid, item_set_id FROM loom.tasks FINAL PREWHERE org = {org:String} AND (inbox, task_id) IN {pairs:Array(Tuple(String, UUID))} WHERE item_set_id != ? AND kept_person = ?
 174d4e6f7ab0	SELECT source_uri, count() AS n FROM loom.knowledge_held_items WHERE org = {org:String} AND namespace = {ns:String} AND (cityHash64(namespace, source_uri) IN {f_d0:Array(UInt64)}) GROUP BY source_uri
 1752d0250a66	SELECT memory_id, memory_key, memory_type, confidence, version, created_at, expires_at, on_expire, tombstoned_at, valid_at, pinned, pinned_by, status, evidence_count, recall_count, last_recalled_at, t
 1755badf875f	SELECT pr_number, title, author, files, merged_at, arraySum( arrayMap( (tok, idf) -> idf * countSubstrings(concat(?, lexemes, ?), concat(?, tok, ?)), {tokens:Array(String)}, {idfs:Array(Float32)} ) )

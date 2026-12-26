@@ -7,8 +7,8 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import datetime
-from typing import Any
+from datetime import UTC, datetime
+from typing import Any, cast
 
 import pytest
 from fastapi import HTTPException
@@ -22,8 +22,9 @@ from server.core.errors import (
     PerItemLabelOverLimitError,
     PreconditionFailedError,
 )
-from server.core.label_scope import KEPT_PRIVATE_TEXT, LINE_PER_ITEM_MIGRATION
+from server.core.label_scope import KEPT_PRIVATE_TEXT, LINE_PER_ITEM_MIGRATION, ItemRef
 from server.knowledge.app import item_check
+from server.memory.api.models_labels import WITHHELD_MESSAGES
 from server.memory.app import labels
 from server.memory.app.labels import NO_LINE, Line
 from server.settings import settings
@@ -99,16 +100,66 @@ async def test_no_line_carries_an_item_before_every_build_serves_lines(
     assert world.stored_sets == []
 
 
+def _set_id(*ns: int) -> int:
+    """The id the item set of items `ns` is stored under at its first generation."""
+    return label_scope.item_set_id([_item(n) for n in ns])
+
+
+S5 = _set_id(5)
+# A page of a second access mirror, and the set of item 4 and that page, which an erasure
+# of item 4's mirror cuts short (`CUT` is the set the page alone is stored under).
+WIKI = ItemRef("acl-" + "cd" * 12, "https://wiki.example.com/page")
+TWO_MIRRORS = label_scope.item_set_id([_item(4), WIKI])
+CUT = label_scope.item_set_id([WIKI])
+
+
 def _stored_sets(monkeypatch: pytest.MonkeyPatch, sets: dict[int, tuple[Any, ...]]) -> None:
+    """The item sets the store holds: each id with its items, sorted, as a read loads
+    them; an id it does not hold, with none."""
+
     async def item_sets(org: str, ids: Any) -> dict[int, tuple[Any, ...]]:
-        return {i: sets.get(i, ()) for i in ids}
+        return {i: tuple(sorted(sets.get(i, ()))) for i in ids if i}
 
     monkeypatch.setattr(labels.namespace_labels, "item_sets", item_sets)
 
 
-async def test_a_write_that_read_no_item_keeps_the_stored_line(world: World) -> None:
-    stored = Line(7, "x@example.com")
-    assert await _line(stored=stored) == stored
+@pytest.mark.parametrize(
+    ("holder", "reason", "message", "kept_in"),
+    [
+        ("", "derived_from_mirror", WITHHELD_MESSAGES[("labelled", "derived_from_mirror")], None),
+        (P1, "derived_from_mirror", WITHHELD_MESSAGES[("kept", "derived_from_mirror")], P1),
+        (
+            "ses:sid-1",
+            "per_item_label_too_wide",
+            WITHHELD_MESSAGES[("withheld", "per_item_label_too_wide")],
+            "-",
+        ),
+        ("x@example.com", "derived_from_mirror", labels.LINE_HELD_MESSAGE, None),
+    ],
+    ids=["labelled", "kept_for_the_writer", "withheld_for_the_writer", "kept_for_another"],
+)
+async def test_a_write_that_read_no_item_keeps_the_stored_line_and_says_so(
+    world: World, holder: str, reason: str, message: str, kept_in: str | None
+) -> None:
+    """Its text is stored under the line it joined, so the answer describes that line, and
+    names no other holder."""
+    stored = Line(S5, holder)
+    got = await _line(stored=stored)
+    assert (got.item_set_id, got.kept_person, got.label) == (S5, holder, None)
+    answer = per_item.line_answer(got)
+    held = answer["withheld"]
+    assert answer["applied"] is None and answer["withheld_from_readers"] is None
+    assert held is not None and (held.reason, held.message) == (reason, message)
+    assert (held.kept_in and (held.kept_in.namespace, held.kept_in.user_id)) == (
+        kept_in and ("team", kept_in)
+    )
+    assert world.stored_sets == []
+    # With no line there is nothing to describe.
+    assert per_item.line_answer(await _line()) == {
+        "applied": None,
+        "withheld": None,
+        "withheld_from_readers": None,
+    }
 
 
 async def test_a_line_joins_the_stored_line_and_stays_kept(
@@ -116,10 +167,10 @@ async def test_a_line_joins_the_stored_line_and_stays_kept(
 ) -> None:
     # The write alone would be labelled; joined to the person's kept line it is kept, and
     # its answer says so.
-    _stored_sets(monkeypatch, {7: (_item(5),)})
+    _stored_sets(monkeypatch, {S5: (_item(5),)})
     person_read(1)
     assert (await _line(dry_run=True)).kept_person == ""
-    got = await _line(stored=Line(7, P1))
+    got = await _line(stored=Line(S5, P1))
     assert got.kept_person == P1
     assert got.item_set_id == label_scope.item_set_id([_item(1), _item(5)])
     answer = labels.per_item_fields(got.label)
@@ -135,9 +186,9 @@ async def test_a_labelled_join_past_the_labelled_width_is_kept_for_its_person(
     world: World, person_read: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(settings, "write_label_max_items", 1)
-    _stored_sets(monkeypatch, {7: (_item(5),)})
+    _stored_sets(monkeypatch, {S5: (_item(5),)})
     person_read(1)
-    got = await _line(stored=Line(7, ""))
+    got = await _line(stored=Line(S5, ""))
     assert got.kept_person == P1
     held = labels.per_item_fields(got.label)["withheld"]
     assert held is not None and held.reason == "per_item_label_too_wide"
@@ -148,9 +199,9 @@ async def test_a_bots_labelled_join_past_the_labelled_width_is_withheld(
     world: World, bot_read: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(settings, "write_label_max_items", 1)
-    _stored_sets(monkeypatch, {7: (_item(5),)})
+    _stored_sets(monkeypatch, {S5: (_item(5),)})
     bot_read(1)
-    got = await _line(BOT, op="task.progress", stored=Line(7, ""))
+    got = await _line(BOT, op="task.progress", stored=Line(S5, ""))
     assert label_scope.is_writer_entry(label_scope.kept_entry(got.kept_person))
     held = labels.per_item_fields(got.label)["withheld"]
     assert held is not None and held.reason == "per_item_label_too_wide"
@@ -160,19 +211,19 @@ async def test_a_join_past_the_most_one_line_carries_is_refused(
     world: World, person_read: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(settings, "kept_label_max_items", 1)
-    _stored_sets(monkeypatch, {7: (_item(5),)})
+    _stored_sets(monkeypatch, {S5: (_item(5),)})
     person_read(1)
     with pytest.raises(PerItemLabelOverLimitError):
-        await _line(stored=Line(7, P1))
+        await _line(stored=Line(S5, P1))
     assert world.stored_sets == []
 
 
 async def test_a_labelled_line_joining_a_labelled_one_carries_both_sets(
     world: World, person_read: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _stored_sets(monkeypatch, {7: (_item(5),)})
+    _stored_sets(monkeypatch, {S5: (_item(5),)})
     person_read(1)
-    got = await _line(stored=Line(7, ""))
+    got = await _line(stored=Line(S5, ""))
     assert (got.item_set_id, got.kept_person) == (
         label_scope.item_set_id([_item(1), _item(5)]),
         "",
@@ -185,7 +236,7 @@ async def test_a_join_is_settled_again_over_both_item_sets(
     """The write alone is labelled, since every reader may open its item; the stored line's
     item leaves a reader out, so the joined line is kept for the person, as a memory write
     over both items would be."""
-    _stored_sets(monkeypatch, {7: (_item(5),)})
+    _stored_sets(monkeypatch, {S5: (_item(5),)})
 
     async def check_for_readers(org: str, items: Any, people: Any, **kw: Any) -> frozenset[str]:
         return frozenset(people) - ({"p2@example.com"} if _item(5) in items else set())
@@ -193,7 +244,7 @@ async def test_a_join_is_settled_again_over_both_item_sets(
     monkeypatch.setattr(item_check, "check_for_readers", check_for_readers)
     person_read(1)
     assert (await _line(dry_run=True)).kept_person == ""
-    got = await _line(stored=Line(7, ""))
+    got = await _line(stored=Line(S5, ""))
     assert got.kept_person == P1
     assert got.item_set_id == label_scope.item_set_id([_item(1), _item(5)])
     held = labels.per_item_fields(got.label)["withheld"]
@@ -204,10 +255,10 @@ async def test_a_holder_that_asks_for_labelled_has_its_kept_line_labelled(
     world: World, person_read: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """As a person's labelled revision of its own kept row is."""
-    _stored_sets(monkeypatch, {7: (_item(5),)})
+    _stored_sets(monkeypatch, {S5: (_item(5),)})
     person_read(1)
-    assert (await _line(stored=Line(7, P1))).kept_person == P1
-    got = await _line(stored=Line(7, P1), requested="labelled")
+    assert (await _line(stored=Line(S5, P1))).kept_person == P1
+    got = await _line(stored=Line(S5, P1), requested="labelled")
     assert (got.item_set_id, got.kept_person) == (
         label_scope.item_set_id([_item(1), _item(5)]),
         "",
@@ -219,12 +270,12 @@ async def test_a_line_kept_for_another_holder_is_not_joined(
     world: World, person_read: Any, monkeypatch: pytest.MonkeyPatch, kept: bool
 ) -> None:
     # Whether the write itself is kept or labelled: its writer cannot read the stored text.
-    _stored_sets(monkeypatch, {7: (_item(5),)})
+    _stored_sets(monkeypatch, {S5: (_item(5),)})
     person_read(1)
     if kept:
         world.admitted = frozenset({P1})
     with pytest.raises(PreconditionFailedError) as refused:
-        await _line(stored=Line(7, "other@example.com"))
+        await _line(stored=Line(S5, "other@example.com"))
     assert refused.value.extra["reason"] == "kept_for_another"
     assert refused.value.message == labels.LINE_KEPT_FOR_ANOTHER_TEXT
     assert world.stored_sets == []
@@ -233,32 +284,85 @@ async def test_a_line_kept_for_another_holder_is_not_joined(
 async def test_a_join_a_write_cannot_replace_answers_the_writes_own_refusal(
     world: World, person_read: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _stored_sets(monkeypatch, {7: (_item(5),)})
+    _stored_sets(monkeypatch, {S5: (_item(5),)})
     person_read(1)
     text = transitions.OUTCOME_KEPT_FOR_ANOTHER_TEXT
     with pytest.raises(PreconditionFailedError) as refused:
         await labels.line_label(
-            _ctx(PERSON, "task.wont_do"), stored=Line(7, "other@example.com"), kept_for_another=text
+            _ctx(PERSON, "task.wont_do"),
+            stored=Line(S5, "other@example.com"),
+            kept_for_another=text,
         )
     assert (refused.value.extra["reason"], refused.value.message) == ("kept_for_another", text)
 
 
 @pytest.mark.parametrize(
     "items",
-    [(), (label_scope.RETIRED_ITEM, _item(5))],
-    ids=["erased", "purged"],
+    [(), (WIKI,), (label_scope.RETIRED_ITEM, _item(4), WIKI)],
+    ids=["erased", "one_mirror_erased", "purged"],
 )
 async def test_a_stored_line_whose_items_are_gone_is_not_joined(
     world: World, person_read: Any, monkeypatch: pytest.MonkeyPatch, items: tuple[Any, ...]
 ) -> None:
-    # A set no row holds, or one a whole purge retired: no set holds both lines' items.
-    _stored_sets(monkeypatch, {7: items})
+    """A line over items of two mirrors: an erasure of both mirrors, or of one, or a whole
+    purge of a document took an item, and no set holds both lines' items."""
+    _stored_sets(monkeypatch, {TWO_MIRRORS: items})
     person_read(1)
     with pytest.raises(PreconditionFailedError) as refused:
-        await _line(stored=Line(7, ""))
+        await _line(stored=Line(TWO_MIRRORS, ""))
     assert refused.value.extra["reason"] == "items_gone"
     assert refused.value.message == labels.LINE_ITEMS_GONE_TEXT
     assert world.stored_sets == []
+
+
+async def test_a_labelled_line_its_writer_is_not_admitted_to_is_not_joined(
+    world: World, person_read: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A join kept for the writer would serve it text an item's list refuses it."""
+    _stored_sets(monkeypatch, {S5: (_item(5),)})
+    person_read(1)
+
+    async def items_admitted(org: str, items: Any) -> frozenset[Any]:
+        return frozenset(items) - {_item(5)}
+
+    monkeypatch.setattr(labels.namespace_labels, "items_admitted", items_admitted)
+    with pytest.raises(PreconditionFailedError) as refused:
+        await _line(op="run.progress", stored=Line(S5, ""))
+    assert refused.value.extra["reason"] == "kept_for_another"
+    assert world.stored_sets == []
+
+
+async def test_a_set_is_whole_when_its_items_give_its_id_at_a_generation_past_a_purge(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A set stored again after a whole purge retired its first id is whole under its
+    next generation's id; one that lost an item to an erasure of a mirror, or holds the
+    retired marker, is not. A set whose items give its id at once reads nothing more."""
+    items = (_item(4), WIKI)
+    second = label_scope.item_set_id(items, 1)
+    cut = label_scope.item_set_id([_item(6), WIKI])  # item 6's mirror erased
+    asked: list[list[int]] = []
+
+    async def item_sets(org: str, ids: Any) -> dict[int, tuple[Any, ...]]:
+        wanted = sorted(ids)
+        asked.append(wanted)
+        held = {
+            TWO_MIRRORS: (label_scope.RETIRED_ITEM, *items),
+            second: items,
+            S5: (_item(5),),
+            cut: (WIKI,),
+            CUT: (WIKI,),
+        }
+        return {i: tuple(sorted(held.get(i, ()))) for i in wanted}
+
+    monkeypatch.setattr(labels.namespace_labels, "item_sets", item_sets)
+    assert await labels.whole_item_sets(ORG, [S5]) == {S5: (_item(5),)}
+    assert asked == [[S5]]
+    got = await labels.whole_item_sets(ORG, [second, S5, cut, TWO_MIRRORS])
+    assert got == {second: tuple(sorted(items)), S5: (_item(5),)}
+    # One read for the sets, then one round for those whose items give another id: the
+    # retired first generation of `second`, and the set the page alone is stored under.
+    assert asked[1:] == [sorted([second, S5, cut, TWO_MIRRORS]), sorted([TWO_MIRRORS, CUT])]
 
 
 async def test_a_stored_line_whose_items_cannot_be_read_is_not_joined(
@@ -270,7 +374,7 @@ async def test_a_stored_line_whose_items_cannot_be_read_is_not_joined(
     monkeypatch.setattr(labels.namespace_labels, "item_sets", item_sets)
     person_read(1)
     with pytest.raises(DerivationPendingError):
-        await _line(stored=Line(7, ""))
+        await _line(stored=Line(S5, ""))
     assert world.stored_sets == []
 
 
@@ -296,10 +400,21 @@ def test_a_kept_line_is_read_by_its_person_and_its_writer_identity_alone(
 # --- serving, listing and counting lines ----------------------------------------------------
 
 
+# The item sets the reads below check: item 1's, which the check admits; item 2's, which it
+# refuses; one no row holds, an erasure having emptied it; and item 1's beside a page of a
+# second mirror, whose erasure left it holding item 1 alone.
+ADMITTED, REFUSED, ERASED = _set_id(1), _set_id(2), 3
+SHORT = label_scope.item_set_id([_item(1), WIKI])
+
+
 @pytest.fixture
 def checked(monkeypatch: pytest.MonkeyPatch) -> dict[int, tuple[Any, ...]]:
-    """Item sets 1 (admitted), 2 (refused) and 3 (retired: no item)."""
-    sets: dict[int, tuple[Any, ...]] = {1: (_item(1),), 2: (_item(2),), 3: ()}
+    """The item sets `ADMITTED`, `REFUSED`, `ERASED` and `SHORT` as the store holds them."""
+    sets: dict[int, tuple[Any, ...]] = {
+        ADMITTED: (_item(1),),
+        REFUSED: (_item(2),),
+        SHORT: (_item(1),),
+    }
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     _stored_sets(monkeypatch, sets)
 
@@ -315,12 +430,72 @@ def _row(set_id: int = 0, kept: str = "", **more: Any) -> dict[str, Any]:
 
 
 async def test_a_labelled_line_is_served_only_when_every_item_admits(checked: Any) -> None:
-    rows_in = [_row(), _row(1), _row(2), _row(3), _row(2, "x@example.com")]
-    assert await per_item.refused_sets(ORG, rows_in) == {2, 3}
-    assert await per_item.served(ORG, rows_in) == [_row(), _row(1), _row(2, "x@example.com")]
-    assert await per_item.left_out(ORG, _row(2))
-    assert not await per_item.left_out(ORG, _row(2, "x@example.com"))
-    assert await per_item.unlabelled(rows_in) == [_row(), _row(2, "x@example.com")]
+    """A set that lost an item is refused, even when the check admits every item left:
+    the line's text drew on the item that is gone."""
+    rows_in = [
+        _row(),
+        _row(ADMITTED),
+        _row(REFUSED),
+        _row(ERASED),
+        _row(SHORT),
+        _row(REFUSED, "x@example.com"),
+    ]
+    assert await per_item.refused_sets(ORG, rows_in) == {REFUSED, ERASED, SHORT}
+    assert await per_item.served(ORG, rows_in) == [
+        _row(),
+        _row(ADMITTED),
+        _row(REFUSED, "x@example.com"),
+    ]
+    assert await per_item.left_out(ORG, _row(SHORT))
+    assert not await per_item.left_out(ORG, _row(ADMITTED))
+    assert not await per_item.left_out(ORG, _row(REFUSED, "x@example.com"))
+
+
+def _event(task: int, set_id: int = 0, kept: str = "", **more: Any) -> dict[str, Any]:
+    return _row(set_id, kept, inbox="ops", task_id=f"00000000-0000-0000-0000-{task:012d}", **more)
+
+
+@pytest.fixture
+def task_lines(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
+    """The labelled line of each task row, by task id, as `repo.task_line_sets` reads it."""
+    lines: dict[str, int] = {}
+
+    async def task_line_sets(org: str, pairs: Any) -> dict[str, int]:
+        return {tid: lines[tid] for _, tid in pairs if tid in lines}
+
+    monkeypatch.setattr(repo, "task_line_sets", task_line_sets)
+    return lines
+
+
+async def test_a_cursor_read_drops_every_event_of_a_task_its_check_refuses(
+    checked: Any, task_lines: dict[str, int]
+) -> None:
+    """A claim or a status move carries no line, but its task's row does: a reader whose
+    check refuses the row's line is not served the event, as its reads answer the task as
+    missing. A webhook receiver, which no check runs for, gets no event of a task whose
+    line is labelled, nor any labelled event."""
+    task_lines[_event(2)["task_id"]] = REFUSED
+    task_lines[_event(3)["task_id"]] = SHORT
+    task_lines[_event(4)["task_id"]] = ADMITTED
+    events = [
+        _event(1),
+        _event(1, SHORT),
+        _event(1, REFUSED, "x@example.com"),
+        _event(2, event="claimed"),
+        _event(3, event="claimed"),
+        _event(4, event="claimed"),
+        _event(4, ADMITTED),
+    ]
+    assert await per_item.events_served(ORG, events) == [
+        _event(1),
+        _event(1, REFUSED, "x@example.com"),
+        _event(4, event="claimed"),
+        _event(4, ADMITTED),
+    ]
+    assert await per_item.unlabelled(ORG, events) == [
+        _event(1),
+        _event(1, REFUSED, "x@example.com"),
+    ]
 
 
 async def test_an_unreadable_set_refuses_its_lines(
@@ -330,19 +505,19 @@ async def test_an_unreadable_set_refuses_its_lines(
         raise RuntimeError("store down")
 
     monkeypatch.setattr(per_item.namespace_labels, "item_sets", failing)
-    assert await per_item.refused_sets(ORG, [_row(1)]) == {1}
+    assert await per_item.refused_sets(ORG, [_row(ADMITTED)]) == {ADMITTED}
 
 
 async def test_a_list_is_read_again_without_its_refused_lines(checked: Any) -> None:
     reads: list[LeftOut] = []
-    pages = {(): [_row(1), _row(2)], (2,): [_row(1), _row(0)]}
+    pages = {(): [_row(ADMITTED), _row(REFUSED)], (REFUSED,): [_row(ADMITTED), _row(0)]}
 
     async def read(left: LeftOut) -> list[dict[str, Any]]:
         reads.append(left)
         return pages[left.sets]
 
-    assert await per_item.listed(ORG, read) == [_row(1), _row(0)]
-    assert reads == [LeftOut(), LeftOut((2,))]
+    assert await per_item.listed(ORG, read) == [_row(ADMITTED), _row(0)]
+    assert reads == [LeftOut(), LeftOut((REFUSED,))]
 
 
 async def test_a_list_that_keeps_refusing_leaves_out_every_labelled_line(checked: Any) -> None:
@@ -350,7 +525,7 @@ async def test_a_list_that_keeps_refusing_leaves_out_every_labelled_line(checked
 
     async def read(left: LeftOut) -> list[dict[str, Any]]:
         reads.append(left)
-        return [] if left.every else [_row(2)]
+        return [] if left.every else [_row(REFUSED)]
 
     assert await per_item.listed(ORG, read) == []
     assert reads[-1] == LeftOut(every=True) and len(reads) == per_item.LIST_ROUNDS + 1
@@ -384,9 +559,9 @@ async def test_a_count_leaves_out_the_refused_labelled_lines(
         labelled_reads.append(org)
         reading.set()
         return [
-            _count("done", 2, set_id=1),
-            _count("done", 3, set_id=2),
-            _count("failed", 1, set_id=2),
+            _count("done", 2, set_id=ADMITTED),
+            _count("done", 3, set_id=REFUSED),
+            _count("failed", 1, set_id=REFUSED),
         ]
 
     monkeypatch.setattr(repo, "inbox_counts", inbox_counts)
@@ -407,7 +582,7 @@ async def test_past_the_bound_every_labelled_line_of_a_group_is_left_out(
     async def labelled_counts(org: str, *, per_set: bool = True, **kw: Any) -> list[Any]:
         asked.append(per_set)
         if per_set:
-            return [_count("done", 1, set_id=1), _count("done", 1, set_id=2)]
+            return [_count("done", 1, set_id=ADMITTED), _count("done", 1, set_id=REFUSED)]
         return [_count("done", 2)]
 
     async def inbox_counts(org: str, **kw: Any) -> list[dict[str, Any]]:
@@ -422,13 +597,13 @@ async def test_past_the_bound_every_labelled_line_of_a_group_is_left_out(
 async def test_a_postgres_pull_claims_only_the_sets_its_check_admits(
     checked: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    sets = [1, 2, 3]
+    sets = [ADMITTED, REFUSED, ERASED]
 
     async def todo_line_sets(org: str, inbox: str) -> list[int]:
         return sets
 
     monkeypatch.setattr(per_item.pg_tasks, "todo_line_sets", todo_line_sets)
-    assert await per_item.pull_admitted(ORG, "ops") == (1,)
+    assert await per_item.pull_admitted(ORG, "ops") == (ADMITTED,)
     # Past the bound no labelled line is claimed.
     monkeypatch.setattr(per_item, "TASK_COUNT_SETS_MAX", 2)
     assert await per_item.pull_admitted(ORG, "ops") == ()
@@ -496,7 +671,7 @@ async def test_a_create_retry_answers_a_refused_labelled_line_with_its_text_blan
     """The poster's own task whose labelled line its check refuses: its state, with no
     reason or outcome, and no placeholder that says an author kept them."""
     task_id = await _posted(
-        fake, monkeypatch, reason="drawn from page 2", outcome='{"pr": 7}', item_set_id=2
+        fake, monkeypatch, reason="drawn from page 2", outcome='{"pr": 7}', item_set_id=REFUSED
     )
     got = await transitions._prior_task(fake.tasks[task_id], backfill=False)
     assert (got.task.reason, got.task.outcome) == ("", {})
@@ -563,6 +738,34 @@ async def test_the_labelled_counts_read_each_groups_labelled_lines_on_clickhouse
         [(5, 2), (6, 1)] if per_set else [(0, 3)]
     )
     assert {(r["inbox"], r["status"], r["for_me"]) for r in got} == {("ops", "todo", 1)}
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse not installed")
+async def test_the_task_lines_of_a_cursor_page_are_read_by_key_on_clickhouse() -> None:
+    """Run on clickhouse-local over the tasks DDL: the item set of each task asked whose
+    newest version's line is labelled, by its canonical id; a kept line, a line with no
+    items, a task of another inbox and a task not asked answer none."""
+    ids = [f"00000000-0000-4000-8000-{n:012d}" for n in range(6)]
+    lines = [("ops", 5, "", 1), ("ops", 6, ANA, 1), ("ops", 0, "", 1), ("dev", 7, "", 1)]
+    rows = [(inbox, ids[n], s, k, v) for n, (inbox, s, k, v) in enumerate(lines)]
+    rows += [("ops", ids[4], 8, "", 1), ("ops", ids[4], 0, "", 2), ("ops", ids[5], 9, "", 1)]
+    setup = [
+        clickhouse_local.ddl("tasks"),
+        "INSERT INTO loom.tasks (org, inbox, namespace, task_id, kind, status, title,"
+        " from_agent, version, item_set_id, kept_person) VALUES "
+        + ", ".join(
+            f"('o', '{inbox}', 'ns', '{tid}', 'k', 'todo', 't', 'a', {v}, {s}, '{k}')"
+            for inbox, tid, s, k, v in rows
+        ),
+    ]
+
+    class _Local:
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> Any:
+            return clickhouse_local.run(setup, sql, params)
+
+    asked = [("ops", tid.upper()) for tid in ids[:5]] + [("ops", ids[0]), ("ops", "not-a-uuid")]
+    got = await repo.task_line_sets("o", asked, ch=_Local())
+    assert got == {ids[0]: 5}
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse not installed")
@@ -930,10 +1133,10 @@ async def test_a_brief_fills_a_runs_summary_under_the_line_of_its_reads(
         return _ctx(PERSON, op)
 
     monkeypatch.setattr(labels.WriteContext, "current", classmethod(current))
-    stored = Line(4, P1)
-    _stored_sets(monkeypatch, {4: (_item(2),)})
+    stored = Line(_set_id(2), P1)
+    _stored_sets(monkeypatch, {stored.item_set_id: (_item(2),)})
     ch = run_writers._store(
-        monkeypatch, run_ledger._run_row(item_set_id=4, kept_person=P1, version=7)
+        monkeypatch, run_ledger._run_row(item_set_id=stored.item_set_id, kept_person=P1, version=7)
     )
     person_read(1)
     world.admitted = frozenset({P1})
@@ -989,14 +1192,83 @@ async def test_a_reflection_after_a_per_item_read_is_stored_with_its_label(
         assert (body._label.resolved.outcome, body.user_id) == ("labelled", "-")
 
 
+@pytest.mark.parametrize(
+    ("writer", "person_writes", "own", "cited"),
+    [
+        (BOT, False, True, True),
+        (BOT, False, False, False),
+        (PERSON, True, True, True),
+        (PERSON, False, True, False),
+    ],
+    ids=["bot", "bot_on_another_familys_run", "person_labelled", "person_unlabelled"],
+)
+async def test_a_reflection_cites_the_run_it_reflects_on(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    writer: Any,
+    person_writes: bool,
+    own: bool,
+    cited: bool,
+) -> None:
+    """A bot's write that declares nothing is refused when neither its run nor its token
+    recorded a read, so the lesson cites the run it reflects on, and a bot's run that read
+    nothing declares no Loom source. A person's lesson cites it only into a namespace that
+    labels people's writes from their runs; elsewhere no run labels a person's write, and
+    a run of another family is not cited: the request's own reads label the lesson, as a
+    memory.set's do, which refuses the bot's."""
+    from server.memory.app import run_feedback, run_reads
+    from server.memory.app import write as write_mod
+    from server.memory.domain.run_reads import BeginRow
+
+    def current(cls: Any, org: str, target: str, op: str, **kw: Any) -> labels.WriteContext:
+        return _ctx(writer, op, **kw)
+
+    family = cast(Any, run_reads.principal(writer)).family if own else "bot:another"
+
+    async def family_of_run(org: str, run_id: str, **_: Any) -> BeginRow | None:
+        return BeginRow(family, datetime.now(UTC).replace(tzinfo=None))
+
+    async def label_person_writes(org: str, namespace: str) -> bool:
+        assert namespace == "team"
+        return person_writes
+
+    stored: list[Any] = []
+
+    async def handle_memory_set(body: Any, *, labelled: bool = False) -> None:
+        body._label = await write_mod._write_label(body, write_mod.MEMORY_SET)
+        stored.append(body)
+
+    world.person_writes = person_writes
+    monkeypatch.setattr(labels.WriteContext, "current", classmethod(current))
+    monkeypatch.setattr(run_feedback, "current_auth", lambda: writer)
+    monkeypatch.setattr(run_feedback.namespace_labels, "label_person_writes", label_person_writes)
+    monkeypatch.setattr(run_reads, "family_of_run", family_of_run)
+    monkeypatch.setattr(write_mod, "handle_memory_set", handle_memory_set)
+    close = _close(reflection=RunReflection(what_worked=["retrying the flaky step"]))
+    got = await run._write_reflection(_run(), close)
+    if writer is BOT and not cited:
+        assert got == "" and stored == []
+        return
+    assert got == "reflection:r1"
+    (body,) = stored
+    assert body.derived_from_run == ("r1" if cited else "")
+    if writer is BOT:
+        assert body._label.declaration == "external"
+
+
 async def test_a_runs_texts_read_as_its_line_allows(checked: Any) -> None:
     kept = _run(final_response="the answer", kept_person="other@example.com")
-    refused_row = _run(final_response="the answer", item_set_id=2, kept_person="")
-    admitted = _run(final_response="the answer", item_set_id=1, kept_person="")
-    hidden, refused, shown = await per_item.runs_as_read(ORG, [kept, refused_row, admitted])
+    refused_row = _run(final_response="the answer", item_set_id=REFUSED, kept_person="")
+    short_row = _run(final_response="the answer", item_set_id=SHORT, kept_person="")
+    admitted = _run(final_response="the answer", item_set_id=ADMITTED, kept_person="")
+    hidden, refused, short, shown = await per_item.runs_as_read(
+        ORG, [kept, refused_row, short_row, admitted]
+    )
     assert hidden["final_response"] == KEPT_PRIVATE_TEXT
     assert json.loads(hidden["summary"])["done"] == KEPT_PRIVATE_TEXT
     assert (refused["final_response"], refused["summary"]) == ("", "")
+    # A set that lost an item to an erasure of its mirror reads as one the check refuses.
+    assert (short["final_response"], short["summary"]) == ("", "")
     assert shown == admitted
     # A text with nothing in it stays empty.
     (empty,) = await per_item.runs_as_read(ORG, [{**kept, "final_response": ""}])
@@ -1012,7 +1284,7 @@ async def test_an_intents_declared_summary_reads_as_its_line_allows(checked: Any
             "run_id": "b",
             "seen_last": seen,
             "o_summary": "plan B",
-            "o_item_set_id": 2,
+            "o_item_set_id": REFUSED,
             "o_kept_person": "",
         },
         {

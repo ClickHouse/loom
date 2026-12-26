@@ -724,7 +724,7 @@ async def test_updates_read_on_past_pages_their_caller_is_not_served(
     async def wait(key: str, seconds: float) -> float:
         raise AssertionError("an event is ready: the poll never waits")
 
-    monkeypatch.setattr(per_item, "served", last_only)
+    monkeypatch.setattr(per_item, "events_served", last_only)
     monkeypatch.setattr(task_wakeups, "wait", wait)
     first = (object(), namespace_labels.ItemMemo())
     bound = namespace_labels.items_memo.set(first)

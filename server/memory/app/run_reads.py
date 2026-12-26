@@ -1434,14 +1434,22 @@ DERIVATION_UNKNOWN_TEXT: Final = (
 )
 
 
+async def citable_begin(org: str, run_id: str) -> BeginRow | None:
+    """The run's begin row while a write may cite the run (`cited`): None for a run with
+    none, and for one begun past `run_reads_retention_days`, whose reads are gone. Raises
+    `RunReadsUnavailable`."""
+    b = await family_of_run(org, run_id)
+    oldest = naive_utc_now() - timedelta(days=int(settings.run_reads_retention_days))
+    return b if b is not None and to_naive_utc(b.began_at) >= oldest else None
+
+
 async def cited(org: str, run_id: str, p: Principal, *, marked: bool = False) -> RunReads:
     """The record of the run a write cites (`derived_from_run`), with the runs it continues
     and its begin row; with `marked`, its markers too (`marked_reads`), for a write that a
     run's lost reads refuse. Raises `DerivationUnknownError`, in one text for every case
     (`DERIVATION_UNKNOWN_TEXT`); `RunReadsUnavailable` when the record cannot be read."""
-    b = await family_of_run(org, run_id)
-    oldest = naive_utc_now() - timedelta(days=int(settings.run_reads_retention_days))
-    if b is None or to_naive_utc(b.began_at) < oldest:
+    b = await citable_begin(org, run_id)
+    if b is None:
         raise DerivationUnknownError(DERIVATION_UNKNOWN_TEXT)
     own = b.family == p.family
     if not own and not await companion_of(org, b.family, p.family):

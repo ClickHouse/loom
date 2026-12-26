@@ -2098,20 +2098,28 @@ run intent's line its declared `summary`, which overlaps serve to other runs' ca
 run's checks and commits carry no line: a check's command and one-line result are what a
 tool ran and printed, which the coding plugins read from the shell call, and a commit's
 subject is the one the run's repository holds for its own readers; both are masked as the
-run's other texts are, and text a client sends there is not held to this rule. A write
-that drew on no item keeps the stored line. A joined line carries both item sets and is
-settled again over them as a memory write that revises a row carrying the stored line's
-items is (`labels.with_revised_items`), for the writer's person: a kept side stays kept
-for its holder unless the holder asks for `labelled`, and the holder must be the writer
-(409 `PRECONDITION_FAILED`, `reason: "kept_for_another"`, otherwise: a write never joins
-text it cannot read; on `task.wont_do`, which keeps the outcome, only the author who kept
-it, or a writer that read no restricted item, can write the reason); a join past
-`write_label_max_items` is kept for its writer or withheld, and a join whose items leave
-out a reader of the namespace is kept for the writer's person, though each line alone
-would be labelled; the answer says how the joined line was stored. A stored set that no
-row holds, or that holds the retired row, lost its items to an erasure or a whole purge,
-and no set holds them beside the write's: the write is refused 409
-`reason: "items_gone"`, and a stored set that cannot be read refuses it 503. A question's rows carry no line: a write that would store one on a
+run's other texts are, and text a client sends there is not held to this rule.
+
+A write that drew on no item keeps the stored line, and its answer says how the line
+stores the text: `withheld` with the labelled message for a labelled line, with `kept_in`
+for a line kept for the writer, and with a message that names no holder for a line kept
+for another identity, which alone reads the text the write joined. A joined line carries
+both item sets and is settled again over them as a memory write that revises a row
+carrying the stored line's items is (`labels.with_revised_items`), for the writer's
+person: a kept side stays kept for its holder unless the holder asks for `labelled`, and a
+write never joins text its writer does not read (409 `PRECONDITION_FAILED`,
+`reason: "kept_for_another"`): a line kept for another holder, or a labelled line with an
+item whose list does not admit the writer, which a join kept for the writer would let it
+read. On `task.wont_do`, which keeps the outcome, only the author who kept it, or a writer
+that read no restricted item, can write the reason. A join past `write_label_max_items` is
+kept for its writer or withheld, and a join whose items leave out a reader of the
+namespace is kept for the writer's person, though each line alone would be labelled; the
+answer says how the joined line was stored. A line keeps no count of its items, so a set
+is whole while its items still give its id at the generation it was stored under
+(`labels.whole_item_sets`): a set that an erasure of a mirror emptied or cut short, or
+that holds the retired row a whole purge adds, lost items, and no set holds them beside
+the write's, so the write is refused 409 `reason: "items_gone"`; a stored set that cannot
+be read refuses it 503. A question's rows carry no line: a write that would store one on a
 question is refused 422, and a reassign posts its replacement with no line.
 
 The other task texts are stored with no line of their own: the title and brief of
@@ -2122,9 +2130,12 @@ take no `per_item_outcome`, and their events carry no line; a reason one of them
 a row that has a line is read under the row's line.
 
 A `run.complete` that sends a reflection stores it as a memory row, labelled as a
-`memory.set` over the same reads is, with the close's `per_item_outcome`: a lesson drawn
-from restricted items is kept or labelled, and one whose label is refused is not written,
-while the close stands.
+`memory.set` over the same reads is, with the close's `per_item_outcome`. It cites the run
+it reflects on (`derived_from_run`) when the run's record is the writer's own and the
+run's reads label the writer's writes: a bot's, or a person's into a namespace that labels
+people's writes (`label_person_writes`). A lesson drawn from restricted items is then kept
+or labelled, and a bot's run that read nothing declares no Loom source rather than refuse
+the lesson. A lesson whose label is refused is not written, while the close stands.
 
 The brief a `session.brief_save` stores carries no line and no label: the op is not one
 that stores content (`stores_content`), so it settles no outcome for the brief row and
@@ -2139,10 +2150,10 @@ the brief: the summary fill does not cover the brief.
   each text field that holds text (`label_scope.KEPT_PRIVATE_TEXT`), and the row is
   counted.
 - labelled: a request whose check refuses an item of the line
-  (`namespace_labels.items_admitted`, over the item sets `namespace_labels.item_sets`
+  (`namespace_labels.items_admitted`, over the whole item sets `labels.whole_item_sets`
   reads) is not served the task or event and does not count it; a run's texts read as ''
-  on `run.get`, `run.list`, `run.active`, a linked run and an overlap. A set whose items
-  cannot be read refuses.
+  on `run.get`, `run.list`, `run.active`, a linked run and an overlap. A set that lost an
+  item, and one whose items cannot be read, refuses.
 
 The reads take the rule in `server/tasks/app/per_item.py`, which passes the store the
 sets to leave out (`rows.per_item_candidates`): a list or a pull reads its candidates with
@@ -2158,19 +2169,23 @@ statement of at most `TASK_COUNT_SETS_MAX` + 1 (group, item set) pairs; past the
 second statement, which reads every group as the count does, subtracts every labelled line
 of each group.
 `task.updates`, `task.watch` and `task.history` drop the events whose labelled line the
-reader's check refuses, and a webhook notice, whose receiver is checked against no list,
-drops every labelled event. The cursors of `task.updates`, `task.watch` and the webhook
-delivery move past the events they dropped (`rows.EventPage`), so a long poll or a
-delivery pass never reads them again, and a `task.watch` stream sends an `id` frame with
-no data past them, so a reconnect's `Last-Event-ID` resumes there. One cursor read takes
-at most `repo.EVENT_PAGES_MAX` (5) pages past such events: a long poll or a stream whose
-read moved past only such events reads on at once rather than wait for a wake, and the
-next delivery pass goes on from where the last stopped. Each read of a long poll
-(`task.updates`, `task.pull`) or a stream checks the items' lists anew
+reader's check refuses. The cursor reads of `task.updates` and `task.watch` span many
+tasks, so they also drop every event of a task whose row's labelled line the check
+refuses, a task the reads answer as missing, whatever line the event carries: a page's
+labelled task lines are read by the tasks' keys (`repo.task_line_sets`). A webhook
+notice, whose receiver is checked against no list, drops every labelled event and every
+event of a task whose line is labelled. The cursors of `task.updates`, `task.watch` and
+the webhook delivery move past the events they dropped (`rows.EventPage`), so a long
+poll or a delivery pass never reads them again, and a `task.watch` stream sends an `id`
+frame with no data past them, so a reconnect's `Last-Event-ID` resumes there. One cursor
+read takes at most `repo.EVENT_PAGES_MAX` (5) pages past such events: a long poll or a
+stream whose read moved past only such events reads on at once rather than wait for a
+wake, and the next delivery pass goes on from where the last stopped. Each read of a
+long poll (`task.updates`, `task.pull`) or a stream checks the items' lists anew
 (`namespace_labels.renew_items_memo`), so a reader taken off a list is not served the
-line's events on what an earlier read of the request found. A
-create retry answers the poster its own task whose labelled line its check refuses with
-its reason and outcome blank. The session judge reads no final response whose run
+line's events on what an earlier read of the request found. A create retry answers the
+poster its own task whose labelled line its check refuses with its reason and outcome
+blank. The session judge reads no final response whose run
 carries a line with items. Each statement that reads `loom.tasks` or `loom.task_events`
 takes the filter or has an exemption with its reason
 (`tests/unit/test_task_per_item_reads.py`).

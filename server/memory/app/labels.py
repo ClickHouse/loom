@@ -919,13 +919,19 @@ def _writer_identity(ctx: WriteContext) -> str:
 # --- Task and run board lines ----------------------------------------------------------------
 
 LINE_KEPT_FOR_ANOTHER_TEXT: Final = (
-    "This text would join text kept for another author that this write leaves in place, so "
-    "nothing was stored. Replace every text field of the line in one write, or ask its "
-    "author to."
+    "This text would join text that this write leaves in place and you cannot read, so "
+    "nothing was stored. Replace every text field of the line in one write, or ask that "
+    "text's author to."
 )
 LINE_ITEMS_GONE_TEXT: Final = (
     "This text would join text this write leaves in place, which drew on restricted items "
     "since removed, so nothing was stored. Replace every text field of the line in one write."
+)
+# What the answer of a write that drew on no item says of the line kept for another
+# identity that its text joined: it names no holder.
+LINE_HELD_MESSAGE: Final = (
+    "Stored with text another author kept private, which this write left in place: only "
+    "that author reads the line."
 )
 
 
@@ -933,11 +939,14 @@ LINE_ITEMS_GONE_TEXT: Final = (
 class Line:
     """The per-item outcome a task or run board line is stored with: its item set (0 for
     none) and the one identity that reads its text ('' for every reader its items admit),
-    with the label the answer reports (None when the write drew on no item)."""
+    with the label the answer reports (None when the write drew on no item), or, for a
+    write that drew on none over a stored line, how the answer describes the line its text
+    joined (`left`)."""
 
     item_set_id: int = 0
     kept_person: str = ""
     label: LabelSet | None = None
+    left: Withheld | None = None
 
 
 NO_LINE: Final = Line()
@@ -953,14 +962,15 @@ async def line_label(
     """The line a task or run board text write stores: its own outcome (`resolve_outcome`
     over the item reads that attribute it), joined with `stored`, the line of the text the
     write leaves in place (`_joined`), and its item set stored first (`record_items`). A
-    write that drew on no item keeps `stored`. 503 `derivation_pending` when the reads
-    could not be read, `rollout_incomplete` for an attributed line before every live build
-    serves lines (`label_scope.LINE_PER_ITEM_MIGRATION`); 422 past
-    `kept_label_max_items`; 409 `kept_for_another` when `stored` is kept for another
-    holder and `items_gone` when its items are gone, each saying its keyword's message."""
+    write that drew on no item keeps `stored`, which its answer describes (`_left`). 503
+    `derivation_pending` when the reads could not be read, `rollout_incomplete` for an
+    attributed line before every live build serves lines
+    (`label_scope.LINE_PER_ITEM_MIGRATION`); 422 past `kept_label_max_items`; 409
+    `kept_for_another` when its writer does not read `stored`'s text and `items_gone`
+    when its items are gone, each saying its keyword's message."""
     own = await _own_line(ctx)
     if own.label is None:
-        return dataclasses.replace(stored, label=None)
+        return _left(ctx, stored)
     if stored.item_set_id:
         line = await _joined(ctx, own, stored, kept_for_another, items_gone)
     else:
@@ -976,27 +986,32 @@ async def _joined(
     """`own` joined with `stored`: one line over both item sets, settled as a memory write
     that revises a row carrying `stored`'s items is (`with_revised_items`), its answer
     saying how it was stored. A kept side stays kept for its holder unless the holder asks
-    for `labelled`, and the holder must be the writer: a write never joins text it cannot
-    read (409 `kept_for_another`, saying `kept_for_another`). 503 when the stored set's
-    items cannot be read; 409 `items_gone`, saying `items_gone`, when an erasure or a
-    whole purge took them, since no set holds both."""
+    for `labelled`, and the holder must be the writer. A write never joins text it cannot
+    read, kept for another holder or labelled with an item whose list does not admit its
+    writer, whom a kept join would let read it (409 `kept_for_another`, saying
+    `kept_for_another`). 503 when the stored set's items cannot be read; 409
+    `items_gone`, saying `items_gone`, when an erasure or a whole purge took one
+    (`whole_item_sets`), since no set holds both."""
     held = stored.kept_person
     writer = ctx.auth is not None and _held_by(ctx.auth, held)
     if held and ((own.kept_person and own.kept_person != held) or not writer):
         raise PreconditionFailedError(kept_for_another, reason="kept_for_another")
     try:
-        sets = await namespace_labels.item_sets(ctx.org, (stored.item_set_id,))
+        whole = await whole_item_sets(ctx.org, (stored.item_set_id,))
     except Exception as e:  # any failure: a line whose items are unknown is not joined
         raise DerivationPendingError(DERIVATION_PENDING_TEXT) from e
-    stored_items = sets.get(stored.item_set_id, ())
-    if not stored_items or label_scope.RETIRED_ITEM in stored_items:
-        # A set no row holds lost its items to an erasure; one holding the retired marker
-        # lost one to a whole purge, and no set stores the marker beside the write's items.
+    if (stored_items := whole.get(stored.item_set_id)) is None:
+        # No set stores the items that are left beside the write's.
         raise PreconditionFailedError(items_gone, reason="items_gone")
+    if not held and not (await namespace_labels.items_admitted(ctx.org, stored_items)).issuperset(
+        stored_items
+    ):
+        # Labelled text a list refuses its writer: a join kept for the writer would serve it.
+        raise PreconditionFailedError(kept_for_another, reason="kept_for_another")
     label = cast(LabelSet, own.label)
     known = cast(Resolved, label.resolved)
-    # The stored text was served to its writer, so the join is the writer's person's.
-    revising = RevisedRow(tuple(stored_items), bool(held), held, ctx.target)
+    # The stored text is one its writer reads, so the join is the writer's person's.
+    revising = RevisedRow(stored_items, bool(held), held, ctx.target)
     person = known.person or _write_person(ctx, rules.ItemEvidence(), revising)
     resolved = await _resolve(ctx, {*stored_items, *label.items}, person, ctx.requested, revising)
     if resolved.kept_in is not None:
@@ -1032,6 +1047,37 @@ async def _own_line(ctx: WriteContext) -> Line:
         await machines.require_fleet_cached(label_scope.LINE_PER_ITEM_MIGRATION)
     label = await _settled_label(ctx, LabelSet((), (), p.rule, p.kind), resolved)
     return Line(label.item_set_id, _line_holder(ctx, resolved), label)
+
+
+def _left(ctx: WriteContext, stored: Line) -> Line:
+    """`stored`, which a write that drew on no item keeps for the text it writes, with how
+    its answer describes it: stored for the readers its items admit; kept in the writer's
+    own scope, or withheld for its writer identity (a line keeps no reason: a kept one
+    answers the general one); or kept for another identity, which it does not name.
+    Nothing for no line, or with auth off."""
+    held = stored.kept_person
+    if not stored.item_set_id or ctx.auth is None:
+        return dataclasses.replace(stored, label=None, left=None)
+    if not held:
+        left = Withheld(
+            reason="derived_from_mirror",
+            message=WITHHELD_MESSAGES[("labelled", "derived_from_mirror")],
+        )
+    elif not _held_by(ctx.auth, held):
+        left = Withheld(reason="derived_from_mirror", message=LINE_HELD_MESSAGE)
+    elif run_reads.person_read_as(ctx.auth).lower() == held:
+        left = Withheld(
+            reason="derived_from_mirror",
+            message=WITHHELD_MESSAGES[("kept", "derived_from_mirror")],
+            kept_in=KeptIn(namespace=ctx.target, user_id=held),
+        )
+    else:
+        left = Withheld(
+            reason="per_item_label_too_wide",
+            message=WITHHELD_MESSAGES[("withheld", "per_item_label_too_wide")],
+            kept_in=KeptIn(namespace=ctx.target, user_id=ctx.user_id),
+        )
+    return dataclasses.replace(stored, label=None, left=left)
 
 
 def _line_holder(ctx: WriteContext, resolved: Resolved) -> str:
@@ -2036,6 +2082,38 @@ async def item_set_for(org: str, items: Collection[label_scope.ItemRef]) -> int:
     except Exception as e:  # any failure: a set of unknown id names no row, the caller retries
         raise DerivationPendingError(DERIVATION_PENDING_TEXT) from e
     return set_id
+
+
+async def whole_item_sets(org: str, ids: Iterable[int]) -> dict[int, tuple[ItemRef, ...]]:
+    """Those of `ids`, the item sets of task and run lines, that hold every item they were
+    stored with, each with its items, sorted. A line keeps no count of its items, as a
+    label set does (`namespace_labels.as_counted`), so a set is whole when its items give
+    its id at the first generation no whole purge had retired when it was stored
+    (`item_set_for`); a retired generation stays retired. A set holding no item or the
+    retired marker is left out, and so is one an erasure of a mirror cut short, whose
+    items give another id. A set whose items give its id at once costs no read; the rest
+    read the sets their items would be stored under, one round per generation, through
+    the request's item sets (`namespace_labels.item_sets`). Raises what a read raises."""
+    sets = await namespace_labels.item_sets(org, ids)
+    whole: dict[int, tuple[ItemRef, ...]] = {}
+    pending = {
+        i: items for i, items in sets.items() if items and label_scope.RETIRED_ITEM not in items
+    }
+    generation = 0
+    while pending:
+        at = {i: label_scope.item_set_id(items, generation) for i, items in pending.items()}
+        whole.update((i, pending.pop(i)) for i, stored_as in at.items() if stored_as == i)
+        if not pending:
+            break
+        # Another id at this generation: the set was stored past it only if it is retired.
+        earlier = await namespace_labels.item_sets(org, (at[i] for i in pending))
+        pending = {
+            i: items
+            for i, items in pending.items()
+            if label_scope.RETIRED_ITEM in earlier.get(at[i], ())
+        }
+        generation += 1
+    return whole
 
 
 async def record_item_set(org: str, items: Collection[label_scope.ItemRef]) -> int:

@@ -2189,10 +2189,10 @@ async def _question_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     bloom reads), the open questions of the runs `run.active` lists, a namespace's open
     questions for its caller and the counts of several namespaces (both by the question
     inboxes they own), a poll's read by the whole sort key, the tasks of listed runs that
-    wait on a person (by the whole key), `task.list` with `for_me` and with refused
-    labelled lines left out by set and every one, `task.counts` with `for_me` and the
-    labelled lines it subtracts per item set and per group, and the decision record
-    versions a served answer reads."""
+    wait on a person and the labelled lines of a cursor page's tasks (each by the whole
+    key), `task.list` with `for_me` and with refused labelled lines left out by set and
+    every one, `task.counts` with `for_me` and the labelled lines it subtracts per item
+    set and per group, and the decision record versions a served answer reads."""
     from server.memory.store import records
     from server.tasks.store import questions, repo
 
@@ -2205,6 +2205,7 @@ async def _question_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     task_id = "00000000-0000-4000-8000-000000000001"
     await repo.fetch_task(ORG, task_id, inbox=f"questions-{NS}", ch=ch)
     await repo.task_waits(ORG, [("work", task_id)], ch=ch)
+    await repo.task_line_sets(ORG, [("work", task_id)], ch=ch)
     for left in (NONE_LEFT_OUT, LeftOut((7, 9)), LeftOut(every=True)):
         await repo.list_tasks(ORG, inbox=f"questions-{NS}", for_me=me, ch=ch, left_out=left)
     await repo.inbox_counts(ORG, namespace=NS, me=me, ch=ch)

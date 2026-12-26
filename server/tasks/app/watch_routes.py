@@ -291,7 +291,7 @@ async def task_watch(
             from_subject=subject,
             warning_scope=warning_scope,
             limit=READ_LIMIT,
-            keep=functools.partial(per_item.served, org),
+            keep=functools.partial(per_item.events_served, org),
         )
 
     frames = event_stream(

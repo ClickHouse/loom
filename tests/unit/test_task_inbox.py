@@ -13,6 +13,7 @@ task.updates. Loom stores the trust mode the owner sets and never moves it.
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -336,6 +337,16 @@ class FakeRepo:
             {"inbox": i, "status": s, "blocked_on": b, "for_me": f, "item_set_id": k, "n": n}
             for (i, s, b, f, k), n in out.items()
         ]
+
+    async def task_line_sets(self, org, pairs):
+        return {
+            tid: int(r["item_set_id"])
+            for inbox, tid in pairs
+            if (r := self.tasks.get(tid)) is not None
+            and (r["org"], r["inbox"]) == (org, inbox)
+            and r.get("item_set_id")
+            and not r.get("kept_person")
+        }
 
     # events
     async def insert_event(self, row):
@@ -680,7 +691,9 @@ async def test_a_backfilled_created_event_with_nothing_after_it_reaches_cursor_r
     fake.events.clear()
     cursor = await fake.server_version()
     await _post(fake, idempotency_key="k1")
-    delivered, _ = await fake.events_since(ORG, since_seq=cursor, lag_s=0, keep=per_item.unlabelled)
+    delivered, _ = await fake.events_since(
+        ORG, since_seq=cursor, lag_s=0, keep=functools.partial(per_item.unlabelled, ORG)
+    )
     assert [(e["event"], e["task_id"]) for e in delivered] == [("created", a.task.task_id)]
 
 
