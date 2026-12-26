@@ -301,11 +301,13 @@ def test_a_public_answer_bot_cites_only_the_public_collection(
     monkeypatch.setattr(reach, "_namespaces", public_reads)
     searched: list[dict[str, Any]] = []
 
+    # Each read answers as one read for the public does: echoing it.
     async def request(_self: tools.Tools, name: str, args: dict[str, Any]) -> dict[str, Any]:
         if name != "loom_knowledge_search":
-            return {"results": []}
+            return {"results": [], "audience": "public"}
         searched.append(args)
-        return {"results": [{**hit, "namespace": PUBLIC_DOCS} for hit in (REFUNDS, SHIPPING)]}
+        hits = [{**hit, "namespace": PUBLIC_DOCS} for hit in (REFUNDS, SHIPPING)]
+        return {"results": hits, "audience": "public"}
 
     monkeypatch.setattr(tools.Tools, "_request", request)
     monkeypatch.setattr(models, "model_for", lambda *_: ScriptedModel([ANSWER]))

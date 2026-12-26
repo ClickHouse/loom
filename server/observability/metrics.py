@@ -209,6 +209,7 @@ _answer_record_failures: Any = None
 _answer_support: Any = None
 _answer_feedback: Any = None
 _assistant_charts_dropped: Any = None
+_assistant_sink_withheld: Any = None
 _agents_provisioned: Any = None
 _delegation: Any = None
 _security_events: Any = None
@@ -2036,6 +2037,7 @@ def _init_assistant_instruments(meter: Any) -> None:
     global _assistant_turn_key_unchecked, _assistant_duplicate_turns
     global _assistant_wrap_ups, _assistant_recoverable, _answer_record_failures
     global _answer_support, _answer_feedback, _assistant_charts_dropped
+    global _assistant_sink_withheld
     # Every error the assistant answers, on assistant.ask and on its chat route, before
     # its answer or inside its stream: a rise of one reason names what to fix (a bound,
     # a provider, a grant) without reading the ledger.
@@ -2133,6 +2135,19 @@ def _init_assistant_instruments(meter: Any) -> None:
             "Charts native assistant answers declared and left out, by reason (unknown_receipt,"
             " missing_column, non_numeric, too_many_points, too_many_series, too_many_charts"
             " or rows_cut)"
+        ),
+        unit="1",
+    )
+    # Items of tool results withheld from an answer that goes beyond its asker, by the
+    # item's label, and results not read for its audience: a rise of one names what the
+    # audience's reads keep serving.
+    _assistant_sink_withheld = meter.create_counter(
+        name="loom.assistant.sink_withheld",
+        description=(
+            "Items of native assistant tool results withheld from an answer for an audience,"
+            " by audience label (restricted, group and user for a label that names one,"
+            " other for one this build does not know); no_echo counts a content result not"
+            " read for the audience, once"
         ),
         unit="1",
     )
@@ -2308,6 +2323,20 @@ def record_assistant_chart_dropped(reason: str) -> None:
     try:
         _assistant_charts_dropped.add(1, attributes={"reason": reason})
     except Exception:  # noqa: BLE001 — a metric must not fail an answer
+        pass
+
+
+@public_only
+def record_assistant_sink_withheld(labels: Sequence[str]) -> None:
+    """One tick of `loom.assistant.sink_withheld` per entry of `labels`, by the entry: a
+    withheld item's bounded label (`sink.metric_label`), or `no_echo` for a whole result.
+    Never raises."""
+    if _assistant_sink_withheld is None:
+        return
+    try:
+        for label in set(labels):
+            _assistant_sink_withheld.add(labels.count(label), attributes={"label": label})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
 

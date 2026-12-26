@@ -33,8 +33,19 @@ from server.llm.billing import Usage
 from server.settings import settings
 from tests.unit.clock_fake import ManualClock, idle_time
 
-# What a tool call answers: its structured result, or the response the transport sends.
-ToolAnswer = Callable[[str, dict[str, Any]], "dict[str, Any] | Response"]
+
+@dataclass(frozen=True)
+class Labelled:
+    """A tool's structured `result` with the label the MCP transport sends beside it, its
+    `_meta.ifc` (`server.core.ifc.result_label`)."""
+
+    result: dict[str, Any]
+    ifc: dict[str, Any]
+
+
+# What a tool call answers: its structured result, labelled or not, or the response the
+# transport sends.
+ToolAnswer = Callable[[str, dict[str, Any]], "dict[str, Any] | Labelled | Response"]
 # The org and namespace every answer `run_answer` streams is asked in.
 ORG, NAMESPACE = "acme", "acme-handbook"
 # What a read the host makes for itself (`tools.Tools.read_op`) answers, by its op and
@@ -123,7 +134,10 @@ def _mcp(answer: ToolAnswer, reads: ReadAnswer | None = None) -> Starlette:
         got = answer(params["name"], params["arguments"])
         if isinstance(got, Response):
             return got
-        result = {"content": [], "structuredContent": got}
+        if isinstance(got, Labelled):
+            result = {"content": [], "structuredContent": got.result, "_meta": {"ifc": got.ifc}}
+        else:
+            result = {"content": [], "structuredContent": got}
         return JSONResponse({"jsonrpc": "2.0", "id": body["id"], "result": result})
 
     async def read(request: Request) -> Response:

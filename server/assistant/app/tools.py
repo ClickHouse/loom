@@ -3,17 +3,20 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import itertools
 import json
 import math
 import time
 from collections.abc import Coroutine, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
+from contextvars import ContextVar
 from dataclasses import KW_ONLY, dataclass, field
 from typing import Any, Final, Literal, NamedTuple
 
 import httpx
 
+from server.assistant.app import sink
 from server.assistant.app.charts import CHART_TOOL
 from server.assistant.domain import budgets, context, live_cites
 from server.assistant.domain.budgets import WRAPPED_UP_CODE, WRAPPED_UP_TEXT
@@ -34,6 +37,7 @@ from server.assistant.domain.repeat import (
     widen_key,
 )
 from server.assistant.domain.searched import page_handle
+from server.auth import reach
 from server.clients._http import new_client
 from server.core import request_work, shielded
 from server.core.errors import (
@@ -154,6 +158,39 @@ class Receipt:
     # call (`endpoint_posture.watch_quotes`).
     quoted: frozenset[tuple[str, str]] = frozenset()
     quoted_records: frozenset[endpoint_posture.RecordKind] = frozenset()
+    # How many items of the result its answer's audience may not read
+    # (`sink.withheld_items`): above zero, `result` is `withheld_result`'s and nothing the
+    # call answered reached the model.
+    withheld: int = 0
+
+
+def withheld_result(withheld: int) -> dict[str, Any]:
+    """What the model and the receipt read of a result withheld for the answer's audience:
+    how many of its items the audience may not read, and none of its content."""
+    return {"withheld_for_audience": withheld}
+
+
+@dataclass
+class _Label:
+    """The label (`_meta.ifc`) of the tool result a request answered inside `_labelled`;
+    None for a result that carries none."""
+
+    ifc: dict[str, Any] | None = None
+
+
+_LABEL: ContextVar[_Label | None] = ContextVar("loom_assistant_result_label", default=None)
+
+
+@contextlib.contextmanager
+def _labelled() -> Iterator[_Label]:
+    """The label of the tool result `Tools._request` answers inside the block, kept apart
+    from the structured result the model reads."""
+    held = _Label()
+    token = _LABEL.set(held)
+    try:
+        yield held
+    finally:
+        _LABEL.reset(token)
 
 
 # What became of a call: it answered (`ok`), was refused in a way the model can correct
@@ -246,18 +283,21 @@ class Tools:
         run_id: str,
         members: tuple[str, ...] = (),
         *,
-        narrowed: bool = False,
+        destination: reach.Audience = reach.SELF,
         repeat_results: bool = False,
         ends: float = math.inf,
         live: bool | None = None,
     ) -> None:
-        """`narrowed`: the answer's token is bound to a narrowed audience. `ends`: the
+        """`destination`: the audience the answer's token is bound to, spelled as the
+        token carries it, when it narrows what the asker reads; `reach.SELF` for an answer
+        to its asker alone. A result it may not read is withheld (`dispatch`). `ends`: the
         loop time the answer is cut at. `live`: the request's `live` option, which every
         `search.query` call carries when it is set."""
         self.org, self.namespace, self.token, self.run_id = org, namespace, token, run_id
         # The answer's set, the home namespace first: what its token reads.
         self.members = members or (namespace,)
-        self.narrowed = narrowed
+        self.destination = destination
+        self.narrowed = destination.kind != "self"
         # Whether a repeat carries the result it repeats: where the provider may clear old
         # tool results from its context, the model may no longer see it.
         self.repeat_results = repeat_results
@@ -274,7 +314,7 @@ class Tools:
             op.mcp_tool_name: op
             for op in ops
             if (sql or op.name != "insights.query")
-            and not (narrowed and _refused_under_audience(op))
+            and not (self.narrowed and _refused_under_audience(op))
         }
         self._tool_names = {op.name: op.mcp_tool_name for op in ops}
         # Every call in the order it ran, a turn's chart declarations after its op calls,
@@ -678,16 +718,17 @@ class Tools:
         live = record.op == LIVE_OP
 
         # The tool's cost and its waits on model providers are the answer's too.
-        async def requested() -> tuple[Reply, CostWatch, endpoint_posture.Quotes]:
+        async def requested() -> tuple[Reply, CostWatch, endpoint_posture.Quotes, _Label]:
             with (
                 watch_costs() as watch,
                 request_work.watch_provider_waits(),
                 endpoint_posture.watch_quotes() as quoted,
+                _labelled() as label,
             ):
                 reply = await self._request(p.tool, {**record.arguments, **p.timing})
-            return reply, watch, quoted
+            return reply, watch, quoted, label
 
-        reply, watch, quoted = await _isolated(requested())
+        reply, watch, quoted, label = await _isolated(requested())
         if watch.unknown:
             raise AssistantUpstreamError(
                 "an assistant tool used an unpriced model", reason="tool_failed"
@@ -716,10 +757,16 @@ class Tools:
                 self.seen[sent_key(record.op, record.arguments)] = Sent(record.call_id, p.search)
             p.ended = True
             return _refused(record, "recoverable", refusal)
-        result = self._live_answered(reply, record.arguments, p.search) if live else reply
-        self.handed.update(_next_calls(result))
-        if parked := _next_page(result):
-            self.pages[parked] = p.search
+        withheld = await self._withheld(p.tool, reply, label.ifc)
+        if withheld:
+            # Nothing of it reaches the model: no content, quote, page or call to read on.
+            result: dict[str, Any] = withheld_result(withheld)
+            quoted = endpoint_posture.Quotes()
+        else:
+            result = self._live_answered(reply, record.arguments, p.search) if live else reply
+            self.handed.update(_next_calls(result))
+            if parked := _next_page(result):
+                self.pages[parked] = p.search
         record.outcome, record.result = "ok", result
         record.receipt = Receipt(
             record.op,
@@ -730,9 +777,27 @@ class Tools:
             record.cost_usd,
             quoted=frozenset(quoted.scopes),
             quoted_records=frozenset(quoted.records),
+            withheld=withheld,
         )
         p.ended = True
         return record
+
+    async def _withheld(self, tool: str, reply: dict[str, Any], ifc: dict[str, Any] | None) -> int:
+        """How many items of `tool`'s structured `reply`, labelled `ifc`, the answer's
+        destination may not read (`sink.withheld_items`); 0 for an answer to its asker
+        alone, which checks nothing."""
+        if not self.narrowed:
+            return 0
+        op = self.operations[tool]
+        found = await sink.withheld_items(
+            self.org,
+            op.name,
+            ifc,
+            reply.get("audience"),
+            self.destination,
+            content_op=op.returns_content,
+        )
+        return found.withheld
 
     def commit(self, records: Sequence[CallRecord]) -> None:
         """Keep `records` and the receipts of those that answered, in call order, a wider
@@ -851,6 +916,9 @@ class Tools:
                 raise AssistantUpstreamError(
                     "a tool exceeded its response bound", reason="result_bound"
                 )
+            # The result's own label is no model text, and the bound above leaves it out.
+            if (held := _LABEL.get()) is not None:
+                held.ifc = _result_label(result)
             return structured
         except (ValueError, TypeError, KeyError, AttributeError) as e:
             raise AssistantUpstreamError(
@@ -947,6 +1015,14 @@ def _unmarked(defs: dict[str, Any]) -> dict[str, Any]:
         else body
         for name, body in defs.items()
     }
+
+
+def _result_label(result: Mapping[str, Any]) -> dict[str, Any] | None:
+    """A tool result's label, its `_meta.ifc`; None for a result that carries none, as
+    from a server that labels no result."""
+    meta = result.get("_meta")
+    ifc = meta.get("ifc") if isinstance(meta, dict) else None
+    return ifc if isinstance(ifc, dict) else None
 
 
 def _text_of(result: Mapping[str, Any]) -> str:

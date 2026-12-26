@@ -520,6 +520,17 @@ def _narrowed(answer_reach: reach.Reach | None) -> TypeGuard[reach.Reach]:
     return answer_reach is not None and answer_reach.narrowed
 
 
+def _destination(answer_reach: reach.Reach | None) -> reach.Audience:
+    """The audience the answer's tool calls read for when it narrows what the asker reads
+    (`_narrowed`), spelled as the answer's token carries it (`answer_token`), which is what
+    each content result read for it echoes; `reach.SELF` for an answer to the asker
+    alone."""
+    if not _narrowed(answer_reach):
+        return reach.SELF
+    audience = answer_reach.audience
+    return replace(audience, sent=reach.parse_audience(audience.wire()).sent)
+
+
 async def answer_token(
     auth: AuthInfo,
     org: str,
@@ -864,7 +875,7 @@ async def _stream(
         reader_digest=ticket.reader_digest,
         options=options,
         members=ticket.members,
-        narrowed=_narrowed(ticket.answer_reach),
+        destination=_destination(ticket.answer_reach),
     )
     step_events = _StepEvents(ticket, answer)
     try:
@@ -877,7 +888,11 @@ async def _stream(
             finally:
                 # However the loop ended: a failed answer's row says what it searched too.
                 answer.searched = searched(state.receipts)
-                answer.coverage = coverage_union(state.receipts, state.extra_legs)
+                answer.coverage = coverage_union(
+                    state.receipts,
+                    audience_withheld=sum(r.withheld for r in state.receipts),
+                    narrowed=_narrowed(ticket.answer_reach),
+                )
                 if (used := state.history_used) is not None:
                     answer.history_used = AssistantHistoryUsed(**asdict(used))
             answer.prompt_tokens, answer.completion_tokens = state.input_tokens, state.output_tokens

@@ -28,11 +28,15 @@ posts nothing until the answer is whole: its citations checked, its completion r
 its echo showing it was read for that audience within the answer set. The answer is
 composed and split into at most four messages (`renderer.compose`, `renderer.split`),
 which `Runner.post_parts` posts in order, each marked with its place in the set; an
-answer with nothing to show is never posted. Every other post goes through
-`Runner.post`. Both fence the lease before each post, so a replica whose lease another
-one took posts nothing more, and both post only entries of the message inventory. A
-resumed turn that finds only some of its answer's messages, or a refusal the platform
-would repeat after some of them posted, posts the lost-answer note in place of the rest.
+answer with nothing to show is never posted. Just before an answer goes to a
+conversation's thread, the conversation is read again past every cache, its members and
+membership check included: when it would no longer take, in the thread, an answer read
+for the answer's audience (`audience.covers`), or cannot be read, the answer goes to the
+asker alone instead. Every other post goes through `Runner.post`. Both fence the lease
+before each post, so a replica whose lease another one took posts nothing more, and both
+post only entries of the message inventory. A resumed turn that finds only some of its
+answer's messages, or a refusal the platform would repeat after some of them posted,
+posts the lost-answer note in place of the rest.
 """
 
 from __future__ import annotations
@@ -358,7 +362,7 @@ class Runner:
         return TurnContext(kind, _asker(decision), asked, res)
 
     async def _resolve(
-        self, turn: Turn, facts: ConversationFacts, state: ReadinessState
+        self, turn: Turn, facts: ConversationFacts, state: ReadinessState, *, fresh: bool = False
     ) -> tuple[Resolution, ConversationKind] | Refused:
         """The conversation's audience and where its answer goes (`audience.resolve`),
         with the conversation's kind as the membership check last read it; the refusal
@@ -366,20 +370,25 @@ class Runner:
         with no reader among them. Its members
         are read only when the rules need them (`audience.reads_members`); a mapped
         private conversation's membership check reads them first, afresh, and the read
-        for its guests finds them kept."""
+        for its guests finds them kept. `fresh`: the membership check, or the members
+        where no check read them, are read now, whatever is kept."""
         member = None
         if audience.reads_members(facts.kind, turn.conversation, self.cfg.audience):
             ref = ConversationRef(turn.workspace, turn.conversation)
             group = self.cfg.audience.map.get(turn.conversation)
             if group and facts.kind == "private":
-                member = await self.membership.check(ref, group, request_id=turn.request_id)
+                member = await self.membership.check(
+                    ref, group, request_id=turn.request_id, fresh=fresh
+                )
                 if member.reason == "platform_failed":
                     # Nothing of the members was kept, so a read of them would ask again.
                     return admission.LOOKUP_FAILED
                 if member.reason == "became_public":
                     facts = dataclasses.replace(facts, kind="public")
+            # A check reads the members afresh, unless it found the conversation public.
+            read = member is not None and member.reason != "became_public"
             try:
-                members = await self.directory.members(ref)
+                members = await self.directory.members(ref, fresh=fresh and not read)
             except PlatformError as e:
                 logs.warning("members_lookup_failed", turn_id=turn.turn_id, error=e.code)
                 return admission.LOOKUP_FAILED
@@ -541,18 +550,29 @@ class Runner:
                 left_out=used.left_out,
                 cut=used.cut,
             )
-        failed = ""
         if not audience.echo_ok(answer, res, self.cfg.loom):
-            failed = "audience_echo"
-        elif res.rule == "map" and not await self._members_hold(turn):
-            failed = "audience_changed"
-        if failed:
             vars = {"request_id": turn.request_id}
             await self._note(turn, "unavailable", vars, kind=ctx.kind, run_id=answer.run_id)
-            settled = await self.finish(turn, "failed", "error", failed, run_id=answer.run_id)
-            if settled and failed == "audience_echo":
+            if await self.finish(turn, "failed", "error", "audience_echo", run_id=answer.run_id):
                 metrics.AUDIENCE_MISMATCH.add(1)
             return
+        # A direct conversation is the asker's and the app's alone, whatever becomes of it.
+        moved = (
+            turn.delivery == "thread"
+            and res.rule != "direct"
+            and not await self._destination_holds(turn, answer)
+        )
+        if moved:
+            if ctx.asker.kind == "automation":
+                # A bot cannot be sent a direct message, and the conversation no longer
+                # takes the answer.
+                if await self.finish(
+                    turn, "failed", "skipped", "automation_restricted", run_id=answer.run_id
+                ):
+                    metrics.DESTINATION_CHANGED.add(1)
+                return
+            await self.record_delivery(turn, "asker")
+            turn = dataclasses.replace(turn, delivery="asker")
         parts, vars = await self._compose(turn, ctx, answer)
         if not parts:
             # Nothing to show, such as an answer of only markers Loom could not verify.
@@ -574,11 +594,14 @@ class Runner:
                 noted = withheld and await self._withheld_note(turn, target, kind=ctx.kind)
         except AnswerLost:
             return
-        if await self.finish(turn, "posted", answer.outcome or "ok", "", run_id=answer.run_id):
+        reason = "destination_changed" if moved else ""
+        if await self.finish(turn, "posted", answer.outcome or "ok", reason, run_id=answer.run_id):
             if res.fallback:
                 metrics.AUDIENCE_MAP_FALLBACK.add(1)
             if noted:
                 metrics.WITHHELD_NOTES.add(1)
+            if moved:
+                metrics.DESTINATION_CHANGED.add(1)
         # An answer got through: the next misconfiguration alerts the owner again.
         await alerts.release(self.store, "loom_misconfigured")
 
@@ -705,12 +728,22 @@ class Runner:
         if not recorded:
             raise LeaseLost(turn.turn_id)
 
-    async def _members_hold(self, turn: Turn) -> bool:
-        """Whether every member of the mapped conversation is still in its group, as the
-        membership check kept it, before the answer read under the group is posted."""
+    async def _destination_holds(self, turn: Turn, answer: AnswerResult) -> bool:
+        """Whether the question's conversation, read again past every cache just before
+        the answer is posted in it, still takes its answers in the thread under an audience
+        the answer's echoed audience covers (`audience.covers`): the conversation, its
+        members and a mapped one's membership check are read now. A lookup that fails, or
+        a conversation admission now refuses, does not hold."""
         ref = ConversationRef(turn.workspace, turn.conversation)
-        group = self.cfg.audience.map[turn.conversation]
-        return (await self.membership.check(ref, group, request_id=turn.request_id)).ok
+        info = await admission.lookup(self.adapter, ref, cache=self.conversations, fresh=True)
+        facts = admission.admit(info)
+        if isinstance(facts, Refused):
+            return False
+        resolved = await self._resolve(turn, facts, self.readiness(), fresh=True)
+        if isinstance(resolved, Refused):
+            return False
+        now, _ = resolved
+        return now.delivery == "thread" and audience.covers(answer.audience or None, now.audience)
 
     async def _note(
         self,

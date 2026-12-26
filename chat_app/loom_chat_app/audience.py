@@ -188,6 +188,16 @@ def echo_ok(answer: AnswerResult, res: Resolution, loom: LoomConfig) -> bool:
     return set(read) <= {loom.namespace, *loom.namespaces}
 
 
+def covers(answer_audience: str | None, post_audience: str | None) -> bool:
+    """Whether an answer read for `answer_audience` may be posted where `post_audience`
+    reads (None for either: the asker alone). An answer read for `public` may go
+    anywhere, one read for `everyone` into a group's conversation, and any other only
+    where its own audience reads: two groups say nothing of each other."""
+    if answer_audience in (post_audience, "public"):
+        return True
+    return answer_audience == "everyone" and is_group(post_audience or "")
+
+
 def withheld_note_due(answer: AnswerResult, res: Resolution) -> bool:
     """Whether Loom left out something the asker may read and the audience may not, as
     the SDK reads a reply's coverage (`loom.audience.asker_note`): items withheld for
@@ -375,15 +385,17 @@ class MembershipCheck:
             cfg.membership_cache_s, _CACHE_MAX, clock=clock
         )
 
-    async def check(self, ref: ConversationRef, group: str, *, request_id: str) -> MemberResult:
+    async def check(
+        self, ref: ConversationRef, group: str, *, request_id: str, fresh: bool = False
+    ) -> MemberResult:
         """`ok`; `became_public` for a conversation now public; `guest_member` when a
         guest of the workspace is a member, whose answer goes to the asker alone whatever
         Loom says; `unmapped_member` when a person has no verified email; `outside_member`
         when Loom finds one outside the group or names none; `platform_failed` when the
         platform did not answer or listed no reader (`NO_READERS`), and `lookup_failed`
         when Loom did not. The members a check reads are kept as `Directory.members`
-        keeps them."""
-        if (kept := self._results.get((ref, group))) is not None:
+        keeps them. `fresh`: checked now whatever is kept, and kept in its place."""
+        if not fresh and (kept := self._results.get((ref, group))) is not None:
             return kept
         try:
             result = await self._check(ref, group, request_id)

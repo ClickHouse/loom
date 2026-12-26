@@ -38,6 +38,11 @@ def counted(monkeypatch: pytest.MonkeyPatch) -> Counter[str]:
         def add(self, amount: int, attributes: dict[str, str] | None = None) -> None:
             seen[self.name] += amount
 
-    for name in ("AUDIENCE_MAP_FALLBACK", "AUDIENCE_MISMATCH", "WITHHELD_NOTES"):
+    for name in (
+        "AUDIENCE_MAP_FALLBACK",
+        "AUDIENCE_MISMATCH",
+        "WITHHELD_NOTES",
+        "DESTINATION_CHANGED",
+    ):
         monkeypatch.setattr(metrics, name, Recorder(name))
     return seen
