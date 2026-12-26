@@ -3,7 +3,7 @@ one row per report, its head (schemas/pg_migrations/131_knowledge_reports.sql), 
 ClickHouse table of the same name, which no build writes there once the first boot copied
 it (`server/knowledge/app/reports_boot.py`). Each read of
 `server/knowledge/store/reports.py` answers from here under the Postgres authority, with
-the same arguments and the same rows.
+the same arguments and the same rows less their label columns (`PG_COLUMNS`).
 
 The writes and the row codec are those of every head table (`pg_heads.HeadTable`): a
 report's first version is an insert that a filing of the same report, whose id is a hash of

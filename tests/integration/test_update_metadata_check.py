@@ -20,7 +20,8 @@ pytestmark = pytest.mark.asyncio
 
 async def _stored(pg_conn: Any, org: str, ns: str, uri: str) -> dict[str, Any]:
     """The head's columns, after checking ClickHouse holds the same in its row. A head
-    holds its text's size in place of the text, which is no column of the row."""
+    holds its text's size (`content_bytes`, no column of `loom.documents`) in place of the
+    text."""
     from server.knowledge.domain.sealed_documents import CONTENT_BYTES
     from server.knowledge.store.pg_documents import decode_row
 

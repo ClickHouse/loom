@@ -9,10 +9,11 @@ that share them must, and a read that serves the one report `latest` answers app
 `admits` to it (`report_refs.served_report`).
 
 Under the Postgres authority a report is a Postgres head (`pg_reports`): each read here
-answers from there, with the same arguments and rows, and no build writes this table. The
-first boot copies its rows there (`FROZEN`), and they stay here frozen, where the
-ClickHouse erasure steps still reach them; a report whose note a speaker erasure replaces
-has its frozen versions rewritten too (`rewrite_frozen_note`).
+answers from there, with the same arguments and rows less their label columns
+(`PG_COLUMNS`), and no build writes this table. The first boot copies its rows there
+(`FROZEN`), and they stay here frozen, where the ClickHouse erasure steps still reach
+them; a report whose note a speaker erasure replaces has its frozen versions rewritten
+too (`rewrite_frozen_note`).
 """
 
 from __future__ import annotations
