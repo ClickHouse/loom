@@ -3063,10 +3063,12 @@ class ContextSettings(BaseModel):
     session_brief_window_chars: Annotated[int, LIVE] = Field(default=24_000, ge=2000)
     # Most windows (and model revision calls) per brief save; the last window takes the rest.
     session_brief_max_windows: Annotated[int, LIVE] = 4
-    # Seconds a per-process mentor profile of one (org, namespace, agent) under one label
-    # scope is cached; the profile as each token is told it for one audience is kept at
-    # most as long (a failed read ≤ 300 s). 0 disables the mentor everywhere (no pack
-    # section, no call hints, empty mentor.brief).
+    # Seconds an (org, namespace, agent) mentor read serves before the agent is read again.
+    # A read under a plain label scope is made once for the deployment and stored, and the
+    # old one serves meanwhile, up to twice that age; one under another scope is cached per
+    # process. The profile as each token is told it for one audience is kept at most the TTL
+    # (a failed read ≤ 300 s). 0 disables the mentor everywhere (no pack section, no call
+    # hints, empty mentor.brief).
     mentor_ttl_seconds: Annotated[int, LIVE] = 3600
     # At most this many hints per session, each code once, counted in each namespace
     # the session calls and for each user it names there.
@@ -5295,10 +5297,10 @@ class MemorySettings(BaseModel):
     delete_version_check_batch_size: int = Field(default=200, ge=1)
 
     # ---- namespace health, knowledge graph, communities ----
-    # Seconds after which a namespace's health summary is re-audited in the background (after
-    # a failed lookup, at most `memory_namespace_health_failure_ttl_s`); the cached summary
-    # serves the pack meanwhile, up to twice that age. 0 disables the summary and
-    # its pack section.
+    # Seconds after which a namespace's health summary, audited once for the deployment and
+    # stored, is re-audited in the background (after a failed lookup, at most
+    # `memory_namespace_health_failure_ttl_s`); the old summary serves the pack meanwhile,
+    # up to twice that age. 0 disables the summary and its pack section.
     namespace_health_ttl_seconds: int = 3600
     # Vector rows past which a namespace's writes note `namespace_over_scan_ceiling` on
     # `degraded` and namespace.audit flags it; 0 = off.
@@ -10382,10 +10384,16 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # A draw takes the namespace's claim and reads its sources, mirrors and withheld
     # copies, one statement per sample kind, the drawn decisions' records, the drawn
     # documents' heads and the sampled documents' links, then inserts the task in one
-    # batch; a get reads the task, one aggregate over its items with a head read per item
-    # namespace, and a page of items with one keyed label read of its documents
+    # batch; a get reads the task, its item, claim, label and adjudication rows without
+    # label bodies, the items' heads per item namespace in slices that fit one form
+    # field, the sampled decisions' heads and review records per decision namespace, its
+    # stored report, and a page of items with one keyed label read of its documents
     # (`documents.admitted_at`) and one access check of its per-item copies
-    # (`known_documents`). Not measured.
+    # (`known_documents`). A report reads every row of the task, the items' heads and,
+    # beside them under the same withhold read, the labelled documents' revision and
+    # hidden-passage columns, the sampled decisions' heads and review records, the
+    # labelled documents' turn maps, the edges on them and the texts a person span names,
+    # then inserts one row and answers as a get over what it read and wrote. Not measured.
     "knowledge.suites.decision_sample": 5000,
     # A labelling action reads the task, the caller's sets (one statement, by their items'
     # ids in the sort key), their items' heads per item namespace, a checked list read per

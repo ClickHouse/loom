@@ -459,6 +459,25 @@ def _no_lifecycle_read() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_stored_advice() -> Iterator[Any]:
+    """context.pack's advice is stored nowhere: the process that asks computes it, with no
+    lease. A test of the store asks for this fixture, whose value is the real `read` and
+    `write`. (Not `monkeypatch`, as `_no_usage_meter_state` says.)"""
+    from server.memory.store import stored_advice as store
+
+    async def unread(key: Any) -> None:
+        return None
+
+    async def unwritten(key: Any, computed_at: Any, body: Any) -> None:
+        return None
+
+    real = (store.read, store.write)
+    store.read, store.write = unread, unwritten  # type: ignore[assignment]
+    yield real
+    store.read, store.write = real  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
 def _no_field_classes() -> Iterator[Any]:
     """No org declares a field class, so no read masks anything and none reads the
     declarations; a test of masking replaces them with

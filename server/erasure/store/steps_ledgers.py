@@ -619,7 +619,7 @@ async def delete_decision_strata_by_user(
     org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
     """Every row naming the user under any of `spellings`, whenever it was written: their
-    claims, labels and adjudications, and the tasks they drew."""
+    claims, labels and adjudications, the tasks they drew and the reports they computed."""
     with sequential_reads():
         return await delete_scoped(
             DECISION_STRATA_TABLE,

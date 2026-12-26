@@ -3139,6 +3139,14 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("live", "live"),
             ("namespaces", "namespaces_read"),
             ("audience", "audience"),
+            ("answer_chars", ""),
+            ("charts", ""),
+            ("effort", ""),
+            ("history", ""),
+            ("history_budget_chars", ""),
+            ("include_per_item", ""),
+            ("question", ""),
+            ("turn_key", ""),
         ],
     ),
     (
@@ -3218,7 +3226,16 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("audience", "audience"),
         ],
     ),
-    ("delegation.consent_link", &[("audiences", "audiences")]),
+    (
+        "delegation.consent_link",
+        &[
+            ("audiences", "audiences"),
+            ("client_state", ""),
+            ("code_challenge", ""),
+            ("platform_user_hint", ""),
+            ("return_url", ""),
+        ],
+    ),
     (
         "erasure.list",
         &[("person_email", ""), ("reply_offset", "")],
@@ -3253,7 +3270,14 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ("grants.revoke", &[("dry_run", "dry_run")]),
     (
         "insights.query",
-        &[("doc_sets", "doc_sets"), ("audience", "audience")],
+        &[
+            ("doc_sets", "doc_sets"),
+            ("audience", "audience"),
+            ("include_per_item", ""),
+            ("limit", ""),
+            ("reply_chars", ""),
+            ("sql", ""),
+        ],
     ),
     (
         "namespace.register",
@@ -3415,6 +3439,10 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("entries[].labels", "labels_applied"),
             ("entries[].replaces", "replaces_linked"),
             ("audience", "audience"),
+            ("entries", ""),
+            ("include_per_item", ""),
+            ("replace", ""),
+            ("source_class", ""),
         ],
     ),
     (
@@ -3439,11 +3467,30 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("turns_cursor", ""),
             ("reply_offset", ""),
             ("audience", "audience"),
+            ("fields", ""),
+            ("include_per_item", ""),
+            ("include_superseded", ""),
+            ("known_as_of", ""),
+            ("reply_chars", ""),
+            ("reply_item_offset", ""),
+            ("reply_set", ""),
+            ("revision", ""),
+            ("source_uri", ""),
         ],
     ),
     (
         "knowledge.catalog",
-        &[("cursor", ""), ("audience", "audience")],
+        &[
+            ("cursor", ""),
+            ("audience", "audience"),
+            ("fields", ""),
+            ("include_items", ""),
+            ("include_per_item", ""),
+            ("kinds", ""),
+            ("namespaces", ""),
+            ("reply_chars", ""),
+            ("sources", ""),
+        ],
     ),
     (
         "knowledge.citations.check",
@@ -3707,6 +3754,33 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("private", ""),
             ("stage", ""),
             ("audience", "audience"),
+            ("char_limit", ""),
+            ("citations", ""),
+            ("classify", ""),
+            ("clear_expiry", ""),
+            ("confidence", ""),
+            ("dry_run", ""),
+            ("entities", ""),
+            ("evidence_class", ""),
+            ("expire_reason", ""),
+            ("files", ""),
+            ("if_match_sha256", ""),
+            ("include_per_item", ""),
+            ("memory_key", ""),
+            ("memory_type", ""),
+            ("on_expire", ""),
+            ("pinned", ""),
+            ("proposed", ""),
+            ("relations", ""),
+            ("sensitivity", ""),
+            ("source_class", ""),
+            ("source_resource_id", ""),
+            ("source_trace", ""),
+            ("tags", ""),
+            ("ttl_seconds", ""),
+            ("valid_at", ""),
+            ("valid_to", ""),
+            ("value", ""),
         ],
     ),
     ("memory.update", &[("entity_types", "")]),
@@ -3720,6 +3794,10 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("entries[].labels", "labels_applied"),
             ("entries[].entity_types", "types_resolved"),
             ("audience", "audience"),
+            ("contextualize", ""),
+            ("detect_updates", ""),
+            ("entries", ""),
+            ("include_per_item", ""),
         ],
     ),
     (
@@ -3781,6 +3859,38 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("until", ""),
             ("uri_prefix", ""),
             ("audience", "audience"),
+            ("as_of", ""),
+            ("bodies", ""),
+            ("body_budget_tokens", ""),
+            ("brute_force", ""),
+            ("collapse_sections", ""),
+            ("coverage", ""),
+            ("dedupe", ""),
+            ("fields", ""),
+            ("format", ""),
+            ("include_per_item", ""),
+            ("include_scoped", ""),
+            ("include_superseded", ""),
+            ("kinds_first", ""),
+            ("known_as_of", ""),
+            ("lexical_weight", ""),
+            ("literal", ""),
+            ("live", ""),
+            ("min_similarity", ""),
+            ("namespace_scope", ""),
+            ("narrow_spans", ""),
+            ("page", ""),
+            ("prefer", ""),
+            ("query", ""),
+            ("recipe", ""),
+            ("rerank", ""),
+            ("reviewed_only", ""),
+            ("rewrite", ""),
+            ("search_mode", ""),
+            ("sections", ""),
+            ("snippet_chars", ""),
+            ("tags", ""),
+            ("top_k", ""),
         ],
     ),
     (
@@ -3853,10 +3963,14 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("derived_from_complete", "label_checked"),
             ("derived_from_run", "label_checked"),
             ("labels", "label_checked"),
+            ("block_key", ""),
+            ("char_limit", ""),
+            ("content", ""),
         ],
     ),
     ("agents.connected", &[("reply_offset", "")]),
     ("assistant.feedback.list", &[("audience", "audience")]),
+    ("assistant.feedback.submit", &[("label", ""), ("note", "")]),
     (
         "blacklist.list",
         &[("reply_offset", ""), ("audience", "audience")],
@@ -4092,7 +4206,20 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         "decision.review_queue",
         &[("reply_offset", ""), ("audience", "audience")],
     ),
-    ("delegation.list", &[("reply_offset", "")]),
+    (
+        "delegation.list",
+        &[
+            ("reply_offset", ""),
+            ("bot", ""),
+            ("cursor", ""),
+            ("limit", ""),
+            ("person", ""),
+            ("reply_chars", ""),
+            ("reply_item_offset", ""),
+            ("reply_set", ""),
+            ("scope", ""),
+        ],
+    ),
     ("entity.decide", &[("audience", "audience")]),
     (
         "entity.history",
@@ -4118,14 +4245,32 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ("help.get", &[("reply_offset", "")]),
     ("help.search", &[("reply_offset", "")]),
     ("hypothesis.record", &[("audience", "audience")]),
-    ("identity.members_in", &[("reply_offset", "")]),
+    (
+        "identity.members_in",
+        &[
+            ("reply_offset", ""),
+            ("group", ""),
+            ("persons", ""),
+            ("reply_chars", ""),
+            ("reply_item_offset", ""),
+            ("reply_set", ""),
+        ],
+    ),
     (
         "inbox.list",
         &[("reply_offset", ""), ("audience", "audience")],
     ),
     ("inbox.policy_list", &[("reply_offset", "")]),
     ("inbox.register", &[("audience", "audience")]),
-    ("insights.catalog", &[("reply_offset", "")]),
+    (
+        "insights.catalog",
+        &[
+            ("reply_offset", ""),
+            ("reply_chars", ""),
+            ("reply_item_offset", ""),
+            ("reply_set", ""),
+        ],
+    ),
     ("insights.sql_access", &[("reply_offset", "")]),
     ("instance.bundle.get_part", &[("audience", "audience")]),
     ("knowledge.composite.list", &[("reply_offset", "")]),
@@ -4164,7 +4309,22 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ("knowledge.links.audit", &[("audience", "audience")]),
     (
         "knowledge.query",
-        &[("reply_offset", ""), ("audience", "audience")],
+        &[
+            ("reply_offset", ""),
+            ("audience", "audience"),
+            ("aggregates", ""),
+            ("datasets", ""),
+            ("group_by", ""),
+            ("include_per_item", ""),
+            ("joins", ""),
+            ("limit", ""),
+            ("order_by", ""),
+            ("reply_chars", ""),
+            ("reply_item_offset", ""),
+            ("reply_set", ""),
+            ("select", ""),
+            ("where", ""),
+        ],
     ),
     ("knowledge.reads", &[("reply_offset", "")]),
     (
@@ -4205,7 +4365,23 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         &[("reply_offset", ""), ("audience", "audience")],
     ),
     ("learnings.quality", &[("reply_offset", "")]),
-    ("live.query", &[("audience", "audience")]),
+    (
+        "live.query",
+        &[
+            ("audience", "audience"),
+            ("calls", ""),
+            ("deadline_ms", ""),
+            ("format", ""),
+            ("handle", ""),
+            ("handle_ttl_s", ""),
+            ("include_per_item", ""),
+            ("limit", ""),
+            ("max_age_s", ""),
+            ("offset", ""),
+            ("reduce", ""),
+            ("reply_chars", ""),
+        ],
+    ),
     ("live.source.approve", &[("audience", "audience")]),
     ("live.source.check", &[("audience", "audience")]),
     (
@@ -4480,7 +4656,16 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ("skill.usage", &[("reply_offset", "")]),
     (
         "stewardship.get",
-        &[("reply_offset", ""), ("audience", "audience")],
+        &[
+            ("reply_offset", ""),
+            ("audience", "audience"),
+            ("include_per_item", ""),
+            ("reply_chars", ""),
+            ("reply_item_offset", ""),
+            ("reply_set", ""),
+            ("target_key", ""),
+            ("target_kind", ""),
+        ],
     ),
     (
         "stewardship.list",
@@ -90218,6 +90403,8 @@ pub struct SampleRuleIn {
 pub struct OriginProgress {
     #[serde(default = "default_origin_progress_precision_drawn")]
     pub precision_drawn: Integer,
+    #[serde(default = "default_origin_progress_precision_reviewed")]
+    pub precision_reviewed: Integer,
     #[serde(default = "default_origin_progress_documents_drawn")]
     pub documents_drawn: Integer,
     #[serde(default = "default_origin_progress_linked_drawn")]
@@ -90284,6 +90471,66 @@ pub struct SampledItemOut {
     pub memory_key: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum FigureOutState {
+    #[serde(rename = "pass")]
+    Pass,
+    #[serde(rename = "fail")]
+    Fail,
+    #[serde(rename = "too_few")]
+    TooFew,
+    #[serde(rename = "not_measured")]
+    NotMeasured,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct FigureOut {
+    #[serde(default = "default_figure_out_hits")]
+    pub hits: Integer,
+    #[serde(default = "default_figure_out_n")]
+    pub n: Integer,
+    #[serde(default = "default_figure_out_value")]
+    pub value: Option<f64>,
+    #[serde(default = "default_figure_out_ci_low")]
+    pub ci_low: Option<f64>,
+    #[serde(default = "default_figure_out_ci_high")]
+    pub ci_high: Option<f64>,
+    #[serde(default = "default_figure_out_state")]
+    pub state: FigureOutState,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OriginFigures {
+    #[serde(default = "default_origin_figures_decision_precision")]
+    pub decision_precision: FigureOut,
+    #[serde(default = "default_origin_figures_maker_precision")]
+    pub maker_precision: FigureOut,
+    #[serde(default = "default_origin_figures_owner_precision")]
+    pub owner_precision: FigureOut,
+    #[serde(default = "default_origin_figures_due_precision")]
+    pub due_precision: FigureOut,
+    #[serde(default = "default_origin_figures_decision_recall")]
+    pub decision_recall: FigureOut,
+    #[serde(default = "default_origin_figures_owner_recall")]
+    pub owner_recall: FigureOut,
+    #[serde(default = "default_origin_figures_lineage_precision")]
+    pub lineage_precision: FigureOut,
+    #[serde(default = "default_origin_figures_lineage_recall")]
+    pub lineage_recall: FigureOut,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SourceFigures {
+    #[serde(default = "default_source_figures_decision_precision")]
+    pub decision_precision: FigureOut,
+    #[serde(default = "default_source_figures_decision_recall")]
+    pub decision_recall: FigureOut,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct DecisionSampleOutput {
@@ -90304,6 +90551,16 @@ pub struct DecisionSampleOutput {
     pub hidden_items: Integer,
     #[serde(default = "default_decision_sample_output_next_cursor")]
     pub next_cursor: String,
+    #[serde(default = "default_decision_sample_output_figures")]
+    pub figures: std::collections::HashMap<String, OriginFigures>,
+    #[serde(default = "default_decision_sample_output_by_source")]
+    pub by_source: std::collections::HashMap<String, SourceFigures>,
+    #[serde(default = "default_decision_sample_output_below_gate")]
+    pub below_gate: Vec<String>,
+    #[serde(default = "default_decision_sample_output_reported_at")]
+    pub reported_at: Option<String>,
+    #[serde(default = "default_decision_sample_output_public_default_origins")]
+    pub public_default_origins: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -90313,6 +90570,8 @@ pub enum DecisionSampleInputAction {
     Draw,
     #[serde(rename = "get")]
     Get,
+    #[serde(rename = "report")]
+    Report,
     #[serde(rename = "close")]
     Close,
 }
@@ -178147,6 +178406,9 @@ fn default_decision_sample_output_drawn_at() -> Option<String> {
 fn default_origin_progress_precision_drawn() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_origin_progress_precision_reviewed() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_origin_progress_documents_drawn() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -178185,6 +178447,69 @@ fn default_decision_sample_output_hidden_items() -> Integer {
 }
 fn default_decision_sample_output_next_cursor() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_figure_out_hits() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_figure_out_n() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_figure_out_value() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_figure_out_ci_low() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_figure_out_ci_high() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_figure_out_state() -> FigureOutState {
+    serde_json::from_str("\"too_few\"").expect("schema default")
+}
+fn default_origin_figures_decision_precision() -> FigureOut {
+    serde_json::from_str("{\"hits\":0,\"n\":0,\"value\":null,\"ci_low\":null,\"ci_high\":null,\"state\":\"too_few\"}").expect("schema default")
+}
+fn default_origin_figures_maker_precision() -> FigureOut {
+    serde_json::from_str("{\"hits\":0,\"n\":0,\"value\":null,\"ci_low\":null,\"ci_high\":null,\"state\":\"too_few\"}").expect("schema default")
+}
+fn default_origin_figures_owner_precision() -> FigureOut {
+    serde_json::from_str("{\"hits\":0,\"n\":0,\"value\":null,\"ci_low\":null,\"ci_high\":null,\"state\":\"too_few\"}").expect("schema default")
+}
+fn default_origin_figures_due_precision() -> FigureOut {
+    serde_json::from_str("{\"hits\":0,\"n\":0,\"value\":null,\"ci_low\":null,\"ci_high\":null,\"state\":\"too_few\"}").expect("schema default")
+}
+fn default_origin_figures_decision_recall() -> FigureOut {
+    serde_json::from_str("{\"hits\":0,\"n\":0,\"value\":null,\"ci_low\":null,\"ci_high\":null,\"state\":\"too_few\"}").expect("schema default")
+}
+fn default_origin_figures_owner_recall() -> FigureOut {
+    serde_json::from_str("{\"hits\":0,\"n\":0,\"value\":null,\"ci_low\":null,\"ci_high\":null,\"state\":\"too_few\"}").expect("schema default")
+}
+fn default_origin_figures_lineage_precision() -> FigureOut {
+    serde_json::from_str("{\"hits\":0,\"n\":0,\"value\":null,\"ci_low\":null,\"ci_high\":null,\"state\":\"too_few\"}").expect("schema default")
+}
+fn default_origin_figures_lineage_recall() -> FigureOut {
+    serde_json::from_str("{\"hits\":0,\"n\":0,\"value\":null,\"ci_low\":null,\"ci_high\":null,\"state\":\"too_few\"}").expect("schema default")
+}
+fn default_decision_sample_output_figures() -> std::collections::HashMap<String, OriginFigures> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_source_figures_decision_precision() -> FigureOut {
+    serde_json::from_str("{\"hits\":0,\"n\":0,\"value\":null,\"ci_low\":null,\"ci_high\":null,\"state\":\"too_few\"}").expect("schema default")
+}
+fn default_source_figures_decision_recall() -> FigureOut {
+    serde_json::from_str("{\"hits\":0,\"n\":0,\"value\":null,\"ci_low\":null,\"ci_high\":null,\"state\":\"too_few\"}").expect("schema default")
+}
+fn default_decision_sample_output_by_source() -> std::collections::HashMap<String, SourceFigures> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_decision_sample_output_below_gate() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_decision_sample_output_reported_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_decision_sample_output_public_default_origins() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_suites_get_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

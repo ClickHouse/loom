@@ -80,7 +80,9 @@ def _complete(reply: Mapping[str, Any]) -> bool:
         and coverage.get("complete") is not False
         and isinstance(state, Mapping)
         and not state.get("stale")
-        and not state.get("failing_tiers")
+        and not any(
+            state.get(k) for k in ("memo_stale", "page_stale", "page_fallback", "failing_tiers")
+        )
         and state.get("status", "fresh") == "fresh"
     )
 
