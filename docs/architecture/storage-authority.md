@@ -3152,7 +3152,8 @@ erasure step that removes for privacy fails where it called. The hold release le
 with the same 409 before it cancels a record, or marks one removed whose document is not
 live, at such a source, and the governance pass's store leg before it cancels a candidate
 it judged on the row it read, or its stale-copy step before it drops a `rule_stale` entry
-without a removal, at one: those records and entries stay as they were. A user or
+without a removal, or its owed thread purges before one is settled with nothing purged, at
+one: those records, entries and owed purges stay as they were. A user or
 namespace erasure deletes such a head; a speaker erasure fails its `speaker.rewrite` step
 while a document it lists has one, and completes once the head is published or, for a
 document whose privacy removal is purged, deleted by the reconcile of a Postgres restore.
