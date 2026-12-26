@@ -219,7 +219,7 @@ function distinct(list) {
   });
 }
 
-/** Drop what is no line, expired or a second copy; then, only when what is left is past
+/** Drop what is no line, a second copy or expired; then, only when what is left is past
  *  MAX_EVENTS or MAX_BYTES, its oldest lines down to TRIM_TO of both: {keep, expired,
  *  evicted}, `keep` oldest first. The newest line stays when it fits MAX_BYTES alone. */
 function settle(lines, now) {
@@ -227,12 +227,12 @@ function settle(lines, now) {
   const keep = distinct(
     lines
       .map(parsed)
-      .filter((l) => {
-        if (l && now - l.ts > MAX_AGE_MS) expired += 1;
-        return l && now - l.ts <= MAX_AGE_MS;
-      })
+      .filter(Boolean)
       .sort((a, b) => a.ts - b.ts),
-  );
+  ).filter((l) => {
+    if (now - l.ts > MAX_AGE_MS) expired += 1;
+    return now - l.ts <= MAX_AGE_MS;
+  });
   let bytes = keep.reduce((n, l) => n + l.bytes, 0);
   let evicted = 0;
   if (keep.length > MAX_EVENTS || bytes > MAX_BYTES) {
@@ -729,8 +729,7 @@ export function sweepExpiredSpools({ tmp = os.tmpdir(), now = Date.now() } = {})
       if (!read) continue; // unreadable: the claim stays, and a later sweep takes it over
       const fresh = [];
       const ids = new Map();
-      for (const l of read.map(parsed)) {
-        if (!l) continue;
+      for (const l of distinct(read.map(parsed).filter(Boolean))) {
         if (now - l.ts <= MAX_AGE_MS) {
           fresh.push(l);
           continue;

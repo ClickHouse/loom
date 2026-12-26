@@ -1599,6 +1599,21 @@ test("sweepExpiredSpools expires a day-old line in a spool written today, and ke
     assert.equal(fs.statSync(spoolFile(tmp, "v")).ino, before, "a spool of fresh lines is not taken");
   }));
 
+for (const [what, drop] of [
+  ["the sweep", (tmp, now) => sweepExpiredSpools({ tmp, now })],
+  ["an append's trim", (tmp, now) => appendWrite(write({ key: "new", ts_ms: now }), { tmp, now })],
+]) {
+  test(`${what} counts an expired write held twice once`, () =>
+    inTmp(({ tmp }) => {
+      const now = Date.now();
+      const old = { key: "old", ts_ms: now - 25 * HOUR };
+      seed(tmp, [old, old]);
+      assert.equal(lines(tmp).length, 2);
+      drop(tmp, now);
+      assert.equal(spoolBacklog({ tmp, now }).drops.expired, 1);
+    }));
+}
+
 test("an append after a failed one that left a fragment starts a new line, and a replay posts it", (t) =>
   inTmp(async ({ tmp }) => {
     const now = Date.now();

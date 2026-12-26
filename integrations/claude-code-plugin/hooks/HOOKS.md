@@ -193,10 +193,11 @@ is JSON on stdin.
   sent, already redacted, and the request's headers except the token and any
   cookie; a token with no `jti` has no spool, and a session off the record
   writes none. A spool keeps at most 2,000 writes or 8 MiB; the write that
-  passes a limit cuts it to 90% of both, the oldest dropped first. A line is
-  never sent once it is 24 hours old, and it leaves the disk at the next replay
-  or session start after that, and usually at the next append; a session start
-  also removes the expired lines of a spool no replay reaches.
+  passes a limit cuts it to 90% of both, the oldest dropped first, though the
+  newest write stays if it fits alone. A line is never sent once it is 24 hours
+  old, and it leaves the disk at the next replay or session start after that,
+  and usually at the next append; a session start also removes the expired lines
+  of a spool no replay reaches.
   A write a replay's claim of the spool would catch mid-append is written again
   to the spool. A request that can be spooled carries an `Idempotency-Key`, and
   the replay sends the same one, so a write the server kept but did not answer,
