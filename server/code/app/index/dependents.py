@@ -21,7 +21,8 @@ closes that hole per commit, bounded:
                      table the same commit is still changing.
                      Capped per commit; the overflow waits in code_index_state
                      as paths in `dependents_pending` or reverse lookups in
-                     `dependents_scans`. Each ingest pass drains both, before its walk.
+                     `dependents_scans`. Each ingest pass drains both, before
+                     its walk.
     re-extraction    ingest_file(edges_only=True) at the same commit: content
                      unchanged, so chunks/symbols/file row are untouched and
                      only edges + declined sites are re-derived and key-diffed

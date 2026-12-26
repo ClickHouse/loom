@@ -830,9 +830,6 @@ class _OwedRepo:
     async def get_state(self, org: str, ns: str, key: str) -> str:
         return ""
 
-    async def get_states(self, org: str, ns: str, keys: list[str]) -> dict[str, str]:
-        return {}  # no dependents queued
-
     async def set_state(self, org: str, ns: str, key: str, value: str) -> None:
         # a scan that reaches the last path stamps when it did; it moves no position
         if key != w._RETIRE_DONE_KEY:

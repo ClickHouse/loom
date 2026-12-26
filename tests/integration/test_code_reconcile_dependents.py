@@ -751,8 +751,8 @@ async def test_an_interrupted_repair_past_the_queue_limit_matches_a_clean_index(
 ) -> None:
     from dataclasses import replace
 
-    from server.code.app.index import dependents, ingest_pass
-    from server.code.app.index.pass_budget import RepoPass, git_text_source
+    from server.code.app.index import dependents
+    from server.code.app.index.pass_budget import git_text_source
     from server.settings import settings
 
     repo, cfg, work, embedder = env
@@ -788,8 +788,8 @@ async def test_an_interrupted_repair_past_the_queue_limit_matches_a_clean_index(
             await _drain(repo, cfg, head)
     for _ in range(2):
         assert (await _drain(repo, cfg, head)).dependents_drained == 1
-    plan = RepoPass(cfg, repo, head, head, False, walk=True)
-    assert not await ingest_pass._owes_drain(plan), "no path or lookup left queued"
+    paths, detail = await dependents.read_pending(repo, cfg.org, cfg.namespace)
+    assert paths == [] and not detail["scans"], "no path or lookup left queued"
     assert (await _drain(repo, cfg, head)).dependents_drained == 0
     for path in callers:
         expected = await _importer_edges(repo, clean, path, "b")
