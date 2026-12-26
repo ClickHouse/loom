@@ -1349,18 +1349,20 @@ def faceted(input: KnowledgeSearchInput) -> bool:
     return bool(input.facets or input.facet_counts)
 
 
-async def compile_facets(input: KnowledgeSearchInput, *, scope: SearchScope) -> None:
-    """Resolve `input`'s facet conditions and counted fields against the fields the
-    sources of `scope` declare, those its source filter selected when it sent one
-    (`facet_reads.resolve`), onto it (`input._facets`), so a caller refuses them before
-    any section reads and the search resolves them no second time. A source filter that
-    selects nothing reads nothing, so no facet field is compared with what the sources
-    declare: each asked field counts empty."""
+async def compile_facets(
+    input: KnowledgeSearchInput, *, scope: SearchScope, counts: bool = True
+) -> None:
+    """Resolve `input`'s facet conditions and, with `counts`, its counted fields against
+    the fields the sources of `scope` declare, those its source filter selected when it
+    sent one (`facet_reads.resolve`), onto it (`input._facets`), so a caller refuses them
+    before any section reads and the search resolves them no second time. A source
+    filter that selects nothing reads nothing, so no facet field is compared with what
+    the sources declare: each asked field counts empty."""
     input._facets = await facet_reads.resolve(
         input.org,
         scope.namespaces,
         input.facets,
-        input.facet_counts,
+        input.facet_counts if counts else None,
         input.facet_values,
         sources=None if scope.sources is None else scope.sources.named(),
         selects_nothing=_selects_nothing(scope.sources, scope.namespaces),

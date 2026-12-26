@@ -72,7 +72,7 @@ LIVE_WINDOW: Final = (
 _RECORD: Final = (
     "namespace, kind, key, origin, partition, names, name_keys, aliases, match_keys, "
     "person_keys, attributes, toString(state) AS state, retired_at, first_seen, last_seen, "
-    "version"
+    "version, source_class"
 )
 _OWNERS: Final = (
     "SELECT key, origin, toString(state) AS state, digest, first_seen, version "
@@ -324,6 +324,7 @@ def _record(row: dict[str, Any]) -> EntityRecord:
         first_seen=to_naive_utc(row["first_seen"]),
         last_seen=to_naive_utc(row["last_seen"]),
         version=int(row["version"]),
+        source_class=str(row["source_class"]),
     )
 
 

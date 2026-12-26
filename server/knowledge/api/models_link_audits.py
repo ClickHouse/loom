@@ -121,6 +121,6 @@ class KnowledgeLinksAuditOutput(AudienceEcho):
     # an inline rule, those that lift a shipped rule's share of correct labels to the
     # floor. Null when they serve strong already, for an earlier version, and when no
     # number does (a floor of 1.0).
-    labels_to_pass: int | None = None
+    labels_to_promote: int | None = None
     # The samples the caller may read: every owner and end readable.
     samples: list[LinkAuditSample] = Field(default_factory=list)

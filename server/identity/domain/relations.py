@@ -10,7 +10,7 @@ cardinality. A memory verb's aliases count for declared cardinality, for a closu
 the ontology warnings, and a closure also accepts its inverse (`relation_map`); the other
 relation fields apply to links only. An entry with a derived rule (`derived`) names links
 computed at read from a path of stored relations, never links stored under its name. A
-reserved seed relation (the decision relations, `relation_seed.RESERVED`) is the one
+reserved seed relation (the decision relations, `is_reserved`) is the one
 exception: no namespace entry replaces it or takes its spellings, and only decision
 lineage writes links under it (`normalise`'s `lineage`).
 
@@ -540,10 +540,12 @@ def _merged(namespace_rows: Sequence[RelationDef], unreadable: Collection[str]) 
     ignored = trimmed = ""
     for entry in namespace_rows:
         if spells_reserved(entry.name):
-            ignored = ignored or (entry.name if entry.names_links() else "")
+            if not ignored and entry.names_links():
+                ignored = entry.name
             continue
         kept = _without_reserved(entry)
-        trimmed = trimmed or (entry.name if kept is not entry else "")
+        if not trimmed and kept is not entry:
+            trimmed = entry.name
         relations[entry.name] = inherited(kept)
     if ignored:
         log.warning(

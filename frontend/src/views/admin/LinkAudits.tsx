@@ -60,9 +60,9 @@ export function intervalWords(a: Pick<LinkAudit, "lower_bound" | "upper_bound">)
 
 /** What it takes to promote the version, in words; null when nothing does or its links
  *  serve strong. */
-export function promoteWords(a: Pick<LinkAudit, "serving" | "verdict" | "labels_to_pass">): string | null {
+export function promoteWords(a: Pick<LinkAudit, "serving" | "verdict" | "labels_to_promote">): string | null {
   if (a.serving !== "lead") return null;
-  const k = a.labels_to_pass;
+  const k = a.labels_to_promote;
   if (k != null) return toPromote(k);
   return a.verdict === "below_floor" ? "Change the rule and apply a new version to audit it again." : null;
 }

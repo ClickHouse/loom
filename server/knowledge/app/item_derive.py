@@ -716,7 +716,8 @@ class _Page:
         reason, as a failed key rewrite counts one: the page neither wrote nor derived
         it, so it is tried again first next pass until the lap gives it up. The re-strip
         marked its record `pending`, so once given up the sync's catch-up of any source
-        kind strips it at a later turn."""
+        kind strips it at a later turn: FAILED_RETRY_S after its last try when its failure
+        was its own (`boilerplate.restrip`)."""
         for uri, reason in restrips.later.items():
             self.st.note_failure(uri, revisions.get(uri, 0), reason)
             self.unsettled.add(uri)

@@ -468,7 +468,7 @@ def _query(fields: tuple[str, ...] = ("component", "ttr"), **kw: Any) -> Any:
 def test_a_facets_query_answers_its_groups_with_a_receipt(reads: Reads) -> None:
     out = _query(limit=1)
     (sql, params, shaped) = reads.ran[0]
-    assert shaped  # under the caller-shaped ceilings, as the reader user
+    assert shaped  # under the caller-shaped ceilings
     assert [(c.name, c.type) for c in out.columns] == [("component", "string"), ("n", "number")]
     assert (out.rows, out.truncated, out.complete, out.incomplete) == ([["A", 3]], True, True, [])
     receipt = out.receipt

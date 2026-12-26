@@ -265,7 +265,7 @@ describe("Content", () => {
         {
           ...source,
           extractors: [
-            { ...closing, serving: "lead", labels: 12, lower_bound: 0.7354, labels_to_pass: 61 },
+            { ...closing, serving: "lead", labels: 12, lower_bound: 0.7354, labels_to_promote: 61 },
             { ...tickets, serving: "strong", labels: 1, lower_bound: 0.951 },
           ],
         },

@@ -70,8 +70,9 @@ async def rewrite(
 def passes_later(e: BaseException) -> bool:
     """Whether a rewrite's failure may pass at a later try rather than refuse the copy's
     text: the store unable to answer now (`retry_may_pass`, a statement past its deadline
-    included), or a dependency that did not answer, as a background pass reads it
-    (`failures.dependency_of`: the embedder, the legal holds, Postgres). A refusal only an
+    included), or a failure that names a dependency (`failures.dependency_of`: the
+    embedder, the legal holds, Postgres), which the re-strip charges to the copy unless
+    the dependency is confirmed down (`boilerplate.restrip`). A refusal only an
     operator's fix ends, such as a provider's or a migration not applied, is charged to
     the copy, as a sync charges it to its item."""
     return retry_may_pass(e) or failures.dependency_of(e) is not None

@@ -1571,7 +1571,7 @@ def test_list_names_each_source_s_extractors_with_counts_only_where_served(
 
     served = listed()
     # No version of the source has an audit to show.
-    unaudited = {"serving": None, "labels": None, "lower_bound": None, "labels_to_pass": None}
+    unaudited = {"serving": None, "labels": None, "lower_bound": None, "labels_to_promote": None}
     assert [d.model_dump() for d in served.extractor_defaults or []] == defaults
     assert [e.model_dump() for e in served.sources[0].extractors] == [
         {

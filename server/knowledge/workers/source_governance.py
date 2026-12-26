@@ -226,11 +226,14 @@ async def _advice_leg(reads: source_governance.PassReads, *, stop_at: float) -> 
 async def _extractor_floor_leg(*, stop_at: float) -> None:
     """Count the current extractor versions below the precision floor for the alert's
     gauge, each org the pass's deadline leaves unread as the last pass that read it
-    counted it; a failed read leaves the last count to age out."""
+    counted it. A failed read, or a count that has not yet reached every labelled org
+    (`link_audits.below_floor_count`), publishes nothing and leaves the last count to
+    age out."""
     try:
         with query_tag("worker.knowledge_source_governance.extractor_floor"):
             n = await link_audits.below_floor_count(stop_at=stop_at)
     except Exception as e:  # noqa: BLE001 — a failed count must not fail the other legs
         pass_context.note_failure(e, "extractor floor")
         return
-    metrics_gauges.set_extractors_below_floor(n)
+    if n is not None:
+        metrics_gauges.set_extractors_below_floor(n)

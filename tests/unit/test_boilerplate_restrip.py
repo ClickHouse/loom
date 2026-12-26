@@ -14,8 +14,9 @@ wave fails, a copy a required suite holds or the write path refuses stopping the
 its wave or going unreported, a copy whose write fails with another error of its own
 splitting its wave down to it at every turn or failing no pass, a copy whose write a
 later try may pass derived from its unstripped text, kept, or left unmarked and unlogged
-so a sync whose listing marks no copy behind never strips it, a refusal only an
-operator's fix ends left for a later try, a kept copy whose wave then
+so a sync whose listing marks no copy behind never strips it, or stripped again at every
+turn when its failure is its own, a refusal only an operator's fix ends left for a later
+try, a kept copy whose wave then
 fails not left to the caller, a copy tried twice in one turn, the text of a copy the
 rules leave whole read again in its turn or a re-strip's text reads not counted, and a
 marked copy left unchanged by the sync."""
@@ -55,6 +56,7 @@ from server.knowledge.domain.chunking import embed_input_digest, embedding_text
 from server.knowledge.domain.discussion import Participant, Turn, TurnMap
 from server.knowledge.domain.document_gate import HeldDocument
 from server.knowledge.domain.item_derive import MAX_ATTEMPTS
+from server.knowledge.domain.item_links import FAILED_ALONE
 from server.knowledge.domain.source_profile import BoilerplateRule, SourceProfile, StoredProfile
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
 from server.knowledge.store import discussion_turns
@@ -302,20 +304,32 @@ def test_a_restrip_embeds_only_the_chunk_the_strip_changed(monkeypatch: pytest.M
 
 
 class _Records:
-    """The derivation records the link writer marks, by address, and its read of the
-    `pending` ones (`pending_of`)."""
+    """The derivation records the link writer marks, by address, the ones among them that
+    count `FAILED_ALONE`, and its read of the `pending` ones (`pending_of`), which with
+    `failed_since` leaves those out, each written since."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.states: dict[str, str] = {}
+        self.alone: set[str] = set()
 
         async def records(org: str, ns: str, uris: list[str]) -> dict[str, Any]:
             return {}
 
         async def insert(rows: list[dict[str, Any]]) -> None:
             self.states |= {r["source_uri"]: r["state"] for r in rows}
+            for r in rows:
+                (self.alone.add if r["counts"].get(FAILED_ALONE) else self.alone.discard)(
+                    r["source_uri"]
+                )
 
-        async def pending(src: KnowledgeSource, ns: str, *, limit: int, **_: Any) -> list[str]:
-            return sorted(u for u, state in self.states.items() if state == "pending")[:limit]
+        async def pending(
+            src: KnowledgeSource, ns: str, *, limit: int, failed_since: int | None = None, **_: Any
+        ) -> list[str]:
+            return sorted(
+                u
+                for u, state in self.states.items()
+                if state == "pending" and (failed_since is None or u not in self.alone)
+            )[:limit]
 
         monkeypatch.setattr(item_links_write.store, "derivation_records", records)
         monkeypatch.setattr(item_links_write.store, "insert_derivations", insert)
@@ -379,9 +393,17 @@ def test_a_catch_up_derives_only_the_copies_a_restrip_did_not_write(
     assert kw["refetch"] is refetch and kw["strips"] == {profiles.strip_entry(FOOTER)}
 
 
-def _failing_write(monkeypatch: pytest.MonkeyPatch, store: _Copies, uri: str, e: Exception) -> None:
-    """The write of `uri` raises `e`; every other write lands in `store`."""
+def _failing_write(
+    monkeypatch: pytest.MonkeyPatch, store: _Copies, uri: str, e: Exception, *, down: bool = False
+) -> list[str]:
+    """The write of `uri` raises `e`; every other write lands in `store`. A dependency
+    check answers `down`. The dependencies checked."""
     upsert = writes.handle_knowledge_upsert
+    asked: list[str] = []
+
+    async def check(dep: str, *, src: KnowledgeSource | None = None) -> bool:
+        asked.append(dep)
+        return down
 
     async def write(request: Any, **kw: Any) -> None:
         if request.source_uri == uri:
@@ -389,6 +411,8 @@ def _failing_write(monkeypatch: pytest.MonkeyPatch, store: _Copies, uri: str, e:
         await upsert(request, **kw)
 
     monkeypatch.setattr(writes, "handle_knowledge_upsert", write)
+    monkeypatch.setattr(boilerplate.dependency_checks, "down", check)
+    return asked
 
 
 def test_a_copy_a_required_suite_holds_is_derived_and_the_rest_of_its_wave_stripped(
@@ -590,14 +614,15 @@ def test_a_rewrite_waits_for_a_later_try_only_on_a_dependency_that_did_not_answe
 def test_a_copy_left_for_a_later_turn_is_stripped_by_a_sync_whose_listing_marks_none(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The embedder fails a copy's re-strip at every backfill pass until the lap gives it
-    up: its record reads `pending`, so the next turn of a source whose listing marks no
-    copy behind, which asks for none, reads it among the pending records, strips it and
-    derives it by its write."""
+    """The embedder, confirmed down, fails a copy's re-strip at every backfill pass until
+    the lap gives it up: its record reads `pending`, so the next turn of a source whose
+    listing marks no copy behind, which asks for none, reads it among the pending
+    records, strips it and derives it by its write."""
     store = _Copies(monkeypatch, _p(FOOTER))
     store.rows["kb://b"] = _row("kb://b", "Body.\n-- footer")
     upsert = writes.handle_knowledge_upsert
-    _failing_write(monkeypatch, store, "kb://b", ProviderUnavailableError("no answer"))
+    error = ProviderUnavailableError("no answer")
+    _failing_write(monkeypatch, store, "kb://b", error, down=True)
     waves: list[list[str]] = []
 
     async def wave(org: str, ns: str, uris: list[str], **_: Any) -> int:
@@ -620,6 +645,41 @@ def test_a_copy_left_for_a_later_turn_is_stripped_by_a_sync_whose_listing_marks_
     assert [(request.source_uri, request.content) for request, _ in store.writes] == [
         ("kb://b", "Body.")
     ]
+
+
+@pytest.mark.parametrize(
+    ("error", "down", "alone", "asked"),
+    [
+        (ProviderUnavailableError("no answer"), False, True, ["embedder"]),
+        (ProviderUnavailableError("no answer"), True, False, ["embedder"]),
+        (BackendTimeoutError("past its deadline"), True, False, ["store"]),
+        (TimeoutError(), True, True, []),  # names no dependency
+    ],
+)
+def test_a_restrip_failure_is_the_copys_unless_its_dependency_is_down(
+    monkeypatch: pytest.MonkeyPatch, error: Exception, down: bool, alone: bool, asked: list[str]
+) -> None:
+    """A re-strip a later try may pass is charged to its copy, as a background pass
+    charges a failure, unless the dependency it names is confirmed down: a charged
+    copy's `pending` record counts it failed alone, so the next turn's catch-up leaves
+    it rather than strip it and send its text to the embedder again; one whose
+    dependency is down is stripped at that turn."""
+    store = _Copies(monkeypatch, _p(FOOTER))
+    store.rows["kb://b"] = _row("kb://b", "Body.\n-- footer")
+    checked = _failing_write(monkeypatch, store, "kb://b", error, down=down)
+
+    async def wave(org: str, ns: str, uris: list[str], **_: Any) -> int:
+        return len(uris)
+
+    records = _catch_up(monkeypatch, store, wave, pending=True)
+    monkeypatch.setattr(item_links_write, "record_links_deferred", lambda _: None)
+    tried = boilerplate.Restrips()
+    asyncio.run(item_links_write.catch_up(SRC, ["kb://b"], lambda: False, restrips=tried))
+    assert records.states == {"kb://b": "pending"} and checked == asked
+    assert records.alone == ({"kb://b"} if alone else set())
+    store.head_reads.clear()
+    asyncio.run(item_links_write.catch_up(CHAT, [], lambda: False))
+    assert (store.head_reads != []) is not alone
 
 
 @pytest.mark.parametrize("outcome", ["busy", "refused", "unavailable"])

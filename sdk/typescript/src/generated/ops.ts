@@ -12041,7 +12041,7 @@ export interface KnowledgeLinksAuditOutput {
   upper_bound?: number | null;
   floor: number;
   min_labels: number;
-  labels_to_pass?: number | null;
+  labels_to_promote?: number | null;
   samples?: LinkAuditSample[];
 }
 
@@ -15025,7 +15025,7 @@ export interface SourceExtractor {
   serving?: "strong" | "lead" | null;
   labels?: number | null;
   lower_bound?: number | null;
-  labels_to_pass?: number | null;
+  labels_to_promote?: number | null;
 }
 
 export interface KnowledgeSourceUnresolved {

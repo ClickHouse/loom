@@ -137,7 +137,7 @@ def test_a_decision_relation_is_never_served() -> None:
     # only decision lineage states one, and a view's edge row is not decision lineage
     decisions = relations.reserved_spellings()
     assert len(decisions) == 8 and decisions.isdisjoint(SEED.every())
-    assert SEED.spellings(*relation_seed.RESERVED) == []
+    assert SEED.spellings(*(r.name for r in relation_seed.SEED if r.reserved)) == []
     # a namespace relation listing a decision spelling loses it, and the spelling maps nowhere
     amends = RelationDef("amends", inverse="amended_by", aliases=("supersedes", "revised_by"))
     names = RelationNames.of(relations.index([amends]))

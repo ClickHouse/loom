@@ -589,6 +589,9 @@ class EntityRecord:
     last_seen: datetime
     version: int
     person_keys: tuple[str, ...] = ()
+    # The writer's class (`server.memory.domain.provenance`): `external` for a
+    # catalogue's records.
+    source_class: str = ""
 
     @property
     def address(self) -> str:

@@ -144,6 +144,7 @@ def _row(ns: str, key: str, **over: Any) -> dict[str, Any]:
         "first_seen": T0,
         "last_seen": T0,
         "version": 1,
+        "source_class": "external",
     } | over
 
 
@@ -164,6 +165,7 @@ async def test_a_key_read_serves_every_record_asked_for() -> None:
     assert all(c.params["nss"] == nss for c in ch.calls)
     assert sorted(k for c in ch.calls for k in c.params["keys"]) == keys
     assert sorted((r.namespace, r.key) for r in got) == sorted((n, k) for n in nss for k in keys)
+    assert {r.source_class for r in got} == {"external"}  # the writer's class, as stored
 
 
 async def test_a_match_key_read_bounds_the_holders_of_each_key_in_each_namespace() -> None:
