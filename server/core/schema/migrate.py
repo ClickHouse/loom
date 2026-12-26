@@ -1176,6 +1176,7 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _ledger_refused(
+    ch: Client,
     args: argparse.Namespace,
     mig_dir: Path,
     applied: dict[str, str],
@@ -1192,11 +1193,36 @@ def _ledger_refused(
         # database lacks, and recording it would claim their schema.
         return True
     if mig_dir.resolve() == MIGRATIONS_DIR.resolve() and (
-        older := upgrade_floor.refusal("ClickHouse", applied, upgrade_floor.CLICKHOUSE)
+        older := _floor_refusal(ch, applied, dry=args.dry_run)
     ):
         print(f"  ✗ {older}", file=sys.stderr)
         return True
     return False
+
+
+def _floor_refusal(ch: Client, applied: dict[str, str], *, dry: bool) -> str | None:
+    """Why the upgrade floor refuses this run, or None. The ledger read before the lease
+    can be one another process is writing: every process of a new deployment boots this
+    step at once, and the one holding the lease records the first files while the others
+    read a ledger that stops below the floor. So a run that applies judges a refusal again
+    on the ledger read under the lease, which it takes only then, once that process has
+    finished; a dry run takes no lease and judges the ledger it read."""
+    older = upgrade_floor.refusal("ClickHouse", applied, upgrade_floor.CLICKHOUSE)
+    if older is None or dry:
+        return older
+    try:
+        lease = _acquire_lease(ch)
+    except KeeperRequired as e:
+        return str(e)
+    try:
+        if lease.outcome == "timeout":
+            return (
+                f"migration lease still held by another process after "
+                f"{lease.waited_s:.0f} s; giving up so the boot retries"
+            )
+        return upgrade_floor.refusal("ClickHouse", applied_migrations(ch), upgrade_floor.CLICKHOUSE)
+    finally:
+        lease.release()
 
 
 def main(
@@ -1244,7 +1270,7 @@ def main(
         _print_status(files, applied, report)
         return 0 if (report.clean or not args.strict) else 1
 
-    if _ledger_refused(args, mig_dir, applied, files, report):
+    if _ledger_refused(ch, args, mig_dir, applied, files, report):
         return 1
 
     if _plain_install_refused(ch):

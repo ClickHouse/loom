@@ -30,12 +30,13 @@ class FakeLease:
         self.held = False
 
 
+_ITEST = "CREATE TABLE IF NOT EXISTS loom.x (a UInt8) ENGINE = MergeTree ORDER BY a;\n"
+
+
 def _runner(monkeypatch, tmp_path: Path, *, applied_reads: list[dict[str, str]], lease):
     d = tmp_path / "migrations"
     d.mkdir(parents=True)
-    (d / "1999_itest.sql").write_text(
-        "CREATE TABLE IF NOT EXISTS loom.x (a UInt8) ENGINE = MergeTree ORDER BY a;\n"
-    )
+    (d / "1999_itest.sql").write_text(_ITEST)
     applied: list[int] = []
     recorded: list[str] = []
     reads = list(applied_reads)
@@ -208,6 +209,88 @@ def test_dry_run_takes_no_lease(monkeypatch, tmp_path, capsys) -> None:
     assert mig.main(["--dry-run", "--migrations-dir", str(d)]) == 0
     assert recorded == []  # the patched _apply_file is called with dry=True; nothing is recorded
     assert "nothing applied" in capsys.readouterr().out
+
+
+FIRST = "CREATE TABLE IF NOT EXISTS loom.first (a UInt8) ENGINE = MergeTree ORDER BY a;\n"
+
+
+def _below_the_floor(monkeypatch, tmp_path: Path, *, applied_reads: list[dict[str, str]]):
+    """The runner of `_runner` on a journal the upgrade floor judges, with 1999 its floor:
+    a ledger that holds only `0005_first.sql` stops below it."""
+    d, applied, recorded = _runner(monkeypatch, tmp_path, applied_reads=applied_reads, lease=None)
+    (d / "0005_first.sql").write_text(FIRST)
+    monkeypatch.setattr(mig, "MIGRATIONS_DIR", d)
+    monkeypatch.setattr(mig.upgrade_floor, "CLICKHOUSE", 1999)
+    leases: list[FakeLease] = []
+
+    def acquire(ch):
+        leases.append(FakeLease("held"))
+        return leases[-1]
+
+    monkeypatch.setattr(mig, "_acquire_lease", acquire)
+    return d, applied, recorded, leases
+
+
+def test_a_ledger_a_sibling_is_writing_is_judged_under_the_lease(
+    monkeypatch, tmp_path, capsys
+) -> None:
+    """A new deployment's processes boot together: one read the ledger after the lease
+    holder recorded its first file. Under the lease that holder's run is over, the ledger
+    is whole, and the run applies nothing rather than calling the store older than the
+    release it upgrades from."""
+    first = {"0005_first.sql": mig._checksum(FIRST)}
+    whole = {**first, "1999_itest.sql": mig._checksum(_ITEST)}
+    d, applied, recorded, leases = _below_the_floor(
+        monkeypatch, tmp_path, applied_reads=[first, whole, whole]
+    )
+    assert mig.main(["--migrations-dir", str(d)]) == 0
+    assert applied == [] and recorded == []
+    assert len(leases) == 2 and all(lease.released for lease in leases)
+    out, err = capsys.readouterr()
+    assert "older than Loom" not in err
+    assert "applied by another process" in out
+
+
+def test_a_ledger_below_the_floor_under_the_lease_is_refused(monkeypatch, tmp_path, capsys) -> None:
+    first = {"0005_first.sql": mig._checksum(FIRST)}
+    d, applied, recorded, leases = _below_the_floor(
+        monkeypatch, tmp_path, applied_reads=[first, first]
+    )
+    assert mig.main(["--migrations-dir", str(d)]) == 1
+    assert applied == [] and recorded == []
+    assert len(leases) == 1 and leases[0].released
+    assert "stops at migration 5, before 1999" in capsys.readouterr().err
+
+
+def test_a_dry_run_judges_the_floor_on_the_ledger_it_read(monkeypatch, tmp_path, capsys) -> None:
+    def boom(ch):
+        raise AssertionError("a dry run takes no lease")
+
+    first = {"0005_first.sql": mig._checksum(FIRST)}
+    d, applied, recorded, _ = _below_the_floor(monkeypatch, tmp_path, applied_reads=[first])
+    monkeypatch.setattr(mig, "_acquire_lease", boom)
+    assert mig.main(["--dry-run", "--migrations-dir", str(d)]) == 1
+    assert "stops at migration 5, before 1999" in capsys.readouterr().err
+
+
+def test_a_floor_it_cannot_judge_under_the_lease_stops_the_run(monkeypatch) -> None:
+    """A lease still held past its wait, or a server without a Keeper, ends the run with
+    that reason, not with the floor's."""
+    monkeypatch.setattr(mig.upgrade_floor, "CLICKHOUSE", 1999)
+    below = {"0005_first.sql": "x"}
+    timeout = FakeLease("timeout", waited_s=900.0)
+    monkeypatch.setattr(mig, "_acquire_lease", lambda ch: timeout)
+    assert "still held by another process after 900 s" in str(
+        mig._floor_refusal(object(), below, dry=False)
+    )
+    assert timeout.released
+
+    def no_keeper(ch):
+        raise KeeperRequired("code 139")
+
+    monkeypatch.setattr(mig, "_acquire_lease", no_keeper)
+    assert "Loom needs a ClickHouse Keeper" in str(mig._floor_refusal(object(), below, dry=False))
+    assert mig._floor_refusal(object(), {}, dry=False) is None  # a new deployment
 
 
 def test_lease_config_reads_settings(monkeypatch) -> None:
