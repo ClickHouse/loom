@@ -1,0 +1,16 @@
+{
+  "checker": "checker:example@1",
+  "default_support": 0.1,
+  "rules": [
+    {
+      "claim": "allows 40 requests per minute",
+      "passage": "The request limit is 40 per minute",
+      "support": 0.95
+    },
+    {
+      "claim": "allows 50 requests per minute",
+      "passage": "The request limit is 40 per minute",
+      "support": 0.4
+    }
+  ]
+}

@@ -779,14 +779,39 @@ its scope that Postgres holds no row of. A user's scope locks only the namespace
 Postgres rows in, so it reads which of those sources have such a key first and locks each
 namespace that holds one before it deletes the key.
 
+A purge of a source's older versions that keeps rows of the source rotates its key: a purge
+below a floor (`pg_documents.delete_pg_knowledge_by_uris`), a purge of named revisions
+(`document_purge.purge_revisions`) and, after a Postgres restore, the reconcile's delete
+below a head it keeps (`pg_documents.drop_purged`). In the purge's transaction, under the
+namespace's document lock held alone, the rotation (`pg_documents.rotate_keys`) locks the
+source's deliveries and published copies and reads them under the old key, deletes the key,
+inserts a new one under the same `key_id` as a commit makes one, and seals the rows again
+under it, a page of up to 32 MiB stored at a time; the purge marks the org owed a retirement
+last. The rows the purge deleted, which freed pages, the WAL and base backups keep, are
+sealed under a deleted key: they open under none once that retirement passes and the base
+backups and WAL archived before it have expired, as for any deleted key, while the head and
+the rows the purge kept read as before. A purge that keeps no row of a source deletes its
+key, as above.
+
+Readers and the schema do not change for a rotation: a reader selects the key by its id in
+the statement that reads the row, so it reads the old key with the old row or the new key
+with the new one. A commit waits for the document lock and seals under the new key, and a
+settle, which copies a delivery's row into a published copy, waits for the delivery's row
+lock and copies the row sealed again. A delivery claim is the exception: one whose statement
+began before the rotation committed, and that locks the row after it, returns the row sealed
+again beside the old key, which it reads under its statement's snapshot. Its publish then
+opens the row under the key read again in a statement of its own (`pg_delivery._opened`), so
+the claim costs one more read and counts no attempt. A row that opens under neither key
+fails its own publish, as above.
+
 The key is the source's, whoever wrote each version, so a user's erasure leaves it while
 another user's head or owed delivery of the source holds it, as a memory's leaves the rows
 of the memory's other identities and their key: the versions the erased user wrote stay
 readable in freed pages, the WAL and base backups until the source's last row and its key
-go. An ingestion job (`loom.knowledge_jobs`) keeps the title and description its writer gave
-plain until it expires, 30 days after its last update; an erasure deletes the job, and those
-bytes stay in freed pages, the WAL and base backups as a plain row's do, outside the bound
-above.
+go, where a purge of older versions rotates the key (above). An ingestion job
+(`loom.knowledge_jobs`) keeps the title and description its writer gave plain until it
+expires, 30 days after its last update; an erasure deletes the job, and those bytes stay in
+freed pages, the WAL and base backups as a plain row's do, outside the bound above.
 
 A replay answer (`loom.idempotency`) is stored sealed in `response_body` under an answer key
 of its org, one random 32-byte row of `loom.answer_keys` per org and UTC day of the answers'
@@ -976,8 +1001,8 @@ sequenceDiagram
    generation rows and every lock after them are taken by the commit's one write
    statement (below) and held through the COMMIT after it; a commit of one namespace
    whose statement misses keeps its row while it judges again, without waiting for a
-   head (below). A namespace's first commit inserts its generation row one statement
-   earlier. The namespace and `user_erasure` locks are not waited for: only an erasure
+   head (below). The first commit that judges a namespace inserts its generation row one
+   statement earlier. The namespace and `user_erasure` locks are not waited for: only an erasure
    page takes them exclusively, and while one holds or waits for one of them the commit
    answers 503 POSTGRES_UNAVAILABLE at once (`refusals.RefusalLocked`). No commit takes
    the organization's refusal lock: erasure pages order among themselves on it
@@ -1008,12 +1033,16 @@ sequenceDiagram
      `memory.set` reads its target's and its shadow's) and that of each guard key read
      with no head (`Admission.absent_keys`), so a head created there since makes it miss
      too; a guard key read with a head is held by its row lock alone
-     (`pg_memory._judged_scopes`). A head lock that waited for another commit returns the
-     head that commit wrote, whose seq is past the generation read. When every checked key
-     has a head, the commit then reads the generations again in a statement of its own,
-     the heads held, so a write that waited for a head does not miss for it. When a key
-     has none, nothing holds it, and a newer generation could hide a head created since:
-     the write misses and the commit judges again. When a generation had moved past the
+     (`pg_memory._judged_scopes`). An agent's commit in a namespace with [memory
+     protection](security.md#memory-protection) on also locks the head each key it serves a
+     row at has under its other name, in the namespace or its derived shadow, and judges
+     that name's namespace where the key has none there (`pg_memory._judge`). A head lock
+     that waited for another commit returns the head that commit wrote, whose seq is past
+     the generation read. The commit then reads the generations again in a statement of its
+     own, the heads held, and takes the newer one of each namespace whose every key has a
+     head, so a write that waited for a head does not miss for it. Where a key has none,
+     nothing holds it, and a newer generation could hide a head created since: the write
+     misses and the commit judges again. When a generation had moved past the
      captured one, the rows committed in the gap are read in this transaction and the
      admission's gap check runs on them ([admission](#admission-under-concurrency));
    - each written key's head, locked by the judgement, is rechecked against the row the
@@ -3409,7 +3438,8 @@ an erasure's `pg_knowledge.delete` step deletes the scope's copies with its head
 counts them in its residue census; a privacy purge, and the reconcile of a Postgres restore
 for a purged document, delete the copies below their floor; a purge of named revisions
 (`document_purge.purge_revisions`) deletes those revisions' copies and counts them in its
-residue; an org's deletion deletes the org's.
+residue; an org's deletion deletes the org's. A purge that keeps copies of a source seals
+them again under the source's new key ([content keys](#content-keys)).
 
 After a ClickHouse restore (`loom reconcile`,
 [backups](../operations/backup-and-recovery.md)), every head committed after the restore

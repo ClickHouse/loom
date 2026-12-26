@@ -647,6 +647,21 @@ def _hold_tenant_slot(
         ) from e
 
 
+async def _token_org_admitted(
+    op: Operation, request: Request, call: _HttpCall, slots: ExitStack
+) -> str | None:
+    """The org the call's token acts in (`ratelimit.caller_org`), with one of its in-flight
+    slots held in `slots`, and the call's idempotency key noted with that org's label
+    state read (`gates.key_sent`). The parse, the charge and the slot keep no argument;
+    every later refusal row keeps the call's, so a keyed resend's keeps none until its key
+    is read. None for a token that names no org, whose slot waits for its target."""
+    token_org = ratelimit.caller_org(call.auth)
+    if token_org:
+        _hold_tenant_slot(op, call, None, slots)
+    await gates.key_sent(op, request.headers.get("Idempotency-Key") or "", token_org)
+    return token_org
+
+
 async def _audience(
     op: Operation, request: Request, call: _HttpCall, payload: Any
 ) -> tuple[reach.Reach, str | None]:
@@ -1157,9 +1172,7 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
         with ExitStack() as slots:
             slots.callback(request_work.drop_policy_call)  # the call ends with this block
             slots.enter_context(ratelimit.charged(_charge(op, response, call, body)))
-            token_org = ratelimit.caller_org(auth)
-            if token_org:
-                _hold_tenant_slot(op, call, None, slots)
+            token_org = await _token_org_admitted(op, request, call, slots)
             await gates.session_content(op, auth, body)
             if isinstance(body, dict):  # before a check of the body leaves a row
                 private_notes.file_apart(op.name, body, auth)

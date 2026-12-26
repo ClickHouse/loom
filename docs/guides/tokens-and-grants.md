@@ -508,7 +508,9 @@ namespace, among `contact`, `customer_id`, `security_posture` and those
 except one the grant already lists, so a class removed from the setting can still be
 kept or cleared). Leaving the field out keeps the classes of the subject's live grant,
 so a role change keeps them; `[]` clears them, and a revocation ends them. An admin of
-the namespace reads every class, and a token's claims never add one. `grants.list`
+the namespace reads every class, and a token's claims never add one. An op call or a
+download a bot or a trusted caller carries for someone shows a class only where the
+grant of that bot, or of the trusted caller's own subject, lists it too. `grants.list`
 answers each person's `field_classes` and every class the deployment defines in
 `defined_field_classes`; the dashboard's members dialog lists a member's classes and
 changes them from the eye button on the member's row.
@@ -1257,7 +1259,14 @@ admitted the caller on its namespace
   is a durable, cross-replica per-agent rate limit).
 - `effect: "require"` denies when it does not hold (`formerly within 1h memory.get` before
   a `memory.delete`; `args_equal: {"memory_key": "$args.memory_key"}` requires the same
-  key, and `out_<field>` names what an earlier call returned).
+  key, and `out_<field>` names what an earlier call returned). A call that touched a
+  labelled row, or, in an org that may hold one, a keyed call refused before its key's
+  store answered (by a check of its arguments too), keeps no arguments in the ledger, so
+  while one sits in the window such a leaf is unknown for every key where that call could
+  change its verdict (a `formerly` with no matching call, a count it could carry past the
+  bound, any `not_since`), and an enforcing rule refuses with `errors: ["protected history
+  unavailable"]`; `success: true` leaves refused calls out ([the request ledger of
+  labelled rows](../architecture/labels.md#the-request-ledger-of-labelled-rows)).
 
 Leaves are `formerly`, `count_within`, `not_since` and `breadth_within` (how many distinct
 memory keys the verified subject was shown in the window, as a `value` or a `fraction` of

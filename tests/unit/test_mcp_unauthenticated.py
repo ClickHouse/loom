@@ -416,3 +416,39 @@ def test_auth_off_refuses_a_bot_whose_flags_this_server_does_not_enforce(monkeyp
         assert refused.status_code == 503, (route, refused.text)
         assert refused.headers.get("Retry-After") == "30", route
         assert refused.json()["error"]["data"]["reason"] == "bot_flags_pending", route
+
+
+@pytest.mark.parametrize(
+    ("unread", "said"),
+    [
+        ("revocation list", "token revocation list not loaded yet"),
+        ("keyring", "the signing keyring is not loaded yet"),
+    ],
+)
+def test_auth_off_refuses_a_bearer_the_server_cannot_judge_yet(monkeypatch, unread, said) -> None:
+    """Served as no token, a token narrowed to one namespace would call with no narrowing
+    while this process has not read the revocation list or the signing keyring. It is
+    told to retry, as on HTTP, until the read lands: a request and the end of its session
+    alike."""
+    import dataclasses
+
+    import server.auth.keyring as keyring
+    import server.auth.revocation as rev
+
+    c = _client(monkeypatch, auth_required=False)
+    narrowed = mint_token("sa:reader", "dev", ["n"], ["viewer"], ttl_seconds=300)
+    if unread == "keyring":
+        monkeypatch.setattr(keyring, "_view", dataclasses.replace(keyring._view, loaded=False))
+    else:
+        monkeypatch.setattr(rev, "_loaded", False)
+    bearer = {"Authorization": f"Bearer {narrowed}"}
+    r = c.post("/mcp", json={"jsonrpc": "2.0", "id": 10, "method": "ping"}, headers=bearer)
+    ended = c.delete("/mcp", headers={**bearer, "Mcp-Session-Id": "s-1"})
+    assert (r.status_code, ended.status_code) == (503, 503), (r.text, ended.text)
+    assert r.json()["id"] == 10
+    for route, refused in (("POST", r), ("DELETE", ended)):
+        assert refused.headers.get("Retry-After") == "5", route
+        assert "WWW-Authenticate" not in refused.headers, route
+        error = refused.json()["error"]
+        assert error["data"]["code"] == "AUTH_UNAVAILABLE", route
+        assert said in error["message"], route

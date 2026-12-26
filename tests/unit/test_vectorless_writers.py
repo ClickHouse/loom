@@ -48,6 +48,9 @@ CLASSIFIED: dict[str, str] = {
     # memory.copy_to and memory.cross_promote embed the copy in the call; a copy rule's run
     # queues a stub for the proposal it stores.
     "memory/app/copy_ops.py": WRITES_THE_VECTOR,
+    # A row declassified in place has its vectors written again under its new label; a row
+    # moved to its target is queued for the embedding worker, as a copy is.
+    "memory/app/declassify_places.py": WRITES_THE_VECTOR,
     "memory/app/expiry.py": CHANGES_NO_SEARCHABLE_ROW,
     # Pin, unpin, touch and tombstones; memory.delete_version puts back a head whose own
     # writer stored its vector.

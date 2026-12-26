@@ -1,8 +1,8 @@
 """Questions and thread history in one plain rendering, and the lines a follow-up adds.
 
-Every adapter writes a message's text with the helpers here, so the core reads one form
-whatever the platform: a conversation reference as `#name (id C1)`, a link as
-`label (url)`, an attachment as `[attachment: name]`. A follow-up sends the newest
+Every adapter writes a message's text with the helpers here and `ir.link_text`, so the
+core reads one form whatever the platform: a conversation reference as `#name (id C1)`,
+a link as `label (url)`, an attachment as `[attachment: name]`. A follow-up sends the newest
 `threads.history_messages` messages of its thread before its question, each cut to
 Loom's bound on one message and labelled with who said it. The labels are untrusted
 text the model reads, never identity. The store holds no text, so the thread is read
@@ -48,11 +48,6 @@ def cut(text: str, limit: int = limits.MAX_MESSAGE_CHARS) -> str:
 def ref_text(name: str, ref_id: str) -> str:
     """A conversation reference: `#general (id C1)`, or `#(id C1)` with no name."""
     return f"#{name} (id {ref_id})" if name else f"#(id {ref_id})"
-
-
-def link_text(label: str, url: str) -> str:
-    """A link: `label (url)`, or the URL alone when the label is empty or the URL."""
-    return url if label in ("", url) else f"{label} ({url})"
 
 
 def attachment_text(name: str) -> str:
@@ -189,7 +184,7 @@ async def history(
 
 async def late_line(
     adapter: Adapter, turn: Turn, *, now: datetime, after_s: int
-) -> tuple[ir.Node, ...]:
+) -> tuple[ir.Block, ...]:
     """The line an answer starts with once it comes more than `after_s` after its
     question: how many messages anyone but the app posted since, where the question was
     asked; () when it is on time, none were, or the count failed. An edit asks when
@@ -211,10 +206,12 @@ async def late_line(
     return inventory.document(entry, {"n": str(n)}).nodes
 
 
-def delivery_header(question: str, link: str) -> tuple[ir.Node, ...]:
-    """The lines an answer delivered to the asker's direct conversation starts with: the
-    question, cut to `DM_HEADER_CHARS` on one line, and a link to it."""
+def delivery_header(question: str, link: str) -> tuple[ir.Block, ...]:
+    """The blocks an answer delivered to the asker's direct conversation starts with: the
+    question, cut to `DM_HEADER_CHARS` on one line, as a quote, and a link to it."""
     quoted = _one_line(question)
     if len(quoted) > limits.DM_HEADER_CHARS:
         quoted = quoted[: limits.DM_HEADER_CHARS] + "…"
-    return inventory.document("dm_header", {"question": quoted, "link": link}).nodes
+    asked = inventory.text("dm_header", {"question": quoted})
+    label = inventory.text("dm_header_link", {})
+    return ir.Quote((ir.Paragraph((ir.Text(asked),)),)), ir.Paragraph((ir.Link(label, link),))

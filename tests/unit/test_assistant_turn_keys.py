@@ -212,6 +212,64 @@ def test_a_marker_written_between_the_read_and_the_take_refuses_completed(
     assert cluster.locks == {}
 
 
+@pytest.mark.parametrize("reason", ["running", "completed"])
+def test_a_refused_repeat_keeps_no_argument_in_the_ledger(
+    cluster: FakeCluster, monkeypatch: pytest.MonkeyPatch, reason: str
+) -> None:
+    """A repeat refused as `running` or `completed` repeats an answer that may read or
+    have read a labelled row, which its marker does not record: its ledger row keeps no
+    argument, not even their digest, and says so (`request_work.note_repeat_unknown`). The
+    answer it repeats withholds nothing for its key."""
+    from server.core.event_source import ARGS_WITHHELD
+    from server.observability import ledger
+
+    scripted = _model(monkeypatch)
+    emitted: list[Any] = []
+    monkeypatch.setattr(ledger, "get_emitter", lambda: type("E", (), {"emit": emitted.append})())
+    first, repeat = request_work.RequestWork(), request_work.RequestWork()
+    a, b = cluster.replica("a"), cluster.replica("b")
+
+    async def answer() -> None:
+        with request_work.bind(first):
+            await _ask(KEY)
+
+    async def run() -> None:
+        if reason == "running":
+            scripted.go.clear()
+        answering = _on(cluster, a, answer())
+        await (scripted.started.wait() if reason == "running" else answering)
+        with cluster.on(b), request_work.bind(repeat):
+            assert (await _refused(KEY)).extra["reason"] == reason
+            ledger.emit_agent_event(
+                op_name="assistant.ask",
+                identity={
+                    "org": ORG,
+                    "namespace": NS,
+                    "agent": "-",
+                    "user_id": "-",
+                    "session_id": "-",
+                },
+                request_id="r",
+                latency_ms=1,
+                success=False,
+                error_code="ANSWER_ALREADY_STARTED",
+                memory_key="",
+                raw_args={"org": ORG, "namespace": NS, "question": QUESTION, "turn_key": KEY},
+                result=None,
+            )
+        (row,) = emitted
+        args = dict(row.args)
+        assert args[ARGS_WITHHELD] == "true" and "_sha256" not in args, args
+        scripted.go.set()
+        await answering
+
+    asyncio.run(run())
+    with request_work.bind(first):
+        assert not request_work.args_withheld(ORG)
+    with request_work.bind(repeat):
+        assert request_work.args_withheld(ORG)
+
+
 def test_a_client_that_leaves_releases_the_key_without_a_marker(
     cluster: FakeCluster, monkeypatch: pytest.MonkeyPatch
 ) -> None:

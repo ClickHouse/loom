@@ -796,3 +796,23 @@ async def test_grant_facts_that_cannot_be_read_say_the_label_state_is_unread(
     with pytest.raises(namespace_labels.LabelStateUnavailable) as e:
         await namespace_labels.target_grants(ORG, "t", ["col-all", "r1"])
     assert isinstance(e.value.__cause__, TimeoutError)
+
+
+async def test_a_lapse_is_never_reported_from_a_removal_summary_past_its_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A summary held as none, past `label_removals_max`, refuses `lapses` and
+    `lapsed_targets` instead of reporting no lapse; neither reads the label state then."""
+
+    async def past_bound(org: str) -> None:
+        return None
+
+    async def no_primitives(org: str, names: Any) -> Primitives:
+        raise AssertionError("no label state read for a summary past its bound")
+
+    monkeypatch.setattr(namespace_labels, "_summary", past_bound)
+    monkeypatch.setattr(namespace_labels, "primitives", no_primitives)
+    with pytest.raises(namespace_labels.LabelStateUnavailable):
+        await namespace_labels.lapsed_targets(ORG)
+    with pytest.raises(namespace_labels.LabelStateUnavailable):
+        await namespace_labels.lapses(ORG, OPEN)

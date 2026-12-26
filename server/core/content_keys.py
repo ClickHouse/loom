@@ -169,9 +169,10 @@ async def mark_deleted(conn: Any, org: str, *sagas: str) -> None:
 _LOCK_KEY = 0x6C6F6F6D_7365616C  # "loomseal"
 # not a setting: the rows a seal transaction reads at most
 _PAGE_ROWS = 1000
-# not a setting: the stored bytes a seal transaction reads past its first row, since a
-# document's text can be megabytes
-_PAGE_BYTES = 32 << 20
+# not a setting: the stored bytes a seal transaction, or a statement of a key rotation's
+# (`pg_documents.rotate_keys`), reads past its first row, since a document's text can be
+# megabytes
+PAGE_BYTES = 32 << 20
 
 
 def _names(sealed: SealedTable) -> list[str]:
@@ -194,7 +195,7 @@ def _page(sealed: SealedTable, after: tuple[Any, ...] | None) -> str:
     )
 
 
-def _within(rows: list[Any], max_bytes: int) -> list[Any]:
+def within(rows: list[Any], max_bytes: int) -> list[Any]:
     """The first of `rows`, and each next one while the rows before it store under
     `max_bytes`."""
     taken: list[Any] = []
@@ -207,35 +208,53 @@ def _within(rows: list[Any], max_bytes: int) -> list[Any]:
     return taken
 
 
+def _arrays(key: tuple[tuple[str, str], ...]) -> str:
+    """An array parameter for each column of the primary key `key`, from $1 on."""
+    return ", ".join(f"${i + 1}::{t}[]" for i, (_, t) in enumerate(key))
+
+
+def locked_rows(
+    table: str, key: tuple[tuple[str, str], ...], selected: str, where: str = ""
+) -> str:
+    """The rows of `loom.<table>` with the keys given, an array for each column of its
+    primary key `key`, and with `where` those it admits: each row's key and `selected`,
+    locked in key order, as a writer locks them."""
+    names = ", ".join(c for c, _ in key)
+    admitted = f"WHERE {where} " if where else ""
+    return (
+        f"SELECT {names}, {selected} FROM loom.{table} t "
+        f"JOIN unnest({_arrays(key)}) AS p({names}) USING ({names}) "
+        f"{admitted}ORDER BY {names} FOR UPDATE OF t"
+    )
+
+
 def _plain_rows(sealed: SealedTable) -> str:
     """The rows of `sealed` with the keys given that are stored plain, locked in key order,
     as a writer locks them. The one reader of a plain row: a sealed one is a JSON object
     holding `enc`, and any other value of the column is plain, unless the table says what a
     plain value is (`SealedTable.plain`)."""
-    names = ", ".join(_names(sealed))
-    arrays = ", ".join(f"${i + 1}::{t}[]" for i, (_, t) in enumerate(sealed.key))
-    selected = ", ".join([names, *(f"t.{c}" for c in sealed.extra), f"{sealed.column} AS stored"])
+    selected = ", ".join([*(f"t.{c}" for c in sealed.extra), f"{sealed.column} AS stored"])
     column = f"t.{sealed.column}"
     plain = sealed.plain or f"NOT (jsonb_typeof({column}) = 'object' AND {column} ? '{SEALED}')"
+    return locked_rows(sealed.table, sealed.key, selected, plain)
+
+
+def update_rows(table: str, key: tuple[tuple[str, str], ...], write: str) -> str:
+    """The statement that stores a value `s.sealed`, its last parameter, in each row of
+    `loom.<table>` with the keys given before it, an array for each column of its primary
+    key `key`, as `write` says: it changes no head's liveness
+    (`tests/unit/test_org_quota_census.py`)."""
+    names, n = [c for c, _ in key], len(key) + 1
     return (
-        f"SELECT {selected} FROM loom.{sealed.table} t "
-        f"JOIN unnest({arrays}) AS p({names}) USING ({names}) "
-        f"WHERE {plain} ORDER BY {names} FOR UPDATE OF t"
+        f"UPDATE loom.{table} t SET {write} "
+        f"FROM unnest({_arrays(key)}, ${n}::jsonb[]) AS s({', '.join(names)}, sealed) "
+        f"WHERE ({', '.join(f't.{c}' for c in names)}) = ({', '.join(f's.{c}' for c in names)})"
     )
 
 
 def _update(sealed: SealedTable) -> str:
-    """The statement that stores the sealed values of rows of `sealed` in place: it changes
-    no head's liveness (`tests/unit/test_org_quota_census.py`)."""
-    table, names = sealed.table, _names(sealed)
-    arrays = ", ".join(f"${i + 1}::{t}[]" for i, (_, t) in enumerate(sealed.key))
-    n = len(sealed.key) + 1
-    write = sealed.write or f"{sealed.column} = s.sealed"
-    return (
-        f"UPDATE loom.{table} t SET {write} "
-        f"FROM unnest({arrays}, ${n}::jsonb[]) AS s({', '.join(names)}, sealed) "
-        f"WHERE ({', '.join(f't.{c}' for c in names)}) = ({', '.join(f's.{c}' for c in names)})"
-    )
+    """The statement that stores the sealed values of rows of `sealed` in place."""
+    return update_rows(sealed.table, sealed.key, sealed.write or f"{sealed.column} = s.sealed")
 
 
 async def seal_plain(
@@ -246,7 +265,7 @@ async def seal_plain(
     `max_bytes`. Returns how many, and the key of the page's last row (None: no row was
     left)."""
     names = _names(sealed)
-    page = _within(await conn.fetch(_page(sealed, after), *(after or ()), limit), max_bytes)
+    page = within(await conn.fetch(_page(sealed, after), *(after or ()), limit), max_bytes)
     if not page:
         return 0, None
     rows = await conn.fetch(_plain_rows(sealed), *[[r[c] for r in page] for c in names])
@@ -265,7 +284,7 @@ async def seal_tables(conn: Any, tables: Sequence[SealedTable]) -> int:
         after = None
         while True:
             async with conn.transaction():
-                n, after = await seal_plain(conn, table, after, _PAGE_ROWS, _PAGE_BYTES)
+                n, after = await seal_plain(conn, table, after, _PAGE_ROWS, PAGE_BYTES)
             sealed += n
             if after is None:
                 break

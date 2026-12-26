@@ -12,6 +12,7 @@ export { ApiError } from "./lib/errors";
 import type { CodeRepoSummary } from "./api/code";
 import type { KindState } from "./api/kinds";
 import type { ReadCoverage } from "./api/knowledge";
+import type { LabelView } from "./api/labels";
 import type { NamesReplaced } from "./api/namesReplaced";
 import type { UpstreamChange } from "./api/upstream";
 
@@ -242,6 +243,10 @@ export interface WhoAmI {
   /** Whether the caller can keep a note private to them (`setMemory`'s `private`), and if not,
    *  why and what to do; `fix` holds commands in backticks. Absent from an older replica. */
   private_notes?: { available: boolean; why: string; fix: string } | null;
+  /** The caller has labelled outputs to review: it holds the declassify role of a namespace
+   *  a label names, or answers for a target that holds derived rows or asks for review.
+   *  Absent from an older replica, which reads as false. */
+  declassifies?: boolean;
   kid?: string;
   exp?: number;
   iat?: number;
@@ -295,6 +300,10 @@ export interface MemoryListEntry extends FactScopeFields {
   tombstoned_at?: string | null;
   /** Its expiry has passed and its deletion is not written yet: no read serves it. */
   expired?: boolean;
+  /** A deleted row whose text is refused, so no restore brings it back: only on a list of
+   *  deleted rows, for someone with the role a restore needs. Absent says nothing: a server
+   *  a release behind sends none, and neither does a row the list did not check. */
+  restore_refused?: boolean;
   pinned: boolean;
   tags: string[];
   // Writer identity, so cross-agent list views can re-issue memory.get
@@ -347,6 +356,9 @@ export interface MemoryListEntry extends FactScopeFields {
   /** The worst state of the code this memory is linked to; absent when it has none the
    *  caller may read, when the links could not be read, and on a list of another time. */
   code_state?: string;
+  /** Who else the row is hidden from; absent from an unlabelled row and from a server a
+   *  release behind. */
+  label?: LabelView;
 }
 
 /** One repository's instruction-file state of a memory: `present` while a line on its
@@ -892,6 +904,9 @@ export interface DecisionTrustFields {
 export interface MemoryDetail extends FactScopeFields, DecisionTrustFields {
   found: boolean;
   memory_id?: string;
+  /** Who else the row is hidden from; absent from an unlabelled row and from a server a
+   *  release behind. */
+  label?: LabelView;
   value: unknown;
   memory_type: string | null;
   confidence: number | null;
@@ -940,6 +955,9 @@ export interface MemoryDetail extends FactScopeFields, DecisionTrustFields {
   /** Entity names on the row (memory.get returns them; the drill-down into the Graph
    *  starts from one). */
   entities?: string[];
+  /** Only with with_entity_types: the served type of each entity that has one. null when
+   *  the type read failed; absent from a server that does not read them. */
+  entity_types?: Record<string, string> | null;
   status?: string;
   /** For a `status='superseded'` row, the memory_id of the row it retired behind. */
   superseded_by?: string;

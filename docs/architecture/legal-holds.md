@@ -919,36 +919,38 @@ that name the person's entity records, a held document's included. Its plan is r
 records, which the step deletes last, so a release leg would have nothing left to find the held
 links by ([entity identity](entity-identity.md#erasure)). The held document and its text stay.
 
-**The index.** No statement deletes a `loom.chunk_vectors` row: the table is partitioned
-by namespace and carries an HNSW index. A held namespace's index partitions are dropped
-and the build refills them from the chunks the hold kept (`rebuild_document_index`), with
-the index state kept; an unheld namespace's index is dropped with its state as before.
+**The index.** No statement deletes a row of `loom.chunk_vectors` or of its build's
+staging table, `loom.chunk_vectors_staging`: each is partitioned by namespace and carries
+an HNSW index. A held namespace's partitions of both are dropped and the build refills
+them from the chunks the hold kept (`rebuild_document_index`), with the index state kept;
+an unheld namespace's index is dropped with its state as before. The census leaves out a
+held document's rows of both tables, which a build may have refilled before it counts. A
+release runner asks for the index rebuild when either table holds a vector of its
+documents, and its residue counts neither: the rebuild drops both, and the count after it
+reads both.
 
 **The waits.** The step `erasure_hold_waits.record`, before `verify.residue`, writes one
 `waiting` row per held document of the scope in `loom.erasure_hold_waits`, with the holds
 that cover it, the source its head names and the reference of its erasure's ledger row.
 For a user's scope the held documents are those with a row of the user's and those that
 name an original of the user's upload records, and both are counted below.
-`erasure.request`, `erasure.status` and
-`erasure.list` answer an admin of the namespaces `held_skipped`, the documents the erasure
-skipped, and
-`waiting_on_holds`, per hold the documents not erased yet. A person erasure's derived
-documents (scope types `speaker_derived` and `speaker_derived_scrub`) wait apart and count
-in neither ([speaker erasure](speaker-erasure.md#legal-holds-and-release)). A document
-counts under the
-lowest active hold that keeps it now: through the source it recorded, its address, or
+`erasure.request`, `erasure.status` and `erasure.list` answer an admin of the namespaces
+`held_skipped`, the documents the erasure skipped, and `waiting_on_holds`, per hold the
+documents not erased yet. A person erasure's derived documents (scope types
+`speaker_derived` and `speaker_derived_scrub`) wait apart and count in neither
+([speaker erasure](speaker-erasure.md#legal-holds-and-release)). A document counts under
+the lowest active hold that keeps it now: through the source it recorded, its address, or
 another `source:` tag of its head. Rows are counted in groups, and only a row that a hold
 keeps by address or by another tag is read on its own. An entry's `hold_id` is null when
 no active hold keeps its documents any more: their hold was released or the target
 removed, and the release leg erases them on its next pass, except a document with a
 delivery not yet settled at its address that names an original or an artifact: its row
 waits until that delivery lands or is deleted, and a parked delivery lands only after a
-retry. `holds_partial` says the scope
-reaches namespaces whose holds the caller may not read, so both count only the others.
-`knowledge.legal_hold.get` answers `waiting_erasures` on the hold, which names each
-erasure by its id and the reference its waiting rows carry, and `waiting_erasure` on each
-document, which is that reference, else the id; a release's `would_run.erasures` names the
-erasures it lets finish.
+retry. `holds_partial` says the scope reaches namespaces whose holds the caller may not
+read, so both count only the others. `knowledge.legal_hold.get` answers `waiting_erasures`
+on the hold, which names each erasure by its id and the reference its waiting rows carry,
+and `waiting_erasure` on each document, which is that reference, else the id; a release's
+`would_run.erasures` names the erasures it lets finish.
 
 **The release.** The release leg (`hold_release.run_pass`) walks every namespace with a
 waiting row too. `hold_waits.run_released` reads the waiting rows no active hold covers and

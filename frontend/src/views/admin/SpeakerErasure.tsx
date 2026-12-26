@@ -72,7 +72,7 @@ const LEFT_OUT_HELP =
 // Why a namespace goes unchecked, the causes `unchecked_namespaces` covers, and what to do
 // about those that previewing it again at once does not change.
 const UNCHECKED_WHY =
-  "A namespace goes unchecked when the preview ran out of time, past the first 500 namespaces, past the first 200 mirrors whose copies it counts, when its chats store more than 100 Slack member IDs beside the emails, when more than 100 of its accounts hold one of the emails (a shared address), when more than 1,000 of its documents wait for delivery to ClickHouse, or when the Slack member IDs or other accounts found for the emails there, with those of the namespaces checked before it, would pass the 20 of each one erasure takes. Documents waiting for delivery land in a moment: preview again then. One still unchecked when previewed alone holds more IDs for the emails than one erasure takes, or shares an email among more than 100 accounts: preview it by the person's member IDs, accounts or names without the email, which leaves out what matches only by the email.";
+  "A namespace goes unchecked when the preview ran out of time, past the first 500 namespaces, past the first 200 mirrors whose copies it counts, when its chats store more than 100 Slack member IDs beside the emails, when more than 100 of its accounts hold one of the emails (a shared address), when more than 1,000 of its documents wait for delivery to ClickHouse, or when the Slack member IDs or other accounts found for the emails there, with those of the namespaces checked before it, would number more than 20 of a kind, the most one erasure takes. Documents waiting for delivery land in a moment: preview again then. One still unchecked when previewed alone holds more IDs for the emails than one erasure takes, or shares an email among more than 100 accounts: preview it by the person's member IDs, accounts or names without the email, which leaves out what matches only by the email.";
 const NOTHING_TO_ERASE =
   "This preview matched no account and was given no email, Slack member ID or name, so an erasure would name no one. Preview again with one of them.";
 const BASIS: Record<SpeakerPreviewDocument["match_basis"], string> = {
@@ -325,13 +325,18 @@ export function confirmSummary(answer: SpeakerPreview, choices: Choices, addedLe
   const fate = outsideFate(answer);
   const outside = answer.namespaces.reduce((n, b) => n + b.decisions_outside_scope, 0);
   if (outside > 0) lines.push(decisionsOutsideLine(outside, fate));
-  // The rows not listed are judged the same way, so they count as rows that may go.
+  // The rows not listed are judged the same way, so they count as rows that may go. A row
+  // whose basis rests on copies behind a mirror line the confirmation leaves is kept, and
+  // no listed row says which line it rests on, so a line left makes the count a bound too.
   const derivedMore = answer.namespaces.reduce((n, b) => n + (b.derived_more ?? 0), 0);
+  const leavesLine = answer.namespaces.some((b) =>
+    (b.mirrors ?? []).some((m) => choices.leaveMirrors.includes(m.code)),
+  );
   const derived =
     derivedOf(answer).filter((r) => r.basis === "quotes" || choices.includeNamingDecisions).length + derivedMore;
   if (derived > 0) {
     lines.push(
-      `${derivedMore > 0 ? "Up to " : ""}${plural(derived, "derived record", "derived records")} built from this person's items ${derived === 1 ? "is" : "are"} erased with every version.`,
+      `${derivedMore > 0 || leavesLine ? "Up to " : ""}${plural(derived, "derived record", "derived records")} built from this person's items ${derived === 1 ? "is" : "are"} erased with every version.`,
     );
   }
   const derivedOutside = answer.namespaces.reduce((n, b) => n + (b.derived_outside_scope ?? 0), 0);
@@ -356,10 +361,10 @@ export function confirmSummary(answer: SpeakerPreview, choices: Choices, addedLe
   }
   const added = answer.added_rows_total ?? 0;
   if (added > 0) {
-    // The leave-outs of the listed rows the erasure changes: one carried onto a row it
-    // does not change leaves nothing out, and a row not listed yet counts once listed.
-    const changing = new Set((answer.added_rows ?? []).filter((r) => r.erases).map(addedToken));
-    const left = addedLeftOut.filter((t) => changing.has(t)).length;
+    // Every leave-out the request sends, but one carried onto a listed row the erasure
+    // does not change, which leaves nothing out: a row not listed yet is counted too.
+    const unchanged = new Set((answer.added_rows ?? []).filter((r) => !r.erases).map(addedToken));
+    const left = addedLeftOut.filter((t) => !unchanged.has(t)).length;
     lines.push(
       `${plural(added, "row added from the identifier search is", "rows added from the identifier search are")} changed as ${added === 1 ? "its" : "each"} label says` +
         (left > 0 ? `, less ${plural(left, "row", "rows")} left out.` : "."),

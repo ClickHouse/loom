@@ -81,6 +81,7 @@ from server.memory.app.clean_up import misleading_memories
 from server.memory.app.curator_citing import stale_citing
 from server.memory.app.decision_review import review_fleet_ready
 from server.memory.app.entity_suggestions import EntitySuggestionRead, entity_suggestions_waiting
+from server.memory.app.labelled_list import labelled_outputs_waiting
 from server.memory.app.names_replaced_worklist import list_names_replaced
 from server.memory.app.provenance import acting_actor
 from server.memory.app.upstream_worklist import UpstreamRead, list_upstream_changed
@@ -101,6 +102,7 @@ from server.memory.domain.worklist import (
     EVIDENCE_CHANGED,
     EXTRACTOR_AUDIT_DUE,
     KINDS,
+    LABELLED_OUTPUT,
     LEARNING,
     LINK_SUGGESTION,
     MISLEADING_MEMORY,
@@ -381,6 +383,7 @@ LISTERS: dict[str, Lister] = {
     DOCUMENT_DRAFT: document_drafts_waiting,
     ENTITY_SUGGESTION: entity_suggestions_waiting,
     EXTRACTOR_AUDIT_DUE: extractors_due,
+    LABELLED_OUTPUT: labelled_outputs_waiting,
     LEARNING: _learnings,
     LINK_SUGGESTION: link_suggestions.waiting_for_worklist,
     MISLEADING_MEMORY: misleading_memories,

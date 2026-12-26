@@ -971,6 +971,7 @@ async def test_the_anchor_and_key_match_pools_scan_on_the_requests_slot(
         resolved_dates=[],
         query_vec=[0.1],
         embedder=SimpleNamespace(model_name="m"),
+        type_scope=None,
         endpoint=None,
         query_shape="",
     )
@@ -1040,6 +1041,7 @@ async def test_a_refused_pool_read_drops_its_namespace_alone(
         resolved_dates=[],
         query_vec=[0.1],
         embedder=SimpleNamespace(model_name="m"),
+        type_scope=None,
         endpoint=None,
         query_shape="",
     )
@@ -1101,6 +1103,7 @@ async def test_digest_descent_scans_on_the_slot_and_the_key_component_pass_does_
         namespaces=["n"],
         query_vec=[0.1],
         embedder=SimpleNamespace(model_name="m"),
+        type_scope=None,
         endpoint=None,
         query_shape="",
     )
@@ -1597,14 +1600,12 @@ async def test_bulk_set_flags_its_namespace_when_it_stores_a_row(
         conflict_check_cap=3,
         reinforce=False,
         strict_append=True,
-        entity_types={"k": {"billing api": "service"}},
     )
     assert passed[-1] == {
         "dry_run": True,
         "conflict_check_cap": 3,
         "reinforce": False,
         "strict_append": True,
-        "entity_types": {"k": {"billing api": "service"}},
     }
 
 

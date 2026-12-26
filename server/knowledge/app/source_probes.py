@@ -71,8 +71,9 @@ _PROBE_REPOSITORY_PAGES = 3  # not a setting: a bound on one probe's requests in
 # sample is read from the first repository that is public or attested, as a turn reads
 # them, so it shows no title of a private repository no attestation covers.
 GITHUB_ATTESTED = "attested"
-# A github probe's config key: whether the source has board rules, which need the
-# installation's organization projects read as an item's `boards` do.
+# A github probe's config key: whether the source has board rules, or boards on items the
+# probe does not read, which need the installation's organization projects read as an
+# item's `boards` do.
 GITHUB_BOARD_RULES = "board_rules"
 # The optional scopes a slack token needs to name members and match them by email.
 _PARTICIPANT_SCOPES = ("users:read", "users:read.email")

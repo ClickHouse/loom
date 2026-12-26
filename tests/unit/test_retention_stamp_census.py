@@ -32,6 +32,10 @@ STAMPED_SITES = {
         "the vector copy of the chunks a move, a re-flag or a tag rewrite copies: binds the "
         "target's stamps, as the chunk copy sets them"
     ),
+    ("server/core/schema/prechecks.py", "<module>"): (
+        "the copy rows the fill before migration 441 copies from loom.chunks: each takes "
+        "its chunk's own stamps"
+    ),
 }
 
 # Statements whose target table is computed, by (file, function): what they reach.
@@ -134,7 +138,9 @@ COMPUTED_TARGETS = {
     ("server/knowledge/store/pg_suites.py", "_insert_sql"): "the Postgres suite tables",
     ("server/knowledge/store/vector_index.py", "_from_copy"): (
         "the document index's rows written from the coded copy, into its index table or "
-        "its staging table, neither under namespace retention"
+        "its staging table: a copy within a namespace copies each chunk's stamps into the "
+        "row of the same (org, namespace), and a revision copy sets the target's stamps, "
+        "the ones its chunk copy sets"
     ),
     ("server/memory/app/reembed.py", "in_database_sql"): (
         "loom.memory_embeddings re-embedded in place: every row keeps its scope and stamps"

@@ -35,7 +35,7 @@
       "alert": {
         "name": "code tiers failing",
         "condition": "max(failing_share) > 0.05 for 15m",
-        "why": "LoomCodeTiersFailing at the chart's defaults: at least 5 failing entries in at least 3 orgs and more than 5% of the tier's entries (codeTierFailingRatio) fail, past the LOOM_CODE_TIER_FAILING_* thresholds, for a kind the operator owns (disk, egress, git_lock, permission) or may own (credential; jvm_dependency: a registry the sandbox cannot reach, or a host that did not answer; network, timeout, harness, unknown). A kind the tenant owns (its own build, pins or submodules) is the tenant's to fix and alerts no operator. The failing-by-kind tile splits them; /v1/health (code_tier_failing) and code.repos tier_health give each entry's fix."
+        "why": "LoomCodeTiersFailing at the chart's defaults: at least 5 failing entries in at least 3 orgs and more than 5% of the tier's entries (codeTierFailingRatio) fail, past the LOOM_CODE_TIER_FAILING_* thresholds, for a kind the operator owns (disk, egress, git_lock, permission, dependents_backlog) or may own (credential; jvm_dependency: a registry the sandbox cannot reach, or a host that did not answer; network, timeout, harness, unknown). A kind the tenant owns (its own build, pins or submodules) is the tenant's to fix and alerts no operator. The failing-by-kind tile splits them; /v1/health (code_tier_failing) and code.repos tier_health give each entry's fix."
       }
     },
     {

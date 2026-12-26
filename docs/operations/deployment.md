@@ -803,8 +803,9 @@ of ClickHouse (`config.xml`), not of Loom:
 
 `knowledge.vector_search_status` answers the bytes one namespace's graphs take loaded
 (the documents scope's `memory_bytes`, `observed` or from the block model), and a dry
-run of `knowledge.vector_search_set` the bytes before it is built. The memory is the ClickHouse server's: size its memory limit for the cache
-beside what queries use. Read both with:
+run of `knowledge.vector_search_set` the bytes before it is built. The memory is the
+ClickHouse server's: size its memory limit for the cache beside what queries use. Read
+both with:
 
 ```sql
 SELECT name, value FROM system.server_settings
@@ -823,6 +824,14 @@ budget](../features/document-vector-search.md#the-vector-index-memory-budget)).
 its administrator may set `hnsw`. The index needs the `knowledge_vector_index` worker,
 and `hnsw` is refused while a replica runs a ClickHouse release older than 26.8.66.20,
 the oldest release Loom runs on.
+
+A search reads a namespace's graphs only once every replica of `LOOM_CH_CLUSTER` has
+loaded them, and the build and the search read that list through `clusterAllReplicas`
+([warm-up](../features/document-vector-search.md#warm-up-after-a-restart)). A ClickHouse
+of more than one replica sets `LOOM_CH_CLUSTER` to the cluster that holds
+`loom.chunk_vectors`, or document graphs do not serve on every replica: under a name the
+server does not know, the check covers only the server each read reaches, and a cluster
+with a replica that does not answer leaves every graph cold.
 
 ### Check the vector indexes at cell scale
 

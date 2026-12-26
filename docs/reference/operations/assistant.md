@@ -12,7 +12,7 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 Ask the Loom assistant one question about this namespace and get one cited answer: what it holds, how it is used, counts over its rows, and how to write it better.
 
-`POST /v1/assistant.ask` · MCP `loom_assistant_ask` · role `viewer` · write, no replay · not listed under the MCP `all` toolset · experimental
+`POST /v1/assistant.ask` · MCP `loom_assistant_ask` · role `viewer` · write, no replay · contract 1 (stable)
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -71,6 +71,7 @@ One page of the namespace's labelled answers, newest first.
 | `include_notes` | `bool` | `False` | Return notes; a note shows only when you read every namespace the answer read, otherwise its label comes with note_withheld. |
 | `limit` | `int` | `50` | Answers per page, at most 200. |
 | `cursor` | `str` | `''` | next_cursor of the previous page; empty for the first. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -82,7 +83,7 @@ One page of the namespace's labelled answers, newest first.
 
 Label an assistant answer's run: correct, partly_correct, wrong, unsure, or retracted, replacing your earlier label.
 
-`POST /v1/assistant.feedback.submit` · not served over MCP · role `viewer` · idempotent · experimental
+`POST /v1/assistant.feedback.submit` · not served over MCP · role `viewer` · idempotent · contract 1 (stable)
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

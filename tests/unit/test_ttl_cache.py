@@ -536,12 +536,14 @@ UNTIMED_MEMOS: dict[str, str] = {
         "none: a table and a slot the code names"
     ),
     "server/core/vectors/index/state.py::sql": "none: an index spec the code declares",
+    "server/core/vectors/index/warm.py::_alone": "none: the cluster name a setting holds",
     "server/core/vectors/placeholders.py::_shared_placeholder": "none: a vector dimension",
     "server/help/app/docs.py::_split_shipped": "none: the path of a page this build ships",
     "server/help/domain/index.py::_fold_shipped": "none: a word of a page this build ships",
     "server/identity/domain/relation_map.py::stored_form": (
         "none: a relation spelling an admin's ontology register names"
     ),
+    "server/knowledge/app/composite_run.py::_input_schema": "none: a model class",
     "server/knowledge/app/knowledge_search.py::_index_head_max": "none: two settings' values",
     "server/knowledge/domain/catalog_card.py::_phrase_patterns": "none: a setting's phrases",
     "server/knowledge/domain/extraction.py::container_of": (

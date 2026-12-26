@@ -326,10 +326,11 @@ yields `{ type: "text", text }` for each piece of the answer, then one
 checked (`{ kind, text, verified, reason, ref, anchor }`, and for a verified one the
 display fields of the item it matched: `title`, `link`, `date`, `dateKind`,
 `modifiedAt`, `createdAt`, `syncedAt`, `status`, `authority`, `complete`, `origin`,
-`namespace`, `source`, `sourceKind`, `tags`, `snippet`, `sqlDigest` and `docSets`, and
-for a `live` citation the call it verified against: `operation`, `operationTitle`,
-`parameterDigest`, `fetchedAt` and `rowCount`
-([citation fields](../architecture/assistant.md#citation-fields); empty from an older
+`namespace`, `source`, `sourceKind`, `tags`, `snippet`, `sqlDigest` and `docSets`; for
+a discussion `discussion` (`chat` or `meeting`) and its `topic`, such as a channel, when
+its store names one, both empty otherwise; and for a `live` citation the call it
+verified against: `operation`, `operationTitle`, `parameterDigest`, `fetchedAt` and
+`rowCount` ([citation fields](../architecture/assistant.md#citation-fields); empty from an older
 server)), and its `support` (`AssistantSupport`:
 [support](../architecture/assistant.md#support); a value the SDK does not know, or none
 from an older server, reads as `"unchecked"`), and its `steps`: what it did, one
@@ -458,7 +459,10 @@ namespace has conversation logging off, the session warns once, sets
 one `execute(name, args)` dispatcher that returns the string the model reads,
 validates required arguments, and truncates past `maxResultChars` (`loom_recall` leaves
 out its lowest-ranked memories whole to fit, counted in `omitted`). The schemas
-match the Python SDK's. A memory `loom_recall` returns carries the marks that say how far
+match the Python SDK's. `loom_remember` and `loom_note` take `labels` (`[]` for the user's
+own words), which a bot's write needs when its run read nothing
+([declaring what a write came from](../guides/headless-bots.md#declaring-what-a-write-came-from)).
+A memory `loom_recall` returns carries the marks that say how far
 it holds, and the caller's private notes are among the memories
 ([the fields](../features/integrations/frameworks.md#what-loom_recall-returns)).
 

@@ -7,9 +7,15 @@
 // reads the repositories again.
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { type CodeRepoSetAudienceResult, type CodeRepoSummary, setCodeRepoAudienceGrants } from "../api";
+import {
+  type CodeRepoSetAudienceResult,
+  type CodeRepoSummary,
+  listCollections,
+  setCodeRepoAudienceGrants,
+} from "../api";
 import { toast } from "../components/Toast";
 import { ApiError } from "../lib/errors";
+import { invalidateShared } from "../lib/sharedReads";
 import { PUBLIC_TYPED } from "../lib/publicGrantWords";
 import { PUBLIC_REPO_REASON } from "../lib/publicGrantGate";
 import { useStore } from "../lib/state";
@@ -31,6 +37,7 @@ import {
 vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
   setCodeRepoAudienceGrants: vi.fn(),
+  listCollections: vi.fn(),
 }));
 vi.mock("../components/Toast", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../components/Toast")>()),
@@ -362,6 +369,31 @@ describe("RepoAudienceGrants: Public, a dry run and its confirm", () => {
       expect(screen.queryByRole("status")).toBeNull();
     },
   );
+
+  it("names each place whose rows stay withheld from readers outside the org, by its title", async () => {
+    signIn("org_admin_maintainer");
+    invalidateShared();
+    vi.mocked(listCollections).mockResolvedValue({
+      collections: [{ namespace: "col-team", parent: "", personal: false, role: "viewer", title: "Team notes" }],
+      next_cursor: null,
+    } as never);
+    const withheld = [{ namespace: "col-team", rows: 4, counted: true, by_rule: { everyone: 4 } }];
+    set.mockResolvedValueOnce(
+      answer({
+        audience_grants: ["group:eng"],
+        audience_preview: { ...COUNTS, preview_sha256: "a".repeat(64), withheld, withheld_truncated: true },
+      }),
+    );
+    render(view({ audience_grants: ["group:eng"] })());
+    await userEvent.click(publicButton());
+    const step = await screen.findByRole("region", { name: "Make this readable outside the org?" });
+    expect(
+      within(step).getByText(
+        "About 4 rows in Team notes stay withheld from readers outside the org: 4 written from places shared with everyone in the org.",
+      ),
+    ).toBeInTheDocument();
+    expect(within(step).getByText("More places hold such rows than shown.")).toBeInTheDocument();
+  });
 
   it("keeps the confirm open with the changed line, and its dry run previews the list stored now", async () => {
     signIn("org_admin");

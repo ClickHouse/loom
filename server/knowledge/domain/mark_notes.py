@@ -893,7 +893,7 @@ REFUSALS: dict[str, str] = {
     # The same, attesting a mail source's mailbox or acknowledging its wide credential.
     "attestation_person_only": (
         "Only a person admin can attest a mailbox or acknowledge a wide credential, over "
-        "HTTP, with `--attest-mailbox ADDRESS PURPOSE OWNER` or "
+        "HTTP, with `--attest-mailbox MAILBOX PURPOSE OWNER` or "
         "`--acknowledge-wide-credential`: on `loom knowledge source update --namespace <ns> "
         "--name <source>` for a registered source, and on `loom knowledge source assign` or "
         "in the dashboard (Add a source, then a worker subject's connection, then Mailbox or "

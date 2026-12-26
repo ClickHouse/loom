@@ -32,6 +32,7 @@ from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
 
+import aiohttp
 import httpx
 import pytest
 from clickhouse_connect.driver.exceptions import OperationalError
@@ -46,7 +47,7 @@ from server.knowledge.api.models_source_locate import KnowledgeSourceLocateInput
 from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerLinkPatternCheck
 from server.knowledge.app import conformance
 from server.knowledge.app import source_locate as app
-from server.knowledge.app.copy_freshness import SourceStamp, Withheld
+from server.knowledge.app.copy_freshness import SourceStamp, StampsUnread, Withheld
 from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.access_list import AccessList, to_json
@@ -252,7 +253,7 @@ class Stores:
     undecided: set[str] = field(default_factory=set)  # reads sent outside decision reads
     asked: dict[str, set[str]] = field(default_factory=dict)  # read: addresses
     streamed: int = 0
-    cut: bool = False  # the mirror stream ends on a row it cut or garbled
+    cut: Exception | None = None  # what the mirror stream raises on a row it cut or garbled
 
     def hold(self, address: str, *held: Holder, namespace: str = NS) -> None:
         self.holders[(namespace, address)] = held
@@ -308,7 +309,7 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> Iterator[Stores]:
             for row in ordered:
                 if row["source_link"] in links and row["source_uri"].endswith(suffix):
                     if s.cut:
-                        raise ValueError("invalid candidate row")
+                        raise s.cut
                     s.streamed += 1
                     yield row
 
@@ -1049,6 +1050,17 @@ def test_copy_stamps_that_cannot_be_read_answer_503(stores: Stores) -> None:
     assert states(locate("notion:live")[0]) == [("indexed", "wiki", "notion:live", "")]
 
 
+async def test_a_live_head_judged_with_no_withhold_state_read_refuses() -> None:
+    """Fails when `_withheld` answers a live document of the home namespace while the call
+    read no withhold state for it: read as nothing, the document would answer `indexed`.
+    An address with no live head is judged by nothing and needs no state."""
+    view: Any = SimpleNamespace(org=ORG, namespace=NS)
+    found = app._Found(heads={(NS, "x"): head(), (NS, "gone"): head(deleted=True)})
+    with pytest.raises(StampsUnread):
+        await app._withheld(view, {"x"}, found)
+    assert await app._withheld(view, {"gone", "unheld"}, found) == {}
+
+
 def test_a_namespace_admin_is_shown_the_first_shared_unread_row(stores: Stores) -> None:
     """Each address reads its first row the caller may be shown: a namespace admin's is
     the first shared one, a platform admin's the first of all."""
@@ -1303,10 +1315,19 @@ def test_every_read_carries_the_tag_the_transport_bound(stores: Stores) -> None:
     assert "holders" in stores.reads and set(stores.tags) == {CALL_TAG}
 
 
-def test_a_mirror_stream_cut_or_garbled_answers_503(stores: Stores) -> None:
+@pytest.mark.parametrize(
+    "cut",
+    [
+        ValueError("invalid candidate row"),
+        # A streamed body that breaks once the response has opened: the driver raises its
+        # HTTP library's error unwrapped, neither a ClickHouse error nor an OSError.
+        aiohttp.ClientPayloadError("Response payload is not completed"),
+    ],
+)
+def test_a_mirror_stream_cut_or_garbled_answers_503(stores: Stores, cut: Exception) -> None:
     stores.sources, stores.mirror = [WIKI, DRIVE], MIRROR
     _mirror_link(stores, [copy("doc")], [])
-    stores.cut = True
+    stores.cut = cut
     with pytest.raises(BackendUnavailableError):
         locate(LINK)
     assert "heads" not in stores.reads

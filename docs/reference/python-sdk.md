@@ -529,6 +529,8 @@ it plots), and `charts_dropped` those it left out, each a `ChartDropped` with `t
 verified `live` citation names the call it verified against: `operation` (also its
 `ref`), `operation_title`, `parameter_digest`, `fetched_at`, `row_count`, the live
 `source` and `complete` ([live operations](../architecture/assistant.md#live-operations)).
+A citation of a discussion says so in `discussion` (`chat` or `meeting`) and names its
+`topic`, such as a channel, when its store names one; both are empty otherwise.
 A server that did not apply `namespaces`, `audience` or `live` raises `NotAppliedError`
 once the answer ends, in place of the `AssistantAnswer`. `request_id`
 is sent as `X-Request-Id`, so the answer's ledger row is found by the caller's own id;
@@ -610,8 +612,11 @@ What an agent framework holds between turns:
   and valid JSON result budgeting.
   `loom_remember` also accepts `files`, `tags` and `source_resource_id`. These
   preserve a finding's supporting references; inspect the server receipt before
-  claiming a code link was resolved. `only=["loom_recall", "loom_update"]`
-  opts into correction of an existing key. This optional tool requires an explicit
+  claiming a code link was resolved. `loom_remember` and `loom_note` take `labels`
+  (`[]` for the user's own words), which a bot's write needs when its run read nothing
+  ([declaring what a write came from](../guides/headless-bots.md#declaring-what-a-write-came-from));
+  a refused write raises `ValidationError` with reason `derivation_required`.
+  `only=["loom_recall", "loom_update"]` opts into correction of an existing key. This optional tool requires an explicit
   named `user_id`; `None`, an empty name and `"-"` refuse before a request because
   they mean all users to the key-update operation. Names with surrounding whitespace
   also refuse rather than resolve under a different identity. A correction keeps

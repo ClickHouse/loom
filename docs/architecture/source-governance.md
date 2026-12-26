@@ -174,7 +174,11 @@ incremental turn lists only what changed since its checkpoint, a full listing co
 each full interval, and `knowledge.source.sync_now` with `full` asks for one. A push
 source stores them only when its owner pushes them again. A narrower window deletes
 nothing stored. A save that changes only the window is in force at once, even while a
-retention change waits its hour, and its answer names that change.
+retention change waits its hour, and its answer names that change. A save that sends the
+window and no retention field to a source whose controls row does not decode answers 409
+`PRECONDITION_FAILED` with `reason` `retention_unreadable`, a dry run too: the defaults it
+would be saved beside would undo the retention and secret policy the row holds, so the
+retention is set again first.
 
 ## Rolling sources
 
@@ -1143,27 +1147,46 @@ two configs whether or not it follows the store.
 Loom acts on positive evidence only. The store check asks about each stored transcript;
 a meeting's summary is not asked about, since it retires with its transcript. For a cloud
 transcript it asks Zoom's "get meeting recordings" (`GET /meetings/{uuid}/recordings`,
-`recording.recording_state`) about its meeting instance (`metadata.ingested_from`):
+`recording.recording_state`) about its meeting instance (`metadata.ingested_from`), and
+reads the answer as Zoom's API reference defines it (`recording.recording_answer`):
 
-| Zoom's answer                      | Series visible to the credential | Verdict                                                    |
-| ---------------------------------- | -------------------------------- | ---------------------------------------------------------- |
-| a completed transcript file        | any                              | present                                                    |
-| recordings with no transcript file | yes                              | missing (the transcript file was deleted)                  |
-| 404                                | yes                              | missing                                                    |
-| 404 or no transcript file          | no, or not known                 | unknown                                                    |
-| 403 on the recording               | any                              | unknown                                                    |
-| a server error or a timeout        | any                              | unknown, asked once more at the end of the sweep           |
-| 429                                | any                              | none: the slice ends and the credential waits 60 s         |
-| 401, or a refused token exchange   | any                              | the check fails: "Zoom refused the credential: rotate it." |
+| Zoom's answer                                                                    | Series visible to the credential | Verdict                                                    |
+| -------------------------------------------------------------------------------- | -------------------------------- | ---------------------------------------------------------- |
+| a completed transcript file with no `deleted_time`                               | any                              | present                                                    |
+| 200 whose transcript files (every file, with none listed) carry a `deleted_time` | any                              | missing (deleted or in the trash)                          |
+| 200 with code 200 ("You do not have the right permissions")                      | any                              | unknown, counted in the log by its status and code         |
+| any other 200 with no code: no completed transcript file                         | yes                              | missing (the transcript file was deleted)                  |
+| 404 with code 3301 ("There is no recording for this meeting")                    | yes                              | missing                                                    |
+| no transcript file, or 404 with code 3301                                        | no, or not known                 | unknown                                                    |
+| any other 4xx but 401, 403 and 429: 404 with code 1001 or 400 with code 1010     | any                              | unknown, counted in the log by its status and code         |
+| 403 on the recording                                                             | any                              | unknown                                                    |
+| a server error or a timeout                                                      | any                              | unknown, asked once more at the end of the sweep           |
+| 429                                                                              | any                              | none: the slice ends and the credential waits 60 s         |
+| 401, or a refused token exchange                                                 | any                              | the check fails: "Zoom refused the credential: rotate it." |
+
+Zoom's reference defines a file's `deleted_time` as the time the recording was deleted, and
+documents it on the trash listing; an answer that marks every file the copy could be read
+from deleted is evidence whatever the series. Codes 1001 and 1010 name the user, not the
+recording, the reference gives a 200 with code 200 to a credential without the permission,
+and a 404 with no code, or a code the reference does not give this endpoint, says nothing:
+each is unknown. The server counts such answers for each source by status and code, and
+logs a source's counts at its first such answer, then at most once a minute, and once more
+as its store check or follow slice ends with what it still holds
+(`zoom recording: <org>/<namespace>/<source>: answers that are no evidence since the last line: status <status> code <code> x<count>`),
+so an operator sees every such answer and which source met it without a line per
+transcript.
+A stored instance's lookup (`ZoomDiscussionSource.gone`) reads the same answers: gone on a
+404 with code 3301 or files marked deleted, still there on any other 200 that names no
+code, and no answer on the rest.
 
 A series is visible when Zoom answers its instance listing for the meeting id. A
 transcript's meeting id is `metadata.source_meeting_id`, else the one its title names
 (`sources.meeting_id_of`), else the instance listings' uuid-to-id map, else the source's
 one configured id. A meeting id the source no longer configures is listed too, once a
-slice, the first time Zoom answers 404 or no transcript for one of its transcripts; a
-transcript with no meeting id is visible only when every configured id is. When no
-configured id is visible the check fails: "Zoom no longer shows this source's meetings
-to its credential." Only a missing verdict writes a candidate record
+slice, the first time Zoom answers 404 with code 3301 or no transcript for one of its
+transcripts; a transcript with no meeting id is visible only when every configured id is.
+When no configured id is visible the check fails: "Zoom no longer shows this source's
+meetings to its credential." Only a missing verdict writes a candidate record
 (`document_removals`, cause `store_deleted`); the check itself never deletes.
 
 A copy read from a meeting transcript (revision `<start>#meeting`) has no cloud recording
@@ -1180,21 +1203,22 @@ from the recording's audio or video, which has no transcript file by definition,
 check asks "get meeting recordings" whether that media is still there
 (`recording.recording_state` with `media`): a completed audio (`M4A`), video (`MP4`) or
 transcript file is present, the last because the store's transcript replaces the copy at
-a later listing. Recordings with none of them, and a 404, are judged as the table judges a
-cloud transcript's absence, by the series.
+a later listing. Each of those files carrying a `deleted_time` is missing at once, as in
+the table. Recordings with none of them, and a 404 with code 3301, are judged as the table
+judges a cloud transcript's absence, by the series.
 
 A source that reads people's meetings configures no meeting id. Its transcripts name the
 person they were listed for (`metadata.source_host_key`, the key the walk gives each
 person; a transcriber's copy takes it from its job, which the listing that queued it
 named), and a person stands for the series: the series is visible while Zoom's user
 lookup (`GET /users/{user}`, `recording.get_user`) answers for that person, asked once a
-slice and only when one of their transcripts is answered 404 or no transcript. A 404 or a
-403 on the lookup is not visible; a 429, a 401 and a server error end the slice as they do
-for an instance listing. A slice opens by looking up the source's people in walk order,
-at most 20 (`OPEN_HOSTS`), until Zoom knows one; when it knows none, the check fails as
-above. A transcript that names no person (written while the source listed meeting ids) is
-judged by its meeting id, as a source of meeting ids judges a meeting it no longer
-configures; with none, its verdict is unknown.
+slice and only when one of their transcripts is answered 404 with code 3301 or no
+transcript. A 404 or a 403 on the lookup is not visible; a 429, a 401 and a server error
+end the slice as they do for an instance listing. A slice opens by looking up the source's
+people in walk order, at most 20 (`OPEN_HOSTS`), until Zoom knows one; when it knows none,
+the check fails as above. A transcript that names no person (written while the source
+listed meeting ids) is judged by its meeting id, as a source of meeting ids judges a
+meeting it no longer configures; with none, its verdict is unknown.
 
 A source that reads the whole account (`config.scope: "account"`) stands each person for
 the series the same way, but reads them from one listing of the account's active users
@@ -1217,37 +1241,73 @@ check as a refused credential does.
 
 #### A recording in Zoom's trash
 
-Moving a recording to the trash is how its owner deletes it: Zoom deletes it for good 30
-days later with no further step, and the owner can restore it until then. What "get
-meeting recordings" answers for a trashed recording has not been checked on a live
-account. Either answer follows the store's deletion; only the timing differs:
+Moving a recording to the trash is how its owner deletes it: Zoom's reference lets the
+owner recover it for up to 30 days. The reference documents a `deleted_time` on each file
+of a trashed recording in the trash listing, and code 3301 on a 404 for a meeting with no
+recording, but not which of them "get meeting recordings" answers while the recording is
+in the trash, and no live answer is recorded here. Loom reads each answer the reference
+defines:
 
-- 404 (code 3301): the check and the follow sweeps count the recording missing once it is
-  in the trash, so Loom removes its copy while the owner could still restore the
-  recording.
-- 200 with the files: the recording reads present while it is in the trash, so Loom
-  removes its copy at the first follow sweep after Zoom deletes it for good (30 days after
-  it was trashed), then the next governance pass. By then the meeting is more than 30 days
-  old and only the weekly sweep asks about it, so that is within a week of the deletion.
+- 404 with code 3301: missing while the series is visible, so the check and the follow
+  sweeps count the recording missing from the trash on, and Loom removes its copy while
+  the owner could still recover the recording.
+- 200 whose files carry a `deleted_time`: missing whatever the series, as above.
+- 200 with the files and no `deleted_time`: present while the recording is in the trash.
+  Loom removes its copy at the first follow sweep after Zoom answers one of the two above,
+  then the next governance pass; a meeting more than 30 days old is asked about by the
+  weekly sweep alone.
+- Anything else: unknown, counted in the log by its status and code, and the copy stays.
 
 A source that reads people's meetings also finds a trashed recording in its person's
-trash at its next full listing ([from the sync](#evidence-from-the-sync)), so either way
-Loom removes its copy by then, unless [the share guard](#the-share-guard) holds it.
+trash at its next full listing ([from the sync](#evidence-from-the-sync)), so Loom removes
+its copy by then whatever "get meeting recordings" answers, unless
+[the share guard](#the-share-guard) holds it.
 
-An operator with a Zoom account finds out which applies:
+`dev/check_zoom_trash.py` records the live answer. It takes the recording source's own
+credential and the credential of a server-to-server app of the same account that may also
+trash and recover recordings (`cloud_recording:delete:meeting_recording:admin`,
+`cloud_recording:update:recover_meeting_recordings:admin`) in environment variables, and
+the `uuid` of a test meeting's instance with a cloud transcript (from
+`GET /users/{userId}/recordings`). Record a meeting for the run: one that ends with exit 1
+leaves its recording in the trash, which Zoom empties after 30 days.
 
-1. Record a test meeting to the cloud with the audio transcript on, wait until its
-   transcript is ready, and take the instance's `uuid` from Zoom's recording list
-   (`GET https://api.zoom.us/v2/users/{userId}/recordings`).
-2. Take a token of a server-to-server app with the recording read scope: a `POST` to
-   `https://zoom.us/oauth/token` with `grant_type=account_credentials` and the app's
-   `account_id`, its client id and secret as Basic auth.
-3. Call `GET https://api.zoom.us/v2/meetings/{uuid}/recordings`, the uuid URL-encoded
-   twice when it starts with `/` or holds `//`. It answers 200 with a `TRANSCRIPT` file.
-4. Move the recording to the trash in the Zoom web portal and call the same URL again. A
-   404 with code 3301, or a 200 with no completed `TRANSCRIPT` file, is the first case; a
-   200 with that file is the second.
-5. Delete the test recording from the trash.
+```bash
+ZOOM_SOURCE_CREDENTIAL='{"account_id": "…", "client_id": "…", "client_secret": "…"}' \
+ZOOM_ADMIN_CREDENTIAL='{"account_id": "…", "client_id": "…", "client_secret": "…"}' \
+LOOM_API_KEY=<namespace admin token> LOOM_BASE_URL=https://loom.example.com \
+  python dev/check_zoom_trash.py --uuid '<instance uuid>' \
+    --org acme --namespace legal --source zoom-trash-check
+```
+
+It asks "get meeting recordings" with the source's token, then reads the Loom source and
+stops with nothing trashed when the source follows the store or holds a pending change
+that turns following on, since its sweeps would count the trashed recording missing and
+governance would remove the copy. It moves the recording to the trash
+(`DELETE /meetings/{uuid}/recordings?action=trash`), asks again, starts a store check of
+the source and waits for it to end, up to `--wait` (900 s by default). It then recovers
+the recording (`PUT /meetings/{uuid}/recordings/status`) unless Zoom refused the trash
+with a 4xx other than 429, whatever happened once the trash request was sent, a Ctrl-C, a
+SIGTERM or an unexpected error included, and asks a last time. Once Zoom answers the
+recording again it starts another store check, since following turned on from the one
+that found the recording missing would remove the copy of a recording that exists. When
+the report's `next_check` says `started: false`, or the run stopped before it, run a store
+check to its end before turning following on for the source.
+
+It prints each answer's status and error code, the names of the body's fields and of each
+file's, each file's type, status and `deleted_time`, and how the store check reads it. It
+keeps no link, id or person of Zoom's: not the uuid it was given, and not Zoom's error
+message, which can name a user, an account or a meeting. It prints the store check as
+`knowledge.source.inspect` answers it. The source should hold only that meeting's
+transcript, so `missing_at_store` 1 says the check found it missing; the server must run
+the `knowledge_store_check` worker. When every start answered a check already running
+(`store_check_started` false), the check recorded may have begun before the trash, and
+when the check was still running at `--wait` its counts are partial: the report's `error`
+names either. Without `--source` it records Zoom's answers alone. Exit 0 says Zoom answers
+the recording with its transcript again, 1 that it may still be in the trash (recover it
+in the Zoom web portal), and 2 that nothing was trashed. An answer the rows above do not
+name is one Zoom's reference does not define, which Loom reads as unknown, and a field
+name the report lists that this section does not name is a mark the reference does not
+document.
 
 #### Evidence from the sync
 
@@ -1312,10 +1372,11 @@ and a store check then finds the same deletions for the admin to review and turn
 again. The check finds a meeting transcript Zoom answered deleted or trashed at once, as
 the turn did. It finds a cloud recording held on the trash listing's word only once Zoom
 answers it missing ([a recording in Zoom's trash](#a-recording-in-zooms-trash)): at once
-in the first case, and in the second only after Zoom deletes it for good, 30 days after
-it was trashed. Until then the check finds none of those, turning following on again
-takes effect at once when nothing else is missing, and the next full listing records the
-same meetings from the trash and holds them again while they are over the share.
+when Zoom answers a trashed recording 404 with code 3301 or marks its files deleted, and
+otherwise only after Zoom deletes it for good, up to 30 days after it was trashed. Until
+then the check finds none of those, turning following on again takes effect at once when
+nothing else is missing, and the next full listing records the same meetings from the
+trash and holds them again while they are over the share.
 
 ### The store check and its states
 

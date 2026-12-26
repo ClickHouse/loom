@@ -1171,7 +1171,11 @@ async def test_a_joined_answer_names_a_namespace_once(world: _World) -> None:
     await read.task
     asked = MemorySearchInput(org="o", namespace=HOME, query="q", namespace_scope="taken_up")
     out = SimpleNamespace(
-        results=[], namespaces_searched=[HOME, "t2"], namespaces_skipped=[], retrieval_work={}
+        results=[],
+        namespaces_searched=[HOME, "t2"],
+        namespaces_skipped=[],
+        retrieval_work={},
+        type_check=None,
     )
     degradations.begin()
     await taken_up.finish(SimpleNamespace(taken_up=read, input=asked), out)

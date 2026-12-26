@@ -9,8 +9,8 @@ current rows. A namespace admin registers a live source and approves its spec
 namespace then calls the spec's operations by name, with typed parameters. One request
 holds up to 16 calls. They run in parallel, through the [live broker](../architecture/live-broker.md),
 and answer in request order, each with its own `status`. Where an admin turned it on, a
-call may send one SQL statement instead ([ad hoc SQL](#ad-hoc-sql)). The op is
-experimental.
+call may send one SQL statement instead ([ad hoc SQL](#ad-hoc-sql)). The op is stable,
+at [contract 1](../reference/operations.md#stable-contracts).
 
 ## Call an operation
 
@@ -44,6 +44,11 @@ With `calls`, the request can send `deadline_ms`, the longest it waits for them,
 `max_age_s`, the oldest cached result a call may be answered from (0 reads the source),
 and `handle_ttl_s`, how long a result it stores stays readable
 ([reply budget and handles](#reply-budget-and-handles)).
+
+A call of `<namespace>/composite/<name>` runs a namespace's approved composite read, a
+set of reads declared once with parameters, its parts each run as a direct call of its op
+and answered in the call's `parts`
+([running a composite read](knowledge.md#running-a-composite-read)).
 
 Parameters keep their JSON types: the string `"10"` is not an int, and is refused. A time
 is `now`, `now-1h` or `now+2d` (units `s`, `m`, `h`, `d`, `w`), or an ISO 8601 time with
@@ -837,4 +842,5 @@ revision and title are fenced as its other copied text is
   live operations with `loom live query` or `loom call live.query`, with
   `agent.live.query` in the Python SDK, or over MCP as `loom_query` on a `context`
   connection (`?toolset=context`, `core+context` or `coding+context`) and through
-  `loom_op` elsewhere.
+  `loom_op` elsewhere. The same call runs an approved composite read:
+  `loom live query <namespace>/composite/<name> <param>=<text>`.

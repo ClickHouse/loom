@@ -6,11 +6,14 @@ from typing import TYPE_CHECKING, Final
 
 from loom_chat_app.adapters.testing.memory import (
     DIRECT,
+    LIMITS,
+    MemoryFile,
     MemoryPlatform,
     MemoryPost,
     dm_conversation,
     member,
     message,
+    plain_mentions,
     render,
     target_conversation,
 )
@@ -20,13 +23,16 @@ if TYPE_CHECKING:
 
 __all__ = [
     "DIRECT",
+    "LIMITS",
     "REQUIRED_CREDENTIALS",
+    "MemoryFile",
     "MemoryPlatform",
     "MemoryPost",
     "dm_conversation",
     "factory",
     "member",
     "message",
+    "plain_mentions",
     "render",
     "target_conversation",
 ]

@@ -21,6 +21,7 @@ from server.core.event_source import ALL_EVENTS
 from server.core.leg_work import SEARCH_LEGS
 from server.core.naming import mirror_name_sql, not_reserved_sql
 from server.core.schema.preflight import CLUSTER_DOESNT_EXIST
+from server.core.vectors.index import warm
 from server.observability import integrity_census
 from server.observability.budget import SPEND_MARK_SQL
 from server.observability.otel_probe_client import _probe_client
@@ -940,23 +941,18 @@ def _probe_permission_recheck() -> dict[str, list[tuple[float, dict[str, str]]]]
 
 
 # Ops' reads of the document vector index in the last ten minutes, and their vector index
-# cache misses, per replica. A worker's statements carry `worker.<name>` and stay out: the
-# build's reads load graphs on purpose. `system.query_log` is per server, so the read goes
+# cache misses, per replica (`warm.OPS_READ`: the build's reads stay out, as they do of
+# the build's own count of misses). `system.query_log` is per server, so the read goes
 # through every replica of LOOM_CH_CLUSTER, a name its pattern keeps to [A-Za-z0-9_.-].
-_INDEX_CACHE_SQL = """
-SELECT hostName() AS replica,
-       count() AS reads,
-       sum(ProfileEvents['VectorSimilarityIndexCacheMisses']) AS misses
-FROM {source}
-WHERE event_date >= toDate(now() - INTERVAL 10 MINUTE)
-  AND event_time > now() - INTERVAL 10 MINUTE
-  AND type = 'QueryFinish'
-  AND query_kind = 'Select'
-  AND has(tables, concat({{loom_db:String}}, '.chunk_vectors'))
-  AND NOT startsWith(log_comment, 'worker.')
-GROUP BY replica
-SETTINGS skip_unavailable_shards = 1
-"""
+_INDEX_CACHE_SQL = (
+    f"SELECT hostName() AS replica, count() AS reads, sum({warm.CACHE_MISSES}) AS misses "
+    "FROM {source} "
+    "WHERE event_date >= toDate(now() - INTERVAL 10 MINUTE) "
+    "AND event_time > now() - INTERVAL 10 MINUTE "
+    f"AND {warm.OPS_READ} "
+    "AND has(tables, concat({{loom_db:String}}, '.chunk_vectors')) "
+    "GROUP BY replica SETTINGS skip_unavailable_shards = 1"
+)
 
 
 def _query_log_rows(sql: str, parameters: dict[str, Any] | None = None) -> list[Any]:

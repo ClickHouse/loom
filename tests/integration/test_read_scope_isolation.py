@@ -61,7 +61,7 @@ from server.settings import settings
 from tests.integration import _in_process
 from tests.integration._eventually import wait_until
 from tests.integration._older_notes import make_older
-from tests.integration._resources import past_rate_limit_sync, unique_org
+from tests.integration._resources import from_outside, past_rate_limit_sync, unique_org
 
 U, V, W = "user-u", "user-v", "user-w"
 # The sessions of the two canaries `_seed_user` writes for each user.
@@ -275,10 +275,13 @@ def _saved_message_id(nonce: str) -> str:
 
 def _post(base: str, token: str, op: str, payload: dict[str, Any]) -> httpx.Response:
     """The answer to `op`. A call the read scope refuses still draws the namespace's and
-    the credential's rate buckets, so a walk of refusals waits out its own pace."""
+    the credential's rate buckets, so a walk of refusals waits out its own pace. Every token
+    here reads one namespace, so a write declares its content from outside Loom unless it
+    names what it derives from (`from_outside`)."""
     headers = {"Authorization": f"Bearer {token}"}
+    sent = from_outside(op, payload)
     with httpx.Client(base_url=base, timeout=60.0) as c:
-        return past_rate_limit_sync(lambda: c.post(f"/v1/{op}", json=payload, headers=headers))
+        return past_rate_limit_sync(lambda: c.post(f"/v1/{op}", json=sent, headers=headers))
 
 
 def _mint(org: str, ns: str, *, subject: str = "", **claims: Any) -> str:

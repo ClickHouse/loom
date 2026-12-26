@@ -77,12 +77,13 @@ class Decided[T](NamedTuple):
     """A write's decision over the block's rows: `row`, stored under the name its
     `namespace` holds (None: the block deleted under both names), after its label set
     when `new_set` (a set the label state may lack, stored in the row's transaction so
-    the two commit together), and `out`, what else its caller takes from it. In what
-    `write` returns, `new_set` says whether the set was stored or made live again."""
+    the two commit together), and `out`, what else its caller takes from it. `write` sets
+    `set_stored`: whether it stored that set or made it live again."""
 
     row: dict[str, Any] | None
     out: T
     new_set: bool = False
+    set_stored: bool = False
 
 
 # A write's decision from the block's committed rows under its namespace and its shadow
@@ -162,7 +163,7 @@ async def write[T](
                 actor=actor,
                 conn=conn,
             )
-            decided = decided._replace(new_set=stored_set)
+            decided = decided._replace(set_stored=stored_set)
         await conn.execute(_PUT, *_put_args(identity, block_key, row))
         # The placeholder or a row under the other name: the block keeps one row.
         others = [n for n in names if n != home]

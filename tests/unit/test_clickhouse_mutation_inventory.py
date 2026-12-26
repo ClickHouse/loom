@@ -17,16 +17,43 @@ from server.erasure.store.mutations import LIGHTWEIGHT_PURGE_TABLES
 from tests.unit.schema_ddl import ddl, tables
 from tests.unit.sql_strings import Literal, literals
 
+# An ALTER UPDATE, DELETE or DROP PARTITION, read in each code string with its
+# concatenated parts joined (`sql_strings.literals`), of `<database>.<table>` or of a
+# replacement field holding the whole name (`{TABLE}`, `{module.TABLE}`). The database is
+# `loom` or a replacement field (a command's configured database, `{quoted(database)}`);
+# the table is a name, or the replacement field that names it, as written.
 _MUTATION_RE = re.compile(
-    r"ALTER\s+TABLE\s+loom\.(?P<table>[A-Za-z_]+)\s+"
-    r"(?P<operation>UPDATE|DELETE|DROP\s+PARTITION)\b",
-    re.MULTILINE,
+    r"ALTER\s+TABLE\s+(?:(?:loom|\{[^{}]+\})\.(?P<table>[A-Za-z_]+|\{[^{}]+\})"
+    r"|\{(?P<field>\w+(?:\.\w+)?)\})\s+"
+    r"(?P<operation>UPDATE|DELETE|DROP\s+PARTITION)\b"
 )
+
+
+def mutations(path: Path, text: str) -> Counter[tuple[str, str, str]]:
+    """(path, table, operation) of each ALTER mutation string in the module
+    (`_MUTATION_RE`), docstrings and comments left out. A field holding the whole name
+    counts once for each `loom` table it may hold (`_field_tables`: a string constant, or a
+    loop over such constants); one the scan cannot read, such as a parameter, is left
+    out."""
+    if "ALTER" not in text:
+        return Counter()  # every match spells the word out
+    tree = ast.parse(text)
+    bindings = _bindings(tree)
+    found: Counter[tuple[str, str, str]] = Counter()
+    for literal in literals(tree):
+        for match in _MUTATION_RE.finditer(literal.text):
+            if match["table"]:
+                tables: tuple[str, ...] | None = (match["table"],)
+            else:
+                local = _local(literal.scope) if literal.scope else None
+                tables = _field_tables(bindings, local, literal, match, "")
+            found.update((path.as_posix(), t, match["operation"]) for t in tables or ())
+    return found
+
 
 # Every statically visible ALTER UPDATE/DELETE/DROP PARTITION in server/*.py must be
 # listed here and explained in docs/architecture/clickhouse.md ("Deletes and
-# mutations"). This count-based guard keeps
-# the inventory honest without trying to parse Python string concatenation.
+# mutations"). This count-based guard keeps the inventory honest.
 _EXPECTED_MUTATIONS = Counter(
     {
         # The clear pass empties the chunk vectors the coded copy holds, one partition a
@@ -58,7 +85,7 @@ _EXPECTED_MUTATIONS = Counter(
         # ClickHouse-only: conversation.compact's tombstone_messages. Under the Postgres
         # authority a tombstone is a head, and a save or an unsave of an embedding row a
         # version row (mark_message_saved and unsave_message name their table through a
-        # variable, which this inventory does not match).
+        # variable, which this inventory cannot read).
         ("server/knowledge/store/conversations.py", "conversations", "UPDATE"): 1,
         # ClickHouse-only: conversation.undo_import tombstones one page of an import batch per
         # call (<=10 threads, keys in one bound parameter) and waits, so the next page's read
@@ -200,6 +227,41 @@ _EXPECTED_MUTATIONS = Counter(
         # Not a mutation: the governance journal drainer drops a day of the outbox once the
         # journal holds each of its rows, metadata only.
         ("server/core/store/governance_outbox.py", "governance_outbox", "DROP PARTITION"): 1,
+        # Not a mutation: `loom deployment move`, on the target in the database its store is
+        # configured with, drops, of a table it copies, the partitions the source no longer
+        # holds, one whose every source row a lightweight delete masked, and those a table
+        # copied whole under another layout lacks. Metadata only. Each is the move's own
+        # copy: the move refuses a target that holds another deployment, and a resume
+        # refuses a target whose processes beat.
+        ("server/cli/move_ch.py", "{quoted(table.name)}", "DROP PARTITION"): 3,
+        # `loom instance absorb`'s deletes of its own copy, in the database its store is
+        # configured with, of a table it copies: the absorbed orgs' rows an earlier pass
+        # attached to a unit it copies again, and every row of an org the source no longer
+        # holds, or of every org its record names, for an abandon, waited for
+        # (`mutations_sync = 2`), only before the Postgres copy commits.
+        # Each org held no row here when it joined the absorb's record
+        # (docs/architecture/clickhouse.md, "An absorb's deletes of its own copy").
+        ("server/cli/consolidate_ch.py", "{move_ch.quoted(table)}", "DELETE"): 1,
+        # facts.expire_by_adapter: the triples one adapter wrote in the namespace at or below
+        # the `max_confidence` the caller names, and their memory links, each sent only when
+        # its count found such rows, under the removal's governance journal entry.
+        ("server/memory/app/facts.py", "entity_triples", "DELETE"): 1,
+        ("server/memory/app/facts.py", "entity_triple_memories", "DELETE"): 1,
+        # A refused write's hit count on the pattern that refused it, journaled
+        # (`governed_write`) and not waited for (`mutations_sync=0`): at most once per
+        # pattern every 30 seconds in each process, the rest coalesced.
+        ("server/memory/app/blacklist_guard.py", "blacklist", "UPDATE"): 1,
+        # Leases and claims held as KeeperMap keys of `loom._migration_lock` (`LOCK_TABLE`),
+        # not a MergeTree part: the takeover of an expired key and a renewal, each
+        # conditioned on the holder; the release of one key and of a wave, each of the
+        # caller's own keys alone; and the leader's sweep of the keys an hour past expiry.
+        ("server/core/leases.py", "_migration_lock", "UPDATE"): 2,
+        ("server/core/leases.py", "_migration_lock", "DELETE"): 3,
+        # The workers leader's prune of the process registry, at most once an hour in the
+        # leading process: every version of each participant whose newest row, read twice,
+        # is a certified retirement a day old, not waited for. A retired id never registers
+        # again; the table holds no content.
+        ("server/insights/store/provider_participants.py", "_provider_participants", "DELETE"): 1,
     }
 )
 
@@ -296,15 +358,56 @@ def test_the_update_scan_tells_the_two_stores_apart() -> None:
 def test_clickhouse_mutation_inventory_is_classified() -> None:
     """New server-side CH mutations must be consciously classified."""
 
-    root = Path("server")
     observed: Counter[tuple[str, str, str]] = Counter()
-    for path in root.rglob("*.py"):
-        rel = path.as_posix()
-        text = path.read_text()
-        for match in _MUTATION_RE.finditer(text):
-            observed[(rel, match.group("table"), match.group("operation"))] += 1
-
+    for path in Path("server").rglob("*.py"):
+        observed += mutations(path, path.read_text())
     assert observed == _EXPECTED_MUTATIONS
+
+
+def test_the_mutation_scan_reads_a_split_statement_and_a_configured_database() -> None:
+    """Fails when an ALTER mutation goes unseen because its string is split over lines or
+    names its database through a replacement field, or when a docstring is counted."""
+    split = 'ch.execute(\n    "ALTER TABLE loom.t "\n    "DELETE WHERE org = {org:String}"\n)'
+    configured = (
+        'c.command(f"ALTER TABLE {quoted(db)}.{quoted(name)} "\n'
+        '    "DROP PARTITION ID {p:String}")\n'
+        'c.command(f"ALTER TABLE {move_ch.quoted(db)}.moves DELETE WHERE 1")'
+    )
+    documented = 'def f():\n    """Sends ALTER TABLE loom.t DELETE WHERE 1."""\n'
+    assert mutations(Path("a.py"), split) == Counter({("a.py", "t", "DELETE"): 1})
+    assert mutations(Path("b.py"), configured) == Counter(
+        {("b.py", "{quoted(name)}", "DROP PARTITION"): 1, ("b.py", "moves", "DELETE"): 1}
+    )
+    assert not mutations(Path("c.py"), documented)
+
+
+def test_the_mutation_scan_reads_a_field_that_holds_the_whole_table_name() -> None:
+    """Fails when an ALTER mutation of a replacement field holding a whole `loom.<table>`
+    name goes unseen (a module constant, a server module's constant, a loop over constants),
+    or when one the scan cannot read is counted: a parameter, a `{NAME}` of a plain string
+    that a later `.format` may fill, a constant that names no `loom` table."""
+    module = (
+        "from server.core import leases\n"
+        'TABLE = "loom.t"\n'
+        'OTHER = "system.t"\n'
+        'PRUNE = f"ALTER TABLE {TABLE} DELETE WHERE id IN {{ids:Array(UUID)}}"\n'
+        'RELEASE = f"ALTER TABLE {leases.LOCK_TABLE} DELETE WHERE name = {{name:String}}"\n'
+        'LATER = "ALTER TABLE {TABLE} DELETE WHERE 1"\n'
+        'ELSEWHERE = f"ALTER TABLE {OTHER} DELETE WHERE 1"\n'
+        "def walk(ch):\n"
+        '    for table in ("loom.a", "loom.b"):\n'
+        '        ch.execute(f"ALTER TABLE {table} UPDATE x = 1 WHERE 1")\n'
+        "def helper(ch, table):\n"
+        '    ch.execute(f"ALTER TABLE {table} UPDATE x = 1 WHERE 1")\n'
+    )
+    assert mutations(Path("a.py"), module) == Counter(
+        {
+            ("a.py", "t", "DELETE"): 1,
+            ("a.py", "_migration_lock", "DELETE"): 1,
+            ("a.py", "a", "UPDATE"): 1,
+            ("a.py", "b", "UPDATE"): 1,
+        }
+    )
 
 
 _LIGHTWEIGHT_DELETE_RE = re.compile(r"\bDELETE\s+FROM\b\s*")
@@ -588,10 +691,21 @@ def _delete_tables(
         return None
     if target["table"]:
         return (target["table"],)
+    return _field_tables(bindings, local, literal, target, target["prefix"] or "")
+
+
+def _field_tables(
+    bindings: _Bindings, local: _Local | None, literal: Literal, target: re.Match[str], prefix: str
+) -> tuple[str, ...] | None:
+    """The `loom` tables the field `target["field"]` of `literal` names, read after `prefix`
+    ("loom." when the statement writes it before the field): each string `_named` finds it
+    may hold, every one of them `loom.<table>` once `prefix` leads it. None when the scan
+    cannot tell (a parameter, a `{name}` that is no replacement field of its f-string,
+    which a later `.format` may fill) or a string names no `loom` table."""
     if target.start("field") - 1 not in literal.field_starts:
         return None
     values = _named(bindings, local, target["field"])
-    named = [re.fullmatch(r"loom\.(\w+)", (target["prefix"] or "") + v) for v in values or ()]
+    named = [re.fullmatch(r"loom\.(\w+)", prefix + v) for v in values or ()]
     return tuple(n[1] for n in named if n) if values and all(named) else None
 
 
@@ -1448,16 +1562,15 @@ def test_governance_adds_no_in_place_path() -> None:
     )
     assert {p.as_posix() for p in paths} >= set(GOVERNANCE_PATHS[1:])
     updates: Counter[tuple[str, str]] = Counter()
-    mutations: Counter[tuple[str, str, str]] = Counter()
+    altered: Counter[tuple[str, str, str]] = Counter()
     for path in paths:
         text = path.read_text()
         updates += lightweight_updates(path, text)
-        for match in _MUTATION_RE.finditer(text):
-            mutations[(path.as_posix(), match["table"], match["operation"])] += 1
+        altered += mutations(path, text)
     assert updates == Counter(
         {("server/erasure/store/retention_restamp.py", "lightweight_update"): 1}
     )
-    assert mutations == Counter(
+    assert altered == Counter(
         {
             **dict.fromkeys(
                 (
