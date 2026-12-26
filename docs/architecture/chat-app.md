@@ -278,7 +278,11 @@ read. An answer whose audience differs from the one sent, or that read a namespa
 outside the home namespace and `loom.namespaces`, is not posted: the turn posts
 `unavailable` and settles `failed` with the reason `audience_echo`, and counts
 `audience_mismatch`. A server that does not echo them, such as an older build during a
-rolling upgrade, makes the SDK raise `NotAppliedError`, which ends the same way. The
+rolling upgrade, makes the SDK raise `NotAppliedError`, which ends the same way. The SDK
+sends the audience in the `X-Loom-Audience` header too, so a build that refuses an
+audience refuses the question as misconfigured before it reads anything, and Loom
+refuses one `503 OVERLOADED` (reason `rollout_incomplete`) while any of its replicas
+does not read an audience yet: the turn waits again, as for any `OVERLOADED`. The
 config refuses `@me` as a namespace (`personal_namespace`): Loom reads it as each asker's
 personal collection and echoes that collection's own name, so no answer that read it
 would be posted.
