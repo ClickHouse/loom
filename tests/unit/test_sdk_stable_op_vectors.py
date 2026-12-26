@@ -23,9 +23,10 @@ from loom import Agent
 from loom.ops import OPS
 from pydantic import BaseModel, field_validator
 
-from scripts.codegen.contract_vectors import TARGET, build, response
+from scripts.codegen import contract_vectors
+from scripts.codegen.contract_vectors import TARGET, build, check_declarations, requests, response
 from scripts.codegen.sdk_py_client_gen import split_op
-from server.operations.registry import OPERATIONS_BY_NAME
+from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 
 VECTORS = Path(__file__).resolve().parents[2] / "sdk" / "testdata" / "stable_op_vectors.json"
 # The identity and session keys the Agent adds to every call; one a request's body holds
@@ -77,6 +78,44 @@ def test_a_refused_answer_stops_naming_the_op_and_the_field() -> None:
     op = dataclasses.replace(OPERATIONS_BY_NAME["search.query"], output_model=Refusing)
     with pytest.raises(SystemExit, match=r"^search\.query: the response is refused at code "):
         response(op)
+
+
+def test_a_validator_refusal_names_the_declarations_and_the_values_that_fix_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """live.query without its `BASES` entry: its validator takes exactly one of calls and
+    handle, and names no field, so the stop names every remedy."""
+    monkeypatch.setattr(contract_vectors, "BASES", {})
+    with pytest.raises(SystemExit) as stop:
+        requests(OPERATIONS_BY_NAME["live.query"])
+    message = str(stop.value)
+    assert message.startswith("live.query: the request for audience is refused (")
+    assert all(name in message for name in ("COMPANIONS", "BASES", "Field(examples", "EXAMPLES"))
+
+
+@pytest.mark.parametrize(
+    ("table", "entry", "error"),
+    [
+        ("EXAMPLES", {"memory.list": {"prefix": ("x",)}}, "EXAMPLES: memory.list is no op with"),
+        ("EXAMPLES", {"live.query": {"cells": ([],)}}, "EXAMPLES: live.query has no field cells"),
+        (
+            "EXAMPLES",
+            {"assistant.feedback.submit": {"run_id": ("x",)}},
+            "EXAMPLES: assistant.feedback.submit run_id has examples of its own",
+        ),
+        ("BASES", {"memory.list": {"*": ("prefix",)}}, "BASES: memory.list is no op with"),
+        ("BASES", {"live.query": {"cells": ("handle",)}}, "BASES: live.query has no field cells"),
+        ("BASES", {"live.query": {"*": ("cells",)}}, "BASES: live.query has no field cells"),
+        ("COMPANIONS", {"reply_sets": ("reply_offset",)}, "COMPANIONS: no op with a contract"),
+        ("COMPANIONS", {"reply_set": ("cells",)}, r"COMPANIONS: \S+ has reply_set and no field"),
+    ],
+)
+def test_a_declaration_names_an_op_with_a_contract_and_its_fields(
+    monkeypatch: pytest.MonkeyPatch, table: str, entry: dict[str, Any], error: str
+) -> None:
+    monkeypatch.setattr(contract_vectors, table, entry)
+    with pytest.raises(SystemExit, match=f"^{error}"):
+        check_declarations([op for op in ALL_OPERATIONS if op.contract])
 
 
 def test_the_file_holds_every_pinned_op_of_the_sdk() -> None:

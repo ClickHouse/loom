@@ -15,8 +15,9 @@ audience sent, and an answer without the echo as not applied. The generators' ta
 (`scripts/codegen/common.py` `applied_fields()`) adds `reply_offset` to every op whose input
 takes `ReplyResume`, since a server a release behind serves a continuation from the start,
 and to every op with a contract each field `contract_fields` returns that its row here
-lacks and `UNCHECKED_CONTRACT_FIELDS` does not name, with no proof: an SDK checks every
-other field of a pinned op, whether or not its row here names it."""
+lacks and neither `UNCHECKED_CONTRACT_FIELDS` nor `KNOWN_IGNORED_FIELDS` names, with no
+proof: an SDK checks every other field of a pinned op, whether or not its row here names
+it."""
 
 # The fields a labelled write declares its derivation with, and the answer field a server
 # that applies them sends.
@@ -622,4 +623,17 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
 # verdict, and an error there would only make a caller that retries write it twice.
 UNCHECKED_CONTRACT_FIELDS: dict[str, frozenset[str]] = {
     "memory.set": frozenset({"wait_for_verdict"}),
+}
+
+# The fields of an op with a contract that a server knowing them may still name in
+# `ignored_args`, for a reason other than its version, each with that reason. No SDK checks
+# them: an SDK error there would refuse a call the server served as designed. A caller reads
+# `ignored_args` for them itself, as `loom sources catalog --lint` does.
+KNOWN_IGNORED_FIELDS: dict[str, dict[str, str]] = {
+    "knowledge.catalog": {
+        "lint": (
+            "named for a caller who is no admin of a namespace it read, or who reads for an "
+            "audience: the answer then holds no card_lint"
+        ),
+    },
 }

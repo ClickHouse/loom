@@ -15,8 +15,10 @@ field whose MCP listing would print one), else its `const`, its first non-empty 
 value, its first non-null `anyOf` branch, or a value of its type within its bounds. A
 string with a `pattern` that the typed value does not match takes "" when the pattern
 admits it and needs an example otherwise, and so does a request a model validator
-refuses: the generator never guesses. Every request is validated by the op's input model
-and the answer by its output model before the file is written.
+refuses: the generator never guesses, and its stop names each remedy. Every entry of
+`EXAMPLES`, `BASES` and `COMPANIONS` names an op with a contract and fields it has, and an
+`EXAMPLES` entry never shadows a field's own examples. Every request is validated by the
+op's input model and the answer by its output model before the file is written.
 
     python scripts/codegen/contract_vectors.py          # rewrite the file
     python scripts/codegen/contract_vectors.py --check  # exit 1 when it is stale
@@ -27,9 +29,9 @@ from __future__ import annotations
 import json
 import re
 import sys
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 from pydantic import ValidationError
 
@@ -38,6 +40,7 @@ if str(ROOT) not in sys.path:  # run as a file
     sys.path.insert(0, str(ROOT))
 
 from scripts.codegen.common import GeneratedFile, generator_main  # noqa: E402
+from server.live.api.models import PAGE_FIELDS  # noqa: E402
 
 if TYPE_CHECKING:
     from server.operations.base import Operation
@@ -66,20 +69,44 @@ COMPANIONS: Mapping[str, tuple[str, ...]] = {
     "reply_set": ("reply_offset",),
     "reply_unit": ("reply_offset",),
 }
+# The key of an op's `BASES` entry for every field the entry does not name.
+OTHER_FIELDS: Final = "*"
 # Per op whose model validator takes exactly one of several fields, the ones a request holds
-# beside the field it is for: those named for that field, else those named for "".
+# beside the field it is for: those named for that field, else those for `OTHER_FIELDS`.
 # live.query runs calls, or reads a page of an earlier call's stored result by its handle,
 # and the page fields go only with the handle.
 BASES: Mapping[str, Mapping[str, tuple[str, ...]]] = {
     "live.query": {
-        "": ("calls",),
-        **dict.fromkeys(("handle", "offset", "limit", "format", "reduce"), ("handle",)),
+        OTHER_FIELDS: ("calls",),
+        **dict.fromkeys(("handle", *PAGE_FIELDS), ("handle",)),
     },
 }
 # Per op, the examples of fields that have none, as `Field(examples=[...])` would give
-# them: there an example is printed in every MCP listing that shows the field. A live.query
-# call names an operation, or a live source with SQL or PromQL: one request per shape.
+# them: there an example is printed in every MCP listing that shows the field. A
+# knowledge.query dataset reads a stored file or a facet set, and a live.query call names
+# an operation, or a live source with SQL or PromQL: one request per shape.
 EXAMPLES: Mapping[str, Mapping[str, tuple[Any, ...]]] = {
+    "identity.members_in": {"group": ("group:support",)},
+    "knowledge.query": {
+        "datasets": (
+            [{"dataset_id": "orders", "source_uri": "reports/orders.csv"}],
+            [
+                {
+                    "alias": "f",
+                    "fields": ["severity"],
+                    "kind": "facets",
+                    "kinds": ["issue"],
+                    "sources": ["tickets"],
+                }
+            ],
+        ),
+        "where": (
+            [
+                {"column": {"column": "status"}, "op": "eq", "value": "open"},
+                {"column": {"column": "severity"}, "op": "in", "values": ["high", "critical"]},
+            ],
+        ),
+    },
     "live.query": {
         "calls": (
             [{"op": "team/warehouse/orders", "params": {"region": "eu", "ids": [1, 2]}}],
@@ -111,6 +138,15 @@ EXAMPLES: Mapping[str, Mapping[str, tuple[Any, ...]]] = {
     },
 }
 _TIMES = {"date-time": "2001-02-03T04:05:06Z", "date": "2001-02-03", "time": "04:05:06"}
+# The remedies a stop names: for a value the generator cannot make up, in a request and in
+# an answer, and for a request a model validator refuses, which names no field.
+_VALUE_FIX = "Field(examples=[...]) on the field, or an EXAMPLES entry for its request field"
+_ANSWER_VALUE_FIX = "Field(examples=[...]) on the field"
+_VALIDATOR_FIX = (
+    "a model validator refused it: name the field it needs beside the request's field in "
+    "COMPANIONS, or in BASES where it takes exactly one of several; or give a value with "
+    + _VALUE_FIX
+)
 
 
 class _Cycle(Exception):
@@ -120,8 +156,9 @@ class _Cycle(Exception):
 class _Values:
     """Values for one model's JSON schema, every property of a nested object filled."""
 
-    def __init__(self, op: str, schema: dict[str, Any]) -> None:
+    def __init__(self, op: str, schema: dict[str, Any], *, request: bool) -> None:
         self.op, self.defs = op, schema.get("$defs", {})
+        self.fix = _VALUE_FIX if request else _ANSWER_VALUE_FIX
 
     def of(self, node: dict[str, Any], path: str, seen: tuple[str, ...] = ()) -> Any:
         if node.get("examples"):
@@ -160,16 +197,14 @@ class _Values:
         return "x"  # any value
 
     def _string(self, node: dict[str, Any], path: str) -> str:
-        value = _TIMES.get(node.get("format", ""), "x" * max(1, node.get("minLength", 1)))
+        value: str = _TIMES.get(node.get("format", ""), "x" * max(1, node.get("minLength", 1)))
         pattern = node.get("pattern")
         if pattern is not None and not re.fullmatch(pattern, value):
             # A pattern that also admits "" (an optional hash, say) takes it: the key still
             # travels, and an example would cost every MCP listing that shows the field.
             if not node.get("minLength") and re.fullmatch(pattern, ""):
                 return ""
-            raise SystemExit(
-                f"{self.op}: {path} has a pattern and no example; add Field(examples=[...])"
-            )
+            raise SystemExit(f"{self.op}: {path} has a pattern and no example; add {self.fix}")
         return value
 
     def _array(self, node: dict[str, Any], path: str, seen: tuple[str, ...]) -> list[Any]:
@@ -208,15 +243,18 @@ def _number(node: dict[str, Any], *, integer: bool) -> int | float:
     return int(value) if integer else float(value)
 
 
-def _refused(op: Operation, what: str, error: ValidationError) -> SystemExit:
+def _refused(op: Operation, what: str, error: ValidationError, *, request: bool) -> SystemExit:
     """The stop for a generated value the op's model refuses, naming the op, where the
-    model refused it and the fix."""
+    model refused it and each remedy: a value for the field it names, or, for a model
+    validator's refusal, which names none, the declarations of the field it needs."""
     first = error.errors()[0]
-    where = " at " + ".".join(map(str, first["loc"])) if first["loc"] else ""
-    return SystemExit(
-        f"{op.name}: {what} is refused{where} ({first['msg']}); "
-        "add Field(examples=[...]) to the field it names"
-    )
+    stop = f"{op.name}: {what} is refused"
+    if first["loc"]:
+        where = ".".join(map(str, first["loc"]))
+        fix = f"give {where} a value: {_VALUE_FIX if request else _ANSWER_VALUE_FIX}"
+        return SystemExit(f"{stop} at {where} ({first['msg']}); {fix}")
+    fix = _VALIDATOR_FIX if request else f"give the fields it reads a value: {_ANSWER_VALUE_FIX}"
+    return SystemExit(f"{stop} ({first['msg']}); {fix}")
 
 
 def identity(op: Operation) -> dict[str, str]:
@@ -240,13 +278,13 @@ def requests(op: Operation) -> list[dict[str, Any]]:
         name: {**node, "examples": list(extra[name])} if name in extra else node
         for name, node in schema["properties"].items()
     }
-    values = _Values(op.name, schema)
+    values = _Values(op.name, schema, request=True)
     # An identity key the op requires and the typed request does not hold (the answer's
     # `run_id` that feedback labels) travels in the body.
     required = [name for name in schema.get("required", ()) if name not in scope]
     out = []
     for field in sorted(set(props) - IDENTITY_KEYS):
-        base = bases.get(field, bases.get("", ()))
+        base = bases.get(field, bases.get(OTHER_FIELDS, ()))
         names = [*required, *base, *COMPANIONS.get(field, ()), field]
         body = {name: values.of(props[name], name) for name in dict.fromkeys(names)}
         for value in props[field].get("examples") or [body[field]]:
@@ -254,7 +292,7 @@ def requests(op: Operation) -> list[dict[str, Any]]:
             try:
                 op.input_model.model_validate({**scope, **request})
             except ValidationError as e:
-                raise _refused(op, f"the request for {field}", e) from e
+                raise _refused(op, f"the request for {field}", e, request=True) from e
             out.append({"field": field, "body": request})
     return out
 
@@ -263,18 +301,54 @@ def response(op: Operation) -> dict[str, Any]:
     """An answer of `op` holding every output field, nested models filled, validated by
     the op's output model."""
     schema = op.output_model.model_json_schema()
-    answer = _Values(op.name, schema).of(schema, "response")
+    answer: dict[str, Any] = _Values(op.name, schema, request=False).of(schema, "response")
     try:
         op.output_model.model_validate(answer)
     except ValidationError as e:
-        raise _refused(op, "the response", e) from e
+        raise _refused(op, "the response", e, request=False) from e
     return answer
+
+
+def check_declarations(pinned: Sequence[Operation]) -> None:
+    """Stop at the first entry of `EXAMPLES` or `BASES` that names an op without a contract
+    or a field its op does not have, at an `EXAMPLES` entry for a field whose schema holds
+    examples of its own, and at a `COMPANIONS` field no op with a contract has, or one
+    whose companion an op holding it lacks."""
+    props = {op.name: op.input_model.model_json_schema()["properties"] for op in pinned}
+
+    def fields(table: str, name: str) -> dict[str, Any]:
+        if name not in props:
+            raise SystemExit(f"{table}: {name} is no op with a contract")
+        return dict(props[name])
+
+    for name, entry in EXAMPLES.items():
+        have = fields("EXAMPLES", name)
+        for field in entry:
+            if field not in have:
+                raise SystemExit(f"EXAMPLES: {name} has no field {field}")
+            if have[field].get("examples"):
+                raise SystemExit(f"EXAMPLES: {name} {field} has examples of its own")
+    for name, bases in BASES.items():
+        have = fields("BASES", name)
+        for field, base in bases.items():
+            for named in [*([] if field == OTHER_FIELDS else [field]), *base]:
+                if named not in have:
+                    raise SystemExit(f"BASES: {name} has no field {named}")
+    for field, companions in COMPANIONS.items():
+        holders = [name for name, have in props.items() if field in have]
+        if not holders:
+            raise SystemExit(f"COMPANIONS: no op with a contract has a field {field}")
+        for name in holders:
+            for companion in companions:
+                if companion not in props[name]:
+                    raise SystemExit(f"COMPANIONS: {name} has {field} and no field {companion}")
 
 
 def build() -> str:
     from server.operations.registry import ALL_OPERATIONS
 
     pinned = sorted((op for op in ALL_OPERATIONS if op.contract), key=lambda op: op.name)
+    check_declarations(pinned)
     ops = [
         {
             "op": op.name,

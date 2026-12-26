@@ -9152,7 +9152,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "include_items": "",
         "include_per_item": "",
         "kinds": "",
-        "lint": "",
         "namespaces": "",
         "reply_chars": "",
         "sources": "",

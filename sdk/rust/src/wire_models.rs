@@ -3452,7 +3452,6 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("include_items", ""),
             ("include_per_item", ""),
             ("kinds", ""),
-            ("lint", ""),
             ("namespaces", ""),
             ("reply_chars", ""),
             ("sources", ""),

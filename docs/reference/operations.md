@@ -174,19 +174,22 @@ its path, and a changelog entry names the route by its path. The routes with a c
 
 The Python, TypeScript, Ruby, Rust and Go SDKs check every input field of an op with a
 contract but the identity and transport keys, which `ignored_args` never names, the fields
-marked deprecated, and `memory.set`'s `wait_for_verdict`, which changes only when the
-answer returns. When the answer names a field the call sent in `ignored_args`, the server
-did not apply it, and the call raises the SDK's not-applied error. A server a release
-behind names each field it does not know; `knowledge.get` at a past time names `links` and
-`explain`, which it serves only as they stand now. A field sent as null is not checked, and
-neither is a name the op does not have. `sdk/testdata/stable_op_vectors.json` holds, per op with a contract, one request
-per input field, each nested model holding every field, and one answer with every output
-field. The Python, TypeScript and Ruby tests send every request through the generated method
-and read every answer back; the Rust and Go tests round-trip every request and answer
-through the generated types. `scripts/gates/stable_contract_changelog.py
---check-base-requests` validates the requests at a pull request's merge base with the head's
-input models for each op the head leaves at that contract, so within one contract a build
-takes every request an SDK a release behind sends.
+marked deprecated, `memory.set`'s `wait_for_verdict`, which changes only when the answer
+returns, and `knowledge.catalog`'s `lint`, which a server names in `ignored_args` for a
+caller who is no admin of a namespace it read, or who reads for an audience. When the answer
+names a field the call sent in `ignored_args`, the server did not apply it, and the call
+raises the SDK's not-applied error. A server a release behind names each field it does not
+know; `knowledge.get` at a past time names `links` and `explain`, which it serves only as
+they stand now, and names `links` for a catalogue card, which no link names. A field sent as
+null is not checked, and neither is a name the op does not have.
+`sdk/testdata/stable_op_vectors.json` holds, per op with a contract, one request per input
+field, each nested model holding every field unless an example gives its value, and one
+answer with every output field. The Python, TypeScript and Ruby tests send every request
+through the generated method and read every answer back; the Rust and Go tests round-trip
+every request and answer through the generated types.
+`scripts/gates/stable_contract_changelog.py --check-base-requests` validates the requests at
+a pull request's merge base with the head's input models for each op the head leaves at that
+contract, so within one contract a build takes every request an SDK a release behind sends.
 Each group page lists, per MCP toolset, the options the op's listing leaves out; a call that
 sends one is served under that option's own rules ([MCP toolsets](mcp.md#toolsets)).
 

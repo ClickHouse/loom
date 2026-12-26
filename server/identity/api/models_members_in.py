@@ -36,7 +36,6 @@ class IdentityMembersInInput(ReplyResume):
     group: str = Field(
         pattern=rf"^group:{ID_PATTERN}$",
         max_length=134,
-        examples=["group:support"],
         description="The group, as `group:<id>`: one of the bot's registered audience groups.",
     )
     persons: list[_Person] = Field(
