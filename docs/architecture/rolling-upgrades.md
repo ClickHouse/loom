@@ -22157,13 +22157,14 @@ in ClickHouse as before.
 
 907. **A verified decision citation carries `decision`** (no migration, nothing stored):
      N's `assistant.ask` output, whole chat response and `loom.citations` event give a
-     citation of a decision `decision`, with its origin, its quote's speaker, said time
-     and offset and the line to show, and take the citation's `title` and `link` from the
-     quote and its `date` from that `said_at`. An N-1 replica's citations lack `decision`,
-     and its citation of a decision has no title or link and is dated by the row's
-     `created_at`. A client reads an answer as the replica that served it wrote it: the
-     Python and TypeScript SDK readers of N read a missing `decision` as none, and older
-     readers ignore it. Which citations verify is the same on both builds. A rollback
+     citation of a decision `decision`, with its origin, its source title, its quote's
+     speaker, said time and offset, its decision maker and owner with their bases and the
+     line to show, and take the citation's `title` and `link` from the quote and its
+     `date` from that `said_at`. An N-1 replica's citations lack `decision`, and its
+     citation of a decision has no title or link and is dated by the row's `created_at`.
+     A client reads an answer as the replica that served it wrote it: the Python and
+     TypeScript SDK readers of N read a missing `decision` as none, and older readers
+     ignore it. Which citations verify is the same on both builds. A rollback
      needs no step. `tests/unit/test_sdk_assistant_client.py` and
      `sdk/typescript/src/assistant.test.ts` check N's readers against both shapes; the
      mixed-version gate does not check this rule.

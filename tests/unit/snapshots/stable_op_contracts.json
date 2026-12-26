@@ -386,6 +386,32 @@
       "object"
      ]
     },
+    "citations[].decision.decision_maker": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.decision_maker_basis": {
+     "enum": [
+      "stated",
+      "field",
+      "asserted",
+      "reviewed",
+      "self"
+     ],
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "citations[].decision.decision_maker_resolved": {
+     "required": false,
+     "type": [
+      "boolean"
+     ]
+    },
     "citations[].decision.line": {
      "required": false,
      "type": [
@@ -412,6 +438,32 @@
       "string"
      ]
     },
+    "citations[].decision.owner": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.owner_basis": {
+     "enum": [
+      "stated",
+      "field",
+      "asserted",
+      "reviewed",
+      "self"
+     ],
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "citations[].decision.owner_resolved": {
+     "required": false,
+     "type": [
+      "boolean"
+     ]
+    },
     "citations[].decision.recording_file": {
      "minimum": 0,
      "required": false,
@@ -420,6 +472,12 @@
      ]
     },
     "citations[].decision.said_at": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.source_title": {
      "required": false,
      "type": [
       "string"
@@ -37686,6 +37744,32 @@
       "object"
      ]
     },
+    "citations[].decision.decision_maker": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.decision_maker_basis": {
+     "enum": [
+      "stated",
+      "field",
+      "asserted",
+      "reviewed",
+      "self"
+     ],
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "citations[].decision.decision_maker_resolved": {
+     "required": false,
+     "type": [
+      "boolean"
+     ]
+    },
     "citations[].decision.line": {
      "required": false,
      "type": [
@@ -37712,6 +37796,32 @@
       "string"
      ]
     },
+    "citations[].decision.owner": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.owner_basis": {
+     "enum": [
+      "stated",
+      "field",
+      "asserted",
+      "reviewed",
+      "self"
+     ],
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "citations[].decision.owner_resolved": {
+     "required": false,
+     "type": [
+      "boolean"
+     ]
+    },
     "citations[].decision.recording_file": {
      "minimum": 0,
      "required": false,
@@ -37720,6 +37830,12 @@
      ]
     },
     "citations[].decision.said_at": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.source_title": {
      "required": false,
      "type": [
       "string"
@@ -39683,6 +39799,32 @@
       "object"
      ]
     },
+    "citations[].decision.decision_maker": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.decision_maker_basis": {
+     "enum": [
+      "stated",
+      "field",
+      "asserted",
+      "reviewed",
+      "self"
+     ],
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "citations[].decision.decision_maker_resolved": {
+     "required": false,
+     "type": [
+      "boolean"
+     ]
+    },
     "citations[].decision.line": {
      "required": false,
      "type": [
@@ -39709,6 +39851,32 @@
       "string"
      ]
     },
+    "citations[].decision.owner": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.owner_basis": {
+     "enum": [
+      "stated",
+      "field",
+      "asserted",
+      "reviewed",
+      "self"
+     ],
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "citations[].decision.owner_resolved": {
+     "required": false,
+     "type": [
+      "boolean"
+     ]
+    },
     "citations[].decision.recording_file": {
      "minimum": 0,
      "required": false,
@@ -39717,6 +39885,12 @@
      ]
     },
     "citations[].decision.said_at": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.source_title": {
      "required": false,
      "type": [
       "string"

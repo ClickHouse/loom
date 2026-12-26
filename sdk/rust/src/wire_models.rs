@@ -16242,10 +16242,42 @@ pub enum CitationDecisionOrigin {
     Recorded,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CitationDecisionDecisionMakerBasis {
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "field")]
+    Field,
+    #[serde(rename = "asserted")]
+    Asserted,
+    #[serde(rename = "reviewed")]
+    Reviewed,
+    #[serde(rename = "self")]
+    VSelf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CitationDecisionOwnerBasis {
+    #[serde(rename = "stated")]
+    Stated,
+    #[serde(rename = "field")]
+    Field,
+    #[serde(rename = "asserted")]
+    Asserted,
+    #[serde(rename = "reviewed")]
+    Reviewed,
+    #[serde(rename = "self")]
+    VSelf,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CitationDecision {
     pub origin: CitationDecisionOrigin,
+    #[serde(default = "default_citation_decision_source_title")]
+    pub source_title: String,
     #[serde(default = "default_citation_decision_speaker")]
     pub speaker: String,
     #[serde(default = "default_citation_decision_said_at")]
@@ -16254,6 +16286,18 @@ pub struct CitationDecision {
     pub offset_ms: Option<Integer>,
     #[serde(default = "default_citation_decision_recording_file")]
     pub recording_file: Integer,
+    #[serde(default = "default_citation_decision_decision_maker")]
+    pub decision_maker: String,
+    #[serde(default = "default_citation_decision_decision_maker_basis")]
+    pub decision_maker_basis: Option<CitationDecisionDecisionMakerBasis>,
+    #[serde(default = "default_citation_decision_decision_maker_resolved")]
+    pub decision_maker_resolved: bool,
+    #[serde(default = "default_citation_decision_owner")]
+    pub owner: String,
+    #[serde(default = "default_citation_decision_owner_basis")]
+    pub owner_basis: Option<CitationDecisionOwnerBasis>,
+    #[serde(default = "default_citation_decision_owner_resolved")]
+    pub owner_resolved: bool,
     #[serde(default = "default_citation_decision_version")]
     pub version: String,
     #[serde(default = "default_citation_decision_line")]
@@ -164159,6 +164203,9 @@ fn default_assistant_citation_fetched_at() -> Option<String> {
 fn default_assistant_citation_row_count() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_citation_decision_source_title() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_citation_decision_speaker() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -164170,6 +164217,24 @@ fn default_citation_decision_offset_ms() -> Option<Integer> {
 }
 fn default_citation_decision_recording_file() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_citation_decision_decision_maker() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_citation_decision_decision_maker_basis() -> Option<CitationDecisionDecisionMakerBasis> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_citation_decision_decision_maker_resolved() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_citation_decision_owner() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_citation_decision_owner_basis() -> Option<CitationDecisionOwnerBasis> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_citation_decision_owner_resolved() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_citation_decision_version() -> String {
     serde_json::from_str("\"\"").expect("schema default")

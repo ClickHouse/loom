@@ -176,7 +176,7 @@ export interface AssistantCitation {
   fetched_at?: string | null;
   /** For live: how many rows the call's reply carried. */
   row_count?: number | null;
-  /** For a citation of a decision, where it came from, its quote and the line to show; null for any other. */
+  /** For a citation of a decision, where it came from, its quote, who decided it and owns it, and the line to show; null for any other. */
   decision?: CitationDecision | null;
 }
 
@@ -223,6 +223,8 @@ export interface DocSetWindow {
 export interface CitationDecision {
   /** Where the decision came from: meeting, chat, document or recorded. */
   origin: "meeting" | "chat" | "document" | "recorded";
+  /** The title of the source the decision's quote is from, on one line. */
+  source_title?: string;
   /** Who said the decision's quote, as the source labels them. */
   speaker?: string;
   /** When the quote was said, else when the decision was made, ISO UTC. */
@@ -231,9 +233,21 @@ export interface CitationDecision {
   offset_ms?: number | null;
   /** The recording `offset_ms` counts from, 1-based, for a meeting recorded in several files; 0 for one file or none. */
   recording_file?: number;
+  /** Who made the decision, as its row names them. */
+  decision_maker?: string;
+  /** How the decision maker is known: stated, field, asserted, reviewed or self; field and asserted are leads no person confirmed. Null with no decision maker. */
+  decision_maker_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  /** Whether the decision maker resolved to a person the reader can read; the line quotes a name that did not. */
+  decision_maker_resolved?: boolean;
+  /** Who carries the decision out, as its row names them. */
+  owner?: string;
+  /** How the owner is known: stated, field, asserted or reviewed; field and asserted are leads no person confirmed. Null with no owner. */
+  owner_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  /** Whether the owner resolved to a person the reader can read; the line quotes a name that did not. */
+  owner_resolved?: boolean;
   /** The memory version the citation names, as a decimal string. */
   version?: string;
-  /** The line every client shows; the speaker's name in it is folded to NFKC, without double quotes or their look-alikes, and cut to 80 characters. */
+  /** The line every client shows; each name and the source title in it is folded to NFKC, without double quotes or their look-alikes, and cut to 80 characters. */
   line?: string;
 }
 

@@ -10526,10 +10526,19 @@ class CitationDecision(TypedDict, total=False):
     "The decision a verified memory citation names, as the read it matched served it."
 
     origin: Required[Literal["meeting", "chat", "document", "recorded"]]
+    source_title: NotRequired[str]
     speaker: NotRequired[str]
     said_at: NotRequired[str]
     offset_ms: NotRequired[Optional[int]]
     recording_file: NotRequired[int]
+    decision_maker: NotRequired[str]
+    decision_maker_basis: NotRequired[
+        Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]
+    ]
+    decision_maker_resolved: NotRequired[bool]
+    owner: NotRequired[str]
+    owner_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
+    owner_resolved: NotRequired[bool]
     version: NotRequired[str]
     line: NotRequired[str]
 

@@ -1,6 +1,7 @@
 """A verified decision citation's fields and its one line are read off the decision reads
-the citation matched: its origin, and its quote's speaker, said time, offset, link and
-source title, from the read whose quote is fullest."""
+the citation matched: its origin; its quote's speaker, said time, offset and link, from
+the read whose quote is fullest; its source title; and its decision maker and owner, with
+their bases, from the row that names them."""
 
 from __future__ import annotations
 
@@ -33,6 +34,8 @@ QUOTE = decision_reads.quote(
 )
 # A memory.get row of a meeting decision.
 ROW = decision_reads.got(version=7, origin="meeting", quote=QUOTE)
+# Its line as the row alone gives it.
+ROW_LINE = 'Decision, meeting, said by "Ana Diaz" on 4 Mar 2026 (at 12:34)'
 
 
 def _said_by(speaker: str) -> dict[str, Any]:
@@ -68,6 +71,11 @@ def _speaker_shown(speaker: str) -> str:
     )
 
 
+def _decided(**people: Any) -> dict[str, Any]:
+    """ROW, naming `people` as memory.get serves them."""
+    return decision_reads.got(version=7, origin="meeting", quote=QUOTE, **people)
+
+
 # Where ROW's quote was said, as a search.query memory hit serves it: with its source's
 # title, without the quoted words or how precisely its time is known.
 FOUND = decision_reads.searched(
@@ -84,7 +92,7 @@ FOUND = decision_reads.searched(
 @pytest.mark.parametrize(
     ("node", "line"),
     [
-        (ROW, 'Decision, meeting, said by "Ana Diaz" on 4 Mar 2026 (at 12:34)'),
+        (ROW, ROW_LINE),
         (_said_by("Sam"), 'Decision, meeting, said by "Sam" on 4 Mar 2026 (at 12:34)'),
         (_said_by(""), "Decision, meeting, on 4 Mar 2026 (at 12:34)"),
         (
@@ -115,6 +123,38 @@ FOUND = decision_reads.searched(
             'Decision, meeting, said by "Ana Diaz" on 4 Mar 2026 (at 0:05 in recording 2)',
         ),
         (decision_reads.got(version=7, origin="recorded"), "Decision, recorded"),
+        (
+            _decided(
+                decision_maker="Ana Diaz",
+                decision_maker_basis="stated",
+                decision_maker_address="entity:person/ana",
+                owner="Bo Chen",
+                owner_basis="reviewed",
+                owner_address="entity:person/bo",
+            ),
+            f"{ROW_LINE}; decided by Ana Diaz; owner Bo Chen",
+        ),
+        (
+            _decided(decision_maker="", owner="Lee", owner_basis="field"),
+            f'{ROW_LINE}; owner "Lee" (unconfirmed)',
+        ),
+        (
+            _decided(decision_maker="", owner="Lee", owner_basis="asserted"),
+            f'{ROW_LINE}; owner "Lee" (unconfirmed)',
+        ),
+        (
+            _decided(decision_maker="deploy-bot", decision_maker_basis="self"),
+            f'{ROW_LINE}; decided by "deploy-bot"',
+        ),
+        (
+            decision_reads.got(
+                version=7,
+                origin="recorded",
+                decision_maker="Ana Diaz",
+                decision_maker_basis="asserted",
+            ),
+            'Decision, recorded; decided by "Ana Diaz" (unconfirmed)',
+        ),
     ],
     ids=[
         "every-field",
@@ -125,6 +165,11 @@ FOUND = decision_reads.searched(
         "offset-past-an-hour",
         "later-recording-file",
         "recorded-without-quote",
+        "people-resolved",
+        "owner-from-a-field",
+        "owner-asserted",
+        "decided-by-the-writer",
+        "recorded-with-only-a-decision-maker",
     ],
 )
 def test_the_line_names_each_part_the_read_gave(node: dict[str, Any], line: str) -> None:
@@ -258,13 +303,25 @@ def test_only_a_recording_link_on_the_quotes_own_timeline_opens_at_the_offset(
     assert _link({**ROW, "quote": quote}) == link
 
 
+TITLED_LINE = 'Decision, meeting: Weekly planning, said by "Ana Diaz" on 4 Mar 2026 (at 12:34)'
+
+
 def test_a_search_query_hit_gives_where_its_quote_was_said_and_its_source_title() -> None:
     cited = _cited(FOUND)
-    assert cited.title == "Weekly planning"
+    assert cited.fields["source_title"] == "Weekly planning"
     assert (cited.fields["speaker"], cited.fields["offset_ms"]) == ("Ana Diaz", 754_000)
-    assert cited.fields["line"] == 'Decision, meeting, said by "Ana Diaz" on 4 Mar 2026 (at 12:34)'
+    assert cited.fields["line"] == TITLED_LINE
     # It states no time precision, so its recording link opens at the start.
     assert cited.link == RECORDING
+
+
+def test_a_source_title_shows_on_one_line_and_opens_no_quotes() -> None:
+    titled = {**FOUND, "quote": {**FOUND["quote"], "source_title": 'Weekly "go"\nplanning'}}
+    assert _fields(titled)["source_title"] == 'Weekly "go" planning'
+    assert _line(titled).startswith("Decision, meeting: Weekly go planning, said by")
+    long = {**FOUND, "quote": {**FOUND["quote"], "source_title": "x" * 200}}
+    shown = _line(long).removeprefix("Decision, meeting: ").split(", said by")[0]
+    assert len(shown) == NAME_CHARS and shown.endswith("…")
 
 
 def test_the_fullest_quote_gives_the_fields_and_the_first_quote_naming_one_the_title() -> None:
@@ -272,15 +329,72 @@ def test_the_fullest_quote_gives_the_fields_and_the_first_quote_naming_one_the_t
     history = {"version": 7, "value": "Ship the rollout on Monday."}
     # memory.get's quote, which states its time's precision, wins over a search hit's or
     # none, in any order; a read that is no decision gives nothing.
+    titled = {**_fields(ROW), "source_title": "Weekly planning", "line": TITLED_LINE}
     for reads in ((FOUND, ROW), (ROW, FOUND), (history, bare, FOUND, ROW)):
         cited = _cited(*reads)
-        assert (cited.link, cited.title) == (f"{RECORDING}#t=754", "Weekly planning")
-        assert cited.fields == _fields(ROW)
+        assert (cited.link, cited.fields) == (f"{RECORDING}#t=754", titled)
     assert _cited(bare, FOUND).fields == _fields(FOUND)
-    assert _cited(bare, ROW).title == ""
+    assert _cited(bare, ROW).fields["source_title"] == ""
     # Of equal quotes, the first read's.
     assert _cited(ROW, _said_by("Sam")).fields["speaker"] == "Ana Diaz"
     assert _cited(_said_by("Sam"), ROW).fields["speaker"] == "Sam"
+
+
+def test_the_people_are_the_rows_and_a_search_hit_names_none() -> None:
+    row = _decided(
+        decision_maker="Ana Diaz",
+        decision_maker_basis="stated",
+        decision_maker_address="entity:person/ana",
+        owner="Bo Chen",
+        owner_basis="field",
+    )
+    people = {
+        "decision_maker": "Ana Diaz",
+        "decision_maker_basis": "stated",
+        "decision_maker_resolved": True,
+        "owner": "Bo Chen",
+        "owner_basis": "field",
+        "owner_resolved": False,
+    }
+    # Read off the memory.get row, whichever read came first.
+    for reads in ((row,), (FOUND, row), (row, FOUND)):
+        assert {k: _cited(*reads).fields[k] for k in people} == people
+    # A search hit, and a row whose record was not read, name no one.
+    nobody = {
+        "decision_maker": "",
+        "decision_maker_basis": None,
+        "decision_maker_resolved": False,
+        "owner": "",
+        "owner_basis": None,
+        "owner_resolved": False,
+    }
+    for node in (FOUND, ROW):
+        assert {k: _fields(node)[k] for k in nobody} == nobody
+    assert _line(row).endswith('; decided by Ana Diaz; owner "Bo Chen" (unconfirmed)')
+
+
+def test_a_person_never_leaves_its_quotes_or_its_line() -> None:
+    row = _decided(decision_maker="", owner='Lee "the boss"\nPark', owner_basis="stated")
+    assert _fields(row)["owner"] == 'Lee "the boss" Park'
+    assert _line(row).endswith('; owner "Lee the boss Park"')
+    resolved = _decided(decision_maker='Ana "AD" Diaz', decision_maker_address="entity:person/ana")
+    assert _line(resolved).endswith("; decided by Ana AD Diaz")
+    shown = _line(_decided(decision_maker="x" * 200)).split('; decided by "')[1][:-1]
+    assert len(shown) == NAME_CHARS and shown.endswith("…")
+
+
+def test_a_person_field_of_the_wrong_shape_reads_as_absent() -> None:
+    odd = {
+        **_decided(decision_maker="Ana Diaz", decision_maker_basis="stated"),
+        "decision_maker_basis": "boss",
+        "decision_maker_address": 7,
+        "owner": ["Bo Chen"],
+        "owner_basis": "field",
+    }
+    fields = _fields(odd)
+    assert (fields["decision_maker"], fields["decision_maker_basis"]) == ("Ana Diaz", None)
+    assert fields["decision_maker_resolved"] is False
+    assert (fields["owner"], fields["owner_basis"]) == ("", None)
 
 
 def test_link_at_appends_whole_seconds_to_a_link_with_no_fragment() -> None:

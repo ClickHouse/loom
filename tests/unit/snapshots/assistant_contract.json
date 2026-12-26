@@ -422,7 +422,7 @@
                 }
               ],
               "default": null,
-              "description": "For a citation of a decision, where it came from, its quote and the line to show; null for any other."
+              "description": "For a citation of a decision, where it came from, its quote, who decided it and owns it, and the line to show; null for any other."
             },
             "discussion": {
               "default": "",
@@ -883,9 +883,41 @@
         "CitationDecision": {
           "description": "The decision a verified memory citation names, as the read it matched served it.",
           "properties": {
+            "decision_maker": {
+              "default": "",
+              "description": "Who made the decision, as its row names them.",
+              "title": "Decision Maker",
+              "type": "string"
+            },
+            "decision_maker_basis": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "stated",
+                    "field",
+                    "asserted",
+                    "reviewed",
+                    "self"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "How the decision maker is known: stated, field, asserted, reviewed or self; field and asserted are leads no person confirmed. Null with no decision maker.",
+              "title": "Decision Maker Basis"
+            },
+            "decision_maker_resolved": {
+              "default": false,
+              "description": "Whether the decision maker resolved to a person the reader can read; the line quotes a name that did not.",
+              "title": "Decision Maker Resolved",
+              "type": "boolean"
+            },
             "line": {
               "default": "",
-              "description": "The line every client shows; the speaker's name in it is folded to NFKC, without double quotes or their look-alikes, and cut to 80 characters.",
+              "description": "The line every client shows; each name and the source title in it is folded to NFKC, without double quotes or their look-alikes, and cut to 80 characters.",
               "title": "Line",
               "type": "string"
             },
@@ -914,6 +946,38 @@
               "title": "Origin",
               "type": "string"
             },
+            "owner": {
+              "default": "",
+              "description": "Who carries the decision out, as its row names them.",
+              "title": "Owner",
+              "type": "string"
+            },
+            "owner_basis": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "stated",
+                    "field",
+                    "asserted",
+                    "reviewed",
+                    "self"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "How the owner is known: stated, field, asserted or reviewed; field and asserted are leads no person confirmed. Null with no owner.",
+              "title": "Owner Basis"
+            },
+            "owner_resolved": {
+              "default": false,
+              "description": "Whether the owner resolved to a person the reader can read; the line quotes a name that did not.",
+              "title": "Owner Resolved",
+              "type": "boolean"
+            },
             "recording_file": {
               "default": 0,
               "description": "The recording `offset_ms` counts from, 1-based, for a meeting recorded in several files; 0 for one file or none.",
@@ -925,6 +989,12 @@
               "default": "",
               "description": "When the quote was said, else when the decision was made, ISO UTC.",
               "title": "Said At",
+              "type": "string"
+            },
+            "source_title": {
+              "default": "",
+              "description": "The title of the source the decision's quote is from, on one line.",
+              "title": "Source Title",
               "type": "string"
             },
             "speaker": {

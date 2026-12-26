@@ -89,7 +89,7 @@ def display_fields(
         # and, as its modified date, the decision's said time.
         fields |= {
             "decision": cited.fields,
-            "title": cited.title or fields["title"],
+            "title": cited.fields["source_title"] or fields["title"],
             "link": cited.link,
             **_dates(cited.fields["said_at"], created),
         }

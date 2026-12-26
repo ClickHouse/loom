@@ -34,6 +34,7 @@ from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.knowledge.api.models_docset import DateBasis
 from server.knowledge.api.models_knowledge import NamedNamespaces
 from server.memory.api.models_trust import Origin
+from server.memory.domain.decision_schema import Basis
 from server.operations.arguments import PerItemInput
 
 # What one request carries: the chat route holds its messages to the same bounds.
@@ -269,6 +270,10 @@ class CitationDecision(BaseModel):
     origin: Origin = Field(
         description="Where the decision came from: meeting, chat, document or recorded."
     )
+    source_title: Annotated[str, CONTENT] = Field(
+        default="",
+        description="The title of the source the decision's quote is from, on one line.",
+    )
     speaker: Annotated[str, CONTENT] = Field(
         default="", description="Who said the decision's quote, as the source labels them."
     )
@@ -289,14 +294,48 @@ class CitationDecision(BaseModel):
             "several files; 0 for one file or none."
         ),
     )
+    decision_maker: Annotated[str, CONTENT] = Field(
+        default="", description="Who made the decision, as its row names them."
+    )
+    decision_maker_basis: Basis | None = Field(
+        default=None,
+        description=(
+            "How the decision maker is known: stated, field, asserted, reviewed or self; "
+            "field and asserted are leads no person confirmed. Null with no decision maker."
+        ),
+    )
+    decision_maker_resolved: bool = Field(
+        default=False,
+        description=(
+            "Whether the decision maker resolved to a person the reader can read; the line "
+            "quotes a name that did not."
+        ),
+    )
+    owner: Annotated[str, CONTENT] = Field(
+        default="", description="Who carries the decision out, as its row names them."
+    )
+    owner_basis: Basis | None = Field(
+        default=None,
+        description=(
+            "How the owner is known: stated, field, asserted or reviewed; field and asserted "
+            "are leads no person confirmed. Null with no owner."
+        ),
+    )
+    owner_resolved: bool = Field(
+        default=False,
+        description=(
+            "Whether the owner resolved to a person the reader can read; the line quotes a "
+            "name that did not."
+        ),
+    )
     version: str = Field(
         default="", description="The memory version the citation names, as a decimal string."
     )
     line: Annotated[str, CONTENT] = Field(
         default="",
         description=(
-            "The line every client shows; the speaker's name in it is folded to NFKC, without "
-            "double quotes or their look-alikes, and cut to 80 characters."
+            "The line every client shows; each name and the source title in it is folded to "
+            "NFKC, without double quotes or their look-alikes, and cut to 80 characters."
         ),
     )
 
@@ -445,8 +484,8 @@ class AssistantCitation(BaseModel):
     decision: CitationDecision | None = Field(
         default=None,
         description=(
-            "For a citation of a decision, where it came from, its quote and the line to show; "
-            "null for any other."
+            "For a citation of a decision, where it came from, its quote, who decided it and "
+            "owns it, and the line to show; null for any other."
         ),
     )
 

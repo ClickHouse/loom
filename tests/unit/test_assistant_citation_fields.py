@@ -458,8 +458,7 @@ QUOTE = decision_reads.quote(
     link_kind="recording",
     time_precision="turn",
 )
-# A decision row as memory.get serves it: its origin, quote, valid_at and people, which
-# the citation does not carry.
+# A decision row as memory.get serves it: its origin, quote, valid_at and people.
 GOT = decision_reads.got(
     version=7,
     value="Ship the rollout on Monday.",
@@ -474,7 +473,7 @@ GOT = decision_reads.got(
 )
 
 
-def test_a_decision_row_read_by_key_cites_its_quote_at_its_offset_and_when_it_was_said(
+def test_a_decision_row_read_by_key_cites_its_quote_at_its_offset_said_time_and_people(
     reads: Reads,
 ) -> None:
     receipt = _receipt("memory.get", GOT, memory_key=DECISION_KEY)
@@ -484,12 +483,22 @@ def test_a_decision_row_read_by_key_cites_its_quote_at_its_offset_and_when_it_wa
     assert (cited.date, cited.date_kind, cited.created_at) == (SAID, "modified", CREATED)
     assert cited.decision.model_dump() == {
         "origin": "meeting",
+        "source_title": "",
         "speaker": "Ana Diaz",
         "said_at": SAID,
         "offset_ms": 754_000,
         "recording_file": 0,
+        "decision_maker": "Ana Diaz",
+        "decision_maker_basis": "stated",
+        "decision_maker_resolved": False,
+        "owner": "Bo Chen",
+        "owner_basis": "asserted",
+        "owner_resolved": False,
         "version": "7",
-        "line": 'Decision, meeting, said by "Ana Diaz" on 4 Mar 2026 (at 12:34)',
+        "line": (
+            'Decision, meeting, said by "Ana Diaz" on 4 Mar 2026 (at 12:34); '
+            'decided by "Ana Diaz"; owner "Bo Chen" (unconfirmed)'
+        ),
     }
     # The locator stays the item's own: the decision's origin is `decision.origin`.
     assert cited.origin is None
@@ -545,6 +554,7 @@ def test_a_decision_read_after_its_search_hit_cites_the_rows_quote(reads: Reads)
         (cited,), _ = _checked(f"[memory:{DECISION_KEY}@v7]", [first, got])
         assert cited.decision is not None and cited.decision.speaker == "Ana Diaz"
         assert (cited.title, cited.link, cited.date) == (title, f"{RECORDING}#t=754", SAID)
+        assert (cited.decision.source_title, cited.decision.owner) == (title, "Bo Chen")
 
 
 def test_a_help_citation_carries_no_item_field(reads: Reads) -> None:

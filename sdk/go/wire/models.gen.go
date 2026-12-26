@@ -2015,13 +2015,20 @@ type CitationAnswer struct {
 
 // CitationDecision is a model used by Loom operations.
 type CitationDecision struct {
-	Origin        string          `json:"origin"`
-	Speaker       *string         `json:"speaker,omitempty"`
-	SaidAt        *string         `json:"said_at,omitempty"`
-	OffsetMs      Optional[int64] `json:"offset_ms,omitempty"`
-	RecordingFile *int64          `json:"recording_file,omitempty"`
-	Version       *string         `json:"version,omitempty"`
-	Line          *string         `json:"line,omitempty"`
+	Origin                string           `json:"origin"`
+	SourceTitle           *string          `json:"source_title,omitempty"`
+	Speaker               *string          `json:"speaker,omitempty"`
+	SaidAt                *string          `json:"said_at,omitempty"`
+	OffsetMs              Optional[int64]  `json:"offset_ms,omitempty"`
+	RecordingFile         *int64           `json:"recording_file,omitempty"`
+	DecisionMaker         *string          `json:"decision_maker,omitempty"`
+	DecisionMakerBasis    Optional[string] `json:"decision_maker_basis,omitempty"`
+	DecisionMakerResolved *bool            `json:"decision_maker_resolved,omitempty"`
+	Owner                 *string          `json:"owner,omitempty"`
+	OwnerBasis            Optional[string] `json:"owner_basis,omitempty"`
+	OwnerResolved         *bool            `json:"owner_resolved,omitempty"`
+	Version               *string          `json:"version,omitempty"`
+	Line                  *string          `json:"line,omitempty"`
 }
 
 // CitationDocSet is a model used by Loom operations.

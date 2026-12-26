@@ -1,23 +1,30 @@
-"""The decision a verified memory citation names: where it came from, the speaker, time
-and offset of its quote, the link that opens the quote, its source's title, and the one
-line every client shows for it. Read off the decision rows and search hits the citation
-matched; a field those reads lack is '' or null, never a guess. Pure: no I/O."""
+"""The decision a verified memory citation names: where it came from, its source's title,
+the speaker, time and offset of its quote, the link that opens the quote, who decided it
+and who owns it, and the one line every client shows for it. Read off the decision rows
+and search hits the citation matched; a field those reads lack is '', null or false,
+never a guess. Pure: no I/O."""
 
 from __future__ import annotations
 
 import re
 import unicodedata
 from collections.abc import Mapping, Sequence
-from datetime import datetime
 from typing import Any, Final, NamedTuple
 
 from server.assistant.domain.read_values import as_iso, as_mapping, as_text
+from server.core.evidence import clean_datetime
 from server.core.invisible_chars import INVISIBLE
 from server.knowledge.domain.discussion import clock_text
 from server.knowledge.domain.source_fields import display_link
+from server.memory.domain.decision_schema import BASES
 from server.memory.domain.lineage import ORIGINS
 
-NAME_CHARS: Final = 80  # not a setting: the longest name the line shows
+NAME_CHARS: Final = 80  # not a setting: the longest name or title the line shows
+# The bases of a person no one confirmed: a source's own field named them, or a writer
+# sent them with no support. The line marks such a person unconfirmed.
+LEAD_BASES: Final = frozenset({"field", "asserted"})
+# The people a decision row names, each with the words that open its part of the line.
+_PEOPLE: Final = (("decision_maker", "decided by"), ("owner", "owner"))
 _MONTHS: Final = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
 # The zero width non-joiner and joiner, which a script's words and an emoji sequence need
 # and which reorder no text: `_one_line` keeps them.
@@ -33,10 +40,10 @@ _SINGLE_MARKS: Final = frozenset(
     "'`\u02b9\u02bb\u02bc\u02bd\u02be\u02bf\u02c8\u02ca\u02cb\u02ce\u02cf\u02f4\u055a\u05f3"
     "\u07f4\u07f5\u2018\u2019\u201a\u201b\u2032\u2035\u2039\u203a\u275b\u275c\u275f\ua78b\ua78c"
 )
-# What the line turns into a space in a name folded to NFKC, so the name cannot close the
-# quotes around it or open its own: `"`; each mark Unicode names a double quotation mark,
-# double prime, double apostrophe, middle double grave or acute accent, ditto mark or
-# gershayim; and a run of two or more single marks (`_SINGLE_MARKS`).
+# What the line turns into a space in a name or title folded to NFKC, so it cannot close
+# the quotes around a name or open its own: `"`; each mark Unicode names a double
+# quotation mark, double prime, double apostrophe, middle double grave or acute accent,
+# ditto mark or gershayim; and a run of two or more single marks (`_SINGLE_MARKS`).
 _DOUBLE_QUOTES: Final = re.compile(
     '["\u00ab\u00bb\u02ba\u02ee\u02f5\u02f6\u05f4\u201c-\u201f\u275d\u275e\u2760\u2e42\u3003'
     "\u301d-\u301f\U0001f676-\U0001f678]"
@@ -45,20 +52,20 @@ _DOUBLE_QUOTES: Final = re.compile(
 
 
 class CitedDecision(NamedTuple):
-    """A memory citation's decision: `CitationDecision`'s fields, its line included, the
-    link that opens its quote and the title of the source its quote is from."""
+    """A memory citation's decision: `CitationDecision`'s fields, its line included, and
+    the link that opens its quote."""
 
     fields: dict[str, Any]
     link: str
-    title: str
 
 
 def decision_fields(reads: Sequence[Mapping[str, Any]]) -> CitedDecision | None:
     """The decision a memory citation names, off `reads`, the items that hold its version
-    in the order the answer read them; None when none names a known `origin`. Its fields
-    and link come from the decision whose quote is fullest (`_quote_rank`, the first of
-    equals), its title from the first quote that names its source's, which only a
-    `search.query` hit serves. A field of the wrong shape reads as absent."""
+    in the order the answer read them; None when none names a known `origin`. Its quote's
+    fields and link come from the decision whose quote is fullest (`_quote_rank`, the
+    first of equals), its source title from the first quote that names one, which only a
+    `search.query` hit serves, and each person from the first row that names them, which
+    only a `memory.get` row serves. A field of the wrong shape reads as absent."""
     decisions = [read for read in reads if read.get("origin") in ORIGINS]
     if not decisions:
         return None
@@ -66,23 +73,24 @@ def decision_fields(reads: Sequence[Mapping[str, Any]]) -> CitedDecision | None:
     quote = as_mapping(node.get("quote"))
     offset = _ms(quote.get("offset_start_ms"))
     recording = _recording_file(quote)
+    quotes = (as_mapping(read.get("quote")) for read in decisions)
     fields = {
         "origin": node["origin"],
+        "source_title": next((t for q in quotes if (t := _one_line(q.get("source_title")))), ""),
         "speaker": _one_line(quote.get("speaker")),
         # When the quoted words were said, else the row's `valid_at`: when the decision was
         # made, for one mined from a meeting or a chat when its outcome was said.
         "said_at": as_iso(quote.get("said_at")) or as_iso(node.get("valid_at")),
         "offset_ms": offset,
         "recording_file": recording,
+        **_people(decisions),
         "version": _version(node),
     }
     link = link_at(
         display_link(as_text(quote.get("link"))) or "",
         offset if _plays_from_offset(quote, recording) else None,
     )
-    quotes = (as_mapping(read.get("quote")) for read in decisions)
-    title = next((t for q in quotes if (t := as_text(q.get("source_title")))), "")
-    return CitedDecision({**fields, "line": citation_line(fields)}, link, title)
+    return CitedDecision({**fields, "line": citation_line(fields)}, link)
 
 
 def link_at(link: str, offset_ms: int | None) -> str:
@@ -97,19 +105,20 @@ def link_at(link: str, offset_ms: int | None) -> str:
 def said_date(iso: str) -> str:
     """'4 Mar 2026', the UTC day of an ISO 8601 time; '' for '' or a value that is no
     time."""
-    at = as_iso(iso)
-    if not at:
-        return ""
-    day = datetime.fromisoformat(at)
-    return f"{day.day} {_MONTHS[day.month - 1]} {day.year}"
+    day = clean_datetime(iso)
+    return f"{day.day} {_MONTHS[day.month - 1]} {day.year}" if day is not None else ""
 
 
 def citation_line(d: Mapping[str, Any]) -> str:
     """The one line every client shows for a decision citation, built from its fields:
-    `Decision, meeting, said by "Ana Diaz" on 4 Mar 2026 (at 12:34)`. A part with no value
-    is left out with its words. The speaker shows as the source labels them, in double
-    quotes, since no read says which person a name is, and as `_unquoted` gives it."""
-    speaker, day = _unquoted(d["speaker"]), said_date(d["said_at"])
+    `Decision, meeting: Weekly planning, said by "Ana Diaz" on 4 Mar 2026 (at 12:34);
+    decided by Ana Diaz; owner "Bo Chen" (unconfirmed)`. A part with no value is left out
+    with its words. The source title and each name show as `_unquoted` gives them. The
+    speaker shows as the source labels them, in double quotes, since no read says which
+    person a speaker is; a decision maker or owner shows in double quotes unless it
+    resolved to a person, marked unconfirmed when its basis is a lead (`LEAD_BASES`)."""
+    title, speaker = _unquoted(d["source_title"]), _unquoted(d["speaker"])
+    day = said_date(d["said_at"])
     said = " ".join(
         part
         for part in (
@@ -119,8 +128,9 @@ def citation_line(d: Mapping[str, Any]) -> str:
         )
         if part
     )
-    head = f"Decision, {d['origin']}"
-    return f"{head}, {said}" if said else head
+    head = f"Decision, {d['origin']}: {title}" if title else f"Decision, {d['origin']}"
+    line = f"{head}, {said}" if said else head
+    return line + "".join(_person(d, role, words) for role, words in _PEOPLE)
 
 
 def _quote_rank(decision: Mapping[str, Any]) -> int:
@@ -153,6 +163,32 @@ def _recording_file(quote: Mapping[str, Any]) -> int:
     return file if file >= 2 or (file and files >= 2) else 0
 
 
+def _people(decisions: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """The decision maker and owner, each as the first of `decisions` that names them
+    gives them, with its basis and whether it resolved to a person the reader can read
+    (the row names its `*_address`); '', None and False for one none names."""
+    fields: dict[str, Any] = {}
+    for role, _ in _PEOPLE:
+        name, row = next(((n, r) for r in decisions if (n := _one_line(r.get(role)))), ("", {}))
+        basis = row.get(f"{role}_basis")
+        fields |= {
+            role: name,
+            f"{role}_basis": basis if basis in BASES else None,
+            f"{role}_resolved": bool(as_text(row.get(f"{role}_address"))),
+        }
+    return fields
+
+
+def _person(d: Mapping[str, Any], role: str, words: str) -> str:
+    """`role`'s part of the line: `; owner "Bo Chen" (unconfirmed)`; '' with no name."""
+    name = _unquoted(d[role])
+    if not name:
+        return ""
+    shown = name if d[f"{role}_resolved"] else f'"{name}"'
+    lead = " (unconfirmed)" if d[f"{role}_basis"] in LEAD_BASES else ""
+    return f"; {words} {shown}{lead}"
+
+
 def _at(offset_ms: int | None, recording_file: int) -> str:
     if offset_ms is None:
         return ""
@@ -170,13 +206,14 @@ def _one_line(value: object) -> str:
     return " ".join("".join(c if c.isprintable() or c in _JOINERS else " " for c in value).split())
 
 
-def _unquoted(name: str) -> str:
-    """`name` as the line shows it: folded to NFKC, which makes a full width `"` ASCII;
-    without the marks and the characters drawn as nothing that follow a single mark
+def _unquoted(text: str) -> str:
+    """`text`, a name or a source title, as the line shows it, so it cannot close the
+    quotes around a name or open its own: folded to NFKC, which makes a full width `"`
+    ASCII; without the marks and the characters drawn as nothing that follow a single mark
     (`_bare_singles`); each look-alike of a double quote a space (`_DOUBLE_QUOTES`), then
     each blank and each combining mark on no character a space (`_unmarked`); white space
     collapsed; and cut (`_shown`)."""
-    folded = _bare_singles(unicodedata.normalize("NFKC", name))
+    folded = _bare_singles(unicodedata.normalize("NFKC", text))
     return _shown(" ".join(_unmarked(_DOUBLE_QUOTES.sub(" ", folded)).split()))
 
 
@@ -239,6 +276,7 @@ def _count(value: object) -> int:
 
 
 __all__ = [
+    "LEAD_BASES",
     "NAME_CHARS",
     "CitedDecision",
     "citation_line",

@@ -74,8 +74,10 @@ class AssistantCitation:
     Each is empty where the read carried none, and from an older server.
 
     A verified citation of a decision carries `decision`, the server's dict: `origin`,
-    `speaker`, `said_at`, `offset_ms`, `recording_file`, `version` and `line`, the one line
-    to show for it; its `title` is the title of the source the decision's quote is from,
+    `source_title`, `speaker`, `said_at`, `offset_ms`, `recording_file`, the
+    `decision_maker` and `owner` with their `_basis` and `_resolved` fields, `version` and
+    `line`, the one line to show for it; its `title` is the title of the source the
+    decision's quote is from,
     its `link` the quote's link at the quote's offset, and its `modified_at`, and so its
     `date` (`date_kind` `modified`), the decision's `said_at`. None for any other
     citation, and from an older server.

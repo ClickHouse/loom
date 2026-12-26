@@ -1010,12 +1010,22 @@ def test_an_older_servers_completion_reads_no_effort_applied() -> None:
 
 DECISION = {
     "origin": "meeting",
+    "source_title": "Weekly planning",
     "speaker": "Ana Diaz",
     "said_at": "2026-03-04T10:12:34+00:00",
     "offset_ms": 754000,
     "recording_file": 0,
+    "decision_maker": "Ana Diaz",
+    "decision_maker_basis": "stated",
+    "decision_maker_resolved": True,
+    "owner": "Bo Chen",
+    "owner_basis": "field",
+    "owner_resolved": False,
     "version": "7",
-    "line": 'Decision, meeting, said by "Ana Diaz" on 4 Mar 2026 (at 12:34)',
+    "line": (
+        'Decision, meeting: Weekly planning, said by "Ana Diaz" on 4 Mar 2026 (at 12:34); '
+        'decided by Ana Diaz; owner "Bo Chen" (unconfirmed)'
+    ),
 }
 
 

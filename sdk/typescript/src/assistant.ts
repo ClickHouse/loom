@@ -108,9 +108,10 @@ export interface AssistantCitation {
   fetchedAt: string;
   /** For live: how many rows the call's reply carried; null otherwise. */
   rowCount: number | null;
-  /** For a citation of a decision, where it came from, its quote and the line to show; null
-   *  for any other, and from an older server. Its `title`, `link` and `date` are then the
-   *  quote's source title, its link at the quote's offset and when it was said. */
+  /** For a citation of a decision, where it came from, its quote, who decided it and owns
+   *  it, and the line to show; null for any other, and from an older server. Its `title`,
+   *  `link` and `date` are then the quote's source title, its link at the quote's offset
+   *  and when it was said. */
   decision: CitationDecision | null;
 }
 
@@ -119,6 +120,8 @@ export interface AssistantCitation {
 export interface CitationDecision {
   /** Where the decision came from: `meeting`, `chat`, `document` or `recorded`. */
   origin: string;
+  /** The title of the source the decision's quote is from, on one line. */
+  sourceTitle: string;
   /** Who said the decision's quote, as the source labels them. */
   speaker: string;
   /** When the quote was said, else when the decision was made, ISO UTC. */
@@ -128,10 +131,26 @@ export interface CitationDecision {
   /** The recording `offsetMs` counts from, 1-based, for a meeting recorded in several files;
    *  0 for one file or none. */
   recordingFile: number;
+  /** Who made the decision, as its row names them. */
+  decisionMaker: string;
+  /** How the decision maker is known: `stated`, `field`, `asserted`, `reviewed` or `self`;
+   *  `field` and `asserted` are leads no person confirmed. '' with no decision maker. */
+  decisionMakerBasis: string;
+  /** Whether the decision maker resolved to a person the reader can read; the line quotes a
+   *  name that did not. */
+  decisionMakerResolved: boolean;
+  /** Who carries the decision out, as its row names them. */
+  owner: string;
+  /** How the owner is known: `stated`, `field`, `asserted` or `reviewed`; `field` and
+   *  `asserted` are leads no person confirmed. '' with no owner. */
+  ownerBasis: string;
+  /** Whether the owner resolved to a person the reader can read; the line quotes a name that
+   *  did not. */
+  ownerResolved: boolean;
   /** The memory version the citation names, as a decimal string. */
   version: string;
-  /** The line every client shows; the speaker's name in it is folded to NFKC, without
-   *  double quotes or their look-alikes, and cut to 80 characters. */
+  /** The line every client shows; each name and the source title in it is folded to NFKC,
+   *  without double quotes or their look-alikes, and cut to 80 characters. */
   line: string;
 }
 
@@ -744,10 +763,17 @@ function docSetOf(d: Record<string, unknown>): AssistantCitationDocSet {
 function decisionOf(d: Record<string, unknown>): CitationDecision {
   return {
     origin: text(d.origin),
+    sourceTitle: text(d.source_title),
     speaker: text(d.speaker),
     saidAt: text(d.said_at),
     offsetMs: typeof d.offset_ms === "number" && Number.isInteger(d.offset_ms) && d.offset_ms >= 0 ? d.offset_ms : null,
     recordingFile: count(d.recording_file),
+    decisionMaker: text(d.decision_maker),
+    decisionMakerBasis: text(d.decision_maker_basis),
+    decisionMakerResolved: d.decision_maker_resolved === true,
+    owner: text(d.owner),
+    ownerBasis: text(d.owner_basis),
+    ownerResolved: d.owner_resolved === true,
     version: text(d.version),
     line: text(d.line),
   };
