@@ -27,6 +27,17 @@ import { progressText } from "../../lib/sourceColumns";
 import { derivationLine, unprocessedReasons } from "../../lib/sourceDerivation";
 import { BusyButton } from "../../components/ui/BusyButton";
 import { ListTime, MetaList, MetaRow, SectionHeading } from "../../components/ui";
+import {
+  ALL_READ,
+  NOT_COUNTED_YET,
+  PRIVATE_ONLY,
+  UNREAD_FAILED,
+  UNREAD_FAILED_NOTE,
+  allRead,
+  keptOutLine,
+  reasonWords,
+  unreadLines,
+} from "../../lib/sourceUnread";
 import { SlackNotice } from "../SlackNotice";
 import { coverageControlsShown } from "./sections";
 import { WaitingChannels, WaitingCount } from "./WaitingChannels";
@@ -236,12 +247,68 @@ export function BlocksLeftOut({ detail }: { detail: KnowledgeSourceDetail }) {
   );
 }
 
+/** What the source's last complete full listing did not read, from the inspect answer the
+ *  dialog read: counts by reason in words with each id after them, then the keep-out lines
+ *  and the sampled items; for a source whose every item is private, below platform admin,
+ *  that only platform admins are shown it. A server that does not count it sends no
+ *  `unread`, and the section is not drawn. */
+function NotReadSection({ detail }: { detail: KnowledgeSourceDetail }) {
+  const unread = detail.unread;
+  const failed = (detail.degraded ?? []).some((note) => note.includes(UNREAD_FAILED_NOTE));
+  const items = unread?.items ?? [];
+  const sampled = items.filter((i) => !i.entry_id);
+  return (
+    <section className="space-y-2">
+      <SectionHeading label="Not read" level={4} />
+      {!unread ? (
+        <div className="space-y-0.5 text-sm text-text-muted">
+          <p>{NOT_COUNTED_YET}</p>
+          {failed && <p>{UNREAD_FAILED}</p>}
+        </div>
+      ) : unread.private_only ? (
+        <p className="text-sm text-text-muted">{PRIVATE_ONLY}</p>
+      ) : allRead(unread) ? (
+        <p className="text-sm text-text-muted">{ALL_READ}</p>
+      ) : (
+        <>
+          <MetaList>
+            {unreadLines(unread).map((line) => (
+              <MetaRow key={line.reason} label={line.words}>
+                {line.count === null ? "unknown" : fmtInt(line.count)}{" "}
+                <span className="font-mono text-xs text-text-muted">{line.reason}</span>
+              </MetaRow>
+            ))}
+          </MetaList>
+          <ul className="space-y-0.5 text-sm">
+            {items
+              .filter((i) => i.entry_id)
+              .map((i) => (
+                <li key={`kept:${i.entry_id}`}>{keptOutLine(i)}</li>
+              ))}
+            {sampled.map((i) => (
+              <li key={`${i.reason}:${i.address}`} className="break-words">
+                {reasonWords(i.reason)}
+                {i.rule_id && <span className="ml-1 font-mono text-xs text-text-muted">{i.rule_id}</span>}
+                <span className="ml-2 font-mono text-xs">{i.address}</span>
+              </li>
+            ))}
+          </ul>
+          {unread.truncated && (
+            <p className="text-xs text-text-muted">The sample leaves out some of the items not read.</p>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
 /**
  * How much of a source Loom has read: its progress line and the re-derivation of its
- * items for every reader, and for the place's administrator the controls over what it
- * reads (a Slack source's channels, and those its follow item found that wait for their
- * notice), what its last turn did to its items' links and the blocks it left out of a page
- * store's copies. Another reader is told how many channels wait, never which.
+ * items for every reader, and for the place's administrator what its last full listing
+ * did not read, the controls over what it reads (a Slack source's channels, and those its
+ * follow item found that wait for their notice), what its last turn did to its items'
+ * links and the blocks it left out of a page store's copies. Another reader is told how
+ * many channels wait, never which.
  */
 export function Coverage({
   org,
@@ -267,6 +334,7 @@ export function Coverage({
 }) {
   const admin = coverageControlsShown(caller) && !hidden;
   const controls = admin && detail.kind === "slack";
+  const notRead = admin && "unread" in detail;
   return (
     <div className="space-y-4">
       <MetaList>
@@ -283,6 +351,7 @@ export function Coverage({
         )}
       </MetaList>
       <Derivation detail={detail} />
+      {notRead && <NotReadSection detail={detail} />}
       {admin && <LinksLastPass detail={detail} />}
       {admin && <BlocksLeftOut detail={detail} />}
       {controls ? (

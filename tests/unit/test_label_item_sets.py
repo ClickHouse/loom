@@ -1,8 +1,9 @@
 """A label's per-item entries as an interned item set: the set's id and the label's id
 (`label_scope.item_set_id`, `label_identity`), the kept person entry, the stores that keep
 a set once and never store a retired set's items under its id again (`label_item_sets`,
-its Postgres twin, `labels.record_item_set`), and the label set stores, which store a set
-that carries items only under its label's id."""
+its Postgres twin, `labels.record_item_set`), the label set stores, which store a set
+that carries items only under its label's id, and the reverse read from an item to the
+label sets that carry it (`labels.sets_carrying`)."""
 
 from __future__ import annotations
 
@@ -125,6 +126,7 @@ class _CH:
         self.inserts: list[tuple[str, list[dict[str, Any]], dict[str, Any]]] = []
         self.reads: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
         self.answer: list[dict[str, Any]] = []
+        self.queue: list[list[dict[str, Any]]] = []  # answers in turn, before `answer`
         self.retired: set[int] = set()
         self.fail = False
 
@@ -142,7 +144,7 @@ class _CH:
         self.reads.append((sql, dict(params or {}), {**(settings or {}), **sequential}))
         if "count() AS n" in sql:
             return [{"n": int(params["id"] in self.retired)}]
-        return self.answer
+        return self.queue.pop(0) if self.queue else self.answer
 
 
 @pytest.fixture
@@ -165,8 +167,12 @@ async def test_a_set_is_one_waited_insert_of_its_sorted_items(client: _CH) -> No
     assert {r["item_set_id"] for r in rows} == {7} and {r["org"] for r in rows} == {ORG}
 
 
+def _held(set_id: int, item: ItemRef) -> dict[str, Any]:
+    return {"item_set_id": set_id, "mirror": item.mirror, "source_uri": item.source_uri}
+
+
 async def test_the_sets_holding_an_item_are_read_consistently(client: _CH) -> None:
-    client.answer = [{"item_set_id": 3}, {"item_set_id": 9}]
+    client.answer = [_held(9, B), _held(3, A), _held(9, A)]
     assert await label_item_sets.sets_holding(ORG, [B, A, A]) == [3, 9]
     ((sql, params, settings),) = client.reads
     assert "(mirror, source_uri) IN {items:Array(Tuple(String, String))}" in sql
@@ -183,11 +189,50 @@ async def test_the_sets_holding_many_items_are_read_in_parts_that_each_fit_a_fie
     a set two parts find is answered once, in order."""
     items = [ItemRef(A.mirror, f"https://docs.example.com/{n:05}") for n in range(2_000)]
     assert not ch_params.fits([(i.mirror, i.source_uri) for i in items])
-    client.answer = [{"item_set_id": 9}, {"item_set_id": 3}]
+    client.answer = [_held(9, items[0]), _held(3, items[1])]
     assert await label_item_sets.sets_holding(ORG, items) == [3, 9]
     parts = [params["items"] for _, params, _ in client.reads]
     assert len(parts) > 1 and all(ch_params.fits(p) for p in parts)
     assert [pair for p in parts for pair in p] == sorted((i.mirror, i.source_uri) for i in items)
+
+
+async def test_the_items_each_set_holds_are_read_consistently(client: _CH) -> None:
+    client.answer = [_held(9, B), _held(3, A), _held(9, A)]
+    assert await label_item_sets.items_held(ORG, [B, A, A]) == {
+        3: frozenset({A}),
+        9: frozenset({A, B}),
+    }
+    ((sql, params, settings),) = client.reads
+    assert "SELECT DISTINCT item_set_id, mirror, source_uri" in sql
+    assert params["items"] == [(A.mirror, A.source_uri), (B.mirror, B.source_uri)]
+    assert settings == {"use_query_condition_cache": 0, "sequential": True}
+    assert await label_item_sets.items_held(ORG, []) == {}
+    assert len(client.reads) == 1
+
+
+async def test_the_label_sets_carrying_an_item_answer_the_items_they_carry(
+    client: _CH,
+) -> None:
+    """The sets that hold one of the items, then each live label set of any shadow that
+    carries one of them: the label set answers the items its set holds of those asked."""
+    client.queue = [
+        [_held(7, A), _held(7, B), _held(8, C)],
+        [
+            {"namespace": "ops~derived", "label_set_id": 42, "item_set_id": 8},
+            {"namespace": "eng~derived", "label_set_id": 41, "item_set_id": 7},
+        ],
+    ]
+    assert await labels.sets_carrying(ORG, [A, B, C]) == {
+        ("eng~derived", 41): frozenset({A, B}),
+        ("ops~derived", 42): frozenset({C}),
+    }
+    _, (sql, params, settings) = client.reads
+    assert "FROM loom.label_sets FINAL" in sql and "removed = 0" in sql
+    assert params == {"org": ORG, "ids": [7, 8]}
+    assert settings == {"use_query_condition_cache": 0, "sequential": True}
+    # No set holds an item: no label set is read.
+    assert await labels.sets_carrying(ORG, [ItemRef(A.mirror, "x")]) == {}
+    assert len(client.reads) == 3
 
 
 async def test_record_item_set_stores_a_set_and_answers_its_id(client: _CH) -> None:
@@ -284,7 +329,7 @@ async def test_the_postgres_twin_binds_the_id_as_a_bigint(monkeypatch: pytest.Mo
 
     async def fetch_rows(sql: str, *args: Any) -> list[dict[str, Any]]:
         sent.append((sql, args))
-        return [{"item_set_id": set_ids.pg_int64(2**63 + 5)}]
+        return [_held(set_ids.pg_int64(2**63 + 5), A)]
 
     async def fetchval(sql: str, *args: Any) -> bool:
         sent.append((sql, args))
@@ -336,6 +381,36 @@ async def test_the_boot_copy_of_item_rows_keeps_each_as_clickhouse_holds_it() ->
     )
 
 
+async def test_the_postgres_twins_read_from_an_item_to_its_label_sets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Both bind and answer the unsigned ids as bigints of the same bits; an item Postgres
+    cannot store is held by no set, and an empty ask reads nothing."""
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+    big = 2**63 + 5
+
+    async def fetch_rows(sql: str, *args: Any) -> list[dict[str, Any]]:
+        sent.append((sql, args))
+        if "FROM loom.label_sets" in sql:
+            return [{"namespace": "eng~derived", "label_set_id": -1, "item_set_id": args[1][0]}]
+        return [_held(set_ids.pg_int64(big), A), _held(set_ids.pg_int64(big), B)]
+
+    monkeypatch.setattr(pg, "fetch_rows", fetch_rows)
+    assert await label_item_sets_pg.items_held(ORG, [B, A, ItemRef("m", "a\x00b")]) == {
+        big: frozenset({A, B})
+    }
+    sql, args = sent[0]
+    assert "JOIN unnest($2::text[], $3::text[])" in sql
+    assert args == (ORG, [A.mirror, B.mirror], [A.source_uri, B.source_uri])
+    assert await label_item_sets_pg.items_held(ORG, [ItemRef("m", "a\x00b")]) == {}
+    assert await label_sets_pg.carrying(ORG, [big, 0]) == [("eng~derived", 2**64 - 1, big)]
+    sql, args = sent[1]
+    assert "item_set_id = ANY($2::bigint[]) AND NOT removed" in sql
+    assert args == (ORG, [set_ids.pg_int64(big)])
+    assert await label_sets_pg.carrying(ORG, [0]) == []
+    assert len(sent) == 2
+
+
 # --- the statements on clickhouse-local ------------------------------------------------
 
 
@@ -358,6 +433,10 @@ async def test_the_statements_store_load_and_find_a_set(
     assert await namespace_labels.item_sets(ORG, [9, 8, 7]) == {7: (A, B), 8: (C,), 9: ()}
     assert await label_item_sets.sets_holding(ORG, [A, C]) == [7, 8]
     assert await label_item_sets.sets_holding(ORG, [ItemRef(A.mirror, "x")]) == []
+    assert await label_item_sets.items_held(ORG, [A, C, ItemRef(A.mirror, "x")]) == {
+        7: frozenset({A}),
+        8: frozenset({C}),
+    }
     marker = {"mirror": RETIRED_ITEM.mirror, "source_uri": RETIRED_ITEM.source_uri}
     await kept.insert(label_item_sets.TABLE, [{"org": ORG, "item_set_id": 8, **marker}])
     assert await label_item_sets.retired(ORG, 8)
@@ -369,3 +448,30 @@ async def test_the_statements_store_load_and_find_a_set(
         (ORG, 8, C.mirror, C.source_uri),
         ("globex", 9, A.mirror, A.source_uri),
     ]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_live_label_sets_carrying_a_set_are_found_in_any_shadow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Run on clickhouse-local over the table's definition: a label set of any shadow of
+    the org that carries an asked set is found, a removed one, another org's and one with
+    no item set are not."""
+    kept = KeptCH(tmp_path, ddl("label_sets"))
+    monkeypatch.setattr(ch, "get_client", lambda: kept)
+    big = 2**63 + 5
+
+    async def put(org: str, ns: str, label: int, items: int, *, removed: int = 0) -> None:
+        row = {"org": org, "namespace": ns, "label_set_id": label, "item_set_id": items}
+        await kept.insert(label_sets.SETS, [row | {"removed": removed}])
+
+    await put(ORG, "eng~derived", 41, 7)
+    await put(ORG, "ops~derived", 42, big)
+    await put(ORG, "ops~derived", 43, 7, removed=1)
+    await put(ORG, "ops~derived", 44, 0)
+    await put("globex", "eng~derived", 45, 7)
+    assert sorted(await label_sets.carrying(ORG, [big, 7, 0])) == [
+        ("eng~derived", 41, 7),
+        ("ops~derived", 42, big),
+    ]
+    assert await label_sets.carrying(ORG, [9]) == []

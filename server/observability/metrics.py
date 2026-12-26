@@ -136,6 +136,7 @@ _catalog_requests: Any = None
 _source_pass_records: Any = None
 _source_hint_events: Any = None
 _source_hint_turns: Any = None
+_source_unread_items: Any = None
 _source_qualification: Any = None
 _source_clock_lag: Any = None
 _mode_advice: Any = None
@@ -862,6 +863,7 @@ def _init_catalog_instruments(meter: Any) -> None:
     mode advice."""
     global _catalog_lint_findings, _catalog_requests, _source_clock_lag, _source_qualification
     global _mode_advice, _source_pass_records, _source_hint_events, _source_hint_turns
+    global _source_unread_items
     _catalog_lint_findings = meter.create_counter(
         name="loom.catalog.lint.findings",
         description="Findings the source card lint made of a card write, by rule and action "
@@ -891,6 +893,12 @@ def _init_catalog_instruments(meter: Any) -> None:
     _source_hint_turns = meter.create_counter(
         name="loom.source.hint_turns",
         description="Sync requests a change notification recorded or made full",
+        unit="1",
+    )
+    _source_unread_items = meter.create_counter(
+        name="loom.source.unread_items",
+        description="Items the complete full listings of document sources saw and did not "
+        "read, by reason, added once a listing is recorded",
         unit="1",
     )
     _source_qualification = meter.create_counter(
@@ -3631,6 +3639,19 @@ def record_source_hint_turn() -> None:
     try:
         if _source_hint_turns is not None:
             _source_hint_turns.add(1)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_source_unread(counts: Mapping[str, int]) -> None:
+    """Add the items one recorded listing did not read, by reason. No org, namespace or
+    source. Never raises."""
+    try:
+        if _source_unread_items is not None:
+            for reason, n in counts.items():
+                if n > 0:
+                    _source_unread_items.add(n, attributes={"reason": reason})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
