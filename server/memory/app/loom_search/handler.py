@@ -45,6 +45,7 @@ from server.memory.app.loom_search.fanout import (
     SERVED_LIVE_LEGS,
     SERVED_LOOKED,
     SERVED_MEMORY_HITS,
+    SERVED_PASS_TYPE_CHECK,
     SERVED_PAST,
     SERVED_PRIVATE_HITS,
     SERVED_TEAM_BLOCK,
@@ -146,6 +147,7 @@ async def handle_search(input: SearchInput) -> SearchOutput:
         _record_gap_miss(plan, payload, cov)
         memory_hits = payload.pop(SERVED_MEMORY_HITS, [])  # none from a stand-in fan-out
         private_hits = payload.pop(SERVED_PRIVATE_HITS, [])
+        pass_check = payload.pop(SERVED_PASS_TYPE_CHECK, None)
         team_block = payload.pop(SERVED_TEAM_BLOCK, None)
         live_legs = payload.pop(SERVED_LIVE_LEGS, ())
         pasts = payload.pop(SERVED_PAST, [])
@@ -176,6 +178,7 @@ async def handle_search(input: SearchInput) -> SearchOutput:
         out._memory_home = memory_home(plan)
         out._recent = recent
         out._private_hits = private_hits
+        out._memory_type_check = pass_check
         return _with_team_part(
             out, input, await _where(plan, cov, looked, out), team_block, looked["memory"].home
         )

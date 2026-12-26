@@ -17,7 +17,12 @@ from server.embedding import get_embedder
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import READ_SCOPE_KEY, stored_read_scope
 from server.memory.api.models_identity import IdentityEntry
-from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
+from server.memory.api.models_search import (
+    MemorySearchInput,
+    MemorySearchOutput,
+    TypeCheck,
+    _MemorySearchHit,
+)
 from server.memory.app.read_receipts import hit_item
 from server.memory.app.search import (
     date_window,
@@ -118,10 +123,24 @@ def _embedder_name() -> str:
         return ""
 
 
-def parked_rows_output(hits: list[_MemorySearchHit]) -> MemorySearchOutput:
+def parked_rows_output(
+    hits: list[_MemorySearchHit], checked: TypeCheck | None
+) -> MemorySearchOutput:
     """The memory section of a page that serves the parked rows `hits`
-    (`serve_parked_rows`)."""
-    return MemorySearchOutput(results=hits, embedding_model=_embedder_name())
+    (`serve_parked_rows`), with the `type_check` parked beside them (`parked_type_check`,
+    None for a page parked without one)."""
+    return MemorySearchOutput(results=hits, embedding_model=_embedder_name(), type_check=checked)
+
+
+async def parked_type_check(org: str, namespace: str, stored: object) -> TypeCheck | None:
+    """The `type_check` a page of the rows a reply budget cut from another op's typed
+    memory search answers: `stored`, the check of that search's own pass parked beside
+    them, naming only the namespaces the reader still reads, as a `memory.search` page
+    names them (`type_check.parked`); None for a page parked without one."""
+    if not isinstance(stored, dict):
+        return None
+    readable = await _readable_namespaces(org, namespace, {"type_check": stored})
+    return type_check.parked(stored, readable)
 
 
 def page_expired_output() -> MemorySearchOutput:
