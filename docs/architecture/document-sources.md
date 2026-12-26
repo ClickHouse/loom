@@ -530,7 +530,10 @@ words that speak of that source alone, since no other source's documents were re
 `loom knowledge source locate ENTRY... [--source NAME] [--json]` prints a line per
 match; in the dashboard, a source's Coverage section holds **Check a link**, which sends
 the entries with no `source`. The op's ledger row counts the entries (`out_entries`) and
-the matches by state (`out_states`), never a link or an address.
+the matches by state (`out_states`), never a link or an address. Beside each holder with
+`whole`, **Let a document back in…** opens that entry's one-document Remove with the
+match's address filled in ([words kept out](speaker-erasure.md#words-kept-out)); a holder
+that keeps out only the person's turns has none, since that Remove would be refused.
 
 ### A repository's own documents in a collection
 
@@ -1342,13 +1345,13 @@ the `knowledge_page_size_floor` and `knowledge_page_retries` settings at the cla
 a mapped listing steps a failing page down with ([page size](source-mapping.md#page-size)).
 It also answers `proven`, the capability words the stored
 [qualification](source-contract.md#qualification) proved for the spec the turn binds,
-its `profile_digest`, empty for none, and `cursor_hold_left`, the turns in a row that
-may still keep the checkpoint on a page whose document failed with
-`upstream_unavailable` or `timeout`: 3, less the turns that kept it since a commit last
-moved it. Each commit carries a `seq` that rises by one, an opaque `checkpoint` of at
-most 4,096 bytes, the turn's counts so far and, once a document failed,
-`failed_reasons`: the failed documents by reason, each one of a closed set, at most 16,
-with any other reason refused 422. A commit whose `seq` the state already holds answers
+its `profile_digest`, empty for none, and `cursor_hold_left`, the turns that may still
+keep the checkpoint on a page whose document failed with `upstream_unavailable` or
+`timeout`: 3, less the turns that kept it since a commit last moved it. Each commit
+carries a `seq` that rises by one, an opaque `checkpoint` of at most 4,096 bytes, the
+turn's counts so far and, once a document failed, `failed_reasons`: the failed
+documents by reason, each one of a closed set, at most 16, with any other reason
+refused 422. A commit whose `seq` the state already holds answers
 `ok` and writes nothing, so a retried commit is safe, the last one included. The last
 commit says `done` with `listing: complete` or `partial`, `held` when the turn kept its
 checkpoint for such a document ([a held cursor](source-mapping.md#the-engines-turn)),

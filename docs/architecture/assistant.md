@@ -170,6 +170,10 @@ address argument, one naming an org or namespace other than the answer's own, or
 with an input the tool's schema does not offer, ends the answer with
 `tool_outside_plan`, and nothing is sent for it
 ([injected instructions](security.md#injected-instructions-and-the-red-team-gate)).
+An answer that goes beyond its asker hands its model no result holding an item its
+audience may not read: such a result is withheld whole and counted in the answer's
+coverage under `withheld.audience`
+([sinks for shared destinations](security.md#sinks-for-shared-destinations)).
 
 ### Support
 
@@ -803,12 +807,12 @@ carries no steps. An `insights.query` or `knowledge.query` step also carries
 the SQL headed by one comment line per document set, or the SQL itself for a call with
 none; for `knowledge.query` the `receipt.sql` its plan compiled to; none for a failed
 call, such as one the tool refused. A person can read how a count was made: an
-`insights.query` statement holds its values, and a `knowledge.query` statement holds what
-its plan grouped and counted, with each value a parameter its text does not show. The
-step never carries the result's rows, and no other step carries the field. An
-`insights.query` statement is at most the SQL's 20,000 characters and one comment line
-per set, and like the rest of a step a statement is neither logged nor stored by the
-server.
+`insights.query` statement holds its values, and a `knowledge.query` statement holds its
+plan's shape, how many groups and which counts, with each field it grouped or filtered on
+and each value a parameter its text does not show. The step never carries the result's
+rows, and no other step carries the field. An `insights.query` statement is at most the
+SQL's 20,000 characters and one comment line per set, and like the rest of a step a
+statement is neither logged nor stored by the server.
 
 The phase is `searching`, `reading`, `counting`, `querying`, `charting`, `answering` or
 `wrapping_up`, and each op of the assistant's toolset has one, with fixed words for its

@@ -105,6 +105,10 @@ UNPROJECTED: dict[str, str] = {
     ),
     "FactsListInput": "graph rows read whole by the explorer",
     "GrantsListInvitesInput": "seven short fields per open invitation, none of them text",
+    "GovernanceLabelledListInput": (
+        "a person's review page of short rows (ids, a title cut at the answer's bound, counts"
+        " and namespace names), which the Labelled outputs tab reads whole; not on MCP"
+    ),
     "InboxListInput": (
         "at most 500 inboxes, each with its settings: a description of at most 2000 characters,"
         " a webhook URL of at most 2048 and at most 200 posters, each of any length"

@@ -2551,6 +2551,34 @@ each side of the change: `args['out_support']` and `args['out_check_failed']` by
 a setting changed ([quality trail](../architecture/assistant.md#quality-trail)). Revert
 the build or the setting that changed.
 
+## LoomLabelledReviewBacklog
+
+A labelled output has waited for review for more than 7 days, as the `label_upkeep` pass
+last read it (`loom.governance.labelled_awaiting_review_oldest_s`;
+`loom.governance.labelled_awaiting_review` counts the items). An item is one run's rows
+labelled with a namespace, or one run's Declared complete writes, in a target whose
+settings ask for review (`declassify_review`)
+([labels](../architecture/labels.md#declassify)). A memory row or a block waits from its
+latest version's write, so one written again since, by a declassify of another of its
+label namespaces among others, waits from that write. The gauges are reported for an
+hour after the pass last counted every org; while a count takes longer, or while an org's
+count keeps failing (the `label_upkeep` worker's failures name the labelled backlog), the
+alert has no data. An org that is suspended, being deleted or deleted is not counted.
+
+Find it on the dashboard under Review queue → Labelled outputs, where a holder of the
+label namespace's declassify role, or the target's admin, sees Waiting for review.
+
+What clears an item depends on its kind:
+
+- a run's labelled rows: declassify them (Declassify, or `loom compliance declassify`), or
+  delete them;
+- a run's Declared complete writes: mark the run reviewed (Mark reviewed, or
+  `loom compliance declassify` with `--run <run> --reviewed`). The item counts the
+  writes, not the rows they stored, so declassifying or deleting those rows leaves it
+  waiting until its writes are more than 90 days old;
+- either kind: turn `declassify_review` off on the target in Namespace settings →
+  Governance.
+
 ## Related
 
 - [Billing](billing.md)

@@ -196,6 +196,7 @@ describe("groupRows", () => {
       "1 older message removed",
     ]);
     expect(eventLabel("knowledge.document.rewritten")).toBe("Document rewritten");
+    expect(eventLabel("governance.declassified")).toBe("Declassified");
   });
 
   // Fails when an attribution opt-out's rewrites read as a speaker erasure that removed

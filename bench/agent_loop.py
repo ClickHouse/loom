@@ -35,6 +35,7 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, fields, replace
@@ -651,10 +652,14 @@ def _largest_list(obj: dict[str, Any]) -> tuple[dict[str, Any], str] | None:
     return max(found, key=lambda pair: len(json.dumps(pair[0][pair[1]], ensure_ascii=False)))
 
 
+# A model id's date suffix, in either spelling: `-20251001` or `-2024-08-06`.
+_DATE_SUFFIX = re.compile(r"-(?:\d{8}|\d{4}-\d{2}-\d{2})$")
+
+
 def model_family(model: str) -> str:
-    """The model id without a date suffix: `claude-haiku-4-5-20251001` is `claude-haiku-4-5`."""
-    head, _, tail = model.rpartition("-")
-    return head if len(tail) == 8 and tail.isdigit() else model
+    """The model id without its provider prefix or date suffix: `claude-haiku-4-5-20251001`
+    is `claude-haiku-4-5`, and `openai/gpt-4o-2024-08-06` is `gpt-4o`."""
+    return _DATE_SUFFIX.sub("", model.rpartition("/")[2])
 
 
 def observed_cost_usd(model: str, requests: Sequence[RequestUsage]) -> float:

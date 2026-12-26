@@ -37,6 +37,10 @@ export const REVIEW_KINDS = [
   "names_replaced",
 ];
 
+/** The labelled outputs' kind, counted apart from `REVIEW_KINDS`: for a caller whose whoami
+ *  says it reviews some (`WhoAmI.declassifies`), on any namespace it reads whole. */
+export const LABELLED_KIND = "labelled_output";
+
 /** The most kinds one namespace.worklist call names (`kinds`' bound), on a replica a release
  *  behind too, so the counts are read in calls of at most this many. */
 export const KINDS_PER_READ = 20;
@@ -74,20 +78,22 @@ interface Answer {
   unknown_kinds?: string[];
 }
 
-/** The counts, read in parallel calls of at most `KINDS_PER_READ` kinds; one failed call
- *  fails the read. `fresh` reads them with sequential consistency, so a count asked right
- *  after a decision holds it whichever replica answers. A server a release behind ignores it. */
+/** The counts of `kinds`, every Review queue kind unless given, read in parallel calls of
+ *  at most `KINDS_PER_READ` kinds; one failed call fails the read. `fresh` reads them with
+ *  sequential consistency, so a count asked right after a decision holds it whichever
+ *  replica answers. A server a release behind ignores it. */
 export async function readReviewWork(
   id: Pick<Identity, "org" | "namespace">,
   opts: { fresh?: boolean } = {},
+  kinds: readonly string[] = REVIEW_KINDS,
 ): Promise<ReviewWork> {
   const reads: Promise<Answer>[] = [];
-  for (let at = 0; at < REVIEW_KINDS.length; at += KINDS_PER_READ)
+  for (let at = 0; at < kinds.length; at += KINDS_PER_READ)
     reads.push(
       post<Answer>("/v1/namespace.worklist", {
         org: id.org,
         namespace: id.namespace,
-        kinds: REVIEW_KINDS.slice(at, at + KINDS_PER_READ),
+        kinds: kinds.slice(at, at + KINDS_PER_READ),
         count_only: true,
         fresh: opts.fresh || undefined,
       }),

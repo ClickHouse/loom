@@ -770,6 +770,7 @@ Who reads which receipts:
 | `source_id`  | the items of this source                                                                                                                               |
 | `item`       | `{"kind": ..., "key": ...}`: the receipts of one item                                                                                                  |
 | `request_id` | the receipts of one request                                                                                                                            |
+| `run`        | the receipts of one run                                                                                                                                |
 | `since`      | the window's start, inclusive; default 24 hours before `until`                                                                                         |
 | `until`      | the window's end, exclusive; default now                                                                                                               |
 | `limit`      | 1–500, default 50                                                                                                                                      |

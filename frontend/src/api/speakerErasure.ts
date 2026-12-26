@@ -614,13 +614,27 @@ export function speakerCountsText(r: {
 
 /** What a words-kept-out entry kept out: "31 turns kept out of 4 documents since Dec 3,
  *  2026, last Dec 9, 2026", with "and 2 comments out of change history" after the
- *  documents when it kept change-history comments out. */
+ *  documents when it kept change-history comments out, then the documents it keeps out
+ *  whole when it keeps any or the server could not count them. */
 export function keptOutText(e: SuppressionEntry): string {
   const comments = e.comments_dropped
     ? ` and ${count(e.comments_dropped, "comment", "comments")} out of change history`
     : "";
   const kept = `${count(e.turns_dropped, "turn", "turns")} kept out of ${count(e.documents_dropped, "document", "documents")}${comments} since ${utcDay(e.created_at)}`;
-  return e.last_dropped_at ? `${kept}, last ${utcDay(e.last_dropped_at)}` : kept;
+  const last = e.last_dropped_at ? `${kept}, last ${utcDay(e.last_dropped_at)}` : kept;
+  const held = e.documents_held_out;
+  return held === null || held ? `${last}; ${heldOutText(held)}` : last;
+}
+
+/** A held-out count the server could not read (null): the CLI's list prints the same words
+ *  (`HELD_OUT_UNREAD` of the Python SDK; a test holds them equal). */
+export const HELD_OUT_UNREAD = "documents kept out whole not counted (the count could not be read)";
+
+/** "K documents kept out whole": the documents an entry keeps out that Loom does not store,
+ *  or that they were not counted when the server could not read the count (null). */
+export function heldOutText(n: number | null): string {
+  if (n === null) return HELD_OUT_UNREAD;
+  return `${count(n, "document", "documents")} kept out whole`;
 }
 
 /** One erased person's words kept out of a namespace's later syncs: `SuppressionEntryOut`.
@@ -648,6 +662,13 @@ export interface SuppressionEntry {
   documents_dropped: number;
   last_dropped_at: string | null;
   retitle_later: boolean;
+  /** The documents it keeps out whole that Loom does not store; null when the count could
+   *  not be read (noted in `degraded`). */
+  documents_held_out?: number | null;
+  /** Written in a namespace its erasure's preview did not search; `limited_line` says what
+   *  that means. */
+  limited_to_added_rows?: boolean;
+  limited_line?: string;
 }
 
 export interface SuppressionsPage {
@@ -675,16 +696,35 @@ export function listSuppressions(
   return post("/v1/erasure.suppressions_list", body, opts.signal);
 }
 
-/** Let later syncs of `namespace` write this person's turns again; `confirm` is the entry id. */
+/** What letting one document back in does, asked before it runs: the CLI's prompt prints
+ *  the same words (`REMOVE_DIALOG` of the Python SDK; a test holds them equal). */
+export const REMOVE_DIALOG =
+  "Loom keeps this document out while its source's version holds the erased person's identifiers or names, and stores it again by itself at its next sync once they are gone. Letting it back now stores it at its next sync as it then reads, the person's identifiers and names included, unless another erasure's entry also holds it, which Check a link names. Agree this with your privacy owner first.";
+
+/** A server a release behind refuses the address as the confirmation, removing nothing; the
+ *  dialog never resends with the entry id, which there would remove the whole entry. */
+export const N1_REMOVE_WORDS = "This server cannot remove one document yet; nothing was removed.";
+
+/** The entry id given as the address, refused before any request: a server a release behind
+ *  would take it as the confirmation of a whole-entry Remove. The server's words. */
+export const CONFIRM_IS_ENTRY_ID =
+  "A one-document Remove is confirmed with the document's address, not the entry id: send the address as confirm. Nothing was removed.";
+
+/** Let later syncs of `namespace` write this person's turns again; `confirm` is the entry id.
+ *  With `address`, let only that document back in at its next sync: `confirm` is the
+ *  address, never the entry id. */
 export function removeSuppression(
   id: { org: string; namespace: string },
   entryId: string,
   confirm: string,
-): Promise<{ removed: boolean; returns: string }> {
-  return post("/v1/erasure.suppressions_remove", {
+  address?: string,
+): Promise<{ removed: boolean; returns: string; address?: string }> {
+  const body: Record<string, unknown> = {
     org: id.org,
     namespace: id.namespace,
     entry_id: entryId,
     confirm,
-  });
+  };
+  if (address !== undefined) body["address"] = address;
+  return post("/v1/erasure.suppressions_remove", body);
 }

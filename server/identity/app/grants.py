@@ -293,12 +293,14 @@ def grants_create_audit_subject(
     if not is_public(input.subject):
         return subject
     preview = response.get("preview") or {}
+    # The row is written for a served call alone: a dry run answers its hash, and a
+    # confirm is served only with one.
     answered = preview.get("preview_sha256") or input.preview_sha256
     return {
         **subject,
         "subject": PUBLIC,
         "dry_run": not response.get("granted"),
-        "preview_hmac": public_previews.keyed(answered) if answered else "",
+        "preview_hmac": public_previews.keyed(answered),
         "previewed": _opened(response.get("previewed")),
         "applied": _opened(response.get("applied")),
     }

@@ -99,6 +99,7 @@ def filter_where(
     source_id: str | None = None,
     item: tuple[str, str] | None = None,
     request_id: str | None = None,
+    run_id: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """One bound term for each filter set, ANDed onto the scope, so a filter narrows and
     never widens. `person` holds the person's lower-cased spellings, matched as the
@@ -133,6 +134,9 @@ def filter_where(
     if request_id is not None:
         sql += " AND request_id = {f_request:String}"
         params["f_request"] = request_id
+    if run_id is not None:
+        sql += " AND run_id = {f_run:String}"
+        params["f_run"] = run_id
     return sql, params
 
 
