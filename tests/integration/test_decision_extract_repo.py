@@ -1,9 +1,12 @@
 """`loom decisions extract --repo` end to end against a live ClickHouse: a design document
 added with knowledge.add to a person's namespace names a class of an indexed repository;
 the extractor resolves it in the repository's trunk and writes the decision beside the
-document (`--into source`) or into the trunk (`--into repo`); memory.for_file, asked the
-way the coding plugins' pre-edit hook asks, serves it to a caller who reads where it went
-and to no one else.
+document (`--into source`), where memory.for_file, asked the way the coding plugins'
+pre-edit hook asks, serves it to a caller who reads that namespace and to no one else.
+Into the trunk (`--into repo`) nothing is mined: a decision derived there from the
+person's document would be labelled with the person's namespace, which the trunk's
+readers do not all read, and a decision is stored only where every reader of its
+namespace may read it.
 
 Handlers run in-process, as the CLI runs them; skips without LOOM_CH_HOST (house rule).
 """
@@ -193,15 +196,21 @@ async def test_into_source_serves_the_decision_in_the_documents_namespace(env) -
     assert await _for_file(reader, hook_tags, [trunk], _auth(reader, trunk)) == []
 
 
-async def test_into_repo_serves_the_decision_to_repository_readers_only(env) -> None:
+async def test_into_repo_mines_nothing_from_a_document_the_trunk_does_not_reach(
+    env: tuple[str, str, str],
+) -> None:
+    from server.memory.app.decision_extract import extract_document
+    from server.memory.domain.provenance import cli_actor, pipeline_actor
+
     trunk, person, tag = env
-    await _extract(person, "repo")
+    with pipeline_actor(cli_actor("decisions")):
+        report = await extract_document(
+            ORG, person, "design/storage.md", dry_run=False, repo="acme/widgets", into="repo"
+        )
+    assert report.error.startswith(f"its decisions would be labelled {person}, "), report
+    assert report.records == []
     reader = f"reader-{person}"
     hook_tags = [tag]
-    (hit,) = await _for_file(reader, hook_tags, [trunk], _auth(reader, trunk))
-    assert hit.namespace == trunk and tag not in hit.tags
-    await _assert_written(hit, person)
-    # Nothing was written beside the document.
-    assert await _for_file(person, hook_tags, [], _auth(person)) == []
-    # A caller who cannot read the trunk is not served it.
-    assert await _for_file(reader, hook_tags, [trunk], _auth(reader)) == []
+    # Nothing was written into the trunk, nor beside the document.
+    assert await _for_file(reader, hook_tags, [trunk], _auth(reader, trunk)) == []
+    assert await _for_file(person, hook_tags, [trunk], _auth(person, trunk)) == []
