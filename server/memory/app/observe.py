@@ -498,20 +498,19 @@ async def _mark_ready(identity: Identity, read: Sequence[MemoryRow], *, ch: Any)
     import server.memory.store as memory_repo
 
     keys = [row.memory_key for row in read]
-    first = [read]
+    heads: Sequence[MemoryRow] | None = read
 
     async def write() -> int:
-        heads = (
-            first.pop()
-            if first
-            else await memory_repo.get_many_by_keys(
+        nonlocal heads
+        rows, heads = heads, None
+        if rows is None:
+            rows = await memory_repo.get_many_by_keys(
                 identity, keys, scope=WHOLE_NAMESPACE, strong=True
             )
-        )
-        if heads:
-            rows = [_ready_version(existing) for existing in heads]
-            await memory_repo.insert_versions_over_heads(rows, heads, ch=ch)
-        return len(heads)
+        if rows:
+            ready = [_ready_version(existing) for existing in rows]
+            await memory_repo.insert_versions_over_heads(ready, rows, ch=ch)
+        return len(rows)
 
     return await memory_repo.past_deletions(write)
 

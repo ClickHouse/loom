@@ -2500,7 +2500,9 @@ changed. A refused revision writes no version row and no search document, and it
 caller reads the row again to decide whether the edit still applies. Any other live copy
 of a row (a touch, an unpin, a status) is refused there when the row was deleted since it
 was read, so none of them brings a deleted memory back, and, as every write, when a head
-with a capture timer moved ([storage authority](storage-authority.md)).
+with a capture timer moved ([storage authority](storage-authority.md)). A
+`namespace.rollback` refused so reads the deletion and writes the version it reinstates over
+it, as it does over a memory deleted before it.
 `memory.verify` first compares `if_match_sha256`, when
 sent, with the hash of the head it read and answers 409 `PRECONDITION_FAILED` on
 another; the fence covers a head that moves after that comparison. All value inserts

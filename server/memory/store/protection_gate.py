@@ -178,11 +178,12 @@ async def rejudged_apart[T](
     memory its key holds under the other name (`keys_held_apart`). `write` asks the test it
     is given of each head over which it would write a served row, and leaves one the test is
     true for; of a proposal that stays one it does not ask, since that takes no memory's
-    place. The test is true for none until a refused commit has the other names read, so a
-    batch no commit refuses sends no statement more. A head that is protected itself is
-    left by `write`'s own test, where its change is one only a person may make."""
+    place. The test is true for none until a commit the rule refused has the other names
+    read, so a batch it refuses nothing of sends no statement more. A head that is protected
+    itself is left by `write`'s own test, where its change is one only a person may make."""
     heads: list[Any] = []
     apart: set[tuple[str, ...]] = set()
+    judged = False  # the rule is on and judges this caller, as a refusal shows
 
     def held(head: Any) -> bool:
         heads.append(head)
@@ -192,11 +193,15 @@ async def rejudged_apart[T](
         return True
 
     async def once() -> T:
-        nonlocal apart
-        if heads:
+        nonlocal apart, judged
+        if judged:
             apart = await keys_held_apart(heads, ch=ch)
-            heads.clear()
-        return await write(held)
+        heads.clear()
+        try:
+            return await write(held)
+        except MemoryProtectedError:
+            judged = True
+            raise
 
     return await rejudged(once)
 

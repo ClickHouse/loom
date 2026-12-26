@@ -8,6 +8,7 @@ from __future__ import annotations
 import functools
 import time
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -15,14 +16,16 @@ import pytest
 from server.memory import store as memory_repo
 from server.memory.api.models_crud import MemoryDeleteInput, MemoryTouchInput, MemoryUnpinInput
 from server.memory.api.models_observe import ObserveCrystallizeInput
-from server.memory.app import auto_resolution, conflicts, observe
+from server.memory.app import auto_resolution, conflicts, namespace_rollback, observe
 from server.memory.app import handlers as hm
 from server.memory.domain.observation_tags import CRYSTALLIZE_READY_TAG, OBSERVATION_TAG
+from server.memory.domain.rollback import RollbackAction, RollbackPlan
 from server.memory.store import conflicts as conflicts_store
 from server.memory.store import lifecycle
 from server.memory.store.pg_memory import SourceDeletedError
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl_less_vector_codec
 from tests.unit.test_delete_version_sql import _ID, _row, ch  # noqa: F401 — fixture reuse
+from tests.unit.test_label_columns_carried import _Embedder
 
 pytestmark = [
     pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed"),
@@ -225,3 +228,50 @@ async def test_a_copy_of_one_row_deleted_after_it_read_it_answers_503(
         await copy()
     assert (refused.value.status_code, refused.value.code) == (503, "ADMISSION_CONTENDED")
     assert (await world.heads())["gone"].tombstoned_at is not None
+
+
+async def test_a_touch_of_one_row_deleted_after_it_read_it_can_be_sent_again(
+    world: _World,
+) -> None:
+    """Fails when the answer says both when to send it again and not to: a touch is not
+    idempotent, and this one wrote nothing."""
+    await world.store()
+    world.deleted_after((memory_repo, "get_by_key"))
+    with pytest.raises(SourceDeletedError) as refused:
+        await _touch()
+    assert refused.value.extra["retryable"] is True
+
+
+async def test_a_rollback_reinstates_a_row_deleted_after_it_read_it(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the deletion refuses the rollback, whose version is asked for by name."""
+    await world.store()
+    (then,) = [head for key, head in (await world.heads()).items() if key == "gone"]
+    await world.ch.insert(
+        "loom.memory",
+        [memory_repo.build_memory_version_row(then, version=then.version + 1, value="later")],
+    )
+    monkeypatch.setattr("server.embedding.get_embedder", _Embedder)
+    world.deleted_after((memory_repo, "memory_rows_by_identity_keys"))
+    action = RollbackAction(
+        agent=_ID["agent"],
+        user_id="-",
+        session_id="-",
+        memory_key="gone",
+        action="reinstate",
+        version_from=then.version + 1,
+        version_to=then.version,
+    )
+    applied = namespace_rollback.Applied()
+    await namespace_rollback.apply_rollback(
+        "o",
+        "n",
+        RollbackPlan(reinstate=[action], remove=[]),
+        applied_at=datetime.now(UTC),
+        ch=world.ch,
+        applied=applied,
+    )
+    head = (await world.heads())["gone"]
+    assert (head.tombstoned_at, head.value_text) == (None, then.value_text)
+    assert applied.reinstated == 1 and world.reads >= 2

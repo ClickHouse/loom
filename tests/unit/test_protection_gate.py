@@ -266,6 +266,26 @@ async def test_a_batch_refused_at_every_pass_answers_contended(
     assert passes == 3 and type(refused.value) is AdmissionContendedError
 
 
+async def test_a_deletion_alone_has_no_key_left_for_its_other_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the pass after a deletion leaves a key for the pinned memory under its other
+    name, as after a refusal of the rule: no pass has read whether the rule is on."""
+    gone, stays = (_row(memory_key=k, memory_id=f"id-{k}") for k in ("gone", "stays"))
+    beside = _row(memory_key="stays", memory_id="id-beside", namespace="ns~derived", pinned=True)
+    _Store(monkeypatch, gone, stays, beside=[beside])
+    rows, refusal = [gone, stays], [SourceDeletedError("deleted since the read")]
+
+    async def write(held: Callable[[Any], bool]) -> list[str]:
+        kept = [row.memory_key for row in rows if not held(row)]
+        if refusal:
+            rows.remove(gone)
+            raise refusal.pop()
+        return kept
+
+    assert await protection_gate.rejudged_apart(write) == ["stays"]
+
+
 @pytest.mark.parametrize("pinned", ["before", "since", "under the other name", "nowhere"])
 @pytest.mark.parametrize("status", ["duplicate", "conflicted"])
 async def test_a_late_verdict_leaves_what_only_a_person_may_change(

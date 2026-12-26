@@ -64,8 +64,8 @@ def _check_deletions(
     copies: bool,
 ) -> None:
     """Refuse a write over a tombstone it did not read, as `checked_write` says of
-    `starts_over` and `copies`. Called before `admit`: a refusal that raised would be
-    judged over a head the write is about to read again."""
+    `starts_over` and `copies`. Called before `admit`, which would judge the write over a
+    head it is about to read again."""
     for key, read in read_heads.items() if starts_over else ():
         live = current.get(key)
         if live is not None and is_sweep_tombstone(live) and _unread_deletion(key, live, read):
